@@ -57,6 +57,14 @@ pub use types::{
 /// What structure code reads from the generator: the seed, the noise (for base heights),
 /// the biome source and its router (for biome checks), the compiled features (for feature
 /// pool elements), the structure registry and the world's heights. Cheap to copy.
+///
+/// Vanilla reads two different heights while it builds structures, and so does this:
+/// [`heights`](Self::heights) is the generation context (`WorldGenerationContext`: the noise
+/// settings' bottom and height clamped to the level's), which height providers sample and
+/// base columns walk; [`level`](Self::level) is the level's own height (the
+/// `heightAccessor` of `Structure.GenerationContext`), which bounds biome column checks,
+/// jigsaw height limits and the ruined portal's lowest height. The two differ in the nether
+/// and the end, whose 128-block noise sits in a 256-block level.
 #[derive(Clone, Copy)]
 pub struct StructureEnv<'g> {
     /// The world seed.
@@ -71,8 +79,10 @@ pub struct StructureEnv<'g> {
     pub features: &'g FeatureSet,
     /// The structures and sets.
     pub registry: &'g StructureRegistry,
-    /// Bottom, height and sea level of the world.
+    /// Bottom, height and sea level of the generation context (the noise inside the level).
     pub heights: HeightContext,
+    /// Bottom and height of the level, with the generator's sea level.
+    pub level: HeightContext,
 }
 
 impl std::fmt::Debug for StructureEnv<'_> {
@@ -81,6 +91,7 @@ impl std::fmt::Debug for StructureEnv<'_> {
             .debug_struct("StructureEnv")
             .field("seed", &self.seed)
             .field("heights", &self.heights)
+            .field("level", &self.level)
             .finish_non_exhaustive()
     }
 }

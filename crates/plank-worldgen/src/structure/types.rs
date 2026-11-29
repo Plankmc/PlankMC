@@ -1137,15 +1137,10 @@ impl<'g> GenerationContext<'g> {
         })
     }
 
-    /// `couldValidBiomeExistInTerrainColumn(x, z)`.
+    /// `couldValidBiomeExistInTerrainColumn(x, z)`: over the level's whole height.
     pub fn could_valid_biome_exist_in_terrain_column(&self, x: i32, z: i32) -> bool {
-        let heights = self.env.heights;
-        self.could_structure_exist_in_column(
-            x,
-            z,
-            heights.min_y - 1,
-            heights.min_y + heights.height - 1,
-        )
+        let level = self.env.level;
+        self.could_structure_exist_in_column(x, z, level.min_y - 1, level.min_y + level.height - 1)
     }
 
     /// `couldValidBiomeExistOnTopOfChunkCenter()`.

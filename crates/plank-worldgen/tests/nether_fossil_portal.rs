@@ -8,9 +8,8 @@
 //! portals are compared as canonical SNBT. Beards: the fossil's `beard_thin` around two
 //! fossils. Blocks: the decorated 3×3 around each of those starts, comparing the structure's
 //! own writes per chunk (a fossil writes its whole box from every chunk it touches; a portal
-//! writes once, from its centre chunk) and, where no fortress reaches the centre chunk, its
-//! `structures` compound. Nether features are compared elsewhere, so the full-chunk hashes are
-//! not checked here.
+//! writes once, from its centre chunk) and its `structures` compound (with the fortresses that
+//! reach two of the centres). The whole decorated chunks are compared in `full_chunk.rs`.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
@@ -380,13 +379,13 @@ const BEARDS: &[(i64, (i32, i32), &str)] = &[
 
 /// One decorated case: `writes` holds `(chunk x, chunk z, writes, hash)` of the structure per
 /// decorated chunk (the oracle's `G` lines); `structures` is the centre's `structures`
-/// compound hash (`K`) when no fortress, which is not generated yet, references the centre.
+/// compound hash (`K`).
 struct Case {
     seed: i64,
     id: &'static str,
     chunk: (i32, i32),
     writes: &'static [(i32, i32, u32, i64)],
-    structures: Option<i64>,
+    structures: i64,
 }
 
 /// From the official jar's `structure-blocks-nether-<seed>.txt`.
@@ -399,28 +398,28 @@ const CASES: &[Case] = &[
             (-4, 4, 11, 2_671_998_190_953_776_923),
             (-3, 4, 11, 2_671_998_190_953_776_923),
         ],
-        structures: Some(-8_434_219_312_801_476_901),
+        structures: -8_434_219_312_801_476_901,
     },
     Case {
         seed: 0,
         id: PORTAL,
         chunk: (20, 9),
         writes: &[(20, 8, 728, -1_257_559_231_954_459_802)],
-        structures: None,
+        structures: 4_374_735_167_631_767_970,
     },
     Case {
         seed: 1_234_567,
         id: FOSSIL,
         chunk: (6, 6),
         writes: &[(6, 6, 17, -3_066_805_182_835_082_452)],
-        structures: None,
+        structures: 4_388_738_619_597_512_086,
     },
     Case {
         seed: 1_234_567,
         id: PORTAL,
         chunk: (12, -17),
         writes: &[(12, -17, 798, -1_599_397_041_737_596_944)],
-        structures: Some(-7_560_501_374_755_683_309),
+        structures: -7_560_501_374_755_683_309,
     },
 ];
 
@@ -610,22 +609,20 @@ fn check(case: &Case) {
         .collect();
     assert_eq!(writes, case.writes, "{label}: writes");
 
-    if let Some(expected) = case.structures {
-        let mut structures = generator.structures_tag(center);
-        if let Some(references) = structures.compound_mut("References") {
-            references.retain(|_, tag| {
-                if let Tag::LongArray(values) = tag {
-                    values.sort_unstable();
-                }
-                true
-            });
-        }
-        assert_eq!(
-            canonical_hash(&Tag::Compound(structures)).cast_signed(),
-            expected,
-            "{label}: structures compound"
-        );
+    let mut structures = generator.structures_tag(center);
+    if let Some(references) = structures.compound_mut("References") {
+        references.retain(|_, tag| {
+            if let Tag::LongArray(values) = tag {
+                values.sort_unstable();
+            }
+            true
+        });
     }
+    assert_eq!(
+        canonical_hash(&Tag::Compound(structures)).cast_signed(),
+        case.structures,
+        "{label}: structures compound"
+    );
 }
 
 #[test]

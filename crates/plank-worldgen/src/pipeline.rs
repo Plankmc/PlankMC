@@ -334,6 +334,11 @@ impl NoiseChunkGenerator {
             features: &self.features,
             registry: &self.structure_registry,
             heights: self.heights(),
+            level: HeightContext {
+                min_y: self.dimension.min_y,
+                height: self.dimension.height,
+                sea_level: self.settings.sea_level(),
+            },
         }
     }
 

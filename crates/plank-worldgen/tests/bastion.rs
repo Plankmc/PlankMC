@@ -6,8 +6,8 @@
 //! draw, or the biome rejects it). The oracle's cases cover the four start variants (units,
 //! hoglin stable, treasure and bridge) twice per seed. Blocks: the decorated 3×3 around one
 //! start of each variant per seed, comparing the bastion's own writes per chunk, the centre's
-//! `structures` compound and its saved entities. Nether features are compared elsewhere, so
-//! the full-chunk hashes are not checked here.
+//! `structures` compound and its saved entities. The whole decorated chunks are compared in
+//! `full_chunk.rs`.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
@@ -365,125 +365,9 @@ fn starts_match_the_oracle() {
     );
 }
 
-/// The oracle's fortress start chunks within 128 chunks (`structure-starts-nether-<seed>.txt`).
-/// While fortresses are not generated, the `nether_complexes` draw falls back to a bastion
-/// there, so these chunks are left out of the comparison.
-const FORTRESSES: &[(i64, i32, i32)] = &[
-    (0, 45, -122),
-    (0, 122, -121),
-    (0, -41, -120),
-    (0, -63, -116),
-    (0, -24, -115),
-    (0, -121, -107),
-    (0, -64, -106),
-    (0, -106, -102),
-    (0, 66, -102),
-    (0, 109, -100),
-    (0, -106, -81),
-    (0, 54, -79),
-    (0, 38, -74),
-    (0, 8, -65),
-    (0, 126, -63),
-    (0, -12, -52),
-    (0, -32, -45),
-    (0, -103, -40),
-    (0, 83, -39),
-    (0, 4, -36),
-    (0, 33, -36),
-    (0, 127, -36),
-    (0, -105, -24),
-    (0, -76, -24),
-    (0, 95, -6),
-    (0, -96, 1),
-    (0, 15, 2),
-    (0, -77, 8),
-    (0, 46, 9),
-    (0, 82, 15),
-    (0, -39, 18),
-    (0, 73, 20),
-    (0, -45, 29),
-    (0, -92, 32),
-    (0, -114, 33),
-    (0, 0, 44),
-    (0, -20, 46),
-    (0, -54, 55),
-    (0, -103, 64),
-    (0, 118, 66),
-    (0, -18, 67),
-    (0, 36, 82),
-    (0, -63, 83),
-    (0, -119, 88),
-    (0, -108, 90),
-    (0, 102, 90),
-    (0, 119, 96),
-    (0, -11, 97),
-    (0, 122, 108),
-    (0, -73, 111),
-    (0, 72, 112),
-    (0, 40, 114),
-    (0, 6, 115),
-    (0, 86, 125),
-    (1_234_567, -105, -127),
-    (1_234_567, 44, -124),
-    (1_234_567, 69, -124),
-    (1_234_567, -40, -120),
-    (1_234_567, 18, -115),
-    (1_234_567, 121, -115),
-    (1_234_567, -15, -113),
-    (1_234_567, 99, -113),
-    (1_234_567, 98, -101),
-    (1_234_567, 29, -78),
-    (1_234_567, 7, -71),
-    (1_234_567, -34, -66),
-    (1_234_567, 86, -63),
-    (1_234_567, 125, -59),
-    (1_234_567, -68, -49),
-    (1_234_567, 3, -48),
-    (1_234_567, -125, -44),
-    (1_234_567, 64, -43),
-    (1_234_567, -41, -36),
-    (1_234_567, 43, -35),
-    (1_234_567, -47, -25),
-    (1_234_567, -26, -24),
-    (1_234_567, -91, -13),
-    (1_234_567, 2, -7),
-    (1_234_567, 72, -7),
-    (1_234_567, -77, 0),
-    (1_234_567, 12, 7),
-    (1_234_567, 126, 7),
-    (1_234_567, 35, 10),
-    (1_234_567, -103, 11),
-    (1_234_567, -25, 12),
-    (1_234_567, -77, 30),
-    (1_234_567, -102, 33),
-    (1_234_567, 118, 35),
-    (1_234_567, 15, 39),
-    (1_234_567, -124, 40),
-    (1_234_567, 71, 40),
-    (1_234_567, -6, 48),
-    (1_234_567, -6, 57),
-    (1_234_567, 34, 65),
-    (1_234_567, -49, 66),
-    (1_234_567, 83, 66),
-    (1_234_567, -102, 67),
-    (1_234_567, 119, 69),
-    (1_234_567, -114, 76),
-    (1_234_567, 32, 86),
-    (1_234_567, -70, 88),
-    (1_234_567, 92, 91),
-    (1_234_567, -16, 95),
-    (1_234_567, -41, 99),
-    (1_234_567, 113, 100),
-    (1_234_567, 60, 102),
-    (1_234_567, -51, 111),
-    (1_234_567, 18, 115),
-    (1_234_567, -64, 123),
-    (1_234_567, 117, 125),
-];
-
-/// Every `nether_complexes` hit within 128 chunks without an oracle bastion start (or
-/// fortress start, see [`FORTRESSES`]) gets no bastion start, and every oracle start there is
-/// found.
+/// Every `nether_complexes` hit within 128 chunks without an oracle bastion start gets no
+/// bastion start (a fortress won the draw, or the biome rejects it), and every oracle start
+/// there is found.
 #[test]
 fn only_the_oracle_starts_exist_near_the_origin() {
     const RADIUS: i32 = 128;
@@ -496,7 +380,6 @@ fn only_the_oracle_starts_exist_near_the_origin() {
         for z in -RADIUS..=RADIUS {
             for x in -RADIUS..=RADIUS {
                 if placement.is_structure_chunk(set, x, z)
-                    && !FORTRESSES.contains(&(seed, x, z))
                     && let Some((line, _)) = start_line(&generator, ChunkPos::new(x, z))
                 {
                     found.insert(line);

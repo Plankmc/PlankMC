@@ -5,8 +5,8 @@
 //! no start at the other placement hits in that square (the lowest-Y-60 rule). Blocks: the
 //! decorated 3×3 around four starts and around two ships, comparing the city's own writes per
 //! chunk, the centre's `structures` compound, its chests and the entities the city spawned in
-//! each chunk (shulker yaws aside). End features are compared elsewhere, so the full-chunk
-//! hashes are not checked here.
+//! each chunk (shulker yaws aside). The whole decorated chunks (end features included) are
+//! compared in `full_chunk.rs`.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
