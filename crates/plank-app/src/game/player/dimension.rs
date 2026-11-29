@@ -236,6 +236,8 @@ impl ServerState {
                         param: 0.0,
                     });
                 }
+                // `isChangingDimension` until the client confirms the teleport (M12 Q3).
+                player.movement.changing_level = true;
                 player.movement.restart_load_timer_after_respawn();
                 player.send(&Respawn {
                     spawn,

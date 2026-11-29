@@ -56,7 +56,8 @@ use plank_game::fire::portal::forcer::{
     self, CREATE_RADIUS, NETHER_SEARCH_RADIUS, OVERWORLD_SEARCH_RADIUS, Placement, relative,
 };
 use plank_game::fire::portal::process::{
-    PLAYER_DELAY, PortalKind, PortalProcess, handle_portal, set_as_inside_portal, transition_time,
+    PLAYER_DELAY, PortalKind, PortalProcess, handle_portal_holding, set_as_inside_portal,
+    transition_time,
 };
 use plank_game::world::BlockWorld;
 use plank_ports::{ConnectionId, LevelId};
@@ -199,7 +200,8 @@ fn containing(pos: Vec3) -> BlockPos {
 
 impl ServerState {
     /// `handlePortal` of the player on `connection`, at the start of its living tick: the
-    /// cooldown counts down and a fired portal starts a journey.
+    /// cooldown counts down (held while the player changes level) and a fired portal starts
+    /// a journey.
     pub(in crate::game) fn handle_player_portal(&mut self, connection: ConnectionId) {
         let rules = self.world.level_state.rules();
         let creative = rules
@@ -213,6 +215,7 @@ impl ServerState {
         };
         let can_use = !player.is_dead();
         let invulnerable = player.is_invulnerable();
+        let changing_level = player.is_changing_level();
         let (cooldown, process) = player.portal_state();
         if process.is_none() && *cooldown <= 0 {
             return;
@@ -220,7 +223,14 @@ impl ServerState {
         let time = process.map_or(0, |p| {
             transition_time(p.kind, Some(invulnerable), creative, default)
         });
-        if let Some(fired) = handle_portal(cooldown, process, can_use, time, PLAYER_DELAY) {
+        if let Some(fired) = handle_portal_holding(
+            cooldown,
+            process,
+            can_use,
+            time,
+            PLAYER_DELAY,
+            changing_level,
+        ) {
             self.start_journey(Traveller::Player(connection), fired);
         }
     }

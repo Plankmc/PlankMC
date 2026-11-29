@@ -42,9 +42,22 @@ fn alex_in_overworld(
     Arc<plank_ports::testing::MemoryStorage>,
     Channel,
 ) {
+    let (state, storage, rx, _) = alex_recorded(others);
+    (state, storage, rx)
+}
+
+/// [`alex_in_overworld`] with Alex's packets.
+fn alex_recorded(
+    others: &[LevelId],
+) -> (
+    ServerState,
+    Arc<plank_ports::testing::MemoryStorage>,
+    Channel,
+    Recorder,
+) {
     let (mut state, storage, rx) = state_with_levels(three_levels(), others);
     storage.script_player(uuid_of("Alex"), saved_in(1));
-    join(&mut state, &storage, &rx, 1, "Alex");
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
     run(&mut state, &storage, &rx, 8);
     state.handle(
         Inbound::Packet {
@@ -56,7 +69,54 @@ fn alex_in_overworld(
         Instant::now(),
     );
     state.console_command("gamerule players_nether_portal_default_delay 0");
-    (state, storage, rx)
+    (state, storage, rx, alex)
+}
+
+/// M12 Q3: the portal cooldown holds while the player changes level (`isChangingDimension`)
+/// and counts down once the client confirms the arrival's teleport.
+#[test]
+fn the_cooldown_holds_until_the_arrival_is_confirmed() {
+    use plank_protocol::packets::play::{AcceptTeleportation, PlayerPosition};
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    assert!(state.players[&1].is_changing_level());
+    let cooldown = |state: &mut ServerState| *state.players.get_mut(&1).unwrap().portal_state().0;
+    let held = cooldown(&mut state);
+    assert!(held > 0, "the fired portal set the cooldown");
+    // Alex stands in the arrival portal: each tick restarts the cooldown at 10 anyway, so step
+    // out of it first.
+    state.console_command("tp Alex 20.5 80 20.5");
+    run(&mut state, &storage, &rx, 3);
+    assert_eq!(cooldown(&mut state), held, "held while changing level");
+    let teleport = super::dimension::all::<PlayerPosition>(&alex)
+        .pop()
+        .unwrap();
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::AcceptTeleportation(
+                AcceptTeleportation {
+                    teleport_id: teleport.teleport_id,
+                    x: teleport.x,
+                    y: teleport.y,
+                    z: teleport.z,
+                    yaw: teleport.yaw,
+                    pitch: teleport.pitch,
+                },
+            ),
+        },
+        Instant::now(),
+    );
+    assert!(!state.players[&1].is_changing_level());
+    run(&mut state, &storage, &rx, 3);
+    assert_eq!(cooldown(&mut state), held - 3);
 }
 
 /// In an empty nether nothing can host a frame: the portal is built at the scaled position

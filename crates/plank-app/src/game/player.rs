@@ -301,6 +301,11 @@ impl Player {
         (&mut self.portal_cooldown, &mut self.portal)
     }
 
+    /// Whether the player is changing level (`isChangingDimension`, M12 Q3).
+    pub(in crate::game) fn is_changing_level(&self) -> bool {
+        self.movement.changing_level
+    }
+
     /// Whether the player is invulnerable (`abilities.invulnerable`).
     pub(in crate::game) fn is_invulnerable(&self) -> bool {
         self.abilities.invulnerable
