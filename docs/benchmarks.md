@@ -331,5 +331,7 @@ every stage after `rm -rf target/debug`:
   chunks...`, `Time elapsed: N ms`, then `Done`. With an explicit radius, pregeneration runs
   between the last two and prints `Preparing spawn area: N%`.
 - A bot joining 3 s or 10 s after `Done` received its first 300 chunks in about 24 s, all
-  generated on demand. A bot joining at once was kicked for floating (see
-  [known differences](known-differences.md), "Spawn chunks before a join").
+  generated on demand. A bot joining at once was kicked for floating; since M12 (SP) the join
+  waits in configuration until the chunks around the spawn exist, as vanilla's
+  `PrepareSpawnTask` does (see [known differences](known-differences.md), "Spawn chunks before
+  a join").

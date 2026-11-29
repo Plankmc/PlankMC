@@ -169,6 +169,9 @@ pub(crate) struct ChunkManager {
     portal_tickets: tickets::TimedTickets,
     /// The chunks portal journeys wait for (M12 Q2, `tickets.rs`).
     travel_tickets: tickets::TimedTickets,
+    /// The `player_spawn` tickets of joins waiting for their spawn area (M12 SP,
+    /// `tickets.rs`).
+    spawn_tickets: tickets::TimedTickets,
     /// The level's nether portal points of interest (M12 Q2, `game::portal`).
     pub(in crate::game) portals: super::portal::PortalIndex,
     /// Positions a portal search loads only to read their portal blocks, in request order
@@ -212,6 +215,7 @@ impl ChunkManager {
             pearl_tickets: tickets::TimedTickets::default(),
             portal_tickets: tickets::TimedTickets::default(),
             travel_tickets: tickets::TimedTickets::default(),
+            spawn_tickets: tickets::TimedTickets::default(),
             portals: super::portal::PortalIndex::default(),
             probes: VecDeque::new(),
             generation_pool: None,

@@ -46,7 +46,9 @@ observed behaviour and reading, never copied.
 | `world.level.storage.PlayerDataStorage` (+ Paper's offline-UUID fallback) | `plank-anvil::player` | Corrupt backups, `.dat_old`, owned-key merge |
 | `server.level.ChunkMap`, `DistanceManager`, Moonrise chunk loader | `plank-app::game::chunks` | Square of view distance + 2, Paper's load caps and unload pacing, Moonrise autosave cap |
 | `world.clock.ServerClockManager` | `plank-app::game::level` | Clock ticking in IEEE `f32`, `set_time` rate rule |
-| `server.network.config.PrepareSpawnTask`, `Entity.load`/`snapTo`, `Inventory` slot checks | `plank-app::game::player_data` | Sanitising, world selection, no spawn finder |
+| `server.network.config.PrepareSpawnTask`, `Entity.load`/`snapTo`, `Inventory` slot checks | `plank-app::game::player_data` | Sanitising, world selection, no spawn finder for first joins |
+| `PrepareSpawnTask` (the wait), `ServerConfigurationPacketListenerImpl` task order, `TicketType.PLAYER_SPAWN` | `plank-app::game::spawn_prep`, `plank-net` configuration loop, `GameGateway::prepare_spawn` | `finish_configuration` once the 7×7 spawn square is ready; no tick blocking |
+| `PlayerSpawnFinder` candidate loads during a respawn (`managedBlock`) | `plank-app::game::player::respawn_hold` | The respawn waits, on the death screen, for the walk's chunks |
 | Paper/vanilla spawn preparation logs (`Preparing spawn area: N%`) | `plank-server` (`Selecting global world spawn...`, `Loading 0 persistent chunks...`, `Time elapsed`), `plank-app::pregen` | Vanilla's stage lines; pregeneration of new worlds (D18, opt-in with `plank-pregen-radius`), region-major, cancellable |
 | `util.Crypt` (RSA key pair, server hash, CFB8 cipher) | `plank-protocol::crypto` | Signed hex SHA-1 like `BigInteger.toString(16)` |
 | `server.network.ServerLoginPacketListenerImpl` (online mode) | `plank-net::login`, `connection` | Encryption request, key, `hasJoined`, login deadline |

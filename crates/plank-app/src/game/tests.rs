@@ -30,6 +30,8 @@ mod movement;
 mod plugins;
 /// Portal travel (M12 Q2).
 mod portal;
+/// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
+mod spawn_prep;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
 mod world_state;
 

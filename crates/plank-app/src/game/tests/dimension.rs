@@ -231,6 +231,11 @@ fn death_in_the_nether_respawns_in_the_overworld() {
     assert!(state.players[&1].is_dead());
     clear(&alex);
     respawn(&mut state, 1);
+    // M12 SP: the world spawn is not loaded; the respawn waits for the walk's chunks.
+    assert!(state.respawn_held(1));
+    assert!(first::<Respawn>(&alex).is_none());
+    run(&mut state, &storage, &rx, 12);
+    assert!(!state.respawn_held(1));
     assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
     let packet: Respawn = first(&alex).unwrap();
     assert_eq!(packet.spawn.dimension, overworld_name());
@@ -350,6 +355,7 @@ fn anchors_in_the_nether_hold_the_respawn() {
     run(&mut state, &storage, &rx, 1);
     clear(&alex);
     respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
     assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
     let event: play::GameEvent = first(&alex).unwrap();
     assert_eq!(event.event, 0);

@@ -534,6 +534,11 @@ impl Player {
         let dy_from_last_good = delta.y;
         self.set_pos(target);
         self.snap_rotation(target_yaw, target_pitch);
+        // M12 SP: vanilla's block reads load (or generate) the chunk under the player, so its
+        // check always sees real terrain. Plank cannot load on the spot: a move into a chunk
+        // that is not loaded yet (a level change or a teleport into ungenerated terrain, the
+        // client still on its loading screen) is not judged floating until the client moves
+        // there again with the chunk loaded. Paper skips unloaded blocks and judges the rest.
         self.movement.client_is_floating = dy_from_last_good >= -0.03125
             && !stands_on_something
             && self.game_mode != GameMode::Spectator
@@ -541,6 +546,7 @@ impl Player {
             && !self.abilities.may_fly
             && !self.has_effect("minecraft:levitation")
             && !self.living.fall_flying
+            && chunks.get(feet_chunk(target)).is_some()
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
@@ -1567,6 +1573,11 @@ fn no_blocks_around(chunks: &ChunkManager, aabb: &Aabb) -> bool {
         }
     }
     true
+}
+
+/// The chunk holding the feet position `pos`.
+fn feet_chunk(pos: Vec3) -> ChunkPos {
+    ChunkPos::new(floor_block(pos.x) >> 4, floor_block(pos.z) >> 4)
 }
 
 /// `Mth.floor` of a clamped coordinate.

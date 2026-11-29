@@ -8,7 +8,7 @@ use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, JoinRequest, LoginAttempt,
-    LoginDecision, Outbound, SessionQuery,
+    LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
@@ -234,7 +234,12 @@ pub(crate) async fn handle(
             let (profile, address) =
                 login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
             conn.set_deadline(None);
-            let client_info = configuration_phase(&mut conn, &shared).await?;
+            let spawn = SpawnRequestFor {
+                connection: id,
+                profile: &profile,
+                address,
+            };
+            let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
             play_phase(id, conn, &shared, profile, client_info, address).await
         }
     }
@@ -603,9 +608,38 @@ async fn velocity_query(conn: &mut Conn, protocol: u8) -> Result<Option<Vec<u8>>
 // Configuration
 // =============================================================================================
 
+/// Who the configuration phase prepares a spawn for.
+struct SpawnRequestFor<'a> {
+    connection: ConnectionId,
+    profile: &'a GameProfile,
+    address: SocketAddr,
+}
+
+/// The configuration phase (vanilla's configuration tasks): the initial packets, the known
+/// packs exchange and the registries, then the spawn preparation (`PrepareSpawnTask`): the
+/// game loads the player's data and the chunks around their spawn while this loop keeps the
+/// connection alive, and `finish_configuration` goes out once the game opens the gate.
+///
+/// A connection that fails after the game was asked to prepare tells the game it left, so the
+/// preparation is dropped.
 async fn configuration_phase(
     conn: &mut Conn,
     shared: &Shared,
+    spawn: SpawnRequestFor<'_>,
+) -> Result<Option<ClientInformation>> {
+    let mut asked = false;
+    let result = configuration_loop(conn, shared, &spawn, &mut asked).await;
+    if result.is_err() && asked {
+        shared.ports.game.leave(spawn.connection);
+    }
+    result
+}
+
+async fn configuration_loop(
+    conn: &mut Conn,
+    shared: &Shared,
+    spawn: &SpawnRequestFor<'_>,
+    asked: &mut bool,
 ) -> Result<Option<ClientInformation>> {
     let plan = shared.ports.configuration.plan();
     for packet in &plan.initial {
@@ -620,6 +654,8 @@ async fn configuration_phase(
         tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL,
         KEEP_ALIVE_INTERVAL,
     );
+    // The spawn preparation's answer, while the game prepares it.
+    let mut gate: Option<flume::Receiver<SpawnGate>> = None;
 
     loop {
         // Drain every complete packet before waiting for more bytes.
@@ -645,7 +681,18 @@ async fn configuration_phase(
                     for packet in registries {
                         conn.send_raw(packet).await?;
                     }
-                    conn.send_raw(&plan.finish).await?;
+                    if !*asked {
+                        // `PrepareSpawnTask`, then `JoinWorldTask` (finish) once it is ready.
+                        let (tx, rx) = flume::bounded(1);
+                        shared.ports.game.prepare_spawn(SpawnRequest {
+                            connection: spawn.connection,
+                            profile: spawn.profile.clone(),
+                            address: Some(spawn.address),
+                            gate: tx,
+                        });
+                        *asked = true;
+                        gate = Some(rx);
+                    }
                 }
                 cfg::Serverbound::FinishConfiguration(_) => return Ok(client_info),
                 cfg::Serverbound::KeepAlive(reply) => {
@@ -664,6 +711,7 @@ async fn configuration_phase(
             }
         }
 
+        let waiting = gate.clone();
         tokio::select! {
             filled = conn.fill() => filled?,
             _ = ticker.tick() => {
@@ -675,6 +723,26 @@ async fn configuration_phase(
                 keep_alive_pending = Some(challenge);
                 keep_alive_sent = Instant::now();
                 conn.send(&cfg::KeepAlive { id: challenge }).await?;
+            }
+            outcome = async {
+                match &waiting {
+                    Some(rx) => rx.recv_async().await,
+                    None => std::future::pending().await,
+                }
+            }, if waiting.is_some() => {
+                gate = None;
+                match outcome {
+                    Ok(SpawnGate::Ready) => conn.send_raw(&plan.finish).await?,
+                    Ok(SpawnGate::Refused(reason)) => return config_disconnect(conn, reason).await,
+                    Err(_) => {
+                        // The game stopped before the spawn was ready.
+                        let reason = TextComponent::translatable(
+                            "multiplayer.disconnect.server_shutdown",
+                            vec![],
+                        );
+                        return config_disconnect(conn, reason).await;
+                    }
+                }
             }
         }
     }

@@ -24,7 +24,7 @@
 use std::sync::OnceLock;
 
 use plank_nbt::{Compound, Tag};
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 use serde_json::Value as Json;
 
 use crate::blocks::families::state::{self, get_dir, get_int, in_tag, name, with_int};
@@ -724,6 +724,38 @@ pub fn world_spawn_position(
         f64::from(spawn.y),
         f64::from(spawn.z) + 0.5,
     )
+}
+
+/// The chunk [`world_spawn_position`] with the same arguments would read before its answer
+/// is final, when that chunk is not loaded: the walk visits the candidates in order and
+/// stops at the first one whose surface a player can stand on. Vanilla loads (or generates)
+/// each candidate's chunk before testing it (`PlayerSpawnFinder.scheduleCandidate`); a caller
+/// that cannot load synchronously waits for this chunk and asks again. `None` when every
+/// chunk the walk needs is loaded.
+pub fn world_spawn_unloaded_chunk(
+    world: &dyn BlockWorld,
+    spawn: BlockPos,
+    radius: i32,
+    first: i32,
+) -> Option<ChunkPos> {
+    let radius = radius.max(0);
+    let diameter = radius * 2 + 1;
+    let count = diameter.saturating_mul(diameter);
+    let stride = coprime(count);
+    for step in 0..count {
+        let index =
+            (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
+        let index = i32::try_from(index).unwrap_or(0);
+        let x = spawn.x + index % diameter - radius;
+        let z = spawn.z + index / diameter - radius;
+        if !world.is_loaded(BlockPos::new(x, world.min_y(), z)) {
+            return Some(BlockPos::new(x, 0, z).chunk());
+        }
+        if spawn_candidate(world, x, z).is_some() {
+            return None;
+        }
+    }
+    None
 }
 
 /// One candidate column of the spawn search (`getLevelRespawnPos` and

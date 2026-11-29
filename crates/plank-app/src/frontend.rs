@@ -8,7 +8,8 @@ use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
     ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
-    LoginDecision, LoginGate, Outbound, RconGateway, ServerStatus, StatusProvider,
+    LoginDecision, LoginGate, Outbound, RconGateway, ServerStatus, SpawnGate, SpawnRequest,
+    StatusProvider,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -149,6 +150,16 @@ impl ConfigurationSource for Frontend {
 }
 
 impl GameGateway for Frontend {
+    fn prepare_spawn(&self, request: SpawnRequest) {
+        if self.stopping() {
+            // Like a join after the stop: the loop may be shutting down, so the preparation is
+            // refused here with the reason a kick at shutdown gives.
+            let _ = request.gate.send(SpawnGate::Refused(server_shutdown()));
+            return;
+        }
+        let _ = self.inbox.send(Inbound::PrepareSpawn(request));
+    }
+
     fn join(&self, request: JoinRequest) {
         if self.stopping() {
             // A player who logged in just before the stop finished configuration after it:

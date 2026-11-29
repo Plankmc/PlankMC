@@ -49,6 +49,7 @@ mod gliding;
 pub(in crate::game) mod living;
 mod pearls;
 mod respawn;
+mod respawn_hold;
 mod using;
 
 use movement::Movement;

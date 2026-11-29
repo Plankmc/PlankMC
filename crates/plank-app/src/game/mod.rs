@@ -36,6 +36,7 @@ mod player_data;
 mod portal;
 mod recipes;
 mod secure_chat;
+mod spawn_prep;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,
@@ -55,7 +56,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use plank_ports::{
     ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, Outbound,
-    PlayerLoadRequest, PlayerLoadResult, WorldStorage,
+    PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -92,6 +93,8 @@ const DATA_UNAVAILABLE_MESSAGE: &str =
 /// A message from the outside world to the game loop.
 #[derive(Debug)]
 pub enum Inbound {
+    /// A client in the configuration phase asks for its spawn to be prepared (M12 SP).
+    PrepareSpawn(SpawnRequest),
     /// A player finished configuration.
     Join(JoinRequest),
     /// A play packet from a joined player.
@@ -245,9 +248,11 @@ impl GameLoop {
     }
 }
 
-/// A join waiting for the player's stored data.
+/// A join waiting for the player's stored data, then (when it came from the configuration
+/// phase) for its spawn area.
 struct PendingJoin {
-    request: JoinRequest,
+    /// Who joins, and how to reach them.
+    joiner: Joiner,
     /// The cached name this UUID had before this join, read at the start of the join path.
     previous_name: Option<String>,
     /// The tick the load was requested, for the timeout.
@@ -257,6 +262,73 @@ struct PendingJoin {
     /// the first `skip` completions are stale and must not place this player: one of them
     /// could predate the quit save of a duplicate session (G2).
     skip: u32,
+    /// Once the data loaded, the spawn being prepared (`game::spawn_prep`); the load timeout
+    /// no longer applies.
+    spawn: Option<spawn_prep::Preparation>,
+    /// A join from configuration whose data cannot be placed: the gate opened and the client
+    /// is kicked with this reason once it finished configuration, in the play state, as
+    /// vanilla's `spawnPlayer` failure does.
+    refusal: Option<TextComponent>,
+}
+
+/// The connection of a join that has not entered the game.
+struct Joiner {
+    /// The connection.
+    connection: ConnectionId,
+    /// The player's profile.
+    profile: plank_types::GameProfile,
+    /// The client's address (the spawn log line, IP bans).
+    address: Option<std::net::SocketAddr>,
+    /// The play request, once the client finished configuration.
+    play: Option<JoinRequest>,
+    /// The configuration phase's gate, while the network holds the client there.
+    gate: Option<flume::Sender<SpawnGate>>,
+}
+
+impl Joiner {
+    /// A join from a client that finished configuration.
+    fn playing(request: JoinRequest) -> Self {
+        Self {
+            connection: request.connection,
+            profile: request.profile.clone(),
+            address: request.address,
+            play: Some(request),
+            gate: None,
+        }
+    }
+
+    /// A client in the configuration phase whose spawn is prepared first.
+    fn configuring(request: SpawnRequest) -> Self {
+        Self {
+            connection: request.connection,
+            profile: request.profile,
+            address: request.address,
+            play: None,
+            gate: Some(request.gate),
+        }
+    }
+
+    /// The address for log lines.
+    fn address_text(&self) -> String {
+        self.address
+            .map_or_else(|| "local".to_owned(), |a| a.to_string())
+    }
+
+    /// Disconnects the joiner: a play `Disconnect` once the client is in play, else the
+    /// configuration `disconnect` through the gate.
+    fn kick(&self, reason: TextComponent) {
+        if let Some(request) = &self.play {
+            kick_request(request, reason);
+        } else if let Some(gate) = &self.gate {
+            debug!(
+                "refusing {} (connection {}) in configuration: {}",
+                self.profile.name,
+                self.connection,
+                reason.to_plain_string()
+            );
+            let _ = gate.send(SpawnGate::Refused(reason));
+        }
+    }
 }
 
 /// Everything the game owns. Only the game thread touches it.
@@ -278,6 +350,9 @@ pub(crate) struct ServerState {
     pending_by_conn: FxHashMap<ConnectionId, Uuid>,
     /// Player loads requested and not yet completed, per UUID (see [`PendingJoin::skip`]).
     outstanding_loads: FxHashMap<Uuid, u32>,
+    /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
+    /// (M12 SP, `player::respawn_hold`).
+    held_respawns: FxHashMap<ConnectionId, Option<i32>>,
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
     /// The tab list latency broadcast timer (D14).
@@ -375,6 +450,7 @@ impl ServerState {
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
             outstanding_loads: FxHashMap::default(),
+            held_respawns: FxHashMap::default(),
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
@@ -440,7 +516,8 @@ impl ServerState {
 
     fn handle(&mut self, message: Inbound, now: Instant) {
         match message {
-            Inbound::Join(request) => self.join(request),
+            Inbound::PrepareSpawn(request) => self.prepare_spawn(request),
+            Inbound::Join(request) => self.join(request, now),
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
@@ -689,42 +766,161 @@ impl ServerState {
         }
     }
 
+    /// A join from the network: the client finished configuration. A connection whose spawn
+    /// was prepared in configuration ([`ServerState::prepare_spawn`]) is placed at once, after
+    /// vanilla's checks at the end of configuration; any other join starts here
+    /// ([`ServerState::begin_join`]) and is placed as soon as its data loads.
+    fn join(&mut self, request: JoinRequest, now: Instant) {
+        let Some(uuid) = self.pending_by_conn.get(&request.connection).copied() else {
+            self.begin_join(Joiner::playing(request));
+            return;
+        };
+        let Some(pending) = self.pending.get_mut(&uuid) else {
+            self.pending_by_conn.remove(&request.connection);
+            kick_request(&request, duplicate_login());
+            return;
+        };
+        pending.joiner.play = Some(request);
+        pending.joiner.gate = None;
+        // The frontend already kicks joins once stopping is set (G12).
+        if self.shared.stopping.load(Ordering::SeqCst) {
+            self.refuse_pending(uuid, server_shutdown());
+            return;
+        }
+        // Vanilla `handleConfigurationFinished`: a player with the same profile who came
+        // online meanwhile refuses the new session; then `canPlayerLogin` again.
+        if self.players.values().any(|player| player.uuid() == uuid) {
+            self.refuse_pending(uuid, duplicate_login());
+            return;
+        }
+        if let Some(reason) = self.login_refusal(uuid) {
+            self.refuse_pending(uuid, reason);
+            return;
+        }
+        if let Some(reason) = self
+            .pending
+            .get_mut(&uuid)
+            .and_then(|pending| pending.refusal.take())
+        {
+            if let Some(pending) = self.pending.remove(&uuid) {
+                self.pending_by_conn.remove(&pending.joiner.connection);
+                pending.joiner.kick(reason);
+            }
+            return;
+        }
+        if self
+            .pending
+            .get(&uuid)
+            .and_then(|pending| pending.spawn.as_ref())
+            .is_some_and(spawn_prep::Preparation::is_ready)
+        {
+            self.place_prepared(uuid, now);
+        }
+    }
+
+    /// `PrepareSpawnTask` (M12 SP): a client in the configuration phase. Its data loads like a
+    /// join's, then the join waits for the chunks around its spawn (`game::spawn_prep`) before
+    /// the gate lets configuration finish.
+    fn prepare_spawn(&mut self, request: SpawnRequest) {
+        self.begin_join(Joiner::configuring(request));
+    }
+
+    /// The login checks again, with the authoritative lists, for the join of `uuid` (M6 D12):
+    /// sessions of the same player do not count towards the player limit; other joins
+    /// waiting do.
+    fn login_refusal(&mut self, uuid: Uuid) -> Option<TextComponent> {
+        let (profile, address) = {
+            let joiner = &self.pending.get(&uuid)?.joiner;
+            (joiner.profile.clone(), joiner.address.map(|a| a.ip()))
+        };
+        let online = self.players.values().filter(|p| p.uuid() != uuid).count()
+            + self.pending.keys().filter(|id| **id != uuid).count();
+        self.admin.check_login(
+            &profile,
+            address,
+            online,
+            self.settings.max_players,
+            now_ms(),
+        )
+    }
+
+    /// Kicks a join whose data cannot be placed: at once when the client is in play; a join
+    /// still in configuration has its gate opened and is kicked in the play state once it
+    /// finished configuration (vanilla's `spawnPlayer` throws after the switch to play).
+    fn refuse_after_configuration(
+        &mut self,
+        uuid: Uuid,
+        mut pending: PendingJoin,
+        reason: TextComponent,
+    ) {
+        if pending.joiner.play.is_some() {
+            pending.joiner.kick(reason);
+            return;
+        }
+        let opened = pending
+            .joiner
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.send(SpawnGate::Ready).is_ok());
+        if !opened {
+            return;
+        }
+        pending.refusal = Some(reason);
+        self.pending_by_conn.insert(pending.joiner.connection, uuid);
+        self.pending.insert(uuid, pending);
+    }
+
+    /// Refuses the join of `uuid` with `reason` and forgets it.
+    fn refuse_pending(&mut self, uuid: Uuid, reason: TextComponent) {
+        if let Some(pending) = self.pending.remove(&uuid) {
+            self.pending_by_conn.remove(&pending.joiner.connection);
+            info!(
+                "Disconnecting {} ({}): {}",
+                pending.joiner.profile.name,
+                pending.joiner.address_text(),
+                reason.to_plain_string()
+            );
+            pending.joiner.kick(reason);
+        }
+    }
+
     /// First half of a join (§6 data flow 3): resolve duplicates, then request the player's
     /// data. The player enters the game in [`ServerState::finish_join`].
-    fn join(&mut self, request: JoinRequest) {
+    fn begin_join(&mut self, joiner: Joiner) {
         // The frontend already kicks joins once stopping is set; this covers a join that was
         // queued just before (G12).
         if self.shared.stopping.load(Ordering::SeqCst) {
-            kick_request(&request, server_shutdown());
+            joiner.kick(server_shutdown());
             return;
         }
-        let uuid = request.profile.id;
+        let uuid = joiner.profile.id;
         // Read before any duplicate handling: the cache is advisory and only consulted here.
         let previous_name = self.ports.user_cache.previous_name(uuid);
 
         // M6 D12: the login checks again, with the authoritative lists (vanilla repeats
         // `canPlayerLogin` when configuration finishes: a ban, the whitelist or a full server
         // may have changed since the login). Sessions of the same player are replaced below,
-        // so they do not count towards the player limit; joins waiting for their data do.
+        // so they do not count towards the player limit; joins waiting for their data do. A
+        // join still in configuration is checked when it finishes (`join`), as vanilla does.
         let online = self.players.values().filter(|p| p.uuid() != uuid).count()
             + self.pending.keys().filter(|id| **id != uuid).count();
-        let address = request.address.map(|address| address.ip());
-        if let Some(reason) = self.admin.check_login(
-            &request.profile,
-            address,
-            online,
-            self.settings.max_players,
-            now_ms(),
-        ) {
+        let address = joiner.address.map(|address| address.ip());
+        if joiner.play.is_some()
+            && let Some(reason) = self.admin.check_login(
+                &joiner.profile,
+                address,
+                online,
+                self.settings.max_players,
+                now_ms(),
+            )
+        {
             info!(
                 "Disconnecting {} ({}): {}",
-                request.profile.name,
-                request
-                    .address
-                    .map_or_else(|| "local".to_owned(), |a| a.to_string()),
+                joiner.profile.name,
+                joiner.address_text(),
                 reason.to_plain_string()
             );
-            kick_request(&request, reason);
+            joiner.kick(reason);
             return;
         }
 
@@ -738,7 +934,7 @@ impl ServerState {
             .iter()
             .filter(|(_, player)| {
                 player.uuid() == uuid
-                    || (same_name && player.name().eq_ignore_ascii_case(&request.profile.name))
+                    || (same_name && player.name().eq_ignore_ascii_case(&joiner.profile.name))
             })
             .map(|(connection, _)| *connection)
             .collect();
@@ -749,36 +945,40 @@ impl ServerState {
             }
             self.remove(connection, "You logged in from another location");
         }
-        // A join still waiting for its data is replaced; its load completes as stale.
+        // A join still waiting for its data or its spawn is replaced; its load completes as
+        // stale.
         if let Some(old) = self.pending.remove(&uuid) {
-            self.pending_by_conn.remove(&old.request.connection);
+            self.pending_by_conn.remove(&old.joiner.connection);
             debug!(
-                "{} (connection {}) replaced by a new login before their data loaded",
-                old.request.profile.name, old.request.connection
+                "{} (connection {}) replaced by a new login before they entered the game",
+                old.joiner.profile.name, old.joiner.connection
             );
-            kick_request(&old.request, duplicate_login());
+            old.joiner.kick(duplicate_login());
         }
 
         let skip = self.outstanding_loads.get(&uuid).copied().unwrap_or(0);
         self.storage.load_player(PlayerLoadRequest {
             uuid,
-            name: request.profile.name.clone(),
+            name: joiner.profile.name.clone(),
             online_mode: self.settings.online_mode,
         });
         *self.outstanding_loads.entry(uuid).or_insert(0) += 1;
-        self.pending_by_conn.insert(request.connection, uuid);
+        self.pending_by_conn.insert(joiner.connection, uuid);
         self.pending.insert(
             uuid,
             PendingJoin {
-                request,
+                joiner,
                 previous_name,
                 since_tick: self.tick_count,
                 skip,
+                spawn: None,
+                refusal: None,
             },
         );
     }
 
-    /// Second half of a join: place the player from their data (R61-R63) or refuse them.
+    /// Second half of a join: place the player from their data (R61-R63) or refuse them. A
+    /// join held in configuration first waits for its spawn area (`game::spawn_prep`).
     fn finish_join(&mut self, uuid: Uuid, result: PlayerLoadResult, at_ms: i64, now: Instant) {
         if let Some(count) = self.outstanding_loads.get_mut(&uuid) {
             *count = count.saturating_sub(1);
@@ -794,10 +994,14 @@ impl ServerState {
             pending.skip -= 1;
             return;
         }
+        if pending.spawn.is_some() || pending.refusal.is_some() {
+            debug!("Dropping player data for {uuid}: the join already has its data");
+            return;
+        }
         let Some(pending) = self.pending.remove(&uuid) else {
             return;
         };
-        self.pending_by_conn.remove(&pending.request.connection);
+        self.pending_by_conn.remove(&pending.joiner.connection);
 
         let levels = self
             .level_ids()
@@ -808,40 +1012,43 @@ impl ServerState {
             spawn: self.world.level_state.spawn(),
             levels,
             default_mode: self.settings.game_mode,
-            name: pending.request.profile.name.clone(),
+            name: pending.joiner.profile.name.clone(),
         };
         match resolve_spawn(result, at_ms, &ctx) {
             Ok(mut spawn) => {
                 if spawn.search_spawn {
                     self.search_new_player_spawn(&mut spawn);
                 }
-                self.place_player(
-                    pending.request,
-                    spawn,
-                    now,
-                    pending.previous_name.as_deref(),
-                );
+                if pending.joiner.play.is_none() {
+                    // A join from configuration (`PrepareSpawnTask`): wait for the chunks.
+                    self.start_spawn_preparation(uuid, pending, spawn);
+                    return;
+                }
+                let PendingJoin {
+                    joiner,
+                    previous_name,
+                    ..
+                } = pending;
+                if let Some(request) = joiner.play {
+                    self.place_player(request, spawn, now, previous_name.as_deref());
+                }
             }
             Err(SpawnRejection::InvalidPlayerData(detail)) => {
                 // Vanilla `PlayerList.placeNewPlayer` failure path; nothing is saved.
                 error!(
                     "Couldn't place player in world: {}: {detail}",
-                    pending.request.profile.name
+                    pending.joiner.profile.name
                 );
-                kick_request(
-                    &pending.request,
-                    TextComponent::translatable(
-                        "multiplayer.disconnect.invalid_player_data",
-                        vec![],
-                    ),
+                let reason = TextComponent::translatable(
+                    "multiplayer.disconnect.invalid_player_data",
+                    vec![],
                 );
+                self.refuse_after_configuration(uuid, pending, reason);
             }
             Err(SpawnRejection::DataUnavailable(_)) => {
                 // The adapter logged the I/O error; nothing is written or backed up (R61).
-                kick_request(
-                    &pending.request,
-                    TextComponent::text(DATA_UNAVAILABLE_MESSAGE),
-                );
+                let reason = TextComponent::text(DATA_UNAVAILABLE_MESSAGE);
+                self.refuse_after_configuration(uuid, pending, reason);
             }
         }
     }
@@ -953,8 +1160,8 @@ impl ServerState {
         if let Some(uuid) = self.pending_by_conn.remove(&connection) {
             if let Some(pending) = self.pending.remove(&uuid) {
                 debug!(
-                    "{} left before their player data loaded",
-                    pending.request.profile.name
+                    "{} left before they entered the game",
+                    pending.joiner.profile.name
                 );
             }
             return;
@@ -1066,8 +1273,12 @@ impl ServerState {
             self.remove(connection, "Disconnected");
         }
 
-        // 4. Joins whose data did not arrive in time.
+        // 4. Joins whose data did not arrive in time, then the joins waiting for their spawn
+        // area (M12 SP; the configuration tick of `PrepareSpawnTask`).
         self.expire_pending_joins();
+        self.tick_spawn_preparations(now);
+        // Respawns waiting for their chunks (M12 SP).
+        self.tick_held_respawns();
 
         // 4b–6d. Every level's phases.
         for level in self.level_ids() {
@@ -1234,29 +1445,34 @@ impl ServerState {
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
-    /// load stays outstanding: a later join of the same UUID skips its completion.
+    /// load stays outstanding: a later join of the same UUID skips its completion. A join whose
+    /// data arrived and that waits for its spawn area does not time out (vanilla's
+    /// `PrepareSpawnTask` waits as long as the connection lives).
     fn expire_pending_joins(&mut self) {
         let timeout = self.settings.storage.player_load_timeout_ticks;
         let mut expired: Vec<(ConnectionId, Uuid)> = self
             .pending
             .iter()
-            .filter(|(_, p)| self.tick_count.saturating_sub(p.since_tick) >= timeout)
-            .map(|(uuid, p)| (p.request.connection, *uuid))
+            .filter(|(_, p)| {
+                p.spawn.is_none()
+                    && p.refusal.is_none()
+                    && self.tick_count.saturating_sub(p.since_tick) >= timeout
+            })
+            .map(|(uuid, p)| (p.joiner.connection, *uuid))
             .collect();
         expired.sort_unstable();
         for (_, uuid) in expired {
             let Some(pending) = self.pending.remove(&uuid) else {
                 continue;
             };
-            self.pending_by_conn.remove(&pending.request.connection);
+            self.pending_by_conn.remove(&pending.joiner.connection);
             error!(
                 "Timed out loading player data for {}",
-                pending.request.profile.name
+                pending.joiner.profile.name
             );
-            kick_request(
-                &pending.request,
-                TextComponent::translatable("disconnect.timeout", vec![]),
-            );
+            pending
+                .joiner
+                .kick(TextComponent::translatable("disconnect.timeout", vec![]));
         }
     }
 
@@ -1324,7 +1540,7 @@ impl ServerState {
         self.players.clear();
         self.command_players.clear();
         for (_, pending) in self.pending.drain() {
-            kick_request(&pending.request, reason.clone());
+            pending.joiner.kick(reason.clone());
         }
         self.pending_by_conn.clear();
         for connection in connections {

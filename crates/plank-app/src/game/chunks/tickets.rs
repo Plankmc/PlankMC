@@ -33,6 +33,14 @@
 //! simulation): Plank's asynchronous form of vanilla's synchronous chunk loads. Portal
 //! tickets are saved with their ticks left (vanilla's `FLAG_PERSIST`, `chunk_tickets`) and
 //! come back when the level opens (M12 Q3); travel tickets are not.
+//!
+//! # Player spawn tickets (M12 SP)
+//!
+//! A join held in the configuration phase (vanilla's `PrepareSpawnTask`, `game::spawn_prep`)
+//! holds a `player_spawn` ticket on its spawn chunk: radius 3 (`PREPARE_CHUNK_RADIUS`), 20
+//! ticks, refreshed every tick while the join waits (the task's `keepAlive`), no simulation
+//! (the ticket type only loads). Once the player is placed, their own tickets take over and
+//! the spawn ticket runs out.
 
 use std::collections::VecDeque;
 
@@ -52,6 +60,10 @@ pub(crate) const PORTAL_TICKET_RADIUS: i32 = 3;
 pub(crate) const PORTAL_TICKET_TIMEOUT: i64 = 300;
 /// The timeout of a travel ticket (Plank's own: a chunk a portal journey waits for).
 pub(crate) const TRAVEL_TICKET_TIMEOUT: i64 = 20;
+/// The radius of a `player_spawn` ticket's square (`PrepareSpawnTask.PREPARE_CHUNK_RADIUS`).
+pub(crate) const SPAWN_TICKET_RADIUS: i32 = 3;
+/// The timeout of a `player_spawn` ticket in ticks (`TicketType.PLAYER_SPAWN`).
+pub(crate) const SPAWN_TICKET_TIMEOUT: i64 = 20;
 
 /// The radius of the end's `dragon` ticket's square (`addTicketWithRadius(DRAGON, (0, 0), 9)`).
 pub(crate) const DRAGON_TICKET_RADIUS: i32 = 9;
@@ -67,6 +79,9 @@ pub(in crate::game) enum TimedTicket {
     /// A single chunk a portal journey waits for (Plank's asynchronous form of vanilla's
     /// synchronous loads): radius 0, 20 ticks, no simulation.
     Travel,
+    /// `player_spawn`: the spawn area of a join waiting in configuration (M12 SP): radius 3,
+    /// 20 ticks, no simulation.
+    Spawn,
 }
 
 impl TimedTicket {
@@ -76,6 +91,7 @@ impl TimedTicket {
             Self::Pearl => PEARL_TICKET_RADIUS,
             Self::Portal => PORTAL_TICKET_RADIUS,
             Self::Travel => 0,
+            Self::Spawn => SPAWN_TICKET_RADIUS,
         }
     }
 
@@ -85,6 +101,7 @@ impl TimedTicket {
             Self::Pearl => PEARL_TICKET_TIMEOUT,
             Self::Portal => PORTAL_TICKET_TIMEOUT,
             Self::Travel => TRAVEL_TICKET_TIMEOUT,
+            Self::Spawn => SPAWN_TICKET_TIMEOUT,
         }
     }
 }
@@ -116,6 +133,7 @@ impl ChunkManager {
             TimedTicket::Pearl => &mut self.pearl_tickets,
             TimedTicket::Portal => &mut self.portal_tickets,
             TimedTicket::Travel => &mut self.travel_tickets,
+            TimedTicket::Spawn => &mut self.spawn_tickets,
         }
     }
 
@@ -125,6 +143,7 @@ impl ChunkManager {
             TimedTicket::Pearl => &self.pearl_tickets,
             TimedTicket::Portal => &self.portal_tickets,
             TimedTicket::Travel => &self.travel_tickets,
+            TimedTicket::Spawn => &self.spawn_tickets,
         }
     }
 
@@ -166,6 +185,18 @@ impl ChunkManager {
     /// A travel ticket at `pos` (M12 Q2): the chunk a portal journey waits for.
     pub(in crate::game) fn add_travel_ticket(&mut self, pos: ChunkPos) {
         self.add_timed_ticket(TimedTicket::Travel, pos);
+    }
+
+    /// A `player_spawn` ticket at `center` (M12 SP): added, or refreshed while the join
+    /// waits; the positions that still need a load are queued nearest the centre first.
+    pub(in crate::game) fn add_spawn_ticket(&mut self, center: ChunkPos) {
+        self.add_timed_ticket(TimedTicket::Spawn, center);
+    }
+
+    /// Whether every chunk of the `player_spawn` square around `center` is `Ready` (vanilla's
+    /// `getChunkRangeFuture` to `FULL`).
+    pub(in crate::game) fn spawn_area_ready(&self, center: ChunkPos) -> bool {
+        Self::square_of(center, SPAWN_TICKET_RADIUS).all(|pos| self.is_ready(pos))
     }
 
     /// Adds or refreshes a ticket of `kind` at `center` (see
@@ -224,12 +255,17 @@ impl ChunkManager {
     }
 
     /// One count-down of the timed tickets (the chunk step's first part), pearls, then portal
-    /// tickets, then travel tickets: a ticket whose centre is not loading loses a tick; one
+    /// tickets, then travel tickets, then spawn tickets: a ticket whose centre is not loading loses a tick; one
     /// below zero is removed and its square loses its references (an unwanted position unloads
     /// `chunk_unload_delay_ticks` after `now`). Expired tickets are released in ascending
     /// packed-key order.
     pub(in crate::game) fn purge_pearl_tickets(&mut self, now: u64) {
-        for kind in [TimedTicket::Pearl, TimedTicket::Portal, TimedTicket::Travel] {
+        for kind in [
+            TimedTicket::Pearl,
+            TimedTicket::Portal,
+            TimedTicket::Travel,
+            TimedTicket::Spawn,
+        ] {
             self.purge_timed_tickets(kind, now);
         }
     }
@@ -242,6 +278,7 @@ impl ChunkManager {
             TimedTicket::Pearl => &mut self.pearl_tickets,
             TimedTicket::Portal => &mut self.portal_tickets,
             TimedTicket::Travel => &mut self.travel_tickets,
+            TimedTicket::Spawn => &mut self.spawn_tickets,
         };
         for (center, left) in &mut tickets.left {
             let loading = holders.get(center).is_some_and(|holder| !holder.is_ready());
@@ -292,12 +329,17 @@ impl ChunkManager {
         self.portal_tickets.left.get(&center).copied()
     }
 
-    /// Issues the loads the timed tickets wait for (pearls, portals, travel), within the
+    /// Issues the loads the timed tickets wait for (pearls, portals, travel, spawns), within the
     /// global in-flight cap; positions no longer queued (loaded, loading for a player, or
     /// released) are skipped. Then the portal index's probes (M12 Q2).
     fn issue_pearl_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
         let mut issued = 0;
-        for kind in [TimedTicket::Pearl, TimedTicket::Portal, TimedTicket::Travel] {
+        for kind in [
+            TimedTicket::Pearl,
+            TimedTicket::Portal,
+            TimedTicket::Travel,
+            TimedTicket::Spawn,
+        ] {
             while self.in_flight < self.tuning.max_in_flight_chunk_loads {
                 let Some(pos) = self.timed(kind).queue.pop_front() else {
                     break;

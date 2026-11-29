@@ -13,7 +13,9 @@
 //!    `respawn_radius` fuzz ([`world_spawn_position`]) and the world spawn's angles. A
 //!    configured point that is missing or obstructed sends `game_event` 0 first and clears the
 //!    configuration (Paper, SPIGOT-5988). A respawn in another level leaves the old one first
-//!    (`removePlayerImmediately`, `game::player::dimension`);
+//!    (`removePlayerImmediately`, `game::player::dimension`). The respawn first waits, on the
+//!    death screen, until the chunks it reads are loaded (M12 SP, `player::respawn_hold`:
+//!    vanilla loads them on the spot);
 //! 3. `restoreFrom`: a fresh living state (full health, new food, no effects) keeping the
 //!    attribute base values, the respawn data and last death location and the enchantment
 //!    seed; the inventory, experience and score only with `keep_inventory` (or for a
@@ -66,6 +68,7 @@ use super::super::chunk_view::ChunkTracker;
 use super::super::world::World;
 use super::dimension::QueuedLevelWork;
 use super::living::max_health_snapshot;
+use super::respawn_hold::RespawnReadiness;
 use super::{Player, chunk_of, id};
 use crate::ServerSettings;
 
@@ -112,12 +115,16 @@ impl ServerState {
         };
         // M12 Q3: after the end credits, the respawn keeps everything (`keepAllPlayerData`).
         let won = self.players.get(&connection).is_some_and(Player::won_game);
-        if won {
-            if let Some(player) = self.players.get_mut(&connection) {
-                player.won_game = false;
-            }
-        } else if !self.players.get(&connection).is_some_and(Player::is_dead) {
+        if !won && !self.players.get(&connection).is_some_and(Player::is_dead) {
             return;
+        }
+        // M12 SP: vanilla loads the chunks the respawn position reads before it answers
+        // (`managedBlock` on the spawn finder); Plank holds the respawn until they are loaded.
+        let RespawnReadiness::Go(first) = self.respawn_chunks_ready(connection) else {
+            return;
+        };
+        if won && let Some(player) = self.players.get_mut(&connection) {
+            player.won_game = false;
         }
         self.in_level(old_level, true, |state| {
             if state
@@ -132,7 +139,7 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, !won);
+        let destination = self.respawn_destination(connection, radius, !won, first);
         if destination.level != old_level {
             self.in_level(old_level, true, |state| state.leave_level(connection));
             if let Some(player) = self.players.get_mut(&connection) {
@@ -293,12 +300,15 @@ impl ServerState {
     }
 
     /// The respawn level and position of `connection`'s player (consuming an anchor charge):
-    /// see the module documentation. Runs while no player is parked.
+    /// see the module documentation. Runs while no player is parked. `first` is the world
+    /// spawn walk's start when the respawn waited for its chunks (`respawn_hold`); otherwise
+    /// a fresh one is drawn.
     fn respawn_destination(
         &mut self,
         connection: ConnectionId,
         radius: i32,
         use_charge: bool,
+        first: Option<i32>,
     ) -> Destination {
         let data = self
             .players
@@ -343,7 +353,8 @@ impl ServerState {
         let pos = self
             .in_level(level, true, |state| {
                 // `RandomSource.create()`: a fresh, unseeded start.
-                let first = state.block_changes.context.random.next_int_bounded(count);
+                let first = first
+                    .unwrap_or_else(|| state.block_changes.context.random.next_int_bounded(count));
                 let world = state.level_blocks();
                 world_spawn_position(&world, spawn.pos, radius, |_| first)
             })
@@ -375,7 +386,7 @@ impl ServerState {
             .rules()
             .get_int("respawn_radius")
             .unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, false);
+        let destination = self.respawn_destination(connection, radius, false, None);
         let mut transition = super::LevelTransition::new(
             destination.level,
             destination.pos,

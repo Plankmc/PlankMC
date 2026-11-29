@@ -183,8 +183,53 @@ impl std::fmt::Debug for JoinRequest {
     }
 }
 
+/// A client in the configuration phase whose spawn the game prepares before configuration
+/// may finish (vanilla's `PrepareSpawnTask`): the game loads the player's data, then holds
+/// the configuration until the chunks around the spawn are loaded or generated.
+pub struct SpawnRequest {
+    /// The connection.
+    pub connection: ConnectionId,
+    /// The player's profile.
+    pub profile: GameProfile,
+    /// The client's socket address; `None` for in-memory clients.
+    pub address: Option<SocketAddr>,
+    /// Receives the outcome once: [`SpawnGate::Ready`] when the spawn area exists, or
+    /// [`SpawnGate::Refused`] when the join is refused. A dropped sender (the game stopped)
+    /// means the join cannot go on.
+    pub gate: flume::Sender<SpawnGate>,
+}
+
+impl std::fmt::Debug for SpawnRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnRequest")
+            .field("connection", &self.connection)
+            .field("profile", &self.profile.name)
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The game's answer to a [`SpawnRequest`].
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "sent once per join")]
+pub enum SpawnGate {
+    /// The spawn is prepared: configuration may finish, and the [`JoinRequest`] that follows
+    /// places the player at once.
+    Ready,
+    /// The join is refused with this reason (sent as the configuration `disconnect`).
+    Refused(TextComponent),
+}
+
 /// The game, as seen from the network adapter. All calls are non-blocking hand-offs.
 pub trait GameGateway: Send + Sync {
+    /// A client in the configuration phase asks the game to prepare its spawn; configuration
+    /// finishes once the gate says [`SpawnGate::Ready`]. The default answers at once, for
+    /// games that prepare nothing. A connection that closes before its join calls
+    /// [`GameGateway::leave`].
+    fn prepare_spawn(&self, request: SpawnRequest) {
+        let _ = request.gate.send(SpawnGate::Ready);
+    }
+
     /// A player enters the game.
     fn join(&self, request: JoinRequest);
     /// A play-state packet from a joined player.

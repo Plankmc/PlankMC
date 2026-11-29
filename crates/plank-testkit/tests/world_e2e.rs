@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,12 +20,16 @@ use std::time::{Duration, Instant};
 use plank_anvil::nbt_file::{encode_gzip_nbt, read_gzip_nbt};
 use plank_anvil::{LockError, SessionLock};
 use plank_app::ServerSettings;
+use plank_config::PlankConfig;
 use plank_nbt::{Compound, Tag};
+use plank_net::RconSettings;
 use plank_server::{WorldConfig, launch, launch_cancellable};
-use plank_testkit::client::{KnownPacks, TestClient};
+use plank_testkit::client::{KnownPacks, Session, TestClient};
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, launch_config, reference_settings, reference_world, start_plank_in,
+    PlankUnderTest, TempWorld, launch_config, launch_config_with, reference_settings,
+    reference_world, start_plank_in, start_plank_launch,
 };
+use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_testkit::session::PlaySession;
 use plank_testkit::world_scan::{self, ChunkRecord};
 use plank_types::ChunkPos;
@@ -380,4 +385,137 @@ fn cancelling_pregeneration_returns_none_and_releases_the_lock() {
     assert!(written > 0 && written < 401 * 401, "{written} chunks");
     let (_, logs) = capture(|| start(world, 200).shutdown());
     assert!(!logs.contains("Preparing spawn area"), "{logs}");
+}
+
+/// A new world of `level_type` with structures off (as the reference world), RCON on and a
+/// short view distance, started with the default pregeneration (none): `Done` comes right
+/// after the spawn search and every chunk is generated on demand.
+fn start_new_world(level_type: &str) -> (PlankUnderTest, Rcon) {
+    let world = TempWorld::empty().unwrap();
+    let mut settings = reference_settings();
+    settings.view_distance = 2;
+    settings.simulation_distance = 2;
+    let mut config = config(0);
+    level_type.clone_into(&mut config.level_type);
+    let mut launch =
+        launch_config_with(&world, settings, config, None, PlankConfig::default()).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: RCON_PASSWORD.to_owned(),
+    });
+    let plank = start_plank_launch(world, launch).unwrap();
+    let rcon = RconTarget::new(plank.rcon_addr().expect("RCON is enabled"), RCON_PASSWORD)
+        .wait_ready(Duration::from_secs(30))
+        .unwrap();
+    (plank, rcon)
+}
+
+/// The RCON password of [`start_new_world`].
+const RCON_PASSWORD: &str = "spawn-prep";
+
+/// How long a test waits for chunks generated on demand (noise chunks are slow in a debug
+/// build).
+const GENERATION_WAIT: Duration = Duration::from_secs(300);
+
+/// Stands still on the ground like a loaded client for 100 client ticks (more than the 80
+/// floating ticks a player may spend over air), answering the server meanwhile.
+async fn stand_still(session: &mut Session) -> anyhow::Result<()> {
+    let at = session.position().expect("a position");
+    for _ in 0..100 {
+        session.move_tick(at[0], at[1], at[2]).await?;
+        session.pump_for(Duration::from_millis(50)).await?;
+    }
+    Ok(())
+}
+
+/// M12 SP (`PrepareSpawnTask`): a player joining the moment a new noise world reaches `Done`
+/// waits in configuration until the chunks around the spawn exist, then stands on generated
+/// ground: it is not kicked for floating and gets its chunks.
+#[test]
+fn a_join_at_done_in_a_new_noise_world_stands_on_its_chunks() {
+    let (plank, _rcon) = start_new_world("minecraft:normal");
+    let addr = plank.local_addr();
+    let result = runtime().block_on(async {
+        let mut session = Session::join(addr, "Early").await?;
+        session.wait_ready().await?;
+        stand_still(&mut session).await?;
+        session.wait_chunks(9, GENERATION_WAIT).await?;
+        session.pump_for(Duration::from_millis(500)).await?;
+        anyhow::Ok(())
+    });
+    plank.shutdown();
+    result.unwrap();
+}
+
+/// Whether `trace` holds a `respawn` after packet `mark` and at least `chunks` chunk packets
+/// after that `respawn`.
+fn chunks_after_respawn(
+    trace: &plank_testkit::client::JoinTrace,
+    mark: usize,
+    chunks: usize,
+) -> bool {
+    use plank_protocol::ids::play::clientbound as cb;
+    let packets = &trace.packets[mark.min(trace.packets.len())..];
+    packets
+        .iter()
+        .position(|p| p.state == plank_protocol::State::Play && p.id == cb::RESPAWN)
+        .is_some_and(|at| {
+            packets[at..]
+                .iter()
+                .filter(|p| p.id == cb::LEVEL_CHUNK_WITH_LIGHT)
+                .count()
+                >= chunks
+        })
+}
+
+/// M12 SP: in a new world, a level change into the ungenerated (noise) nether and a respawn
+/// at a world spawn nobody generated yet both end with the player in generated terrain, receiving its chunks, and
+/// still online. The level change is not held (as in vanilla), but a confirmation into a
+/// chunk that is not loaded yet is not judged floating; the respawn waits for the spawn
+/// walk's chunks before `respawn` is sent, so it lands on generated ground.
+#[test]
+fn a_level_change_and_a_respawn_into_ungenerated_terrain_get_their_chunks() {
+    use plank_protocol::packets::play::{ClientCommand, ClientCommandAction};
+
+    // A superflat overworld keeps the test short; its nether is a noise level all the same.
+    let (plank, mut rcon) = start_new_world("minecraft:flat");
+    let addr = plank.local_addr();
+    let result = runtime().block_on(async {
+        let mut session = Session::join(addr, "Traveller").await?;
+        session.wait_ready().await?;
+        session.wait_chunks(9, GENERATION_WAIT).await?;
+
+        // Into the nether, where nothing was generated, onto its bedrock roof. The client
+        // confirms the teleport at once and sends no move while it waits for its chunks.
+        let mark = session.mark();
+        rcon.command("execute in minecraft:the_nether run tp Traveller 0.5 128 0.5")?;
+        let moved = session
+            .pump_until(GENERATION_WAIT, &mut |t| chunks_after_respawn(t, mark, 9))
+            .await?;
+        anyhow::ensure!(moved, "no nether chunks: {} in all", session.trace().chunks);
+        session.pump_for(Duration::from_secs(5)).await?;
+
+        // Death there, with the world spawn moved to terrain nobody generated.
+        let mark = session.mark();
+        rcon.command("setworldspawn 4000 100 4000")?;
+        rcon.command("kill Traveller")?;
+        session
+            .send(&ClientCommand {
+                action: ClientCommandAction::PerformRespawn,
+            })
+            .await?;
+        let respawned = session
+            .pump_until(GENERATION_WAIT, &mut |t| chunks_after_respawn(t, mark, 9))
+            .await?;
+        anyhow::ensure!(respawned, "no chunks after the respawn");
+        let at = session.position().expect("a position");
+        anyhow::ensure!(
+            (at[0] - 4000.5).abs() <= 11.0 && (at[2] - 4000.5).abs() <= 11.0,
+            "respawned at {at:?}"
+        );
+        session.pump_for(Duration::from_secs(5)).await?;
+        anyhow::Ok(())
+    });
+    plank.shutdown();
+    result.unwrap();
 }
