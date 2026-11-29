@@ -1022,6 +1022,159 @@ fn unknown_blocks_become_air_and_unknown_biomes_plains() {
     assert_eq!(chunk.sections()[0].biomes().get(5), plains());
 }
 
+fn biome_id(name: &str) -> u32 {
+    plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of(name)
+        .unwrap()
+}
+
+/// A biome container of two entries: `data` packs one bit per cell, cell `i` holding entry
+/// `i % 2`.
+fn two_biomes(first: &str, second: &str) -> Compound {
+    Compound::new()
+        .with("palette", Tag::List(vec![first.into(), second.into()]))
+        .with(
+            "data",
+            Tag::LongArray(vec![0xAAAA_AAAA_AAAA_AAAAu64.cast_signed()]),
+        )
+}
+
+fn biomes_of(root: &Compound, y: i8) -> &Compound {
+    section_with_y(root, y).compound("biomes").unwrap()
+}
+
+#[test]
+fn unknown_biome_names_round_trip() {
+    // A datapack biome Plank does not know, alone and next to a known one.
+    let mut root = flat_root();
+    let single = Compound::new().with(
+        "palette",
+        Tag::List(vec!["terralith:moonlight_grove".into()]),
+    );
+    let mixed = two_biomes("minecraft:forest", "terralith:moonlight_grove");
+    section_with_y_mut(&mut root, 0).insert("biomes", single.clone());
+    section_with_y_mut(&mut root, 1).insert("biomes", mixed.clone());
+    let chunk = loaded(decode_flat(root));
+    // In memory (and on the wire) the unknown biome is plains: clients only know synced ids.
+    assert_eq!(chunk.sections()[4].biomes().get(0), plains());
+    assert_eq!(
+        chunk.sections()[5].biomes().get(0),
+        biome_id("minecraft:forest")
+    );
+    assert_eq!(chunk.sections()[5].biomes().get(1), plains());
+
+    // An unedited save writes both containers back verbatim.
+    let encoded = encode(&chunk, 0, overworld());
+    assert_eq!(biomes_of(&encoded, 0), &single);
+    assert_eq!(biomes_of(&encoded, 1), &mixed);
+    // The raw container is the codec's own: no carried key leaks into the section.
+    assert_eq!(
+        keys(section_with_y(&encoded, 0))
+            .iter()
+            .filter(|k| **k == "biomes")
+            .count(),
+        1
+    );
+    // A section with only known biomes is written as usual.
+    assert_eq!(
+        biomes_of(&encoded, 2).list("palette").unwrap(),
+        &vec![Tag::String("minecraft:plains".into())]
+    );
+    // And the next load sees the same chunk, so the names survive any number of saves.
+    let again = loaded(decode_flat(encoded.clone()));
+    assert_eq!(biomes_of(&encode(&again, 0, overworld()), 1), &mixed);
+
+    // Block edits leave the biomes untouched.
+    let mut edited = again.clone();
+    edited.set_block(0, 0, 0, state("minecraft:stone"));
+    assert_eq!(biomes_of(&encode(&edited, 0, overworld()), 1), &mixed);
+}
+
+#[test]
+fn edited_biomes_keep_the_untouched_unknown_cells() {
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, 1).insert(
+        "biomes",
+        two_biomes("minecraft:forest", "terralith:moonlight_grove"),
+    );
+    let mut chunk = loaded(decode_flat(root));
+    let desert = biome_id("minecraft:desert");
+    let section = chunk.section_mut(5).unwrap();
+    // Cell 0 held forest, cell 1 the unknown biome (x = 1).
+    section.set_biome(0, 0, 0, desert);
+    section.set_biome(1, 0, 0, desert);
+    let encoded = encode(&chunk, 0, overworld());
+    let written = biomes_of(&encoded, 1);
+    let palette = written.list("palette").unwrap();
+    assert_eq!(
+        palette,
+        &vec![
+            Tag::String("minecraft:desert".into()),
+            Tag::String("minecraft:forest".into()),
+            Tag::String("terralith:moonlight_grove".into()),
+        ]
+    );
+    // Reading it back: desert in the two edited cells, forest in the even cells, the unknown
+    // biome (plains in memory) in the odd ones.
+    let again = loaded(decode_flat(encoded.clone()));
+    let biomes = again.sections()[5].biomes();
+    assert_eq!(biomes.get(0), desert);
+    assert_eq!(biomes.get(1), desert);
+    assert_eq!(biomes.get(2), biome_id("minecraft:forest"));
+    assert_eq!(biomes.get(3), plains());
+    // The unknown name is still on disk after a second save.
+    let twice = encode(&again, 0, overworld());
+    assert!(
+        biomes_of(&twice, 1)
+            .list("palette")
+            .unwrap()
+            .contains(&Tag::String("terralith:moonlight_grove".into()))
+    );
+
+    // Every unknown cell overwritten: nothing unknown is left to keep.
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, 0).insert(
+        "biomes",
+        Compound::new().with(
+            "palette",
+            Tag::List(vec!["terralith:moonlight_grove".into()]),
+        ),
+    );
+    let mut chunk = loaded(decode_flat(root));
+    *chunk.section_mut(4).unwrap() = plank_world::Section::filled(0, desert);
+    let encoded = encode(&chunk, 0, overworld());
+    assert_eq!(
+        biomes_of(&encoded, 0).list("palette").unwrap(),
+        &vec![Tag::String("minecraft:desert".into())]
+    );
+}
+
+#[test]
+fn a_duplicate_section_with_known_biomes_drops_the_raw_container() {
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, 0).insert(
+        "biomes",
+        Compound::new().with(
+            "palette",
+            Tag::List(vec!["terralith:moonlight_grove".into()]),
+        ),
+    );
+    let Some(Tag::List(items)) = root.get_mut("sections") else {
+        panic!("no sections");
+    };
+    items.push(Tag::Compound(Compound::new().with("Y", 0i8).with(
+        "biomes",
+        Compound::new().with("palette", Tag::List(vec!["minecraft:desert".into()])),
+    )));
+    let chunk = loaded(decode_flat(root));
+    let encoded = encode(&chunk, 0, overworld());
+    assert_eq!(
+        biomes_of(&encoded, 0).list("palette").unwrap(),
+        &vec![Tag::String("minecraft:desert".into())]
+    );
+}
+
 #[test]
 fn compound_palette_entries_read_leniently() {
     let mut root = flat_root();

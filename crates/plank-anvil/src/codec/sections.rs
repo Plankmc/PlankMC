@@ -7,7 +7,7 @@ use plank_data::blocks::{self, Block};
 use plank_data::registry::{Registry, synced_registry};
 use plank_nbt::{Compound, Tag};
 use plank_types::ChunkPos;
-use plank_world::{Chunk, ChunkLight, ContainerKind, PalettedContainer, Section};
+use plank_world::{BitStorage, Chunk, ChunkLight, ContainerKind, PalettedContainer, Section};
 use tracing::error;
 
 use super::CodecContext;
@@ -97,8 +97,13 @@ pub(super) fn read(
             continue;
         };
         let y = i32::from(section.byte(Y).unwrap_or(0));
+        let mut raw_biomes = None;
         if let Some(index) = index_in(y, min, count) {
-            sections[index] = read_containers(&section, pos, y, plains, ctx)?;
+            let (containers, unresolved) = read_containers(&section, pos, y, plains, ctx)?;
+            sections[index] = containers;
+            if unresolved {
+                raw_biomes = section.compound(BIOMES).cloned();
+            }
         }
         if let Some(reader) = light.as_mut() {
             match index_in(y, min.saturating_sub(1), count + 2) {
@@ -107,6 +112,14 @@ pub(super) fn read(
             }
         }
         section.retain(|key, _| !OWNED_SECTION_KEYS.contains(&key));
+        if let Some(raw) = raw_biomes {
+            // Biome names Plank does not know (a datapack's): the container is carried as
+            // read, so a save writes them back (ADR 0009, see `write_biomes`).
+            section.insert(BIOMES, raw);
+        } else if let Some(keys) = carried.get_mut(&y) {
+            // A later duplicate replaced the containers: an earlier raw container is stale.
+            keys.remove(BIOMES);
+        }
         if section.is_empty() {
             continue;
         }
@@ -131,24 +144,28 @@ pub(super) fn read(
     })
 }
 
-/// The containers of one in-range section. A missing (or non-compound) container is all air
-/// or all plains, as vanilla's `PalettedContainerFactory` defaults.
+/// The containers of one in-range section, and whether its biome palette had entries Plank
+/// could not resolve. A missing (or non-compound) container is all air or all plains, as
+/// vanilla's `PalettedContainerFactory` defaults.
 fn read_containers(
     section: &Compound,
     pos: ChunkPos,
     y: i32,
     plains: u32,
     ctx: &CodecContext<'_>,
-) -> Result<Section, String> {
+) -> Result<(Section, bool), String> {
     let blocks = match section.compound(BLOCK_STATES) {
-        Some(container) => read_container(container, ContainerKind::BlockStates, pos, y, ctx)?,
+        Some(container) => read_container(container, ContainerKind::BlockStates, pos, y, ctx)?.0,
         None => PalettedContainer::filled(ContainerKind::BlockStates, 0),
     };
-    let biomes = match section.compound(BIOMES) {
+    let (biomes, unresolved) = match section.compound(BIOMES) {
         Some(container) => read_container(container, ContainerKind::Biomes, pos, y, ctx)?,
-        None => PalettedContainer::filled(ContainerKind::Biomes, plains),
+        None => (
+            PalettedContainer::filled(ContainerKind::Biomes, plains),
+            false,
+        ),
     };
-    Ok(Section::from_containers(blocks, biomes))
+    Ok((Section::from_containers(blocks, biomes), unresolved))
 }
 
 /// One container (R14, V `PalettedContainer.java:49-63`).
@@ -157,14 +174,15 @@ fn read_containers(
 /// or plains (biomes) and are logged together, as vanilla's partial results are
 /// (`Recoverable errors when loading section ...`). `data` is read only as a `LongArray` (a
 /// value of another type counts as absent, like vanilla's lenient optional field); its length
-/// and indices are checked by `PalettedContainer::from_disk`.
+/// and indices are checked by `PalettedContainer::from_disk`. The flag says whether any
+/// palette entry was unresolved.
 fn read_container(
     container: &Compound,
     kind: ContainerKind,
     pos: ChunkPos,
     y: i32,
     ctx: &CodecContext<'_>,
-) -> Result<PalettedContainer, String> {
+) -> Result<(PalettedContainer, bool), String> {
     let label = match kind {
         ContainerKind::BlockStates => BLOCK_STATES,
         ContainerKind::Biomes => BIOMES,
@@ -203,6 +221,7 @@ fn read_container(
         .long_array(DATA)
         .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
     PalettedContainer::from_disk(kind, palette, data)
+        .map(|decoded| (decoded, !problems.is_empty()))
         .map_err(|e| format!("section {y}: {label}: {e}"))
 }
 
@@ -286,7 +305,12 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
         if let Some(index) = index_in(y, min, count) {
             let stored = &chunk.sections()[index];
             section.insert(BLOCK_STATES, write_container(stored.blocks(), pos, y)?);
-            section.insert(BIOMES, write_container(stored.biomes(), pos, y)?);
+            let raw = carried.section(y).and_then(|keys| keys.compound(BIOMES));
+            let biomes = match raw.and_then(|raw| write_biomes(stored.biomes(), raw)) {
+                Some(kept) => kept,
+                None => write_container(stored.biomes(), pos, y)?,
+            };
+            section.insert(BIOMES, biomes);
         }
         if let Some(index) = index_in(y, low, light.len()) {
             super::light::write_section(&mut section, light, index, has_skylight);
@@ -308,6 +332,77 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
         list.push(Tag::Compound(section));
     }
     Ok(Tag::List(list))
+}
+
+/// The biome container of a section whose biome palette named biomes Plank does not know
+/// (`raw`, carried as read), so a save never rewrites a datapack's biomes as plains (ADR 0009:
+/// never drop what was read but not understood).
+///
+/// Every unknown entry was loaded as plains. When no cell changed since (each cell still
+/// holds the id its raw entry resolved to, plains for the unknown ones), `raw` is written back
+/// verbatim. Otherwise the container is rebuilt cell by cell: a cell whose raw entry is
+/// unknown and that still holds plains keeps the raw entry, every other cell gets the name of
+/// the biome it holds; the palette is in first-occurrence order and packed at vanilla's disk
+/// width. (A cell set to plains on purpose is indistinguishable from an untouched unknown cell
+/// and keeps the unknown name.)
+///
+/// `None` when `raw` cannot be read back (the caller then writes the container as usual).
+fn write_biomes(current: &PalettedContainer, raw: &Compound) -> Option<Compound> {
+    let kind = ContainerKind::Biomes;
+    let entries = raw.list(PALETTE)?;
+    let cells: Vec<&Tag> = match entries {
+        [] => return None,
+        [single] => vec![single; kind.size()],
+        _ => {
+            let words = raw.long_array(DATA)?;
+            let words = words.iter().map(|v| v.cast_unsigned()).collect();
+            let indices =
+                BitStorage::from_words(kind.disk_bits(entries.len()), kind.size(), words).ok()?;
+            indices
+                .iter()
+                .map(|index| entries.get(index as usize))
+                .collect::<Option<_>>()?
+        }
+    };
+    let plains = plains();
+    let mut unchanged = true;
+    let mut names: Vec<Tag> = Vec::with_capacity(kind.size());
+    for (index, &entry) in cells.iter().enumerate() {
+        let now = current.get(index);
+        let known = biome_entry(entry).ok();
+        unchanged &= now == known.unwrap_or(plains);
+        names.push(if known.is_none() && now == plains {
+            entry.clone()
+        } else {
+            biome_tag(now)?
+        });
+    }
+    if unchanged {
+        return Some(raw.clone());
+    }
+    let mut palette: Vec<Tag> = Vec::new();
+    let mut indices = Vec::with_capacity(names.len());
+    for name in names {
+        let index = palette
+            .iter()
+            .position(|seen| *seen == name)
+            .unwrap_or_else(|| {
+                palette.push(name);
+                palette.len() - 1
+            });
+        indices.push(u32::try_from(index).ok()?);
+    }
+    let bits = kind.disk_bits(palette.len());
+    let mut out = Compound::new().with(PALETTE, Tag::List(palette));
+    if bits > 0 {
+        let mut packed = BitStorage::new(bits, kind.size());
+        for (i, index) in indices.into_iter().enumerate() {
+            packed.set(i, index);
+        }
+        let words = packed.into_words().into_iter().map(u64::cast_signed);
+        out.insert(DATA, Tag::LongArray(words.collect()));
+    }
+    Some(out)
 }
 
 /// One container in its disk form (R22: `PalettedContainer::to_disk` alone decides the

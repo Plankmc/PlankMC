@@ -286,6 +286,7 @@ lit by Plank's port of Starlight, as Paper does (see [Light](#light)).
 
 | Area | Paper | Plank | Status |
 |---|---|---|---|
+| Unknown biome names | With the datapack loaded (Terralith, for example), its biomes are real biomes | A biome name Plank does not know is plains in memory and on the wire (the client only has the synced ids), and is logged when the chunk loads; the name itself is kept and saved back (a biome edit replaces only the cells it touches) | Intentional (never lose data, ADR 0009); no datapack biomes |
 | `InhabitedTime` | Grows while players are near | Frozen at the loaded value (a replaced proto's value is carried over) | Until local difficulty matters (M11) |
 | Noise (non-flat) worlds | Generates missing chunks | The overworld's vanilla noise settings generate bit for bit from the seed (biomes, terrain, surfaces, carvers, decoration); worlds with other noise settings and every nether or end chunk are served as empty air chunks and never saved | Nether and end generation (later) |
 | Other level types | `level-type` `amplified`, `large_biomes`, `single_biome_surface` and `debug_all_block_states` create worlds of those types | A new world of those types is created superflat with a startup warning; an existing world with those generator settings is served as empty air chunks | M12 (in progress) |

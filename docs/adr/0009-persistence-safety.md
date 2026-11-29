@@ -82,6 +82,15 @@ still read when the compression trailer after it is damaged (vanilla never reads
   `below_zero_retrogen`, `ChunkBukkitValues` and unknown keys. Unknown section keys are kept
   per section. Block entities keep their whole compound, unknown ids included. `InhabitedTime`
   stays as loaded.
+- Biome names Plank does not know (a biome datapack such as Terralith on the Paper side) are
+  carried, not marked unsaveable: refusing every save of such chunks would lose the player's
+  block edits instead. The section's biome container is kept as read (a carried section entry
+  under the codec's own `biomes` key) and the cells load as plains, which is also what the
+  client is sent, since its registry only has the synced ids. A save writes the raw container
+  back verbatim while no biome cell changed; after a biome edit, cells that were unknown and
+  still hold plains keep their raw name and every other cell takes its new biome's name. A
+  chunk written this way reads back the same in Paper with the datapack. (Unknown *block*
+  names still load as air, as in vanilla: no datapack can add blocks.)
 - For a non-FULL chunk the codec returns only its status, `InhabitedTime` and its `structures`
   and `ChunkBukkitValues`. A flat replacement adopts them (as vanilla's proto-to-level promotion
   does), so structure starts that neighbouring protos look up through their `References` survive.
