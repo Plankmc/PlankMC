@@ -29,6 +29,12 @@
 //!    anchor's corner (vanilla passes the block coordinates as they are); the load window
 //!    restarts (60 ticks or `player_loaded`); hardcore worlds turn the player into a spectator.
 //!
+//! **After the end credits** (M12 Q3, `keepAllPlayerData`): `PERFORM_RESPAWN` from a player
+//! watching them (`wonGame`) respawns it alive: the respawn point without using an anchor's
+//! charge, nothing reset (Paper reuses the player; the sent health, food and experience and
+//! the load window start over), `respawn` keeping the attribute modifiers (1), no hardcore
+//! spectator mode and no anchor sound.
+//!
 //! A respawn may cross levels, so it runs while no player is set aside: the packet dispatch
 //! hands `client_command` over unparked, and a respawn asked for while players are parked
 //! waits for the end of that level's work (`game::player::dimension`).
@@ -73,6 +79,15 @@ const REDUCED_DEBUG_INFO_OFF: i8 = 23;
 /// equipment).
 const INVENTORY_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
 
+/// What a respawn keeps of the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// A respawn after death: the inventory, experience and score with `keep_inventory`.
+    Inventory(bool),
+    /// The respawn after the end credits (`keepAllPlayerData`): everything.
+    All,
+}
+
 /// Where the respawn puts the player.
 struct Destination {
     level: LevelId,
@@ -95,14 +110,20 @@ impl ServerState {
         let Some(old_level) = self.player_level(connection) else {
             return;
         };
-        if !self.players.get(&connection).is_some_and(Player::is_dead) {
+        // M12 Q3: after the end credits, the respawn keeps everything (`keepAllPlayerData`).
+        let won = self.players.get(&connection).is_some_and(Player::won_game);
+        if won {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.won_game = false;
+            }
+        } else if !self.players.get(&connection).is_some_and(Player::is_dead) {
             return;
         }
         self.in_level(old_level, true, |state| {
             if state
                 .players
                 .get(&connection)
-                .is_some_and(|player| !player.body_removed())
+                .is_some_and(|player| player.is_dead() && !player.body_removed())
             {
                 state.remove_dead_body(connection, false);
             }
@@ -111,15 +132,20 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius, true);
+        let destination = self.respawn_destination(connection, radius, !won);
         if destination.level != old_level {
             self.in_level(old_level, true, |state| state.leave_level(connection));
             if let Some(player) = self.players.get_mut(&connection) {
                 player.set_level(destination.level);
             }
         }
+        let keep = if won {
+            Keep::All
+        } else {
+            Keep::Inventory(keep_inventory)
+        };
         self.in_level(destination.level, true, |state| {
-            state.finish_respawn(connection, &destination, keep_inventory, immediate);
+            state.finish_respawn(connection, &destination, keep, immediate);
         });
     }
 
@@ -128,7 +154,7 @@ impl ServerState {
         &mut self,
         connection: ConnectionId,
         destination: &Destination,
-        keep_inventory: bool,
+        keep: Keep,
         immediate: bool,
     ) {
         let op_level = self.op_level_of(connection);
@@ -136,8 +162,20 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
-        let keep = keep_inventory || player.is_spectator();
-        player.restore_after_death(keep);
+        let all = keep == Keep::All;
+        match keep {
+            Keep::Inventory(keep_inventory) => {
+                let keep = keep_inventory || player.is_spectator();
+                player.restore_after_death(keep);
+            }
+            Keep::All => {
+                // Paper reuses the player and `restoreFrom(itself, true)` keeps everything;
+                // only the sent values (`lastSent*`) and the load window start over.
+                player.living.experience.force_sync();
+                player.movement.vitals.health_sync = HealthSync::new();
+                player.movement.restart_load_timer_after_respawn();
+            }
+        }
         if destination.missing {
             // CraftBukkit (SPIGOT-5988): an obstructed respawn point is forgotten.
             player.living.respawn.set_config(None);
@@ -149,8 +187,10 @@ impl ServerState {
             op_level,
             &tree,
             immediate,
+            all,
         );
-        if self.world.level_state.hardcore() && player.change_game_mode(GameMode::Spectator) {
+        if !all && self.world.level_state.hardcore() && player.change_game_mode(GameMode::Spectator)
+        {
             player.finish_game_mode_change();
         }
         self.tracking.add_player(&mut player, &self.players);
@@ -162,7 +202,7 @@ impl ServerState {
             .chunks
             .add_player(connection, center, self.tick_count);
         self.resend_player_effects(connection);
-        if let Some(anchor) = destination.anchor {
+        if let Some(anchor) = destination.anchor.filter(|_| !all) {
             self.send_deplete_sound(connection, anchor);
         }
         // Paper's player tick right after the respawn packet: `set_health` (the sentinels)
@@ -448,7 +488,8 @@ impl Player {
     }
 
     /// The respawn packets of S9 (see the module documentation), with the teleport to
-    /// `destination`.
+    /// `destination`; `keep_all` after the end credits.
+    #[allow(clippy::too_many_arguments, reason = "the respawn's fixed inputs")]
     fn send_respawn_sequence(
         &mut self,
         settings: &ServerSettings,
@@ -457,6 +498,7 @@ impl Player {
         op_level: u8,
         commands: &bytes::Bytes,
         immediate: bool,
+        keep_all: bool,
     ) {
         let level = &world.level_state;
         self.send_abilities();
@@ -472,7 +514,8 @@ impl Player {
         let spawn = self.spawn_info(world);
         self.send(&Respawn {
             spawn,
-            data_to_keep: 0,
+            // `KEEP_ATTRIBUTE_MODIFIERS` after the end credits (M12 Q3).
+            data_to_keep: u8::from(keep_all),
         });
         self.teleport_to(destination.pos, destination.yaw, destination.pitch);
         self.send(&level.spawn_packet());

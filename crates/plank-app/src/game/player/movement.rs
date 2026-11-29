@@ -284,6 +284,10 @@ impl Player {
             }
             self.movement.received_position_this_tick = true;
         }
+        // M12 Q3: a player watching the end credits does not move.
+        if self.won_game {
+            return;
+        }
         if self.movement.tick_count == 0 {
             self.reset_position();
         }

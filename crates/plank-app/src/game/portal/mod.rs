@@ -24,8 +24,9 @@
 //!   loaded ([`end::place_end_platform`]); players land one block lower than other entities,
 //!   facing west; out of the end: a player goes to its respawn point (an anchor keeps its
 //!   charge) or the world spawn; another entity to the world spawn's level and column, above its
-//!   motion-blocking (no leaves) height. The credits a player sees on the first exit are not
-//!   shown: the player travels as if it had seen them;
+//!   motion-blocking (no leaves) height. A player that never saw the end credits does not
+//!   start a journey: touching the end portal shows them (`showEndCredits`), and the client's
+//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`);
 //! * end gateway: to its stored exit, or, in the end, to the exit found by the chunk walk of
 //!   [`end`], which builds the island and the return gateway once the chunks it reads are
 //!   loaded; the arrival puts a portal ticket on the arrival block.
@@ -236,18 +237,43 @@ impl ServerState {
     }
 
     /// The portal blocks the living tick's contact pass found the player on `connection`
-    /// inside (`setAsInsidePortal`, in call order).
+    /// inside (`setAsInsidePortal`, in call order). In the end, an end portal shows a player
+    /// that never saw them the credits instead (`EndPortalBlock.entityInside`), which takes
+    /// the player out of the level.
     pub(in crate::game) fn mark_player_portals(
         &mut self,
         connection: ConnectionId,
         portals: &[(PortalKind, BlockPos)],
     ) {
+        let in_end = self.world.level == LevelId::END;
+        for &(kind, pos) in portals {
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            if player.body_removed() {
+                // `canUsePortal`: a removed player is not alive.
+                return;
+            }
+            if in_end && kind == PortalKind::End && !player.seen_credits() {
+                self.show_end_credits(connection);
+                continue;
+            }
+            let (cooldown, process) = player.portal_state();
+            set_as_inside_portal(cooldown, process, kind, pos, PLAYER_DELAY);
+        }
+    }
+
+    /// `ServerPlayer.showEndCredits` (M12 Q3): the player leaves its level
+    /// (`removePlayerImmediately`) and, the first time, gets `game_event` 4 (`WIN_GAME`) and
+    /// remembers it saw the credits. It waits outside every level until the client asks to
+    /// respawn (`client_command` `PERFORM_RESPAWN`, `game::player::respawn`).
+    fn show_end_credits(&mut self, connection: ConnectionId) {
+        self.leave_level(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let (cooldown, process) = player.portal_state();
-        for &(kind, pos) in portals {
-            set_as_inside_portal(cooldown, process, kind, pos, PLAYER_DELAY);
+        if !player.won_game() {
+            player.start_credits();
         }
     }
 

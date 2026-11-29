@@ -65,10 +65,10 @@ const PLAYER_HEIGHT: f64 = 1.8;
 const MAX_DEATH_EXPERIENCE: i32 = 100;
 
 impl Player {
-    /// The dead body was removed (`isRemoved` of a dead player): out of every tracker until
-    /// the respawn, and no living tick runs.
+    /// The dead body was removed (`isRemoved` of a dead player), or the player watches the
+    /// end credits (M12 Q3): out of every tracker until the respawn, and no living tick runs.
     pub(in crate::game) fn body_removed(&self) -> bool {
-        self.living.dead && self.living.death_time >= 20
+        (self.living.dead && self.living.death_time >= 20) || self.won_game
     }
 
     /// `isDeadOrDying`.

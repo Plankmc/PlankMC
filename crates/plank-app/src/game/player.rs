@@ -62,6 +62,8 @@ pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransitio
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// `game_event` `WIN_GAME`: the client shows the end credits.
+const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
 const MIN_VIEW_DISTANCE: u8 = 2;
 
@@ -88,6 +90,11 @@ pub(crate) struct Player {
     portal_cooldown: i32,
     /// The portal the player is in (`portalProcess`, M12 Q2; not saved).
     portal: Option<plank_game::fire::portal::process::PortalProcess>,
+    /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
+    seen_credits: bool,
+    /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
+    /// until the client asks to respawn.
+    won_game: bool,
     /// Whether the player was placed at the spawn with full health (D12); the save then
     /// writes `Health 20f` and `DeathTime 0s`.
     health_reset: bool,
@@ -192,6 +199,12 @@ impl Player {
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
             portal: None,
+            seen_credits: spawn
+                .raw
+                .as_deref()
+                .and_then(|raw| raw.boolean("seenCredits"))
+                .unwrap_or(false),
+            won_game: false,
             health_reset: spawn.health_reset,
             persistence: spawn.persistence,
             raw: spawn.raw,
@@ -301,6 +314,26 @@ impl Player {
         (&mut self.portal_cooldown, &mut self.portal)
     }
 
+    /// Whether the player saw the end credits (`seenCredits`, M12 Q3).
+    pub(in crate::game) fn seen_credits(&self) -> bool {
+        self.seen_credits
+    }
+
+    /// Whether the player is watching the end credits (`wonGame`, M12 Q3).
+    pub(in crate::game) fn won_game(&self) -> bool {
+        self.won_game
+    }
+
+    /// `showEndCredits`' first time: `wonGame`, `game_event` 4 and `seenCredits`.
+    pub(in crate::game) fn start_credits(&mut self) {
+        self.won_game = true;
+        self.send(&plank_protocol::packets::play::GameEvent {
+            event: WIN_GAME,
+            param: 0.0,
+        });
+        self.seen_credits = true;
+    }
+
     /// Whether the player is changing level (`isChangingDimension`, M12 Q3).
     pub(in crate::game) fn is_changing_level(&self) -> bool {
         self.movement.changing_level
@@ -337,10 +370,12 @@ impl Player {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
         }
-        // M12 Q2: the portal cooldown (`PortalCooldown`) is the player's own.
+        // M12 Q2: the portal cooldown (`PortalCooldown`) is the player's own; M12 Q3: so is
+        // `seenCredits`.
         let raw = self.living_save_raw().map(|raw| {
             let mut doc = Arc::unwrap_or_clone(raw);
             doc.insert("PortalCooldown", self.portal_cooldown);
+            doc.insert("seenCredits", self.seen_credits);
             Arc::new(doc)
         });
         Some(PlayerSave {
