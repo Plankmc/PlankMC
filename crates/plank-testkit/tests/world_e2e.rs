@@ -235,9 +235,9 @@ fn a_level_dat_from_an_older_version_is_refused_untouched() {
 }
 
 #[test]
-fn an_unsupported_level_type_creates_a_flat_world_with_a_warning() {
+fn an_unknown_level_type_creates_a_normal_world_with_a_warning() {
     let mut normal = config(0);
-    normal.level_type = "minecraft:amplified".to_owned();
+    normal.level_type = "minecraft:no_such_preset".to_owned();
 
     let (world, logs) = capture(|| {
         start_plank_in(
@@ -251,15 +251,15 @@ fn an_unsupported_level_type_creates_a_flat_world_with_a_warning() {
     });
     assert!(
         logs.contains(
-            "level-type=minecraft:amplified is not supported yet; creating a superflat world"
+            "Failed to parse level-type minecraft:no_such_preset, defaulting to minecraft:normal"
         ),
         "{logs}"
     );
     assert!(
-        logs.contains("Created a new world \"world\" (seed 1234567890, superflat)"),
+        logs.contains("Created a new world \"world\" (seed 1234567890, noise overworld)"),
         "{logs}"
     );
-    assert_eq!(stored_generator_type(world.path()), "minecraft:flat");
+    assert_eq!(stored_generator_type(world.path()), "minecraft:noise");
 
     // The level type only matters when a world is created: reopening it does not warn.
     let (_, logs) = capture(|| {
@@ -267,7 +267,7 @@ fn an_unsupported_level_type_creates_a_flat_world_with_a_warning() {
             .unwrap()
             .shutdown()
     });
-    assert!(!logs.contains("is not supported yet"), "{logs}");
+    assert!(!logs.contains("Failed to parse level-type"), "{logs}");
     assert!(!logs.contains("Created a new world"), "{logs}");
 }
 
