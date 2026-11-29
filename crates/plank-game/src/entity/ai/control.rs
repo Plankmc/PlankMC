@@ -1,46 +1,396 @@
-//! The mob controls (M11a design §3.3 GS, A4): move, look, jump and body rotation.
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: GS fills the bodies and drops this allow"
-)]
+//! The mob controls (M11a design §3.3 GS, A4): move, look, jump and body rotation, plus the
+//! rotation helpers they share (`Mth.wrapDegrees`, `degreesDifference`, `rotateIfNecessary`,
+//! `Control.rotateTowards`, `MoveControl.rotlerp`).
+//!
+//! Each control keeps vanilla's fields. The math runs on plain values (the `*_step`
+//! functions and the helpers) so it is testable without a level; the `tick` methods read and
+//! write the mob through [`MobCtx`].
+
+use std::borrow::Cow;
+
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
 
 use super::Navigator;
+use crate::attribute::definitions::names;
 use crate::entity::EntityRef;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::state::MobBody;
+use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
+use crate::interaction::place_context::{mth_cos, mth_sin};
+
+/// `MoveControl.MIN_SPEED_SQR` (a float constant compared as a double).
+const MIN_SPEED_SQR: f32 = 2.500_000_3e-7;
+/// `Mob.getMaxHeadXRot()` (no reference mob overrides it).
+pub const DEFAULT_MAX_HEAD_X_ROT: f32 = 40.0;
+/// `Mob.getHeadRotSpeed()` (no reference mob overrides it).
+pub const DEFAULT_HEAD_ROT_SPEED: f32 = 10.0;
+/// `minecraft:step_height` (`LivingEntity.maxUpStep`).
+const STEP_HEIGHT: &str = "minecraft:step_height";
+/// `(float) Math.PI`, as the controls' degree conversions use it.
+const PI_F32: f32 = std::f32::consts::PI;
+/// The look offsets below which an axis is left alone (`1.0E-5F`).
+const LOOK_EPSILON: f32 = 1.0e-5;
+
+/// `Mth.wrapDegrees(float)`: into `[-180, 180)`.
+pub fn wrap_degrees(angle: f32) -> f32 {
+    let mut normalized = angle % 360.0;
+    if normalized >= 180.0 {
+        normalized -= 360.0;
+    }
+    if normalized < -180.0 {
+        normalized += 360.0;
+    }
+    normalized
+}
+
+/// `Mth.floor(double)`.
+fn floor(value: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation)] // vanilla's (int) cast
+    let truncated = value as i32;
+    if value < f64::from(truncated) {
+        truncated - 1
+    } else {
+        truncated
+    }
+}
+
+/// `Mth.clamp(float)`.
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min { min } else { value.min(max) }
+}
+
+/// `Mth.degreesDifference(from, to)`: the wrapped `to - from`.
+pub fn degrees_difference(from: f32, to: f32) -> f32 {
+    wrap_degrees(to - from)
+}
+
+/// `Mth.rotateIfNecessary(base, target, max)`: `base` pulled to within `max` of `target`.
+pub fn rotate_if_necessary(base: f32, target: f32, max: f32) -> f32 {
+    let delta = clamp(degrees_difference(base, target), -max, max);
+    target - delta
+}
+
+/// `Control.rotateTowards(from, to, maxRot)`: at most `max` toward `to` (the result is not
+/// wrapped).
+pub fn rotate_towards(from: f32, to: f32, max: f32) -> f32 {
+    from + clamp(degrees_difference(from, to), -max, max)
+}
+
+/// `MoveControl.rotlerp(a, b, max)`: at most `max` toward `b`, the result wrapped into
+/// `[0, 360]`.
+pub fn rotlerp(a: f32, b: f32, max: f32) -> f32 {
+    let diff = clamp(wrap_degrees(b - a), -max, max);
+    let result = a + diff;
+    if result < 0.0 {
+        result + 360.0
+    } else if result > 360.0 {
+        result - 360.0
+    } else {
+        result
+    }
+}
+
+/// `Mob.clampHeadRotationToBody()` (the armadillo calls it directly): the head pulled to
+/// within `limit` of the body.
+pub fn clamp_head_rotation_to_body(body: &mut MobBody, limit: f32) {
+    let head = body.head_yaw;
+    let delta = wrap_degrees(body.body_yaw - head);
+    let target = clamp(delta, -limit, limit);
+    body.head_yaw = head + delta - target;
+}
+
+/// The yaw that faces `(dx, dz)` (`atan2(dz, dx)` in degrees minus 90, with vanilla's table
+/// `Mth.atan2`).
+fn yaw_toward(dx: f64, dz: f64) -> f32 {
+    #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
+    let degrees = (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(PI_F32)) as f32;
+    degrees - 90.0
+}
+
+/// `MoveControl.Operation`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MoveOperation {
+    /// `WAIT`.
+    #[default]
+    Wait,
+    /// `MOVE_TO`.
+    MoveTo,
+    /// `STRAFE`.
+    Strafe,
+    /// `JUMPING`.
+    Jumping,
+}
 
 /// `MoveControl`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct MoveControl {}
+pub struct MoveControl {
+    /// `wantedX`, `wantedY`, `wantedZ`.
+    pub wanted: Vec3,
+    /// `speedModifier`.
+    pub speed_modifier: f64,
+    /// `strafeForwards`.
+    pub strafe_forwards: f32,
+    /// `strafeRight`.
+    pub strafe_right: f32,
+    /// `operation`.
+    pub operation: MoveOperation,
+}
+
+/// What [`MoveControl::tick`] reads of the mob, as plain values ([`MoveControl::step`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveInput {
+    /// Feet position.
+    pub pos: Vec3,
+    /// `getYRot()`.
+    pub yaw: f32,
+    /// `MOVEMENT_SPEED`.
+    pub movement_speed: f64,
+    /// `maxUpStep()`.
+    pub max_up_step: f32,
+    /// `getBbWidth()`.
+    pub width: f32,
+    /// `onGround()`.
+    pub on_ground: bool,
+    /// `isInLiquid() && isAffectedByFluids()`.
+    pub in_liquid: bool,
+    /// The top of the collision shape at the mob's block (absolute y) when the shape is not
+    /// empty and the block is neither a door nor a fence; `None` otherwise.
+    pub obstacle_top: Option<f64>,
+}
+
+/// What [`MoveControl::step`] asks of the mob.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveOutput {
+    /// A new yaw (`setYRot`).
+    pub yaw: Option<f32>,
+    /// A new speed (`setSpeed`, which also sets `zza` for a mob).
+    pub speed: Option<f32>,
+    /// A new `zza`, applied after the speed.
+    pub zza: Option<f32>,
+    /// A new `xxa`.
+    pub xxa: Option<f32>,
+    /// `jumpControl.jump()`.
+    pub jump: bool,
+    /// For STRAFE: the evaluator's cell the strafe would enter, asked as walkable.
+    pub strafe_cell: Option<BlockPos>,
+}
 
 impl MoveControl {
-    /// `setWantedPosition(x, y, z, speed)`.
-    pub fn set_wanted_position(&mut self, x: f64, y: f64, z: f64, speed: f64) {}
+    /// `hasWanted()`.
+    pub fn has_wanted(&self) -> bool {
+        self.operation == MoveOperation::MoveTo
+    }
 
-    /// `strafe(forward, right)`.
-    pub fn strafe(&mut self, forward: f32, right: f32) {}
+    /// `setWantedPosition(x, y, z, speed)`: `MOVE_TO` unless `JUMPING`.
+    pub fn set_wanted_position(&mut self, x: f64, y: f64, z: f64, speed: f64) {
+        self.wanted = Vec3::new(x, y, z);
+        self.speed_modifier = speed;
+        if self.operation != MoveOperation::Jumping {
+            self.operation = MoveOperation::MoveTo;
+        }
+    }
 
-    /// `tick`.
-    pub fn tick(&mut self, mob: &mut MobCtx<'_>, nav: &mut dyn Navigator) {}
+    /// `strafe(forward, right)`: STRAFE at speed modifier 0.25.
+    pub fn strafe(&mut self, forward: f32, right: f32) {
+        self.operation = MoveOperation::Strafe;
+        self.strafe_forwards = forward;
+        self.strafe_right = right;
+        self.speed_modifier = 0.25;
+    }
+
+    /// `setWait()`.
+    pub fn set_wait(&mut self) {
+        self.operation = MoveOperation::Wait;
+    }
+
+    /// `tick` on the mob: reads it, runs [`MoveControl::step`], writes the result back. A
+    /// jump goes to `jump` (`jumpControl.jump()`).
+    pub fn tick(&mut self, mob: &mut MobCtx<'_>, nav: &mut dyn Navigator, jump: &mut JumpControl) {
+        let base = mob.base();
+        let pos = base.pos;
+        let block = BlockPos::new(floor(pos.x), floor(pos.y), floor(pos.z));
+        let input = MoveInput {
+            pos,
+            yaw: base.yaw,
+            movement_speed: mob.attribute(names::MOVEMENT_SPEED),
+            #[allow(clippy::cast_possible_truncation)] // a float attribute in vanilla
+            max_up_step: mob.attribute(STEP_HEIGHT) as f32,
+            width: base.width,
+            on_ground: base.on_ground,
+            in_liquid: base.physics.in_water || in_lava(mob, block),
+            obstacle_top: if self.operation == MoveOperation::MoveTo {
+                obstacle_top(mob, block)
+            } else {
+                None
+            },
+        };
+        let out = self.step(&input, &mut |cell| {
+            nav.walkable_at(mob, cell.x, cell.y, cell.z)
+        });
+        if let Some(yaw) = out.yaw {
+            mob.base_mut().yaw = yaw;
+        }
+        let body = &mut mob.mob_mut().mob.body;
+        if let Some(speed) = out.speed {
+            body.speed = speed;
+            body.zza = speed;
+        }
+        if let Some(zza) = out.zza {
+            body.zza = zza;
+        }
+        if let Some(xxa) = out.xxa {
+            body.xxa = xxa;
+        }
+        if out.jump {
+            jump.jump();
+        }
+    }
+
+    /// The tick on plain values. `walkable` answers whether the evaluator finds a cell
+    /// `WALKABLE` (STRAFE only).
+    pub fn step(
+        &mut self,
+        input: &MoveInput,
+        walkable: &mut dyn FnMut(BlockPos) -> bool,
+    ) -> MoveOutput {
+        let mut out = MoveOutput::default();
+        match self.operation {
+            MoveOperation::Strafe => {
+                #[allow(clippy::cast_possible_truncation)] // vanilla's float math
+                let speed = input.movement_speed as f32;
+                #[allow(clippy::cast_possible_truncation)]
+                let modified = self.speed_modifier as f32 * speed;
+                let mut xa = self.strafe_forwards;
+                let mut za = self.strafe_right;
+                let mut dist = (xa * xa + za * za).sqrt();
+                if dist < 1.0 {
+                    dist = 1.0;
+                }
+                dist = modified / dist;
+                xa *= dist;
+                za *= dist;
+                let radians = input.yaw * (PI_F32 / 180.0);
+                let sin = mth_sin(f64::from(radians));
+                let cos = mth_cos(f64::from(radians));
+                let dx = xa * cos - za * sin;
+                let dz = za * cos + xa * sin;
+                let cell = BlockPos::new(
+                    floor(input.pos.x + f64::from(dx)),
+                    floor(input.pos.y),
+                    floor(input.pos.z + f64::from(dz)),
+                );
+                out.strafe_cell = Some(cell);
+                if !walkable(cell) {
+                    self.strafe_forwards = 1.0;
+                    self.strafe_right = 0.0;
+                }
+                out.speed = Some(modified);
+                out.zza = Some(self.strafe_forwards);
+                out.xxa = Some(self.strafe_right);
+                self.operation = MoveOperation::Wait;
+            }
+            MoveOperation::MoveTo => {
+                self.operation = MoveOperation::Wait;
+                let xd = self.wanted.x - input.pos.x;
+                let zd = self.wanted.z - input.pos.z;
+                let yd = self.wanted.y - input.pos.y;
+                let dd = xd * xd + yd * yd + zd * zd;
+                if dd < f64::from(MIN_SPEED_SQR) {
+                    out.zza = Some(0.0);
+                    return out;
+                }
+                out.yaw = Some(rotlerp(input.yaw, yaw_toward(xd, zd), 90.0));
+                #[allow(clippy::cast_possible_truncation)]
+                let speed = (self.speed_modifier * input.movement_speed) as f32;
+                out.speed = Some(speed);
+                let step_up = yd > f64::from(input.max_up_step)
+                    && xd * xd + zd * zd < f64::from(input.width.max(1.0));
+                let blocked = input.obstacle_top.is_some_and(|top| input.pos.y < top);
+                if step_up || blocked {
+                    out.jump = true;
+                    self.operation = MoveOperation::Jumping;
+                }
+            }
+            MoveOperation::Jumping => {
+                #[allow(clippy::cast_possible_truncation)]
+                let speed = (self.speed_modifier * input.movement_speed) as f32;
+                out.speed = Some(speed);
+                if input.on_ground || input.in_liquid {
+                    self.operation = MoveOperation::Wait;
+                }
+            }
+            MoveOperation::Wait => out.zza = Some(0.0),
+        }
+        out
+    }
+}
+
+/// The top (absolute y) of the collision shape at `pos` when it is not empty and the block
+/// is not in `#doors` or `#fences` (`MoveControl`'s step-up jump).
+fn obstacle_top(mob: &MobCtx<'_>, pos: BlockPos) -> Option<f64> {
+    let state = mob.world.state(pos);
+    let shape: Cow<'static, [Aabb]> =
+        collision_shape_for(&*mob.world, state, pos, &CollisionContext::empty());
+    if shape.is_empty()
+        || crate::blocks::families::state::in_tag(state, "minecraft:doors")
+        || crate::blocks::families::state::in_tag(state, "minecraft:fences")
+    {
+        return None;
+    }
+    let top = shape
+        .iter()
+        .map(|aabb| aabb[4])
+        .fold(f64::NEG_INFINITY, f64::max);
+    Some(top + f64::from(pos.y))
+}
+
+/// Whether the mob's block holds lava (`isInLava`, approximated by the feet block's fluid).
+fn in_lava(mob: &MobCtx<'_>, pos: BlockPos) -> bool {
+    let state = mob.world.state(pos);
+    plank_data::blocks::block_of_state(state).is_some_and(|block| block.name == "minecraft:lava")
 }
 
 /// `LookControl`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct LookControl {}
+pub struct LookControl {
+    /// `yMaxRotSpeed`.
+    pub y_max_rot_speed: f32,
+    /// `xMaxRotAngle`.
+    pub x_max_rot_angle: f32,
+    /// `lookAtCooldown`.
+    pub look_at_cooldown: i32,
+    /// `wantedX`, `wantedY`, `wantedZ`.
+    pub wanted: Vec3,
+}
+
+/// The rotations [`LookControl::step`] works on.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LookRotations {
+    /// `xRot` (pitch).
+    pub pitch: f32,
+    /// `yHeadRot`.
+    pub head_yaw: f32,
+    /// `yBodyRot`.
+    pub body_yaw: f32,
+}
 
 impl LookControl {
-    /// `setLookAt(x, y, z, yMax, xMax)`.
-    pub fn set_look_at(&mut self, x: f64, y: f64, z: f64, y_max: f32, x_max: f32) {}
+    /// `setLookAt(x, y, z, yMax, xMax)`: cooldown 2.
+    pub fn set_look_at(&mut self, x: f64, y: f64, z: f64, y_max: f32, x_max: f32) {
+        self.wanted = Vec3::new(x, y, z);
+        self.y_max_rot_speed = y_max;
+        self.x_max_rot_angle = x_max;
+        self.look_at_cooldown = 2;
+    }
 
-    /// `setLookAt(entity, yMax, xMax)`.
+    /// `setLookAt(x, y, z)`: the mob's head speeds (10 and 40 for every reference mob).
+    pub fn set_look_at_default(&mut self, x: f64, y: f64, z: f64) {
+        self.set_look_at(x, y, z, DEFAULT_HEAD_ROT_SPEED, DEFAULT_MAX_HEAD_X_ROT);
+    }
+
+    /// `setLookAt(entity, yMax, xMax)`: the entity's x, eye y and z. Nothing happens when the
+    /// entity is unknown.
     pub fn set_look_at_entity(
         &mut self,
         mob: &MobCtx<'_>,
@@ -48,29 +398,152 @@ impl LookControl {
         y_max: f32,
         x_max: f32,
     ) {
+        if let Some(facts) = mob.living(target) {
+            self.set_look_at(facts.pos.x, facts.eye_pos.y, facts.pos.z, y_max, x_max);
+        }
     }
 
-    /// `tick`.
-    pub fn tick(&mut self, mob: &mut MobCtx<'_>) {}
+    /// `isLookingAtTarget()`.
+    pub fn is_looking_at_target(&self) -> bool {
+        self.look_at_cooldown > 0
+    }
+
+    /// `tick` on the mob: `nav_done` is `navigation.isDone()`.
+    pub fn tick(&mut self, mob: &mut MobCtx<'_>, nav_done: bool) {
+        let max_head_y_rot = crate::entity::mob::kinds::max_head_yaw(mob.mob());
+        let pos = mob.base().pos;
+        let eye_y = mob.eye_pos().y;
+        let body = mob.mob().mob.body;
+        let mut rotations = LookRotations {
+            pitch: mob.base().pitch,
+            head_yaw: body.head_yaw,
+            body_yaw: body.body_yaw,
+        };
+        self.step(&mut rotations, pos, eye_y, nav_done, max_head_y_rot);
+        mob.base_mut().pitch = rotations.pitch;
+        mob.mob_mut().mob.body.head_yaw = rotations.head_yaw;
+    }
+
+    /// The tick on plain values: `pos` is the mob's feet, `eye_y` its eye height in the
+    /// level, `max_head_y_rot` its `getMaxHeadYRot()`.
+    pub fn step(
+        &mut self,
+        rot: &mut LookRotations,
+        pos: Vec3,
+        eye_y: f64,
+        nav_done: bool,
+        max_head_y_rot: f32,
+    ) {
+        // `resetXRotOnTick` is true for every reference mob.
+        rot.pitch = 0.0;
+        if self.look_at_cooldown > 0 {
+            self.look_at_cooldown -= 1;
+            if let Some(yaw) = self.wanted_yaw(pos) {
+                rot.head_yaw = rotate_towards(rot.head_yaw, yaw, self.y_max_rot_speed);
+            }
+            if let Some(pitch) = self.wanted_pitch(pos, eye_y) {
+                rot.pitch = rotate_towards(rot.pitch, pitch, self.x_max_rot_angle);
+            }
+        } else {
+            rot.head_yaw = rotate_towards(rot.head_yaw, rot.body_yaw, 10.0);
+        }
+        if !nav_done {
+            rot.head_yaw = rotate_if_necessary(rot.head_yaw, rot.body_yaw, max_head_y_rot);
+        }
+    }
+
+    /// `getYRotD()`.
+    fn wanted_yaw(&self, pos: Vec3) -> Option<f32> {
+        let xd = self.wanted.x - pos.x;
+        let zd = self.wanted.z - pos.z;
+        let epsilon = f64::from(LOOK_EPSILON);
+        (zd.abs() > epsilon || xd.abs() > epsilon).then(|| yaw_toward(xd, zd))
+    }
+
+    /// `getXRotD()`.
+    fn wanted_pitch(&self, pos: Vec3, eye_y: f64) -> Option<f32> {
+        let xd = self.wanted.x - pos.x;
+        let yd = self.wanted.y - eye_y;
+        let zd = self.wanted.z - pos.z;
+        let sd = (xd * xd + zd * zd).sqrt();
+        let epsilon = f64::from(LOOK_EPSILON);
+        (yd.abs() > epsilon || sd.abs() > epsilon).then(|| {
+            #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
+            let pitch = (-(crate::util::mth::atan2(yd, sd) * 180.0 / f64::from(PI_F32))) as f32;
+            pitch
+        })
+    }
 }
 
 /// `JumpControl`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct JumpControl {}
+pub struct JumpControl {
+    /// `jump`.
+    pub jump: bool,
+}
 
 impl JumpControl {
-    /// `jump`.
-    pub fn jump(&mut self) {}
+    /// `jump()`.
+    pub fn jump(&mut self) {
+        self.jump = true;
+    }
 
-    /// `tick`.
-    pub fn tick(&mut self, mob: &mut MobCtx<'_>) {}
+    /// `tick`: `setJumping(jump)`, then the flag clears.
+    pub fn tick(&mut self, mob: &mut MobCtx<'_>) {
+        let jump = self.step();
+        mob.mob_mut().mob.body.jumping = jump;
+    }
+
+    /// The tick on plain values: what `setJumping` gets.
+    pub fn step(&mut self) -> bool {
+        std::mem::take(&mut self.jump)
+    }
 }
 
 /// `BodyRotationControl`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BodyRotationControl {}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BodyRotationControl {
+    /// `headStableTime`.
+    pub head_stable_time: i32,
+    /// `lastStableYHeadRot`.
+    pub last_stable_head_yaw: f32,
+}
 
 impl BodyRotationControl {
-    /// `clientTick` on the server: the body follows the head or the movement.
-    pub fn tick(&mut self, body: &mut MobBody, moved: bool) {}
+    /// `clientTick` on the server: the body follows the movement, or the head after it has
+    /// been still for 10 ticks. `yaw` is `getYRot()`, `moved` whether the horizontal
+    /// displacement since the last tick is above `MIN_SPEED_SQR` ([`body_moved`]), and
+    /// `max_head_y_rot` the mob's `getMaxHeadYRot()`. No mob carries a mob passenger in M11a.
+    pub fn tick(&mut self, body: &mut MobBody, yaw: f32, moved: bool, max_head_y_rot: f32) {
+        if moved {
+            body.body_yaw = yaw;
+            body.head_yaw = rotate_if_necessary(body.head_yaw, body.body_yaw, max_head_y_rot);
+            self.last_stable_head_yaw = body.head_yaw;
+            self.head_stable_time = 0;
+        } else if (body.head_yaw - self.last_stable_head_yaw).abs() > 15.0 {
+            self.head_stable_time = 0;
+            self.last_stable_head_yaw = body.head_yaw;
+            body.body_yaw = rotate_if_necessary(body.body_yaw, body.head_yaw, max_head_y_rot);
+        } else {
+            self.head_stable_time += 1;
+            if self.head_stable_time > 10 {
+                #[allow(clippy::cast_precision_loss)] // small tick counts
+                let since = (self.head_stable_time - 10) as f32;
+                let fraction = clamp(since / 10.0, 0.0, 1.0);
+                let remaining = max_head_y_rot * (1.0 - fraction);
+                body.body_yaw = rotate_if_necessary(body.body_yaw, body.head_yaw, remaining);
+            }
+        }
+    }
 }
+
+/// `BodyRotationControl.isMoving()`: the horizontal displacement from `old` to `pos` squared
+/// is above `MIN_SPEED_SQR`.
+pub fn body_moved(old: Vec3, pos: Vec3) -> bool {
+    let xd = pos.x - old.x;
+    let zd = pos.z - old.z;
+    xd * xd + zd * zd > f64::from(MIN_SPEED_SQR)
+}
+
+#[cfg(test)]
+mod tests;

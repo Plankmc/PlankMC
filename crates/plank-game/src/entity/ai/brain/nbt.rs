@@ -1,27 +1,98 @@
-//! The brain codec (M11a design §3.4 BR): `Brain:{memories:{...}}` in memory order.
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: BR fills the bodies and drops this allow"
-)]
+//! The brain codec (M11a design §3.4 BR, A6.7): `Brain:{memories:{<key>:{value:...,
+//! ttl:<long>}}}`.
+//!
+//! Writing: every memory with a value and a codec, keyed `minecraft:<name>`, in registry
+//! order (design D15; vanilla's order is a hash order, so suites compare the keys as a set),
+//! with `ttl` only for an expiring value. A goal mob writes `{memories:{}}`.
+//!
+//! Reading: an unknown key, a memory without a codec, a missing `value` or a value its codec
+//! refuses fails the whole read and leaves the brain as it was. Otherwise every value goes
+//! through the normal setter: unregistered memories are dropped, the time to live is kept. A
+//! malformed `ttl` reads as none (vanilla's lenient field).
 
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 
 use super::Brain;
+use super::memory::{MemoryCodec, MemoryId, MemoryValue};
 
 /// The `Brain` compound of `brain` (`None`, a goal mob: `{memories:{}}`).
 pub fn encode(brain: Option<&Brain>) -> Compound {
-    Compound::new()
+    let mut memories = Compound::new();
+    if let Some(brain) = brain {
+        for (memory, value, ttl) in brain.memories.iter() {
+            let Some(tag) = encode_value(memory.codec(), value) else {
+                continue;
+            };
+            let mut entry = Compound::new();
+            entry.insert("value", tag);
+            if let Some(ttl) = ttl {
+                entry.insert("ttl", Tag::Long(ttl));
+            }
+            memories.insert(format!("minecraft:{}", memory.name()), entry);
+        }
+    }
+    Compound::new().with("memories", memories)
 }
 
-/// Reads the `Brain` compound `nbt` into `brain`; whether it was read.
+/// The tag of `value` under `codec`; `None` when it is not saved.
+fn encode_value(codec: MemoryCodec, value: &MemoryValue) -> Option<Tag> {
+    Some(match (codec, value) {
+        (MemoryCodec::Bool, MemoryValue::Bool(v)) => Tag::from(*v),
+        (MemoryCodec::Int, MemoryValue::Int(v)) => Tag::Int(*v),
+        (MemoryCodec::Long, MemoryValue::Long(v)) => Tag::Long(*v),
+        (MemoryCodec::Unit, _) => Tag::Compound(Compound::new()),
+        _ => return None,
+    })
+}
+
+/// Reads the `Brain` compound `nbt` into `brain`; whether it was read (on `false` the brain
+/// is unchanged).
 pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
-    false
+    let Some(memories) = nbt.compound("memories") else {
+        return false;
+    };
+    let mut values = Vec::with_capacity(memories.len());
+    for (key, tag) in memories.iter() {
+        let Some(memory) = MemoryId::from_key(key) else {
+            return false;
+        };
+        let Some(entry) = tag.as_compound() else {
+            return false;
+        };
+        let Some(value) = entry.get("value") else {
+            return false;
+        };
+        let value = match memory.codec() {
+            MemoryCodec::Transient => return false,
+            MemoryCodec::Bool => match value.to_bool() {
+                Some(v) => Some(MemoryValue::Bool(v)),
+                None => return false,
+            },
+            MemoryCodec::Int => match value.to_int() {
+                Some(v) => Some(MemoryValue::Int(v)),
+                None => return false,
+            },
+            MemoryCodec::Long => match value.to_long() {
+                Some(v) => Some(MemoryValue::Long(v)),
+                None => return false,
+            },
+            MemoryCodec::Unit => match value {
+                Tag::Compound(_) => Some(MemoryValue::Bool(true)),
+                _ => return false,
+            },
+            MemoryCodec::Other => None,
+        };
+        let ttl = entry.get("ttl").and_then(Tag::to_long);
+        values.push((memory, value, ttl));
+    }
+    for (memory, value, ttl) in values {
+        let Some(value) = value else {
+            continue;
+        };
+        match ttl {
+            Some(ttl) => brain.memories.set_with_expiry(memory, value, ttl),
+            None => brain.memories.set(memory, value),
+        }
+    }
+    true
 }
