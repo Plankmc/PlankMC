@@ -22,7 +22,7 @@ use super::{EvalFlags, NodeEvaluator};
 use crate::blocks::families::state::name;
 use crate::entity::ai::path::context::{PathMob, PathfindingContext};
 use crate::entity::ai::path::node::{NodeArena, NodeId, Target};
-use crate::entity::ai::path::types::{PathType, raw_path_type};
+use crate::entity::ai::path::types::PathType;
 use crate::util::java_random::JavaRandom;
 
 /// An offset and the indices of the earlier neighbours it cuts through.
@@ -154,11 +154,6 @@ impl FlyNodeEvaluator {
     }
 }
 
-/// The raw type of a cell (`PathfindingContext.getPathTypeFromState`).
-fn raw(cx: &PathfindingContext<'_>, x: i32, y: i32, z: i32) -> PathType {
-    raw_path_type(cx.world, BlockPos::new(x, y, z))
-}
-
 /// The fly rule for an open cell from the raw type below it: `None` keeps the cell's own
 /// type (a fence under the mob's own position).
 pub(crate) fn open_over(below: PathType, below_is_mob_pos: bool) -> Option<PathType> {
@@ -174,9 +169,9 @@ pub(crate) fn open_over(below: PathType, below_is_mob_pos: bool) -> Option<PathT
 
 /// `FlyNodeEvaluator.getPathType(context, x, y, z)`.
 pub(crate) fn fly_path_type(cx: &mut PathfindingContext<'_>, x: i32, y: i32, z: i32) -> PathType {
-    let mut ty = raw(cx, x, y, z);
-    if ty == PathType::Open && y > cx.world.min_y() {
-        let below = raw(cx, x, y - 1, z);
+    let mut ty = cx.raw(x, y, z);
+    if ty == PathType::Open && y > cx.min_y() {
+        let below = cx.raw(x, y - 1, z);
         if let Some(t) = open_over(below, BlockPos::new(x, y - 1, z) == cx.mob_pos) {
             ty = t;
         }
@@ -355,7 +350,6 @@ impl NodeEvaluator for FlyNodeEvaluator {
 mod tests {
     use plank_types::Vec3;
 
-    use super::super::Evaluator;
     use super::super::swim::testkit::{self, fill, mob, st};
     use super::*;
     use crate::world::memory::MemoryWorld;
@@ -465,9 +459,6 @@ mod tests {
 
     #[test]
     fn path_type_over_ground_and_air() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 63, 0), (8, 63, 8), st("stone"));
         world.put(BlockPos::new(6, 63, 6), st("magma_block"));
@@ -488,9 +479,6 @@ mod tests {
 
     #[test]
     fn neighbours_in_vanilla_order_in_open_air() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let world = MemoryWorld::new();
         let mut m = parrot_at(5.5, 80.0, 5.5);
         let mut eval = FlyNodeEvaluator::new();
@@ -513,9 +501,6 @@ mod tests {
 
     #[test]
     fn walkable_adds_one_per_evaluation_and_walls_cut_corners() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 63, 0), (10, 63, 10), st("stone"));
         // A wall east of the centre at y 64..65.
@@ -548,9 +533,6 @@ mod tests {
 
     #[test]
     fn start_in_water_climbs_to_the_surface() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 60, 0), (4, 63, 4), st("water"));
         let mut m = parrot_at(2.5, 61.2, 2.5);
@@ -567,35 +549,10 @@ mod tests {
         });
     }
 
-    /// Golden: the parrot columns of every `B` line (needs PF's raw types and box rule).
-    #[test]
-    fn golden_pathtype_states() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_b_lines(&["parrot"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["parrot"]).0);
-        testkit::check_lines("path_fly.digest", "pathtype:B", &ours, oracle.as_deref());
-    }
-
-    /// Golden: the parrot columns of every `C` line.
-    #[test]
-    fn golden_pathtype_context() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_c_lines(&["parrot"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["parrot"]).1);
-        testkit::check_lines("path_fly.digest", "pathtype:C", &ours, oracle.as_deref());
-    }
-
-    /// Finder-level golden: every fly-evaluator case of the PE fixtures (needs PF's finder).
+    /// Path golden: every case of `fly.fx` (`P`, `O` and `Q` lines).
     #[test]
     fn golden_path_fly() {
-        testkit::path_golden("path_fly.digest", |e| matches!(e, Evaluator::Fly(_)));
+        let n = testkit::path_golden("fly_", include_str!("../../testdata/path_fly.digest"));
+        assert_eq!(n, 36);
     }
 }

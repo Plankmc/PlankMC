@@ -19,18 +19,8 @@ use super::walk::WalkNodeEvaluator;
 use super::{EvalFlags, NodeEvaluator};
 use crate::entity::ai::path::context::{PathMob, PathfindingContext};
 use crate::entity::ai::path::node::{NodeArena, NodeId, Target};
-use crate::entity::ai::path::types::{PathType, raw_path_type};
+use crate::entity::ai::path::types::PathType;
 use crate::util::java_random::JavaRandom;
-
-/// The six faces in `Direction.values()` order: down, up, north, south, west, east.
-const FACES: [(i32, i32, i32); 6] = [
-    (0, -1, 0),
-    (0, 1, 0),
-    (0, 0, -1),
-    (0, 0, 1),
-    (-1, 0, 0),
-    (1, 0, 0),
-];
 
 /// `AmphibiousNodeEvaluator`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -57,7 +47,8 @@ impl AmphibiousNodeEvaluator {
         }
     }
 
-    /// The walk evaluator's `getCachedPathType`, with this evaluator's cell rule.
+    /// The walk evaluator's `getCachedPathType` (its amphibious mode applies this evaluator's
+    /// cell rule).
     fn cached_type(
         &mut self,
         cx: &mut PathfindingContext<'_>,
@@ -66,73 +57,24 @@ impl AmphibiousNodeEvaluator {
         y: i32,
         z: i32,
     ) -> PathType {
-        self.path_type_of_mob(cx, mob, x, y, z)
+        self.walk.cached_type(cx, mob, x, y, z)
     }
 }
 
-/// `AmphibiousNodeEvaluator.getPathType(context, x, y, z)`: a raw water cell is a water border
-/// when any of its six neighbours is raw `BLOCKED`; anything else takes the walk evaluator's
-/// static rule. The walk evaluator in amphibious mode uses this as its cell rule.
-pub(crate) fn amphibious_path_type(
-    cx: &mut PathfindingContext<'_>,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> PathType {
-    let world = cx.world;
-    water_or_border(
-        |x, y, z| raw_path_type(world, BlockPos::new(x, y, z)),
-        x,
-        y,
-        z,
-    )
-    .unwrap_or_else(|| WalkNodeEvaluator::static_path_type(cx, x, y, z))
-}
-
-/// The water half of [`amphibious_path_type`] over a raw-type lookup: `None` when the cell is
-/// not raw water.
-pub(crate) fn water_or_border(
-    mut raw: impl FnMut(i32, i32, i32) -> PathType,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> Option<PathType> {
-    if raw(x, y, z) != PathType::Water {
-        return None;
-    }
-    let border = FACES
-        .iter()
-        .any(|&(dx, dy, dz)| raw(x + dx, y + dy, z + dz) == PathType::Blocked);
-    Some(if border {
-        PathType::WaterBorder
-    } else {
-        PathType::Water
-    })
-}
-
-/// `findAcceptedNode` of the walk evaluator for the vertical neighbours.
-///
-/// SEAM: SK's walk stub exposes no `findAcceptedNode` (design §3.5 lists only the whole
-/// neighbour scan), so until the rebase on PF the vertical neighbours are not produced. After
-/// it, the body is `walk.find_accepted_node(cx, mob, arena, pos, jump_size, node_height, step,
-/// current)`.
-#[allow(
-    clippy::too_many_arguments,
-    clippy::unnecessary_wraps,
-    reason = "mirrors the walk evaluator's findAcceptedNode until PF exposes it"
-)]
+/// `findAcceptedNode` of the walk evaluator for a vertical neighbour (no travel step).
+#[allow(clippy::too_many_arguments, reason = "vanilla's parameter list")]
 fn walk_find_accepted(
-    _walk: &mut WalkNodeEvaluator,
-    _cx: &mut PathfindingContext<'_>,
-    _mob: &PathMob,
-    _arena: &mut NodeArena,
-    _pos: (i32, i32, i32),
-    _jump_size: i32,
-    _node_height: f64,
-    _step: (i32, i32),
-    _current: PathType,
+    walk: &mut WalkNodeEvaluator,
+    cx: &mut PathfindingContext<'_>,
+    mob: &PathMob,
+    arena: &mut NodeArena,
+    pos: (i32, i32, i32),
+    jump_size: i32,
+    node_height: f64,
+    step: (i32, i32),
+    current: PathType,
 ) -> Option<NodeId> {
-    None
+    walk.find_accepted_node(cx, mob, arena, pos, jump_size, node_height, step, current)
 }
 
 impl NodeEvaluator for AmphibiousNodeEvaluator {
@@ -272,7 +214,7 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
         y: i32,
         z: i32,
     ) -> PathType {
-        amphibious_path_type(cx, x, y, z)
+        WalkNodeEvaluator::amphibious_path_type(cx, x, y, z)
     }
 
     fn path_type_of_mob(
@@ -283,8 +225,14 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
         y: i32,
         z: i32,
     ) -> PathType {
-        self.walk
-            .box_type(cx, mob, x, y, z, &mut amphibious_path_type)
+        self.walk.box_type(
+            cx,
+            mob,
+            x,
+            y,
+            z,
+            &mut WalkNodeEvaluator::amphibious_path_type,
+        )
     }
 
     fn flags(&self) -> EvalFlags {
@@ -300,7 +248,6 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
 mod tests {
     use plank_types::Vec3;
 
-    use super::super::Evaluator;
     use super::super::swim::testkit::{self, fill, mob, st};
     use super::*;
     use crate::world::memory::MemoryWorld;
@@ -312,48 +259,6 @@ mod tests {
             Vec3::new(x, y, z),
             testkit::malus(&[(PathType::Water, 0.0)]),
         )
-    }
-
-    #[test]
-    fn water_touching_blocked_is_a_border() {
-        let lookup = |blocked: Option<(i32, i32, i32)>| {
-            move |x, y, z| {
-                if (x, y, z) == (0, 0, 0) {
-                    PathType::Water
-                } else if Some((x, y, z)) == blocked {
-                    PathType::Blocked
-                } else {
-                    PathType::Water
-                }
-            }
-        };
-        assert_eq!(
-            water_or_border(lookup(None), 0, 0, 0),
-            Some(PathType::Water)
-        );
-        for face in FACES {
-            assert_eq!(
-                water_or_border(lookup(Some(face)), 0, 0, 0),
-                Some(PathType::WaterBorder),
-                "{face:?}"
-            );
-        }
-        // A diagonal block does not count.
-        assert_eq!(
-            water_or_border(lookup(Some((1, 1, 0))), 0, 0, 0),
-            Some(PathType::Water)
-        );
-        // Not water: the walk rule decides.
-        assert_eq!(water_or_border(|_, _, _| PathType::Open, 0, 0, 0), None);
-        // Only raw BLOCKED counts, not a fence or lava.
-        let fence = |x, y, z| {
-            if (x, y, z) == (0, 0, 0) {
-                PathType::Water
-            } else {
-                PathType::Fence
-            }
-        };
-        assert_eq!(water_or_border(fence, 0, 0, 0), Some(PathType::Water));
     }
 
     #[test]
@@ -386,9 +291,6 @@ mod tests {
 
     #[test]
     fn target_is_half_a_block_up() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let world = MemoryWorld::new();
         let m = drowned_at(0.5, 64.0, 0.5);
         let mut eval = AmphibiousNodeEvaluator::new(false);
@@ -402,31 +304,40 @@ mod tests {
 
     #[test]
     fn path_types_in_and_beside_a_pool() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 60, 0), (10, 62, 10), st("stone"));
         fill(&mut world, (3, 61, 3), (7, 62, 7), st("water"));
         let m = drowned_at(5.5, 61.0, 5.5);
         testkit::with_cx(&world, m.block_pos, |cx| {
             // The middle of the pool touches only water and the floor below: border (stone below).
-            assert_eq!(amphibious_path_type(cx, 5, 61, 5), PathType::WaterBorder);
+            assert_eq!(
+                WalkNodeEvaluator::amphibious_path_type(cx, 5, 61, 5),
+                PathType::WaterBorder
+            );
             // The top layer centre touches water below, air above: water.
-            assert_eq!(amphibious_path_type(cx, 5, 62, 5), PathType::Water);
+            assert_eq!(
+                WalkNodeEvaluator::amphibious_path_type(cx, 5, 62, 5),
+                PathType::Water
+            );
             // The pool wall's rim.
-            assert_eq!(amphibious_path_type(cx, 3, 62, 5), PathType::WaterBorder);
+            assert_eq!(
+                WalkNodeEvaluator::amphibious_path_type(cx, 3, 62, 5),
+                PathType::WaterBorder
+            );
             // Dry ground beside the pool uses the walk rule (next to water: water border).
-            assert_eq!(amphibious_path_type(cx, 2, 63, 5), PathType::WaterBorder);
-            assert_eq!(amphibious_path_type(cx, 0, 63, 0), PathType::Walkable);
+            assert_eq!(
+                WalkNodeEvaluator::amphibious_path_type(cx, 2, 63, 5),
+                PathType::WaterBorder
+            );
+            assert_eq!(
+                WalkNodeEvaluator::amphibious_path_type(cx, 0, 63, 0),
+                PathType::Walkable
+            );
         });
     }
 
     #[test]
     fn start_in_water_is_the_box_corner_with_its_type() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 59, 0), (10, 59, 10), st("stone"));
         fill(&mut world, (0, 60, 0), (10, 66, 10), st("water"));
@@ -446,38 +357,10 @@ mod tests {
         });
     }
 
-    /// Golden: the drowned and axolotl columns of every `B` line (needs PF's walk rules).
-    #[test]
-    fn golden_pathtype_states() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_b_lines(&["drowned", "axolotl"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["drowned", "axolotl"]).0);
-        testkit::check_lines("path_amph.digest", "pathtype:B", &ours, oracle.as_deref());
-    }
-
-    /// Golden: the drowned and axolotl columns of every `C` line.
-    #[test]
-    fn golden_pathtype_context() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_c_lines(&["drowned", "axolotl"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["drowned", "axolotl"]).1);
-        testkit::check_lines("path_amph.digest", "pathtype:C", &ours, oracle.as_deref());
-    }
-
-    /// Finder-level golden: every amphibious-evaluator case of the PE fixtures (needs PF's
-    /// finder and the walk evaluator's `find_accepted_node`; frogs are out of scope).
+    /// Path golden: every case of `amph.fx` but the frogs' (`P`, `O` and `Q` lines).
     #[test]
     fn golden_path_amph() {
-        testkit::path_golden("path_amph.digest", |e| {
-            matches!(e, Evaluator::Amphibious(_))
-        });
+        let n = testkit::path_golden("amph_", include_str!("../../testdata/path_amph.digest"));
+        assert_eq!(n, 13);
     }
 }

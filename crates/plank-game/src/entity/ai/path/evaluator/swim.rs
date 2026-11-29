@@ -269,87 +269,42 @@ pub(crate) fn target_at(arena: &mut NodeArena, x: f64, y: f64, z: f64) -> Target
     }
 }
 
-/// Test support shared by the three PE evaluators: worlds, probe mobs and the golden harness.
+/// Test support shared by the three PE evaluators: small worlds and mobs, and the goldens on
+/// top of PF's fixture module (design D18, PF deviations).
 #[cfg(test)]
-#[allow(clippy::print_stderr, reason = "the goldens say when they are skipped")]
 pub(crate) mod testkit {
-    use std::fmt::Write as _;
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
 
     use plank_types::{BlockPos, Vec3};
-    use sha2::{Digest, Sha256};
 
+    use super::super::amphibious::AmphibiousNodeEvaluator;
+    use super::super::fly::FlyNodeEvaluator;
+    use super::SwimNodeEvaluator;
+    use crate::entity::ai::navigation::NavKind;
     use crate::entity::ai::path::cache::PathTypeCache;
     use crate::entity::ai::path::context::{FallFacts, PathMob, PathfindingContext};
-    use crate::entity::ai::path::evaluator::{EvalFlags, Evaluator, NodeEvaluator};
-    use crate::entity::ai::path::finder::PathFinder;
-    use crate::entity::ai::path::node::{NodeArena, node_hash};
-    use crate::entity::ai::path::types::{Malus, PathType};
+    use crate::entity::ai::path::evaluator::{Evaluator, NodeEvaluator};
+    use crate::entity::ai::path::finder::{PathDebug, PathFinder};
+    use crate::entity::ai::path::fixture::{
+        self, Bench, MobFacts, OTHER_PROBES, PROBES, Probe, SCRIPTS, compare, flags_of, hx,
+        load_digests, oracle_path_cases, oracle_pathtype, oracle_text, parse,
+        pathtype_hazard_lines, pathtype_state_lines, sha16,
+    };
+    use crate::entity::ai::path::node::NodeArena;
+    use crate::entity::ai::path::path::PathNode;
+    use crate::entity::ai::path::types::{EvalKind, Malus, MobPathProfile, PathType, profile};
     use crate::entity::nbt::parse_state;
     use crate::util::java_random::JavaRandom;
-    use crate::world::BlockWorld;
     use crate::world::memory::MemoryWorld;
-
-    /// Vanilla's `PathType` names, by ordinal.
-    pub(crate) const TYPE_NAMES: [&str; PathType::COUNT] = [
-        "BLOCKED",
-        "OPEN",
-        "WALKABLE",
-        "WALKABLE_DOOR",
-        "TRAPDOOR",
-        "POWDER_SNOW",
-        "ON_TOP_OF_POWDER_SNOW",
-        "FENCE",
-        "LAVA",
-        "WATER",
-        "WATER_BORDER",
-        "RAIL",
-        "UNPASSABLE_RAIL",
-        "FIRE_IN_NEIGHBOR",
-        "FIRE",
-        "DAMAGING_IN_NEIGHBOR",
-        "DAMAGING",
-        "DOOR_OPEN",
-        "DOOR_WOOD_CLOSED",
-        "DOOR_IRON_CLOSED",
-        "BREACH",
-        "LEAVES",
-        "STICKY_HONEY",
-        "COCOA",
-        "DAMAGE_CAUTIOUS",
-        "ON_TOP_OF_TRAPDOOR",
-        "BIG_MOBS_CLOSE_TO_DANGER",
-    ];
-
-    /// The golden's digit of a path type (base 36 ordinal).
-    pub(crate) fn digit(ty: PathType) -> char {
-        char::from_digit(u32::from(ty as u8), 36).unwrap_or('?')
-    }
-
-    /// Whether PF's core (node hash, arena, raw types, default maluses) has landed. Tests that
-    /// need it return early (and say so) on a branch that still carries SK's stubs.
-    pub(crate) fn pf_core_landed() -> bool {
-        let landed = node_hash(1, 0, 0) != 0 && PathType::Blocked.default_malus() < 0.0;
-        if !landed {
-            eprintln!("skipped: needs PF's pathfinder core (SK stubs in place)");
-        }
-        landed
-    }
 
     /// The default maluses with `overrides` applied.
     pub(crate) fn malus(overrides: &[(PathType, f32)]) -> Malus {
-        let mut m = Malus(DEFAULT_MALUS);
+        let mut m = Malus::defaults();
         for &(ty, v) in overrides {
             m.0[ty as usize] = v;
         }
         m
     }
-
-    /// The default maluses (research P3), by ordinal; the golden's `I` lines agree.
-    pub(crate) const DEFAULT_MALUS: [f32; PathType::COUNT] = [
-        -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, -1.0, 8.0, 8.0, 0.0, -1.0, 8.0, 16.0, 8.0, -1.0,
-        0.0, -1.0, -1.0, 4.0, -1.0, 8.0, 0.0, 0.0, 0.0, 4.0,
-    ];
 
     /// A mob of size `width` × `height` with its feet at `pos`.
     pub(crate) fn mob(width: f32, height: f32, pos: Vec3, malus: Malus) -> PathMob {
@@ -418,740 +373,309 @@ pub(crate) mod testkit {
         f(&mut cx)
     }
 
-    /// The first 8 bytes of SHA-256 of `text`, as 16 lowercase hex digits (`MobSupport.sha16`).
-    pub(crate) fn sha16(text: &str) -> String {
-        let digest = Sha256::digest(text.as_bytes());
-        digest[..8].iter().fold(String::new(), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
+    // ---- pathtype golden: the `Bo:` and `Co:` keys of PF's pathtype.digest ----
+
+    const PATHTYPE_DIGEST: &str = include_str!("../../testdata/pathtype.digest");
+
+    /// The evaluator a mob's navigation owns, with the profile's flags (`dolphin`: breaching).
+    pub(crate) fn evaluator_for(name: &str, profile: &MobPathProfile) -> Evaluator {
+        let mut eval = match profile.eval {
+            EvalKind::Walk => return fixture::walk_evaluator(profile),
+            EvalKind::Swim => Evaluator::Swim(SwimNodeEvaluator::new(name == "dolphin")),
+            EvalKind::Fly => Evaluator::Fly(FlyNodeEvaluator::new()),
+            EvalKind::Amphibious => Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
+        };
+        *eval.flags_mut() = flags_of(profile);
+        eval
+    }
+
+    /// PE's probes (cod, dolphin, parrot, drowned, axolotl) with their own evaluators.
+    fn other_probes() -> Vec<Probe> {
+        OTHER_PROBES
+            .iter()
+            .map(|&i| {
+                let facts = fixture::mob_facts(PROBES[i]);
+                fixture::probe(PROBES[i], evaluator_for(PROBES[i], &facts.profile))
+            })
+            .collect()
+    }
+
+    fn oracle_other() -> Option<BTreeMap<String, String>> {
+        oracle_text("pathtype.txt").map(|t| oracle_pathtype(&t, &OTHER_PROBES, "Bo:", "Co:"))
+    }
+
+    /// Every block state's `B` line projected on PE's probes.
+    pub(crate) fn pathtype_states() {
+        let expected = load_digests(PATHTYPE_DIGEST);
+        let lines = pathtype_state_lines(&mut other_probes(), "Bo:");
+        let oracle = oracle_other();
+        let matched = compare("pathtype B (PE)", &expected, "Bo:", &lines, oracle.as_ref());
+        assert_eq!(matched, plank_data::blocks::BLOCKS.len());
+    }
+
+    /// Every hazard's `C` lines projected on PE's probes.
+    pub(crate) fn pathtype_hazards() {
+        let expected = load_digests(PATHTYPE_DIGEST);
+        let lines = pathtype_hazard_lines(&mut other_probes(), "Co:");
+        let oracle = oracle_other();
+        let matched = compare("pathtype C (PE)", &expected, "Co:", &lines, oracle.as_ref());
+        assert_eq!(matched, fixture::HAZARDS.len());
+    }
+
+    // ---- path golden: `<fx>:<idx>` keys, canonical `P`, `O`, `Q` lines ----
+
+    /// What the golden's `I` lines give for the mobs PF has no profile for (guardian, bee,
+    /// turtle): their navigations are outside M11a's species, but the cases exercise PE's
+    /// evaluators.
+    fn extra_facts(name: &str) -> Option<MobFacts> {
+        type Row = (
+            EvalKind,
+            NavKind,
+            bool,
+            f32,
+            &'static [(PathType, f32)],
+            (f32, f32),
+            f32,
+        );
+        let row: Row = match name {
+            "guardian" => (
+                EvalKind::Swim,
+                NavKind::Water,
+                false,
+                16.0,
+                &[(PathType::Water, 0.0)],
+                (0.85, 0.85),
+                0.6,
+            ),
+            "bee" => (
+                EvalKind::Fly,
+                NavKind::Fly,
+                true,
+                48.0,
+                &[
+                    (PathType::Water, -1.0),
+                    (PathType::WaterBorder, 16.0),
+                    (PathType::FireInNeighbor, 16.0),
+                    (PathType::Fire, -1.0),
+                    (PathType::Cocoa, -1.0),
+                ],
+                (0.55, 0.5),
+                0.6,
+            ),
+            "turtle" => (
+                EvalKind::Amphibious,
+                NavKind::Amphibious,
+                false,
+                16.0,
+                &[
+                    (PathType::Water, 0.0),
+                    (PathType::FireInNeighbor, 16.0),
+                    (PathType::Fire, -1.0),
+                    (PathType::DoorOpen, -1.0),
+                ],
+                (1.2, 0.4),
+                1.0,
+            ),
+            _ => return None,
+        };
+        let (eval, nav, float, required, overrides, size, step) = row;
+        Some(MobFacts {
+            type_id: crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap_or(-1),
+            profile: MobPathProfile {
+                nav,
+                eval,
+                can_open_doors: false,
+                can_pass_doors: eval != EvalKind::Swim,
+                can_float: float,
+                can_walk_over_fences: false,
+                malus: malus(overrides),
+                required_path_length: required,
+            },
+            size,
+            follow: 16.0,
+            step,
+        })
+    }
+
+    fn rel(x: i32, y: i32, z: i32) -> String {
+        format!("{},{},{}", x - 64, y - 64, z - 64)
+    }
+
+    /// A node as the `P` line (`walked`) or the `O` and `Q` lines print it.
+    fn node_text(n: &PathNode, walked: bool) -> String {
+        let mut s = format!(
+            "{}:{}:{}",
+            rel(n.x, n.y, n.z),
+            n.ty.java_name(),
+            hx(n.cost_malus)
+        );
+        if walked {
+            s.push(':');
+            s.push_str(&hx(n.walked_distance));
+        }
+        for v in [n.g, n.h, n.f] {
+            s.push(':');
+            s.push_str(&hx(v));
+        }
+        s
+    }
+
+    fn spaced(list: &[PathNode]) -> String {
+        list.iter().fold(String::new(), |mut s, n| {
+            s.push(' ');
+            s.push_str(&node_text(n, false));
             s
         })
     }
 
-    /// The folder holding the full oracle text (`PLANK_M11_ORACLE_DIR`), if set.
-    pub(crate) fn oracle_dir() -> Option<PathBuf> {
-        std::env::var_os("PLANK_M11_ORACLE_DIR").map(PathBuf::from)
-    }
-
-    /// `src/entity/ai/testdata/<name>`.
-    pub(crate) fn testdata(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("src/entity/ai/testdata")
-            .join(name)
-    }
-
-    /// The `key hash` lines of a digest file.
-    pub(crate) fn read_digest(name: &str) -> Vec<(String, String)> {
-        let text = std::fs::read_to_string(testdata(name))
-            .unwrap_or_else(|e| panic!("cannot read testdata/{name}: {e}"));
-        text.lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .filter_map(|l| l.split_once(' '))
-            .map(|(k, h)| (k.to_owned(), h.trim().to_owned()))
-            .collect()
-    }
-
-    /// The digest of key `key`.
-    pub(crate) fn digest_of(digest: &[(String, String)], key: &str) -> String {
-        digest
-            .iter()
-            .find(|(k, _)| k == key)
-            .map_or_else(|| panic!("digest has no key {key}"), |(_, h)| h.clone())
-    }
-
-    // ---- pathtype golden (B and C lines, PE's probe columns) ----
-
-    /// The probe mobs of `PathTypeGolden`, in `E` order.
-    pub(crate) const PROBES: [&str; 12] = [
-        "zombie",
-        "cow",
-        "chicken",
-        "iron_golem",
-        "spider",
-        "villager",
-        "cod",
-        "dolphin",
-        "bat",
-        "parrot",
-        "drowned",
-        "axolotl",
-    ];
-
-    /// The hazards of `PathTypeGolden.context`, in order.
-    pub(crate) const HAZARDS: [&str; 16] = [
-        "fire",
-        "soul_fire",
-        "lava",
-        "cactus",
-        "sweet_berry_bush",
-        "campfire[lit=true]",
-        "magma_block",
-        "wither_rose",
-        "powder_snow",
-        "water",
-        "honey_block",
-        "oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]",
-        "oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]",
-        "cocoa[age=0,facing=north]",
-        "lava_cauldron",
-        "pointed_dripstone[thickness=tip,vertical_direction=up,waterlogged=false]",
-    ];
-
-    /// The probed cell (fixture 8, 4, 8 at the world origin 64, 64, 64).
-    pub(crate) const PROBE: BlockPos = BlockPos::new(72, 68, 72);
-
-    /// A probe mob: its label, evaluator and path facts.
-    pub(crate) struct Probe {
-        /// The `E` label.
-        pub label: &'static str,
-        /// The evaluator.
-        pub eval: Evaluator,
-        /// The mob.
-        pub mob: PathMob,
-    }
-
-    /// The probe `label` with its evaluator, flags, size and maluses (mobdata `A` and `N`).
-    pub(crate) fn probe(label: &'static str) -> Probe {
-        use super::super::amphibious::AmphibiousNodeEvaluator;
-        use super::super::fly::FlyNodeEvaluator;
-        use super::SwimNodeEvaluator;
-        let at = Vec3::new(
-            f64::from(PROBE.x) + 0.5,
-            f64::from(PROBE.y),
-            f64::from(PROBE.z) + 0.5,
-        );
-        let flags = |open, pass, float| EvalFlags {
-            can_open_doors: open,
-            can_pass_doors: pass,
-            can_float: float,
-            can_walk_over_fences: false,
-        };
-        let (eval, w, h, overrides): (Evaluator, f32, f32, Vec<(PathType, f32)>) = match label {
-            "cod" => (
-                Evaluator::Swim(SwimNodeEvaluator::new(false)),
-                0.5,
-                0.3,
-                vec![(PathType::Water, 0.0)],
-            ),
-            "dolphin" => (
-                Evaluator::Swim(SwimNodeEvaluator::new(true)),
-                0.9,
-                0.6,
-                vec![(PathType::Water, 0.0)],
-            ),
-            "parrot" => (
-                Evaluator::Fly(FlyNodeEvaluator::new()),
-                0.5,
-                0.9,
-                vec![
-                    (PathType::FireInNeighbor, -1.0),
-                    (PathType::Fire, -1.0),
-                    (PathType::Cocoa, -1.0),
-                ],
-            ),
-            "drowned" => (
-                Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
-                0.6,
-                1.95,
-                vec![(PathType::Water, 0.0)],
-            ),
-            "axolotl" => (
-                Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
-                0.75,
-                0.42,
-                vec![
-                    (PathType::Water, 0.0),
-                    (PathType::FireInNeighbor, 16.0),
-                    (PathType::Fire, -1.0),
-                ],
-            ),
-            other => panic!("not a PE probe: {other}"),
-        };
-        let mut eval = eval;
-        *eval.flags_mut() = match label {
-            "cod" | "dolphin" => flags(false, false, false),
-            "parrot" => flags(false, true, true),
-            _ => flags(false, true, false),
-        };
-        Probe {
-            label,
-            eval,
-            mob: mob(w, h, at, malus(&overrides)),
-        }
-    }
-
-    /// `(getPathType, getPathTypeOfMob)` of the probed cell for `p`, through prepare and done.
-    pub(crate) fn probe_pair(world: &MemoryWorld, p: &mut Probe) -> String {
-        let mut arena = NodeArena::default();
-        let mut cache = PathTypeCache::default();
-        let mut cx = PathfindingContext {
-            world,
-            cache: &mut cache,
-            mob_pos: p.mob.block_pos,
-        };
-        p.eval.prepare(&mut cx, &mut p.mob, &mut arena);
-        let mob = p.mob;
-        let a = p.eval.path_type(&mut cx, &mob, PROBE.x, PROBE.y, PROBE.z);
-        let b = p
-            .eval
-            .path_type_of_mob(&mut cx, &mob, PROBE.x, PROBE.y, PROBE.z);
-        p.eval.done(&mut p.mob);
-        format!("{}{}", digit(a), digit(b))
-    }
-
-    /// The `B` projection lines (one per block state, in id order) for `labels`.
-    pub(crate) fn pathtype_b_lines(labels: &[&'static str]) -> Vec<String> {
-        let mut probes: Vec<Probe> = labels.iter().map(|l| probe(l)).collect();
-        let mut world = MemoryWorld::new();
-        let air = st("air");
-        let stone = st("stone");
-        let below = BlockPos::new(PROBE.x, PROBE.y - 1, PROBE.z);
-        let count = u16::try_from(plank_data::blocks::STATE_COUNT).unwrap_or(u16::MAX);
-        let mut lines = Vec::with_capacity(usize::from(count));
-        for state in 0..count {
-            world.put(below, stone);
-            world.put(PROBE, state);
-            let at: Vec<String> = probes.iter_mut().map(|p| probe_pair(&world, p)).collect();
-            world.put(below, state);
-            world.put(PROBE, air);
-            let floor: Vec<String> = probes.iter_mut().map(|p| probe_pair(&world, p)).collect();
-            world.put(below, air);
-            let mut line = state.to_string();
-            for (i, p) in probes.iter().enumerate() {
-                let _ = write!(line, " {}={}/{}", p.label, at[i], floor[i]);
-            }
-            lines.push(line);
-        }
-        lines
-    }
-
-    /// The `C` projection lines (hazard, offset) for `labels`.
-    pub(crate) fn pathtype_c_lines(labels: &[&'static str]) -> Vec<String> {
-        let mut probes: Vec<Probe> = labels.iter().map(|l| probe(l)).collect();
-        let mut world = MemoryWorld::new();
-        let air = st("air");
-        let stone = st("stone");
-        let below = BlockPos::new(PROBE.x, PROBE.y - 1, PROBE.z);
-        let mut lines = Vec::new();
-        for hazard in HAZARDS {
-            let state = st(hazard);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if (dx, dy, dz) == (0, 0, 0) {
-                            continue;
-                        }
-                        let at = BlockPos::new(PROBE.x + dx, PROBE.y + dy, PROBE.z + dz);
-                        world.put(below, stone);
-                        world.put(at, state);
-                        let on_stone: Vec<String> =
-                            probes.iter_mut().map(|p| probe_pair(&world, p)).collect();
-                        world.put(below, air);
-                        world.put(at, state);
-                        let void: Vec<String> =
-                            probes.iter_mut().map(|p| probe_pair(&world, p)).collect();
-                        world.put(at, air);
-                        let mut line = format!("{hazard} {dx},{dy},{dz}");
-                        for (i, p) in probes.iter().enumerate() {
-                            let _ = write!(line, " {}={}/{}", p.label, on_stone[i], void[i]);
-                        }
-                        lines.push(line);
-                    }
-                }
-            }
-        }
-        lines
-    }
-
-    /// The same projections, read from the oracle's `pathtype.txt`.
-    pub(crate) fn oracle_pathtype_lines(text: &str, labels: &[&str]) -> (Vec<String>, Vec<String>) {
-        let col = |field: &str, label: &str| -> String {
-            let i = PROBES.iter().position(|p| *p == label).unwrap_or(0);
-            field.get(2 * i..2 * i + 2).unwrap_or("??").to_owned()
-        };
-        let mut b = Vec::new();
-        let mut c = Vec::new();
-        let offsets: Vec<(i32, i32, i32)> = (-1..=1)
-            .flat_map(|dx| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| (dx, dy, dz))))
-            .filter(|o| *o != (0, 0, 0))
-            .collect();
-        let mut k = 0usize;
-        for line in text.lines() {
-            let t: Vec<&str> = line.split(' ').collect();
-            if line.starts_with("B ") && t.len() >= 7 {
-                let mut out = t[1].to_owned();
-                for l in labels {
-                    let _ = write!(out, " {l}={}/{}", col(t[4], l), col(t[6], l));
-                }
-                b.push(out);
-            } else if line.starts_with("C ") && t.len() >= 7 {
-                let hazard = HAZARDS[k / offsets.len()];
-                let mut out = format!("{hazard} {}", t[2]);
-                for l in labels {
-                    let _ = write!(out, " {l}={}/{}", col(t[4], l), col(t[6], l));
-                }
-                c.push(out);
-                k += 1;
-            }
-        }
-        (b, c)
-    }
-
-    /// Compares projection lines with the oracle (when its text is present) and with the
-    /// committed digest.
-    pub(crate) fn check_lines(digest: &str, key: &str, ours: &[String], oracle: Option<&[String]>) {
-        if let Some(oracle) = oracle {
-            let diffs: Vec<String> = ours
-                .iter()
-                .zip(oracle)
-                .filter(|(a, b)| a != b)
-                .take(20)
-                .map(|(a, b)| format!("plank:  {a}\noracle: {b}"))
-                .collect();
-            assert!(
-                diffs.is_empty() && ours.len() == oracle.len(),
-                "{key}: {} vs {} lines, first differences:\n{}",
-                ours.len(),
-                oracle.len(),
-                diffs.join("\n")
-            );
-        }
-        let want = digest_of(&read_digest(digest), key);
-        assert_eq!(sha16(&ours.join("\n")), want, "{key} digest ({digest})");
-    }
-
-    /// Writes `key hash` lines for `projections` into `testdata/<digest>` when
-    /// `PLANK_M11_WRITE_DIGEST=1` (the generator for the committed digests).
-    pub(crate) fn write_digest(digest: &str, entries: &[(String, String)]) {
-        if std::env::var("PLANK_M11_WRITE_DIGEST").as_deref() != Ok("1") {
-            eprintln!("set PLANK_M11_WRITE_DIGEST=1 to write {digest}");
-            return;
-        }
-        let mut text = String::from(
-            "# M11a PE golden digests (design D18): key, then the first 8 bytes of SHA-256 of the canonical\n\
-             # projection of the oracle text. Regenerate with PLANK_M11_WRITE_DIGEST=1 (see the evaluator's tests).\n",
-        );
-        for (k, h) in entries {
-            let _ = writeln!(text, "{k} {h}");
-        }
-        std::fs::write(testdata(digest), text).unwrap_or_else(|e| panic!("write {digest}: {e}"));
-    }
-
-    // ---- path golden (P lines of swim.fx, fly.fx and amph.fx) ----
-
-    /// One `case path` of a fixture: the fixture, its per-kind index, the mob and the
-    /// built world.
-    pub(crate) struct PathCase {
-        /// The fixture name.
-        pub fixture: String,
-        /// The per-kind case index.
-        pub idx: usize,
-        /// The mob id.
-        pub mob: String,
-        /// Start cell (fixture coordinates).
-        pub start: (i32, i32, i32),
-        /// Target cell (fixture coordinates).
-        pub target: (i32, i32, i32),
-        /// `acc`.
-        pub acc: i32,
-        /// The fixture's blocks (world coordinates).
-        pub blocks: Vec<(BlockPos, u16)>,
-    }
-
-    fn triple(s: &str) -> (i32, i32, i32) {
-        let v: Vec<i32> = s.split(',').filter_map(|p| p.parse().ok()).collect();
-        (v[0], v[1], v[2])
-    }
-
-    /// Parses an `.fx` script (MOBS.md format) into its path cases.
-    pub(crate) fn parse_fx(text: &str) -> Vec<PathCase> {
-        let mut cases = Vec::new();
-        let mut name = String::new();
-        let mut size = (24, 12, 24);
-        let mut base = Some("stone".to_owned());
-        let mut ops: Vec<(BlockPos, u16)> = Vec::new();
-        let mut pending: Vec<Vec<String>> = Vec::new();
-        let finish = |name: &str,
-                      size: (i32, i32, i32),
-                      base: &Option<String>,
-                      ops: &[(BlockPos, u16)],
-                      pending: &[Vec<String>],
-                      cases: &mut Vec<PathCase>| {
-            let mut blocks = Vec::new();
-            if let Some(b) = base {
-                let state = st(b);
-                for x in 0..size.0 {
-                    for z in 0..size.2 {
-                        blocks.push((BlockPos::new(64 + x, 63, 64 + z), state));
-                    }
-                }
-            }
-            blocks.extend_from_slice(ops);
-            for (idx, c) in pending.iter().enumerate() {
-                let acc = c
-                    .iter()
-                    .find_map(|t| t.strip_prefix("acc="))
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
-                cases.push(PathCase {
-                    fixture: name.to_owned(),
-                    idx,
-                    mob: c[2].clone(),
-                    start: triple(&c[3]),
-                    target: triple(&c[4]),
-                    acc,
-                    blocks: blocks.clone(),
-                });
-            }
-        };
-        for raw in text.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            let t: Vec<&str> = line.split_whitespace().collect();
-            match t.first().copied() {
-                Some("fixture") => {
-                    name = t[1].to_owned();
-                    size = (24, 12, 24);
-                    base = Some("stone".to_owned());
-                    ops.clear();
-                    pending.clear();
-                }
-                Some("size") => {
-                    size = (
-                        t[1].parse().unwrap_or(24),
-                        t[2].parse().unwrap_or(12),
-                        t[3].parse().unwrap_or(24),
-                    );
-                }
-                Some("base") => base = (t[1] != "none").then(|| t[1].to_owned()),
-                Some("fill") => {
-                    let v: Vec<i32> = t[1..7].iter().filter_map(|s| s.parse().ok()).collect();
-                    let state = st(t[7]);
-                    for x in v[0].min(v[3])..=v[0].max(v[3]) {
-                        for y in v[1].min(v[4])..=v[1].max(v[4]) {
-                            for z in v[2].min(v[5])..=v[2].max(v[5]) {
-                                ops.push((BlockPos::new(64 + x, 64 + y, 64 + z), state));
-                            }
-                        }
-                    }
-                }
-                Some("set") => {
-                    let v: Vec<i32> = t[1..4].iter().filter_map(|s| s.parse().ok()).collect();
-                    ops.push((BlockPos::new(64 + v[0], 64 + v[1], 64 + v[2]), st(t[4])));
-                }
-                Some("case") if t.get(1) == Some(&"path") => {
-                    pending.push(t.iter().map(|s| (*s).to_owned()).collect());
-                }
-                Some("end") => finish(&name, size, &base, &ops, &pending, &mut cases),
-                _ => {}
-            }
-        }
-        cases
-    }
-
-    /// The evaluator, flags, size, step and maluses the golden's `I` line gives for a mob
-    /// (only the swim, fly and amphibious ones PE covers; `None` for the others).
+    /// One `case path` with a swim, fly or amphibious evaluator, as `PathGolden.run` prints
+    /// it: no surface search for the target (these navigations keep the block), and the water
+    /// navigation's `canUpdatePath` (breaching, or in a liquid) before the search.
     #[allow(
-        clippy::too_many_lines,
-        clippy::type_complexity,
-        reason = "the golden's per-mob table"
+        clippy::cast_possible_truncation,
+        reason = "vanilla's float to int casts"
     )]
-    pub(crate) fn case_mob(case: &PathCase) -> Option<(Evaluator, PathMob, f32, i32)> {
-        use super::super::amphibious::AmphibiousNodeEvaluator;
-        use super::super::fly::FlyNodeEvaluator;
-        use super::SwimNodeEvaluator;
-        use PathType as T;
-        // The golden's `I` lines: evaluator, canPassDoors, canFloat, width, height, step,
-        // max path length (the follow range, or the bees' and allays' required 48) and the
-        // maluses that differ from the defaults.
-        let water0: &[(PathType, f32)] = &[(T::Water, 0.0)];
-        let (eval, pass, float, w, h, step, length, overrides): (
-            Evaluator,
-            bool,
-            bool,
-            f32,
-            f32,
-            f32,
-            f32,
-            &[(PathType, f32)],
-        ) = match case.mob.as_str() {
-            "cod" => (
-                Evaluator::Swim(SwimNodeEvaluator::new(false)),
-                false,
-                false,
-                0.5,
-                0.3,
-                0.6,
-                16.0,
-                water0,
-            ),
-            "dolphin" => (
-                Evaluator::Swim(SwimNodeEvaluator::new(true)),
-                false,
-                false,
-                0.9,
-                0.6,
-                0.6,
-                16.0,
-                water0,
-            ),
-            "guardian" => (
-                Evaluator::Swim(SwimNodeEvaluator::new(false)),
-                false,
-                false,
-                0.85,
-                0.85,
-                0.6,
-                16.0,
-                water0,
-            ),
-            "parrot" => (
-                Evaluator::Fly(FlyNodeEvaluator::new()),
-                true,
-                true,
-                0.5,
-                0.9,
-                0.6,
-                16.0,
-                &[(T::FireInNeighbor, -1.0), (T::Fire, -1.0), (T::Cocoa, -1.0)],
-            ),
-            "bee" => (
-                Evaluator::Fly(FlyNodeEvaluator::new()),
-                true,
-                true,
-                0.55,
-                0.5,
-                0.6,
-                48.0,
-                &[
-                    (T::Water, -1.0),
-                    (T::WaterBorder, 16.0),
-                    (T::FireInNeighbor, 16.0),
-                    (T::Fire, -1.0),
-                    (T::Cocoa, -1.0),
-                ],
-            ),
-            "allay" => (
-                Evaluator::Fly(FlyNodeEvaluator::new()),
-                true,
-                true,
-                0.35,
-                0.6,
-                0.6,
-                48.0,
-                &[],
-            ),
-            "drowned" => (
-                Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
-                true,
-                false,
-                0.6,
-                1.95,
-                1.0,
-                35.0,
-                water0,
-            ),
-            "axolotl" => (
-                Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
-                true,
-                false,
-                0.75,
-                0.42,
-                1.0,
-                16.0,
-                &[(T::Water, 0.0), (T::FireInNeighbor, 16.0), (T::Fire, -1.0)],
-            ),
-            "turtle" => (
-                Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
-                true,
-                false,
-                1.2,
-                0.4,
-                1.0,
-                16.0,
-                &[
-                    (T::Water, 0.0),
-                    (T::FireInNeighbor, 16.0),
-                    (T::Fire, -1.0),
-                    (T::DoorOpen, -1.0),
-                ],
-            ),
-            _ => return None,
-        };
-        let malus = malus(overrides);
-        let mut eval = eval;
-        *eval.flags_mut() = EvalFlags {
-            can_open_doors: false,
-            can_pass_doors: pass,
-            can_float: float,
-            can_walk_over_fences: false,
-        };
-        let (sx, sy, sz) = case.start;
+    fn run_case(
+        world: &MemoryWorld,
+        fx: &str,
+        idx: usize,
+        case: &[String],
+        facts: &MobFacts,
+    ) -> (String, String) {
+        let id = case[2].as_str();
+        let (sx, sy, sz) = fixture::ints(&case[3]);
+        let (tx, ty, tz) = fixture::ints(&case[4]);
+        let o = fixture::options(case, 5);
+        let acc: i32 = o.get("acc").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut facts = facts.clone();
+        if let Some(follow) = o.get("follow") {
+            facts.follow = follow.parse().unwrap_or(facts.follow);
+        }
+        let start = BlockPos::new(64 + sx, 64 + sy, 64 + sz);
         let pos = Vec3::new(
-            f64::from(64 + sx) + 0.5,
-            f64::from(64 + sy),
-            f64::from(64 + sz) + 0.5,
+            f64::from(start.x) + 0.5,
+            f64::from(start.y),
+            f64::from(start.z) + 0.5,
         );
-        let mut pm = mob(w, h, pos, malus);
-        pm.step_height = step;
-        let cap = (length * 16.0f32).floor() as i32;
-        Some((eval, pm, length, cap))
-    }
-
-    /// Runs one path case through the finder and returns the projected summary line
-    /// (`<mob> target= reached= n= end= dist= hash=` or `<mob> path=null`).
-    pub(crate) fn run_path_case(case: &PathCase) -> Option<String> {
-        let (mut eval, mut mob, follow, cap) = case_mob(case)?;
-        let mut world = MemoryWorld::new();
-        for &(pos, state) in &case.blocks {
-            world.put(pos, state);
-        }
-        let water = crate::fluids::state::fluid_at(&world, mob.block_pos).is_water();
-        mob.in_water = water;
-        mob.in_floatable = water;
+        let mut mob = fixture::path_mob(&facts, pos);
+        mob.in_water = crate::fluids::state::fluid_at(world, start).is_water();
+        let follow = facts.follow as f32;
+        let head = format!(
+            "P {fx} {idx} {id} {} {} acc={acc} follow={}",
+            case[3],
+            case[4],
+            hx(follow)
+        );
+        let key = format!("{fx}:{idx}");
+        let mut eval = evaluator_for(id, &facts.profile);
         if let Evaluator::Swim(s) = &eval
-            && !(s.allow_breaching || water)
+            && !(s.allow_breaching || mob.in_water)
         {
-            return Some(format!("{} path=null", case.mob));
+            return (key, format!("{head} path=null"));
         }
-        let (tx, ty, tz) = case.target;
+        let max_path_length = follow.max(facts.profile.required_path_length);
+        let cap = (max_path_length * 16.0).floor() as i32;
         let target = BlockPos::new(64 + tx, 64 + ty, 64 + tz);
-        let mut finder = PathFinder {
-            max_visited_nodes: cap,
-        };
+        let mut cache = PathTypeCache::default();
+        let mut arena = NodeArena::default();
+        let mut debug = PathDebug::default();
         let mut e = JavaRandom::new(0);
-        let path = finder.find_path(
-            world.as_dyn_mut(),
+        let path = PathFinder::new(cap).find_path_in(
+            world,
+            &mut cache,
+            &mut arena,
             &mut eval,
             &mut mob,
             &[target],
-            follow,
-            case.acc,
-            1.0,
+            (max_path_length, acc, 1.0),
             &mut e,
+            Some(&mut debug),
         );
         let Some(path) = path else {
-            return Some(format!("{} path=null", case.mob));
+            return (key, format!("{head} path=null"));
         };
-        let hx = |v: f32| format!("{:x}", v.to_bits());
-        let nodes: Vec<String> = path
+        let nodes = path
             .nodes
             .iter()
-            .map(|n| {
-                format!(
-                    "{},{},{}:{}:{}:{}:{}:{}:{}",
-                    n.x - 64,
-                    n.y - 64,
-                    n.z - 64,
-                    TYPE_NAMES[n.ty as usize],
-                    hx(n.cost_malus),
-                    hx(n.walked_distance),
-                    hx(n.g),
-                    hx(n.h),
-                    hx(n.f)
-                )
-            })
-            .collect();
-        let end = path.nodes.last().map_or_else(
-            || "-".to_owned(),
-            |n| format!("{},{},{}", n.x - 64, n.y - 64, n.z - 64),
-        );
-        Some(format!(
-            "{} target={},{},{} reached={} n={} end={} dist={} hash={}",
-            case.mob,
-            path.target.x - 64,
-            path.target.y - 64,
-            path.target.z - 64,
+            .map(|n| node_text(n, true))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut closed = debug.closed.clone();
+        closed.sort_by_key(|n| (n.x, n.y, n.z));
+        let end = path
+            .nodes
+            .last()
+            .map_or_else(|| "-".to_owned(), |n| rel(n.x, n.y, n.z));
+        let popped = debug.closed.len() + usize::from(path.reached);
+        let p = format!(
+            "{head} popped={popped} reached={} n={} closed={} open={} target={} end={end} dist={} hash={} : {nodes}",
             path.reached,
             path.nodes.len(),
-            end,
+            debug.closed.len(),
+            debug.open.len(),
+            rel(path.target.x, path.target.y, path.target.z),
             hx(path.dist_to_target),
-            sha16(&nodes.join(" "))
-        ))
+            sha16(&nodes),
+        );
+        let text = format!(
+            "{p}\nO {fx} {idx} heap(array order):{}\nQ {fx} {idx} closed(sorted):{}",
+            spaced(&debug.open),
+            spaced(&closed)
+        );
+        (key, text)
     }
 
-    /// The oracle's summary line for `fixture idx` from `path.txt`.
-    pub(crate) fn oracle_path_summary(text: &str, fixture: &str, idx: usize) -> Option<String> {
-        let prefix = format!("P {fixture} {idx} ");
-        let line = text.lines().find(|l| l.starts_with(&prefix))?;
-        let head = line.split(" : ").next().unwrap_or(line);
-        let t: Vec<&str> = head.split(' ').collect();
-        if t.get(8) == Some(&"path=null") {
-            return Some(format!("{} path=null", t[3]));
-        }
-        let get = |k: &str| {
-            t.iter()
-                .find_map(|x| x.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
-                .unwrap_or("?")
-        };
-        Some(format!(
-            "{} target={} reached={} n={} end={} dist={} hash={}",
-            t[3],
-            get("target"),
-            get("reached"),
-            get("n"),
-            get("end"),
-            get("dist"),
-            get("hash")
-        ))
-    }
-
-    /// The finder-level golden of the cases whose evaluator is `kind` across the three PE
-    /// fixtures, against `digest`. Needs PF's finder.
-    pub(crate) fn path_golden(digest: &str, kind: fn(&Evaluator) -> bool) {
-        if !pf_core_landed() {
-            return;
-        }
-        let want = read_digest(digest);
-        let oracle = oracle_dir().and_then(|d| std::fs::read_to_string(d.join("path.txt")).ok());
-        let mut failures = Vec::new();
-        let mut ran = 0;
-        for fx in ["swim.fx", "fly.fx", "amph.fx"] {
-            let Ok(text) = std::fs::read_to_string(testdata(fx)) else {
-                eprintln!("skipped: testdata/{fx} is missing (PF commits the .fx scripts)");
-                return;
-            };
-            for case in parse_fx(&text) {
-                let Some((eval, ..)) = case_mob(&case) else {
-                    continue;
-                };
-                if !kind(&eval) {
+    /// The path golden of the fixtures named `<prefix>*` against `digest` (generated from the
+    /// oracle): walk-evaluator cases run through PF's runner (ground navigation, surface
+    /// target), the others through [`run_case`]. Frog cases (their own evaluator, outside
+    /// M11a) are left out. Returns the number of cases that matched.
+    pub(crate) fn path_golden(prefix: &str, digest: &str) -> usize {
+        let mut expected = load_digests(digest);
+        let mut lines = Vec::new();
+        let mut bench = Bench::new();
+        for script in SCRIPTS {
+            for fixture in parse(script) {
+                bench.build(&fixture);
+                if !fixture.name.starts_with(prefix) {
                     continue;
                 }
-                let key = format!("path:{}:{}", case.fixture, case.idx);
-                let Some(ours) = run_path_case(&case) else {
-                    continue;
-                };
-                ran += 1;
-                let theirs = oracle
-                    .as_deref()
-                    .and_then(|t| oracle_path_summary(t, &case.fixture, case.idx));
-                if let Some(theirs) = &theirs
-                    && theirs != &ours
-                {
-                    failures.push(format!("{key}\n  plank:  {ours}\n  oracle: {theirs}"));
-                    continue;
-                }
-                if sha16(&ours) != digest_of(&want, &key) {
-                    failures.push(format!("{key}: plank {ours}"));
+                for (idx, case) in fixture.path_cases() {
+                    let id = case[2].as_str();
+                    if id == "frog" {
+                        expected.remove(&format!("{}:{idx}", fixture.name));
+                        continue;
+                    }
+                    let type_id =
+                        crate::entity::types::type_id(&format!("minecraft:{id}")).unwrap_or(-1);
+                    let facts = if profile(type_id).is_some() {
+                        fixture::mob_facts(id)
+                    } else {
+                        extra_facts(id).unwrap_or_else(|| panic!("no path facts for {id}"))
+                    };
+                    lines.push(if facts.profile.eval == EvalKind::Walk {
+                        fixture::run_path_case(
+                            &bench.world,
+                            &fixture.name,
+                            idx,
+                            case,
+                            &fixture::walk_evaluator,
+                        )
+                    } else {
+                        run_case(&bench.world, &fixture.name, idx, case, &facts)
+                    });
                 }
             }
         }
-        assert!(ran > 0, "no {digest} case ran");
-        assert!(
-            failures.is_empty(),
-            "{} path case(s) differ:\n{}",
-            failures.len(),
-            failures.join("\n")
-        );
+        let oracle = oracle_text("path.txt").map(|t| oracle_path_cases(&t, prefix));
+        let matched = compare(prefix, &expected, prefix, &lines, oracle.as_ref());
+        assert_eq!(matched, lines.len());
+        matched
     }
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::print_stderr,
-    reason = "the digest writer says when it is skipped"
-)]
 mod tests {
-    use plank_types::{BlockPos, Vec3};
+    use plank_types::Vec3;
 
     use super::testkit::{self, fill, mob, st};
     use super::*;
@@ -1179,11 +703,9 @@ mod tests {
             swim_cell(st("oak_slab[type=bottom,waterlogged=true]"), stone),
             None
         );
-        if testkit::pf_core_landed() {
-            // Air over water breaches; air over stone is blocked.
-            assert_eq!(swim_cell(air, water), Some(PathType::Breach));
-            assert_eq!(swim_cell(air, stone), Some(PathType::Blocked));
-        }
+        // Air over water breaches; air over stone is blocked.
+        assert_eq!(swim_cell(air, water), Some(PathType::Breach));
+        assert_eq!(swim_cell(air, stone), Some(PathType::Blocked));
     }
 
     #[test]
@@ -1201,9 +723,6 @@ mod tests {
         let mut eval = SwimNodeEvaluator::new(false);
         let mut arena = NodeArena::default();
         let mut e = JavaRandom::new(0);
-        if !testkit::pf_core_landed() {
-            return;
-        }
         testkit::with_cx(&world, m.block_pos, |cx| {
             eval.prepare(cx, &mut m, &mut arena);
             let id = eval.start(cx, &m, &mut arena, &mut e).expect("a start");
@@ -1217,9 +736,6 @@ mod tests {
 
     #[test]
     fn neighbours_follow_direction_order_then_diagonals() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 60, 0), (10, 70, 10), st("water"));
         let mut m = cod_at(5.5, 65.0, 5.5);
@@ -1262,9 +778,6 @@ mod tests {
 
     #[test]
     fn diagonal_needs_both_sides_and_dry_breach_adds_eight_each_time() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 60, 0), (10, 64, 10), st("water"));
         // A stone column north of the centre blocks the north-east and north-west diagonals.
@@ -1303,9 +816,6 @@ mod tests {
 
     #[test]
     fn box_type_scans_cells_and_tests_the_last_one() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let mut world = MemoryWorld::new();
         fill(&mut world, (0, 60, 0), (4, 62, 4), st("water"));
         // Dolphin box 1×1×1 (0.9 + 1 floors to 1); cod likewise.
@@ -1325,9 +835,6 @@ mod tests {
 
     #[test]
     fn target_inserts_the_floored_node() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
         let world = MemoryWorld::new();
         let m = cod_at(0.5, 64.0, 0.5);
         let mut eval = SwimNodeEvaluator::new(false);
@@ -1341,86 +848,22 @@ mod tests {
         });
     }
 
-    /// Golden: the cod and dolphin columns of every `B` line (needs PF's raw types).
+    /// Golden: every block state's `B` line on PE's five probes (`Bo:` keys).
     #[test]
     fn golden_pathtype_states() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_b_lines(&["cod", "dolphin"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["cod", "dolphin"]).0);
-        testkit::check_lines("path_swim.digest", "pathtype:B", &ours, oracle.as_deref());
+        testkit::pathtype_states();
     }
 
-    /// Golden: the cod and dolphin columns of every `C` line (needs PF's raw types).
+    /// Golden: the hazard `C` lines on PE's five probes (`Co:` keys).
     #[test]
     fn golden_pathtype_context() {
-        if !testkit::pf_core_landed() {
-            return;
-        }
-        let ours = testkit::pathtype_c_lines(&["cod", "dolphin"]);
-        let oracle = testkit::oracle_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("pathtype.txt")).ok())
-            .map(|t| testkit::oracle_pathtype_lines(&t, &["cod", "dolphin"]).1);
-        testkit::check_lines("path_swim.digest", "pathtype:C", &ours, oracle.as_deref());
+        testkit::pathtype_hazards();
     }
 
-    /// Finder-level golden: every swim-evaluator case of the PE fixtures (needs PF's finder).
+    /// Path golden: every case of `swim.fx` but the frog's (`P`, `O` and `Q` lines).
     #[test]
     fn golden_path_swim() {
-        testkit::path_golden("path_swim.digest", |e| matches!(e, Evaluator::Swim(_)));
-    }
-
-    /// Regenerates `path_swim.digest` from the oracle text.
-    #[test]
-    #[ignore = "writes testdata; needs PLANK_M11_ORACLE_DIR and PLANK_M11_WRITE_DIGEST=1"]
-    fn write_digest_swim() {
-        write_pe_digest(
-            "path_swim.digest",
-            &["cod", "dolphin"],
-            &["SwimNodeEvaluator"],
-        );
-    }
-
-    use super::super::Evaluator;
-
-    /// Writes the digest of `labels`' pathtype columns and of the cases whose `I` line names
-    /// one of `evals`.
-    pub(crate) fn write_pe_digest(digest: &str, labels: &[&str], evals: &[&str]) {
-        let Some(dir) = testkit::oracle_dir() else {
-            eprintln!("set PLANK_M11_ORACLE_DIR");
-            return;
-        };
-        let pt = std::fs::read_to_string(dir.join("pathtype.txt")).unwrap_or_default();
-        let path = std::fs::read_to_string(dir.join("path.txt")).unwrap_or_default();
-        let (b, c) = testkit::oracle_pathtype_lines(&pt, labels);
-        let mut entries = vec![
-            ("pathtype:B".to_owned(), testkit::sha16(&b.join("\n"))),
-            ("pathtype:C".to_owned(), testkit::sha16(&c.join("\n"))),
-        ];
-        for line in path.lines().filter(|l| l.starts_with('P')) {
-            let t: Vec<&str> = line.split(' ').collect();
-            if !["swim_", "fly_", "amph_"]
-                .iter()
-                .any(|p| t[1].starts_with(p))
-            {
-                continue;
-            }
-            let idx: usize = t[2].parse().unwrap_or(0);
-            let ipre = format!("I {} {} ", t[1], t[2]);
-            let eval_ok = path
-                .lines()
-                .find(|l| l.starts_with(&ipre))
-                .is_some_and(|l| evals.iter().any(|e| l.contains(&format!(" eval={e} "))));
-            if !eval_ok {
-                continue;
-            }
-            if let Some(s) = testkit::oracle_path_summary(&path, t[1], idx) {
-                entries.push((format!("path:{}:{}", t[1], t[2]), testkit::sha16(&s)));
-            }
-        }
-        testkit::write_digest(digest, &entries);
+        let n = testkit::path_golden("swim_", include_str!("../../testdata/path_swim.digest"));
+        assert_eq!(n, 36);
     }
 }
