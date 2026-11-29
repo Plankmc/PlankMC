@@ -108,6 +108,11 @@ impl World {
         self.debug.is_some()
     }
 
+    /// The debug world's fixed blocks, when the level is a level of a debug world.
+    pub fn debug_blocks(&self) -> Option<DebugBlocks> {
+        self.debug
+    }
+
     /// Whether nothing can happen in the level this tick: no loaded chunk (so no block, block
     /// entity or entity to tick) and no player in it.
     pub fn is_idle(&self, players_here: bool) -> bool {

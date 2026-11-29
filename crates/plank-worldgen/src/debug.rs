@@ -4,13 +4,16 @@
 //! The grid is one state per 2×2 columns at y=70, on odd positive world coordinates, with a
 //! barrier floor at y=60 and plains biomes. The states are listed in protocol state order,
 //! which is the order of the block registry and, inside a block, of its possible states.
-//! Everything else is air.
+//! Everything else is air. A grid cell whose block has a block entity (signs, banners, beds,
+//! chests, ...) gets that block entity with its default fields, as vanilla's chunk promotion
+//! creates it.
 
 use plank_data::blocks::{self, STATE_COUNT};
 use plank_data::dimension::DimensionType;
+use plank_game::blocks::families::block_entity::new_for_block;
 use plank_ports::ChunkGenerator;
-use plank_types::ChunkPos;
-use plank_world::{Chunk, HeightmapKind};
+use plank_types::{BlockPos, ChunkPos};
+use plank_world::{Chunk, HeightmapKind, LocalPos};
 
 use crate::plains_biome_id;
 
@@ -105,14 +108,26 @@ fn grid_size() -> (i32, i32) {
 impl ChunkGenerator for DebugGenerator {
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
-        for z in 0..16usize {
-            for x in 0..16usize {
+        // Vanilla's order (x outer, z inner, the barrier before the grid cell) fixes the order
+        // of the sections' palettes.
+        for x in 0..16usize {
+            for z in 0..16usize {
                 let world_x = pos.x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = pos.z * 16 + i32::try_from(z).unwrap_or(0);
                 chunk.set_block(x, BARRIER_Y, z, self.barrier);
                 let state = Self::state_at(world_x, world_z);
                 if state != 0 {
                     chunk.set_block(x, GRID_Y, z, state);
+                    // `WorldGenRegion.setBlock` leaves a placeholder that becomes the block's
+                    // fresh block entity when the chunk is promoted.
+                    let at = BlockPos::new(world_x, GRID_Y, world_z);
+                    if let Some(entity) = plank_world::expected_block_entity(state)
+                        .and_then(|kind| new_for_block(kind, state, at))
+                    {
+                        chunk
+                            .block_entities_mut()
+                            .insert(LocalPos::from_block(at.x, at.y, at.z), entity);
+                    }
                 }
             }
         }
@@ -173,6 +188,42 @@ mod tests {
         // Cells past the width, or past the height, are empty.
         assert_eq!(DebugGenerator::state_at(2 * 191 + 1, 1), 0);
         assert_eq!(DebugGenerator::state_at(1, 2 * 190 + 1), 0);
+    }
+
+    #[test]
+    fn grid_cells_with_a_block_entity_get_a_fresh_one() {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let generator = DebugGenerator::new().unlit();
+        // Paper's chunk (2, 0) holds block entities at x 11 (world x 43).
+        let chunk = generator.generate(ChunkPos::new(2, 0), dimension);
+        let mut found = 0;
+        for x in 0..16usize {
+            for z in 0..16usize {
+                let state = chunk.block(x, GRID_Y, z);
+                let local = LocalPos {
+                    y: GRID_Y,
+                    z: u8::try_from(z).unwrap(),
+                    x: u8::try_from(x).unwrap(),
+                };
+                let entity = chunk.block_entities().get(local);
+                match plank_world::expected_block_entity(state) {
+                    Some(kind) => {
+                        let entity = entity.unwrap();
+                        assert_eq!(entity.kind, kind);
+                        assert_eq!(entity.nbt.int("x"), Some(32 + i32::try_from(x).unwrap()));
+                        found += 1;
+                    }
+                    None => assert!(entity.is_none()),
+                }
+            }
+        }
+        assert!(found > 0);
+        assert!(
+            chunk
+                .block_entities()
+                .get(LocalPos::from_block(43, GRID_Y, 1))
+                .is_some()
+        );
     }
 
     #[test]

@@ -118,6 +118,9 @@ pub(crate) struct PlayerSpawn {
     pub login_ms: i64,
     /// The decoded inventory, equipment and ender chest (M7 D19).
     pub items: LoadedItems,
+    /// No position was stored: vanilla's `PrepareSpawnTask` searches the player's first
+    /// position around the world spawn (`PlayerSpawnFinder.findSpawn`).
+    pub search_spawn: bool,
 }
 
 /// Places a joining player from the result of loading their data (R61-R63).
@@ -167,6 +170,7 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         raw: None,
         login_ms: at_ms,
         items: LoadedItems::default(),
+        search_spawn: true,
     }
 }
 
@@ -209,6 +213,7 @@ fn loaded(
         raw: Some(raw),
         login_ms: at_ms,
         items: load_items(stored, selected_slot, &ctx.name),
+        search_spawn: stored.pos.is_none(),
     };
     (spawn.yaw, spawn.pitch) = sanitize_rotation(stored.rotation, &ctx.spawn);
 

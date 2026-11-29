@@ -171,6 +171,80 @@ impl ServerState {
         self.sync_experience(connection);
     }
 
+    /// `PrepareSpawnTask`'s first position for a player without a stored one
+    /// (`PlayerSpawnFinder.findSpawn` with Paper's MC-302446 change): the first candidate of
+    /// the coprime walk over the `(2r + 1)²` columns around the world spawn (`r` is
+    /// `respawn_radius`, at most the distance to the border and at least 1 next to it), from
+    /// a fresh random start, standing on its surface when a player fits there.
+    ///
+    /// Plank runs the search only in a debug level, whose blocks are fixed whatever is stored
+    /// or loaded, so the first candidate always lands on the barrier floor or the grid above
+    /// it. Elsewhere vanilla loads the candidate chunks before the player joins; Plank does
+    /// not delay joins for chunk loads yet, so the player stays at the spawn block's bottom
+    /// centre (a known difference). The default game mode `adventure` skips the walk in
+    /// vanilla (`fixupSpawnHeight`): the player stays there too.
+    pub(in crate::game) fn search_new_player_spawn(
+        &mut self,
+        spawn: &mut super::super::player_data::PlayerSpawn,
+    ) {
+        let Some(world) = self.level_world(spawn.level) else {
+            return;
+        };
+        let Some(blocks) = world.debug_blocks() else {
+            return;
+        };
+        if self.settings.game_mode == GameMode::Adventure {
+            return;
+        }
+        let (min_y, height) = (world.dimension().min_y, world.dimension().height);
+        let border = world.border;
+        let suggestion = self.world.level_state.spawn().pos;
+        let mut radius = self
+            .world
+            .level_state
+            .rules()
+            .get_int("respawn_radius")
+            .unwrap_or(10)
+            .max(0);
+        // `WorldBorder.getDistanceToBorder`, floored.
+        let half = border.size / 2.0;
+        let (x, z) = (f64::from(suggestion.x), f64::from(suggestion.z));
+        let to_border = (x - (border.center_x - half))
+            .min((border.center_x + half) - x)
+            .min(z - (border.center_z - half))
+            .min((border.center_z + half) - z)
+            .floor();
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "Mth.floor saturates like the cast"
+        )]
+        let to_border = to_border as i32;
+        if to_border < radius {
+            radius = to_border;
+        }
+        if to_border <= 1 {
+            radius = 1;
+        }
+        let side = i64::from(radius) * 2 + 1;
+        let area = i32::try_from(side * side).unwrap_or(i32::MAX);
+        let offset = self.block_changes.context.random.next_int_bounded(area);
+        let side = i32::try_from(side).unwrap_or(i32::MAX);
+        let column_x = suggestion.x + offset % side - radius;
+        let column_z = suggestion.z + offset / side - radius;
+        let mut column = plank_game::world::memory::MemoryWorld::new();
+        for y in min_y..min_y + height {
+            let state = blocks(column_x, y, column_z);
+            if state != 0 {
+                column.put(BlockPos::new(column_x, y, column_z), state);
+            }
+        }
+        if let Some(feet) =
+            plank_game::living::respawn::spawn_candidate(&column, column_x, column_z)
+        {
+            spawn.pos = feet;
+        }
+    }
+
     /// The op level of the player on `connection`.
     fn op_level_of(&self, connection: ConnectionId) -> u8 {
         self.players

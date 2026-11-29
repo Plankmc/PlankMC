@@ -715,11 +715,8 @@ pub fn world_spawn_position(
         let index = i32::try_from(index).unwrap_or(0);
         let x = spawn.x + index % diameter - radius;
         let z = spawn.z + index / diameter - radius;
-        if let Some(y) = surface(world, x, z) {
-            let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
-            if no_collision(world, &player_box(feet), &CollisionContext::empty()) {
-                return feet;
-            }
+        if let Some(feet) = spawn_candidate(world, x, z) {
+            return feet;
         }
     }
     Vec3::new(
@@ -727,6 +724,15 @@ pub fn world_spawn_position(
         f64::from(spawn.y),
         f64::from(spawn.z) + 0.5,
     )
+}
+
+/// One candidate column of the spawn search (`getLevelRespawnPos` and
+/// `noCollisionNoLiquid`): the bottom centre above the column's surface when a player fits
+/// there, `None` otherwise.
+pub fn spawn_candidate(world: &dyn BlockWorld, x: i32, z: i32) -> Option<Vec3> {
+    let y = surface(world, x, z)?;
+    let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    no_collision(world, &player_box(feet), &CollisionContext::empty()).then_some(feet)
 }
 
 /// `getOverworldRespawnPos`: from the top of the column down, the first block whose
