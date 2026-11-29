@@ -9,7 +9,8 @@ use bytes::Bytes;
 use plank_data::registry::synced_registry;
 use plank_nbt::Compound;
 use plank_ports::{
-    ClientSink, ConnectionId, JoinRequest, Outbound, PlayerFields, PlayerSave, StoredAbilities,
+    ClientSink, ConnectionId, JoinRequest, LevelId, Outbound, PlayerFields, PlayerSave,
+    StoredAbilities,
 };
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::{
@@ -299,6 +300,8 @@ impl Player {
             // M10 D22: the living state's keys replace the stored ones.
             raw: self.living_save_raw(),
             fields: PlayerFields {
+                // Plank runs only the overworld so far (D1).
+                dimension: LevelId::OVERWORLD,
                 pos: [self.pos.x, self.pos.y, self.pos.z],
                 rotation: [self.yaw, self.pitch],
                 on_ground: self.on_ground,

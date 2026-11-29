@@ -164,8 +164,7 @@ fn new_world_options() -> NewWorldOptions {
         game_mode: GameMode::Survival,
         difficulty: Difficulty::Easy,
         hardcore: false,
-        flat: FlatSettings::classic(),
-        normal: false,
+        preset: crate::WorldPreset::Flat(FlatSettings::classic()),
         generate_structures: false,
         spawn_y: -60,
     }
@@ -234,8 +233,8 @@ fn the_flat_world_reads_like_paper_sees_it() {
     assert_eq!(info.seed, 1_234_567_890);
     // Classic superflat with structure overrides [strongholds, villages], structures off.
     assert_eq!(
-        info.generator,
-        StoredGenerator::Flat(FlatSettings::classic())
+        info.generator(),
+        &StoredGenerator::Flat(FlatSettings::classic())
     );
     assert_eq!(
         info.spawn,
@@ -321,9 +320,12 @@ fn the_terrain_world_is_a_noise_world() {
     let (_, info) = world.read();
     assert_eq!(info.seed, 1_234_567_890);
     assert_eq!(
-        info.generator,
-        StoredGenerator::Noise {
+        info.generator(),
+        &StoredGenerator::Noise {
             settings: Some("minecraft:overworld".to_owned()),
+            biome_source: plank_ports::StoredBiomeSource::MultiNoise {
+                preset: Some("minecraft:overworld".to_owned()),
+            },
             generate_structures: true,
         }
     );
@@ -358,9 +360,12 @@ fn inline_noise_settings_read_as_noise_without_an_id() {
     });
     let (_, info) = world.read();
     assert_eq!(
-        info.generator,
-        StoredGenerator::Noise {
+        info.generator(),
+        &StoredGenerator::Noise {
             settings: None,
+            biome_source: plank_ports::StoredBiomeSource::MultiNoise {
+                preset: Some("minecraft:overworld".to_owned()),
+            },
             generate_structures: true,
         }
     );
@@ -977,8 +982,8 @@ fn a_vanilla_layout_is_imported_and_root_files_stay_untouched() {
     let (mut documents, info) = world.read();
     assert_eq!(info.seed, 1_234_567_890);
     assert_eq!(
-        info.generator,
-        StoredGenerator::Flat(FlatSettings::classic())
+        info.generator(),
+        &StoredGenerator::Flat(FlatSettings::classic())
     );
     assert_eq!(info.clocks, clocks_at(FLAT_TIME));
     assert_eq!(info.game_time, FLAT_TIME);
@@ -1189,8 +1194,8 @@ fn a_new_world_has_papers_layout_and_reads_back() {
     let (_, info) = world.read();
     assert_eq!(info.seed, 1_234_567_890);
     assert_eq!(
-        info.generator,
-        StoredGenerator::Flat(FlatSettings::classic())
+        info.generator(),
+        &StoredGenerator::Flat(FlatSettings::classic())
     );
     assert_eq!(info.spawn.pos, BlockPos::new(0, -60, 0));
     assert_eq!(info.game_time, 0);
@@ -1211,11 +1216,10 @@ fn new_world_options_are_stored() {
         game_mode: GameMode::Creative,
         difficulty: Difficulty::Hard,
         hardcore: true,
-        flat: FlatSettings {
+        preset: crate::WorldPreset::Flat(FlatSettings {
             biome: "minecraft:desert".to_owned(),
             ..FlatSettings::classic()
-        },
-        normal: false,
+        }),
         generate_structures: false,
         spawn_y: 4,
     };
@@ -1223,7 +1227,7 @@ fn new_world_options_are_stored() {
     let (_, info) = read_level(&world.paths, "lobby").unwrap().unwrap();
     assert_eq!(info.level_name, "lobby");
     assert_eq!(info.seed, -5);
-    let StoredGenerator::Flat(flat) = info.generator else {
+    let StoredGenerator::Flat(flat) = info.generator().clone() else {
         panic!("expected flat");
     };
     assert_eq!(flat.biome, "minecraft:desert");
@@ -1245,16 +1249,19 @@ fn a_new_normal_world_stores_generate_structures_as_configured() {
     for generate_structures in [true, false] {
         let world = World::empty();
         let options = NewWorldOptions {
-            normal: true,
+            preset: crate::WorldPreset::Normal,
             generate_structures,
             ..new_world_options()
         };
         create_world(&world.paths, "world", &options).unwrap();
         let (_, info) = read_level(&world.paths, "world").unwrap().unwrap();
         assert_eq!(
-            info.generator,
-            StoredGenerator::Noise {
+            info.generator(),
+            &StoredGenerator::Noise {
                 settings: Some("minecraft:overworld".to_owned()),
+                biome_source: plank_ports::StoredBiomeSource::MultiNoise {
+                    preset: Some("minecraft:overworld".to_owned()),
+                },
                 generate_structures,
             }
         );
@@ -1496,4 +1503,147 @@ fn absent_rules_and_weather_are_created_only_by_a_save_carrying_them() {
     documents.write().unwrap();
     assert_eq!(world.read().1.weather.rain_time, 9);
     assert!(!rules_path.exists());
+}
+
+// --- other levels ---------------------------------------------------------------------------
+
+fn level_file(world: &World, level: LevelId, id: &str) -> PathBuf {
+    world
+        .paths
+        .saved_data(crate::DataScope::Dimension(level), id)
+        .unwrap()
+}
+
+#[test]
+fn every_stem_is_read_and_other_levels_get_a_world_uuid_without_writing() {
+    let world = World::copy_of("flat");
+    let before = world.snapshot();
+    let (_, info) = world.read();
+    let levels: Vec<LevelId> = info.dimensions.iter().map(|(level, _)| *level).collect();
+    assert_eq!(levels, LevelId::VANILLA);
+    let others: Vec<LevelId> = info.levels.iter().map(|data| data.level).collect();
+    assert_eq!(others, [LevelId::NETHER, LevelId::END]);
+    for data in &info.levels {
+        assert_eq!(data.world_uuid.get_version_num(), 4);
+        assert_ne!(Some(data.world_uuid), info.world_uuid);
+        assert_eq!(info.world_uuid_of(data.level), Some(data.world_uuid));
+    }
+    assert_eq!(info.world_uuid_of(LevelId::OVERWORLD), Some(flat_uuid()));
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn a_stored_level_uuid_is_kept() {
+    let world = World::copy_of("flat");
+    let uuid = Uuid::from_u128(0x1234_5678_9abc_4def_8123_4567_89ab_cdef);
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::METADATA),
+        &saved_data::wrap(saved_data::metadata_for(uuid)),
+    );
+    let (_, info) = world.read();
+    assert_eq!(info.world_uuid_of(LevelId::NETHER), Some(uuid));
+}
+
+#[test]
+fn a_level_save_writes_only_that_levels_paper_data() {
+    let world = World::copy_of("flat");
+    let before = world.snapshot();
+    let (mut documents, info) = world.read();
+    let nether_uuid = info.world_uuid_of(LevelId::NETHER).unwrap();
+    let spawn = SpawnPoint {
+        pos: BlockPos::new(1, 66, 2),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let nether_save = LevelSave {
+        level: LevelId::NETHER,
+        spawn: Some(spawn),
+        ..save(500)
+    };
+    documents.apply_save(&nether_save, 9);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let overrides = data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::LEVEL_OVERRIDES,
+    ));
+    assert_eq!(overrides.get("game_time"), Some(&Tag::Long(500)));
+    assert_eq!(
+        overrides.compound("spawn").cloned(),
+        Some(saved_data::spawn_compound(spawn))
+    );
+    let metadata = data_of(&level_file(&world, LevelId::NETHER, saved_data::METADATA));
+    assert_eq!(saved_data::metadata_uuid(&metadata), Some(nether_uuid));
+    // Nothing else changed: not level.dat, not the overworld, not the end.
+    let after = world.snapshot();
+    let changed: Vec<&PathBuf> = after
+        .iter()
+        .filter(|(path, bytes)| before.get(*path) != Some(*bytes))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            Path::new("dimensions/minecraft/the_nether/data/paper/level_overrides.dat"),
+            Path::new("dimensions/minecraft/the_nether/data/paper/metadata.dat"),
+        ]
+    );
+
+    // A full write (the shutdown retry) writes the overworld and the saved nether again, and
+    // the next read keeps the nether's UUID.
+    documents.write().unwrap();
+    assert!(!level_file(&world, LevelId::END, saved_data::METADATA).exists());
+    let (_, again) = world.read();
+    assert_eq!(again.world_uuid_of(LevelId::NETHER), Some(nether_uuid));
+}
+
+#[test]
+fn a_save_of_a_missing_level_is_ignored() {
+    let world = World::copy_of("flat");
+    edit_doc(&world.overworld(saved_data::WORLD_GEN_SETTINGS), |root| {
+        root.compound_entry("data")
+            .compound_entry("dimensions")
+            .remove("minecraft:the_end");
+    });
+    let (mut documents, info) = world.read();
+    assert_eq!(info.generator_of(LevelId::END), None);
+    assert_eq!(info.world_uuid_of(LevelId::END), None);
+    let before = world.snapshot();
+    documents.apply_save(
+        &LevelSave {
+            level: LevelId::END,
+            ..save(1)
+        },
+        1,
+    );
+    documents.write_level(LevelId::END).unwrap();
+    documents.write_level(LevelId(7)).unwrap();
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn new_worlds_store_every_presets_stems() {
+    for preset in [
+        crate::WorldPreset::Amplified,
+        crate::WorldPreset::FlatAllDimensions,
+        crate::WorldPreset::Debug,
+    ] {
+        let world = World::empty();
+        let options = NewWorldOptions {
+            preset: preset.clone(),
+            generate_structures: true,
+            ..new_world_options()
+        };
+        create_world(&world.paths, "world", &options).unwrap();
+        let (_, info) = read_level(&world.paths, "world").unwrap().unwrap();
+        let expected = world_gen::parse_world_gen_settings(&world_gen_settings_for_preset(
+            options.seed,
+            &preset,
+            true,
+        ))
+        .unwrap()
+        .1;
+        assert_eq!(info.dimensions, expected, "{preset:?}");
+    }
 }

@@ -23,13 +23,44 @@ use crate::{EntityLoadResult, EntitySave, LevelSave, PlayerLoadResult, PlayerSav
 
 /// Identifies a level (dimension) of the world.
 ///
-/// Levels are numbered in vanilla's registration order; Plank only runs the overworld for now.
+/// Levels are numbered in vanilla's level stem registration order (overworld, nether, end),
+/// so ordering by id is the order vanilla creates and ticks its levels. Other ids name no
+/// vanilla level: storage never maps them onto a vanilla or Paper folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LevelId(pub u16);
 
 impl LevelId {
     /// The overworld (`minecraft:overworld`).
     pub const OVERWORLD: Self = Self(0);
+    /// The nether (`minecraft:the_nether`).
+    pub const NETHER: Self = Self(1);
+    /// The end (`minecraft:the_end`).
+    pub const END: Self = Self(2);
+    /// The vanilla levels in registration order.
+    pub const VANILLA: [Self; 3] = [Self::OVERWORLD, Self::NETHER, Self::END];
+
+    /// The level's identifier (its level stem and dimension key), e.g. `minecraft:the_nether`;
+    /// `None` for an id that names no vanilla level.
+    pub const fn name(self) -> Option<&'static str> {
+        match self.0 {
+            0 => Some("minecraft:overworld"),
+            1 => Some("minecraft:the_nether"),
+            2 => Some("minecraft:the_end"),
+            _ => None,
+        }
+    }
+
+    /// The vanilla level named `name` (a full `namespace:path` identifier, or a bare path in
+    /// the `minecraft` namespace, as vanilla's identifier codec reads it).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let full = name.strip_prefix("minecraft:").unwrap_or(name);
+        match full {
+            "overworld" => Some(Self::OVERWORLD),
+            "the_nether" => Some(Self::NETHER),
+            "the_end" => Some(Self::END),
+            _ => None,
+        }
+    }
 }
 
 /// A chunk of a level: the unit of chunk storage, ordering and coalescing.
@@ -566,5 +597,26 @@ mod tests {
         storage.load_chunk(key);
         storage.flush(10);
         assert!(sink.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn vanilla_levels_are_named_in_registration_order() {
+        let names: Vec<_> = LevelId::VANILLA.iter().map(|l| l.name()).collect();
+        assert_eq!(
+            names,
+            [
+                Some("minecraft:overworld"),
+                Some("minecraft:the_nether"),
+                Some("minecraft:the_end")
+            ]
+        );
+        assert!(LevelId::OVERWORLD < LevelId::NETHER && LevelId::NETHER < LevelId::END);
+        for level in LevelId::VANILLA {
+            assert_eq!(LevelId::from_name(level.name().unwrap()), Some(level));
+        }
+        assert_eq!(LevelId::from_name("the_end"), Some(LevelId::END));
+        assert_eq!(LevelId::from_name("custom:overworld"), None);
+        assert_eq!(LevelId::from_name("minecraft:moon"), None);
+        assert_eq!(LevelId(3).name(), None);
     }
 }

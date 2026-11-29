@@ -8,6 +8,8 @@
 use plank_types::{BlockPos, Difficulty, GameMode};
 use uuid::Uuid;
 
+use crate::LevelId;
+
 /// Everything the application needs from an opened world.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // independent stored flags, not a state machine
@@ -18,8 +20,13 @@ pub struct WorldInfo {
     pub created: bool,
     /// The world seed.
     pub seed: i64,
-    /// The stored overworld generator.
-    pub generator: StoredGenerator,
+    /// The stored generator of every vanilla level stem in `world_gen_settings`, in level
+    /// order. The overworld is always present; a level whose stem is missing is not listed
+    /// (vanilla then has no such level). Stems that name no vanilla level are not listed.
+    pub dimensions: Vec<(LevelId, StoredGenerator)>,
+    /// The per-level saved data of every listed level other than the overworld, in level
+    /// order (the overworld's values are the fields of this struct).
+    pub levels: Vec<LevelData>,
     /// The world spawn.
     pub spawn: SpawnPoint,
     /// The game time in ticks.
@@ -60,7 +67,11 @@ impl WorldInfo {
             level_name: name.to_owned(),
             created: false,
             seed,
-            generator: StoredGenerator::Flat(FlatSettings::classic()),
+            dimensions: vec![(
+                LevelId::OVERWORLD,
+                StoredGenerator::Flat(FlatSettings::classic()),
+            )],
+            levels: Vec::new(),
             spawn,
             game_time: 0,
             clocks: default_clocks(),
@@ -75,6 +86,38 @@ impl WorldInfo {
 }
 
 impl WorldInfo {
+    /// The stored overworld generator.
+    ///
+    /// Storage always lists the overworld; should a hand-built value lack it, this is an
+    /// empty [`StoredGenerator::Other`], which runs no generator.
+    pub fn generator(&self) -> &StoredGenerator {
+        static MISSING: StoredGenerator = StoredGenerator::Other {
+            kind: String::new(),
+        };
+        self.generator_of(LevelId::OVERWORLD).unwrap_or(&MISSING)
+    }
+
+    /// The stored generator of `level`, `None` when the world has no such level stem.
+    pub fn generator_of(&self, level: LevelId) -> Option<&StoredGenerator> {
+        self.dimensions
+            .iter()
+            .find(|(id, _)| *id == level)
+            .map(|(_, generator)| generator)
+    }
+
+    /// The Paper world UUID of `level`: [`Self::world_uuid`] for the overworld, the level's
+    /// own UUID otherwise. Players saved in a level are stamped with its UUID.
+    pub fn world_uuid_of(&self, level: LevelId) -> Option<Uuid> {
+        if level == LevelId::OVERWORLD {
+            self.world_uuid
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map(|data| data.world_uuid)
+        }
+    }
+
     /// The stored value of the game rule `name` (registry path, e.g. `advance_time`).
     pub fn game_rule(&self, name: &str) -> Option<GameRuleSetting> {
         self.game_rules
@@ -175,7 +218,18 @@ impl ClockSnapshot {
     }
 }
 
-/// The overworld generator as stored in `world_gen_settings` (R53).
+/// The saved data a level other than the overworld keeps in its own `data/` folder (Paper's
+/// layout: each level is a world of its own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelData {
+    /// The level.
+    pub level: LevelId,
+    /// The level's world UUID (Paper's `paper/metadata`). A level that has none yet gets a
+    /// new random UUID at open, written with the level's first save.
+    pub world_uuid: Uuid,
+}
+
+/// A level stem's generator as stored in `world_gen_settings` (R53).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredGenerator {
     /// `minecraft:flat` with its settings.
@@ -185,12 +239,40 @@ pub enum StoredGenerator {
     Noise {
         /// The noise settings id, e.g. `minecraft:overworld`.
         settings: Option<String>,
+        /// The biome source.
+        biome_source: StoredBiomeSource,
         /// `world_gen_settings.generate_structures` (vanilla's default is true).
         generate_structures: bool,
     },
+    /// `minecraft:debug`, the debug world's block-state grid (it has no settings).
+    Debug,
     /// Any other generator type, or a malformed generator compound.
     Other {
         /// The stored generator `type`, or a description of what was malformed.
+        kind: String,
+    },
+}
+
+/// A noise generator's stored biome source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredBiomeSource {
+    /// `minecraft:multi_noise` with its parameter list preset, e.g. `minecraft:overworld`;
+    /// `None` when the biomes are listed inline (the codec accepts a preset or a list).
+    MultiNoise {
+        /// The preset id.
+        preset: Option<String>,
+    },
+    /// `minecraft:fixed`: one biome everywhere.
+    Fixed {
+        /// The biome id, e.g. `minecraft:plains`.
+        biome: String,
+    },
+    /// `minecraft:the_end`: the end's biomes by distance and erosion.
+    TheEnd,
+    /// Any other biome source type (such as `minecraft:checkerboard`), or a biome source that
+    /// does not decode.
+    Other {
+        /// The stored type, or a description of what was malformed.
         kind: String,
     },
 }
@@ -258,8 +340,16 @@ impl FlatLayerSpec {
 /// The level values the application owns, saved by [`crate::WorldStorage::save_level`].
 ///
 /// Storage merges them into the documents it read, preserving everything else (R54).
+///
+/// A save of the overworld writes the world's documents (`level.dat`, the clocks, the game
+/// rules, the weather and the overworld's Paper data). A save of another level writes only
+/// that level's own Paper data (`paper/level_overrides`, with `game_time`, the difficulty
+/// and the spawn, and `paper/metadata` the first time): vanilla shares the clocks, the rules
+/// and the weather between levels, so those fields are ignored there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LevelSave {
+    /// The level saved ([`LevelId::OVERWORLD`] for the world's documents).
+    pub level: LevelId,
     /// The game time in ticks.
     pub game_time: i64,
     /// The world clocks.
@@ -278,10 +368,11 @@ pub struct LevelSave {
 }
 
 impl LevelSave {
-    /// A save of the game time, the clocks and the default game mode only: every other value
-    /// stays as stored.
+    /// A save of the overworld's game time, the clocks and the default game mode only: every
+    /// other value stays as stored.
     pub fn new(game_time: i64, clocks: Vec<ClockSnapshot>, default_game_mode: GameMode) -> Self {
         Self {
+            level: LevelId::OVERWORLD,
             game_time,
             clocks,
             default_game_mode,
@@ -355,9 +446,11 @@ mod tests {
         assert!(!info.created);
         assert_eq!(info.seed, 42);
         assert_eq!(
-            info.generator,
-            StoredGenerator::Flat(FlatSettings::classic())
+            info.generator(),
+            &StoredGenerator::Flat(FlatSettings::classic())
         );
+        assert_eq!(info.generator_of(LevelId::NETHER), None);
+        assert!(info.levels.is_empty());
         assert_eq!(info.spawn, spawn);
         assert_eq!(info.game_time, 0);
         assert!(info.advance_time());
@@ -373,6 +466,34 @@ mod tests {
             info.clocks
                 .iter()
                 .all(|c| c.total_ticks == 0 && c.partial_tick == 0.0 && c.rate == 1.0 && !c.paused)
+        );
+    }
+
+    #[test]
+    fn per_level_lookups() {
+        let mut info = WorldInfo::transient("w", 0, SpawnPoint::default(), Difficulty::Easy, false);
+        info.world_uuid = Some(Uuid::from_u128(1));
+        info.dimensions.push((LevelId::END, StoredGenerator::Debug));
+        info.levels.push(LevelData {
+            level: LevelId::END,
+            world_uuid: Uuid::from_u128(3),
+        });
+        assert_eq!(
+            info.generator_of(LevelId::END),
+            Some(&StoredGenerator::Debug)
+        );
+        assert_eq!(
+            info.world_uuid_of(LevelId::OVERWORLD),
+            Some(Uuid::from_u128(1))
+        );
+        assert_eq!(info.world_uuid_of(LevelId::END), Some(Uuid::from_u128(3)));
+        assert_eq!(info.world_uuid_of(LevelId::NETHER), None);
+        info.dimensions.clear();
+        assert_eq!(
+            info.generator(),
+            &StoredGenerator::Other {
+                kind: String::new()
+            }
         );
     }
 }

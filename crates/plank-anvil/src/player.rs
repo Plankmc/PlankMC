@@ -49,7 +49,7 @@ const DAT_OLD: &str = ".dat_old";
 /// is never read again for another player with the same name.
 const OFFLINE_READ: &str = ".offline-read";
 
-/// The only dimension Plank runs (D1); every saved player is in it.
+/// The dimension written for a level that names no vanilla level.
 const OVERWORLD: &str = "minecraft:overworld";
 
 /// The player's main inventory (`ItemStackWithSlot` list).
@@ -159,7 +159,7 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 /// Owned keys:
 ///
 /// * `Pos`, `Rotation`, `Motion` (always `[0, 0, 0]`: Plank does not simulate velocity),
-///   `OnGround`, `fall_distance` (0), `Dimension` (the overworld, D1), `UUID`, `DataVersion`
+///   `OnGround`, `fall_distance` (0), `Dimension` (the level's name), `UUID`, `DataVersion`
 ///   (5023), `SelectedItemSlot`, `playerGameType` and `previousPlayerGameType` (removed when
 ///   `None`, as vanilla's `storeNullable` does, so a stale value cannot linger);
 /// * the 7 `abilities` keys, as the application derived them from the game mode (other keys in
@@ -235,7 +235,7 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
     if let Some(recipe_book) = &fields.recipe_book {
         doc.insert(RECIPE_BOOK, recipe_book.clone());
     }
-    doc.insert("Dimension", OVERWORLD);
+    doc.insert("Dimension", fields.dimension.name().unwrap_or(OVERWORLD));
 
     let bukkit = doc.compound_entry("bukkit");
     bukkit.insert("lastKnownName", save.name.as_str());
@@ -598,7 +598,7 @@ fn uuid_ints(uuid: Uuid) -> Vec<i32> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use plank_ports::{PlayerFields, PlayerItems};
+    use plank_ports::{LevelId, PlayerFields, PlayerItems};
 
     use super::*;
 
@@ -608,6 +608,7 @@ mod tests {
 
     fn fields() -> PlayerFields {
         PlayerFields {
+            dimension: LevelId::OVERWORLD,
             pos: [1.5, 64.0, -2.5],
             rotation: [90.0, 10.0],
             on_ground: true,
@@ -1135,5 +1136,20 @@ mod tests {
         );
         // A damaged offline file is not adopted, so it keeps its name.
         assert!(players.join(format!("{offline}.dat")).is_file());
+    }
+
+    #[test]
+    fn dimension_is_the_players_level() {
+        for (level, name) in [
+            (LevelId::OVERWORLD, "minecraft:overworld"),
+            (LevelId::NETHER, "minecraft:the_nether"),
+            (LevelId::END, "minecraft:the_end"),
+            (LevelId(9), "minecraft:overworld"),
+        ] {
+            let mut save = new_player_save();
+            save.fields.dimension = level;
+            let doc = merge_player(&save, Uuid::from_u128(1), 2_000);
+            assert_eq!(doc.string("Dimension"), Some(name), "{level:?}");
+        }
     }
 }

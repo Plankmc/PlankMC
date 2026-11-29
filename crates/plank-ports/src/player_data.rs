@@ -15,6 +15,8 @@ use std::sync::Arc;
 use plank_nbt::Compound;
 use uuid::Uuid;
 
+use crate::LevelId;
+
 /// The outcome of loading a player's data (R60, R61).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerLoadResult {
@@ -133,6 +135,9 @@ impl Default for StoredAbilities {
 /// The player values the application owns and writes on save (R64).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerFields {
+    /// The level the player is in, written as `Dimension`. A level that names no vanilla
+    /// level is written as the overworld.
+    pub dimension: LevelId,
     /// Feet position.
     pub pos: [f64; 3],
     /// Yaw and pitch in degrees.
@@ -181,7 +186,8 @@ pub struct PlayerSave {
     pub fields: PlayerFields,
     /// The player's name (`bukkit.lastKnownName`).
     pub name: String,
-    /// The world the player is in; `None` removes `WorldUUIDMost`/`WorldUUIDLeast`.
+    /// The world UUID of the level the player is in ([`crate::WorldInfo::world_uuid_of`]);
+    /// `None` removes `WorldUUIDMost`/`WorldUUIDLeast`.
     pub world_uuid: Option<Uuid>,
     /// When the player logged in, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     pub login_ms: i64,

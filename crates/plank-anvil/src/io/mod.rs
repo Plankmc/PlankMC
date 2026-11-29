@@ -606,12 +606,11 @@ fn stopped_error() -> StorageError {
     StorageError::new(StorageErrorKind::Shutdown, WORKER_STOPPED)
 }
 
-/// The dimension of a level. Plank runs only the overworld in M3 (D1); other levels have no
-/// dimension, so their chunks are reported unreadable and never written.
+/// The dimension type of a level: the overworld's, the nether's or the end's (each vanilla
+/// level stem uses the dimension type of the same name). An id that names no vanilla level has
+/// none, so its chunks are reported unreadable and never written.
 pub(crate) fn dimension_of(level: LevelId) -> Option<&'static DimensionType> {
-    (level == LevelId::OVERWORLD)
-        .then(|| dimension_type("minecraft:overworld"))
-        .flatten()
+    level.name().and_then(dimension_type)
 }
 
 /// The text of a panic payload.
@@ -681,11 +680,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_overworld_has_a_dimension() {
-        assert_eq!(
-            dimension_of(LevelId::OVERWORLD).map(|d| d.name),
-            Some("minecraft:overworld")
-        );
-        assert!(dimension_of(LevelId(1)).is_none());
+    fn only_vanilla_levels_have_a_dimension() {
+        for level in LevelId::VANILLA {
+            assert_eq!(dimension_of(level).map(|d| d.name), level.name());
+        }
+        let nether = dimension_of(LevelId::NETHER).unwrap();
+        assert_eq!((nether.min_y, nether.height), (0, 256));
+        assert!(dimension_of(LevelId(3)).is_none());
     }
 }

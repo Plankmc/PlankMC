@@ -3,8 +3,8 @@
 //! ```text
 //! <world>/level.dat, level.dat_old, session.lock, uid.dat (legacy)
 //! <world>/data/<ns>/<path>.dat                                 root saved data
-//! <world>/dimensions/minecraft/overworld/region/r.<x>.<z>.mca  chunks
-//! <world>/dimensions/minecraft/overworld/data/<ns>/<path>.dat  per-dimension saved data
+//! <world>/dimensions/minecraft/<dim>/region/r.<x>.<z>.mca     chunks
+//! <world>/dimensions/minecraft/<dim>/data/<ns>/<path>.dat     per-dimension saved data
 //! <world>/players/data/<uuid>.dat (+ .dat_old)                 player files
 //! ```
 //!
@@ -71,17 +71,21 @@ impl WorldPaths {
         self.root.join("session.lock")
     }
 
-    /// A level's folder: `dimensions/minecraft/overworld` for the overworld.
+    /// A level's folder, vanilla's `dimensions/<namespace>/<path>` of its key:
+    /// `dimensions/minecraft/overworld`, `dimensions/minecraft/the_nether` and
+    /// `dimensions/minecraft/the_end`.
     ///
-    /// Plank runs only the overworld for now (D1). Any other id maps to
-    /// `dimensions/plank/level_<id>`, a folder no vanilla or Paper data lives in, so a stray
-    /// id can never read or write the nether's or the end's data.
+    /// An id that names no vanilla level maps to `dimensions/plank/level_<id>`, a folder no
+    /// vanilla or Paper data lives in, so a stray id can never read or write a real level's
+    /// data.
     pub fn dimension_dir(&self, level: LevelId) -> PathBuf {
         let dimensions = self.root.join("dimensions");
-        if level == LevelId::OVERWORLD {
-            dimensions.join("minecraft").join("overworld")
-        } else {
-            dimensions.join("plank").join(format!("level_{}", level.0))
+        match level
+            .name()
+            .and_then(|name| name.strip_prefix("minecraft:"))
+        {
+            Some(path) => dimensions.join("minecraft").join(path),
+            None => dimensions.join("plank").join(format!("level_{}", level.0)),
         }
     }
 
@@ -257,8 +261,22 @@ mod tests {
             Path::new("w/dimensions/minecraft/overworld/region")
         );
         assert_eq!(
-            paths.dimension_dir(LevelId(1)),
-            Path::new("w/dimensions/plank/level_1")
+            paths.dimension_dir(LevelId::NETHER),
+            Path::new("w/dimensions/minecraft/the_nether")
+        );
+        assert_eq!(
+            paths.region_dir(LevelId::END),
+            Path::new("w/dimensions/minecraft/the_end/region")
+        );
+        assert_eq!(
+            paths.saved_data(DataScope::Dimension(LevelId::END), "ender_dragon_fight"),
+            Some(PathBuf::from(
+                "w/dimensions/minecraft/the_end/data/minecraft/ender_dragon_fight.dat"
+            ))
+        );
+        assert_eq!(
+            paths.dimension_dir(LevelId(3)),
+            Path::new("w/dimensions/plank/level_3")
         );
     }
 

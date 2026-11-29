@@ -310,11 +310,10 @@ fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
         game_mode: settings.game_mode,
         difficulty: settings.difficulty,
         hardcore: settings.hardcore,
-        flat: plank_ports::FlatSettings {
+        preset: plank_anvil::WorldPreset::Flat(plank_ports::FlatSettings {
             biome: biome.to_owned(),
             ..plank_ports::FlatSettings::classic()
-        },
-        normal: false,
+        }),
         generate_structures: false,
         spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
     };

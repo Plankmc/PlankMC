@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
-use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
+use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, WorldPreset, open_world};
 use plank_app::admin::AdminSetup;
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate_with_light};
 use plank_app::{
@@ -730,8 +730,11 @@ fn open_and_pregenerate(
         game_mode: settings.game_mode,
         difficulty: settings.difficulty,
         hardcore: settings.hardcore,
-        flat: FlatSettings::classic(),
-        normal,
+        preset: if normal {
+            WorldPreset::Normal
+        } else {
+            WorldPreset::Flat(FlatSettings::classic())
+        },
         generate_structures: world.generate_structures,
         spawn_y,
     };
@@ -751,7 +754,7 @@ fn open_and_pregenerate(
             world.level_type
         );
     }
-    let generator = choose_generator(&info.generator, overworld, info.seed);
+    let generator = choose_generator(info.generator(), overworld, info.seed);
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
 
     // R80: only a world created by this start, with a generator whose chunks may be saved.
@@ -859,6 +862,7 @@ pub fn choose_generator(
         StoredGenerator::Noise {
             settings,
             generate_structures,
+            ..
         } if settings.as_deref() == Some("minecraft:overworld") => {
             // The stored flag decides (an existing world keeps what it was created with).
             match OverworldGenerator::new(seed) {
@@ -878,6 +882,7 @@ pub fn choose_generator(
             );
             Arc::new(unsupported_generator(&kind))
         }
+        StoredGenerator::Debug => Arc::new(unsupported_generator("minecraft:debug")),
         StoredGenerator::Other { kind } => Arc::new(unsupported_generator(kind)),
     }
 }
@@ -905,7 +910,7 @@ mod tests {
     use std::net::TcpStream;
 
     use plank_config::{BungeeConfig, PlankConfig, Properties, ProxiesConfig, VelocityConfig};
-    use plank_ports::FlatLayerSpec;
+    use plank_ports::{FlatLayerSpec, StoredBiomeSource};
 
     use super::*;
 
@@ -1334,6 +1339,9 @@ max-fluid-ticks = 2
         for generate_structures in [true, false] {
             let stored = StoredGenerator::Noise {
                 settings: Some("minecraft:overworld".to_owned()),
+                biome_source: StoredBiomeSource::MultiNoise {
+                    preset: Some("minecraft:overworld".to_owned()),
+                },
                 generate_structures,
             };
             let generator = choose_generator(&stored, overworld(), 1);
@@ -1348,14 +1356,19 @@ max-fluid-ticks = 2
         for stored in [
             StoredGenerator::Noise {
                 settings: Some("minecraft:amplified".to_owned()),
+                biome_source: StoredBiomeSource::MultiNoise {
+                    preset: Some("minecraft:overworld".to_owned()),
+                },
                 generate_structures: true,
             },
             StoredGenerator::Noise {
                 settings: None,
+                biome_source: StoredBiomeSource::TheEnd,
                 generate_structures: true,
             },
+            StoredGenerator::Debug,
             StoredGenerator::Other {
-                kind: "minecraft:debug".to_owned(),
+                kind: "terra:terra".to_owned(),
             },
         ] {
             let generator = choose_generator(&stored, overworld(), 0);

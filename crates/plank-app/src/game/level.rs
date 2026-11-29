@@ -16,7 +16,7 @@
 //! `world_state`).
 
 use plank_data::registry::synced_registry;
-use plank_ports::{ClockSnapshot, DifficultySetting, LevelSave, SpawnPoint, WorldInfo};
+use plank_ports::{ClockSnapshot, DifficultySetting, LevelId, LevelSave, SpawnPoint, WorldInfo};
 use plank_protocol::packets::play::{
     ChangeDifficulty, ClockState, GameEvent, SetDefaultSpawnPosition, SetTime,
 };
@@ -266,6 +266,8 @@ impl LevelState {
     /// The values to save (R54, R76); `default_mode` becomes `level.dat`'s `GameType`.
     pub fn save_request(&self, default_mode: GameMode) -> LevelSave {
         LevelSave {
+            // Plank runs only the overworld so far (D1).
+            level: LevelId::OVERWORLD,
             game_time: self.game_time,
             clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),
             default_game_mode: default_mode,

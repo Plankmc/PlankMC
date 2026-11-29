@@ -14,7 +14,7 @@ use std::path::Path;
 use plank_anvil::level::{parse_world_gen_settings, world_gen_settings_for_new_world};
 use plank_anvil::nbt_file::{encode_gzip_nbt, read_nbt_any};
 use plank_nbt::{Compound, Tag};
-use plank_ports::{FlatLayerSpec, FlatSettings, StoredGenerator};
+use plank_ports::{FlatLayerSpec, FlatSettings, LevelId, StoredBiomeSource, StoredGenerator};
 
 const SETTINGS: &str = "dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat";
 
@@ -33,8 +33,26 @@ fn data(document: &Compound) -> &Compound {
 #[test]
 fn the_flat_fixture_is_classic_superflat() {
     let document = fixture_document("flat", SETTINGS);
-    let (seed, generator) = parse_world_gen_settings(data(&document)).unwrap();
+    let (seed, stems) = parse_world_gen_settings(data(&document)).unwrap();
     assert_eq!(seed, 1_234_567_890);
+    let levels: Vec<LevelId> = stems.iter().map(|(level, _)| *level).collect();
+    assert_eq!(levels, LevelId::VANILLA);
+    // Paper's nether and end: vanilla's noise generators.
+    assert_eq!(
+        stems[1].1,
+        noise(
+            "minecraft:nether",
+            StoredBiomeSource::MultiNoise {
+                preset: Some("minecraft:nether".to_owned())
+            },
+            false
+        )
+    );
+    assert_eq!(
+        stems[2].1,
+        noise("minecraft:end", StoredBiomeSource::TheEnd, false)
+    );
+    let generator = stems[0].1.clone();
     let StoredGenerator::Flat(flat) = generator else {
         panic!("expected a flat generator, got {generator:?}");
     };
@@ -60,19 +78,42 @@ fn the_flat_fixture_is_classic_superflat() {
     assert_eq!(flat, FlatSettings::classic());
 }
 
+fn noise(
+    settings: &str,
+    biome_source: StoredBiomeSource,
+    generate_structures: bool,
+) -> StoredGenerator {
+    StoredGenerator::Noise {
+        settings: Some(settings.to_owned()),
+        biome_source,
+        generate_structures,
+    }
+}
+
+fn overworld_of(data: &Compound) -> (i64, StoredGenerator) {
+    let (seed, stems) = parse_world_gen_settings(data).unwrap();
+    assert_eq!(stems[0].0, LevelId::OVERWORLD);
+    (seed, stems[0].1.clone())
+}
+
+fn overworld_source() -> StoredBiomeSource {
+    StoredBiomeSource::MultiNoise {
+        preset: Some("minecraft:overworld".to_owned()),
+    }
+}
+
 #[test]
 fn the_terrain_fixture_is_a_noise_overworld() {
     let document = fixture_document("terrain", SETTINGS);
     assert_eq!(
-        parse_world_gen_settings(data(&document)),
-        Ok((
+        overworld_of(data(&document)),
+        (
             1_234_567_890,
-            StoredGenerator::Noise {
-                settings: Some("minecraft:overworld".to_owned()),
-                generate_structures: true,
-            }
-        ))
+            noise("minecraft:overworld", overworld_source(), true)
+        )
     );
+    let (_, stems) = parse_world_gen_settings(data(&document)).unwrap();
+    assert_eq!(stems.len(), 3);
 }
 
 #[test]
@@ -91,14 +132,15 @@ fn inline_noise_settings_have_no_id() {
             ),
         );
     assert_eq!(
-        parse_world_gen_settings(data(&document)),
-        Ok((
+        overworld_of(data(&document)),
+        (
             1_234_567_890,
             StoredGenerator::Noise {
                 settings: None,
+                biome_source: overworld_source(),
                 generate_structures: true,
             }
-        ))
+        )
     );
 }
 
@@ -152,7 +194,7 @@ fn new_world_settings_follow_the_given_preset() {
         settings.get("structure_overrides"),
         Some(&Tag::List(vec![]))
     );
-    let (seed, generator) = parse_world_gen_settings(&data).unwrap();
+    let (seed, generator) = overworld_of(&data);
     assert_eq!(seed, -1);
     assert_eq!(
         generator,
@@ -171,15 +213,7 @@ fn only_a_missing_seed_or_overworld_is_an_error() {
         .compound_entry("minecraft:overworld")
         .compound_entry("generator")
         .insert("type", "minecraft:debug");
-    assert_eq!(
-        parse_world_gen_settings(data),
-        Ok((
-            1_234_567_890,
-            StoredGenerator::Other {
-                kind: "minecraft:debug".to_owned()
-            }
-        ))
-    );
+    assert_eq!(overworld_of(data), (1_234_567_890, StoredGenerator::Debug));
     data.compound_entry("dimensions")
         .remove("minecraft:overworld");
     assert!(parse_world_gen_settings(data).is_err());

@@ -38,8 +38,7 @@ fn options(dir: &Path) -> AnvilOptions {
             game_mode: GameMode::Creative,
             difficulty: Difficulty::Hard,
             hardcore: false,
-            flat: FlatSettings::classic(),
-            normal: false,
+            preset: plank_anvil::WorldPreset::Flat(FlatSettings::classic()),
             generate_structures: false,
             spawn_y: -60,
         },
@@ -60,8 +59,8 @@ fn open_creates_a_world_and_reopens_it() {
     assert_eq!(info.level_name, "world");
     assert_eq!(info.seed, 1_234_567_890);
     assert_eq!(
-        info.generator,
-        StoredGenerator::Flat(FlatSettings::classic())
+        info.generator(),
+        &StoredGenerator::Flat(FlatSettings::classic())
     );
     assert_eq!(info.spawn.pos.y, -60);
     assert_eq!(info.game_time, 0);
@@ -99,7 +98,7 @@ fn open_creates_a_world_and_reopens_it() {
     assert!(!again.created);
     assert_eq!(again.seed, info.seed);
     assert_eq!(again.world_uuid, info.world_uuid);
-    assert_eq!(again.generator, info.generator);
+    assert_eq!(again.dimensions, info.dimensions);
     drop(reopened);
 }
 
@@ -133,7 +132,7 @@ fn the_flat_fixture_opens_without_writing_anything() {
         info.world_uuid,
         Some(Uuid::parse_str("c56c6bc4-95b6-4870-a54c-0a81c3b0d62d").unwrap())
     );
-    assert!(matches!(info.generator, StoredGenerator::Flat(_)));
+    assert!(matches!(info.generator(), StoredGenerator::Flat(_)));
     let storage = opened.start(sink());
     storage.shutdown();
     assert_eq!(fs::read(dir.join("level.dat")).unwrap(), level_before);

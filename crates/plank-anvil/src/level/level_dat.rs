@@ -388,8 +388,7 @@ mod tests {
             game_mode: GameMode::Survival,
             difficulty: Difficulty::Normal,
             hardcore: false,
-            flat: plank_ports::FlatSettings::classic(),
-            normal: false,
+            preset: crate::WorldPreset::Flat(plank_ports::FlatSettings::classic()),
             generate_structures: false,
             spawn_y: -60,
         };
@@ -531,8 +530,7 @@ mod tests {
             game_mode: GameMode::Creative,
             difficulty: Difficulty::Hard,
             hardcore: true,
-            flat: plank_ports::FlatSettings::classic(),
-            normal: false,
+            preset: crate::WorldPreset::Flat(plank_ports::FlatSettings::classic()),
             generate_structures: false,
             spawn_y: -60,
         };

@@ -27,8 +27,8 @@ use plank_anvil::player::{extract_stored, load_player, merge_player, save_player
 use plank_anvil::{NbtFileError, WorldPaths};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    PlayerData, PlayerFields, PlayerItems, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    StoredAbilities,
+    LevelId, PlayerData, PlayerFields, PlayerItems, PlayerLoadRequest, PlayerLoadResult,
+    PlayerSave, StoredAbilities,
 };
 use plank_types::offline_uuid;
 use tempfile::TempDir;
@@ -153,6 +153,7 @@ fn doubles(values: [f64; 3]) -> Tag {
 
 fn creative_fields() -> PlayerFields {
     PlayerFields {
+        dimension: LevelId::OVERWORLD,
         pos: [100.5, -60.0, 100.5],
         rotation: [45.0, -10.0],
         on_ground: false,

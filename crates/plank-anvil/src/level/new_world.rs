@@ -25,10 +25,7 @@ use super::random_uuid;
 use super::saved_data::{
     self, DifficultySettings, LEVEL_OVERRIDES, METADATA, SavedDoc, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
-use super::world_gen::{
-    parse_world_gen_settings, world_gen_settings_for_new_normal_world,
-    world_gen_settings_for_new_world,
-};
+use super::world_gen::{parse_world_gen_settings, world_gen_settings_for_preset};
 
 /// How many offending files an [`OpenError::OrphanWorldData`] lists.
 const ORPHAN_EXAMPLES: usize = 8;
@@ -52,11 +49,7 @@ pub(crate) fn create_world(
 
     let settings = saved_data::overworld_file(paths, WORLD_GEN_SETTINGS)?;
     ensure(paths, &settings, WORLD_GEN_SETTINGS, valid_settings, || {
-        if options.normal {
-            world_gen_settings_for_new_normal_world(options.seed, options.generate_structures)
-        } else {
-            world_gen_settings_for_new_world(options.seed, &options.flat)
-        }
+        world_gen_settings_for_preset(options.seed, &options.preset, options.generate_structures)
     })?;
     let clocks = saved_data::overworld_file(paths, WORLD_CLOCKS)?;
     ensure(

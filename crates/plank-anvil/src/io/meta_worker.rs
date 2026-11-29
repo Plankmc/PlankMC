@@ -246,7 +246,10 @@ impl MetaWorker {
             ));
         }
         self.documents.apply_save(save, now_ms());
-        self.write_documents()
+        self.documents.write_level(save.level).map_err(|e| {
+            error!("Failed to save level data to {}: {e}", e.path().display());
+            file_error(&e, "level data")
+        })
     }
 
     fn write_documents(&self) -> Result<(), StorageError> {

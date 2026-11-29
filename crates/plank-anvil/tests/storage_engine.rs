@@ -82,8 +82,7 @@ fn new_world_options() -> NewWorldOptions {
         game_mode: GameMode::Creative,
         difficulty: Difficulty::Normal,
         hardcore: false,
-        flat: FlatSettings::classic(),
-        normal: false,
+        preset: plank_anvil::WorldPreset::Flat(FlatSettings::classic()),
         generate_structures: false,
         spawn_y: -60,
     }
@@ -995,6 +994,7 @@ fn a_player_save_is_seen_by_the_next_load() {
     assert_eq!(engine.sink.player_loaded(uuid), PlayerLoadResult::NotFound);
 
     let fields = PlayerFields {
+        dimension: LevelId::OVERWORLD,
         pos: [100.5, -60.0, 100.5],
         rotation: [45.0, -10.0],
         on_ground: true,
@@ -1035,6 +1035,7 @@ fn a_failed_player_save_is_served_and_retried() {
     let uuid = Uuid::from_u128(0x99);
     engine.hook.once(FaultPoint::Meta, FaultAction::IoError);
     let fields = PlayerFields {
+        dimension: LevelId::OVERWORLD,
         pos: [1.0, 2.0, 3.0],
         rotation: [0.0, 0.0],
         on_ground: false,

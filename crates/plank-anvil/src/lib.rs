@@ -54,6 +54,7 @@ pub use compression::RegionCompression;
 pub use error::{EncodeError, LockError, NbtFileError, OpenError, RegionError};
 pub use io::AnvilStorage;
 pub use layout::{DataScope, WorldPaths};
+pub use level::WorldPreset;
 pub use lz4block::{lz4block_compress, lz4block_decompress_prefix};
 pub use open::{AnvilOptions, NewWorldOptions, OpenedWorld, open_world};
 pub use session_lock::SessionLock;

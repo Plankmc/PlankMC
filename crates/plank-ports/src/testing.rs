@@ -990,6 +990,7 @@ mod tests {
 
     fn fields() -> PlayerFields {
         PlayerFields {
+            dimension: crate::LevelId::OVERWORLD,
             pos: [1.5, -60.0, 2.5],
             rotation: [90.0, 10.0],
             on_ground: true,

@@ -2,7 +2,9 @@
 //!
 //! Plank uses Paper 26.x's layout (D11): `level.dat` at the root, and the overworld's
 //! `world_gen_settings`, `world_clocks`, `game_rules`, `weather`, `paper/metadata` and
-//! `paper/level_overrides` in `dimensions/minecraft/overworld/data/`.
+//! `paper/level_overrides` in `dimensions/minecraft/overworld/data/`. The nether and the end
+//! keep their own `paper/metadata` (their world UUID) and `paper/level_overrides` in their
+//! own `data/` folders, as Paper does for each of its worlds.
 //!
 //! * **Reading** (`read_level`) loads `level.dat` with vanilla's `level.dat_old` fallback and
 //!   gate, then the overworld's saved data, preferring the per-dimension copies as Paper does
@@ -32,13 +34,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use plank_nbt::Compound;
-use plank_ports::{LevelSave, SpawnPoint, StoredGenerator, WorldInfo};
+use plank_ports::{LevelData, LevelId, LevelSave, SpawnPoint, StoredGenerator, WorldInfo};
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::error::{NbtFileError, OpenError};
 use crate::gate::DATA_VERSION;
-use crate::layout::WorldPaths;
+use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
 use saved_data::{
@@ -48,8 +50,8 @@ use saved_data::{
 
 pub(crate) use new_world::create_world;
 pub use world_gen::{
-    parse_world_gen_settings, world_gen_settings_for_new_normal_world,
-    world_gen_settings_for_new_world,
+    WorldPreset, parse_world_gen_settings, world_gen_settings_for_new_normal_world,
+    world_gen_settings_for_new_world, world_gen_settings_for_preset,
 };
 
 /// The level documents Plank rewrites, as read at open, kept by the meta worker so that each
@@ -79,6 +81,25 @@ pub(crate) struct LevelDocuments {
     weather: Option<Compound>,
     weather_path: PathBuf,
     weather_saved: bool,
+    /// The documents of every level other than the overworld, in level order.
+    others: Vec<OtherLevelDocuments>,
+}
+
+/// The documents a level other than the overworld keeps in its own `data/` folder.
+#[derive(Debug, Clone, PartialEq)]
+struct OtherLevelDocuments {
+    level: LevelId,
+    /// The level's `paper/level_overrides` document (`None`: refused or unreadable).
+    level_overrides: Option<Compound>,
+    level_overrides_path: PathBuf,
+    /// The level's `paper/metadata` document when Plank created it this session (the level
+    /// had none); it is written with each save of the level. An existing file is never
+    /// rewritten.
+    new_metadata: Option<Compound>,
+    metadata_path: PathBuf,
+    /// Whether a save of the level has been applied this session (only then are its files
+    /// written).
+    saved: bool,
 }
 
 impl LevelDocuments {
@@ -90,7 +111,18 @@ impl LevelDocuments {
     /// Like Paper for the overworld, the difficulty settings go to both `level_overrides` and
     /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and, while
     /// `level.dat`'s spawn is in the overworld (or does not decode), to `level.dat` too.
+    ///
+    /// A save of another level merges `game_time`, the difficulty settings and the spawn into
+    /// that level's `paper/level_overrides` only; a save of a level the world does not have
+    /// is ignored.
     pub(crate) fn apply_save(&mut self, save: &LevelSave, now_ms: i64) {
+        if save.level != LevelId::OVERWORLD {
+            let level_data = self.level_dat.compound("Data").cloned().unwrap_or_default();
+            if let Some(other) = self.others.iter_mut().find(|o| o.level == save.level) {
+                other.apply_save(save, &level_data);
+            }
+            return;
+        }
         level_dat::apply_save(&mut self.level_dat, save, &self.level_name, now_ms);
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
@@ -142,8 +174,32 @@ impl LevelDocuments {
     /// `safeReplaceFile`, which keeps the previous file as `level.dat_old`.
     ///
     /// Every file is attempted even if an earlier one fails (one unwritable file must not stop
-    /// the others from being saved); the first error is returned.
+    /// the others from being saved); the first error is returned. The other levels' files
+    /// follow, for each level saved this session.
     pub(crate) fn write(&self) -> Result<(), NbtFileError> {
+        let overworld = self.write_overworld();
+        let mut first_error = overworld.err();
+        for other in &self.others {
+            if let Err(error) = other.write() {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Writes the files of `level` only: [`Self::write`]'s overworld files, or another
+    /// level's `paper/level_overrides` and new `paper/metadata`.
+    pub(crate) fn write_level(&self, level: LevelId) -> Result<(), NbtFileError> {
+        if level == LevelId::OVERWORLD {
+            return self.write_overworld();
+        }
+        self.others
+            .iter()
+            .find(|other| other.level == level)
+            .map_or(Ok(()), OtherLevelDocuments::write)
+    }
+
+    fn write_overworld(&self) -> Result<(), NbtFileError> {
         let mut first_error = None;
         let mut record = |result: Result<(), NbtFileError>| {
             if let Err(error) = result {
@@ -163,6 +219,86 @@ impl LevelDocuments {
             record(write_saved_data(&self.weather_path, weather));
         }
         record(write_level_dat(&self.paths, &self.level_dat));
+        first_error.map_or(Ok(()), Err)
+    }
+}
+
+impl OtherLevelDocuments {
+    /// Reads the Paper data of `level` (a level other than the overworld). A level without
+    /// `paper/metadata` gets a new random UUID, written with its first save; a refused or
+    /// unreadable one (or one without a UUID) also gets a random UUID for this session, but
+    /// the file is never written.
+    fn read(paths: &WorldPaths, level: LevelId) -> Result<(Self, LevelData), OpenError> {
+        let scope = DataScope::Dimension(level);
+        let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
+        let metadata = SavedDoc::read(&metadata_path, METADATA);
+        metadata.warn_if_ignored(&metadata_path);
+        let stored_uuid = metadata.data().and_then(saved_data::metadata_uuid);
+        let world_uuid = stored_uuid.unwrap_or_else(random_uuid);
+        let new_metadata = (metadata == SavedDoc::Absent)
+            .then(|| saved_data::wrap(saved_data::metadata_for(world_uuid)));
+        if stored_uuid.is_none() && new_metadata.is_none() {
+            warn!(
+                "{} holds no usable world UUID; players saved in that level this session get a \
+                 temporary one",
+                metadata_path.display()
+            );
+        }
+        let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
+        let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
+        overrides.warn_if_ignored(&level_overrides_path);
+        let documents = Self {
+            level,
+            level_overrides: writable(overrides),
+            level_overrides_path,
+            new_metadata,
+            metadata_path,
+            saved: false,
+        };
+        Ok((documents, LevelData { level, world_uuid }))
+    }
+
+    /// Merges a save into `paper/level_overrides`: `game_time`, and the difficulty settings
+    /// (hardcore as stored, falling back to `level.dat`'s `Data`) and the spawn when the save
+    /// carries them.
+    fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
+        self.saved = true;
+        let Some(overrides) = &mut self.level_overrides else {
+            return;
+        };
+        let stored_difficulty = difficulty(overrides.compound("data"), level_data);
+        overrides.insert("DataVersion", DATA_VERSION);
+        let data = overrides.compound_entry("data");
+        data.insert("game_time", save.game_time);
+        if let Some(setting) = save.difficulty {
+            let settings = DifficultySettings {
+                difficulty: setting.difficulty,
+                locked: setting.locked,
+                ..stored_difficulty
+            };
+            data.insert("difficulty_settings", settings.to_compound());
+        }
+        if let Some(spawn) = save.spawn {
+            data.insert("spawn", saved_data::spawn_compound(spawn));
+        }
+    }
+
+    /// Writes `paper/level_overrides` and a new `paper/metadata` once a save was applied.
+    fn write(&self) -> Result<(), NbtFileError> {
+        if !self.saved {
+            return Ok(());
+        }
+        let mut first_error = None;
+        if let Some(overrides) = &self.level_overrides
+            && let Err(error) = write_saved_data(&self.level_overrides_path, overrides)
+        {
+            first_error = Some(error);
+        }
+        if let Some(metadata) = &self.new_metadata
+            && let Err(error) = write_saved_data(&self.metadata_path, metadata)
+        {
+            first_error.get_or_insert(error);
+        }
         first_error.map_or(Ok(()), Err)
     }
 }
@@ -214,7 +350,7 @@ pub(crate) fn read_level(
     // Paper never looks at the root copies once the overworld has its data (a8).
     let fallback = !has_paper_data;
 
-    let (seed, generator) = read_world_gen_settings(paths, level_name, fallback)?;
+    let (seed, dimensions) = read_world_gen_settings(paths, level_name, fallback)?;
     // The clocks may come from the root copy (which the import then copies into the
     // overworld); they are always saved per dimension, never to the root (R54).
     let (_, clocks) = lookup(paths, WORLD_CLOCKS, fallback)?;
@@ -252,13 +388,24 @@ pub(crate) fn read_level(
         );
     }
 
+    let mut others = Vec::new();
+    let mut levels = Vec::new();
+    for &(level, _) in &dimensions {
+        if level != LevelId::OVERWORLD {
+            let (documents, data) = OtherLevelDocuments::read(paths, level)?;
+            others.push(documents);
+            levels.push(data);
+        }
+    }
+
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {
         level_name: level_name.to_owned(),
         created: false,
         seed,
-        generator,
+        dimensions,
+        levels,
         spawn: spawn(override_data, level_data),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
@@ -286,6 +433,7 @@ pub(crate) fn read_level(
         weather: writable(weather),
         weather_path: saved_data::overworld_file(paths, WEATHER)?,
         weather_saved: false,
+        others,
     };
     Ok(Some((documents, info)))
 }
@@ -296,7 +444,7 @@ fn read_world_gen_settings(
     paths: &WorldPaths,
     level_name: &str,
     fallback: bool,
-) -> Result<(i64, StoredGenerator), OpenError> {
+) -> Result<(i64, Vec<(LevelId, StoredGenerator)>), OpenError> {
     let (path, found) = lookup(paths, WORLD_GEN_SETTINGS, fallback)?;
     match found {
         SavedDoc::Accepted(root) => {

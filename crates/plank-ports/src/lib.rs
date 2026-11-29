@@ -63,8 +63,8 @@ pub use storage::{
     StorageErrorKind, WorldStorage,
 };
 pub use world_data::{
-    ClockSnapshot, DifficultySetting, FlatLayerSpec, FlatSettings, GameRuleSetting, LevelSave,
-    SpawnPoint, StoredGenerator, WeatherSnapshot, WorldInfo,
+    ClockSnapshot, DifficultySetting, FlatLayerSpec, FlatSettings, GameRuleSetting, LevelData,
+    LevelSave, SpawnPoint, StoredBiomeSource, StoredGenerator, WeatherSnapshot, WorldInfo,
 };
 
 use std::net::SocketAddr;

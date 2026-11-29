@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use plank_ports::{FlatSettings, IoCompletionSink, WorldInfo};
+use plank_ports::{IoCompletionSink, WorldInfo};
 use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
@@ -20,7 +20,7 @@ use crate::error::OpenError;
 use crate::fault::FaultHook;
 use crate::io::{AnvilStorage, EngineConfig};
 use crate::layout::WorldPaths;
-use crate::level::{self, LevelDocuments};
+use crate::level::{self, LevelDocuments, WorldPreset};
 use crate::session_lock::SessionLock;
 
 /// How to open a world.
@@ -73,12 +73,11 @@ pub struct NewWorldOptions {
     pub difficulty: Difficulty,
     /// Whether the world is hardcore (`hardcore`).
     pub hardcore: bool,
-    /// The superflat settings to store.
-    pub flat: FlatSettings,
-    /// Store vanilla's noise overworld (`level-type=normal`) instead of `flat`.
-    pub normal: bool,
-    /// Store `generate_structures` on for a normal world (`generate-structures`). A superflat
-    /// world always stores it off (decision 17).
+    /// The world preset whose level stems are stored (`level-type`, with
+    /// `generator-settings` for `flat`).
+    pub preset: WorldPreset,
+    /// Store `generate_structures` on (`generate-structures`). A superflat world always
+    /// stores it off (decision 17).
     pub generate_structures: bool,
     /// The Y of the spawn block.
     pub spawn_y: i32,
@@ -90,9 +89,9 @@ pub struct NewWorldOptions {
 /// 1. Creates the folder and takes `session.lock` (R50), failing fast if another server holds
 ///    it.
 /// 2. Reads the level (R51-R53, importing a vanilla layout when needed).
-/// 3. A folder without `level.dat` (or `level.dat_old`) gets a new superflat world (R55),
-///    unless it holds orphaned world data, and is then read back through the same path, with
-///    [`WorldInfo::created`] set.
+/// 3. A folder without `level.dat` (or `level.dat_old`) gets a new world of the configured
+///    preset (R55), unless it holds orphaned world data, and is then read back through the
+///    same path, with [`WorldInfo::created`] set.
 ///
 /// The lock is held by the returned [`OpenedWorld`] and then by its storage; any error
 /// releases it.
@@ -117,14 +116,10 @@ pub fn open_world(options: AnvilOptions) -> Result<OpenedWorld, OpenError> {
                 reason: "the new world's level.dat cannot be found after creating it".to_owned(),
             })?;
         info.created = true;
-        let generator = if options.new_world.normal {
-            "noise overworld"
-        } else {
-            "superflat"
-        };
         info!(
-            "Created a new world \"{name}\" (seed {}, {generator})",
-            info.seed
+            "Created a new world \"{name}\" (seed {}, {})",
+            info.seed,
+            describe(&options.new_world.preset)
         );
         (documents, info)
     };
@@ -135,6 +130,15 @@ pub fn open_world(options: AnvilOptions) -> Result<OpenedWorld, OpenError> {
         documents,
         lock,
     })
+}
+
+/// How the log names a new world's preset.
+fn describe(preset: &WorldPreset) -> &'static str {
+    match preset {
+        WorldPreset::Normal => "noise overworld",
+        WorldPreset::Flat(_) => "superflat",
+        other => other.id(),
+    }
 }
 
 /// A world that is open and locked, whose storage engine is not running yet.
@@ -179,8 +183,7 @@ mod tests {
             game_mode: GameMode::Creative,
             difficulty: Difficulty::Easy,
             hardcore: false,
-            flat: FlatSettings::classic(),
-            normal: false,
+            preset: WorldPreset::Flat(plank_ports::FlatSettings::classic()),
             generate_structures: false,
             spawn_y: -60,
         }
