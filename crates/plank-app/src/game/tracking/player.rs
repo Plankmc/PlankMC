@@ -10,6 +10,7 @@
     reason = "a part of the tracker split out mechanically: it sees the whole module"
 )]
 use super::*;
+use crate::game::chunks::ChunkManager;
 
 // =============================================================================================
 // Synched data and attributes
@@ -49,6 +50,8 @@ const FLAG_INVISIBLE: u8 = 1 << 5;
 const FLAG_GLOWING: u8 = 1 << 6;
 /// Shared flags bit of gliding (`Entity.FLAG_FALL_FLYING` = 7, M10b B31).
 const FLAG_FALL_FLYING: u8 = 1 << 7;
+/// Shared flags bit of swimming (`Entity.FLAG_SWIMMING` = 4).
+const FLAG_SWIMMING: u8 = 1 << 4;
 /// Living flags bit of Riptide's spin (M10b B36).
 const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 
@@ -701,6 +704,7 @@ impl Tracking {
     pub(in crate::game) fn sync_players_before_phase(
         &mut self,
         players: &mut FxHashMap<ConnectionId, Player>,
+        chunks: &ChunkManager,
     ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
@@ -712,7 +716,7 @@ impl Tracking {
             .collect();
         order.sort_unstable();
         for (_, connection) in order {
-            self.end_spin_pose(connection, players);
+            self.end_spin_pose(connection, players, chunks);
             let (Some(player), Some(tracked)) = (
                 players.get_mut(&connection),
                 self.tracked.get_mut(&connection),
@@ -789,18 +793,19 @@ impl Tracking {
     pub(in crate::game) fn end_spin_pose(
         &mut self,
         connection: ConnectionId,
-        players: &FxHashMap<ConnectionId, Player>,
+        players: &mut FxHashMap<ConnectionId, Player>,
+        chunks: &ChunkManager,
     ) {
-        let (Some(player), Some(tracked)) =
-            (players.get(&connection), self.tracked.get_mut(&connection))
-        else {
+        let (Some(player), Some(tracked)) = (
+            players.get_mut(&connection),
+            self.tracked.get_mut(&connection),
+        ) else {
             return;
         };
         if tracked.data.values.pose == pose::SPIN_ATTACK
             && player.living().use_state.flags & SPIN_FLAG == 0
         {
-            let pose = pose_of(tracked, player);
-            tracked.data.set(player_data::POSE, |v| v.pose = pose);
+            refresh_pose(tracked, player, chunks);
         }
     }
 
@@ -810,23 +815,23 @@ impl Tracking {
         &mut self,
         connection: ConnectionId,
         players: &mut FxHashMap<ConnectionId, Player>,
+        chunks: &ChunkManager,
     ) {
-        if let Some(player) = players.get_mut(&connection) {
-            attributes::player_tick(player);
-        }
-        let Some(player) = players.get(&connection) else {
+        let Some(player) = players.get_mut(&connection) else {
             return;
         };
+        attributes::player_tick(player);
         let Some(tracked) = self.tracked.get_mut(&connection) else {
             return;
         };
+        // `baseTick`'s `updateSwimming`: sprinting in water.
+        let sprinting = tracked.data.values.flags & FLAG_SPRINTING != 0;
+        player.update_swimming(chunks, sprinting);
+        tracked.data.set_flag(FLAG_SWIMMING, player.is_swimming());
         // `Player.aiStep`: the head follows the body.
         tracked.head_yaw = player.yaw();
-        // `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
-        // crouching (M10b B31), and so does Riptide's spin (`isAutoSpinAttack`: living flag
-        // bit 4, M10b B36).
-        let pose = pose_of(tracked, player);
-        tracked.data.set(player_data::POSE, |v| v.pose = pose);
+        // `Player.updatePlayerPose`, with the fit checks against the blocks.
+        refresh_pose(tracked, player, chunks);
         tracked.swing.tick();
         if !tracked.first_tick {
             return;
@@ -973,18 +978,14 @@ pub(super) fn dirty_data(tracked: &mut Tracked, attributes: Vec<AttributeSnapsho
     packets
 }
 
-/// `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
-/// crouching (M10b B31), and so does Riptide's spin (`isAutoSpinAttack`: living flag bit 4,
-/// M10b B36).
-fn pose_of(tracked: &Tracked, player: &Player) -> i32 {
-    let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
-    if player.is_fall_flying() {
-        pose::FALL_FLYING
-    } else if player.living().use_state.flags & SPIN_FLAG != 0 {
-        pose::SPIN_ATTACK
-    } else if crouching {
-        pose::CROUCHING
-    } else {
-        pose::STANDING
-    }
+/// `Player.updatePlayerPose` of `player` ([`Player::update_pose`]: swimming, then gliding
+/// (M10b B31), then Riptide's spin (`isAutoSpinAttack`: living flag bit 4, M10b B36), then
+/// crouching with the tracked shift key; a pose that does not fit the blocks falls back to
+/// crouching, then swimming), and its synched pose.
+fn refresh_pose(tracked: &mut Tracked, player: &mut Player, chunks: &ChunkManager) {
+    let shift_key_down = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0;
+    let spin_attack = player.living().use_state.flags & SPIN_FLAG != 0;
+    player.update_pose(chunks, shift_key_down, spin_attack);
+    let pose = player.pose().id();
+    tracked.data.set(player_data::POSE, |v| v.pose = pose);
 }

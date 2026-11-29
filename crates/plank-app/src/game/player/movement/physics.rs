@@ -53,8 +53,65 @@ use super::super::super::chunks::ChunkManager;
 pub(super) const STANDING: (f32, f32) = (0.6, 1.8);
 /// A crouching player's width and height (`Player.POSES`, crouching).
 pub(super) const CROUCHING: (f32, f32) = (0.6, 1.5);
+/// The width and height of a player swimming, crawling, gliding or spinning (`Avatar.POSES`:
+/// `SWIMMING`, `FALL_FLYING`, `SPIN_ATTACK`).
+const LOW: (f32, f32) = (0.6, 0.6);
 /// A crouching player's eye height and a standing one's.
 const EYES: (f32, f32) = (1.27, 1.62);
+/// The eye height of the low poses.
+const LOW_EYES: f32 = 0.4;
+
+/// The poses of a player the server models (`Pose`; Plank has no sleeping). The pose decides
+/// the player's box ([`Pose::size`]) and eye height ([`Pose::eye_height`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::game) enum Pose {
+    /// `STANDING`.
+    #[default]
+    Standing,
+    /// `CROUCHING`.
+    Crouching,
+    /// `SWIMMING`: swimming, or crawling where nothing taller fits.
+    Swimming,
+    /// `FALL_FLYING`.
+    FallFlying,
+    /// `SPIN_ATTACK` (Riptide).
+    SpinAttack,
+}
+
+impl Pose {
+    /// Width and height (`Avatar.POSES`, unscaled).
+    pub(in crate::game) fn size(self) -> (f32, f32) {
+        match self {
+            Self::Standing => STANDING,
+            Self::Crouching => CROUCHING,
+            Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW,
+        }
+    }
+
+    /// The eye height, scaled by `scale`.
+    pub(in crate::game) fn eye_height(self, scale: f64) -> f64 {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla scales as a float")]
+        let scale = scale as f32;
+        let eyes = match self {
+            Self::Standing => EYES.1,
+            Self::Crouching => EYES.0,
+            Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW_EYES,
+        };
+        f64::from(eyes * scale)
+    }
+
+    /// The protocol id (`entity_data` index 6).
+    pub(in crate::game) fn id(self) -> i32 {
+        use plank_protocol::packets::play::entity::pose;
+        match self {
+            Self::Standing => pose::STANDING,
+            Self::Crouching => pose::CROUCHING,
+            Self::Swimming => pose::SWIMMING,
+            Self::FallFlying => pose::FALL_FLYING,
+            Self::SpinAttack => pose::SPIN_ATTACK,
+        }
+    }
+}
 /// Moonrise's collision epsilon.
 const EPSILON: f64 = 1.0e-7;
 /// `getFluidJumpThreshold` of a player (eyes above 0.4).
@@ -217,11 +274,26 @@ pub(super) fn player_box(pos: Vec3, size: (f32, f32), scale: f64) -> Aabb {
     ]
 }
 
-/// The eye height of a player in the crouching or standing pose, scaled.
-pub(super) fn eye_height(crouching: bool, scale: f64) -> f64 {
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla scales as a float")]
-    let scale = scale as f32;
-    f64::from(if crouching { EYES.0 } else { EYES.1 } * scale)
+/// `Player.canPlayerFitWithinBlocksAndEntitiesWhen(pose)` at `pos`: the pose's box, deflated
+/// by 1e-7, meets no block collision shape (`Level.noCollision`; Plank's players collide with
+/// no entity).
+pub(super) fn fits(
+    world: &dyn BlockWorld,
+    context: &CollisionContext,
+    pos: Vec3,
+    pose: Pose,
+    scale: f64,
+) -> bool {
+    let aabb = player_box(pos, pose.size(), scale);
+    let deflated = [
+        aabb[0] + EPSILON,
+        aabb[1] + EPSILON,
+        aabb[2] + EPSILON,
+        aabb[3] - EPSILON,
+        aabb[4] - EPSILON,
+        aabb[5] - EPSILON,
+    ];
+    no_collision(world, &deflated, context)
 }
 
 /// `Mth.equal`: closer than 1e-5 (a float).
