@@ -189,6 +189,8 @@ fn interval_due(tick: u32, period: Option<u32>) -> bool {
 /// `ServerEntity` and `seenBy` of a non-player entity, with Paper patch 0031.
 #[derive(Debug)]
 pub(in crate::game) struct EntityTracker {
+    /// The entity's level: only its players can see it.
+    pub(super) level: LevelId,
     pub(super) seen_by: BTreeSet<ConnectionId>,
     /// `positionCodec` base.
     pub(super) base: Vec3,
@@ -259,8 +261,9 @@ impl EntityTracker {
         (!dirty.is_empty()).then_some(dirty)
     }
 
-    pub(super) fn new(view: &EntityView, extras: &EntityExtras) -> Self {
+    pub(super) fn new(view: &EntityView, extras: &EntityExtras, level: LevelId) -> Self {
         Self {
+            level,
             seen_by: BTreeSet::new(),
             base: view.pos,
             last_motion: view.motion,
@@ -342,7 +345,9 @@ impl EntityTracker {
         }
     }
 
-    /// `updatePlayer` for every player: pairs new viewers, unpairs the others.
+    /// `updatePlayer` for every player: pairs new viewers, unpairs the others. Players of
+    /// another level never see the entity (vanilla's tracker belongs to one level's
+    /// `ChunkMap`).
     pub(super) fn update_viewers(
         &mut self,
         view: &EntityView,
@@ -356,7 +361,7 @@ impl EntityTracker {
             let Some(viewer) = players.get(&id) else {
                 continue;
             };
-            let visible = can_see_entity(viewer, view);
+            let visible = viewer.level() == self.level && can_see_entity(viewer, view);
             let seen = self.seen_by.contains(&id);
             if visible && !seen {
                 added.push(id);
@@ -603,7 +608,7 @@ impl Tracking {
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
-        let mut tracker = EntityTracker::new(view, extras);
+        let mut tracker = EntityTracker::new(view, extras, self.level);
         tracker.update_viewers(view, players);
         self.entities.insert(view.id, tracker);
     }

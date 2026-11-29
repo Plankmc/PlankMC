@@ -63,7 +63,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     registry.register(node);
 }
 
-/// `BlockPosArgument.getLoadedBlockPos(context, name)`.
+/// `BlockPosArgument.getLoadedBlockPos(context, name)`: the position's chunk must be loaded
+/// and held by a ticket (`hasChunkAt`), in the level the command runs in.
 pub(super) fn loaded_block_pos(
     context: &Context,
     exec: &mut Exec<'_>,
@@ -72,10 +73,10 @@ pub(super) fn loaded_block_pos(
     let coordinates = *context.argument::<Coordinates>(name)?;
     let source = exec.source().clone();
     let pos = coordinates.block_pos(&source, &StateWorld::new(exec.state()));
-    let world = exec.state().level_blocks();
-    if !world.is_loaded(pos) {
+    if !exec.state().world.chunks.is_held(pos.chunk()) {
         return Err(BlockPosArgument::not_loaded());
     }
+    let world = exec.state().level_blocks();
     if !world.in_bounds(pos) {
         return Err(BlockPosArgument::out_of_world());
     }

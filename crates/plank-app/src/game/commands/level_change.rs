@@ -84,25 +84,29 @@ impl ServerState {
 /// The text of a refused level change.
 const UNAVAILABLE: &str = "Moving to another level is not available yet";
 
-/// Moves the player on `connection` to `pos` in `level`, facing `rot` (`(yaw, pitch)`).
+/// Moves the player on `connection` to `pos` in `level`, facing `rot` (`(yaw, pitch)`, each
+/// absolute or, for the angles in `relatives`, an offset from the player's own).
 ///
-/// A move inside the player's own level is a plain absolute teleport. A move to another level
-/// is `ServerPlayer.teleport` with an absolute transition (`teleportTo(level, …)`), then
-/// `performTeleport`'s tail is the client's: the player arrives where the transition says.
+/// A move inside the player's own level is the command teleport. A move to another level is
+/// `ServerPlayer.teleport` with the command's transition (`teleportTo(level, …)`): the
+/// position is absolute and `relatives` keeps the direction and rotation flags, which reach
+/// the client's `player_position` as they are.
 pub(crate) fn change_level(
     exec: &mut Exec<'_>,
     connection: ConnectionId,
     level: LevelId,
     pos: Vec3,
     rot: (f32, f32),
+    relatives: i32,
 ) -> Result<(), CommandSyntaxError> {
     if exec.state().player_level(connection) == Some(level) {
         with_level(exec, level, |exec| {
-            exec.state().command_teleport(connection, pos, rot, 0);
+            exec.state()
+                .command_teleport(connection, pos, rot, relatives);
         });
         return Ok(());
     }
-    let transition = LevelTransition::new(level, pos, rot.0, rot.1);
+    let transition = LevelTransition::new(level, pos, rot.0, rot.1).with_relatives(relatives);
     match exec.state().change_level(connection, transition) {
         LevelChange::Moved | LevelChange::SameLevel | LevelChange::Queued => Ok(()),
         LevelChange::Refused => Err(command_error(TextComponent::text(UNAVAILABLE))),

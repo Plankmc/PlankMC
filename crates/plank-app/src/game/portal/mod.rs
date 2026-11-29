@@ -512,9 +512,19 @@ impl ServerState {
                 })
                 .unwrap_or(Step::Done)
             }
-            Route::EndInto => self
-                .in_level(LevelId::END, false, |state| state.end_into_step(player))
-                .unwrap_or(Step::Done),
+            Route::EndInto => {
+                let pitch = match journey.traveller {
+                    Traveller::Player(connection) => self
+                        .players
+                        .get(&connection)
+                        .map(super::player::Player::pitch),
+                    Traveller::Entity(_) => None,
+                };
+                self.in_level(LevelId::END, false, |state| {
+                    state.end_into_step(player, pitch)
+                })
+                .unwrap_or(Step::Done)
+            }
             Route::EndOut => match journey.traveller {
                 Traveller::Player(connection) => {
                     let transition = self.portal_respawn_transition(connection);
@@ -670,7 +680,11 @@ impl ServerState {
     }
 
     /// An end portal journey into the end, in the end: the platform, then the arrival.
-    fn end_into_step(&mut self, player: bool) -> Step {
+    ///
+    /// A player's arrival (`pitch` is its own) is Paper's: the portal event folds the rotation
+    /// flags into absolute angles (the yaw west, the pitch kept), so only the motion stays
+    /// relative. Another traveller keeps vanilla's relative pitch, which lands the same.
+    fn end_into_step(&mut self, player: bool, pitch: Option<f32>) -> Step {
         let spawn = end::END_SPAWN_POINT;
         let platform = BlockPos::new(spawn.x, spawn.y - 1, spawn.z);
         self.world.chunks.add_portal_ticket(platform.chunk());
@@ -695,8 +709,12 @@ impl ServerState {
             ),
             // `Direction.WEST.toYRot()`.
             yaw: 90.0,
-            pitch: 0.0,
-            relatives: relative::DELTA | relative::X_ROT,
+            pitch: pitch.unwrap_or(0.0),
+            relatives: if pitch.is_some() {
+                relative::DELTA
+            } else {
+                relative::DELTA | relative::X_ROT
+            },
             missing_respawn_block: false,
             after: AfterTransition::PortalSoundAndTicket,
         })

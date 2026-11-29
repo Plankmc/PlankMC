@@ -134,6 +134,7 @@ fn levels() -> Levels {
             level,
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
+            border: plank_ports::BorderSettings::DEFAULT,
         });
     }
     let inbox = GameInbox::new();
@@ -277,6 +278,17 @@ fn in_runs_the_command_in_that_level() {
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(5, 64, 5)),
         stone()
     );
+}
+
+#[test]
+fn a_level_nobody_is_in_has_no_loaded_position() {
+    let mut levels = levels();
+    // Nobody is in the end: vanilla's `getLoadedBlockPos` refuses before placing anything.
+    let answer = levels.rcon("execute in minecraft:the_end run setblock 3 64 3 minecraft:stone");
+    assert!(answer.contains("That position is not loaded"), "{answer}");
+    // Bravo holds the nether's chunks.
+    let answer = levels.rcon("execute in minecraft:the_nether run setblock 9 64 9 minecraft:stone");
+    assert!(answer.contains("Changed the block"), "{answer}");
 }
 
 #[test]

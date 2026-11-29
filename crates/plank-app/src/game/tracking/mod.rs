@@ -49,7 +49,7 @@ use std::sync::OnceLock;
 use bytes::Bytes;
 use plank_data::registry::static_registry;
 use plank_game::util::mth::atan2 as mth_atan2;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::entity::{hand, player_data, pose};
 use plank_protocol::packets::play::{
     self, AddEntity, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
@@ -224,9 +224,18 @@ pub(crate) struct Tracking {
     waypoints: Waypoints,
     /// Non-player entities by entity id (M7 D26).
     entities: FxHashMap<i32, EntityTracker>,
+    /// The level the game works on (M12, `game::levels`): a non-player entity added now
+    /// belongs to it, and only that level's players may see it, whoever else is in the
+    /// player map at the time (a command runs with every level's players present).
+    level: LevelId,
 }
 
 impl Tracking {
+    /// The game now works on `level` (`ServerState::enter_level`).
+    pub(in crate::game) fn set_level(&mut self, level: LevelId) {
+        self.level = level;
+    }
+
     /// A player was placed (`ChunkMap.addEntity` and `ServerWaypointManager.addPlayer`). The
     /// newcomer receives the waypoints of everyone else; their own waypoint is not sent
     /// before their first tick ends.

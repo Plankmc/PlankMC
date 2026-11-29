@@ -1760,6 +1760,51 @@ fn new_worlds_store_every_presets_stems() {
     }
 }
 
+// --- world_border ---------------------------------------------------------------------------
+
+fn border_doc(warning_time: i32, center_x: f64) -> Compound {
+    Compound::new().with("DataVersion", 5023i32).with(
+        "data",
+        Compound::new()
+            .with("center_x", center_x)
+            .with("center_z", -8.0f64)
+            .with("damage_per_block", 0.2f64)
+            .with("safe_zone", 5.0f64)
+            .with("warning_blocks", 7i32)
+            .with("warning_time", warning_time)
+            .with("size", 1000.0f64)
+            .with("lerp_time", 0i64)
+            .with("lerp_target", 0.0f64),
+    )
+}
+
+#[test]
+fn each_level_reads_its_own_world_border_or_the_defaults() {
+    let world = World::copy_of("flat");
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::WORLD_BORDER),
+        &border_doc(15, 16.0),
+    );
+    // A centre outside the codec's range fails the whole document: the defaults.
+    put(
+        &level_file(&world, LevelId::END, saved_data::WORLD_BORDER),
+        &border_doc(15, 3.0e7),
+    );
+    let before = world.snapshot();
+    let (_, info) = world.read();
+    assert_eq!(info.border, plank_ports::BorderSettings::DEFAULT);
+    let nether = info.border_of(LevelId::NETHER);
+    assert_eq!(nether.warning_time, 15);
+    assert_eq!(nether.warning_blocks, 7);
+    assert!((nether.center_x - 16.0).abs() < f64::EPSILON);
+    assert!((nether.size - 1000.0).abs() < f64::EPSILON);
+    assert_eq!(
+        info.border_of(LevelId::END),
+        plank_ports::BorderSettings::DEFAULT
+    );
+    assert_eq!(world.snapshot(), before, "reading writes nothing");
+}
+
 // --- ender_dragon_fight ---------------------------------------------------------------------
 
 fn fight_state() -> plank_ports::EndFightState {

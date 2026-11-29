@@ -792,12 +792,17 @@ impl ServerState {
             name: pending.request.profile.name.clone(),
         };
         match resolve_spawn(result, at_ms, &ctx) {
-            Ok(spawn) => self.place_player(
-                pending.request,
-                spawn,
-                now,
-                pending.previous_name.as_deref(),
-            ),
+            Ok(mut spawn) => {
+                if spawn.search_spawn {
+                    self.search_new_player_spawn(&mut spawn);
+                }
+                self.place_player(
+                    pending.request,
+                    spawn,
+                    now,
+                    pending.previous_name.as_deref(),
+                );
+            }
             Err(SpawnRejection::InvalidPlayerData(detail)) => {
                 // Vanilla `PlayerList.placeNewPlayer` failure path; nothing is saved.
                 error!(

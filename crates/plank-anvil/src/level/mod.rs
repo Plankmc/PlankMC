@@ -47,7 +47,7 @@ use crate::nbt_file;
 
 use saved_data::{
     CHUNK_TICKETS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, METADATA,
-    SavedDoc, WEATHER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -342,6 +342,9 @@ impl OtherLevelDocuments {
                 metadata_path.display()
             );
         }
+        let border_path = saved_data::data_file(paths, scope, WORLD_BORDER)?;
+        let border = SavedDoc::read(&border_path, WORLD_BORDER);
+        border.warn_if_ignored(&border_path);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
@@ -376,6 +379,7 @@ impl OtherLevelDocuments {
                 level,
                 world_uuid,
                 end_fight: stored_fight,
+                border: saved_data::read_border(border.data()),
                 portal_tickets,
             },
         ))
@@ -508,6 +512,7 @@ pub(crate) fn read_level(
     let (_, clocks) = lookup(paths, WORLD_CLOCKS, fallback)?;
     let (_, game_rules) = lookup(paths, GAME_RULES, fallback)?;
     let (_, weather) = lookup(paths, WEATHER, fallback)?;
+    let (_, border) = lookup(paths, WORLD_BORDER, fallback)?;
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
     let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
     overrides.warn_if_ignored(&overrides_path);
@@ -571,6 +576,7 @@ pub(crate) fn read_level(
         difficulty_locked: settings.locked,
         hardcore: settings.hardcore,
         world_uuid,
+        border: saved_data::read_border(border.data()),
         portal_tickets,
     };
     let documents = LevelDocuments {

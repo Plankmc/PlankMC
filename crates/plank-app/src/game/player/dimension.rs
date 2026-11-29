@@ -29,7 +29,7 @@
 //! share the queue and the leaving step ([`ServerState::leave_level`]).
 
 use plank_game::environment::attributes;
-use plank_ports::{ConnectionId, LevelId};
+use plank_ports::{BorderSettings, ConnectionId, LevelId};
 use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
@@ -396,6 +396,28 @@ impl ServerState {
     }
 }
 
+/// `ClientboundInitializeBorderPacket` for a level's stored border: its centre and warnings,
+/// and the server's absolute maximum size (`getAbsoluteMaxWorldSize`, 29,999,984). A moving
+/// border is sent as stored (from its size towards its target over its remaining time);
+/// Plank does not move borders yet.
+pub(in crate::game) fn border_packet(border: &BorderSettings) -> InitializeBorder {
+    let moving = border.lerp_time > 0;
+    InitializeBorder {
+        center_x: border.center_x,
+        center_z: border.center_z,
+        old_size: border.size,
+        new_size: if moving {
+            border.lerp_target
+        } else {
+            border.size
+        },
+        lerp_time: VarLong(if moving { border.lerp_time } else { 0 }),
+        absolute_max_size: VarInt(29_999_984),
+        warning_blocks: VarInt(border.warning_blocks),
+        warning_time: VarInt(border.warning_time),
+    }
+}
+
 /// `PLAY_PORTAL_SOUND`'s level event (at the origin, not global).
 fn portal_sound() -> LevelEvent {
     LevelEvent {
@@ -419,16 +441,7 @@ impl Player {
     /// with both levels 0), the chunk load start and the ticking state.
     pub(super) fn send_level_info(&mut self, settings: &ServerSettings, world: &World) {
         let level = &world.level_state;
-        self.send(&InitializeBorder {
-            center_x: 0.0,
-            center_z: 0.0,
-            old_size: 59_999_968.0,
-            new_size: 59_999_968.0,
-            lerp_time: VarLong(0),
-            absolute_max_size: VarInt(29_999_984),
-            warning_blocks: VarInt(5),
-            warning_time: VarInt(15),
-        });
+        self.send(&border_packet(&world.border));
         self.send(&level.set_time_packet());
         self.send(&level.spawn_packet());
         self.send(&SetChunkCacheRadius {

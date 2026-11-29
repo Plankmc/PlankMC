@@ -49,6 +49,8 @@ pub struct WorldInfo {
     /// The overworld's UUID (Paper's `paper/metadata`), if known; players saved with another
     /// world UUID came from another world.
     pub world_uuid: Option<Uuid>,
+    /// The overworld's world border (its `world_border` saved data).
+    pub border: BorderSettings,
     /// The overworld's stored `portal` chunk tickets (M12 Q3).
     pub portal_tickets: Vec<StoredPortalTicket>,
 }
@@ -94,6 +96,7 @@ impl WorldInfo {
             difficulty_locked: false,
             hardcore,
             world_uuid: None,
+            border: BorderSettings::DEFAULT,
             portal_tickets: Vec::new(),
         }
     }
@@ -129,6 +132,19 @@ impl WorldInfo {
                 .iter()
                 .find(|data| data.level == level)
                 .map(|data| data.world_uuid)
+        }
+    }
+
+    /// The world border of `level`: [`Self::border`] for the overworld, the level's own
+    /// otherwise, and vanilla's defaults for a level the world does not list.
+    pub fn border_of(&self, level: LevelId) -> BorderSettings {
+        if level == LevelId::OVERWORLD {
+            self.border
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(BorderSettings::DEFAULT, |data| data.border)
         }
     }
 
@@ -238,7 +254,7 @@ impl ClockSnapshot {
 
 /// The saved data a level other than the overworld keeps in its own `data/` folder (Paper's
 /// layout: each level is a world of its own).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LevelData {
     /// The level.
     pub level: LevelId,
@@ -251,6 +267,55 @@ pub struct LevelData {
     pub end_fight: Option<EndFightState>,
     /// The level's stored `portal` chunk tickets (M12 Q3).
     pub portal_tickets: Vec<StoredPortalTicket>,
+    /// The level's world border (its `world_border` saved data).
+    pub border: BorderSettings,
+}
+
+/// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
+/// own border. A level without the file, or whose file is refused or cannot be read, has
+/// [`BorderSettings::DEFAULT`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BorderSettings {
+    /// `center_x`.
+    pub center_x: f64,
+    /// `center_z`.
+    pub center_z: f64,
+    /// `damage_per_block`.
+    pub damage_per_block: f64,
+    /// `safe_zone`.
+    pub safe_zone: f64,
+    /// `warning_blocks`.
+    pub warning_blocks: i32,
+    /// `warning_time`, in seconds.
+    pub warning_time: i32,
+    /// `size`: the diameter (the size a moving border starts from).
+    pub size: f64,
+    /// `lerp_time`: the milliseconds a moving border has left (0 for a still one).
+    pub lerp_time: i64,
+    /// `lerp_target`: the size a moving border reaches.
+    pub lerp_target: f64,
+}
+
+impl BorderSettings {
+    /// Vanilla's `WorldBorder.Settings.DEFAULT`: centred on the origin, the largest size
+    /// (`5.999997E7F`), 5 warning blocks and a 300 second warning time.
+    pub const DEFAULT: Self = Self {
+        center_x: 0.0,
+        center_z: 0.0,
+        damage_per_block: 0.2,
+        safe_zone: 5.0,
+        warning_blocks: 5,
+        warning_time: 300,
+        size: 59_999_968.0,
+        lerp_time: 0,
+        lerp_target: 0.0,
+    };
+}
+
+impl Default for BorderSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// The `ender_dragon_fight` saved data Plank owns: the part of vanilla's `EnderDragonFight`
@@ -550,6 +615,10 @@ mod tests {
             level: LevelId::END,
             world_uuid: Uuid::from_u128(3),
             end_fight: None,
+            border: BorderSettings {
+                warning_time: 15,
+                ..BorderSettings::DEFAULT
+            },
         });
         assert_eq!(
             info.generator_of(LevelId::END),
@@ -561,6 +630,9 @@ mod tests {
         );
         assert_eq!(info.world_uuid_of(LevelId::END), Some(Uuid::from_u128(3)));
         assert_eq!(info.world_uuid_of(LevelId::NETHER), None);
+        assert_eq!(info.border_of(LevelId::OVERWORLD), BorderSettings::DEFAULT);
+        assert_eq!(info.border_of(LevelId::END).warning_time, 15);
+        assert_eq!(info.border_of(LevelId::NETHER).warning_time, 300);
         info.dimensions.clear();
         assert_eq!(
             info.generator(),

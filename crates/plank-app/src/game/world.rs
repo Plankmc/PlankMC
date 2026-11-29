@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
-use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
+use plank_ports::{BorderSettings, ChunkGenerator, LevelId, WorldInfo};
 use plank_world::DebugBlocks;
 use uuid::Uuid;
 
@@ -46,6 +46,8 @@ pub(crate) struct World {
     pub ticking: TickingView,
     /// The end's dragon fight, without the dragon (`game::end`); `None` in every other level.
     pub end_fight: Option<EndFight>,
+    /// The level's world border as stored (every level has its own; nothing changes it yet).
+    pub border: BorderSettings,
 }
 
 impl World {
@@ -103,6 +105,7 @@ impl World {
                     .and_then(|data| data.end_fight.as_ref());
                 EndFight::new(info.seed, stored)
             }),
+            border: info.border_of(level),
         })
     }
 
@@ -116,6 +119,11 @@ impl World {
     /// Whether the level is a level of a debug world.
     pub fn is_debug(&self) -> bool {
         self.debug.is_some()
+    }
+
+    /// The debug world's fixed blocks, when the level is a level of a debug world.
+    pub fn debug_blocks(&self) -> Option<DebugBlocks> {
+        self.debug
     }
 
     /// Whether nothing can happen in the level this tick: no loaded chunk (so no block, block
