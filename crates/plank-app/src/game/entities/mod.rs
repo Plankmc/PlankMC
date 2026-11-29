@@ -70,6 +70,7 @@ use plank_game::entity::item::PickupTarget;
 use plank_game::entity::physics::movement::MoverType;
 use plank_game::entity::store::{EntityStore, Visibility};
 use plank_game::entity::{Entity, EntityKind, nbt};
+use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::events::SoundSource;
 use plank_game::world::level;
 use plank_items::ItemStack;
@@ -88,7 +89,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 pub(crate) use drops::{CreativeDropThrottle, DropRate};
-pub(crate) use summon::SummonError;
+pub(crate) use summon::{SummonError, spawn_egg_type};
 
 use super::ServerState;
 use super::commands::arguments::PlayerView;
@@ -284,6 +285,8 @@ pub(crate) struct Entities {
     /// knockback event turns an explosion's recorded knockback `k` into `(v + k) − v` with the
     /// player's velocity `v` (so a `−0` becomes `0`), which the `explode` packet carries.
     pub(super) motion_before_push: rustc_hash::FxHashMap<i32, Vec3>,
+    /// M11a (design D6): the level's entity loot sequences were seeded with the world seed.
+    pub(in crate::game) loot_sequences_seeded: bool,
 }
 
 impl Entities {
@@ -470,6 +473,7 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         sync_position: base.sync_position,
         sync_velocity: base.sync_velocity,
         dirty_data: None,
+        dirty_attributes: None,
     };
     Some((view, extras))
 }
@@ -609,6 +613,9 @@ impl ServerState {
                 continue;
             };
             extras.dirty_data = item::take_dirty(entity);
+            // M11a: a mob's attributes to sync go out with an update that runs.
+            let dirty_attributes = mob_view::take_dirty_attributes(entity);
+            extras.dirty_attributes = dirty_attributes.as_ref().map(|(packet, _)| packet.clone());
             let base = &mut entity.base;
             base.needs_sync = false;
             base.sync_velocity = false;
@@ -617,8 +624,15 @@ impl ServerState {
                 self.tracking
                     .add_entity_with(&view, &extras, &mut self.players);
             }
-            self.tracking
+            let updated = self
+                .tracking
                 .tick_entity_with(&view, &extras, &mut self.players);
+            if !updated
+                && let Some((_, names)) = dirty_attributes
+                && let Some(entity) = self.block_changes.context.entities.get_mut(id)
+            {
+                mob_view::keep_dirty_attributes(entity, &names);
+            }
         }
     }
 
@@ -640,6 +654,65 @@ impl ServerState {
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);
         self.drain_entity_events();
+        // M11a: the mobs' `detectEquipmentUpdates` of their living tick.
+        if self.tick_rate.runs_normally() {
+            self.detect_mob_equipment();
+        }
+    }
+
+    /// M11a: `detectEquipmentUpdates` of every ticking mob, in entity id order: the slots that
+    /// changed since the last stacks sent go to its viewers ([`mob_view::equipment_changes`]).
+    fn detect_mob_equipment(&mut self) {
+        let store = &self.block_changes.context.entities;
+        let ids: Vec<i32> = store
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Mob(_)))
+            .map(Entity::id)
+            .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
+            .collect();
+        for id in ids {
+            let Some(packet) = self
+                .block_changes
+                .context
+                .entities
+                .get_mut(id)
+                .and_then(mob_view::equipment_changes)
+            else {
+                continue;
+            };
+            self.tracking
+                .send_to_entity_viewers(id, &packet, &mut self.players);
+        }
+    }
+
+    /// M11a: the domain remembers a mob's `lastHurtByPlayer` by the player's entity id (its
+    /// UUID is 0 there): the UUID of that player is filled in here, where the players are.
+    pub(in crate::game) fn fill_last_hurt_by_player(&mut self) {
+        let uuids: Vec<(i32, u128)> = self
+            .players
+            .values()
+            .map(|p| (p.entity_id(), p.uuid().as_u128()))
+            .collect();
+        let store = &mut self.block_changes.context.entities;
+        let ids: Vec<i32> = store
+            .iter()
+            .filter(|e| match &e.kind {
+                EntityKind::Mob(mob) => matches!(mob.mob.last_hurt_by_player, Some((0, _, _))),
+                _ => false,
+            })
+            .map(Entity::id)
+            .collect();
+        for id in ids {
+            if let Some(Entity {
+                kind: EntityKind::Mob(mob),
+                ..
+            }) = store.get_mut(id)
+                && let Some((uuid, player, _)) = &mut mob.mob.last_hurt_by_player
+                && let Some((_, found)) = uuids.iter().find(|(entity, _)| entity == player)
+            {
+                *uuid = *found;
+            }
+        }
     }
 
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
@@ -657,9 +730,34 @@ impl ServerState {
             }
         }
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
-            self.add_store_entity(record);
+            let record = self.redecode_mob(record);
+            let mob = matches!(record.kind, EntityKind::Mob(_));
+            let id = self.add_store_entity(record);
+            if mob {
+                // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
+                // weapon goal).
+                plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
+            }
         }
         self.push_chunk_levels();
+    }
+
+    /// M11a (design D5): a mob loaded with its chunk makes its constructor draws from the
+    /// level's entity random when it joins the level (the chunk's decoding used a scratch
+    /// random): its disk form is decoded again with the level's random. Other records and a
+    /// mob that does not encode stay as they are.
+    fn redecode_mob(&mut self, record: Entity) -> Entity {
+        if !matches!(record.kind, EntityKind::Mob(_)) {
+            return record;
+        }
+        let Some(compound) = nbt::encode(&record) else {
+            return record;
+        };
+        let random = &mut self.block_changes.context.entity_random;
+        match nbt::decode_with(&compound, random) {
+            nbt::Decoded::Record(decoded) => *decoded,
+            nbt::Decoded::Opaque(_) => record,
+        }
     }
 
     /// Pushes the level of every chunk holding an entry of the store (D7): HIDDEN with no
@@ -720,7 +818,8 @@ impl ServerState {
         let id = context.entity_ids.next();
         entity.base.id = id;
         if entity.base.uuid == 0 {
-            entity.base.uuid = Uuid::new_v4().as_u128();
+            // M11a D1: `Mth.createInsecureUUID` from the level's entity random.
+            entity.base.uuid = insecure_uuid(&mut context.entity_random);
         }
         self.world.chunks.items.record_added(&entity);
         context.entities.add(entity);
@@ -747,6 +846,8 @@ impl ServerState {
     /// the trackers; player requests run the player's pipeline; explosions send their packet
     /// work. Then the disk form of the store's records is refreshed (D9).
     pub(super) fn drain_entity_events(&mut self) {
+        // M11a: the players who hurt mobs since the last drain get their UUID in the memory.
+        self.fill_last_hurt_by_player();
         for event in self.block_changes.context.events.entities.take() {
             match event {
                 EntityEvent::PlayerHurt {
@@ -854,6 +955,12 @@ impl ServerState {
             EntityEvent::EntityEvent { id, event } => {
                 let packet = plank_protocol::packets::play::EntityEvent::new(*id, *event);
                 if let Some(packet) = encode(&packet) {
+                    self.send_to_viewers_and_self(*id, &packet);
+                }
+            }
+            // M11a: a stored living entity's `damage_event`.
+            EntityEvent::DamageEvent { id, source } => {
+                if let Some(packet) = encode(&super::player::living::damage_event(*id, source)) {
                     self.send_to_viewers_and_self(*id, &packet);
                 }
             }
@@ -1050,6 +1157,31 @@ impl ServerState {
     }
 }
 
+/// M11a: what Paper resends to a player whose interaction with the mob `id` a plugin
+/// cancelled: its non-default data (`refreshEntityData`) and its equipment.
+pub(crate) fn mob_resync_packets(context: &plank_game::world::WorldContext, id: i32) -> Vec<Bytes> {
+    let Some(entity) = context.entities.get(id) else {
+        return Vec::new();
+    };
+    let Some((view, _)) = tracked(entity) else {
+        return Vec::new();
+    };
+    let mut packets = Vec::new();
+    if !view.data.is_empty() {
+        packets.extend(encode(&plank_protocol::packets::play::SetEntityData {
+            entity_id: VarInt(id),
+            items: view.data.clone(),
+        }));
+    }
+    // The pairing's `set_equipment` is its last packet when the mob holds anything.
+    if let EntityKind::Mob(mob) = &entity.kind
+        && !mob.mob.equipment.is_empty()
+    {
+        packets.extend(view.pairing.packets.last().cloned());
+    }
+    packets
+}
+
 /// `Entity.getDisplayName`: the name (`Entity.getName`) with the entity's hover
 /// (`show_entity`) and its UUID as the insertion (no teams, D4).
 fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextComponent {
@@ -1067,3 +1199,5 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
 mod tests;
 #[cfg(test)]
 mod tests_m10;
+#[cfg(test)]
+mod tests_m11a;

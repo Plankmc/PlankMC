@@ -25,6 +25,9 @@
 //! * any other static entity and primed TNT accept the attack and nothing happens (D38); a
 //!   falling block is not attackable.
 //!
+//! * M11a: a mob goes through the melee resolver like a player (`apply.rs` hurts it through
+//!   its stored living state).
+//!
 //! Paper's `update-equipment-on-player-actions` then runs the equipment detection at packet
 //! time ([`ServerState::detect_equipment_updates`]), which also resets the strength when the
 //! main hand now holds a different item (D36).
@@ -40,6 +43,14 @@
 //! slot chosen by the location relative to its feet is M11), so nothing swings; the
 //! equipment detection runs as after an attack.
 //!
+//! M11a (design §4, §5 TK): on a mob, Paper's `PlayerInteractEntityEvent` comes first
+//! (`player.interact_entity`; a cancel resends the mob's data and equipment to the player and
+//! nothing happens); a spawn egg of the mob's own type then spawns a baby
+//! (`spawnOffspringFromSpawnEgg`); otherwise the species' use runs
+//! (`plank_game::entity::mob::kinds::interact`: milking, brushing, else the breeding core). A
+//! success the server swings for swings the hand for the player and its viewers; its events
+//! go out at once.
+//!
 //! # `spectator_action` (CB §1.9)
 //!
 //! A spectator asks to watch a pickable entity within reach (squared distance below
@@ -53,26 +64,35 @@ use plank_game::attribute::definitions::names;
 use plank_game::blocks::families::state as block_state;
 use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
+use plank_game::entity::mob::{MobCtx, kinds};
 use plank_game::entity::store::Visibility;
 use plank_game::entity::{EntityKind, EntityRef};
+use plank_game::hooks::{InteractEntity, PlayerRef};
+use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
+use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::{self, EntityEvent, SetCamera};
+use plank_protocol::packets::play::entity::{hand as entity_hand, swing_type};
+use plank_protocol::packets::play::{self, EntityEvent, SetCamera, SwingAnimation};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
+use super::super::entities::spawn_egg_type;
 use super::super::inventory::equipment;
 use super::super::player::Player;
 
 #[cfg(test)]
 mod tests;
+
+/// The arm swing's duration in ticks (`swing_animation`).
+const SWING_DURATION: i32 = 6;
 
 /// Paper's kick of a player attacking or interacting with itself (a literal text).
 const SELF_INTERACTION_KICK: &str = "Cannot interact with self!";
@@ -127,6 +147,8 @@ enum TargetKind {
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
     Inert,
+    /// M11a: a mob, a living target like a player.
+    Mob,
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
@@ -258,7 +280,7 @@ impl ServerState {
     ) {
         let strength = ticker.scale(attack_speed, 0.5);
         match target.kind {
-            TargetKind::Player => {
+            TargetKind::Player | TargetKind::Mob => {
                 let Some(attacker) = self.attacker_snapshot(connection, strength) else {
                     return;
                 };
@@ -434,8 +456,107 @@ impl ServerState {
         if !is_item_enabled(stack.item()) {
             return;
         }
+        if target.kind == TargetKind::Mob && !player.is_spectator() {
+            self.interact_mob(connection, target.entity.id(), hand, &stack);
+            return;
+        }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
         tracing::trace!("connection {connection}: interact_on passes");
+    }
+
+    /// M11a: `interactOn` of a mob (see the module documentation).
+    fn interact_mob(&mut self, connection: ConnectionId, id: i32, hand: i32, stack: &ItemStack) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let player_id = player.entity_id();
+        let scope = self.hook_scope();
+        let cancelled = self
+            .block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled();
+        if cancelled {
+            self.resend_mob(connection, id);
+            return;
+        }
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let egg = spawn_egg_type(stack);
+        let result = if egg.is_some() && egg == self.store_type(id) {
+            // `Mob.interact`'s spawn egg branch: a baby of its own type.
+            if self
+                .spawn_egg_offspring(connection, id, place_hand)
+                .is_some()
+            {
+                InteractionResult::Success(SwingSource::Server)
+            } else {
+                InteractionResult::Pass
+            }
+        } else {
+            let (mut world, mut players) = self.entity_phase_parts();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            kinds::interact(&mut cx, player_id, place_hand)
+        };
+        self.drain_entity_events();
+        if let InteractionResult::Success(SwingSource::Server) = result {
+            self.swing_for_server(connection, hand);
+        }
+    }
+
+    /// The type of the store's entity `id`.
+    fn store_type(&self, id: i32) -> Option<i32> {
+        self.block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|e| e.base.type_id)
+    }
+
+    /// Paper's resend after a cancelled entity interaction: the mob's data and equipment to the
+    /// player (`refreshEntityData`, the equipment).
+    fn resend_mob(&mut self, connection: ConnectionId, id: i32) {
+        let packets = super::super::entities::mob_resync_packets(&self.block_changes.context, id);
+        if let Some(player) = self.players.get_mut(&connection) {
+            for packet in &packets {
+                player.send_bytes(packet);
+            }
+        }
+    }
+
+    /// `swing(hand, true)`: the viewers and the player itself see the hand swing.
+    fn swing_for_server(&mut self, connection: ConnectionId, hand: i32) {
+        let hand_id = if hand == 1 {
+            entity_hand::OFF_HAND
+        } else {
+            entity_hand::MAIN_HAND
+        };
+        self.tracking
+            .swing_hand(connection, hand_id, &mut self.players);
+        if let Some(player) = self.players.get_mut(&connection) {
+            let packet = SwingAnimation {
+                entity_id: VarInt(player.entity_id()),
+                hand: VarInt(hand_id),
+                kind: VarInt(swing_type::WHACK),
+                duration: VarInt(SWING_DURATION),
+            };
+            player.send(&packet);
+        }
     }
 
     /// Serverbound `spectator_action` (id 63): a spectator asks to watch the entity `target`
@@ -551,9 +672,9 @@ impl ServerState {
             EntityKind::PrimedTnt(_)
             | EntityKind::Static(_)
             | EntityKind::Projectile(_)
-            | EntityKind::AreaEffectCloud(_)
-            // M11a: mobs are inert targets until TK wires player attacks on them.
-            | EntityKind::Mob(_) => TargetKind::Inert,
+            | EntityKind::AreaEffectCloud(_) => TargetKind::Inert,
+            // M11a: a mob is a living target.
+            EntityKind::Mob(_) => TargetKind::Mob,
         };
         Some(Target {
             entity: EntityRef::Stored(id),

@@ -71,6 +71,7 @@ use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
 use super::super::containers::{self, Containers};
+use super::super::entities::spawn_egg_type;
 use super::super::recipes::{self, is_crafting_table};
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
@@ -272,9 +273,21 @@ impl ServerState {
         }
     }
 
-    /// Bounding boxes of the players that block building (not spectators).
+    /// Bounding boxes of the players that block building (not spectators), then (M11a) of the
+    /// living mobs (`blocksBuilding`: alive).
     fn building_obstacles(&self) -> Vec<Aabb> {
-        self.players
+        let mobs: Vec<Aabb> = self
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|e| {
+                matches!(e.kind, plank_game::entity::EntityKind::Mob(_)) && e.base.is_alive()
+            })
+            .map(plank_game::entity::Entity::bounding_box)
+            .collect();
+        let mut boxes: Vec<Aabb> = self
+            .players
             .values()
             .filter(|p| !p.is_spectator())
             .map(|p| {
@@ -293,7 +306,9 @@ impl ServerState {
                     pos.z + PLAYER_HALF_WIDTH,
                 ]
             })
-            .collect()
+            .collect();
+        boxes.extend(mobs);
+        boxes
     }
 
     /// Sends the world outbox now (sounds and level events of a use reach the other players
@@ -648,6 +663,13 @@ impl ServerState {
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
         }
+        // M11a: `SpawnEggItem.useOn` when nothing before it took the click.
+        if outcome.result == InteractionResult::Pass
+            && placer.mode != GameMode::Spectator
+            && let Some(type_id) = spawn_egg_type(&before)
+        {
+            outcome.result = self.use_spawn_egg(connection, hand, type_id, hit.pos, face);
+        }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
         self.send_use_replies(connection, &outcome);
@@ -665,6 +687,54 @@ impl ServerState {
                 AfterUse::Nothing => {}
             }
         }
+    }
+}
+
+impl ServerState {
+    /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
+    /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
+    /// block when its collision shape is empty, else in the block next to the clicked face
+    /// (moved down onto its support, [`ServerState::spawn_from_egg`]), and the egg is
+    /// consumed. Spawners keep their entity (their data is not modelled: a known gap).
+    fn use_spawn_egg(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        type_id: i32,
+        pos: BlockPos,
+        face: Face,
+    ) -> InteractionResult {
+        let monster = u16::try_from(type_id)
+            .ok()
+            .and_then(plank_data::entities::entity_type)
+            .is_some_and(|t| t.category == plank_data::entities::MobCategory::Monster);
+        if monster && self.block_changes.context.environment.difficulty == 0 {
+            return InteractionResult::Fail;
+        }
+        let state = self.block_state_or_void(pos);
+        let name = plank_game::blocks::families::state::name(state);
+        if matches!(name, "minecraft:spawner" | "minecraft:trial_spawner") {
+            return InteractionResult::Pass;
+        }
+        let spawn_pos = if plank_game::blocks::support::collision_shape(state).is_empty() {
+            pos
+        } else {
+            let (dx, dy, dz) = match face {
+                Face::Down => (0, -1, 0),
+                Face::Up => (0, 1, 0),
+                Face::North => (0, 0, -1),
+                Face::South => (0, 0, 1),
+                Face::West => (-1, 0, 0),
+                Face::East => (1, 0, 0),
+            };
+            BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
+        };
+        let moved_up = spawn_pos != pos && face == Face::Up;
+        if self.spawn_from_egg(type_id, spawn_pos, moved_up).is_none() {
+            return InteractionResult::Fail;
+        }
+        self.consume_hand_item(connection, hand);
+        InteractionResult::Success(SwingSource::Client)
     }
 }
 

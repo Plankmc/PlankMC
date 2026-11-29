@@ -508,6 +508,7 @@ fn player_snapshot(
                 (PLAYER_HEIGHT, STANDING_EYE_HEIGHT)
             };
             let game_mode = player.game_mode();
+            let equipment = super::inventory::equipment::current_equipment(player);
             PlayerFacts {
                 entity_id: player.entity_id(),
                 feet,
@@ -527,11 +528,16 @@ fn player_snapshot(
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.on_ground(),
-                // M11a: TK fills the real values.
-                sprinting: false,
-                invisible: false,
-                hands: [plank_items::ItemId::AIR; 2],
-                head: plank_items::ItemId::AIR,
+                // M11a: what the mobs' AI reads of a player.
+                sprinting: tracking.is_sprinting(connection),
+                invisible: player
+                    .living()
+                    .effects
+                    .has(plank_game::living::effects::effect_id(
+                        "minecraft:invisibility",
+                    )),
+                hands: [equipment[0].item(), equipment[1].item()],
+                head: equipment[5].item(),
             }
         })
         .collect()
