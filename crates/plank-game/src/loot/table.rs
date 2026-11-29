@@ -79,6 +79,8 @@ pub enum EntryKind {
     Group(Vec<Entry>),
     /// `sequence`: children until one does not expand.
     Sequence(Vec<Entry>),
+    /// `loot_table`: the stacks another table (by id) produces, rolled with the same random.
+    Table(String),
 }
 
 /// A set of blocks or items: a tag or explicit registry ids.
@@ -186,6 +188,27 @@ pub enum Condition {
     },
     /// `entity_properties` with an empty predicate: true when the entity exists.
     EntityPresent,
+    /// `killed_by_player`: the roll has a `LAST_DAMAGE_PLAYER`.
+    KilledByPlayer,
+    /// `random_chance_with_enchanted_bonus`: the chance is `unenchanted` unless the attacker
+    /// has the enchantment, then `enchanted` at its level.
+    RandomChanceWithEnchantedBonus {
+        /// `minecraft:enchantment` id.
+        enchantment: u32,
+        /// The chance without the enchantment.
+        unenchanted: f32,
+        /// The chance by level.
+        enchanted: crate::enchant::value::LevelBasedValue,
+    },
+    /// `entity_properties` of a roll's entity.
+    EntityProperties {
+        /// Which entity of the roll.
+        entity: EntityTarget,
+        /// The predicate.
+        predicate: Box<EntityPredicate>,
+    },
+    /// `damage_source_properties`.
+    DamageSource(Box<DamageSourcePredicate>),
 }
 
 /// An `apply_bonus` formula.
@@ -254,6 +277,28 @@ pub enum FunctionKind {
         /// Property names.
         properties: Vec<String>,
     },
+    /// `enchanted_count_increase`: `round(level × count)` more items, with the attacker's
+    /// level of the enchantment (no draw at level 0).
+    EnchantedCountIncrease {
+        /// `minecraft:enchantment` id.
+        enchantment: u32,
+        /// The count per level.
+        count: FloatProvider,
+        /// The most the stack may reach (0 for no limit).
+        limit: i32,
+    },
+    /// `furnace_smelt`: the stack becomes its smelting recipe's result.
+    FurnaceSmelt,
+    /// `set_potion`: the base potion of `potion_contents`.
+    SetPotion {
+        /// `minecraft:potion` id.
+        potion: u32,
+    },
+    /// `set_ominous_bottle_amplifier`.
+    SetOminousBottleAmplifier {
+        /// The amplifier.
+        amplifier: IntProvider,
+    },
 }
 
 /// An int number provider.
@@ -282,9 +327,29 @@ pub enum FloatProvider {
 
 /// Decodes a table; `predicates` resolves conditions given by id.
 pub fn decode_table(value: &Value, predicates: &Map<String, Value>) -> Result<LootTable> {
-    let d = Decoder { predicates };
+    decode_table_of(value, predicates, "minecraft:block")
+}
+
+/// Decodes an entity or gift table of `loot_entities.json` (`type` `minecraft:entity` or
+/// `minecraft:gift`). Entity sub-predicates of species M11a does not simulate (sheep colour,
+/// slime size, raider captain) decode to a predicate that never matches.
+pub fn decode_entity_table(value: &Value, predicates: &Map<String, Value>) -> Result<LootTable> {
+    let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
+    decode_table_of(value, predicates, ty)
+}
+
+fn decode_table_of(
+    value: &Value,
+    predicates: &Map<String, Value>,
+    expected: &str,
+) -> Result<LootTable> {
+    let lenient = expected != "minecraft:block";
+    let d = Decoder {
+        predicates,
+        lenient,
+    };
     let object = obj(value, "table")?;
-    expect_type(object, "minecraft:block", "table")?;
+    expect_type(object, expected, "table")?;
     let pools = match object.get("pools") {
         Some(pools) => arr(pools, "pools")?
             .iter()
@@ -310,6 +375,8 @@ pub fn decode_table(value: &Value, predicates: &Map<String, Value>) -> Result<Lo
 
 struct Decoder<'a> {
     predicates: &'a Map<String, Value>,
+    /// Entity tables: unknown entity sub-predicates never match instead of failing.
+    lenient: bool,
 }
 
 impl Decoder<'_> {
@@ -361,6 +428,45 @@ impl Decoder<'_> {
             "minecraft:alternatives" => EntryKind::Alternatives(children("children")?),
             "minecraft:group" => EntryKind::Group(children("children")?),
             "minecraft:sequence" => EntryKind::Sequence(children("children")?),
+            "minecraft:loot_table" if self.lenient => match object.get("value") {
+                Some(Value::String(id)) => EntryKind::Table(id.clone()),
+                _ => return Err("loot_table entry without a table id".to_owned()),
+            },
+            "minecraft:tag" if self.lenient => {
+                let IdSet::Tag(tag) = id_set(
+                    object.get("items").ok_or("tag entry without items")?,
+                    "minecraft:item",
+                )?
+                else {
+                    return Err("tag entry: not a tag".to_owned());
+                };
+                // Every item of the tag is its own candidate (`expand`), with the entry's
+                // weight, quality and functions.
+                let (weight, quality) = (
+                    opt_i32(object.get("weight"), 1)?,
+                    opt_i32(object.get("quality"), 0)?,
+                );
+                let modifier = self.modifiers(object)?;
+                let items = tag
+                    .ids
+                    .iter()
+                    .filter_map(|id| ItemId::from_raw(*id))
+                    .map(|item| Entry {
+                        kind: EntryKind::Item(item),
+                        condition: None,
+                        modifier: modifier.clone(),
+                        weight,
+                        quality,
+                    })
+                    .collect();
+                return Ok(Entry {
+                    kind: EntryKind::Group(items),
+                    condition: self.condition_of(object)?,
+                    modifier: Vec::new(),
+                    weight,
+                    quality,
+                });
+            }
             other => return Err(format!("unsupported entry type {other}")),
         };
         check_keys(
@@ -368,6 +474,9 @@ impl Decoder<'_> {
             &[
                 "type",
                 "name",
+                "value",
+                "items",
+                "expand",
                 "children",
                 "condition",
                 "modifier",
@@ -392,6 +501,7 @@ impl Decoder<'_> {
             .transpose()
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per vanilla condition")]
     fn condition(&self, value: &Value) -> Result<Condition> {
         if let Some(reference) = value.as_str() {
             let predicate = self
@@ -476,16 +586,55 @@ impl Decoder<'_> {
                 )
             }
             "minecraft:entity_properties" => {
-                let entity = string(object.get("entity"), "entity")?;
-                if entity != "this" {
-                    return Err(format!("entity_properties of {entity}"));
+                let entity = entity_target(string(object.get("entity"), "entity")?)?;
+                let empty =
+                    matches!(object.get("predicate"), Some(Value::Object(p)) if p.is_empty());
+                if empty && entity == EntityTarget::This {
+                    (Condition::EntityPresent, &["entity", "predicate"])
+                } else if !self.lenient {
+                    return Err("entity_properties with a non-empty predicate".to_owned());
+                } else {
+                    let predicate = match object.get("predicate") {
+                        Some(p) => entity_predicate_with(p, true)?,
+                        None => EntityPredicate::default(),
+                    };
+                    (
+                        Condition::EntityProperties {
+                            entity,
+                            predicate: Box::new(predicate),
+                        },
+                        &["entity", "predicate"],
+                    )
                 }
-                match object.get("predicate") {
-                    Some(Value::Object(p)) if p.is_empty() => {}
-                    _ => return Err("entity_properties with a non-empty predicate".to_owned()),
-                }
-                (Condition::EntityPresent, &["entity", "predicate"])
             }
+            "minecraft:killed_by_player" if self.lenient => (Condition::KilledByPlayer, &[]),
+            "minecraft:random_chance_with_enchanted_bonus" if self.lenient => (
+                Condition::RandomChanceWithEnchantedBonus {
+                    enchantment: registry_id(
+                        "minecraft:enchantment",
+                        string(object.get("enchantment"), "enchantment")?,
+                    )?,
+                    unenchanted: f32_of(
+                        object
+                            .get("unenchanted_chance")
+                            .ok_or("no unenchanted_chance")?,
+                        "unenchanted_chance",
+                    )?,
+                    enchanted: crate::enchant::value::LevelBasedValue::decode(
+                        object
+                            .get("enchanted_chance")
+                            .ok_or("no enchanted_chance")?,
+                    )?,
+                },
+                &["enchantment", "unenchanted_chance", "enchanted_chance"],
+            ),
+            "minecraft:damage_source_properties" if self.lenient => (
+                Condition::DamageSource(Box::new(match object.get("predicate") {
+                    Some(p) => damage_source_predicate_with(p, true)?,
+                    None => DamageSourcePredicate::default(),
+                })),
+                &["predicate"],
+            ),
             other => return Err(format!("unsupported condition {other}")),
         };
         let mut allowed = vec!["type"];
@@ -509,6 +658,7 @@ impl Decoder<'_> {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per vanilla function")]
     fn function(&self, value: &Value) -> Result<Function> {
         let object = obj(value, "function")?;
         let (kind, keys): (FunctionKind, &[&str]) = match type_of(object)? {
@@ -595,6 +745,30 @@ impl Decoder<'_> {
                         .collect::<Result<_>>()?,
                 },
                 &["block", "properties"],
+            ),
+            "minecraft:enchanted_count_increase" if self.lenient => (
+                FunctionKind::EnchantedCountIncrease {
+                    enchantment: registry_id(
+                        "minecraft:enchantment",
+                        string(object.get("enchantment"), "enchantment")?,
+                    )?,
+                    count: float_provider(object.get("count").ok_or("no count")?)?,
+                    limit: opt_i32(object.get("limit"), 0)?,
+                },
+                &["enchantment", "count", "limit"],
+            ),
+            "minecraft:furnace_smelt" if self.lenient => (FunctionKind::FurnaceSmelt, &[]),
+            "minecraft:set_potion" if self.lenient => (
+                FunctionKind::SetPotion {
+                    potion: registry_id("minecraft:potion", string(object.get("id"), "id")?)?,
+                },
+                &["id"],
+            ),
+            "minecraft:set_ominous_bottle_amplifier" if self.lenient => (
+                FunctionKind::SetOminousBottleAmplifier {
+                    amplifier: int_provider(object.get("amplifier").ok_or("no amplifier")?)?,
+                },
+                &["amplifier"],
             ),
             other => return Err(format!("unsupported function {other}")),
         };
@@ -1046,6 +1220,9 @@ pub struct EntityPredicate {
     )>,
     /// `minecraft:type_specific/player`.
     pub player: Option<PlayerPredicate>,
+    /// A sub-predicate of a species or component the game does not simulate yet (sheep
+    /// colour, slime size, raider captain): the predicate never matches.
+    pub unsupported: bool,
 }
 
 /// One `tags` entry of a damage source predicate (`TagPredicate`).
@@ -1341,7 +1518,23 @@ fn equipment_slot(name: &str) -> Result<plank_items::components::equippable::Equ
     })
 }
 
+fn entity_target(name: &str) -> Result<EntityTarget> {
+    Ok(match name {
+        "this" => EntityTarget::This,
+        "attacker" | "killer" => EntityTarget::Attacker,
+        "direct_attacker" | "direct_killer" => EntityTarget::DirectAttacker,
+        "attacking_player" | "killer_player" => EntityTarget::AttackingPlayer,
+        other => return Err(format!("entity_properties of {other}")),
+    })
+}
+
 fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
+    entity_predicate_with(value, false)
+}
+
+/// [`entity_predicate`]; with `lenient`, a sub-predicate of a species or component the game
+/// does not simulate makes the predicate never match.
+fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate> {
     let object = obj(value, "entity predicate")?;
     let mut predicate = EntityPredicate::default();
     for (key, part) in object {
@@ -1355,7 +1548,9 @@ fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
                 predicate.movement_affected_by = Some(location_predicate(part)?);
             }
             "periodic_tick" => predicate.periodic_tick = Some(opt_i32(Some(part), 1)?),
-            "vehicle" => predicate.vehicle = Some(Box::new(entity_predicate(part)?)),
+            "vehicle" => {
+                predicate.vehicle = Some(Box::new(entity_predicate_with(part, lenient)?));
+            }
             "equipment" => {
                 for (slot, matcher) in obj(part, "equipment")? {
                     predicate
@@ -1364,6 +1559,7 @@ fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
                 }
             }
             "type_specific/player" => predicate.player = Some(player_predicate(part)?),
+            _ if lenient => predicate.unsupported = true,
             other => return Err(format!("unsupported entity sub-predicate {other}")),
         }
     }
@@ -1387,6 +1583,10 @@ fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
 }
 
 fn damage_source_predicate(value: &Value) -> Result<DamageSourcePredicate> {
+    damage_source_predicate_with(value, false)
+}
+
+fn damage_source_predicate_with(value: &Value, lenient: bool) -> Result<DamageSourcePredicate> {
     let object = obj(value, "damage source predicate")?;
     check_keys(
         object,
@@ -1404,11 +1604,11 @@ fn damage_source_predicate(value: &Value) -> Result<DamageSourcePredicate> {
         tags,
         direct_entity: object
             .get("direct_entity")
-            .map(entity_predicate)
+            .map(|p| entity_predicate_with(p, lenient))
             .transpose()?,
         source_entity: object
             .get("source_entity")
-            .map(entity_predicate)
+            .map(|p| entity_predicate_with(p, lenient))
             .transpose()?,
         is_direct: object.get("is_direct").and_then(Value::as_bool),
     })

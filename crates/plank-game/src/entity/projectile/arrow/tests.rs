@@ -988,3 +988,61 @@ fn loyalty_never_despawns() {
     assert_eq!(arrow(&world, loyal).life, 1199);
     assert!(!exists(&world, plain));
 }
+
+// =============================================================================================
+// M11a DR: arrows and tridents hurting mobs
+// =============================================================================================
+
+fn mob_health(world: &mut MemoryWorld, id: i32) -> f32 {
+    match &world.context().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// An arrow that hits a stored mob hurts it (the hurt outcome of `hurt_stored`), leaves one
+/// stuck arrow and pushes it with Punch (`knockback × 0.6 × (1 − resistance)` along the arrow's
+/// lateral motion, 0.1 up).
+#[test]
+fn arrow_hurts_a_mob_with_count_and_punch() {
+    let mut world = world();
+    let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
+    let bow = tool("minecraft:bow", &[("punch", 2)]);
+    let id = straight(
+        &mut world,
+        "minecraft:arrow",
+        v(0.5, -59.0, 0.5),
+        v(1.0, 0.0, 0.0),
+        |a| a.weapon = Some(bow),
+    );
+    step_until_gone(&mut world, id, 10);
+    assert!(mob_health(&mut world, zombie) < 20.0);
+    let entity = world.context().entities.get(zombie).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(mob.living.arrow_count, 1);
+    assert!(entity.base.motion.x > 0.1, "{:?}", entity.base.motion);
+}
+
+/// A trident hit on a mob hurts it and goes through the same side effects.
+#[test]
+fn trident_hurts_a_mob() {
+    let mut world = world();
+    let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
+    let id = straight(
+        &mut world,
+        "minecraft:trident",
+        v(0.5, -59.0, 0.5),
+        v(1.0, 0.0, 0.0),
+        |_| {},
+    );
+    for _ in 0..10 {
+        world.step(1);
+        if mob_health(&mut world, zombie) < 20.0 {
+            break;
+        }
+    }
+    assert!(mob_health(&mut world, zombie) <= 14.0);
+    let _ = id;
+}

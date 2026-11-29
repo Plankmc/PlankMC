@@ -435,6 +435,17 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.known_movement = base.motion;
             facts.fall_distance = base.fall_distance;
             facts.tick_count = base.tick_count;
+            facts.in_water = base.physics.in_water;
+            if let crate::entity::EntityKind::Mob(mob) = &stored.kind {
+                // M11a: a mob's baby flag and equipment (Smite and Bane match its type, loot
+                // conditions its fire, hands and age).
+                facts.baby = mob.is_baby();
+                facts.equipment = super::EQUIPMENT_ORDER
+                    .iter()
+                    .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
+                    .filter(|(_, stack)| !stack.is_empty())
+                    .collect();
+            }
             Some(facts)
         }
     }

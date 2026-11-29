@@ -304,20 +304,9 @@ fn plank_line(key: &str) -> String {
     }
 }
 
-/// `A` lines that differ for reasons outside MB, each with the field that differs:
-/// `plank-data` stores `(double) 0.23F` one ulp low (`0.2300000041723251` instead of
-/// `0.23000000417232513`) for these movement speeds, and the pufferfish's box is its puff
-/// state's (0.5 × the type's at state 0), a class rule of a type M11a does not simulate.
-const KNOWN_A_DIFFERENCES: [(&str, &str); 8] = [
-    ("blaze", "movement_speed"),
-    ("drowned", "movement_speed"),
-    ("husk", "movement_speed"),
-    ("pufferfish", "w"),
-    ("sheep", "movement_speed"),
-    ("zombie", "movement_speed"),
-    ("zombie_villager", "movement_speed"),
-    ("zombified_piglin", "movement_speed"),
-];
+/// `A` lines that differ for reasons outside MB: the pufferfish's box is its puff state's
+/// (0.5 × the type's at state 0), a class rule of a type M11a does not simulate.
+const KNOWN_A_DIFFERENCES: [(&str, &str); 1] = [("pufferfish", "w")];
 
 /// Whether `key`'s line is a known difference (its oracle digest is not checked; the line
 /// must still be produced).

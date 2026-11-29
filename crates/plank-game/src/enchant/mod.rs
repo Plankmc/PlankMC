@@ -16,8 +16,9 @@
 //! random of D3), except the item ones (`process_durability_change`, `repair_with_xp`), which
 //! vanilla draws from the level random.
 //!
-//! Smite, Bane of Arthropods and Impaling evaluate but never match in M10: their targets are
-//! mobs, and an entity known only by [`EntityRef`] has a known type only when it is a player.
+//! Smite, Bane of Arthropods and Impaling match mobs when the caller hands in the victim's
+//! facts ([`location::facts_from_world`] knows a stored mob's type); an entity known only by
+//! [`EntityRef`] has a known type only when it is a player.
 
 pub mod condition;
 pub mod effects;
@@ -154,6 +155,77 @@ pub fn modify_damage_filtered(
         }
     }
     value
+}
+
+/// [`modify_damage_filtered`] with the attacker's and direct attacker's facts handed in and the
+/// level for location-based requirements (M11a: a mob's melee and a projectile hit know both
+/// entities' types, so Smite, Bane of Arthropods and Impaling read the victim's type and
+/// Power and Punch the arrow).
+#[allow(clippy::too_many_arguments, reason = "vanilla's damage context")]
+pub fn modify_damage_with(
+    component: &str,
+    weapon: &ItemStack,
+    victim: Option<&EntityFacts>,
+    attacker: Option<&EntityFacts>,
+    direct: Option<&EntityFacts>,
+    source: &DamageSource,
+    value: f32,
+    random: &mut dyn EffectRandom,
+    world: Option<&dyn crate::world::BlockWorld>,
+) -> f32 {
+    let mut value = value;
+    for (enchantment, level) in item_enchantments(weapon) {
+        let ctx = EffectContext {
+            world,
+            ..EffectContext::damage(level, victim, source, attacker, direct)
+        };
+        for effect in enchantment.values(component) {
+            if requirements_met(effect.requirements.as_ref(), &ctx, random) {
+                value = effect.effect.process(level, random, value);
+            }
+        }
+    }
+    value
+}
+
+/// `EnchantmentHelper.processEquipmentDropChance`: `chance` through the `equipment_drops`
+/// effects of the attacker's equipment (effects enchanted by the attacker, Looting) and the
+/// victim's (effects enchanted by the victim). The requirements see the victim as `this` and
+/// the source's entities.
+pub fn process_equipment_drop_chance(
+    victim: &EntityFacts,
+    attacker: Option<&EntityFacts>,
+    direct: Option<&EntityFacts>,
+    source: &DamageSource,
+    chance: f32,
+    random: &mut dyn EffectRandom,
+) -> f32 {
+    let mut chance = chance;
+    let mut run = |owner: &EntityFacts, enchanted: PostAttackTarget| {
+        for slot in EQUIPMENT_ORDER {
+            let Some((_, stack)) = owner.equipment.iter().find(|(s, _)| *s == slot) else {
+                continue;
+            };
+            for (enchantment, level) in item_enchantments(stack) {
+                if !enchantment.matching_slot(slot) {
+                    continue;
+                }
+                let ctx = EffectContext::damage(level, Some(victim), source, attacker, direct);
+                for effect in &enchantment.equipment_drops {
+                    if effect.enchanted == enchanted
+                        && requirements_met(effect.requirements.as_ref(), &ctx, random)
+                    {
+                        chance = effect.effect.process(level, random, chance);
+                    }
+                }
+            }
+        }
+    };
+    if let Some(attacker) = attacker {
+        run(attacker, PostAttackTarget::Attacker);
+    }
+    run(victim, PostAttackTarget::Victim);
+    chance
 }
 
 fn modify_with_refs(

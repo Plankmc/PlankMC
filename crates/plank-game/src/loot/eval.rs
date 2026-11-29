@@ -7,6 +7,10 @@
 //!
 //! Explosions (M10 design D19) roll with [`generate_exploded`]: the explosion radius decides
 //! `survives_explosion` and `explosion_decay`; every other roll passes both.
+//!
+//! Entity tables (M11a design D6, package DR) roll with [`generate_entity`]: the roll carries an
+//! [`EntityRoll`] (`this`, the attacker, the direct attacker, the damage source and whether a
+//! player killed it) that the entity conditions and `enchanted_count_increase` read.
 
 use std::ops::Deref;
 
@@ -19,9 +23,13 @@ use plank_world::BlockEntity;
 use super::components::block_entity_components;
 use super::random::RandomSource;
 use super::table::{
-    BlockMatcher, BonusFormula, Condition, Entry, EntryKind, FloatProvider, Function, FunctionKind,
-    IntProvider, ItemMatcher, LootTable, Pool, PropertyMatcher,
+    BlockMatcher, BonusFormula, Condition, EntityTarget, Entry, EntryKind, FloatProvider, Function,
+    FunctionKind, IntProvider, ItemMatcher, LootTable, Pool, PropertyMatcher,
 };
+use crate::enchant::EQUIPMENT_ORDER;
+use crate::enchant::condition::{EntityFacts, damage_source_matches_with, entity_matches};
+use crate::enchant::registry::enchantments;
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 
 /// `minecraft:sherds`: the dynamic drop of a cracked decorated pot.
@@ -43,6 +51,21 @@ pub struct LootContext<'a> {
     pub entity_present: bool,
     /// The breaker's luck attribute (0 without effects).
     pub luck: f32,
+}
+
+/// The entity parameters of an entity or gift roll (`LootContextParamSets.ENTITY`, `GIFT`).
+#[derive(Debug, Clone, Copy)]
+pub struct EntityRoll<'a> {
+    /// `THIS_ENTITY`.
+    pub this: &'a EntityFacts,
+    /// `ATTACKING_ENTITY`.
+    pub attacker: Option<&'a EntityFacts>,
+    /// `DIRECT_ATTACKING_ENTITY`.
+    pub direct_attacker: Option<&'a EntityFacts>,
+    /// `DAMAGE_SOURCE`.
+    pub source: Option<&'a DamageSource>,
+    /// Whether `LAST_DAMAGE_PLAYER` is set (the `killed_by_player` condition).
+    pub killed_by_player: bool,
 }
 
 /// A stack being produced.
@@ -72,6 +95,7 @@ impl Drop {
 struct Roll<'c, 'a> {
     ctx: &'c LootContext<'a>,
     explosion_radius: Option<f32>,
+    entity: Option<&'c EntityRoll<'c>>,
 }
 
 impl<'a> Deref for Roll<'_, 'a> {
@@ -104,7 +128,33 @@ pub fn generate_exploded(
     let ctx = &Roll {
         ctx,
         explosion_radius,
+        entity: None,
     };
+    roll_table(table, ctx, random)
+}
+
+/// Every stack the entity or gift table `table` produces for `entity` (`LootTable.getRandomItems`
+/// with an entity context), split to max stack sizes. The `ctx` supplies the level, the origin
+/// (`pos`) and the luck; its block fields are not read by entity tables.
+pub fn generate_entity(
+    table: &LootTable,
+    ctx: &LootContext<'_>,
+    entity: &EntityRoll<'_>,
+    random: &mut dyn RandomSource,
+) -> Vec<ItemStack> {
+    let ctx = &Roll {
+        ctx,
+        explosion_radius: None,
+        entity: Some(entity),
+    };
+    roll_table(table, ctx, random)
+}
+
+fn roll_table(
+    table: &LootTable,
+    ctx: &Roll<'_, '_>,
+    random: &mut dyn RandomSource,
+) -> Vec<ItemStack> {
     let mut drops = Vec::new();
     for pool in &table.pools {
         roll_pool(pool, ctx, random, &mut drops);
@@ -115,6 +165,18 @@ pub fn generate_exploded(
         split_into(drop.finish(), &mut out);
     }
     out
+}
+
+/// `LootTable.getRandomItemsRaw` of a referenced table: the drops before the stack splitter.
+fn roll_raw(table: &LootTable, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource) -> Vec<Drop> {
+    let mut drops = Vec::new();
+    for pool in &table.pools {
+        roll_pool(pool, ctx, random, &mut drops);
+    }
+    drops
+        .into_iter()
+        .map(|drop| apply_all(&table.modifier, drop, ctx, random))
+        .collect()
 }
 
 /// `createStackSplitter`: stacks below the max size pass, larger ones are split.
@@ -204,7 +266,7 @@ fn expand<'e>(
         return false;
     }
     match &entry.kind {
-        EntryKind::Item(_) | EntryKind::Dynamic(_) | EntryKind::Empty => {
+        EntryKind::Item(_) | EntryKind::Dynamic(_) | EntryKind::Empty | EntryKind::Table(_) => {
             output(entry);
             true
         }
@@ -238,6 +300,8 @@ fn create(entry: &Entry, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out:
             patch: ComponentPatch::EMPTY,
         }],
         EntryKind::Dynamic(name) if name == SHERDS => sherds(ctx),
+        EntryKind::Table(id) => super::entity::entity_table(id)
+            .map_or_else(Vec::new, |table| roll_raw(table, ctx, random)),
         _ => Vec::new(),
     };
     for drop in base {
@@ -282,6 +346,7 @@ fn apply_all(
     drop
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per vanilla function")]
 fn apply(
     function: &Function,
     mut drop: Drop,
@@ -336,6 +401,59 @@ fn apply(
                     }
                 }
             }
+        }
+        FunctionKind::EnchantedCountIncrease {
+            enchantment,
+            count,
+            limit,
+        } => {
+            if let Some(attacker) = ctx.entity.and_then(|e| e.attacker) {
+                let level = attacker_level(attacker, *enchantment);
+                if level > 0 {
+                    #[allow(clippy::cast_precision_loss, reason = "vanilla's (float) level")]
+                    let amount = level as f32 * float(count, random);
+                    // `Math.round(float)`: floor(x + 0.5).
+                    #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
+                    let grown = (amount + 0.5).floor() as i32;
+                    drop.count = drop.count.saturating_add(grown);
+                    if *limit > 0 && drop.count > *limit {
+                        drop.count = *limit;
+                    }
+                }
+            }
+        }
+        FunctionKind::FurnaceSmelt => {
+            let input = ItemStack::new(drop.item, drop.count, drop.patch.clone());
+            let recipe = crate::recipe::cooking::find(
+                crate::recipe::model::RecipeType::Smelting,
+                &input,
+                None,
+            );
+            let result = recipe.map(crate::recipe::cooking::assemble);
+            if let Some(result) = result.filter(|r| !r.is_empty()) {
+                drop.item = result.item();
+                drop.patch = result.patch().clone();
+            }
+        }
+        FunctionKind::SetPotion { potion } => {
+            use plank_items::components::potion::PotionContents;
+            use plank_items::registry::{Potions, Ref};
+            let mut contents = match drop.get(ComponentType::POTION_CONTENTS) {
+                Some(ComponentValue::PotionContents(c)) => std::sync::Arc::clone(&c),
+                _ => std::sync::Arc::new(PotionContents::default()),
+            };
+            std::sync::Arc::make_mut(&mut contents).potion = Ref::<Potions>::from_id(*potion);
+            drop.patch.set(
+                ComponentType::POTION_CONTENTS,
+                ComponentValue::PotionContents(contents),
+            );
+        }
+        FunctionKind::SetOminousBottleAmplifier { amplifier } => {
+            let value = int(amplifier, random);
+            drop.patch.set(
+                ComponentType::OMINOUS_BOTTLE_AMPLIFIER,
+                ComponentValue::Int(value),
+            );
         }
         FunctionKind::CopyState { properties } => {
             let mut current = match drop.get(ComponentType::BLOCK_STATE) {
@@ -443,6 +561,7 @@ pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn Rando
     let roll = Roll {
         ctx,
         explosion_radius: None,
+        entity: None,
     };
     test_in(condition, &roll, random)
 }
@@ -476,6 +595,46 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
             random.next_float() < chance
         }
         Condition::MatchTool(matcher) => ctx.tool.is_some_and(|tool| item_matches(matcher, tool)),
+        Condition::KilledByPlayer => ctx.entity.is_some_and(|e| e.killed_by_player),
+        Condition::RandomChanceWithEnchantedBonus {
+            enchantment,
+            unenchanted,
+            enchanted,
+        } => {
+            let level = ctx
+                .entity
+                .and_then(|e| e.attacker)
+                .map_or(0, |attacker| attacker_level(attacker, *enchantment));
+            let chance = if level > 0 {
+                enchanted.calculate(level)
+            } else {
+                *unenchanted
+            };
+            random.next_float() < chance
+        }
+        Condition::EntityProperties { entity, predicate } => {
+            let Some(roll) = ctx.entity else {
+                return false;
+            };
+            let facts = match entity {
+                EntityTarget::This => Some(roll.this),
+                EntityTarget::Attacker => roll.attacker,
+                EntityTarget::DirectAttacker => roll.direct_attacker,
+                EntityTarget::AttackingPlayer => roll.attacker.filter(|a| a.entity.is_player()),
+            };
+            facts.is_some_and(|f| entity_matches(predicate, f, Some(ctx.world)))
+        }
+        Condition::DamageSource(predicate) => ctx.entity.is_some_and(|roll| {
+            roll.source.is_some_and(|source| {
+                damage_source_matches_with(
+                    predicate,
+                    source,
+                    roll.attacker,
+                    roll.direct_attacker,
+                    Some(ctx.world),
+                )
+            })
+        }),
         Condition::LocationCheck { offset, block } => {
             let pos = BlockPos::new(
                 ctx.pos.x + offset[0],
@@ -490,6 +649,25 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
             }
         }
     }
+}
+
+/// The level of enchantment `id` on `entity`'s equipment (`EnchantmentHelper.
+/// getEnchantmentLevel(enchantment, entity)`): the highest level among the slots the
+/// enchantment is active in.
+pub fn attacker_level(entity: &EntityFacts, id: u32) -> i32 {
+    let Some(enchantment) = enchantments().get(id) else {
+        return 0;
+    };
+    let mut best = 0;
+    for slot in EQUIPMENT_ORDER {
+        if !enchantment.matching_slot(slot) {
+            continue;
+        }
+        if let Some((_, stack)) = entity.equipment.iter().find(|(s, _)| *s == slot) {
+            best = best.max(enchantment_level(stack, id));
+        }
+    }
+    best
 }
 
 /// Whether a block predicate matches `state`.
