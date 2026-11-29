@@ -19,6 +19,7 @@ use crate::game::ServerState;
 use crate::game::commands::arguments::{
     Coordinates, EntityArgument, EntitySelector, ResourceArgument, ResourceRef, Vec3Argument,
 };
+use crate::game::commands::level_change::{target_level, with_level};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -87,7 +88,7 @@ fn single(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.selector_entities();
+    let entities = state.command_entities();
     selector.target(&source, &StateWorld::new(state), &entities)
 }
 
@@ -133,7 +134,10 @@ fn damage(context: &Context, exec: &mut Exec<'_>, typed: bool, form: Form) -> Co
             }
         }
     }
-    if !hurt_target(exec.state(), &target, &source, amount) {
+    let hurt = with_level(exec, target_level(&target), |exec| {
+        hurt_target(exec.state(), &target, &source, amount)
+    });
+    if !hurt {
         return Err(command_error_key("commands.damage.invulnerable", vec![]));
     }
     exec.success(

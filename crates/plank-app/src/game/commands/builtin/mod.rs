@@ -15,6 +15,7 @@ mod defaultgamemode;
 mod deop;
 mod difficulty;
 pub(crate) mod effect;
+mod execute;
 mod experience;
 mod fill;
 mod gamemode;
@@ -56,6 +57,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     // M10 (design D43): the entity and living commands' stubs register nothing until their
     // owners fill them; their calls already sit in vanilla's order.
     attribute::register(registry);
+    execute::register(registry);
     clear::register(registry);
     damage::register(registry);
     defaultgamemode::register(registry);

@@ -664,6 +664,17 @@ impl EntitySelector {
         let origin = self.origin(source);
         let aabb = self.aabb.map(|aabb| aabb.moved(origin));
         if self.current_entity {
+            // `/execute as` can make a stored entity the source's entity.
+            if let Some(id) = source.store_entity {
+                return Ok(entities
+                    .iter()
+                    .find(|entity| entity.id == id)
+                    .filter(|entity| self.test_entity(entity, origin, aabb.as_ref()))
+                    .cloned()
+                    .map(SelectorTarget::Entity)
+                    .into_iter()
+                    .collect());
+            }
             return Ok(players(
                 source
                     .entity

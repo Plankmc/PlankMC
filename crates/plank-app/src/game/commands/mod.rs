@@ -57,6 +57,7 @@ pub mod arguments;
 pub mod builtin;
 pub mod dispatch;
 pub mod feedback;
+pub(crate) mod level_change;
 pub mod source;
 pub mod suggest;
 pub mod throttle;
@@ -75,7 +76,7 @@ use plank_types::{Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
-pub(crate) use dispatch::{CommandOutcome, Exec, GameCommand};
+pub(crate) use dispatch::{CommandOutcome, Exec, GameCommand, GameModifier};
 pub use feedback::render_english;
 
 /// The dispatcher type of the game.
@@ -199,6 +200,9 @@ pub struct CommandSource {
     pub text_name: String,
     /// The executing player (`@s`), if any.
     pub entity: Option<ConnectionId>,
+    /// The executing non-player entity (`@s`), by entity id, after `/execute as` picked one
+    /// from the entity store. At most one of `entity` and `store_entity` is set.
+    pub store_entity: Option<i32>,
     /// Suppresses all output.
     pub silent: bool,
     /// Origin of local coordinates.
@@ -242,6 +246,7 @@ impl CommandSource {
             display_name,
             text_name: name.to_owned(),
             entity: Some(connection),
+            store_entity: None,
             silent: false,
             anchor: Anchor::Feet,
             signed_command: false,
@@ -258,6 +263,7 @@ impl CommandSource {
             display_name: TextComponent::text(name),
             text_name: name.to_owned(),
             entity: None,
+            store_entity: None,
             silent: false,
             anchor: Anchor::Feet,
             signed_command: false,
@@ -396,6 +402,7 @@ pub fn command_error_key_with(key: &'static str, args: Vec<TranslationArg>) -> C
 pub struct CommandRegistry {
     dispatcher: Dispatcher,
     executors: FxHashMap<usize, GameCommand>,
+    modifiers: FxHashMap<usize, GameModifier>,
     trees: tree::TreeCache,
 }
 
@@ -420,6 +427,7 @@ impl CommandRegistry {
         Self {
             dispatcher: Dispatcher::new(),
             executors: FxHashMap::default(),
+            modifiers: FxHashMap::default(),
             trees: tree::TreeCache::default(),
         }
     }
@@ -471,6 +479,33 @@ impl CommandRegistry {
         self.executors.get(&marker_key(command))
     }
 
+    /// Installs `modifier` and returns the Brigadier redirect modifier to attach with
+    /// [`ArgumentBuilder::forward`] (see `BuilderExt::redirect_game` and
+    /// `BuilderExt::fork_game`). Plain Brigadier would only see the marker, which keeps the
+    /// source; the dispatcher runs the game modifier instead.
+    pub(crate) fn modifier(
+        &mut self,
+        modifier: impl Fn(&Context, &mut Exec<'_>) -> Result<Vec<CommandSource>, CommandSyntaxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> plank_brigadier::RedirectModifier<CommandSource> {
+        let marker: plank_brigadier::RedirectModifier<CommandSource> =
+            Arc::new(|context| Ok(vec![context.source().clone()]));
+        self.modifiers
+            .insert(modifier_key(&marker), Arc::new(modifier));
+        marker
+    }
+
+    /// The game modifier installed for a Brigadier redirect modifier, if it was made by
+    /// [`CommandRegistry::modifier`].
+    pub(crate) fn game_modifier(
+        &self,
+        modifier: &plank_brigadier::RedirectModifier<CommandSource>,
+    ) -> Option<&GameModifier> {
+        self.modifiers.get(&modifier_key(modifier))
+    }
+
     /// Encodes the `commands` packet for every op level (call after the last registration).
     pub fn finish(&mut self) {
         self.trees = tree::TreeCache::build(&self.dispatcher);
@@ -487,6 +522,11 @@ fn marker_key(command: &plank_brigadier::Command<CommandSource>) -> usize {
     Arc::as_ptr(command).cast::<()>() as usize
 }
 
+/// The identity of a Brigadier redirect modifier (its allocation), the modifier table's key.
+fn modifier_key(modifier: &plank_brigadier::RedirectModifier<CommandSource>) -> usize {
+    Arc::as_ptr(modifier).cast::<()>() as usize
+}
+
 /// Attaches game code to a builder.
 pub(crate) trait BuilderExt {
     /// Sets the node's command to `executor`, installed in `registry` (vanilla's `executes`
@@ -497,6 +537,32 @@ pub(crate) trait BuilderExt {
         registry: &mut CommandRegistry,
         executor: impl Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync + 'static,
     ) -> Self;
+
+    /// Continues at `target` with the one source `modifier` computes (vanilla's
+    /// `redirect(target, SingleRedirectModifier)` for game code).
+    #[must_use]
+    fn redirect_game(
+        self,
+        registry: &mut CommandRegistry,
+        target: plank_brigadier::NodeId,
+        modifier: impl Fn(&Context, &mut Exec<'_>) -> Result<CommandSource, CommandSyntaxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self;
+
+    /// Continues at `target` once per source `modifier` computes (vanilla's
+    /// `fork(target, RedirectModifier)` for game code).
+    #[must_use]
+    fn fork_game(
+        self,
+        registry: &mut CommandRegistry,
+        target: plank_brigadier::NodeId,
+        modifier: impl Fn(&Context, &mut Exec<'_>) -> Result<Vec<CommandSource>, CommandSyntaxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self;
 }
 
 impl BuilderExt for Builder {
@@ -506,6 +572,32 @@ impl BuilderExt for Builder {
         executor: impl Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync + 'static,
     ) -> Self {
         self.executes_command(registry.command(executor))
+    }
+
+    fn redirect_game(
+        self,
+        registry: &mut CommandRegistry,
+        target: plank_brigadier::NodeId,
+        modifier: impl Fn(&Context, &mut Exec<'_>) -> Result<CommandSource, CommandSyntaxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let marker = registry.modifier(move |context, exec| Ok(vec![modifier(context, exec)?]));
+        self.forward(Some(target), Some(marker), false)
+    }
+
+    fn fork_game(
+        self,
+        registry: &mut CommandRegistry,
+        target: plank_brigadier::NodeId,
+        modifier: impl Fn(&Context, &mut Exec<'_>) -> Result<Vec<CommandSource>, CommandSyntaxError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let marker = registry.modifier(modifier);
+        self.forward(Some(target), Some(marker), true)
     }
 }
 

@@ -15,11 +15,10 @@ use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
 
 use super::damage::hurt_target;
-use crate::game::commands::arguments::{CommandWorld, EntityArgument, EntitySelector};
+use crate::game::commands::arguments::{EntityArgument, EntitySelector};
+use crate::game::commands::level_change::{source_target, target_level, with_level};
 use crate::game::commands::world_impl::StateWorld;
-use crate::game::commands::{
-    BuilderExt, CommandRegistry, CommandResult, Context, Exec, command_error_key,
-};
+use crate::game::commands::{BuilderExt, CommandRegistry, CommandResult, Context, Exec};
 use crate::game::entities::SelectorTarget;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -34,7 +33,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let node = literal("kill")
         .requires(Requirement::Level(LEVEL))
         .runs(registry, |_, exec| {
-            let target = source_entity(exec)?;
+            let target = source_target(exec)?;
             Ok(kill(exec, &[target]))
         })
         .then(targets);
@@ -49,35 +48,28 @@ fn targets(
     let selector = context.argument::<EntitySelector>("targets")?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.selector_entities();
+    let entities = state.command_entities();
     selector.targets(&source, &StateWorld::new(state), &entities)
 }
 
-/// `getEntityOrException`.
-fn source_entity(exec: &mut Exec<'_>) -> Result<SelectorTarget, CommandSyntaxError> {
-    let entity = exec.source().entity;
-    entity
-        .and_then(|connection| StateWorld::new(exec.state()).player(connection))
-        .map(SelectorTarget::Player)
-        .ok_or_else(|| command_error_key("permissions.requires.entity", vec![]))
-}
-
-/// `kill(source, targets)`.
+/// `kill(source, targets)`. Each target dies in its own level.
 fn kill(exec: &mut Exec<'_>, targets: &[SelectorTarget]) -> CommandResult {
     for target in targets {
-        let state = exec.state();
-        match target {
-            SelectorTarget::Player(_) => {
-                hurt_target(state, target, &DamageSource::generic_kill(), f32::MAX);
-            }
-            SelectorTarget::Entity(entity) => {
-                {
-                    let mut world = state.level_blocks();
-                    remove_entity(&mut world, entity.id, RemovalReason::Killed);
+        with_level(exec, target_level(target), |exec| {
+            let state = exec.state();
+            match target {
+                SelectorTarget::Player(_) => {
+                    hurt_target(state, target, &DamageSource::generic_kill(), f32::MAX);
                 }
-                state.drain_entity_events();
+                SelectorTarget::Entity(entity) => {
+                    {
+                        let mut world = state.level_blocks();
+                        remove_entity(&mut world, entity.id, RemovalReason::Killed);
+                    }
+                    state.drain_entity_events();
+                }
             }
-        }
+        });
     }
     let message = match targets {
         [only] => TextComponent::translatable(
