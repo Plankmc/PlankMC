@@ -327,3 +327,22 @@ fn anchors_in_the_nether_hold_the_respawn() {
     assert_eq!(event.event, 0);
     assert!(state.players[&1].living().respawn.config.is_none());
 }
+
+/// Cross-level `/tp` (C2's seam): `execute in` the nether moves the player there, and back;
+/// `/spawnpoint` run in the nether stores a nether point.
+#[test]
+fn commands_move_players_across_levels() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    clear(&alex);
+    state.console_command("execute in minecraft:the_nether run tp Alex 0.5 64 0.5");
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let packet: Respawn = first(&alex).unwrap();
+    assert_eq!(packet.spawn.dimension, nether_name());
+    state.console_command("execute in minecraft:the_nether run spawnpoint Alex 1 64 1");
+    let respawn = &state.players[&1].living().respawn;
+    assert_eq!(respawn.config_dimension(), "minecraft:the_nether");
+    state.console_command("execute in minecraft:overworld run tp Alex 0.5 -60 0.5");
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}

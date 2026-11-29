@@ -4,7 +4,8 @@
 //! Without targets the source's player (`permissions.requires.player` otherwise); the position
 //! defaults to the block containing the source's position (an explicit one must be spawnable,
 //! `argument.pos.outofbounds`), the rotation to `0, 0`. Every target gets a **forced** respawn
-//! point in the overworld with the wrapped yaw and the clamped pitch, without a message (S9:
+//! point in the source's level (M12) with the wrapped yaw and the clamped pitch, without a
+//! message (S9:
 //! a forced point respawns at +(0.5, 0.1, 0.5) with its angles, even once its block is gone).
 //! `commands.spawnpoint.success.single` (x, y, z, yaw, pitch, dimension, target) or `.multiple`
 //! (…, the count) is broadcast to ops; the result is the number of targets.
@@ -21,7 +22,6 @@ use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{
     BlockPosArgument, Coordinates, EntityArgument, RotationArgument, wrap_degrees,
 };
-use crate::game::commands::level_change::require_overworld_spawn;
 use crate::game::commands::{BuilderExt, CommandRegistry, CommandResult, Context, Exec};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -63,25 +63,29 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 
 /// `setSpawn(source, targets, pos, rotation)`: `rotation` is `(pitch, yaw)` as the rotation
 /// argument resolves it.
+#[allow(clippy::unnecessary_wraps, reason = "the command handlers' result")]
 fn set_spawn(
     exec: &mut Exec<'_>,
     targets: &[PlayerView],
     pos: BlockPos,
     rotation: (f32, f32),
 ) -> Result<CommandResult, CommandSyntaxError> {
-    require_overworld_spawn(exec)?;
+    let dimension = exec.source().level.name().unwrap_or(OVERWORLD);
     let (pitch, yaw) = rotation;
     let yaw = wrap_degrees(yaw);
     let pitch = pitch.clamp(-90.0, 90.0);
     let state = exec.state();
     for target in targets {
         if let Some(player) = state.players.get_mut(&target.connection) {
-            player.living_mut().respawn.set_config(Some(RespawnConfig {
-                pos,
-                yaw,
-                pitch,
-                forced: true,
-            }));
+            player.living_mut().respawn.set_config_in(
+                dimension,
+                Some(RespawnConfig {
+                    pos,
+                    yaw,
+                    pitch,
+                    forced: true,
+                }),
+            );
         }
     }
     let mut args: Vec<TranslationArg> = vec![
@@ -90,7 +94,7 @@ fn set_spawn(
         pos.z.into(),
         yaw.into(),
         pitch.into(),
-        OVERWORLD.into(),
+        dimension.into(),
     ];
     let key = if let [only] = targets {
         args.push(only.display_name.clone().into());

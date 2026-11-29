@@ -326,10 +326,11 @@ fn selectors_see_every_level_unless_limited() {
     levels.rcon("tp @a[distance=..1000] 0 70 0");
     assert_eq!(levels.state.players[&1].pos(), Vec3::new(0.5, 70.0, 0.5));
     assert_eq!(levels.state.players[&2].pos(), bravo);
-    // Not limited: Bravo in the nether matches too, and the move to the overworld is refused.
+    // Not limited: Bravo in the nether matches too and moves to the overworld (M12 T2).
     let answer = levels.rcon("tp @a 0 71 0");
-    assert!(answer.contains("not available"), "{answer}");
-    // A name finds Bravo whatever the source's level; in his own level he moves.
+    assert!(answer.contains("Teleported 2 entities"), "{answer}");
+    assert_eq!(levels.state.player_level(2), Some(LevelId::OVERWORLD));
+    // A name finds Bravo whatever the source's level; `in` the nether takes him back.
     let answer = levels.rcon("execute in minecraft:the_nether run tp @a[name=Bravo] 5 70 5");
     assert!(answer.contains("Teleported Bravo"), "{answer}");
     assert_eq!(levels.state.players[&2].pos(), Vec3::new(5.5, 70.0, 5.5));
@@ -337,17 +338,21 @@ fn selectors_see_every_level_unless_limited() {
 }
 
 #[test]
-fn tp_across_levels_is_refused_until_the_level_change_lands() {
+fn tp_moves_players_across_levels() {
     let mut levels = levels();
-    let before = levels.state.players[&1].pos();
-    // Alex is in the overworld: to a nether position.
-    let answer = levels.rcon("execute in minecraft:the_nether run tp Alex 5 70 5");
-    assert!(answer.contains("not available"), "{answer}");
-    assert_eq!(levels.state.players[&1].pos(), before);
-    assert_eq!(levels.state.player_level(1), Some(LevelId::OVERWORLD));
-    // To an entity in another level.
+    // Alex is in the overworld: to an entity in the nether (M12 T2).
     let answer = levels.rcon("tp Alex Bravo");
-    assert!(answer.contains("not available"), "{answer}");
+    assert!(answer.contains("Teleported Alex"), "{answer}");
+    assert_eq!(levels.state.player_level(1), Some(LevelId::NETHER));
+    assert_eq!(
+        levels.state.players[&1].pos(),
+        levels.state.players[&2].pos()
+    );
+    // Back to an overworld position.
+    let answer = levels.rcon("execute in minecraft:overworld run tp Alex 5 70 5");
+    assert!(answer.contains("Teleported Alex"), "{answer}");
+    assert_eq!(levels.state.player_level(1), Some(LevelId::OVERWORLD));
+    assert_eq!(levels.state.players[&1].pos(), Vec3::new(5.5, 70.0, 5.5));
 }
 
 #[test]
@@ -382,13 +387,18 @@ fn a_fork_without_targets_does_nothing() {
 }
 
 #[test]
-fn spawn_commands_refuse_sources_outside_the_overworld() {
+fn world_spawn_commands_refuse_sources_outside_the_overworld() {
     let mut levels = levels();
     let spawn = levels.state.world.level_state.spawn().pos;
     let answer = levels.rcon("execute in minecraft:the_nether run setworldspawn 1 64 1");
     assert!(answer.contains("not supported"), "{answer}");
+    // Respawn points keep their level (M12 T2).
     let answer = levels.rcon("execute in minecraft:the_nether run spawnpoint Bravo 1 64 1");
-    assert!(answer.contains("not supported"), "{answer}");
+    assert!(answer.contains("minecraft:the_nether"), "{answer}");
+    assert_eq!(
+        levels.state.players[&2].living().respawn.config_dimension(),
+        "minecraft:the_nether"
+    );
     assert_eq!(levels.state.world.level_state.spawn().pos, spawn);
     let answer = levels.rcon("execute in minecraft:overworld run setworldspawn 1 64 1");
     assert!(
