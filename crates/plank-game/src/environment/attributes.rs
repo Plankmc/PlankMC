@@ -1,7 +1,7 @@
 //! Environment attributes (M9b design D6): `gameplay/sky_light_level`, `visual/sun_angle`,
 //! `gameplay/eyeblossom_open`, `gameplay/turtle_egg_hatch_chance`,
-//! `gameplay/increased_fire_burnout`, and the existing `gameplay/fast_lava` and
-//! `gameplay/water_evaporates`, evaluated in vanilla's layer order
+//! `gameplay/increased_fire_burnout`, the existing `gameplay/fast_lava` and
+//! `gameplay/water_evaporates`, and M11a's `gameplay/monsters_burn` (design D10), evaluated in vanilla's layer order
 //! (`EnvironmentAttributeSystem`):
 //!
 //! 1. the attribute's default ([`DEFINITIONS`]);
@@ -44,6 +44,8 @@ pub const INCREASED_FIRE_BURNOUT: &str = "minecraft:gameplay/increased_fire_burn
 pub const FAST_LAVA: &str = "minecraft:gameplay/fast_lava";
 /// `minecraft:gameplay/water_evaporates` (boolean, default false).
 pub const WATER_EVAPORATES: &str = "minecraft:gameplay/water_evaporates";
+/// `minecraft:gameplay/monsters_burn` (boolean, default false; M11a design D10).
+pub const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,7 +76,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 7] = [
+pub const DEFINITIONS: [Definition; 8] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -110,6 +112,10 @@ pub const DEFINITIONS: [Definition; 7] = [
     },
     Definition {
         id: WATER_EVAPORATES,
+        kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: MONSTERS_BURN,
         kind: Kind::Bool { default: false },
     },
 ];
@@ -411,6 +417,8 @@ pub struct Dimension {
     pub has_skylight: bool,
     /// `has_ceiling`.
     pub has_ceiling: bool,
+    /// `ambient_light` (`getLightLevelDependentMagicValue`'s floor).
+    pub ambient_light: f32,
     /// The `infiniburn` block tag, without `#`.
     pub infiniburn: String,
     /// The timelines of its `timelines` tag or list, in order.
@@ -462,6 +470,11 @@ fn parse_dimension(name: &str, json: &Json) -> Dimension {
         name: name.to_owned(),
         has_skylight: flag("has_skylight"),
         has_ceiling: flag("has_ceiling"),
+        #[allow(clippy::cast_possible_truncation, reason = "a float in the codec")]
+        ambient_light: json
+            .get("ambient_light")
+            .and_then(Json::as_f64)
+            .unwrap_or(0.0) as f32,
         infiniburn,
         timelines: resolve_timelines(json.get("timelines")),
         constants: parse_map(json.get("attributes")),
@@ -610,6 +623,9 @@ pub struct LevelAttributes {
     pub fast_lava: bool,
     /// `gameplay/water_evaporates`.
     pub water_evaporates: bool,
+    /// `gameplay/monsters_burn` (M11a design D10: the overworld's day timeline sets it from
+    /// tick 23460 to 12542).
+    pub monsters_burn: bool,
 }
 
 /// The level's attribute values in `dimension` (the defaults for an unknown one) with its
@@ -634,7 +650,22 @@ pub fn level_attributes(
         turtle_egg_hatch_chance: value(TURTLE_EGG_HATCH_CHANCE).as_f32(0.002),
         fast_lava: value(FAST_LAVA).as_bool(false),
         water_evaporates: value(WATER_EVAPORATES).as_bool(false),
+        monsters_burn: value(MONSTERS_BURN).as_bool(false),
     }
+}
+
+/// `LevelReader.getLightLevelDependentMagicValue` for a raw brightness `brightness` (0–15)
+/// in a dimension with ambient light `ambient_light`: the curved brightness lerped toward 1.
+pub fn light_level_dependent_magic_value(brightness: i32, ambient_light: f32) -> f32 {
+    #[allow(clippy::cast_precision_loss, reason = "a light level")]
+    let v = brightness as f32 / 15.0;
+    let curved = v / (4.0 - 3.0 * v);
+    lerp(ambient_light, curved, 1.0)
+}
+
+/// The ambient light of the dimension type `name` (0 for an unknown one).
+pub fn ambient_light(name: &str) -> f32 {
+    dimension(name).map_or(0.0, |dimension| dimension.ambient_light)
 }
 
 /// `gameplay/increased_fire_burnout` at `pos` (a biome attribute in 26.3, read from the noise
