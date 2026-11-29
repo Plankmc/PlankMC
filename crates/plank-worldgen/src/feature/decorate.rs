@@ -161,18 +161,31 @@ impl Decorator {
     /// source's order.
     pub fn new(features: &FeatureSet, possible_biomes: &[u32]) -> Result<Self, FeatureError> {
         let mut lists = Vec::new();
-        let mut biome_features = HashMap::new();
         for biome in possible_biomes {
             let name =
                 biome_name(*biome).ok_or_else(|| invalid(format!("unknown biome {biome}")))?;
-            let list = biome_lists(&name)?;
+            lists.push(biome_lists(&name)?);
+        }
+        Self::from_lists(features, possible_biomes, &lists)
+    }
+
+    /// The decorator of a generator whose biomes decorate with their own per-step lists of
+    /// placed-feature ids (`lists`, parallel to `possible_biomes`) in place of the biomes'
+    /// generation settings (vanilla's `generationSettingsGetter`, as the flat generator's
+    /// adjusted settings). The biome placement filter checks the same lists.
+    pub fn from_lists(
+        features: &FeatureSet,
+        possible_biomes: &[u32],
+        lists: &[Vec<Vec<String>>],
+    ) -> Result<Self, FeatureError> {
+        let mut biome_features = HashMap::new();
+        for (biome, list) in possible_biomes.iter().zip(lists) {
             biome_features.insert(
                 *biome,
                 list.iter().flatten().cloned().collect::<HashSet<_>>(),
             );
-            lists.push(list);
         }
-        let sorted = sort_features(&lists)?;
+        let sorted = sort_features(lists)?;
         let mut steps = Vec::new();
         let mut index_of: Vec<HashMap<String, usize>> = Vec::new();
         for step in &sorted {
@@ -190,7 +203,7 @@ impl Decorator {
             index_of.push(indices);
         }
         let mut biome_steps = HashMap::new();
-        for (biome, list) in possible_biomes.iter().zip(&lists) {
+        for (biome, list) in possible_biomes.iter().zip(lists) {
             let per_step = list
                 .iter()
                 .enumerate()

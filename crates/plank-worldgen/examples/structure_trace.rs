@@ -2,9 +2,10 @@
 //! oracle notes), for diffing with its `compare.py`.
 //!
 //! Usage: `structure_trace [--dim overworld|nether|end] [--preset amplified|large_biomes|
-//! single_biome] [--no-structures] <mode> <seed> ...` (`--dim` picks the level's generator,
-//! `--preset` the overworld level type; `--no-structures` turns structures off, for the
-//! plain decoration goldens), then:
+//! single_biome] [--flat classic|nether|end|features] [--no-structures] <mode> <seed> ...`
+//! (`--dim` picks the level's generator, `--preset` the overworld level type, `--flat` a flat
+//! level of the oracle's flat cases (`starts`, `scan` and `blocks` only); `--no-structures`
+//! turns structures off, for the plain decoration goldens), then:
 //! - `structure_trace blocks <seed> [<case>@]<chunk_x,chunk_z>...`: the decoration trace of
 //!   each case with structures on. Like `decoration_trace` (`R`, `T`, `C`, `P`, `E` lines),
 //!   plus a `G` line per structure that wrote blocks in a decorated chunk and the centre
@@ -24,17 +25,124 @@
 
 #![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use plank_data::dimension::DimensionType;
 use plank_nbt::Tag;
+use plank_ports::{FlatLayerSpec, FlatSettings};
 use plank_types::ChunkPos;
-use plank_world::HeightmapKind;
+use plank_world::{Chunk, HeightmapKind};
+use plank_worldgen::FlatGenerator;
 use plank_worldgen::biome::BiomeSource;
-use plank_worldgen::feature::level::{Trace, mix};
+use plank_worldgen::feature::level::{ProtoChunk, Trace, mix};
+use plank_worldgen::flat::FlatWorld;
 use plank_worldgen::pipeline::{
     GeneratorSpec, NoiseChunkGenerator, PipelineError, chunk_block_hash, heightmap_hash,
 };
 use plank_worldgen::structure::nbt::{canonical_hash, canonical_snbt, piece_tag, start_tag};
+use plank_worldgen::structure::{StartCache, StructureEnv};
+
+/// What the `starts`, `scan` and `blocks` modes read: a noise or a decorated flat level.
+trait Source {
+    fn dimension(&self) -> &'static DimensionType;
+    fn structure_env(&self) -> StructureEnv<'_>;
+    fn structure_starts(&self) -> &StartCache;
+    fn terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk;
+    fn decorate_around(
+        &self,
+        center: ChunkPos,
+        dimension: &'static DimensionType,
+        trace: Option<&mut Trace>,
+        case: &str,
+    ) -> HashMap<ChunkPos, ProtoChunk>;
+    fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound;
+}
+
+macro_rules! source {
+    ($type:ty) => {
+        impl Source for $type {
+            fn dimension(&self) -> &'static DimensionType {
+                <$type>::dimension(self)
+            }
+            fn structure_env(&self) -> StructureEnv<'_> {
+                <$type>::structure_env(self)
+            }
+            fn structure_starts(&self) -> &StartCache {
+                <$type>::structure_starts(self)
+            }
+            fn terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+                <$type>::terrain_chunk(self, pos, dimension)
+            }
+            fn decorate_around(
+                &self,
+                center: ChunkPos,
+                dimension: &'static DimensionType,
+                trace: Option<&mut Trace>,
+                case: &str,
+            ) -> HashMap<ChunkPos, ProtoChunk> {
+                <$type>::decorate_around(self, center, dimension, trace, case, None)
+            }
+            fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound {
+                <$type>::structures_tag(self, chunk)
+            }
+        }
+    };
+}
+
+source!(NoiseChunkGenerator);
+source!(FlatWorld);
+
+/// The flat settings and dimension of the oracle's flat case `name`.
+fn flat_case(name: &str) -> (FlatSettings, &'static str) {
+    let layers = |layers: &[(&str, u32)]| {
+        layers
+            .iter()
+            .map(|(block, height)| FlatLayerSpec::new(*block, *height))
+            .collect()
+    };
+    let all_dimensions = |block: &str, biome: &str| FlatSettings {
+        layers: layers(&[("minecraft:bedrock", 1), (block, 3)]),
+        biome: biome.to_owned(),
+        features: false,
+        lakes: false,
+        structure_overrides: None,
+        generate_structures: true,
+    };
+    match name {
+        "nether" => (
+            all_dimensions("minecraft:basalt", "minecraft:basalt_deltas"),
+            "minecraft:the_nether",
+        ),
+        "end" => (
+            all_dimensions("minecraft:end_stone", "minecraft:the_end"),
+            "minecraft:the_end",
+        ),
+        "features" => (
+            FlatSettings {
+                layers: layers(&[
+                    ("minecraft:bedrock", 1),
+                    ("minecraft:stone", 125),
+                    ("minecraft:dirt", 3),
+                    ("minecraft:grass_block", 1),
+                    ("minecraft:short_grass", 1),
+                ]),
+                features: true,
+                lakes: true,
+                structure_overrides: Some(Vec::new()),
+                generate_structures: true,
+                ..FlatSettings::classic()
+            },
+            "minecraft:overworld",
+        ),
+        _ => (
+            FlatSettings {
+                generate_structures: true,
+                ..FlatSettings::classic()
+            },
+            "minecraft:overworld",
+        ),
+    }
+}
 
 fn parse_chunk(text: &str) -> Option<ChunkPos> {
     let (x, z) = text.split_once(',')?;
@@ -73,10 +181,12 @@ fn spec(dim: &str, preset: &str) -> Result<GeneratorSpec, PipelineError> {
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let (mut dim, mut preset, mut structures) = (String::new(), String::new(), true);
+    let mut flat = None;
     while let Some(flag) = args.next_if(|arg| arg.starts_with("--")) {
         match flag.as_str() {
             "--dim" => dim = args.next().unwrap_or_default(),
             "--preset" => preset = args.next().unwrap_or_default(),
+            "--flat" => flat = args.next(),
             "--no-structures" => structures = false,
             _ => println!("FAIL unknown flag {flag}"),
         }
@@ -86,6 +196,30 @@ fn main() {
         .next()
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
+    if let Some(name) = flat {
+        let (settings, dimension) = flat_case(&name);
+        let dimension =
+            plank_data::dimension::dimension_type(dimension).expect("flat case dimension");
+        let generator = match FlatGenerator::from_settings(&settings, dimension, seed) {
+            Ok((generator, _)) => generator,
+            Err(error) => {
+                println!("FAIL flat generator {error}");
+                return;
+            }
+        };
+        let Some(world) = generator.world() else {
+            println!("NODECORATION {name}");
+            return;
+        };
+        let rest: Vec<String> = args.collect();
+        match mode.as_str() {
+            "starts" => starts(world, &rest),
+            "scan" => scan(world, &rest),
+            "blocks" => blocks(world, seed, &rest),
+            _ => println!("FAIL unknown flat mode {mode}"),
+        }
+        return;
+    }
     let generator = match spec(&dim, &preset).and_then(|spec| NoiseChunkGenerator::new(seed, spec))
     {
         Ok(generator) => generator.with_structures(structures),
@@ -147,7 +281,7 @@ fn biomes(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
 }
 
 /// The oracle's `starts` scan without the piece dumps.
-fn scan(generator: &NoiseChunkGenerator, args: &[String]) {
+fn scan(generator: &dyn Source, args: &[String]) {
     let radius: i32 = args
         .first()
         .and_then(|value| value.parse().ok())
@@ -213,7 +347,7 @@ fn scan(generator: &NoiseChunkGenerator, args: &[String]) {
     }
 }
 
-fn starts(generator: &NoiseChunkGenerator, args: &[String]) {
+fn starts(generator: &dyn Source, args: &[String]) {
     let env = generator.structure_env();
     let cache = generator.structure_starts();
     for arg in args {
@@ -315,11 +449,12 @@ fn beard(generator: &NoiseChunkGenerator, args: &[String]) {
     }
 }
 
-fn blocks(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
+fn blocks(generator: &dyn Source, seed: i64, args: &[String]) {
     let dimension = generator.dimension();
     let dump = std::env::var("DUMP").ok();
-    let structure_ids: HashSet<&str> = generator
-        .structure_registry()
+    let env = generator.structure_env();
+    let structure_ids: HashSet<&str> = env
+        .registry
         .structures()
         .iter()
         .map(|structure| structure.id.as_str())
@@ -356,7 +491,7 @@ fn blocks(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
             })
         });
         let chunks =
-            generator.decorate_around(center, dimension, Some(&mut trace), &case.to_string(), None);
+            generator.decorate_around(center, dimension, Some(&mut trace), &case.to_string());
         for (label, feature, writes, hash) in &trace.entries {
             if structure_ids.contains(feature.as_str()) {
                 if *writes > 0 {

@@ -54,8 +54,8 @@ use crate::random::Random;
 use crate::structure::beard::Beardifier;
 use crate::structure::starts::{ChunkReferences, REFERENCE_RANGE, SharedStart};
 use crate::structure::{
-    BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure, StructureEnv,
-    StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
+    BaseTerrain, BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure,
+    StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
 };
 
 /// How many terrain chunks the generator keeps for reuse.
@@ -147,7 +147,7 @@ pub struct NoiseChunkGenerator {
     references: Mutex<HashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
-    decoration: Mutex<DecorationState>,
+    decoration: Decorations,
 }
 
 /// How many finished chunks are kept to answer a repeated request identically.
@@ -161,6 +161,100 @@ struct DecorationState {
     decorated: HashSet<ChunkPos>,
     finished: HashMap<ChunkPos, ProtoChunk>,
     finished_order: VecDeque<ChunkPos>,
+}
+
+/// A generator's decorations (see the module docs): every chunk is decorated exactly once,
+/// into shared proto chunks, and a finished chunk is handed out once its 3×3 is decorated.
+/// Shared by the noise and the flat generators.
+#[derive(Default)]
+pub(crate) struct Decorations {
+    state: Mutex<DecorationState>,
+}
+
+impl Decorations {
+    /// The finished chunk at `pos` if it was handed out recently.
+    pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
+        self.state.lock().ok()?.finished.get(&pos).cloned()
+    }
+
+    /// Decorates every chunk of the 3×3 around `pos` not decorated yet (rows north to south,
+    /// each west to east) and returns the finished chunk at `pos`. `terrain` gives a chunk at
+    /// the terrain status, `decorate` decorates a chunk inside the 5×5 window around it, and
+    /// `finish` completes the finished chunk (its `structures` compound).
+    pub(crate) fn finish(
+        &self,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+        terrain: &dyn Fn(ChunkPos) -> Chunk,
+        decorate: &dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+        finish: &dyn Fn(&mut Chunk),
+    ) -> ProtoChunk {
+        let Ok(mut guard) = self.state.lock() else {
+            return ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()));
+        };
+        let state = &mut *guard;
+        if let Some(proto) = state.finished.get(&pos) {
+            return proto.clone();
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let target = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if state.decorated.contains(&target) {
+                    continue;
+                }
+                // The decoration sees the 5×5 around it as it stands now, like the oracle.
+                let mut window = HashMap::new();
+                for wz in -2..=2 {
+                    for wx in -2..=2 {
+                        let at = ChunkPos::new(target.x + wx, target.z + wz);
+                        if let Some(done) = state.finished.get(&at) {
+                            // Finished chunks are only read (no decoration left can reach
+                            // them).
+                            window.insert(at, done.clone());
+                            continue;
+                        }
+                        let proto = state.protos.remove(&at).unwrap_or_else(|| {
+                            let mut proto = ProtoChunk::new(terrain(at));
+                            proto.decorated = state.decorated.contains(&at);
+                            proto
+                        });
+                        window.insert(at, proto);
+                    }
+                }
+                decorate(&mut window, target);
+                if let Some(proto) = window.get_mut(&target) {
+                    proto.decorated = true;
+                }
+                state.decorated.insert(target);
+                for (at, proto) in window {
+                    if !state.finished.contains_key(&at) {
+                        state.protos.insert(at, proto);
+                    }
+                }
+            }
+        }
+        let mut proto = state
+            .protos
+            .remove(&pos)
+            .unwrap_or_else(|| ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id())));
+        finish(&mut proto.chunk);
+        // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
+        // plain terrain, rebuilt from the terrain when needed again.
+        let decorated = &state.decorated;
+        state.protos.retain(|at, _| {
+            (-1..=1).any(|dz| {
+                (-1..=1).any(|dx| decorated.contains(&ChunkPos::new(at.x + dx, at.z + dz)))
+            })
+        });
+        if state.finished.len() >= FINISHED_CACHE
+            && let Some(oldest) = state.finished_order.pop_front()
+        {
+            state.finished.remove(&oldest);
+        }
+        state.finished.insert(pos, proto.clone());
+        state.finished_order.push_back(pos);
+        proto
+    }
 }
 
 impl std::fmt::Debug for NoiseChunkGenerator {
@@ -244,7 +338,7 @@ impl NoiseChunkGenerator {
             references: Mutex::new(HashMap::new()),
             terrain: Mutex::new(TerrainCache::default()),
             biome_cells: Mutex::new(HashMap::new()),
-            decoration: Mutex::new(DecorationState::default()),
+            decoration: Decorations::default(),
         })
     }
 
@@ -328,9 +422,9 @@ impl NoiseChunkGenerator {
     pub fn structure_env(&self) -> StructureEnv<'_> {
         StructureEnv {
             seed: self.seed,
-            noise: &self.noise,
+            terrain: BaseTerrain::Noise(&self.noise),
             biomes: &self.biomes,
-            router: self.settings.router(),
+            router: Some(self.settings.router()),
             features: &self.features,
             registry: &self.structure_registry,
             heights: self.heights(),
@@ -570,10 +664,8 @@ impl NoiseChunkGenerator {
             self.attach_structures(&mut proto.chunk);
             return proto;
         }
-        if let Ok(state) = self.decoration.lock()
-            && let Some(proto) = state.finished.get(&pos)
-        {
-            return proto.clone();
+        if let Some(proto) = self.decoration.cached(pos) {
+            return proto;
         }
         // Terrain needs no shared state: build the 7×7 the pending decorations may read
         // before taking the lock (the terrain cache keeps them).
@@ -584,45 +676,19 @@ impl NoiseChunkGenerator {
                 terrain.insert(at, self.terrain_chunk(at, dimension));
             }
         }
-        let Ok(mut guard) = self.decoration.lock() else {
-            return ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()));
-        };
-        let state = &mut *guard;
-        if let Some(proto) = state.finished.get(&pos) {
-            return proto.clone();
-        }
         let fallback = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let target = ChunkPos::new(pos.x + dx, pos.z + dz);
-                if state.decorated.contains(&target) {
-                    continue;
-                }
-                // The decoration sees the 5×5 around it as it stands now, like the oracle.
-                let mut window = HashMap::new();
-                for wz in -2..=2 {
-                    for wx in -2..=2 {
-                        let at = ChunkPos::new(target.x + wx, target.z + wz);
-                        if let Some(done) = state.finished.get(&at) {
-                            // Finished chunks are only read (no decoration left can reach
-                            // them).
-                            window.insert(at, done.clone());
-                            continue;
-                        }
-                        let proto = state.protos.remove(&at).unwrap_or_else(|| {
-                            let chunk = terrain
-                                .get(&at)
-                                .cloned()
-                                .unwrap_or_else(|| self.terrain_chunk(at, dimension));
-                            let mut proto = ProtoChunk::new(chunk);
-                            proto.decorated = state.decorated.contains(&at);
-                            proto
-                        });
-                        window.insert(at, proto);
-                    }
-                }
+        self.decoration.finish(
+            pos,
+            dimension,
+            &|at| {
+                terrain
+                    .get(&at)
+                    .cloned()
+                    .unwrap_or_else(|| self.terrain_chunk(at, dimension))
+            },
+            &|window, target| {
                 let mut level = FeatureLevel::new(
-                    &mut window,
+                    window,
                     target,
                     self.seed,
                     self.settings.sea_level(),
@@ -640,38 +706,9 @@ impl NoiseChunkGenerator {
                         .as_mut()
                         .map(|placer| placer as &mut dyn StructurePlacer),
                 );
-                if let Some(proto) = window.get_mut(&target) {
-                    proto.decorated = true;
-                }
-                state.decorated.insert(target);
-                for (at, proto) in window {
-                    if !state.finished.contains_key(&at) {
-                        state.protos.insert(at, proto);
-                    }
-                }
-            }
-        }
-        let mut proto = state
-            .protos
-            .remove(&pos)
-            .unwrap_or_else(|| ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id())));
-        self.attach_structures(&mut proto.chunk);
-        // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
-        // plain terrain, rebuilt from the terrain cache when needed again.
-        let decorated = &state.decorated;
-        state.protos.retain(|at, _| {
-            (-1..=1).any(|dz| {
-                (-1..=1).any(|dx| decorated.contains(&ChunkPos::new(at.x + dx, at.z + dz)))
-            })
-        });
-        if state.finished.len() >= FINISHED_CACHE
-            && let Some(oldest) = state.finished_order.pop_front()
-        {
-            state.finished.remove(&oldest);
-        }
-        state.finished.insert(pos, proto.clone());
-        state.finished_order.push_back(pos);
-        proto
+            },
+            &|chunk| self.attach_structures(chunk),
+        )
     }
 }
 
@@ -735,33 +772,11 @@ impl NoiseChunkGenerator {
     /// The chunk's `structures` compound: its own valid starts and its `References`, both in
     /// structure registry order.
     pub fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound {
-        let env = self.structure_env();
-        let own = self.starts.starts(&env, chunk);
-        let mut starts: Vec<(ChunkPos, usize, SharedStart)> = own
-            .structures
-            .iter()
-            .zip(&own.starts)
-            .map(|(&index, start)| (chunk, index, Arc::clone(start)))
-            .collect();
-        starts.sort_by_key(|&(_, index, _)| index);
-        let guards = lock_starts(&starts);
-        let named: Vec<(&str, &StructureStart)> = guards
-            .iter()
-            .filter_map(|guard| {
-                let start: &StructureStart = guard;
-                start
-                    .structure
-                    .as_ref()
-                    .map(|structure| (structure.id.as_str(), start))
-            })
-            .collect();
-        let references = self.chunk_references(chunk);
-        nbt::structures_tag(
-            named,
-            references
-                .structures
-                .iter()
-                .map(|entry| (entry.structure.id.as_str(), entry.chunks.as_slice())),
+        structures_tag(
+            &self.structure_env(),
+            &self.starts,
+            &self.chunk_references(chunk),
+            chunk,
         )
     }
 
@@ -778,13 +793,50 @@ impl NoiseChunkGenerator {
             return None;
         }
         Some(ChunkStructures {
-            generator: self,
+            registry: &self.structure_registry,
+            starts: &self.starts,
             env: self.structure_env(),
             references: self.chunk_references(chunk),
             chunk,
             chunk_box: writable_area(chunk, self.dimension.min_y, self.dimension.height),
         })
     }
+}
+
+/// A chunk's `structures` compound: its own valid starts (from `starts`) and its
+/// `references`, both in structure registry order.
+pub(crate) fn structures_tag(
+    env: &StructureEnv<'_>,
+    starts: &StartCache,
+    references: &ChunkReferences,
+    chunk: ChunkPos,
+) -> plank_nbt::Compound {
+    let own = starts.starts(env, chunk);
+    let mut found: Vec<(ChunkPos, usize, SharedStart)> = own
+        .structures
+        .iter()
+        .zip(&own.starts)
+        .map(|(&index, start)| (chunk, index, Arc::clone(start)))
+        .collect();
+    found.sort_by_key(|&(_, index, _)| index);
+    let guards = lock_starts(&found);
+    let named: Vec<(&str, &StructureStart)> = guards
+        .iter()
+        .filter_map(|guard| {
+            let start: &StructureStart = guard;
+            start
+                .structure
+                .as_ref()
+                .map(|structure| (structure.id.as_str(), start))
+        })
+        .collect();
+    nbt::structures_tag(
+        named,
+        references
+            .structures
+            .iter()
+            .map(|entry| (entry.structure.id.as_str(), entry.chunks.as_slice())),
+    )
 }
 
 /// `getWritableArea`: the chunk's columns from one above the bottom of the world to its top.
@@ -813,32 +865,33 @@ fn lock_starts(starts: &[(ChunkPos, usize, SharedStart)]) -> Vec<MutexGuard<'_, 
 
 /// The structure pass of one chunk's decoration: the starts the chunk references, placed
 /// structure by structure inside the chunk's writable area.
-struct ChunkStructures<'g> {
-    generator: &'g NoiseChunkGenerator,
-    env: StructureEnv<'g>,
-    references: Arc<ChunkReferences>,
-    chunk: ChunkPos,
-    chunk_box: BoundingBox,
+pub(crate) struct ChunkStructures<'g> {
+    /// The structures, for their order per decoration step.
+    pub(crate) registry: &'g StructureRegistry,
+    /// The starts.
+    pub(crate) starts: &'g StartCache,
+    /// The generator's structure environment.
+    pub(crate) env: StructureEnv<'g>,
+    /// The decorated chunk's `References`.
+    pub(crate) references: Arc<ChunkReferences>,
+    /// The decorated chunk.
+    pub(crate) chunk: ChunkPos,
+    /// Its writable area ([`writable_area`]).
+    pub(crate) chunk_box: BoundingBox,
 }
 
 impl ChunkStructures<'_> {
     fn structure(&self, step: usize, index: usize) -> Option<&Arc<Structure>> {
         let step = *GenerationStep::ALL.get(step)?;
-        self.generator
-            .structure_registry
-            .structures_in_step(step)
-            .nth(index)
+        self.registry.structures_in_step(step).nth(index)
     }
 }
 
 impl StructurePlacer for ChunkStructures<'_> {
     fn count(&self, step: usize) -> usize {
-        GenerationStep::ALL.get(step).map_or(0, |&step| {
-            self.generator
-                .structure_registry
-                .structures_in_step(step)
-                .count()
-        })
+        GenerationStep::ALL
+            .get(step)
+            .map_or(0, |&step| self.registry.structures_in_step(step).count())
     }
 
     fn place(
@@ -855,11 +908,7 @@ impl StructurePlacer for ChunkStructures<'_> {
         let start_chunks = self.references.chunks_of(structure.index);
         let mut traced = false;
         for &start_chunk in start_chunks {
-            let Some(shared) = self
-                .generator
-                .starts
-                .start(&self.env, start_chunk, structure.index)
-            else {
+            let Some(shared) = self.starts.start(&self.env, start_chunk, structure.index) else {
                 continue;
             };
             // One start lock at a time, and no other lock is taken while it is held.

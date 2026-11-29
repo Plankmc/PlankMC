@@ -5,8 +5,9 @@
 //! These generators exist ([`debug::DebugGenerator`] is the debug world's block-state grid):
 //!
 //! * [`FlatGenerator`]: superflat terrain built from the world's stored flat settings
-//!   ([`FlatGenerator::from_settings`]). It reproduces vanilla's layers and biome exactly, so
-//!   its chunks may be saved (D10).
+//!   ([`FlatGenerator::from_settings`]). It reproduces vanilla's layers and biome exactly,
+//!   and the structures, features and lakes the settings enable ([`flat`]), so its chunks may
+//!   be saved (D10).
 //! * [`EmptyGenerator`]: air everywhere, for worlds whose stored generator Plank cannot run
 //!   (other noise settings, or flat settings naming an unknown block). Its chunks are served but never
 //!   saved, so the world on disk is never filled with terrain its own generator would not
@@ -35,6 +36,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
@@ -48,6 +50,7 @@ pub mod climate;
 pub mod debug;
 pub mod density;
 pub mod feature;
+pub mod flat;
 pub mod live;
 pub mod material;
 pub mod noise;
@@ -63,8 +66,7 @@ const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 /// The biome vanilla falls back to when the stored flat biome is unknown.
 const PLAINS: &str = "minecraft:plains";
 
-/// Sea level of every vanilla flat world (`FlatLevelSource#getSeaLevel`).
-const FLAT_SEA_LEVEL: i32 = -63;
+use flat::{FLAT_SEA_LEVEL, FlatOptions, FlatWorld};
 
 /// The network id of `minecraft:plains`, the biome vanilla substitutes for unknown biomes and
 /// the one [`EmptyGenerator`] stand-ins use.
@@ -120,36 +122,18 @@ impl fmt::Display for FlatSettingsError {
 
 impl std::error::Error for FlatSettingsError {}
 
-/// A stored flat setting that [`FlatGenerator`] accepts but does not reproduce.
+/// A note about stored flat settings for the startup log.
 ///
 /// The generator still builds the layers and biome; the caller logs each warning once at
-/// startup so the operator knows generated chunks lack that content (§5, C3).
+/// startup (§5, C3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlatWarning {
     /// The stored biome is unknown; plains is used, as vanilla does (`Unknown biome,
     /// defaulting to plains`).
     UnknownBiome(String),
-    /// `features` is on: biome decoration (trees, ores, flowers) is not generated.
-    FeaturesIgnored,
-    /// `lakes` is on: the lava lakes vanilla adds are not generated.
-    LakesIgnored,
-    /// `generate_structures` is on and the structure overrides are not an explicit empty
-    /// list: structures are not generated.
-    StructuresIgnored,
-}
-
-impl FlatWarning {
-    /// The name of the ignored generation feature, for the startup warning `The stored flat
-    /// settings enable {x}; ...`; `None` for [`FlatWarning::UnknownBiome`], which is not a
-    /// feature but a substitution.
-    pub fn feature_name(&self) -> Option<&'static str> {
-        match self {
-            Self::UnknownBiome(_) => None,
-            Self::FeaturesIgnored => Some("features"),
-            Self::LakesIgnored => Some("lakes"),
-            Self::StructuresIgnored => Some("structures"),
-        }
-    }
+    /// The structures, features or lakes the settings enable could not be set up from the
+    /// built-in data (never expected): only the layers and biome are generated.
+    GenerationUnavailable(String),
 }
 
 impl fmt::Display for FlatWarning {
@@ -161,32 +145,50 @@ impl fmt::Display for FlatWarning {
                     "Unknown biome '{biome}' in the stored flat settings, defaulting to plains"
                 )
             }
-            Self::FeaturesIgnored | Self::LakesIgnored | Self::StructuresIgnored => write!(
+            Self::GenerationUnavailable(cause) => write!(
                 f,
-                "The stored flat settings enable {}; Plank generates layers and biome only \
-                 (generated chunks will not contain them)",
-                self.feature_name().unwrap_or_default()
+                "The structures, features and lakes of the stored flat settings cannot be \
+                 generated ({cause}); Plank generates layers and biome only"
             ),
         }
     }
 }
 
-/// Superflat terrain: horizontal layers from the bottom of the world, one biome everywhere.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Superflat terrain: horizontal layers from the bottom of the world, one biome everywhere,
+/// and the structures, features and lakes the stored settings enable.
+#[derive(Debug, Clone)]
 pub struct FlatGenerator {
     layers: Vec<FlatLayer>,
     biome: u32,
     /// Fill simple light into generated chunks (see the crate documentation).
     simple_light: bool,
+    /// The decoration, when the settings enable structures, features or lakes.
+    world: Option<Arc<FlatWorld>>,
 }
 
+impl PartialEq for FlatGenerator {
+    /// Generators are equal when they generate the same chunks: the same layers, biome, light
+    /// choice and decoration options.
+    fn eq(&self, other: &Self) -> bool {
+        self.layers == other.layers
+            && self.biome == other.biome
+            && self.simple_light == other.simple_light
+            && self.world.as_ref().map(|world| world.options())
+                == other.world.as_ref().map(|world| world.options())
+    }
+}
+
+impl Eq for FlatGenerator {}
+
 impl FlatGenerator {
-    /// Builds a generator from layers (bottom first) and a biome network id.
+    /// Builds a generator from layers (bottom first) and a biome network id, without
+    /// structures, features or lakes.
     pub fn new(layers: Vec<FlatLayer>, biome: u32) -> Self {
         Self {
             layers,
             biome,
             simple_light: true,
+            world: None,
         }
     }
 
@@ -197,7 +199,8 @@ impl FlatGenerator {
         self
     }
 
-    /// Builds the generator a world's stored flat settings describe, for `dimension`.
+    /// Builds the generator a world's stored flat settings describe, for `dimension` and the
+    /// world `seed`.
     ///
     /// * Each layer uses its block's default state (`FlatLayerInfo#getBlockState`); a block
     ///   name without a namespace means `minecraft`. An unknown block is an error: vanilla
@@ -205,18 +208,25 @@ impl FlatGenerator {
     /// * Layers above the top of the dimension are clipped (`FlatLevelSource` builds only
     ///   `min(height, layers)` rows), so the stored total may exceed 384.
     /// * An unknown biome becomes plains with a warning, as in vanilla.
-    /// * Features, lakes and structures are reported as warnings and not generated.
+    /// * Features, lakes and structures (with `generate_structures`, from the structure
+    ///   overrides or every structure set) are generated as vanilla does ([`flat`]).
     pub fn from_settings(
         settings: &FlatSettings,
         dimension: &'static DimensionType,
+        seed: i64,
     ) -> Result<(Self, Vec<FlatWarning>), FlatSettingsError> {
         let mut remaining = u32::try_from(dimension.height).unwrap_or_default();
         let mut layers = Vec::with_capacity(settings.layers.len());
+        let mut void = true;
         for spec in &settings.layers {
             // Resolve every block, clipped or not: vanilla's codec rejects an unknown block
             // anywhere in the list.
-            let state = blocks::default_state(&normalize_id(&spec.block))
+            let name = normalize_id(&spec.block);
+            let state = blocks::default_state(&name)
                 .ok_or_else(|| FlatSettingsError::UnknownBlock(spec.block.clone()))?;
+            if spec.height > 0 && name != "minecraft:air" {
+                void = false;
+            }
             let height = spec.height.min(remaining);
             remaining -= height;
             if height > 0 {
@@ -229,21 +239,55 @@ impl FlatGenerator {
             warnings.push(FlatWarning::UnknownBiome(settings.biome.clone()));
             plains_biome_id()
         });
-        if settings.features {
-            warnings.push(FlatWarning::FeaturesIgnored);
+        let mut generator = Self::new(layers, biome);
+        match Self::decoration(settings, &generator, void, dimension, seed) {
+            Ok(world) => generator.world = world.map(Arc::new),
+            Err(cause) => warnings.push(FlatWarning::GenerationUnavailable(cause)),
         }
-        if settings.lakes {
-            warnings.push(FlatWarning::LakesIgnored);
-        }
+        Ok((generator, warnings))
+    }
+
+    /// The decoration of a flat level, when its settings enable any.
+    fn decoration(
+        settings: &FlatSettings,
+        generator: &Self,
+        void: bool,
+        dimension: &'static DimensionType,
+        seed: i64,
+    ) -> Result<Option<FlatWorld>, String> {
         // An explicit empty override list means "no structure sets": nothing would generate.
-        let no_structure_sets = settings
+        let any_sets = settings
             .structure_overrides
             .as_ref()
-            .is_some_and(Vec::is_empty);
-        if settings.generate_structures && !no_structure_sets {
-            warnings.push(FlatWarning::StructuresIgnored);
+            .is_none_or(|sets| !sets.is_empty());
+        let wants_structures = settings.generate_structures && any_sets;
+        if !settings.features && !settings.lakes && !wants_structures {
+            return Ok(None);
         }
-        Ok((Self::new(layers, biome), warnings))
+        let registry =
+            structure::StructureRegistry::builtin().map_err(|error| error.to_string())?;
+        let options = FlatOptions {
+            seed,
+            features: settings.features,
+            lakes: settings.lakes,
+            structure_sets: FlatWorld::structure_sets(
+                &registry,
+                settings.structure_overrides.as_deref(),
+                wants_structures,
+                generator.biome,
+            ),
+        };
+        if !options.decorates() {
+            return Ok(None);
+        }
+        let rows: Vec<u16> = generator
+            .layers
+            .iter()
+            .flat_map(|layer| {
+                std::iter::repeat_n(layer.state, usize::try_from(layer.height).unwrap_or(0))
+            })
+            .collect();
+        FlatWorld::new(options, &rows, void, generator.biome, dimension, registry).map(Some)
     }
 
     /// Vanilla's default superflat preset ("Classic Flat"): bedrock, 2 dirt, grass block,
@@ -253,7 +297,7 @@ impl FlatGenerator {
         let Some(overworld) = dimension_type("minecraft:overworld") else {
             panic!("generated data lacks the overworld dimension type");
         };
-        match Self::from_settings(&FlatSettings::classic(), overworld) {
+        match Self::from_settings(&FlatSettings::classic(), overworld, 0) {
             Ok((generator, _)) => generator,
             Err(e) => panic!("generated data cannot build the classic flat preset: {e}"),
         }
@@ -269,14 +313,53 @@ impl FlatGenerator {
         self.biome
     }
 
+    /// The decorated level (structures, features, lakes), when the settings enable any.
+    pub fn world(&self) -> Option<&FlatWorld> {
+        self.world.as_deref()
+    }
+
     fn total_height(&self) -> i32 {
         i32::try_from(self.layers.iter().map(|l| u64::from(l.height)).sum::<u64>())
             .unwrap_or(i32::MAX)
     }
 }
 
+impl FlatGenerator {
+    /// A finished decorated chunk: decoration's entities and scheduled ticks kept.
+    fn decorated(world: &FlatWorld, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        let proto = world.finished_chunk(pos, dimension);
+        let mut chunk = proto.chunk;
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk.set_generated_entities(proto.entities);
+        let ticks = plank_world::ScheduledTicks {
+            blocks: plank_world::TickList::from_saved(proto.block_ticks),
+            fluids: plank_world::TickList::from_saved(proto.fluid_ticks),
+        };
+        chunk.with_scheduled_ticks(ticks)
+    }
+}
+
 impl ChunkGenerator for FlatGenerator {
+    /// Decorated levels generate on a worker, like noise levels; plain layers stay on the
+    /// tick thread.
+    fn offload(&self) -> bool {
+        self.world.is_some()
+    }
+
+    fn prepare(&self, pos: ChunkPos, _dimension: &'static DimensionType) {
+        if let Some(world) = &self.world {
+            world.prepare(pos);
+        }
+    }
+
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        if let Some(world) = &self.world {
+            let mut chunk = Self::decorated(world, pos, dimension);
+            if self.simple_light {
+                chunk.fill_simple_light(dimension.has_skylight);
+            }
+            return chunk;
+        }
         let mut chunk = Chunk::empty(pos, dimension, self.biome);
         let top = dimension.min_y.saturating_add(dimension.height);
         let mut y = dimension.min_y;
@@ -320,9 +403,8 @@ impl ChunkGenerator for FlatGenerator {
         dimension.min_y + self.total_height().min(dimension.height)
     }
 
-    /// Flat terrain is reproducible from the stored settings, so its chunks may be saved.
-    /// This is the C3 hook: a later policy may return `false` while features, lakes or
-    /// structures are enabled.
+    /// Flat terrain, with its structures, features and lakes, is reproducible from the stored
+    /// settings, so its chunks may be saved.
     fn persistent(&self) -> bool {
         true
     }
@@ -426,7 +508,7 @@ mod tests {
     #[test]
     fn from_classic_settings_equals_classic() {
         let (generator, warnings) =
-            FlatGenerator::from_settings(&FlatSettings::classic(), overworld()).unwrap();
+            FlatGenerator::from_settings(&FlatSettings::classic(), overworld(), 0).unwrap();
         assert_eq!(generator, FlatGenerator::classic());
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(generator.biome(), plains_biome_id());
@@ -438,7 +520,7 @@ mod tests {
         let mut settings = FlatSettings::classic();
         settings.layers.push(FlatLayerSpec::new("unknown:block", 2));
         assert_eq!(
-            FlatGenerator::from_settings(&settings, overworld()),
+            FlatGenerator::from_settings(&settings, overworld(), 0),
             Err(FlatSettingsError::UnknownBlock("unknown:block".to_owned()))
         );
     }
@@ -453,7 +535,7 @@ mod tests {
             ..FlatSettings::classic()
         };
         assert!(matches!(
-            FlatGenerator::from_settings(&settings, overworld()),
+            FlatGenerator::from_settings(&settings, overworld(), 0),
             Err(FlatSettingsError::UnknownBlock(b)) if b == "minecraft:no_such_block"
         ));
     }
@@ -468,7 +550,8 @@ mod tests {
             biome: "desert".to_owned(),
             ..FlatSettings::classic()
         };
-        let (generator, warnings) = FlatGenerator::from_settings(&settings, overworld()).unwrap();
+        let (generator, warnings) =
+            FlatGenerator::from_settings(&settings, overworld(), 0).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(generator.biome(), biome_id("minecraft:desert").unwrap());
         let chunk = generator.generate(ChunkPos::new(0, 0), overworld());
@@ -482,7 +565,8 @@ mod tests {
             biome: "minecraft:not_a_biome".to_owned(),
             ..FlatSettings::classic()
         };
-        let (generator, warnings) = FlatGenerator::from_settings(&settings, overworld()).unwrap();
+        let (generator, warnings) =
+            FlatGenerator::from_settings(&settings, overworld(), 0).unwrap();
         assert_eq!(generator.biome(), plains_biome_id());
         assert_eq!(
             warnings,
@@ -490,7 +574,6 @@ mod tests {
                 "minecraft:not_a_biome".to_owned()
             )]
         );
-        assert_eq!(warnings[0].feature_name(), None);
         assert!(warnings[0].to_string().contains("defaulting to plains"));
     }
 
@@ -506,7 +589,7 @@ mod tests {
             ..FlatSettings::classic()
         };
         let overworld = overworld();
-        let (generator, _) = FlatGenerator::from_settings(&settings, overworld).unwrap();
+        let (generator, _) = FlatGenerator::from_settings(&settings, overworld, 0).unwrap();
         let heights: Vec<u32> = generator.layers().iter().map(|l| l.height).collect();
         assert_eq!(heights, [1, 382, 1], "dirt clipped to 1, glass dropped");
         assert_eq!(heights.iter().sum::<u32>(), 384);
@@ -541,54 +624,73 @@ mod tests {
     }
 
     #[test]
-    fn ignored_features_are_reported_in_order() {
+    fn enabled_generation_builds_a_decorated_level() {
         let settings = FlatSettings {
             features: true,
             lakes: true,
             generate_structures: true,
             ..FlatSettings::classic()
         };
-        let (_, warnings) = FlatGenerator::from_settings(&settings, overworld()).unwrap();
-        assert_eq!(
-            warnings,
-            [
-                FlatWarning::FeaturesIgnored,
-                FlatWarning::LakesIgnored,
-                FlatWarning::StructuresIgnored
-            ]
-        );
-        let names: Vec<_> = warnings
+        let (generator, warnings) =
+            FlatGenerator::from_settings(&settings, overworld(), 7).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let world = generator.world().unwrap();
+        let options = world.options();
+        assert_eq!(options.seed, 7);
+        assert!(options.features && options.lakes);
+        let ids: Vec<&str> = options
+            .structure_sets
             .iter()
-            .filter_map(FlatWarning::feature_name)
+            .map(|&index| world.structure_registry().sets()[index].id.as_str())
             .collect();
-        assert_eq!(names, ["features", "lakes", "structures"]);
-        assert_eq!(
-            warnings[1].to_string(),
-            "The stored flat settings enable lakes; Plank generates layers and biome only \
-             (generated chunks will not contain them)"
-        );
+        assert_eq!(ids, ["minecraft:strongholds", "minecraft:villages"]);
+        assert!(generator.offload());
+        assert_ne!(generator, FlatGenerator::classic());
     }
 
     #[test]
-    fn structures_warning_depends_on_the_overrides() {
-        let warn = |generate_structures, structure_overrides| {
+    fn structures_depend_on_the_flag_the_overrides_and_the_biome() {
+        let sets = |generate_structures, structure_overrides: Option<Vec<&str>>, biome: &str| {
             let settings = FlatSettings {
                 generate_structures,
-                structure_overrides,
+                structure_overrides: structure_overrides
+                    .map(|ids| ids.into_iter().map(str::to_owned).collect()),
+                biome: biome.to_owned(),
                 ..FlatSettings::classic()
             };
-            FlatGenerator::from_settings(&settings, overworld())
-                .unwrap()
-                .1
-                .contains(&FlatWarning::StructuresIgnored)
+            let (generator, _) = FlatGenerator::from_settings(&settings, overworld(), 0).unwrap();
+            generator.world().map_or_else(Vec::new, |world| {
+                world
+                    .options()
+                    .structure_sets
+                    .iter()
+                    .map(|&index| world.structure_registry().sets()[index].id.clone())
+                    .collect()
+            })
         };
-        assert!(!warn(false, None));
-        assert!(!warn(false, Some(vec!["minecraft:villages".to_owned()])));
-        assert!(warn(true, None), "None means every structure set");
-        assert!(warn(true, Some(vec!["minecraft:villages".to_owned()])));
+        let plains = "minecraft:plains";
+        assert!(sets(false, None, plains).is_empty());
+        assert!(sets(false, Some(vec!["minecraft:villages"]), plains).is_empty());
         assert!(
-            !warn(true, Some(Vec::new())),
+            sets(true, Some(Vec::new()), plains).is_empty(),
             "an explicit empty list generates nothing"
+        );
+        assert_eq!(
+            sets(true, Some(vec!["minecraft:villages"]), plains),
+            ["minecraft:villages"]
+        );
+        // Every set whose structures may start in the biome, in registry order.
+        let all = sets(true, None, plains);
+        assert!(all.contains(&"minecraft:villages".to_owned()), "{all:?}");
+        assert!(!all.contains(&"minecraft:end_cities".to_owned()), "{all:?}");
+        // An unknown id drops the whole override list (vanilla's lenient codec).
+        assert_eq!(sets(true, Some(vec!["minecraft:nope"]), plains), all);
+        // The end biome has no structure (end cities start in the highlands and midlands).
+        assert!(sets(true, None, "minecraft:the_end").is_empty());
+        let deltas = sets(true, None, "minecraft:basalt_deltas");
+        assert_eq!(
+            deltas,
+            ["minecraft:nether_complexes", "minecraft:ruined_portals"]
         );
     }
 
@@ -602,7 +704,7 @@ mod tests {
             ],
             ..FlatSettings::classic()
         };
-        let (generator, _) = FlatGenerator::from_settings(&settings, overworld()).unwrap();
+        let (generator, _) = FlatGenerator::from_settings(&settings, overworld(), 0).unwrap();
         let chunk = generator.generate(ChunkPos::new(0, 0), overworld());
         assert_eq!(name_at(&chunk, -63), "minecraft:air");
         assert_eq!(name_at(&chunk, -60), "minecraft:stone");

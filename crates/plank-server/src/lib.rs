@@ -911,9 +911,10 @@ fn stop_storage(storage: &dyn WorldStorage) {
 
 /// The generator for a level stem's stored generator settings (§5 step 2).
 ///
-/// * Flat settings build a [`FlatGenerator`]; every stored feature Plank does not generate
-///   is warned about once. An unknown block gives an [`EmptyGenerator`] instead: never
-///   `classic()` for an existing world, which would invent terrain the world never had.
+/// * Flat settings build a [`FlatGenerator`] for `seed`, with the structures, features and
+///   lakes they enable; its warnings are logged once. An unknown block gives an
+///   [`EmptyGenerator`] instead: never `classic()` for an existing world, which would invent
+///   terrain the world never had.
 /// * Noise settings build vanilla's noise generator ([`NoiseChunkGenerator`]) for `seed`
 ///   from the stored noise settings id and biome source: the overworld, amplified and
 ///   large-biomes settings with the overworld multi-noise preset, a fixed biome
@@ -934,7 +935,7 @@ pub fn choose_generator(
 ) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
-            match FlatGenerator::from_settings(settings, dimension) {
+            match FlatGenerator::from_settings(settings, dimension, seed) {
                 Ok((generator, warnings)) => {
                     for warning in &warnings {
                         warn!("{warning}");
@@ -1050,7 +1051,7 @@ fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static Dimens
         })
         .map(|(_, generator)| generator);
     match stored {
-        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld)
+        Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
             .map_or_else(
                 |_| FlatGenerator::classic().spawn_height(overworld),
                 |(generator, _)| generator.spawn_height(overworld),

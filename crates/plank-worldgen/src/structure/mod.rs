@@ -54,9 +54,9 @@ pub use types::{
     StructureType, TerrainAdaptation,
 };
 
-/// What structure code reads from the generator: the seed, the noise (for base heights),
-/// the biome source and its router (for biome checks), the compiled features (for feature
-/// pool elements), the structure registry and the world's heights. Cheap to copy.
+/// What structure code reads from the generator: the seed, the base terrain (for base
+/// heights), the biome source and its router (for biome checks), the compiled features (for
+/// feature pool elements), the structure registry and the world's heights. Cheap to copy.
 ///
 /// Vanilla reads two different heights while it builds structures, and so does this:
 /// [`heights`](Self::heights) is the generation context (`WorldGenerationContext`: the noise
@@ -69,12 +69,13 @@ pub use types::{
 pub struct StructureEnv<'g> {
     /// The world seed.
     pub seed: i64,
-    /// The base noise generator (heights without the beardifier).
-    pub noise: &'g NoiseGenerator,
+    /// The base terrain base heights and columns come from.
+    pub terrain: BaseTerrain<'g>,
     /// The biome source.
     pub biomes: &'g BiomeSource,
-    /// The router the biome source samples.
-    pub router: &'g NoiseRouter,
+    /// The router the biome source samples; `None` for a generator without noise (flat), whose
+    /// biome source must then be fixed.
+    pub router: Option<&'g NoiseRouter>,
     /// The compiled features.
     pub features: &'g FeatureSet,
     /// The structures and sets.
@@ -96,12 +97,25 @@ impl std::fmt::Debug for StructureEnv<'_> {
     }
 }
 
+/// The terrain a generator's base heights come from (`getBaseHeight`, `getBaseColumn`).
+#[derive(Clone, Copy)]
+pub enum BaseTerrain<'g> {
+    /// A noise generator's base noise column (no surfaces, carvers or beardifier).
+    Noise(&'g NoiseGenerator),
+    /// A flat generator's layers: one state per layer row from the bottom of the level, with
+    /// air for the rows vanilla moves into decoration (layers that do not block motion).
+    Flat(&'g [u16]),
+}
+
 impl StructureEnv<'_> {
-    /// The noise biome at quart coordinates, straight from the climate sampler
+    /// The noise biome at quart coordinates, straight from the biome source
     /// (`BiomeSource.getNoiseBiome`), not from any chunk's stored biomes.
     pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        self.biomes
-            .biome_at(self.router, quart_x, quart_y, quart_z)
+        if let BiomeSource::Fixed(biome) = self.biomes {
+            return *biome;
+        }
+        self.router
+            .and_then(|router| self.biomes.biome_at(router, quart_x, quart_y, quart_z))
             .unwrap_or_else(crate::plains_biome_id)
     }
 }

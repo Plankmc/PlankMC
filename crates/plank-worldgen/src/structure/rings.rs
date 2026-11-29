@@ -53,12 +53,23 @@ type RingCell = Arc<OnceLock<Option<Arc<RingPositions>>>>;
 #[derive(Debug, Default)]
 pub struct RingCache {
     sets: Mutex<HashMap<usize, RingCell>>,
+    /// The seed of the ring random when it is not the level seed (flat worlds use 0).
+    seed: Option<i64>,
 }
 
 impl RingCache {
     /// An empty cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty cache whose rings use `seed` in place of the level seed
+    /// (`ChunkGeneratorStructureState.createForFlat` passes 0).
+    pub fn with_seed(seed: i64) -> Self {
+        Self {
+            sets: Mutex::default(),
+            seed: Some(seed),
+        }
     }
 
     /// The ring positions of `set` (`getRingPositionsFor`), computing them on first use;
@@ -96,7 +107,7 @@ impl RingCache {
             placeable.then(|| {
                 Arc::new(RingPositions::new(ring_positions(
                     env,
-                    env.seed,
+                    self.seed.unwrap_or(env.seed),
                     *distance,
                     *spread,
                     *count,
@@ -233,6 +244,10 @@ fn java_round(value: f64) -> i32 {
 /// `find_closest` it walks rings outwards and returns the first match; otherwise it scans the
 /// whole square (rows by z, then x) and keeps a uniformly random match (reservoir sampling
 /// with `random`). The result is the matching quart's block corner at height `y`.
+///
+/// A fixed biome source answers without scanning (`FixedBiomeSource.findBiomeHorizontal`):
+/// when its biome is allowed, the origin itself with `find_closest`, otherwise a random block
+/// of the square (x, then z, each `nextInt(2 * radius + 1)` from the square's corner).
 #[allow(
     clippy::too_many_arguments,
     reason = "mirrors the vanilla search signature"
@@ -248,6 +263,18 @@ pub fn find_biome_horizontal(
     random: &mut Random,
     find_closest: bool,
 ) -> Option<BlockPos> {
+    if let crate::biome::BiomeSource::Fixed(biome) = env.biomes {
+        if !allowed(*biome) {
+            return None;
+        }
+        if find_closest {
+            return Some(BlockPos::new(x, y, z));
+        }
+        let span = radius * 2 + 1;
+        let found_x = x - radius + random.next_int_bounded(span);
+        let found_z = z - radius + random.next_int_bounded(span);
+        return Some(BlockPos::new(found_x, y, found_z));
+    }
     let center_x = x >> 2;
     let center_z = z >> 2;
     let noise_radius = radius >> 2;

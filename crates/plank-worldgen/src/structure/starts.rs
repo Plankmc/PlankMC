@@ -123,6 +123,17 @@ impl StartCache {
         Self::default()
     }
 
+    /// An empty cache of a flat generator (`ChunkGeneratorStructureState.createForFlat`): the
+    /// possible sets are `sets` (registry indices, already kept to the biome source's
+    /// biomes) and the stronghold rings are seeded with 0.
+    pub fn for_flat(sets: Vec<usize>) -> Self {
+        Self {
+            starts: Mutex::default(),
+            rings: RingCache::with_seed(0),
+            possible_sets: OnceLock::from(sets),
+        }
+    }
+
     /// The placement state over `env` and this cache's rings.
     pub const fn placement<'s>(&'s self, env: StructureEnv<'s>) -> PlacementState<'s> {
         PlacementState::new(env, &self.rings)
@@ -265,18 +276,21 @@ pub fn possible_sets(env: &StructureEnv<'_>) -> Vec<usize> {
     env.registry
         .sets()
         .iter()
-        .filter(|set| {
-            set.structures.iter().any(|entry| {
-                entry
-                    .structure
-                    .biomes
-                    .ids()
-                    .iter()
-                    .any(|biome| possible.contains(biome))
-            })
-        })
+        .filter(|set| set_has_biomes(set, &possible))
         .map(|set| set.index)
         .collect()
+}
+
+/// `hasBiomesForStructureSet`: whether a structure of `set` may start in one of `possible`.
+pub fn set_has_biomes(set: &StructureSet, possible: &[u32]) -> bool {
+    set.structures.iter().any(|entry| {
+        entry
+            .structure
+            .biomes
+            .ids()
+            .iter()
+            .any(|biome| possible.contains(biome))
+    })
 }
 
 /// `createStructures` for `chunk`: walks the possible sets in registry order and returns the

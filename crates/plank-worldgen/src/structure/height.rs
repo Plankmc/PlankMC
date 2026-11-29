@@ -1,11 +1,12 @@
 //! Heights structures read before any chunk exists (`getBaseHeight`, `getBaseColumn`,
 //! `getFirstFreeHeight`, `getFirstOccupiedHeight`): the base noise column of one block
-//! column, without surfaces, carvers or the beardifier. Starts depend only on the seed, the
-//! biome source and the noise, so they can be computed anywhere and in any order.
+//! column, without surfaces, carvers or the beardifier, or a flat generator's layers. Starts
+//! depend only on the seed, the biome source and the base terrain, so they can be computed
+//! anywhere and in any order.
 
 use plank_world::HeightmapKind;
 
-use super::StructureEnv;
+use super::{BaseTerrain, StructureEnv};
 
 /// `NoiseColumn`: the base states of one block column, bottom up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +30,31 @@ impl NoiseColumn {
 impl StructureEnv<'_> {
     /// `getBaseHeight(x, z, type)`: one above the highest base-column block the heightmap
     /// `kind` counts, or the bottom of the level when none does.
+    ///
+    /// On a flat generator (`FlatLevelSource.getBaseHeight`) the walk starts at layer row
+    /// `min(rows - 1, level max Y)` and the result counts rows from the bottom of the level.
     pub fn base_height(&self, x: i32, z: i32, kind: HeightmapKind) -> i32 {
         let heights = self.heights;
-        self.noise
-            .walk_base_column(x, z, heights.min_y, heights.height, |_, state| {
-                kind.matches(state)
-            })
-            .map_or(self.level.min_y, |y| y + 1)
+        match self.terrain {
+            BaseTerrain::Noise(noise) => noise
+                .walk_base_column(x, z, heights.min_y, heights.height, |_, state| {
+                    kind.matches(state)
+                })
+                .map_or(self.level.min_y, |y| y + 1),
+            BaseTerrain::Flat(rows) => {
+                let max_y = self.level.min_y + self.level.height - 1;
+                let top = i32::try_from(rows.len()).unwrap_or(i32::MAX) - 1;
+                (0..=top.min(max_y))
+                    .rev()
+                    .find(|&row| {
+                        usize::try_from(row)
+                            .ok()
+                            .and_then(|row| rows.get(row))
+                            .is_some_and(|&state| state != 0 && kind.matches(state))
+                    })
+                    .map_or(self.level.min_y, |row| self.level.min_y + row + 1)
+            }
+        }
     }
 
     /// `getFirstFreeHeight(x, z, type)`: the base height.
@@ -49,16 +68,28 @@ impl StructureEnv<'_> {
     }
 
     /// `getBaseColumn(x, z)`: every base state of the column.
+    ///
+    /// On a flat generator: the layer rows from the bottom of the level, at most the level's
+    /// height of them.
     pub fn base_column(&self, x: i32, z: i32) -> NoiseColumn {
         let heights = self.heights;
+        let noise = match self.terrain {
+            BaseTerrain::Noise(noise) => noise,
+            BaseTerrain::Flat(rows) => {
+                let count = usize::try_from(self.level.height).unwrap_or(0);
+                return NoiseColumn {
+                    min_y: self.level.min_y,
+                    states: rows.iter().copied().take(count).collect(),
+                };
+            }
+        };
         let mut states = Vec::with_capacity(usize::try_from(heights.height).unwrap_or(0));
         let mut min_y = heights.min_y + heights.height;
-        self.noise
-            .walk_base_column(x, z, heights.min_y, heights.height, |y, state| {
-                states.push(state);
-                min_y = y;
-                false
-            });
+        noise.walk_base_column(x, z, heights.min_y, heights.height, |y, state| {
+            states.push(state);
+            min_y = y;
+            false
+        });
         states.reverse();
         NoiseColumn { min_y, states }
     }
