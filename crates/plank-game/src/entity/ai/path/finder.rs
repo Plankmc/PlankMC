@@ -120,6 +120,7 @@ impl PathFinder {
     }
 
     #[allow(clippy::too_many_arguments, reason = "the search's state")]
+    #[allow(clippy::trivially_copy_pass_by_ref, reason = "the search's state")]
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's search loop and result choice"

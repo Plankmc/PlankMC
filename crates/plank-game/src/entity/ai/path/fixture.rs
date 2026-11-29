@@ -27,7 +27,7 @@ use super::evaluator::{EvalFlags, Evaluator, NodeEvaluator};
 use super::finder::{PathDebug, PathFinder};
 use super::node::NodeArena;
 use super::path::PathNode;
-use super::types::{MobPathProfile, PathType, profile};
+use super::types::{MobPathProfile, profile};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
@@ -382,6 +382,7 @@ pub(crate) fn hx(v: f32) -> String {
 }
 
 /// `Double.doubleToRawLongBits` in hex.
+#[allow(dead_code, reason = "kept for f64 golden columns")]
 pub(crate) fn hxd(v: f64) -> String {
     format!("{:x}", v.to_bits())
 }
@@ -394,6 +395,7 @@ pub(crate) fn hxd(v: f64) -> String {
 #[derive(Debug, Clone)]
 pub(crate) struct MobFacts {
     /// The type id.
+    #[allow(dead_code, reason = "identifies the case in debug output")]
     pub type_id: i32,
     /// The path profile.
     pub profile: MobPathProfile,
