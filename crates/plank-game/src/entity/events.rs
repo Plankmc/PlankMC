@@ -68,6 +68,14 @@ pub enum EntityEvent {
         /// The event id.
         event: i8,
     },
+    /// M11a: `damage_event` of a stored living entity (`broadcastDamageEvent` after a full
+    /// hurt), to its viewers, at the hurt's place among the entity's other events.
+    DamageEvent {
+        /// The entity id.
+        id: i32,
+        /// The source.
+        source: DamageSource,
+    },
     /// A sound at a position (`playSound`), heard within `16 × max(volume, 1)` blocks.
     Sound {
         /// `minecraft:sound_event` registry id.

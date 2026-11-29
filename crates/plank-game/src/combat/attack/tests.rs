@@ -147,7 +147,18 @@ fn damage_formula_cases() {
     // D38: static and non-living targets do nothing.
     let mut target = victim();
     target.target = EntityRef::Stored(9);
+    target.living = false;
     assert!(attack(&attacker(), &target, &mut JavaRandom::new(1)).is_empty());
+    // M11a: a living stored target (a mob) is hurt like a player.
+    target.living = true;
+    let effects = attack(&attacker(), &target, &mut JavaRandom::new(1));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AttackEffect::Hurt {
+            target: EntityRef::Stored(9),
+            ..
+        }
+    )));
     let mut target = victim();
     target.attackable = false;
     assert!(attack(&attacker(), &target, &mut JavaRandom::new(1)).is_empty());
@@ -262,6 +273,26 @@ fn sweep_predicate_and_victims() {
     far[0].feet = Vec3::new(-1.5, -60.0, 0.5);
     world.set_players(far);
     assert!(sweep::victims(&world, 1, IndexEntry::Player(2), &target_box).is_empty());
+}
+
+/// M11a: a mob inside the inflated box within 3 blocks of the attacker is a sweep victim; one
+/// farther away is spared, like a player.
+#[test]
+fn sweep_reaches_mobs() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(1, Vec3::new(0.5, -60.0, 0.5)));
+    world.add_player(PlayerFacts::standing(2, Vec3::new(2.5, -60.0, 0.5)));
+    let zombie = i32::from(plank_data::entities::entity_type_id("minecraft:zombie").unwrap());
+    let mut random = JavaRandom::new(3);
+    let near =
+        crate::entity::mob::spawn::construct(100, zombie, Vec3::new(2.5, -60.0, 1.9), &mut random);
+    let far =
+        crate::entity::mob::spawn::construct(101, zombie, Vec3::new(3.5, -60.0, -0.9), &mut random);
+    let near = world.context().entities.add(near);
+    let _far = world.context().entities.add(far);
+    let target_box = victim().bounding_box;
+    let found = sweep::victims(&world, 1, IndexEntry::Player(2), &target_box);
+    assert_eq!(found, [IndexEntry::Entity(near)]);
 }
 
 /// S16: a sprinting full-strength hit plays `attack.knockback` before the hurt, knocks back

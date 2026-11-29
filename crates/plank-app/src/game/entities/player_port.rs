@@ -639,6 +639,13 @@ impl GamePlayers<'_> {
                         .send_to_entity_viewers(item, &packet, self.players);
                 }
             }
+            // M11a: a stored living entity's `damage_event` (a mob hit by a projectile).
+            EntityEvent::DamageEvent { id, source } => {
+                if let Some(packet) = encode(&damage_event(id, &source)) {
+                    self.tracking
+                        .send_to_entity_viewers(id, &packet, self.players);
+                }
+            }
             EntityEvent::EntityEvent { id, event } => {
                 let packet = plank_protocol::packets::play::EntityEvent::new(id, event);
                 if let Some(packet) = encode(&packet) {
@@ -760,6 +767,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PositionSync { .. }
         | EntityEvent::TakeItem { .. }
         | EntityEvent::EntityEvent { .. }
+        | EntityEvent::DamageEvent { .. }
         | EntityEvent::Sound { .. }
         | EntityEvent::LevelEvent { .. }
         | EntityEvent::TeleportEntity { .. }

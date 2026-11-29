@@ -20,6 +20,13 @@
 //! after a hit the main victim's trackers get its restored motion at the next tracker pass
 //! (the hurt mark is cleared with the direct packet), and a sweep victim's trackers get its
 //! motion twice.
+//!
+//! M11a (design §5 TK): mobs are victims too. Their hurt runs `hurtServer` of the stored mob
+//! (`plank_game::entity::mob::living::hurt_stored`) and its entity events go out at once
+//! (`damage_event`, the hurt sound, ...), before the attack's knockback and sounds. A mob's
+//! knockback marks it for its tracker (`hurtMarked` reaches only a player's own client
+//! directly); the damage indicators read its health; the post-attack effects use its
+//! equipment, and Fire Aspect sets its fire ticks.
 
 use bytes::Bytes;
 use plank_game::attribute::definitions::names;
@@ -28,8 +35,9 @@ use plank_game::combat::{mace, sweep};
 use plank_game::enchant::condition::EntityFacts;
 use plank_game::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use plank_game::enchant::value::SourceRandom;
-use plank_game::entity::EntityRef;
 use plank_game::entity::index::IndexEntry;
+use plank_game::entity::mob::living::{hurt_stored, with_living};
+use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::living::damage::{self, DamageSource, HurtOutcome};
 use plank_game::living::knockback::apply_knockback;
 use plank_game::world::events::SoundSource;
@@ -68,6 +76,15 @@ pub(super) struct Hit {
     pub(super) motion_before: Vec3,
 }
 
+/// What the application remembers of a mob target across an attack (M11a).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MobHit {
+    /// The mob's entity id.
+    pub(super) id: i32,
+    /// Its health before the hurt.
+    pub(super) health_before: f32,
+}
+
 /// Where an effect list stands with its main hurt.
 #[derive(Debug, Clone, Copy, Default)]
 enum Hurt {
@@ -76,6 +93,8 @@ enum Hurt {
     Before,
     /// The hurt went through.
     Through(Hit),
+    /// M11a: the hurt of a mob went through.
+    ThroughMob(MobHit),
     /// The victim refused the hurt.
     Refused,
 }
@@ -121,9 +140,12 @@ impl ServerState {
                 source,
                 amount,
             } => {
-                run.hit = match self.attack_hurt(target, &source, amount) {
-                    Some(hit) => Hurt::Through(hit),
-                    None => Hurt::Refused,
+                run.hit = match target {
+                    EntityRef::Stored(id) => self.attack_hurt_mob(id, &source, amount),
+                    EntityRef::Player(_) => match self.attack_hurt(target, &source, amount) {
+                        Some(hit) => Hurt::Through(hit),
+                        None => Hurt::Refused,
+                    },
                 };
             }
             AttackEffect::Sound { sound } => self.attack_sound(connection, sound),
@@ -163,11 +185,14 @@ impl ServerState {
             AttackEffect::WeaponDamage { amount } => {
                 self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
             }
-            AttackEffect::DamageIndicators { pos, .. } => {
-                if let Hurt::Through(hit) = hit {
-                    self.damage_indicators(hit, pos);
+            AttackEffect::DamageIndicators { pos, .. } => match hit {
+                Hurt::Through(hit) => self.damage_indicators(hit, pos),
+                Hurt::ThroughMob(hit) => {
+                    let health = self.mob_health(hit.id).unwrap_or(hit.health_before);
+                    self.indicators_for(hit.health_before - health, pos);
                 }
-            }
+                Hurt::Before | Hurt::Refused => {}
+            },
             AttackEffect::Exhaustion(amount) => self.attacker_exhaustion(connection, amount),
             AttackEffect::NoDamage => {
                 if let Some(sound) = sound_id(sounds::NODAMAGE) {
@@ -403,6 +428,39 @@ impl ServerState {
             })
     }
 
+    /// M11a: the main hurt of the mob `id` ([`ServerState::hurt_mob`]), remembering its health.
+    fn attack_hurt_mob(&mut self, id: i32, source: &DamageSource, amount: f32) -> Hurt {
+        let Some(health_before) = self.mob_health(id) else {
+            return Hurt::Refused;
+        };
+        if self.hurt_mob(id, source, amount).hurt {
+            Hurt::ThroughMob(MobHit { id, health_before })
+        } else {
+            Hurt::Refused
+        }
+    }
+
+    /// The health of the mob `id`, if it is one.
+    pub(super) fn mob_health(&self, id: i32) -> Option<f32> {
+        match &self.block_changes.context.entities.get(id)?.kind {
+            EntityKind::Mob(mob) => Some(mob.living.health),
+            _ => None,
+        }
+    }
+
+    /// M11a: `hurtServer` of the stored mob `id` (`hurt_stored`), its entity events sent at
+    /// once; the outcome.
+    pub(in crate::game) fn hurt_mob(
+        &mut self,
+        id: i32,
+        source: &DamageSource,
+        amount: f32,
+    ) -> HurtOutcome {
+        let outcome = hurt_stored(&mut self.level_blocks(), id, source, amount);
+        self.drain_entity_events();
+        outcome
+    }
+
     /// [`damage::hurt`] on the player behind `victim` with its packets, returning the outcome.
     pub(super) fn hurt_with_outcome(
         &mut self,
@@ -449,8 +507,17 @@ impl ServerState {
     /// `LivingEntity.knockback` on a player victim (its knockback resistance, the entity
     /// random), marking it hurt when the motion changed.
     pub(super) fn knock_back(&mut self, target: EntityRef, strength: f64, x: f64, z: f64) {
-        let EntityRef::Player(id) = target else {
-            return;
+        let id = match target {
+            EntityRef::Player(id) => id,
+            // M11a: a mob's knockback (its resistance, the entity random); its motion reaches
+            // its trackers with the next update.
+            EntityRef::Stored(id) => {
+                let _ = with_living(&mut self.level_blocks(), id, |state, ctx| {
+                    apply_knockback(state, ctx, strength, x, z);
+                });
+                self.drain_entity_events();
+                return;
+            }
         };
         let Some(victim) = self.connection_of(id) else {
             return;
@@ -538,8 +605,31 @@ impl ServerState {
             sweep::victims(&world, attacker_id, target, target_box)
         };
         for victim in victims {
-            let IndexEntry::Player(id) = victim else {
-                continue;
+            let id = match victim {
+                IndexEntry::Player(id) => id,
+                // M11a: a mob in the sweep.
+                IndexEntry::Entity(id) => {
+                    let Some((facts, _)) = self.mob_facts(id) else {
+                        continue;
+                    };
+                    let enchanted = {
+                        let mut random = SourceRandom(self.interaction.level_random());
+                        plank_game::enchant::modify_damage_filtered(
+                            "damage",
+                            &weapon,
+                            Some(&facts),
+                            source,
+                            damage,
+                            &mut random,
+                        )
+                    };
+                    let victim_ref = EntityRef::Stored(id);
+                    if self.hurt_mob(id, source, enchanted * strength).hurt {
+                        self.knock_back(victim_ref, SWEEP_KNOCKBACK, x, z);
+                        self.post_attack(connection, victim_ref, source);
+                    }
+                    continue;
+                }
             };
             let Some(victim_connection) = self.connection_of(id) else {
                 continue;
@@ -595,28 +685,43 @@ impl ServerState {
     /// `doPostAttackEffects` for `target` hurt by `connection`'s attack: the victim's
     /// equipment first (Thorns: damage to the attacker, the armor's durability), then the
     /// attacker's weapon (Fire Aspect: the victim burns).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per post-attack effect, players and mobs"
+    )]
     pub(super) fn post_attack(
         &mut self,
         connection: ConnectionId,
         target: EntityRef,
         source: &DamageSource,
     ) {
-        let EntityRef::Player(victim_id) = target else {
-            return;
+        let (facts, equipment) = match target {
+            EntityRef::Player(id) => {
+                let Some(victim_player) = self
+                    .connection_of(id)
+                    .and_then(|victim| self.players.get(&victim))
+                else {
+                    return;
+                };
+                (
+                    EntityFacts::at(target, victim_player.pos()),
+                    crate::game::inventory::equipment::current_equipment(victim_player).to_vec(),
+                )
+            }
+            // M11a: a mob victim's facts and equipment.
+            EntityRef::Stored(id) => {
+                let Some((facts, equipment)) = self.mob_facts(id) else {
+                    return;
+                };
+                (facts, equipment)
+            }
         };
-        let Some(victim) = self.connection_of(victim_id) else {
-            return;
-        };
-        let (Some(attacker), Some(victim_player)) =
-            (self.players.get(&connection), self.players.get(&victim))
-        else {
+        let Some(attacker) = self.players.get(&connection) else {
             return;
         };
         let attacker_id = attacker.entity_id();
         let weapon = attacker.main_hand_stack();
-        let equipment = crate::game::inventory::equipment::current_equipment(victim_player);
-        let facts = EntityFacts::at(target, victim_player.pos());
-        let victim_pos = victim_player.pos();
+        let victim_pos = facts.pos;
         // M10b B44: Wind Burst reads the attacker's fall distance and flight.
         let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
         attacker_facts.fall_distance = attacker.living().fall_distance;
@@ -642,8 +747,10 @@ impl ServerState {
             )
         };
         let entity_of = |who: PostAttackTarget| match who {
-            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => attacker_id,
-            PostAttackTarget::Victim => victim_id,
+            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
+                EntityRef::Player(attacker_id)
+            }
+            PostAttackTarget::Victim => target,
         };
         for effect in effects {
             match effect {
@@ -651,7 +758,10 @@ impl ServerState {
                     // `igniteForSeconds`: `Mth.floor(seconds × 20)` ticks.
                     #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor")]
                     let ticks = (seconds * 20.0).floor() as i32;
-                    self.ignite_player(entity_of(target), ticks);
+                    match entity_of(target) {
+                        EntityRef::Player(id) => self.ignite_player(id, ticks),
+                        EntityRef::Stored(id) => self.ignite_mob(id, ticks),
+                    }
                 }
                 PostAttackEffect::DamageEntity {
                     target,
@@ -659,21 +769,29 @@ impl ServerState {
                     amount,
                     owner,
                 } => {
-                    let owner = EntityRef::Player(entity_of(owner));
+                    let owner = entity_of(owner);
                     let source = DamageSource {
                         kind,
                         direct: Some(owner),
                         causing: Some(owner),
                         position: None,
                     };
-                    self.hurt_player(entity_of(target), &source, amount);
+                    match entity_of(target) {
+                        EntityRef::Player(id) => self.hurt_player(id, &source, amount),
+                        EntityRef::Stored(id) => {
+                            self.hurt_mob(id, &source, amount);
+                        }
+                    }
                 }
                 PostAttackEffect::ChangeItemDamage {
                     amount,
                     owner,
                     slot,
                 } => {
-                    if let Some(owner) = self.connection_of(entity_of(owner)) {
+                    // A mob's own armour wear is not simulated yet.
+                    if let EntityRef::Player(id) = entity_of(owner)
+                        && let Some(owner) = self.connection_of(id)
+                    {
                         self.damage_equipment(owner, slot, amount);
                     }
                 }
@@ -696,12 +814,70 @@ impl ServerState {
         }
     }
 
+    /// M11a: the enchantment facts of the mob `id` (its type, position, flags, non-empty
+    /// equipment) and its eight equipment slots in `EquipmentSlot` order, `None` when it is
+    /// not a mob.
+    pub(super) fn mob_facts(&self, id: i32) -> Option<(EntityFacts, Vec<plank_items::ItemStack>)> {
+        let entity = self.block_changes.context.entities.get(id)?;
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return None;
+        };
+        let base = &entity.base;
+        let mut facts = EntityFacts::at(EntityRef::Stored(id), base.pos);
+        facts.type_id = u32::try_from(base.type_id).ok();
+        facts.on_ground = base.on_ground;
+        facts.on_fire = base.remaining_fire_ticks > 0;
+        facts.in_water = base.physics.in_water;
+        facts.baby = mob.is_baby();
+        facts.silent = base.silent;
+        facts.fall_distance = base.fall_distance;
+        facts.tick_count = base.tick_count;
+        let equipment: Vec<(EquipmentSlot, plank_items::ItemStack)> = [
+            EquipmentSlot::Mainhand,
+            EquipmentSlot::Offhand,
+            EquipmentSlot::Feet,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Head,
+            EquipmentSlot::Body,
+            EquipmentSlot::Saddle,
+        ]
+        .into_iter()
+        .map(|slot| (slot, mob.mob.equipment.get(slot).clone()))
+        .filter(|(_, stack)| !stack.is_empty())
+        .collect();
+        facts.equipment = equipment;
+        Some((facts, mob.mob.equipment.0.to_vec()))
+    }
+
+    /// M11a: `igniteForTicks` of the mob `id`: its fire ticks rise to `ticks` times its
+    /// `burning_time`, never fall.
+    fn ignite_mob(&mut self, id: i32, ticks: i32) {
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let burning = mob.living.attributes.value("minecraft:burning_time");
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (int) floor")]
+        let ticks = (f64::from(ticks) * burning).floor() as i32;
+        if entity.base.remaining_fire_ticks < ticks {
+            entity.base.remaining_fire_ticks = ticks;
+        }
+    }
+
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.
     pub(super) fn damage_indicators(&mut self, hit: Hit, pos: Vec3) {
         let Some(victim) = self.players.get(&hit.victim) else {
             return;
         };
         let dealt = hit.health_before - victim.living().health;
+        self.indicators_for(dealt, pos);
+    }
+
+    /// The `damage_indicator` particles for `dealt` health: `⌊dealt × 0.5⌋` above 2.
+    fn indicators_for(&mut self, dealt: f32, pos: Vec3) {
         if dealt <= 2.0 {
             return;
         }

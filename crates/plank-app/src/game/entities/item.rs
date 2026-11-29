@@ -135,8 +135,11 @@ impl ServerState {
             );
             return None;
         }
-        let yaw = self.block_changes.context.entity_random.next_float() * 360.0;
-        let entity = new_entity(0, Uuid::new_v4().as_u128(), stack, spawn, yaw);
+        // M11a D1: the UUID first (two longs of the entity random), then the yaw.
+        let random = &mut self.block_changes.context.entity_random;
+        let uuid = plank_game::util::uuid::insecure_uuid(random);
+        let yaw = random.next_float() * 360.0;
+        let entity = new_entity(0, uuid, stack, spawn, yaw);
         Some(self.add_store_entity(entity))
     }
 

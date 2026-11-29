@@ -125,6 +125,10 @@ pub(in crate::game) struct Pairing {
     /// creation set them; Paper resends a thrown item's stack, X1 S2), later updates the
     /// ones that changed. `None` for the other kinds.
     pub kind_values: Option<Vec<EntityDataItem>>,
+    /// M11a: a living entity's head yaw (`getYHeadRot`): the pairing's `add_entity` carries
+    /// the last one sent, and an update sends `rotate_head` when its packed value moved by at
+    /// least one step. `None` for entities without a head (0 in `add_entity`).
+    pub head_yaw: Option<f32>,
 }
 
 impl Pairing {
@@ -168,6 +172,10 @@ pub(in crate::game) struct EntityExtras {
     /// The dirty values only (`packDirty`), when the data changed; `None` sends the view's
     /// values when [`EntityView::data_dirty`] is set (the M7 item path).
     pub dirty_data: Option<Vec<EntityDataItem>>,
+    /// M11a: a living entity's `update_attributes` of `getAttributesToSync`, sent after the
+    /// dirty data by an update that runs (`sendDirtyEntityData`); the owner keeps the
+    /// attributes dirty when [`Tracking::tick_entity_with`] reports that no update ran.
+    pub dirty_attributes: Option<Bytes>,
 }
 
 /// `ServerEntity.sendChanges`' item frame branch runs every 10 ticks.
@@ -210,6 +218,8 @@ pub(in crate::game) struct EntityTracker {
     /// M10b: the kind's own values as of the last update ([`Pairing::kind_values`]); `None`
     /// before the first update.
     pub(super) kind_values: Option<Vec<EntityDataItem>>,
+    /// M11a: `lastSentYHeadRot` ([`Pairing::head_yaw`]).
+    pub(super) last_head_yaw: i8,
 }
 
 /// `getOwner` of a projectile for its `add_entity` data: the entity id of the player with
@@ -277,6 +287,7 @@ impl EntityTracker {
             spawn_data: extras.spawn_data,
             loaded_dirty: view.pairing.dirty_on_add,
             kind_values: None,
+            last_head_yaw: view.pairing.head_yaw.map_or(0, pack_degrees),
         }
     }
 
@@ -297,7 +308,7 @@ impl EntityTracker {
             velocity: LpVec3(self.last_motion),
             pitch: self.last_pitch,
             yaw: self.last_yaw,
-            head_yaw: 0,
+            head_yaw: self.last_head_yaw,
             data: VarInt(spawn_data),
         }));
         if !self.tracked_values.is_empty() {
@@ -413,15 +424,17 @@ impl EntityTracker {
     }
 
     /// `ServerEntity.sendChanges` for an entity that is not a passenger, with Paper patch 0031
-    /// and the no-op interpolation tracker of non-player entities (linear paths).
+    /// and the no-op interpolation tracker of non-player entities (linear paths). Returns
+    /// whether the update branch ran (M11a: the attributes to sync went out).
     #[allow(clippy::too_many_lines)] // one vanilla method, kept in its order
     pub(super) fn send_changes(
         &mut self,
         view: &EntityView,
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
-    ) {
+    ) -> bool {
         let mut outgoing: Vec<Bytes> = Vec::new();
+        let mut updated = false;
         if extras.sync_position {
             self.tick_count = next_interval(self.tick_count, extras.update_interval);
         }
@@ -565,7 +578,23 @@ impl EntityTracker {
             if data_dirty {
                 self.dirty_data_packets(view, extras, kind_dirty.as_deref(), &mut outgoing);
             }
+            // M11a: its living part, the attributes to sync.
+            outgoing.extend(extras.dirty_attributes.iter().cloned());
+            // M11a: `rotate_head` when the packed head yaw moved.
+            if let Some(head_yaw) = view.pairing.head_yaw {
+                let packed = pack_degrees(head_yaw);
+                if (i32::from(packed) - i32::from(self.last_head_yaw)).abs()
+                    >= TOLERANCE_LEVEL_ROTATION
+                {
+                    outgoing.extend(encode(&RotateHead {
+                        entity_id: VarInt(view.id),
+                        head_yaw: packed,
+                    }));
+                    self.last_head_yaw = packed;
+                }
+            }
             self.force_resync = false;
+            updated = true;
         }
         self.tick_count = self.tick_count.wrapping_add(1);
         // `hurtMarked`: the current motion, after the update (`sendToTrackingPlayersAndSelf`;
@@ -581,6 +610,7 @@ impl EntityTracker {
                 send_to(players, *viewer, packet);
             }
         }
+        updated
     }
 }
 
@@ -643,18 +673,18 @@ impl Tracking {
     }
 
     /// The tracker tick of one non-player entity with its [`EntityExtras`]: viewers, then
-    /// `sendChanges`.
+    /// `sendChanges`. Returns whether its update branch ran (false for an untracked entity).
     pub(in crate::game) fn tick_entity_with(
         &mut self,
         view: &EntityView,
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
-    ) {
+    ) -> bool {
         let Some(tracker) = self.entities.get_mut(&view.id) else {
-            return;
+            return false;
         };
         tracker.update_viewers(view, players);
-        tracker.send_changes(view, extras, players);
+        tracker.send_changes(view, extras, players)
     }
 
     /// `ClientboundTeleportEntityPacket.teleport` of an entity moved by a command (`/tp`,
