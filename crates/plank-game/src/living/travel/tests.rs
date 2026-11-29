@@ -21,8 +21,10 @@ fn zombie_on_floor() -> (MemoryWorld, i32) {
             world.put(BlockPos::new(x, 63, z), stone);
         }
     }
-    let entity =
+    let mut entity =
         crate::entity::mob::spawn::create(&mut world, zombie_type(), Vec3::new(67.5, 64.0, 67.5));
+    // The constructor drew a random spawn yaw (design D5): face +z.
+    entity.base.yaw = 0.0;
     let id = entity.base.id;
     world.context().entities.add(entity);
     (world, id)

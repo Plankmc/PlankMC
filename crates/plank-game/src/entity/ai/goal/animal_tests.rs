@@ -26,7 +26,7 @@ fn panic_needs_a_recent_panic_cause() {
     hurt_by(&mut h, "minecraft:fall");
     assert!(!h.run(|cx| goal.can_use(cx)), "a fall is no panic cause");
     hurt_by(&mut h, "minecraft:mob_attack");
-    // The stub seam finds no random position.
+    // No random position: the recording navigator has no stable destination.
     assert!(!h.run(|cx| goal.can_use(cx)));
 }
 

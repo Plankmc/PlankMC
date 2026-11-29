@@ -245,6 +245,8 @@ fn ticks_write_the_mob() {
     let fence = plank_data::blocks::default_state("minecraft:oak_fence").expect("fence");
     h.world.put(BlockPos::new(0, 64, 0), stone);
     h.run(|cx| {
+        // The constructor drew a random spawn yaw (design D5): face +z first.
+        cx.mob.base_mut().yaw = 0.0;
         cx.moves.set_wanted_position(5.5, 64.0, 0.5, 1.0);
         cx.moves.tick(cx.mob, cx.nav, cx.jump);
         assert_eq!(cx.mob.base().yaw, 270.0);

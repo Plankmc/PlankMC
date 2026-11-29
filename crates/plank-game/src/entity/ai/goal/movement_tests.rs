@@ -428,12 +428,23 @@ fn stroll_idles_without_drawing_after_a_hundred_idle_ticks() {
     seed_e(&mut h, 5);
     assert!(!h.run(|cx| goal.can_use(cx)));
     assert_eq!(next_e(&mut h), expected(5, |_| {}));
-    // Forced: no idle checks, straight to the position (none from the stub seam).
+    // Forced: no idle checks, straight to the position search (ten refused candidates: the
+    // recording navigator reports no stable destination).
     goal.trigger();
     seed_e(&mut h, 5);
     assert!(!h.run(|cx| goal.can_use(cx)));
     assert!(goal.force_trigger, "kept until a position is found");
-    assert_eq!(next_e(&mut h), expected(5, |_| {}));
+    assert_eq!(next_e(&mut h), expected(5, |r| ten_directions(r, 10, 7)));
+}
+
+/// The draws of a random position search whose ten candidates are all refused: one
+/// `generateRandomDirection(h, v)` each (no home, so no pull towards it).
+fn ten_directions(r: &mut crate::util::java_random::JavaRandom, h: i32, v: i32) {
+    for _ in 0..10 {
+        r.next_int(2 * h + 1);
+        r.next_int(2 * v + 1);
+        r.next_int(2 * h + 1);
+    }
 }
 
 #[test]
@@ -447,13 +458,16 @@ fn stroll_draws_its_interval_then_the_land_probability() {
     seed_e(&mut h, seed);
     assert!(
         !h.run(|cx| goal.can_use(cx)),
-        "the stub seam finds no position"
+        "the recording navigator has no stable destination"
     );
+    // `LandRandomPos(10, 7)` (or the default one below the probability) draws the same ten
+    // directions.
     assert_eq!(
         next_e(&mut h),
         expected(seed, |r| {
             r.next_int(60);
             r.next_float();
+            ten_directions(r, 10, 7);
         })
     );
     // Any other seed stops after the interval draw.
@@ -550,7 +564,7 @@ fn avoid_entity_finds_the_nearest_wolf() {
     let far = add_mob(&mut h, "wolf", Vec3::new(5.5, 64.0, 0.5));
     let near = add_mob(&mut h, "wolf", Vec3::new(3.5, 64.0, 0.5));
     let _ = far;
-    // The stub seam finds no position away from it.
+    // No position away from it: the recording navigator has no stable destination.
     assert!(!h.run(|cx| goal.can_use(cx)));
     assert_eq!(goal.to_avoid, Some(crate::entity::EntityRef::Stored(near)));
     h.run(|cx| goal.tick(cx));

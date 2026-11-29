@@ -46,6 +46,9 @@ fn death_draws_the_pitch_and_queues_event_3() {
     let mut world = MemoryWorld::new();
     let id = cow(&mut world);
     let _ = world.context().events.entities.take();
+    // No loot: the cow's beef and leather would be spawned after the pitch (step 6), each
+    // item entity drawing its UUID and motion from the entity random.
+    world.context().rules.mob_drops = false;
     world.context().entity_random.set_seed(11);
     die(&mut world, id, &source());
     let mut reference = JavaRandom::new(11);
