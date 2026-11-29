@@ -148,6 +148,25 @@ impl LivingState {
         }
     }
 
+    /// A fresh mob of `minecraft:entity_type` id `type_id` (M11a design §3.2, the
+    /// `LivingEntity` constructor): the type's default attribute supplier, health at its
+    /// maximum, no fire-immune ticks (fire 0), 300 air. A type without a supplier (never a
+    /// mob) gets an empty one.
+    pub fn new_mob(type_id: i32) -> Self {
+        let supplier = u16::try_from(type_id)
+            .ok()
+            .and_then(plank_data::entities::entity_type)
+            .and_then(|t| t.attributes)
+            .unwrap_or(&[]);
+        let mut state = Self {
+            attributes: AttributeMap::with_supplier(supplier),
+            fire_ticks: 0,
+            ..Self::new_player()
+        };
+        state.health = state.max_health();
+        state
+    }
+
     /// Reads a player's saved state (`Entity.load` and `LivingEntity.readAdditionalSaveData`
     /// for the own keys): absent keys keep a fresh player's values, except `Fire` (0 as
     /// vanilla's reader); the health is clamped to the loaded maximum (`setHealth`).

@@ -452,8 +452,9 @@ fn summon_with_nbt_motion() {
         state.summon_entity("minecraft:player", at, None),
         Err(SummonError::Failed)
     );
+    // M11a: the six reference mobs decode into mob records; other mobs are still refused.
     assert_eq!(
-        state.summon_entity("minecraft:zombie", at, None),
+        state.summon_entity("minecraft:pig", at, None),
         Err(SummonError::Failed)
     );
     assert_eq!(

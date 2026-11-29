@@ -233,7 +233,13 @@ pub fn default_source_entity(
                 creative: false,
                 name: TextComponent::text(""),
                 held_item_name: None,
-                weapon: ItemStack::EMPTY,
+                // M11a (MB): a mob's weapon is its main hand (`getWeaponItem`).
+                weapon: match &stored.kind {
+                    crate::entity::EntityKind::Mob(mob) => {
+                        mob.mob.equipment.get(EquipmentSlot::Mainhand).clone()
+                    }
+                    _ => ItemStack::EMPTY,
+                },
                 hurt_knockback: crate::entity::projectile::hurt_knockback(stored),
                 using_other_item: false,
             }

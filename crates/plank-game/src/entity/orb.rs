@@ -66,6 +66,7 @@ use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
 use crate::world::events::WorldEvent;
 use crate::world::{BlockWorld, PlayerFacts};
 
@@ -268,13 +269,6 @@ pub fn new_entity(id: i32, uuid: u128, pos: Vec3, value: i32, motion: Vec3, yaw:
 /// `setValue`: the synched value (index 8), dirty when it changed.
 pub fn sync_value(base: &mut EntityBase, value: i32) {
     base.data.set(DATA_VALUE, DataValue::Int(value));
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of `random`.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 /// `new ExperienceOrb(level, pos, direction, value)` and `addFreshEntity` (paired at once when

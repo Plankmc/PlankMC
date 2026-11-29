@@ -34,6 +34,7 @@ use crate::entity::projectile::{
 use crate::entity::{Entity, EntityBase, EntityKind, types};
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
 use crate::world::{BlockWorld, Direction};
 
 /// Level event of a projectile's dispense sound (`SOUND_DISPENSER_PROJECTILE_LAUNCH`).
@@ -333,13 +334,6 @@ fn new_firework(random: &mut JavaRandom, single: &ItemStack) -> FireworkState {
         attached_to: None,
         spawning_entity: None,
     }
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of the entity random.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 #[cfg(test)]
