@@ -136,8 +136,20 @@ enum NetherStage {
     Scan,
     /// Waiting for the chunks around a found portal.
     Found(BlockPos),
-    /// Waiting for the chunks around the scaled position, to build a portal.
-    Create,
+    /// Waiting for the chunks around the scaled position, to build a portal. `loaded` marks
+    /// the chunks within 2 of the scaled position's chunk that the level had loaded when the
+    /// search found no portal ([`create_mask`], vanilla's `hasChunk` at that moment).
+    Create { loaded: u32 },
+}
+
+/// The chunks within 2 of `center` (row by row, as [`square`] walks them) whose bit is set in
+/// `mask`.
+fn chunks_of_mask(center: ChunkPos, mask: u32) -> std::collections::HashSet<ChunkPos> {
+    square(center, 2)
+        .enumerate()
+        .filter(|(bit, _)| mask & (1 << bit) != 0)
+        .map(|(_, pos)| pos)
+        .collect()
 }
 
 /// The progress of an end gateway journey.
@@ -300,6 +312,24 @@ impl ServerState {
         }
     }
 
+    /// Whether the traveller drops its place across the portal (`getRelativePortalPosition`'s
+    /// `resetForwardDirectionOfRelativePortalPosition`): living entities (players included),
+    /// boats and minecarts.
+    fn resets_portal_forward(&self, traveller: Traveller) -> bool {
+        let Traveller::Entity(id) = traveller else {
+            return true;
+        };
+        let Some(entity) = self.block_changes.context.entities.get(id) else {
+            return false;
+        };
+        let type_id = entity.base.type_id;
+        let living = plank_game::entity::types::info(type_id).is_some_and(|i| i.living);
+        let vehicle = plank_game::entity::types::type_name(type_id).is_some_and(|name| {
+            name.ends_with("boat") || name.ends_with("raft") || name.ends_with("minecart")
+        });
+        living || vehicle
+    }
+
     /// The traveller's position and box in the level worked on.
     fn traveller_body(&mut self, traveller: Traveller) -> Option<(Vec3, (f32, f32))> {
         match traveller {
@@ -365,7 +395,11 @@ impl ServerState {
                     OVERWORLD_SEARCH_RADIUS
                 };
                 let view = self.level_blocks();
-                let (axis, offset) = forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
+                let (axis, mut offset) =
+                    forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
+                if self.resets_portal_forward(traveller) {
+                    offset.z = 0.0;
+                }
                 Route::Nether {
                     to,
                     approximate,
@@ -563,7 +597,9 @@ impl ServerState {
             let candidates = self.world.chunks.portals.in_square(approximate, radius);
             *stage = match forcer::find_closest_portal(candidates, approximate, radius) {
                 Some(found) => NetherStage::Found(found),
-                None => NetherStage::Create,
+                None => NetherStage::Create {
+                    loaded: self.create_mask(approximate.chunk()),
+                },
             };
         }
         match *stage {
@@ -590,16 +626,22 @@ impl ServerState {
                     after: AfterTransition::PortalSoundAndTicketAt(found),
                 })
             }
-            NetherStage::Create => {
+            NetherStage::Create { loaded } => {
                 self.world.chunks.add_portal_ticket(approximate.chunk());
                 if !self.chunks_ready(square(approximate.chunk(), 2), false) {
                     return Step::Wait;
                 }
                 let logical = self.world.chunks.dimension().logical_height;
                 let mut view = self.level_blocks();
-                let Some(rectangle) =
-                    forcer::create_portal(&mut view, approximate, axis, CREATE_RADIUS, logical)
-                else {
+                let mut loaded = chunks_of_mask(approximate.chunk(), loaded);
+                let Some(rectangle) = forcer::create_portal(
+                    &mut view,
+                    approximate,
+                    axis,
+                    CREATE_RADIUS,
+                    logical,
+                    &mut loaded,
+                ) else {
                     error!("Unable to create a portal, likely target out of worldborder");
                     return Step::Done;
                 };
@@ -616,6 +658,15 @@ impl ServerState {
             }
             NetherStage::Scan => Step::Wait,
         }
+    }
+
+    /// The chunks within 2 of `center` the level worked on has loaded (`Ready`), as a mask
+    /// ([`chunks_of_mask`]).
+    fn create_mask(&self, center: ChunkPos) -> u32 {
+        square(center, 2)
+            .enumerate()
+            .filter(|(_, pos)| self.world.chunks.is_ready(*pos))
+            .fold(0, |mask, (bit, _)| mask | (1 << bit))
     }
 
     /// An end portal journey into the end, in the end: the platform, then the arrival.

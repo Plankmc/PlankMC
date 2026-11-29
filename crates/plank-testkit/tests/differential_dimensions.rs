@@ -22,16 +22,13 @@
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
 //!
 //! Differences this suite found in Plank when it was written (the tests fail until they are
-//! fixed; the credits are the only pinned KNOWN gap, and ties between two equally close portals
-//! are not exercised):
+//! fixed; ties between two equally close portals are not exercised):
 //!
 //! * a `tp` to coordinates across levels and the portal arrival send absolute rotation (Paper
 //!   sends the relative rotation flags 24; the end arrival 480, Plank 496);
 //! * the `initialize_border` warning time is 15 s in Plank and 300 s in Paper after a level
 //!   change;
 //! * Paper's level info repeats weather events after a join teleport; Plank sends one set;
-//! * the nether portal Plank builds on arrival is one block west of Paper's (arrival at x 0.5,
-//!   Paper 1.5), and the return trip follows it;
 //! * an item entity spawned in the overworld reaches a player standing in the nether;
 //! * a `setblock` in a level nobody is in succeeds in Plank and answers "That position is not
 //!   loaded" in Paper;
@@ -998,11 +995,8 @@ fn nether_portal_item_crosses() {
 }
 
 /// Item 3: the end portal. The player arrives at (100.5, 49, 0.5) on the obsidian platform;
-/// leaving the end through a portal inside it returns to the overworld spawn.
-///
-/// KNOWN: Paper shows the credits on the first exit from the end (`game_event` 4, and the
-/// teleport waits for the client's respawn request); Plank has no credits and teleports at
-/// once. The test pins both: Paper's credits row is the only row that may differ.
+/// leaving the end through a portal inside it the first time shows the credits (`game_event`
+/// 4) and waits for the client's respawn request, which returns it to the overworld spawn.
 #[test]
 fn end_portal_arrival_and_credits() {
     let run = |kind: Kind| -> Recorded {
@@ -1069,33 +1063,17 @@ fn end_portal_arrival_and_credits() {
     for (key, value) in &paper {
         println!("paper {key}: {value}");
     }
-    // KNOWN: leaving the end for the first time. Paper shows the credits (`game_event` 4) and
-    // waits for the client's respawn request, then respawns it keeping the attribute
-    // modifiers; Plank has no credits and teleports like through any portal. Pinned: Paper
-    // shows the credits, Plank does not, and both end in the overworld at the same place.
-    let leave = "4 leave the end";
-    let get = |rows: &[(String, String)]| {
-        rows.iter()
-            .find(|(k, _)| k == leave)
-            .map_or_default(|(_, v)| v.clone())
-    };
-    let (paper_leave, plank_leave) = (get(&paper), get(&plank));
-    let mut problems = String::new();
-    if !paper_leave.lines().any(|r| r.starts_with("game_event 4 ")) {
-        problems.push_str("\nPaper no longer shows the credits: update the KNOWN note");
+    let mut problems = differences(&paper, &plank);
+    let leave = paper
+        .iter()
+        .find(|(k, _)| k == "4 leave the end")
+        .map_or_default(|(_, v)| v.clone());
+    if !leave.lines().any(|r| r.starts_with("game_event 4 ")) {
+        problems.push_str(
+            "
+Paper no longer shows the credits",
+        );
     }
-    if plank_leave.lines().any(|r| r.starts_with("game_event 4 ")) {
-        problems.push_str("\nPlank now shows the credits: update the KNOWN note");
-    }
-    for rows in [&paper_leave, &plank_leave] {
-        if !rows.contains("respawn minecraft:overworld") || !rows.contains("position 0.5 4 0.5") {
-            problems.push_str("\nthe exit did not end in the overworld at its spawn");
-        }
-    }
-    let rest = |rows: &[(String, String)]| -> Vec<(String, String)> {
-        rows.iter().filter(|(k, _)| k != leave).cloned().collect()
-    };
-    problems.push_str(&differences(&rest(&paper), &rest(&plank)));
     problems.push_str(&view_differences(
         "end arrival chunks",
         &paper_dumps[0],
