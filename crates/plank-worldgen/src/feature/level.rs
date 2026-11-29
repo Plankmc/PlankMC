@@ -218,6 +218,18 @@ impl<'a> FeatureLevel<'a> {
         self
     }
 
+    /// Reads the light and fire facts of dimension type `name` (its sky light and its
+    /// `infiniburn` tag), as features in a level of that dimension do: without sky light,
+    /// every block reads sky light 0. Unknown names keep the overworld's.
+    #[must_use]
+    pub fn in_dimension(mut self, name: &str) -> Self {
+        if let Some(dimension) = plank_game::environment::attributes::dimension(name) {
+            self.context.environment.has_skylight = dimension.has_skylight;
+            self.context.environment.infiniburn = &dimension.infiniburn;
+        }
+        self
+    }
+
     /// Records every accepted write into `trace`.
     #[must_use]
     pub fn with_trace(mut self, trace: &'a mut Trace) -> Self {

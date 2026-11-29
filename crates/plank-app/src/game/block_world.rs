@@ -59,7 +59,7 @@ const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 /// Eye height of a crouching player (1.27f widened).
 const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 
-/// What block changes leave behind between ticks.
+/// What block changes leave behind between ticks: one per level (`game::levels`).
 #[derive(Debug)]
 pub(crate) struct BlockChanges {
     /// The rules' outbox, neighbour updater and scheduled-tick counter.
@@ -109,6 +109,21 @@ impl BlockChanges {
         let entry = self.acks.entry(connection).or_insert(sequence);
         *entry = (*entry).max(sequence);
         true
+    }
+
+    /// Hands what the levels share to `incoming`, the level the game is about to work on
+    /// (`game::levels`): the game-rule snapshot, the crossbow sound flags, the statistics
+    /// port, the acknowledgements waiting for the end of the tick and the debug audience (the
+    /// test probe too).
+    pub fn hand_over_shared(&mut self, incoming: &mut Self) {
+        let (from, to) = (&mut self.context, &mut incoming.context);
+        std::mem::swap(&mut from.rules, &mut to.rules);
+        std::mem::swap(&mut from.crossbow_sounds, &mut to.crossbow_sounds);
+        std::mem::swap(&mut from.award, &mut to.award);
+        std::mem::swap(&mut self.acks, &mut incoming.acks);
+        std::mem::swap(&mut self.debug_audience, &mut incoming.debug_audience);
+        #[cfg(test)]
+        std::mem::swap(&mut self.probe, &mut incoming.probe);
     }
 
     /// Takes every pending acknowledgement.
@@ -419,12 +434,14 @@ impl ServerState {
     pub(crate) fn level_inputs(&mut self) -> LevelInputs {
         self.refresh_rules();
         self.refresh_difficulty();
-        let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
-        let players = player_snapshot(&self.players, &self.tracking);
+        // M12: only the players in this level (the others may be parked already).
+        let level = self.world.level;
+        let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
+        let players = player_snapshot(&self.players, &self.tracking, level);
         let obstacles = self
             .players
             .values()
-            .filter(|p| !p.is_spectator())
+            .filter(|p| p.level() == level && !p.is_spectator())
             .map(|p| {
                 let pos = p.pos();
                 [
@@ -463,12 +480,14 @@ pub(crate) struct LevelInputs {
 fn player_snapshot(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
     tracking: &super::tracking::Tracking,
+    level: plank_ports::LevelId,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
     connections
         .into_iter()
         .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
+        .filter(|(_, player)| player.level() == level)
         .map(|(connection, player)| {
             let feet = player.pos();
             let crouching = tracking.is_crouching(connection);

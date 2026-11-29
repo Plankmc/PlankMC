@@ -1239,13 +1239,17 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
 pub(crate) fn viewer_snapshot(
     containers: &Containers,
     players: &FxHashMap<ConnectionId, Player>,
+    level: plank_ports::LevelId,
 ) -> Vec<ContainerViewer> {
     let mut viewers: Vec<(ConnectionId, ContainerViewer)> = containers
         .viewers
         .iter()
         .filter_map(|(&connection, viewing)| {
             let player = players.get(&connection)?;
-            if player.is_spectator() || open_container_id(player) != Some(viewing.container_id) {
+            if player.level() != level
+                || player.is_spectator()
+                || open_container_id(player) != Some(viewing.container_id)
+            {
                 return None;
             }
             let (target, other_half) = match viewing.target {
@@ -1271,7 +1275,15 @@ pub(crate) fn viewer_snapshot(
 /// D7 step 6b, after the menu broadcasts; see the module documentation. Then releases the
 /// store's detached entries and logs what the store could not do quietly.
 pub(crate) fn tick(state: &mut ServerState) {
-    let mut viewers: Vec<ConnectionId> = state.containers.viewers.keys().copied().collect();
+    // M12: the viewers in the level being ticked (a parked player's menu waits for its own
+    // level's tick).
+    let mut viewers: Vec<ConnectionId> = state
+        .containers
+        .viewers
+        .keys()
+        .copied()
+        .filter(|connection| !state.is_parked(*connection))
+        .collect();
     viewers.sort_unstable();
     for &connection in &viewers {
         reconcile(state, connection);

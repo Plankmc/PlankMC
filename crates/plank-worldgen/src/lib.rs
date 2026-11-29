@@ -2,7 +2,7 @@
 //!
 //! **Layer:** adapter (implements the `ChunkGenerator` port).
 //!
-//! Three generators exist:
+//! These generators exist ([`debug::DebugGenerator`] is the debug world's block-state grid):
 //!
 //! * [`FlatGenerator`]: superflat terrain built from the world's stored flat settings
 //!   ([`FlatGenerator::from_settings`]). It reproduces vanilla's layers and biome exactly, so
@@ -45,6 +45,7 @@ use plank_world::{Chunk, HeightmapKind};
 pub mod biome;
 pub mod carver;
 pub mod climate;
+pub mod debug;
 pub mod density;
 pub mod feature;
 pub mod live;
@@ -53,6 +54,7 @@ pub mod noise;
 pub mod pipeline;
 pub mod random;
 pub mod region;
+pub mod spawn;
 pub mod structure;
 
 /// The biome registry generated chunks take their biome ids from.

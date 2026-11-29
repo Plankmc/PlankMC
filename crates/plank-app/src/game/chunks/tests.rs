@@ -1133,7 +1133,8 @@ impl ChunkGenerator for Offloaded {
 fn offloading(h: &mut Harness, generator: &Arc<Offloaded>) {
     let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
     let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
-    h.chunks.offload_generation(&dynamic, &sink, 2);
+    let pool = super::GenerationPool::new(&sink, 2);
+    h.chunks.offload_generation(pool.queue(&dynamic));
 }
 
 /// Ticks and delivers completions until `done` holds, waiting for the workers.

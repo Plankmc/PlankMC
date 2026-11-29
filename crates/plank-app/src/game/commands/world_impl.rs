@@ -53,7 +53,7 @@ impl CommandWorld for StateWorld<'_> {
                 view.display_name = chat::display_name(player.name(), player.uuid());
                 view.rot = (player.pitch(), player.yaw());
                 view.game_mode = player.game_mode();
-                view.level = self.state.world.level;
+                view.level = player.level();
                 view
             })
             .collect()
@@ -68,8 +68,12 @@ impl CommandWorld for StateWorld<'_> {
         index
     }
 
+    /// The loaded levels (M12), in vanilla's order.
     fn levels(&self) -> Vec<(Identifier, LevelId)> {
-        Identifier::minecraft("overworld")
-            .map_or_else(|_| Vec::new(), |id| vec![(id, LevelId::OVERWORLD)])
+        self.state
+            .level_ids()
+            .into_iter()
+            .filter_map(|level| Some((Identifier::parse(level.name()?).ok()?, level)))
+            .collect()
     }
 }

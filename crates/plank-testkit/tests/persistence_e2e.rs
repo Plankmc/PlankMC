@@ -30,10 +30,19 @@ use plank_types::{ChunkPos, GameMode, offline_uuid};
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const VIEW_CHUNKS: usize = 473;
 const WAIT: Duration = Duration::from_secs(120);
-/// Paths a Plank run must never create, change or delete (§7.3 e2e 3).
+/// Paths a Plank run must never create, change or delete (§7.3 e2e 3). Since M12 the nether
+/// and the end are loaded and saved like the overworld: their `data/paper/` documents (the
+/// level's world UUID and `level_overrides`) are written as Paper writes them, while a visit
+/// that never enters them leaves their chunks and vanilla saved data alone.
 const FOREIGN: &[&str] = &[
-    "dimensions/minecraft/the_nether/**",
-    "dimensions/minecraft/the_end/**",
+    "dimensions/minecraft/the_nether/region/**",
+    "dimensions/minecraft/the_nether/entities/**",
+    "dimensions/minecraft/the_nether/poi/**",
+    "dimensions/minecraft/the_nether/data/minecraft/**",
+    "dimensions/minecraft/the_end/region/**",
+    "dimensions/minecraft/the_end/entities/**",
+    "dimensions/minecraft/the_end/poi/**",
+    "dimensions/minecraft/the_end/data/minecraft/**",
     "players/advancements/**",
     "players/stats/**",
 ];

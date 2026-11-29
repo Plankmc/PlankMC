@@ -30,9 +30,9 @@ use crate::structure::beard::Beardifier;
 
 mod sampler;
 
-use sampler::SamplerCompiler;
 pub(crate) use sampler::SamplerRef;
 pub use sampler::{DensityVolume, SamplerContext};
+use sampler::{EndIslands, SamplerCompiler};
 
 type Expr = Arc<Node>;
 
@@ -1366,9 +1366,9 @@ enum Node {
     // Fresh terrain has no old-chunk blend contribution.
     FreshBlendAlpha,
     FreshZero,
-    // End-island parity is implemented by the terrain stage; keeping the node distinct avoids
-    // confusing it with a data constant while all settings can still compile.
-    EndOuterIslands,
+    // `minecraft:end_outer_islands` (`EndIslandFunction`): the end's outer islands, seeded from
+    // the world seed alone.
+    EndOuterIslands(Arc<EndIslands>),
     // `minecraft:cache`: one cache id per distinct input JSON (`key`).
     Cache {
         input: Expr,
@@ -1388,6 +1388,7 @@ struct Builder {
     named: HashMap<String, Expr>,
     compiling: HashSet<String>,
     noises: HashMap<String, (Arc<NoiseStack>, f32)>,
+    end_islands: Option<Arc<EndIslands>>,
 }
 
 impl Builder {
@@ -1398,7 +1399,19 @@ impl Builder {
             named: HashMap::new(),
             compiling: HashSet::new(),
             noises: HashMap::new(),
+            end_islands: None,
         }
+    }
+
+    /// The end islands noise of this seed, built on first use. Every `end_outer_islands` node
+    /// would build the same noise (it depends on the seed only, whatever the settings'
+    /// random source), so they share one.
+    fn end_islands(&mut self) -> Arc<EndIslands> {
+        let seed = self.seed;
+        Arc::clone(
+            self.end_islands
+                .get_or_insert_with(|| Arc::new(EndIslands::new(seed))),
+        )
     }
 
     fn named(&mut self, id: &str) -> Result<Expr, DensityError> {
@@ -1487,7 +1500,7 @@ impl Builder {
                 to_value: f32_field(object, "to_value")?,
             },
             "minecraft:noise" => {
-                let (sampler, range) = self.noise(string_field(object, "noise")?)?;
+                let (sampler, range) = self.density_noise(string_field(object, "noise")?)?;
                 Node::Noise {
                     sampler,
                     xz_scale: f64_field(object, "xz_scale")?,
@@ -1498,7 +1511,7 @@ impl Builder {
                 }
             }
             "minecraft:shift_a" | "minecraft:shift_b" => {
-                let (sampler, range) = self.noise(string_field(object, "noise")?)?;
+                let (sampler, range) = self.density_noise(string_field(object, "noise")?)?;
                 Node::Shift {
                     sampler,
                     kind: if kind.ends_with("_a") {
@@ -1588,7 +1601,7 @@ impl Builder {
             "minecraft:blend_alpha" => Node::FreshBlendAlpha,
             "minecraft:blend_offset" => Node::FreshZero,
             "minecraft:beardifier" => Node::Beardifier,
-            "minecraft:end_outer_islands" => Node::EndOuterIslands,
+            "minecraft:end_outer_islands" => Node::EndOuterIslands(self.end_islands()),
             unknown => {
                 return Err(DensityError::new(format!(
                     "unsupported density type '{unknown}'"
@@ -1662,44 +1675,32 @@ impl Builder {
         })
     }
 
+    /// The noise a density function samples (`createNoiseSampler`): the nether's temperature
+    /// and vegetation noises always take the legacy nether biome layout on a legacy random
+    /// seeded with the world seed plus 0 and plus 1; every other noise is the shared instance.
+    fn density_noise(&mut self, id: &str) -> Result<(Arc<NoiseStack>, f32), DensityError> {
+        let offset = match id {
+            "minecraft:nether/temperature" => 0,
+            "minecraft:nether/vegetation" => 1,
+            _ => return self.noise(id),
+        };
+        let key = format!("legacy_nether_biome:{id}");
+        if let Some((noise, range)) = self.noises.get(&key) {
+            return Ok((Arc::clone(noise), *range));
+        }
+        let parameters = noise_parameters(id)?;
+        let mut random = Random::legacy(self.seed.wrapping_add(offset));
+        let noise = Arc::new(parameters.create_for_legacy_nether_biome(&mut random));
+        let range = parameters.range_bound();
+        self.noises.insert(key, (Arc::clone(&noise), range));
+        Ok((noise, range))
+    }
+
     fn noise(&mut self, id: &str) -> Result<(Arc<NoiseStack>, f32), DensityError> {
         if let Some((noise, range)) = self.noises.get(id) {
             return Ok((Arc::clone(noise), *range));
         }
-        let json = worldgen::noise(id)
-            .ok_or_else(|| DensityError::new(format!("unknown noise '{id}'")))?;
-        let value: Value = serde_json::from_str(json)
-            .map_err(|error| DensityError::new(format!("{id}: invalid noise JSON: {error}")))?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| DensityError::new(format!("{id}: noise must be an object")))?;
-        let base_amplitude = optional_f64(object, "base_amplitude", 1.0)?;
-        let base_octave = i32_field(object, "base_octave")?;
-        let octave_count = optional_i32(object, "octave_count", 1)?;
-        let normalize = optional_bool(object, "normalize", true)?;
-        let modifiers = match object.get("amplitude_modifiers") {
-            Some(value) => value
-                .as_array()
-                .ok_or_else(|| {
-                    DensityError::new(format!("{id}: amplitude_modifiers must be an array"))
-                })?
-                .iter()
-                .map(value_f64)
-                .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
-        };
-        if !modifiers.is_empty() && modifiers.len() != usize::try_from(octave_count).unwrap_or(0) {
-            return Err(DensityError::new(format!(
-                "{id}: amplitude modifier count does not equal octave_count"
-            )));
-        }
-        let parameters = NormalNoise::new(
-            base_amplitude,
-            base_octave,
-            octave_count,
-            normalize,
-            &modifiers,
-        );
+        let parameters = noise_parameters(id)?;
         let mut root = if self.legacy {
             Random::legacy(self.seed)
         } else {
@@ -1713,6 +1714,44 @@ impl Builder {
             .insert(id.to_owned(), (Arc::clone(&noise), range));
         Ok((noise, range))
     }
+}
+
+/// The parameters of noise `id` (`minecraft:worldgen/noise`).
+fn noise_parameters(id: &str) -> Result<NormalNoise, DensityError> {
+    let json =
+        worldgen::noise(id).ok_or_else(|| DensityError::new(format!("unknown noise '{id}'")))?;
+    let value: Value = serde_json::from_str(json)
+        .map_err(|error| DensityError::new(format!("{id}: invalid noise JSON: {error}")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| DensityError::new(format!("{id}: noise must be an object")))?;
+    let base_amplitude = optional_f64(object, "base_amplitude", 1.0)?;
+    let base_octave = i32_field(object, "base_octave")?;
+    let octave_count = optional_i32(object, "octave_count", 1)?;
+    let normalize = optional_bool(object, "normalize", true)?;
+    let modifiers = match object.get("amplitude_modifiers") {
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| {
+                DensityError::new(format!("{id}: amplitude_modifiers must be an array"))
+            })?
+            .iter()
+            .map(value_f64)
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    if !modifiers.is_empty() && modifiers.len() != usize::try_from(octave_count).unwrap_or(0) {
+        return Err(DensityError::new(format!(
+            "{id}: amplitude modifier count does not equal octave_count"
+        )));
+    }
+    Ok(NormalNoise::new(
+        base_amplitude,
+        base_octave,
+        octave_count,
+        normalize,
+        &modifiers,
+    ))
 }
 
 fn axis_field(object: &Map<String, Value>, name: &str) -> Result<Axis, DensityError> {

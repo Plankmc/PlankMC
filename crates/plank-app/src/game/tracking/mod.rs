@@ -197,7 +197,8 @@ fn block_of(pos: Vec3) -> BlockPos {
 
 /// `ChunkMap.TrackedEntity.updatePlayer`'s visibility test (Paper: Spigot range, sent chunks).
 pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
-    if viewer.connection_id() == entity.connection_id() {
+    // M12: players only see the players of their own level.
+    if viewer.connection_id() == entity.connection_id() || viewer.level() != entity.level() {
         return false;
     }
     let range =
@@ -413,6 +414,7 @@ impl Tracking {
     fn waypoint_view(&self, player: &Player) -> WaypointView {
         WaypointView {
             uuid: player.uuid(),
+            level: player.level(),
             pos: player.pos(),
             spectator: player.is_spectator(),
             first_tick: self
@@ -483,6 +485,9 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
 #[derive(Debug, Clone, Copy)]
 struct WaypointView {
     uuid: Uuid,
+    /// The player's level: waypoints link players of one level (vanilla keeps a waypoint
+    /// manager per level).
+    level: plank_ports::LevelId,
     pos: Vec3,
     spectator: bool,
     first_tick: bool,
@@ -515,6 +520,9 @@ impl WaypointView {
 
 /// `WaypointTransmitter.doesSourceIgnoreReceiver` (Paper: squared distance).
 fn ignores(source: &WaypointView, receiver: &WaypointView) -> bool {
+    if source.level != receiver.level {
+        return true;
+    }
     if receiver.spectator {
         return false;
     }

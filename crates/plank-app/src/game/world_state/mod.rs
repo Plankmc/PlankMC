@@ -14,6 +14,7 @@ pub(crate) mod timelines;
 pub(crate) mod weather;
 
 use bytes::Bytes;
+use plank_game::environment::attributes;
 use plank_ports::{ConnectionId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -359,14 +360,38 @@ impl ServerState {
     // --- the tick -----------------------------------------------------------------------------
 
     /// The world part of a tick: game time, clocks and weather, only while the game runs
-    /// normally (`/tick freeze` stops them); weather events go to every player.
+    /// normally (`/tick freeze` stops them); weather events go to every player in a level
+    /// that can have weather (M12: vanilla broadcasts them to the overworld's players only,
+    /// the nether and the end have none).
     pub(super) fn tick_world_state(&mut self) {
         if !self.tick_rate.runs_normally() {
             return;
         }
         let events = self.world.level_state.tick();
+        if events.is_empty() {
+            return;
+        }
+        let weather_levels: Vec<plank_ports::LevelId> = self
+            .level_ids()
+            .into_iter()
+            .filter(|level| {
+                level
+                    .name()
+                    .and_then(attributes::dimension)
+                    .is_some_and(attributes::Dimension::can_have_weather)
+            })
+            .collect();
         for event in &events {
-            broadcast(&mut self.players, event);
+            let Ok(bytes) = encode_packet(event) else {
+                warn!("failed to encode {}", GameEvent::NAME);
+                continue;
+            };
+            let bytes = Bytes::from(bytes);
+            for player in self.players.values_mut() {
+                if weather_levels.contains(&player.level()) {
+                    player.send_bytes(&bytes);
+                }
+            }
         }
     }
 }

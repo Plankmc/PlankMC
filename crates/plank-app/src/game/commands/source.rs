@@ -3,7 +3,7 @@
 //! Vanilla builds a fresh `CommandSourceStack` for every command (`parseCommand`), so an op
 //! change applies to the next command without any cache; Plank does the same.
 
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_types::Vec3;
 
 use super::{CommandSource, PermissionSet, RconId};
@@ -27,15 +27,15 @@ impl ServerState {
             chat::display_name(player.name(), player.uuid()),
             player.pos(),
             (player.pitch(), player.yaw()),
-            self.world.level,
+            player.level(),
             permissions,
         ))
     }
 
-    /// The console source (`MinecraftServer.createCommandSourceStack`): at the lower corner of
-    /// the world spawn block.
+    /// The console source (`MinecraftServer.createCommandSourceStack`): in the overworld, at
+    /// the lower corner of the world spawn block.
     pub(crate) fn console_source(&self) -> CommandSource {
-        CommandSource::console(self.world.level, self.spawn_corner())
+        CommandSource::console(LevelId::OVERWORLD, self.spawn_corner())
     }
 
     /// The source of an RCON request (`RconConsoleSource`): at the lower corner of the

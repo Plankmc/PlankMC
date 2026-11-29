@@ -50,7 +50,6 @@ fn save_all(exec: &mut Exec<'_>, flush: bool) -> CommandResult {
 /// Hands the players, every dirty chunk and the level data to storage (in that order, like
 /// vanilla's `saveEverything`).
 fn save_everything(state: &mut ServerState) {
-    let world_uuid = state.world.level_state.world_uuid();
     let mut connections: Vec<_> = state
         .players
         .values()
@@ -58,17 +57,26 @@ fn save_everything(state: &mut ServerState) {
         .collect();
     connections.sort_unstable();
     for (_, connection) in connections {
+        let Some(level) = state.player_level(connection) else {
+            continue;
+        };
         // M10b (B22): the pearls are taken for the save with their owner.
-        state.save_pearls(connection);
+        state.in_level(level, false, |state| state.save_pearls(connection));
+        let world_uuid = state.world_uuid_of(level);
         if let Some(player) = state.players.get(&connection) {
             crate::game::save_player(state.storage.as_ref(), world_uuid, player);
         }
     }
-    let ctx = ChunkCtx {
-        storage: state.storage.as_ref(),
-        generator: state.world.generator.as_ref(),
-        game_time: state.game_time(),
-    };
-    state.world.chunks.save_dirty(&ctx);
+    // M12: every loaded level's dirty chunks, in vanilla's order.
+    let storage = std::sync::Arc::clone(&state.storage);
+    let game_time = state.game_time();
+    for world in state.worlds_mut() {
+        let ctx = ChunkCtx {
+            storage: storage.as_ref(),
+            generator: world.generator.as_ref(),
+            game_time,
+        };
+        world.chunks.save_dirty(&ctx);
+    }
     state.save_level();
 }
