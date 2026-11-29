@@ -676,6 +676,16 @@ because vanilla draws their values from an unseeded random) and `structure_decor
 clipping and `References` reach on a stub structure). Each failure lists Plank's lines for a
 diff with the oracle's dump.
 
+**Dimension oracle.** The same offline oracle runs per level and level type: `-Ddim=overworld|the_nether|the_end`
+picks the level for the decoration and structure goldens (hashes follow the level's real height),
+`-Dsettings=nether|end|amplified|large_biomes` builds the noise state from those settings (so
+`legacy_random_source` follows) for the biome, density and surface goldens, `-Dsource=fixed:<biome>`
+swaps the biome source (`single_biome_surface`), and `level-type` in `server.properties` drives the
+spawn golden. The overworld goldens stay byte-identical when no switch is given. Plank's side is
+`plank-worldgen`'s `nether`, `end_terrain`, `level_types`, `spawn`, `full_chunk` (a parity sweep of
+whole chunks), `feature_nether_end`, `fortress`, `bastion`, `nether_fossil_portal` and `end_city`
+tests.
+
 **Adding a known difference:** after a real run shows an expected difference, add a row to the
 `## World lab` table of `docs/known-differences.md` with the scope (`disk`, `net` or `*`), the
 category token from the report, the reason and the milestone that resolves it. Known
@@ -821,6 +831,7 @@ copied from the fixtures:
 | B `plank_world_opens_in_paper` | `differential_save.rs` | A world created, pregenerated and played by Plank opens in a throwaway Paper started with adversarial properties (`level-seed=999`, `level-type=minecraft:normal`): no regeneration, import or read errors, the stored seed, the player's position and game mode, and chunks equal to Plank's |
 | B-vanilla `vanilla_layout_import_opens_in_paper` | `differential_save.rs` | A vanilla-layout world imported by Plank opens in Paper without a second import; root files stay byte-identical |
 | Dimensions `differential_dimensions` | `differential_dimensions.rs` | Paper runs with the nether and the end enabled (`PaperProps::with_dimensions`, this suite only), on `flat_all_dimensions` for the movement tests. Saved nether and end players join (login, position, spawn, chunks); `/execute in` and cross-level `/tp` (packets and console answers); death in the nether and the end and the respawn; a bed used in the nether and the end (explosion centre and radius, the bed's blocks); the level types normal, amplified, large_biomes, single_biome_surface, flat_all_dimensions and debug (login flags, spawn, first position; the debug world's chunks exactly). Nether and end portal round trips (arrival chunks exact, the item, the return); the end credits are a pinned KNOWN gap |
+| Swim `differential_swim` | `differential_swim.rs` | Sprint-swimming under a lily pad and crawling in a one-block gap on a throwaway Paper and on Plank: the server's pose box (0.6 tall swimming or crawling, 1.5 crouching) decides the move checks, so neither player is corrected. Combat, arrow and pickup boxes for swimmers are a known gap |
 | Interop | `differential_interop.rs` | LZ4 records written by Plank decode with lz4-java (also RAW blocks); on Linux, `session.lock` conflicts with a Java process holding it, both ways |
 
 ### Determinism

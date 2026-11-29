@@ -45,7 +45,7 @@ authentication, plugins) can change without touching game rules.
 | | `plank-config` | `server.properties` (vanilla-compatible) and `plank.toml` (Plank-only settings) |
 | | `plank-auth` | Mojang session service, services keys, proxy forwarding, user cache ([ADR 0011](adr/0011-auth-crypto-and-proxies.md)) |
 | | `plank-userfiles` | Operator, whitelist and ban lists |
-| | `plank-worldgen` | Chunk generators (superflat today, plus an empty stand-in for worlds it cannot generate) |
+| | `plank-worldgen` | Chunk generators: superflat (with structures, features and lakes), the noise generator for the overworld, the nether and the end and every level type, and an empty stand-in for settings it does not know |
 | | `plank-anvil` | Anvil worlds: region files, chunk NBT codec, entity chunks, POI invalidation, `level.dat` and SavedData, player files, `session.lock`, the IO worker threads ([ADR 0008](adr/0008-storage-and-io-threads.md), [ADR 0009](adr/0009-persistence-safety.md), [ADR 0010](adr/0010-entities-and-poi.md)) |
 | Root | `plank-server` | Wiring, logging, runtime, game thread; the `plank` binary |
 | Tooling | `plank-testkit`, `plank-worldlab`, `xtask` | Test client, Paper harness, differential tests; the world comparison lab; data extraction (generator and data probe), codegen, fixtures and the architecture lint |
@@ -76,6 +76,7 @@ Enforced by `cargo xtask check-arch` (and by cargo-deny for tokio):
 | `ClientSink` | driven | `plank-net` (bounded queue) | `plank-app` (outbound packets) |
 | `ChunkGenerator` | driven | `plank-worldgen` | `plank-app` (world, pregeneration); `persistent()` says whether its chunks may be saved |
 | `WorldStorage` | driven | `plank-anvil::AnvilStorage` (`NullStorage`, `MemoryStorage` for tests) | `plank-app` (chunks, entity chunks, POI invalidation, players, level), pregeneration |
+| `PluginHost` | driven | a plugin host adapter (WASM later; implements `plank_game::hooks::GameHooks` too) | `plank-app` (plugin channel routing; the game rules call the hooks, [ADR 0022](adr/0022-plugin-hooks-and-events.md)) |
 | `IoCompletionSink` | driving | `plank-app` (`GameInbox::io_sink`) | `plank-anvil` workers (load results, save failures, flushes) |
 
 ## Concurrency model
@@ -99,6 +100,25 @@ Enforced by `cargo xtask check-arch` (and by cargo-deny for tokio):
 This is the `SingleThreadDriver` of [ADR 0004](adr/0004-tick-drivers-and-regions.md). The
 design keeps the door open for a `RegionizedDriver` (Folia semantics): game state is owned by
 the loop, never referenced from adapters, and players/chunks are addressed by ids.
+
+## Levels
+
+Since M12 `ServerState` holds several levels (`plank-app::game::levels`): one `World` per stem the
+world stores, in vanilla's order (overworld, nether, end), ticked one after the other on the game
+thread. The game works on one level at a time: that level's `World`, block changes and entity
+bookkeeping are the state's `world`, `block_changes` and `entities`, and the other loaded levels wait
+in `Levels` until `ServerState::enter_level` swaps them in. The level data (time, weather, game
+rules, difficulty, spawn) is shared, as vanilla's `DerivedLevelData`. Players stay in one map with
+their level, and a change of level is the respawn-and-teleport sequence of vanilla's
+`teleport(TeleportTransition)`. Portal journeys (`game/portal`) never block the tick: the source half
+is taken at once and the destination chunks arrive through tickets. A world with only the overworld
+never swaps anything. Storage keeps one set of region files and saved data per level, in Paper's
+layout.
+
+Plugin hooks (ADR 0022, [catalogue](plugin-hooks.md)) are a trait in the domain
+(`plank_game::hooks::GameHooks`) that the rules call at the points where Paper fires an event; the
+adapter side is the `PluginHost` port in `plank-ports` (plugin channels), installed by the
+composition root. Without a host nothing is ever cancelled.
 
 ## Game rules: blocks, items, light and ticks
 
