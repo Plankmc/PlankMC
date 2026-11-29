@@ -22,6 +22,7 @@ pub(super) fn three_levels() -> WorldInfo {
             .dimensions
             .push((level, StoredGenerator::Flat(FlatSettings::classic())));
         world.levels.push(LevelData {
+            portal_tickets: Vec::new(),
             level,
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,

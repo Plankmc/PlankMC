@@ -73,6 +73,12 @@ pub(crate) enum AfterTransition {
     /// `PLAY_PORTAL_SOUND.then(e -> e.placePortalTicket(pos))`: the ticket on the chunk of a
     /// found exit portal block.
     PortalSoundAndTicketAt(BlockPos),
+    /// The rest of an ender pearl's hit once its owner arrived (M12 Q3,
+    /// [`ServerState::pearl_landing`]); `cooldown` when the pearl was on portal cooldown.
+    PearlLanding {
+        /// The pearl was on portal cooldown.
+        cooldown: bool,
+    },
 }
 
 impl AfterTransition {
@@ -89,7 +95,7 @@ impl AfterTransition {
         match self {
             Self::PortalTicket | Self::PortalSoundAndTicket => Some(chunk_of(arrival)),
             Self::PortalSoundAndTicketAt(pos) => Some(pos.chunk()),
-            Self::Nothing | Self::PortalSound => None,
+            Self::Nothing | Self::PortalSound | Self::PearlLanding { .. } => None,
         }
     }
 }
@@ -236,6 +242,8 @@ impl ServerState {
                         param: 0.0,
                     });
                 }
+                // `isChangingDimension` until the client confirms the teleport (M12 Q3).
+                player.movement.changing_level = true;
                 player.movement.restart_load_timer_after_respawn();
                 player.send(&Respawn {
                     spawn,
@@ -319,6 +327,9 @@ impl ServerState {
             .add_player(connection, center, self.tick_count);
         // Moonrise schedules the new tickets' loads at once.
         self.world.chunks.issue_loads_now(self.storage.as_ref());
+        if let AfterTransition::PearlLanding { cooldown } = transition.after {
+            self.pearl_landing(connection, cooldown);
+        }
     }
 
     /// A transition into the player's own level, once the game works on it: the teleport,
@@ -354,6 +365,9 @@ impl ServerState {
         if let Some(chunk) = ticket {
             self.world.chunks.add_portal_ticket(chunk);
             self.world.chunks.issue_loads_now(self.storage.as_ref());
+        }
+        if let AfterTransition::PearlLanding { cooldown } = transition.after {
+            self.pearl_landing(connection, cooldown);
         }
     }
 

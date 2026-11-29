@@ -42,9 +42,22 @@ fn alex_in_overworld(
     Arc<plank_ports::testing::MemoryStorage>,
     Channel,
 ) {
+    let (state, storage, rx, _) = alex_recorded(others);
+    (state, storage, rx)
+}
+
+/// [`alex_in_overworld`] with Alex's packets.
+fn alex_recorded(
+    others: &[LevelId],
+) -> (
+    ServerState,
+    Arc<plank_ports::testing::MemoryStorage>,
+    Channel,
+    Recorder,
+) {
     let (mut state, storage, rx) = state_with_levels(three_levels(), others);
     storage.script_player(uuid_of("Alex"), saved_in(1));
-    join(&mut state, &storage, &rx, 1, "Alex");
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
     run(&mut state, &storage, &rx, 8);
     state.handle(
         Inbound::Packet {
@@ -56,7 +69,58 @@ fn alex_in_overworld(
         Instant::now(),
     );
     state.console_command("gamerule players_nether_portal_default_delay 0");
-    (state, storage, rx)
+    (state, storage, rx, alex)
+}
+
+/// Alex confirms the last teleport sent to him (`accept_teleportation`), which ends a change
+/// of level.
+fn confirm_last_teleport(state: &mut ServerState, alex: &Recorder) {
+    use plank_protocol::packets::play::{AcceptTeleportation, PlayerPosition};
+    let teleport = super::dimension::all::<PlayerPosition>(alex).pop().unwrap();
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::AcceptTeleportation(
+                AcceptTeleportation {
+                    teleport_id: teleport.teleport_id,
+                    x: teleport.x,
+                    y: teleport.y,
+                    z: teleport.z,
+                    yaw: teleport.yaw,
+                    pitch: teleport.pitch,
+                },
+            ),
+        },
+        Instant::now(),
+    );
+}
+
+/// M12 Q3: the portal cooldown holds while the player changes level (`isChangingDimension`)
+/// and counts down once the client confirms the arrival's teleport.
+#[test]
+fn the_cooldown_holds_until_the_arrival_is_confirmed() {
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    assert!(state.players[&1].is_changing_level());
+    let cooldown = |state: &mut ServerState| *state.players.get_mut(&1).unwrap().portal_state().0;
+    let held = cooldown(&mut state);
+    assert!(held > 0, "the fired portal set the cooldown");
+    // Alex stands in the arrival portal: each tick restarts the cooldown at 10 anyway, so step
+    // out of it first.
+    state.console_command("tp Alex 20.5 80 20.5");
+    run(&mut state, &storage, &rx, 3);
+    assert_eq!(cooldown(&mut state), held, "held while changing level");
+    confirm_last_teleport(&mut state, &alex);
+    assert!(!state.players[&1].is_changing_level());
+    run(&mut state, &storage, &rx, 3);
+    assert_eq!(cooldown(&mut state), held - 3);
 }
 
 /// In an empty nether nothing can host a frame: the portal is built at the scaled position
@@ -134,7 +198,19 @@ fn a_player_arrives_in_an_existing_portal() {
     });
     run(&mut state, &storage, &rx, 4);
     put_portal(&mut state, LevelId::NETHER, BlockPos::new(5, 40, 0));
-    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    // Paper searches only the sections within 16 blocks of the scaled y: Alex enters at y 40.
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
     for _ in 0..40 {
         run(&mut state, &storage, &rx, 1);
         if state.player_level(1) == Some(LevelId::NETHER) {
@@ -192,6 +268,60 @@ fn an_item_crosses_a_nether_portal() {
     assert!(items[0].1 > 0, "the copy keeps its cooldown");
 }
 
+/// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
+/// nether brings its owner over from the overworld with, the pearl being on portal cooldown
+/// inside the arrival portal, the owner's portal cooldown.
+#[test]
+fn a_pearl_crosses_and_brings_its_owner() {
+    use plank_game::entity::projectile::Projectile;
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let type_id = types::type_id("minecraft:ender_pearl").unwrap();
+    let info = types::info(type_id).unwrap();
+    let base = EntityBase::new(
+        0,
+        0,
+        type_id,
+        Vec3::new(5.0, -59.5, 4.5),
+        info.width,
+        info.height,
+    );
+    let mut projectile = Projectile::for_type("minecraft:ender_pearl").unwrap();
+    projectile.common.owner = Some(uuid_of("Alex").as_u128());
+    let id = state.add_store_entity(Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert!(state.block_changes.context.entities.get(id).is_none());
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::NETHER),
+        "the owner followed"
+    );
+    let player = state.players.get_mut(&1).unwrap();
+    // Paper restarts the client's load window on the change of level, so the pearl's damage
+    // is refused (`isInvulnerableTo`: the client has not loaded).
+    assert_eq!(player.living().health, 20.0);
+    assert_eq!(
+        *player.portal_state().0,
+        10,
+        "the pearl's cooldown passed on"
+    );
+    let pearls = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.iter().count()
+        })
+        .unwrap();
+    assert_eq!(pearls, 0, "the pearl is gone after its hit");
+}
+
 /// An end portal takes a player to (100.5, 49, 0.5) in the end, on a fresh obsidian platform.
 #[test]
 fn the_end_portal_builds_the_platform() {
@@ -225,6 +355,101 @@ fn the_end_portal_builds_the_platform() {
         })
         .unwrap();
     assert!(floor);
+}
+
+/// M12 Q3: the first exit through the end portal shows the credits (`game_event` 4) and takes
+/// the player out of the end until the client asks to respawn; the respawn keeps everything
+/// and goes to the respawn point. Later exits travel at once.
+#[test]
+fn the_first_end_exit_shows_the_credits() {
+    use plank_protocol::packets::play::{ClientCommand, ClientCommandAction, GameEvent, Respawn};
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER, LevelId::END]);
+    let end_portal = block("minecraft:end_portal");
+    let set = |state: &mut ServerState, level, pos, block| {
+        state.in_level(level, false, |state| {
+            state
+                .level_blocks()
+                .set_block_default(pos, block, UpdateFlags(18));
+        });
+    };
+    set(
+        &mut state,
+        LevelId::OVERWORLD,
+        BlockPos::new(0, -60, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::END) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    set(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0), 0);
+    assert!(!state.players[&1].seen_credits());
+    super::dimension::clear(&alex);
+    // The end portal under Alex's feet on the platform.
+    set(
+        &mut state,
+        LevelId::END,
+        BlockPos::new(100, 49, 0),
+        end_portal,
+    );
+    run(&mut state, &storage, &rx, 3);
+    let player = &state.players[&1];
+    assert!(player.won_game() && player.seen_credits());
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::END),
+        "waits for the client"
+    );
+    let events = super::dimension::all::<GameEvent>(&alex);
+    assert_eq!(events.iter().filter(|e| e.event == 4).count(), 1);
+    assert!(super::dimension::all::<Respawn>(&alex).is_empty());
+    // The client asks to respawn after the credits: alive, so not a death respawn.
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::ClientCommand(ClientCommand {
+                action: ClientCommandAction::PerformRespawn,
+            }),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    assert!(!state.players[&1].won_game());
+    let respawns = super::dimension::all::<Respawn>(&alex);
+    assert_eq!(respawns.len(), 1);
+    assert_eq!(respawns[0].data_to_keep, 1);
+    // A second exit travels at once, without the credits.
+    state.change_level(
+        1,
+        crate::game::player::LevelTransition::new(
+            LevelId::END,
+            Vec3::new(100.5, 49.0, 0.5),
+            0.0,
+            0.0,
+        ),
+    );
+    confirm_last_teleport(&mut state, &alex);
+    // Standing in a portal on cooldown only restarts the cooldown: start without one.
+    *state.players.get_mut(&1).unwrap().portal_state().0 = 0;
+    super::dimension::clear(&alex);
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::OVERWORLD) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    assert!(!state.players[&1].won_game());
+    assert!(
+        super::dimension::all::<GameEvent>(&alex)
+            .iter()
+            .all(|e| e.event != 4)
+    );
+    let saved = state.players[&1].save_request(None).unwrap().raw.unwrap();
+    assert_eq!(saved.boolean("seenCredits"), Some(true));
 }
 
 /// A gateway with an exact exit sends the player there in the same level.

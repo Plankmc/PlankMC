@@ -151,6 +151,21 @@ pub enum PlayerChange {
         /// The impact position.
         impact: Vec3,
     },
+    /// `setPortalCooldown()`: the player's dimension-changing delay (an ender pearl on portal
+    /// cooldown passes it to its owner, M12 Q3).
+    SetPortalCooldown,
+}
+
+/// A connected player the level does not hold (M12 Q3): in another level, or out of every
+/// level (watching the end credits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerElsewhere {
+    /// `isAlive`: neither dead nor removed.
+    pub alive: bool,
+    /// `wonGame`: watching the end credits.
+    pub won_game: bool,
+    /// `seenCredits`.
+    pub seen_credits: bool,
 }
 
 /// The entity phase's port to the players (B9); see the module documentation.
@@ -162,6 +177,13 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// The connected player with UUID `uuid` when the level does not hold it (M12 Q3: an
+    /// ender pearl's owner in another level, vanilla's `getPlayerInAnyDimension` and
+    /// `findOwnerIncludingDeadPlayer`). `None` by default.
+    fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
+        let _ = uuid;
+        None
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.

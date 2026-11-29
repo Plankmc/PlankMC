@@ -37,7 +37,7 @@
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::players::{
-    HitKnockback, PlayerChange, PlayerHit, PlayerLiving, PlayerPort,
+    HitKnockback, PlayerChange, PlayerElsewhere, PlayerHit, PlayerLiving, PlayerPort,
 };
 use plank_game::entity::store::Visibility;
 use plank_game::living::damage::{DamageSource, HurtOutcome};
@@ -84,6 +84,8 @@ pub(crate) struct GamePlayers<'a> {
     pub(crate) entities: &'a mut Entities,
     /// The port's sound seed sequence.
     pub(crate) seed: i64,
+    /// The players of the other levels, set aside while the level ticks (M12 Q3).
+    pub(crate) away: &'a FxHashMap<ConnectionId, Player>,
 }
 
 impl PlayerPort for GamePlayers<'_> {
@@ -124,6 +126,19 @@ impl PlayerPort for GamePlayers<'_> {
             motion: p.vitals().body.motion,
             yaw: p.yaw(),
             pitch: p.pitch(),
+        })
+    }
+
+    fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
+        let p = self
+            .players
+            .values()
+            .chain(self.away.values())
+            .find(|p| p.uuid().as_u128() == uuid && !p.is_disconnected())?;
+        Some(PlayerElsewhere {
+            alive: !p.is_dead() && !p.body_removed(),
+            won_game: p.won_game(),
+            seen_credits: p.seen_credits(),
         })
     }
 
@@ -216,6 +231,9 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         // No `hurtMarked`, no `sync_motion`: the server-side motion only.
         PlayerChange::SetMotion(motion) => p.vitals_mut().body.motion = motion,
         PlayerChange::Extinguish => p.living_mut().fire_ticks = 0,
+        PlayerChange::SetPortalCooldown => {
+            *p.portal_state().0 = plank_game::fire::portal::process::PLAYER_DELAY;
+        }
         PlayerChange::SetImpulse { impact } => {
             p.living_mut()
                 .impulse
@@ -720,6 +738,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerMove { .. }
             | EntityEvent::PlayerTeleportRelative { .. }
             | EntityEvent::PearlTicket { .. }
+            | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
             | EntityEvent::PlayerDied { .. } => {}
         }
@@ -753,6 +772,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
         | EntityEvent::PearlTicket { .. }
+        | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
         | EntityEvent::PlayerDied { .. } => false,
     }
@@ -817,6 +837,7 @@ impl ServerState {
             tracking: &mut self.tracking,
             entities: &mut self.entities,
             seed,
+            away: &self.levels.away,
         };
         (world, players)
     }

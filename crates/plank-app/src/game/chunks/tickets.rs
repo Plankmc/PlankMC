@@ -31,7 +31,8 @@
 //! and its ring simulate) work like pearl tickets. A portal journey waiting for a destination
 //! chunk holds a travel ticket on it (radius 0, 20 ticks, refreshed while it waits, no
 //! simulation): Plank's asynchronous form of vanilla's synchronous chunk loads. Portal
-//! tickets are not saved (vanilla keeps them across a restart).
+//! tickets are saved with their ticks left (vanilla's `FLAG_PERSIST`, `chunk_tickets`) and
+//! come back when the level opens (M12 Q3); travel tickets are not.
 
 use std::collections::VecDeque;
 
@@ -138,6 +139,28 @@ impl ChunkManager {
     /// own radius and timeout.
     pub(in crate::game) fn add_portal_ticket(&mut self, center: ChunkPos) {
         self.add_timed_ticket(TimedTicket::Portal, center);
+    }
+
+    /// A stored `portal` ticket at `center` comes back with `ticks_left` (M12 Q3,
+    /// `activateAllDeactivatedTickets`); a second one at the same centre resets the first to
+    /// the full timeout, as vanilla's `addTicket` does.
+    pub(in crate::game) fn restore_portal_ticket(&mut self, center: ChunkPos, ticks_left: i64) {
+        let existed = self.portal_tickets.left.contains_key(&center);
+        self.add_timed_ticket(TimedTicket::Portal, center);
+        if !existed {
+            self.portal_tickets.left.insert(center, ticks_left);
+        }
+    }
+
+    /// The `portal` tickets to save, in ascending packed-key order (M12 Q3).
+    pub(in crate::game) fn stored_portal_tickets(&self) -> Vec<plank_ports::StoredPortalTicket> {
+        self.portal_ticket_centres()
+            .into_iter()
+            .map(|chunk| plank_ports::StoredPortalTicket {
+                chunk,
+                ticks_left: self.portal_tickets.left.get(&chunk).copied().unwrap_or(0),
+            })
+            .collect()
     }
 
     /// A travel ticket at `pos` (M12 Q2): the chunk a portal journey waits for.
@@ -748,6 +771,29 @@ mod tests {
         );
         assert!(h.chunks.probe(pos));
         assert_eq!(h.chunks.loaded_count(), 0);
+    }
+
+    /// M12 Q3: a stored `portal` ticket comes back with its ticks left, loads its square,
+    /// is saved with what is left and expires when they run out.
+    #[test]
+    fn stored_portal_tickets_come_back() {
+        let mut h = Harness::new();
+        let center = ChunkPos::new(-7, 3);
+        h.chunks.restore_portal_ticket(center, 50);
+        assert_eq!(h.chunks.portal_ticket_left(center), Some(50));
+        assert_eq!(
+            h.chunks.stored_portal_tickets(),
+            vec![plank_ports::StoredPortalTicket {
+                chunk: center,
+                ticks_left: 50
+            }]
+        );
+        h.tick_until_ready(center);
+        assert!(h.ready(ChunkPos::new(-4, 6)));
+        for _ in 0..60 {
+            h.tick();
+        }
+        assert!(h.chunks.stored_portal_tickets().is_empty());
     }
 
     /// M12 Q2: a `portal` ticket loads its 7×7 square, simulates its centre and the ring

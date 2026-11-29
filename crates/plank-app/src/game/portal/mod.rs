@@ -24,8 +24,9 @@
 //!   loaded ([`end::place_end_platform`]); players land one block lower than other entities,
 //!   facing west; out of the end: a player goes to its respawn point (an anchor keeps its
 //!   charge) or the world spawn; another entity to the world spawn's level and column, above its
-//!   motion-blocking (no leaves) height. The credits a player sees on the first exit are not
-//!   shown: the player travels as if it had seen them;
+//!   motion-blocking (no leaves) height. A player that never saw the end credits does not
+//!   start a journey: touching the end portal shows them (`showEndCredits`), and the client's
+//!   respawn request after them moves the player (M12 Q3, `game::player::respawn`);
 //! * end gateway: to its stored exit, or, in the end, to the exit found by the chunk walk of
 //!   [`end`], which builds the island and the return gateway once the chunks it reads are
 //!   loaded; the arrival puts a portal ticket on the arrival block.
@@ -38,8 +39,11 @@
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
 //! keeping its portal cooldown and process), removed from the old level as `CHANGED_DIMENSION`
-//! and added to the new one. Ender pearls only cross end gateways (their owners' bookkeeping
-//! stays in their level).
+//! and added to the new one. Ender pearls cross every portal (M12 Q3); leaving the end
+//! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
+//! and a pearl that travelled gets a portal ticket on its arrival block
+//! (`ThrownEnderpearl.teleport`). Its owner is looked up in every level
+//! (`game::player::pearls`).
 
 mod index;
 
@@ -50,13 +54,15 @@ use plank_game::entity::events::EntityEvent;
 use plank_game::entity::nbt::{Decoded, decode, encode};
 use plank_game::entity::physics::inside::is_type;
 use plank_game::entity::physics::shapes::CollisionContext;
-use plank_game::entity::{EntityRef, RemovalReason, add_fresh_entity, remove_entity};
+use plank_game::entity::projectile::ProjectileKind;
+use plank_game::entity::{EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use plank_game::fire::portal::end;
 use plank_game::fire::portal::forcer::{
     self, CREATE_RADIUS, NETHER_SEARCH_RADIUS, OVERWORLD_SEARCH_RADIUS, Placement, relative,
 };
 use plank_game::fire::portal::process::{
-    PLAYER_DELAY, PortalKind, PortalProcess, handle_portal, set_as_inside_portal, transition_time,
+    PLAYER_DELAY, PortalKind, PortalProcess, handle_portal_holding, set_as_inside_portal,
+    transition_time,
 };
 use plank_game::world::BlockWorld;
 use plank_ports::{ConnectionId, LevelId};
@@ -65,7 +71,7 @@ use plank_world::HeightmapKind;
 use tracing::error;
 
 use super::ServerState;
-use super::player::{AfterTransition, LevelTransition};
+use super::player::{AfterTransition, LevelTransition, Player};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
@@ -130,8 +136,20 @@ enum NetherStage {
     Scan,
     /// Waiting for the chunks around a found portal.
     Found(BlockPos),
-    /// Waiting for the chunks around the scaled position, to build a portal.
-    Create,
+    /// Waiting for the chunks around the scaled position, to build a portal. `loaded` marks
+    /// the chunks within 2 of the scaled position's chunk that the level had loaded when the
+    /// search found no portal ([`create_mask`], vanilla's `hasChunk` at that moment).
+    Create { loaded: u32 },
+}
+
+/// The chunks within 2 of `center` (row by row, as [`square`] walks them) whose bit is set in
+/// `mask`.
+fn chunks_of_mask(center: ChunkPos, mask: u32) -> std::collections::HashSet<ChunkPos> {
+    square(center, 2)
+        .enumerate()
+        .filter(|(bit, _)| mask & (1 << bit) != 0)
+        .map(|(_, pos)| pos)
+        .collect()
 }
 
 /// The progress of an end gateway journey.
@@ -199,7 +217,8 @@ fn containing(pos: Vec3) -> BlockPos {
 
 impl ServerState {
     /// `handlePortal` of the player on `connection`, at the start of its living tick: the
-    /// cooldown counts down and a fired portal starts a journey.
+    /// cooldown counts down (held while the player changes level) and a fired portal starts
+    /// a journey.
     pub(in crate::game) fn handle_player_portal(&mut self, connection: ConnectionId) {
         let rules = self.world.level_state.rules();
         let creative = rules
@@ -213,6 +232,7 @@ impl ServerState {
         };
         let can_use = !player.is_dead();
         let invulnerable = player.is_invulnerable();
+        let changing_level = player.is_changing_level();
         let (cooldown, process) = player.portal_state();
         if process.is_none() && *cooldown <= 0 {
             return;
@@ -220,24 +240,56 @@ impl ServerState {
         let time = process.map_or(0, |p| {
             transition_time(p.kind, Some(invulnerable), creative, default)
         });
-        if let Some(fired) = handle_portal(cooldown, process, can_use, time, PLAYER_DELAY) {
+        if let Some(fired) = handle_portal_holding(
+            cooldown,
+            process,
+            can_use,
+            time,
+            PLAYER_DELAY,
+            changing_level,
+        ) {
             self.start_journey(Traveller::Player(connection), fired);
         }
     }
 
     /// The portal blocks the living tick's contact pass found the player on `connection`
-    /// inside (`setAsInsidePortal`, in call order).
+    /// inside (`setAsInsidePortal`, in call order). In the end, an end portal shows a player
+    /// that never saw them the credits instead (`EndPortalBlock.entityInside`), which takes
+    /// the player out of the level.
     pub(in crate::game) fn mark_player_portals(
         &mut self,
         connection: ConnectionId,
         portals: &[(PortalKind, BlockPos)],
     ) {
+        let in_end = self.world.level == LevelId::END;
+        for &(kind, pos) in portals {
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            if player.body_removed() {
+                // `canUsePortal`: a removed player is not alive.
+                return;
+            }
+            if in_end && kind == PortalKind::End && !player.seen_credits() {
+                self.show_end_credits(connection);
+                continue;
+            }
+            let (cooldown, process) = player.portal_state();
+            set_as_inside_portal(cooldown, process, kind, pos, PLAYER_DELAY);
+        }
+    }
+
+    /// `ServerPlayer.showEndCredits` (M12 Q3): the player leaves its level
+    /// (`removePlayerImmediately`) and, the first time, gets `game_event` 4 (`WIN_GAME`) and
+    /// remembers it saw the credits. It waits outside every level until the client asks to
+    /// respawn (`client_command` `PERFORM_RESPAWN`, `game::player::respawn`).
+    fn show_end_credits(&mut self, connection: ConnectionId) {
+        self.leave_level(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let (cooldown, process) = player.portal_state();
-        for &(kind, pos) in portals {
-            set_as_inside_portal(cooldown, process, kind, pos, PLAYER_DELAY);
+        if !player.won_game() {
+            player.start_credits();
         }
     }
 
@@ -245,6 +297,37 @@ impl ServerState {
     pub(in crate::game) fn entity_portal(&mut self, id: i32, kind: PortalKind, entry: BlockPos) {
         let process = PortalProcess::new(kind, entry);
         self.start_journey(Traveller::Entity(id), process);
+    }
+
+    /// The owner of the stored entity `id` when it is an ender pearl of the level worked on.
+    fn pearl_owner(&self, id: i32) -> Option<u128> {
+        let entity = self.block_changes.context.entities.get(id)?;
+        match &entity.kind {
+            EntityKind::Projectile(projectile)
+                if matches!(projectile.kind, ProjectileKind::EnderPearl(_)) =>
+            {
+                projectile.common.owner
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the traveller drops its place across the portal (`getRelativePortalPosition`'s
+    /// `resetForwardDirectionOfRelativePortalPosition`): living entities (players included),
+    /// boats and minecarts.
+    fn resets_portal_forward(&self, traveller: Traveller) -> bool {
+        let Traveller::Entity(id) = traveller else {
+            return true;
+        };
+        let Some(entity) = self.block_changes.context.entities.get(id) else {
+            return false;
+        };
+        let type_id = entity.base.type_id;
+        let living = plank_game::entity::types::info(type_id).is_some_and(|i| i.living);
+        let vehicle = plank_game::entity::types::type_name(type_id).is_some_and(|name| {
+            name.ends_with("boat") || name.ends_with("raft") || name.ends_with("minecart")
+        });
+        living || vehicle
     }
 
     /// The traveller's position and box in the level worked on.
@@ -273,14 +356,20 @@ impl ServerState {
         if journeys.iter().any(|j| j.traveller == traveller) {
             return;
         }
-        if let Traveller::Entity(id) = traveller {
-            let pearl = self
-                .block_changes
-                .context
-                .entities
-                .get(id)
-                .is_some_and(|e| is_type(e.base.type_id, "minecraft:ender_pearl"));
-            if pearl && fired.kind != PortalKind::Gateway {
+        if let Traveller::Entity(id) = traveller
+            && fired.kind == PortalKind::End
+            && from == LevelId::END
+            && let Some(owner) = self.pearl_owner(id)
+            && let Some(connection) = self.connection_of_uuid(owner)
+        {
+            // `ThrownEnderpearl.canTeleport`: out of the end only for an owner that saw the
+            // credits.
+            let seen = self
+                .players
+                .get(&connection)
+                .or_else(|| self.levels.away.get(&connection))
+                .is_some_and(Player::seen_credits);
+            if !seen {
                 return;
             }
         }
@@ -306,7 +395,11 @@ impl ServerState {
                     OVERWORLD_SEARCH_RADIUS
                 };
                 let view = self.level_blocks();
-                let (axis, offset) = forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
+                let (axis, mut offset) =
+                    forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
+                if self.resets_portal_forward(traveller) {
+                    offset.z = 0.0;
+                }
                 Route::Nether {
                     to,
                     approximate,
@@ -504,7 +597,9 @@ impl ServerState {
             let candidates = self.world.chunks.portals.in_square(approximate, radius);
             *stage = match forcer::find_closest_portal(candidates, approximate, radius) {
                 Some(found) => NetherStage::Found(found),
-                None => NetherStage::Create,
+                None => NetherStage::Create {
+                    loaded: self.create_mask(approximate.chunk()),
+                },
             };
         }
         match *stage {
@@ -531,16 +626,22 @@ impl ServerState {
                     after: AfterTransition::PortalSoundAndTicketAt(found),
                 })
             }
-            NetherStage::Create => {
+            NetherStage::Create { loaded } => {
                 self.world.chunks.add_portal_ticket(approximate.chunk());
                 if !self.chunks_ready(square(approximate.chunk(), 2), false) {
                     return Step::Wait;
                 }
                 let logical = self.world.chunks.dimension().logical_height;
                 let mut view = self.level_blocks();
-                let Some(rectangle) =
-                    forcer::create_portal(&mut view, approximate, axis, CREATE_RADIUS, logical)
-                else {
+                let mut loaded = chunks_of_mask(approximate.chunk(), loaded);
+                let Some(rectangle) = forcer::create_portal(
+                    &mut view,
+                    approximate,
+                    axis,
+                    CREATE_RADIUS,
+                    logical,
+                    &mut loaded,
+                ) else {
                     error!("Unable to create a portal, likely target out of worldborder");
                     return Step::Done;
                 };
@@ -557,6 +658,15 @@ impl ServerState {
             }
             NetherStage::Scan => Step::Wait,
         }
+    }
+
+    /// The chunks within 2 of `center` the level worked on has loaded (`Ready`), as a mask
+    /// ([`chunks_of_mask`]).
+    fn create_mask(&self, center: ChunkPos) -> u32 {
+        square(center, 2)
+            .enumerate()
+            .filter(|(_, pos)| self.world.chunks.is_ready(*pos))
+            .fold(0, |mask, (bit, _)| mask | (1 << bit))
     }
 
     /// An end portal journey into the end, in the end: the platform, then the arrival.
@@ -774,9 +884,18 @@ impl ServerState {
         };
         if arrival.level == from {
             self.in_level(from, false, |state| {
+                let pearl = state
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .is_some_and(|e| is_type(e.base.type_id, "minecraft:ender_pearl"));
                 state.teleport_stored(id, change, arrival.relatives);
                 if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                     state.world.chunks.add_portal_ticket(chunk);
+                }
+                if pearl {
+                    state.pearl_arrival_ticket(id);
                 }
             });
             return;
@@ -805,15 +924,29 @@ impl ServerState {
         let Some(mut copy) = copy else {
             return;
         };
+        let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
         self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
-            copy.base.id = view.context().entity_ids.next();
+            let id = view.context().entity_ids.next();
+            copy.base.id = id;
             add_fresh_entity(&mut view, *copy);
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
+            if pearl {
+                state.pearl_arrival_ticket(id);
+            }
             state.refresh_store_records();
         });
+    }
+
+    /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the
+    /// level worked on arrived at.
+    fn pearl_arrival_ticket(&mut self, id: i32) {
+        if let Some(entity) = self.block_changes.context.entities.get(id) {
+            let chunk = containing(entity.base.pos).chunk();
+            self.world.chunks.add_portal_ticket(chunk);
+        }
     }
 
     /// `teleportSameDimension` of the stored entity `id` in the level worked on: the new

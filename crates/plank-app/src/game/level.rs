@@ -263,6 +263,7 @@ impl LevelState {
     /// The values to save (R54, R76); `default_mode` becomes `level.dat`'s `GameType`.
     pub fn save_request(&self, default_mode: GameMode) -> LevelSave {
         LevelSave {
+            portal_tickets: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
             level: LevelId::OVERWORLD,
@@ -286,6 +287,7 @@ impl LevelState {
     /// stays as stored.
     pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
         LevelSave {
+            portal_tickets: None,
             level,
             game_time: self.game_time,
             clocks: Vec::new(),

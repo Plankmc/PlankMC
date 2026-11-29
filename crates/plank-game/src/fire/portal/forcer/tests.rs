@@ -1,4 +1,6 @@
-use plank_types::{BlockPos, Vec3};
+use std::collections::HashSet;
+
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::*;
 use crate::world::memory::MemoryWorld;
@@ -23,6 +25,13 @@ fn floor_world() -> MemoryWorld {
         }
     }
     world
+}
+
+/// Every chunk around the origin, loaded.
+fn all_loaded() -> HashSet<ChunkPos> {
+    (-3..=3)
+        .flat_map(|x| (-3..=3).map(move |z| ChunkPos::new(x, z)))
+        .collect()
 }
 
 #[test]
@@ -79,7 +88,15 @@ fn rectangles() {
 fn create_portal_on_the_floor() {
     let mut world = floor_world();
     let origin = BlockPos::new(3, -60, 4);
-    let rectangle = create_portal(&mut world, origin, Axis::Z, CREATE_RADIUS, 384).unwrap();
+    let rectangle = create_portal(
+        &mut world,
+        origin,
+        Axis::Z,
+        CREATE_RADIUS,
+        384,
+        &mut all_loaded(),
+    )
+    .unwrap();
     assert_eq!(rectangle.min_corner, origin);
     let obsidian = block("minecraft:obsidian");
     for width in -1..3 {
@@ -92,13 +109,35 @@ fn create_portal_on_the_floor() {
     }
 }
 
+/// M12 Q3: in a level that has none of these chunks loaded (Paper's nether before anyone
+/// arrives), the origin column reads the level's bottom as its height and only loads its
+/// chunk; the next column of the spiral, east, then gets the portal.
+#[test]
+fn create_portal_where_chunks_were_not_loaded() {
+    let mut world = floor_world();
+    let origin = BlockPos::new(0, 40, 0);
+    let mut loaded = HashSet::new();
+    let rectangle =
+        create_portal(&mut world, origin, Axis::X, CREATE_RADIUS, 384, &mut loaded).unwrap();
+    assert_eq!(rectangle.min_corner, BlockPos::new(1, -60, 0));
+    assert!(loaded.contains(&ChunkPos::new(0, 0)));
+}
+
 /// With nowhere to stand the frame floats at the scaled height on a 2 by 3 obsidian floor,
 /// one block behind the scaled position.
 #[test]
 fn create_portal_in_the_air() {
     let mut world = MemoryWorld::new();
     let origin = BlockPos::new(8, 100, 8);
-    let rectangle = create_portal(&mut world, origin, Axis::X, CREATE_RADIUS, 384).unwrap();
+    let rectangle = create_portal(
+        &mut world,
+        origin,
+        Axis::X,
+        CREATE_RADIUS,
+        384,
+        &mut all_loaded(),
+    )
+    .unwrap();
     let corner = BlockPos::new(7, 100, 8);
     assert_eq!(rectangle.min_corner, corner);
     let obsidian = block("minecraft:obsidian");
