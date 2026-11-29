@@ -5,19 +5,6 @@
 //! Modules and owners (design §5): this file, [`control`], [`sensing`], [`targeting`],
 //! [`goal`]'s `mod` and `selector` (GS); the goal library (GL); [`brain`] (BR) and its
 //! behaviors (BH); [`navigation`] and [`random_pos`] (NV); [`path`] (PF, PE).
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    clippy::struct_excessive_bools,
-    reason = "SK stub: GS fills the bodies and drops this allow"
-)]
 
 pub mod brain;
 pub mod control;
@@ -44,6 +31,10 @@ use sensing::Sensing;
 
 /// The AI's snapshot of a living entity (a player or a stored living entity).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity"
+)]
 pub struct LivingFacts {
     /// The entity.
     pub entity: EntityRef,
@@ -284,8 +275,14 @@ pub enum NavRequest {
 }
 
 /// A navigator for goal and behavior tests: records every request, answers what the test
-/// scripted and reports `is_done` as the test sets it.
-#[derive(Debug, Clone, Default)]
+/// scripted and reports `is_done` as the test sets it. `move_to_pos` and `move_to_entity`
+/// answer `accept`; `move_to_path` answers `accept` for a given path; `create_path_*` answer a
+/// clone of `path`; a successful move clears `done`, `stop` sets it.
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent scripted answers"
+)]
 pub struct RecordingNavigator {
     /// The requests so far, in order.
     pub requests: Vec<NavRequest>,
@@ -293,48 +290,113 @@ pub struct RecordingNavigator {
     pub done: bool,
     /// What the `move_to_*` calls answer.
     pub accept: bool,
+    /// What `create_path_*` answer (cloned), and what `path` reports.
+    pub path: Option<Path>,
+    /// What `target_pos` answers.
+    pub target: Option<BlockPos>,
+    /// The last `set_speed_modifier`.
+    pub speed: f64,
+    /// `canFloat`.
+    pub float: bool,
+    /// The last `set_can_open_doors`.
+    pub open_doors: bool,
+    /// The last `set_avoid_sun`.
+    pub avoid_sun: bool,
+    /// What `is_ground` answers (`true` by default).
+    pub ground: bool,
+    /// What `is_stable_destination` answers.
+    pub stable: bool,
+    /// What `walkable_at` answers.
+    pub walkable: bool,
+    /// What `malus` answers for every type.
+    pub malus: f32,
+}
+
+impl Default for RecordingNavigator {
+    /// A ground navigator that refuses every move and is not done, with nothing recorded.
+    fn default() -> Self {
+        Self {
+            requests: Vec::new(),
+            done: false,
+            accept: false,
+            path: None,
+            target: None,
+            speed: 0.0,
+            float: false,
+            open_doors: false,
+            avoid_sun: false,
+            ground: true,
+            stable: false,
+            walkable: false,
+            malus: 0.0,
+        }
+    }
+}
+
+impl RecordingNavigator {
+    /// The default navigator.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A ground navigator that accepts every move.
+    pub fn accepting() -> Self {
+        Self {
+            accept: true,
+            ..Self::new()
+        }
+    }
+
+    /// The answer of a move: `accept`, which also clears `done`.
+    fn moved(&mut self, accepted: bool) -> bool {
+        if accepted {
+            self.done = false;
+        }
+        accepted
+    }
 }
 
 impl Navigator for RecordingNavigator {
-    fn move_to_pos(&mut self, mob: &mut MobCtx<'_>, x: f64, y: f64, z: f64, speed: f64) -> bool {
+    fn move_to_pos(&mut self, _mob: &mut MobCtx<'_>, x: f64, y: f64, z: f64, speed: f64) -> bool {
         self.requests.push(NavRequest::MoveToPos { x, y, z, speed });
-        self.accept
+        self.moved(self.accept)
     }
 
-    fn move_to_entity(&mut self, mob: &mut MobCtx<'_>, target: EntityRef, speed: f64) -> bool {
+    fn move_to_entity(&mut self, _mob: &mut MobCtx<'_>, target: EntityRef, speed: f64) -> bool {
         self.requests
             .push(NavRequest::MoveToEntity { target, speed });
-        self.accept
+        self.moved(self.accept)
     }
 
     fn create_path_to_pos(
         &mut self,
-        mob: &mut MobCtx<'_>,
+        _mob: &mut MobCtx<'_>,
         pos: BlockPos,
         reach: i32,
     ) -> Option<Path> {
         self.requests
             .push(NavRequest::CreatePathToPos { pos, reach });
-        None
+        self.path.clone()
     }
 
     fn create_path_to_entity(
         &mut self,
-        mob: &mut MobCtx<'_>,
+        _mob: &mut MobCtx<'_>,
         target: EntityRef,
         reach: i32,
     ) -> Option<Path> {
         self.requests
             .push(NavRequest::CreatePathToEntity { target, reach });
-        None
+        self.path.clone()
     }
 
-    fn move_to_path(&mut self, mob: &mut MobCtx<'_>, path: Option<Path>, speed: f64) -> bool {
+    fn move_to_path(&mut self, _mob: &mut MobCtx<'_>, path: Option<Path>, speed: f64) -> bool {
         self.requests.push(NavRequest::MoveToPath {
             some: path.is_some(),
             speed,
         });
-        self.accept && path.is_some()
+        let accepted = self.accept && path.is_some();
+        self.moved(accepted)
     }
 
     fn is_done(&self) -> bool {
@@ -343,41 +405,129 @@ impl Navigator for RecordingNavigator {
 
     fn stop(&mut self) {
         self.requests.push(NavRequest::Stop);
+        self.done = true;
     }
 
     fn path(&self) -> Option<&Path> {
-        None
+        self.path.as_ref()
     }
 
     fn target_pos(&self) -> Option<BlockPos> {
-        None
+        self.target
     }
 
-    fn set_speed_modifier(&mut self, speed: f64) {}
+    fn set_speed_modifier(&mut self, speed: f64) {
+        self.speed = speed;
+    }
 
-    fn set_can_float(&mut self, value: bool) {}
+    fn set_can_float(&mut self, value: bool) {
+        self.float = value;
+    }
 
     fn can_float(&self) -> bool {
-        false
+        self.float
     }
 
-    fn set_can_open_doors(&mut self, value: bool) {}
+    fn set_can_open_doors(&mut self, value: bool) {
+        self.open_doors = value;
+    }
 
-    fn set_avoid_sun(&mut self, value: bool) {}
+    fn set_avoid_sun(&mut self, value: bool) {
+        self.avoid_sun = value;
+    }
 
     fn is_ground(&self) -> bool {
-        true
+        self.ground
     }
 
-    fn is_stable_destination(&self, mob: &MobCtx<'_>, pos: BlockPos) -> bool {
-        false
+    fn is_stable_destination(&self, _mob: &MobCtx<'_>, _pos: BlockPos) -> bool {
+        self.stable
     }
 
-    fn walkable_at(&mut self, mob: &MobCtx<'_>, x: i32, y: i32, z: i32) -> bool {
-        false
+    fn walkable_at(&mut self, _mob: &MobCtx<'_>, _x: i32, _y: i32, _z: i32) -> bool {
+        self.walkable
     }
 
-    fn malus(&self, path_type: PathType) -> f32 {
-        0.0
+    fn malus(&self, _path_type: PathType) -> f32 {
+        self.malus
+    }
+}
+
+/// A mob with its own AI parts for goal, control and behavior tests (GS; any AI package may
+/// use it).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use plank_types::Vec3;
+
+    use super::control::{JumpControl, LookControl, MoveControl};
+    use super::sensing::Sensing;
+    use super::{AiCx, RecordingNavigator};
+    use crate::entity::mob::MobCtx;
+    use crate::entity::players::NoPlayers;
+    use crate::world::memory::MemoryWorld;
+
+    /// A level with one mob, a recording navigator and the mob's controls.
+    pub(crate) struct Harness {
+        /// The level.
+        pub world: MemoryWorld,
+        /// The mob's id.
+        pub id: i32,
+        /// The navigator.
+        pub nav: RecordingNavigator,
+        /// The move control.
+        pub moves: MoveControl,
+        /// The look control.
+        pub look: LookControl,
+        /// The jump control.
+        pub jump: JumpControl,
+        /// The sensing.
+        pub sensing: Sensing,
+    }
+
+    impl Harness {
+        /// A mob of type `type_name` at `pos` in an empty level.
+        pub(crate) fn new(type_name: &str, pos: Vec3) -> Self {
+            let mut world = MemoryWorld::new();
+            let id = world.add_mob(type_name, pos);
+            Self {
+                world,
+                id,
+                nav: RecordingNavigator::new(),
+                moves: MoveControl::default(),
+                look: LookControl::default(),
+                jump: JumpControl::default(),
+                sensing: Sensing::default(),
+            }
+        }
+
+        /// Runs `f` with the mob's context.
+        pub(crate) fn run<R>(&mut self, f: impl FnOnce(&mut AiCx<'_, '_>) -> R) -> R {
+            let mut players = NoPlayers;
+            let mut mob = MobCtx {
+                world: &mut self.world,
+                players: &mut players,
+                id: self.id,
+            };
+            let mut cx = AiCx {
+                mob: &mut mob,
+                nav: &mut self.nav,
+                moves: &mut self.moves,
+                look: &mut self.look,
+                jump: &mut self.jump,
+                sensing: &mut self.sensing,
+            };
+            f(&mut cx)
+        }
+
+        /// Runs `f` with the mob's context only.
+        pub(crate) fn mob<R>(&mut self, f: impl FnOnce(&mut MobCtx<'_>) -> R) -> R {
+            let mut players = NoPlayers;
+            let mut mob = MobCtx {
+                world: &mut self.world,
+                players: &mut players,
+                id: self.id,
+            };
+            f(&mut mob)
+        }
     }
 }
