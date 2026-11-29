@@ -26,6 +26,7 @@ fn digger(mode: GameMode, main_hand: &ItemStack) -> Digger<'_> {
     let feet = Vec3::new(0.5, 64.0, 0.5);
     Digger {
         entity_id: ID,
+        uuid: 0x1234,
         mode,
         main_hand,
         conditions: DigConditions::default(),
@@ -613,7 +614,7 @@ fn survival_players_may_not_break_a_container_with_a_pending_loot_table() {
     events(&mut s.world);
     let out = s.act(&d, DigAction::Stop);
     assert!(!out.broke);
-    assert!(out.refused_pending_loot);
+    assert!(out.break_cancelled);
     assert_eq!(
         out.replies,
         [
@@ -681,4 +682,88 @@ fn ice_melts_over_water_unless_silk_touch() {
     let out = s.act(&d, DigAction::Stop);
     assert!(out.broke);
     assert_eq!(s.block(), state("minecraft:water"));
+}
+
+/// ADR 0022: `block.break` asked where Paper fires `BlockBreakEvent`.
+mod hooks {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::hooks::recording::{Answer, Call, RecordingHooks};
+    use crate::hooks::{BlockBreak, BreakChange, HookId, Observed, PlayerRef};
+
+    fn hooked(block: &str) -> (Session, Arc<RecordingHooks>) {
+        let mut s = Session::new(block);
+        let hooks = Arc::new(RecordingHooks::new());
+        s.world.context().hooks = hooks.clone();
+        (s, hooks)
+    }
+
+    const PLAYER: PlayerRef = PlayerRef {
+        entity_id: ID,
+        uuid: 0x1234,
+    };
+
+    #[test]
+    fn allowed_break_is_asked_and_observed() {
+        let (mut s, hooks) = hooked("minecraft:torch");
+        let hand = ItemStack::EMPTY;
+        let out = s.act(&digger(GameMode::Survival, &hand), DigAction::Start);
+        assert!(out.broke);
+        let torch = state("minecraft:torch");
+        assert_eq!(
+            hooks.calls(),
+            [Call::BlockBreak(
+                crate::hooks::Scope::level("minecraft:overworld"),
+                BlockBreak {
+                    player: PLAYER,
+                    pos: POS,
+                    state: torch
+                }
+            )]
+        );
+        assert_eq!(
+            s.world.context().events.observed,
+            [Observed::BlockBroken {
+                player: PLAYER,
+                pos: POS,
+                state: torch
+            }]
+        );
+    }
+
+    #[test]
+    fn cancelled_break_resends_the_block_and_its_entity() {
+        let (mut s, hooks) = hooked("minecraft:torch");
+        hooks.answer(HookId::BlockBreak, Answer::Cancel);
+        let hand = ItemStack::EMPTY;
+        let out = s.act(&digger(GameMode::Survival, &hand), DigAction::Start);
+        assert!(!out.broke);
+        assert!(out.break_cancelled);
+        assert_eq!(
+            out.replies,
+            [
+                DigReply::BlockUpdate(POS),
+                DigReply::AckNowWithBlockEntity(POS)
+            ]
+        );
+        assert_eq!(s.block(), state("minecraft:torch"));
+        assert!(events(&mut s.world).is_empty());
+        assert!(s.world.context().events.observed.is_empty());
+    }
+
+    #[test]
+    fn modified_break_can_drop_nothing() {
+        let (mut s, hooks) = hooked("minecraft:torch");
+        hooks.answer(
+            HookId::BlockBreak,
+            Answer::Break(BreakChange { drop_items: false }),
+        );
+        let hand = ItemStack::EMPTY;
+        let out = s.act(&digger(GameMode::Survival, &hand), DigAction::Start);
+        assert!(out.broke);
+        let events = events(&mut s.world);
+        assert_eq!(level_events(&events), [(2001, Some(ID))]);
+        assert!(spawned(&events).is_empty());
+    }
 }

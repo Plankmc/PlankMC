@@ -1,0 +1,151 @@
+# Plugin hooks catalogue
+
+The hook points of [ADR 0022](adr/0022-plugin-hooks-and-events.md): every Paper event of a
+mechanic Plank has, with its Plank hook id, whether it can be cancelled, what a hook may change,
+and where it is (or will be) asked. The API is `plank_game::hooks` (`GameHooks`, `Decision`,
+`Observed`, `HookId`); the plugin channels are `plank_ports::PluginHost`.
+
+Rules for new mechanics (ADR 0022): add the row in the same package as the mechanic, put the
+hook where Paper fires its event, roll a cancel back to what Paper sends the client, and emit the
+post-event (into the outbox when it happens inside the rules).
+
+Columns: **Cancel** says whether `Decision::Cancel` is honoured; **Modify** is the type of
+`Decision::Modify`; **Post-event** is the `Observed` variant.
+
+## Wired
+
+| Paper event | Hook id | Cancel | Modify | Post-event | Where |
+|---|---|---|---|---|---|
+| `AsyncPlayerPreLoginEvent` | `player.pre_login` | yes | refusal reason | none | `plank-app` `frontend.rs`, `LoginGate::login`, after authentication and before the admin lists |
+| `PlayerJoinEvent` | `player.join` | no | join message (`None`: none) | `Joined` | `game/chat.rs` `announce_join`, before the join message |
+| `PlayerQuitEvent` | `player.quit` | no | left message (`None`: none) | `Quit` | `game/chat.rs` `announce_quit`, before the left message |
+| `AsyncChatEvent` | `player.chat` | yes | message text | `ChatSent` | `game/chat.rs` `handle_chat`, after the secure chat checks, before the log line |
+| `PlayerCommandPreprocessEvent` | `player.command` | yes | command line | `CommandRun` | `game/commands/dispatch.rs` `run_player_command`, before the log line |
+| `BlockBreakEvent` | `block.break` | yes | `BreakChange { drop_items }` | `BlockBroken` | `plank-game` `interaction/dig.rs` `destroy_block`, after the adventure and creative-sword checks |
+| `BlockPlaceEvent`, `BlockMultiPlaceEvent` | `block.place` | yes | none | `BlockPlaced` | `plank-game` `interaction/place.rs` `place_block_item`, on the captured writes before the replay |
+| `PlayerInteractEvent` (`RIGHT_CLICK_BLOCK`, `RIGHT_CLICK_AIR`) | `player.interact` | yes | none | none | `game/interaction/use_item_on.rs` `use_on_block`, `use_item.rs` `handle_use_item` |
+| `EntityDamageEvent` (and its `ByEntity` / `ByBlock` forms) | `entity.damage` | yes | amount of the step | `Damaged` | `plank-game` `living/damage.rs` `deal`, past the damage-cooldown gate |
+| `PlayerDeathEvent` | `player.death` | no (see gaps) | `DeathChange { message, keep_inventory, experience }` | `Died` | `game/player/death.rs` `player_died_from`, before any of the death |
+| `PlayerDropItemEvent` | `player.drop_item` | yes | none | `ItemDropped` | `game/entities/drops.rs` `drop_from_player`, after the swing and the item's motion |
+| `PlayerAttemptPickupItemEvent`, `EntityPickupItemEvent` | `player.pickup_item` | yes | none | `ItemPickedUp` | `game/entities/item.rs` `touch_items`, at the pickup gate |
+| `PlayerRegisterChannelEvent`, `PlayerUnregisterChannelEvent` | (no hook) | no | none | `ChannelRegistered`, `ChannelUnregistered` | `game/channels.rs` |
+
+### What a cancel shows the client (Paper, from its code)
+
+No Paper test plugin runs these cancels yet (ADR 0022); each row is what Paper's code sends,
+and the `RecordingHooks` tests check Plank against it.
+
+| Hook id | Paper after a cancel | Plank |
+|---|---|---|
+| `player.pre_login` | login disconnect with the event's kick message | the same; a plain `Cancel` refuses with an empty reason |
+| `player.chat` | nothing is broadcast or logged | the same |
+| `player.chat` (changed) | the chat goes out with the new text as the unsigned content, the signed body unchanged | the same |
+| `player.command` | nothing runs, nothing is logged; the spam counter still counts the line | the same |
+| `block.break` | the block stays; the acknowledgement resends it and the block entity data follows | `block_update`, then the acknowledgement at once and the block entity data (the D23 path) |
+| `block.place` | every captured state reverted (`revertPlace`: clients, known shape, no drops, no `onPlace`, no block-entity side effects, no POI), the held slot resent (`forceHeldSlot`), the use fails: no sound, no sign editor, the stack kept | the same, then the handler's two `block_update`s |
+| `player.interact` (block) | no use; the whole inventory resent (`updateInventory`); a door's other half and a cake's health are corrected | no use; the whole inventory and the two `block_update`s of the handler (the door half and cake corrections are a gap) |
+| `player.interact` (air) | no use; the whole inventory resent | the same |
+| `entity.damage` | `hurtServer` answers false with nothing changed (no cooldown, no events) | the same |
+| `player.drop_item` | the item is not added; it goes back into the empty hand, onto a similar hand stack when one item was thrown, else wherever it fits; the next broadcast resyncs the slot | the same (the item entity's id is not drawn) |
+| `player.pickup_item` | the item stays on the ground | the same |
+
+## Planned
+
+Ids follow `<subject>.<verb>`. Each row names the point where the hook goes when the next package
+touches the mechanic.
+
+### Connection and players
+
+| Paper event | Hook id | Cancel | Point |
+|---|---|---|---|
+| `PlayerLoginEvent` (bans, whitelist, full) | `player.login` | yes | `admin` `check_login` in the frontend and at join |
+| `PlayerKickEvent` | `player.kick` | yes | `Player::kick` callers |
+| `PaperServerListPingEvent` | `server.list_ping` | yes | `StatusProvider::status` |
+| `PlayerRespawnEvent` | `player.respawn` | no (location changes) | `game/player/respawn.rs` |
+| `PlayerChangedWorldEvent` | `player.changed_world` | no (post-event) | `game/player/dimension.rs` `change_level` |
+| `PlayerTeleportEvent` (commands, ender pearls, end gateways) | `player.teleport` | yes | `/teleport`, pearl and gateway teleports |
+| `PlayerPortalEvent`, `EntityPortalEvent` | `player.portal`, `entity.portal` | yes | `game/portal` |
+| `PlayerMoveEvent` | `player.move` | yes | `game/player/movement.rs` after an accepted move (only forwarded to hosts that subscribe) |
+| `PlayerToggleSneakEvent`, `PlayerToggleSprintEvent`, `PlayerToggleFlightEvent` | `player.toggle_sneak`, `player.toggle_sprint`, `player.toggle_flight` | yes | `tracking` input handling, `handle_player_abilities` |
+| `EntityToggleGlideEvent` | `entity.toggle_glide` | yes | `start_fall_flying` |
+| `PlayerGameModeChangeEvent` | `player.game_mode` | yes | `Player::change_game_mode` callers |
+| `PlayerItemHeldEvent` | `player.item_held` | yes | `set_carried_item` |
+| `PlayerSwapHandItemsEvent` | `player.swap_hands` | yes | the swap action in `inventory::handlers` |
+| `PlayerBedEnterEvent`, `PlayerBedLeaveEvent` | `player.bed_enter`, `player.bed_leave` | enter: yes | bed use, wake-up |
+| `PlayerExpChangeEvent`, `PlayerPickupExperienceEvent` | `player.exp_change`, `player.pickup_experience` | pickup: yes | `game/entities/orb.rs` |
+| `FoodLevelChangeEvent` | `player.food_level` | yes | `plank-game` `living/food` |
+| `PlayerItemConsumeEvent` | `player.consume` | yes | `interaction/consume` finish |
+| `EntityRegainHealthEvent` | `entity.regain_health` | yes | `living/damage.rs` `heal` |
+| `EntityPotionEffectEvent` | `entity.potion_effect` | yes | `living/effects` add and remove |
+| `EntityCombustEvent` | `entity.combust` | yes | fire ticks set from lava, fire, burning arrows |
+| `EntityResurrectEvent` | `entity.resurrect` | yes | `living/damage.rs` `check_totem` |
+| `PlayerItemDamageEvent`, `PlayerItemBreakEvent` | `player.item_damage`, `player.item_break` | damage: yes | `inventory/durability.rs` `hurt_and_break` |
+| `PlayerCommandSendEvent` | `player.command_send` | no (the tree can shrink) | the `commands` packet at join and on op changes |
+| `AsyncTabCompleteEvent` | `player.tab_complete` | yes | `commands/suggest` |
+| `PlayerChannelEvent` / plugin messages | (channels) | n/a | `game/channels.rs` (done) |
+
+### Blocks and the world
+
+| Paper event | Hook id | Cancel | Point |
+|---|---|---|---|
+| `BlockDamageEvent`, `BlockDamageAbortEvent` | `block.damage`, `block.damage_abort` | damage: yes | `interaction/dig.rs` start and abort |
+| `BlockDropItemEvent` | `block.drop_items` | yes | `loot` drops of `destroy_block` |
+| `BlockExpEvent` | `block.exp` | no (amount) | ore experience on break |
+| `BlockCanBuildEvent` | `block.can_build` | no (result) | `place.rs` `can_place` |
+| `SignChangeEvent` | `block.sign_change` | yes | `game/interaction/sign.rs` |
+| `BlockPhysicsEvent` | `block.physics` | yes | `world::updater` neighbour updates (subscribers only) |
+| `BlockFromToEvent` | `block.flow` | yes | `fluids` spread |
+| `BlockRedstoneEvent` | `block.redstone` | no (new current) | `redstone` power changes |
+| `BlockPistonExtendEvent`, `BlockPistonRetractEvent` | `block.piston_extend`, `block.piston_retract` | yes | `piston` move start |
+| `BlockGrowEvent`, `BlockSpreadEvent`, `BlockFormEvent`, `BlockFadeEvent` | `block.grow`, `block.spread`, `block.form`, `block.fade` | yes | `growth`, `environment` (snow, ice, coral, concrete) |
+| `LeavesDecayEvent` | `block.leaves_decay` | yes | `growth` leaves |
+| `MoistureChangeEvent` | `block.moisture` | yes | farmland |
+| `SpongeAbsorbEvent` | `block.sponge_absorb` | yes | `fluids/sponge.rs` |
+| `CauldronLevelChangeEvent` | `block.cauldron_level` | yes | cauldron rules |
+| `StructureGrowEvent`, `BlockFertilizeEvent` | `world.structure_grow`, `block.fertilize` | yes | `interaction/bone_meal.rs`, sapling growth (Paper's tree capture is already ported) |
+| `BlockIgniteEvent`, `BlockBurnEvent` | `block.ignite`, `block.burn` | yes | `fire` |
+| `BlockExplodeEvent`, `EntityExplodeEvent`, `ExplosionPrimeEvent` | `block.explode`, `entity.explode`, `entity.explosion_prime` | yes (block list editable) | `world/explosion.rs` |
+| `TNTPrimeEvent` | `block.tnt_prime` | yes | TNT ignition |
+| `NotePlayEvent` | `block.note_play` | yes | note blocks |
+| `BlockDispenseEvent` | `block.dispense` | yes | dispenser behaviours |
+| `InventoryMoveItemEvent` | `inventory.move_item` | yes | hoppers |
+| `EntityChangeBlockEvent` | `entity.change_block` | yes | falling blocks landing and starting |
+| `EntityInteractEvent`, `PlayerInteractEvent` (`PHYSICAL`) | `entity.interact`, `player.interact_physical` | yes | pressure plates, tripwire, farmland trample |
+| `PlayerBucketFillEvent`, `PlayerBucketEmptyEvent` | `player.bucket_fill`, `player.bucket_empty` | yes | `interaction/bucket.rs` |
+| `WeatherChangeEvent`, `ThunderChangeEvent` | `world.weather`, `world.thunder` | yes | `world_state/weather.rs` |
+| `TimeSkipEvent` | `world.time_skip` | yes | `/time`, sleeping |
+| `ChunkLoadEvent`, `ChunkUnloadEvent` | `chunk.load`, `chunk.unload` | no (post-events) | `game/chunks` |
+| `WorldSaveEvent` | `world.save` | no (post-event) | autosave, `/save-all` |
+
+### Entities, items and menus
+
+| Paper event | Hook id | Cancel | Point |
+|---|---|---|---|
+| `ItemSpawnEvent` | `item.spawn` | yes | `spawn_item` |
+| `ItemMergeEvent` | `item.merge` | yes | `entity/item.rs` merging |
+| `ItemDespawnEvent` | `item.despawn` | yes | item lifetime end |
+| `ProjectileLaunchEvent` | `projectile.launch` | yes | `interaction/shoot` |
+| `ProjectileHitEvent` | `projectile.hit` | yes | `entity/projectile` hit handling |
+| `PlayerPickupArrowEvent` | `player.pickup_arrow` | yes | `projectile/arrow.rs` `player_touch` |
+| `EntityDamageByEntityEvent` (melee) | `entity.damage` | yes | `game/combat` attack, through the same damage hook |
+| `PlayerEggThrowEvent` | `player.egg_throw` | no (hatching) | egg hit (chicks arrive with M11) |
+| `InventoryOpenEvent`, `InventoryCloseEvent` | `inventory.open`, `inventory.close` | open: yes | `game/containers.rs` |
+| `InventoryClickEvent`, `InventoryDragEvent` | `inventory.click`, `inventory.drag` | yes | `menu` clicks |
+| `PrepareItemCraftEvent`, `CraftItemEvent` | `inventory.prepare_craft`, `inventory.craft` | craft: yes | crafting menus |
+| `FurnaceSmeltEvent`, `FurnaceBurnEvent`, `FurnaceExtractEvent` | `block.furnace_smelt`, `block.furnace_burn`, `block.furnace_extract` | smelt, burn: yes | furnace block entities |
+| `BrewEvent`, `BrewingStandFuelEvent` | `block.brew`, `block.brewing_fuel` | yes | brewing stands |
+
+## Gaps of the skeleton
+
+- `player.death` cannot be cancelled (Paper can cancel it and keep the player alive); drops can
+  only be kept or dropped as a whole, not edited item by item.
+- `player.interact` does not resend a door's other half or a cake eater's health after a cancel.
+- `block.place` covers block items on the `ItemStack.useOn` path; buckets, bone meal (Paper's
+  `BlockFertilizeEvent`), tools that transform blocks and placements without capture (lily pads)
+  are planned rows. Reverting does not restore a replaced block entity.
+- `entity.damage` changes the step's amount before armor and absorption; Paper's damage
+  modifiers (armor, resistance, absorption, blocking) are not exposed.
+- `player.drop_item` asks after the item's motion was drawn but before the item entity takes an
+  entity id; Paper's cancelled item had one.
+- Only the level worked on gets hooks a test installs late; production installs them at start
+  for every level.

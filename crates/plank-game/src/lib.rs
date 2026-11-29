@@ -23,6 +23,7 @@
 //! * [`living`], [`attribute`], [`enchant`], [`combat`], [`award`]: living entities, the
 //!   damage pipeline, effects, food and experience; attributes; the enchantment-effect
 //!   evaluator; melee; the statistics and advancements port (M10);
+//! * [`hooks`]: the plugin hooks and post-events (ADR 0022);
 //! * [`util`]: Java hash iteration order and `java.util.Random`.
 //!
 //! Design: `reference/m7-research/M7-M8-DESIGN.md`, decisions D4 and D6-D30;
@@ -44,6 +45,7 @@ pub mod environment;
 pub mod fire;
 pub mod fluids;
 pub mod growth;
+pub mod hooks;
 pub mod interaction;
 pub mod inventory;
 pub mod living;

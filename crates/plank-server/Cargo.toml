@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 plank-types.workspace = true
 plank-data.workspace = true
+plank-game.workspace = true
 plank-ports.workspace = true
 plank-app.workspace = true
 plank-net.workspace = true

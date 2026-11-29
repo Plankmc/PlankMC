@@ -10,7 +10,8 @@
 //!   [`Authenticator`], [`ProxyForwarding`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
 //!   [`WorldStorage`], [`ProfileKeyAuthority`], [`UserCache`], [`AdminListStore`],
-//!   [`ProfileResolver`], [`ServerPropertiesStore`].
+//!   [`ProfileResolver`], [`ServerPropertiesStore`], [`PluginHost`] (plugin channels, ADR
+//!   0022; the game hooks live in the domain).
 //!
 //! Authentication and proxy forwarding stay wire-neutral: [`Authenticator`] and
 //! [`ProxyForwarding`] exchange plain DTOs, and [`ProfileKeyAuthority`] treats keys and
@@ -37,6 +38,7 @@ mod admin;
 mod auth;
 mod entities;
 mod player_data;
+mod plugins;
 mod proxy;
 mod storage;
 #[cfg(any(test, feature = "testing"))]
@@ -56,6 +58,7 @@ pub use player_data::{
     PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, StoredAbilities,
     StoredPlayer,
 };
+pub use plugins::{ChannelHandler, ChannelMessage, NoPlugins, PluginHost};
 pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};
 pub use storage::{
     ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, NullStorage,

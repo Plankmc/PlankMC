@@ -26,6 +26,8 @@ mod end;
 mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+/// Plugin hooks and channels (ADR 0022).
+mod plugins;
 /// Portal travel (M12 Q2).
 mod portal;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
@@ -39,7 +41,19 @@ pub(super) fn test_ports() -> AppPorts {
     AppPorts {
         profile_keys: Arc::new(NoKeys),
         user_cache: Arc::new(EmptyUserCache),
+        hooks: Arc::new(plank_game::hooks::NoHooks),
+        plugins: Arc::new(plank_ports::NoPlugins),
     }
+}
+
+/// Installs `hooks` as the plugin hooks of the application and of the level worked on
+/// (ADR 0022).
+pub(in crate::game) fn install_hooks(
+    state: &mut ServerState,
+    hooks: Arc<dyn plank_game::hooks::GameHooks>,
+) {
+    state.ports.hooks = Arc::clone(&hooks);
+    state.block_changes.context.hooks = hooks;
 }
 
 /// Flat-ish test terrain: empty chunks (the generator itself is not under test).

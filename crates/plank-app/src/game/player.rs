@@ -617,7 +617,12 @@ impl Player {
     /// `op_level` and `commands` (the encoded `commands` packet for that level) are sent where
     /// vanilla's `sendPlayerPermissionLevel` does: right after the held slot (M6 D5).
     /// `world` is the player's level and `levels` every loaded level, in vanilla's order (the
-    /// login's level list, vanilla's `levelKeys`).
+    /// login's level list, vanilla's `levelKeys`). `channels` is the plugin channels'
+    /// `minecraft:register` (ADR 0022), sent right after the login packet when there is one.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the values vanilla's join sequence reads from the server, the level and the player list"
+    )]
     pub fn send_join_sequence(
         &mut self,
         settings: &ServerSettings,
@@ -626,6 +631,7 @@ impl Player {
         op_level: u8,
         commands: &Bytes,
         enforces_secure_chat: bool,
+        channels: Option<&Bytes>,
     ) {
         let level = &world.level_state;
         let dimension_type = synced_registry("minecraft:dimension_type")
@@ -673,6 +679,10 @@ impl Player {
             online_mode: settings.online_mode,
             enforces_secure_chat,
         });
+        // ADR 0022: CraftBukkit's `sendSupportedChannels`, only when a plugin host listens.
+        if let Some(channels) = channels {
+            self.send_bytes(channels);
+        }
         self.send(&ChangeDifficulty {
             difficulty: VarInt(i32::from(level.difficulty().id())),
             locked: level.difficulty_locked(),
@@ -837,7 +847,8 @@ impl Player {
                 let view = self.view_for(settings, self.chunks.view().center);
                 self.apply_view(view);
             }
-            // M9 D30: debug subscriptions are handled by the game state before the player.
+            // M9 D30 and ADR 0022: debug subscriptions and plugin messages are handled by the
+            // game state before the player.
             S::CustomPayload(_) | S::DebugSubscriptionRequest(_) => {}
             // Chat, commands and suggestions are dispatched by the game loop, which owns the
             // player map and ports. Never `Debug`-print the signed packets: they carry

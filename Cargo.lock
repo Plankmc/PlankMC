@@ -1121,6 +1121,7 @@ dependencies = [
  "plank-auth",
  "plank-config",
  "plank-data",
+ "plank-game",
  "plank-net",
  "plank-ports",
  "plank-types",

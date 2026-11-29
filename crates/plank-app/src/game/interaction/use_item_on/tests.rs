@@ -1401,3 +1401,154 @@ fn flint_and_steel_on_tnt_sends_the_spawn_and_sound_before_the_resyncs() {
         "{removal:?}"
     );
 }
+
+/// ADR 0022: `player.interact` and `block.place` through the game loop, with Paper's
+/// client-visible answer to a cancel.
+mod hooks {
+    use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+    use plank_game::hooks::{HookId, Interact, InteractAction, ItemRef};
+    use plank_protocol::packets::play::UseItem;
+
+    use super::super::super::super::tests::install_hooks;
+    use super::*;
+
+    fn hooked(item: &str) -> (Setup, Arc<RecordingHooks>) {
+        let mut setup = setup(item);
+        let hooks = Arc::new(RecordingHooks::new());
+        install_hooks(&mut setup.state, hooks.clone());
+        (setup, hooks)
+    }
+
+    fn all_ids(recorder: &Recorder) -> Vec<i32> {
+        packets(recorder).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Paper's cancelled `BlockPlaceEvent`: the captured block is reverted, the stack kept,
+    /// the held slot resent, and the handler's block updates show the old blocks.
+    #[test]
+    fn cancelled_placement_is_reverted_and_resynced() {
+        let (
+            Setup {
+                mut state,
+                recorder,
+                target,
+                ..
+            },
+            hooks,
+        ) = hooked("stone");
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .change_game_mode(GameMode::Survival);
+        hooks.answer(HookId::BlockPlace, Answer::Cancel);
+        place_on_top(&mut state, target, 1);
+        assert_eq!(state_name(&mut state, up(target)), "minecraft:air");
+        assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let calls = hooks.calls_of(HookId::BlockPlace);
+        let [Call::BlockPlace(_, event)] = calls.as_slice() else {
+            panic!("one block.place call: {calls:?}");
+        };
+        assert_eq!(event.placed, [(up(target), stone)]);
+        assert_eq!(event.against, target);
+        assert!(all_ids(&recorder).contains(&ids::CONTAINER_SET_SLOT));
+        assert_eq!(block_ids(&recorder), [ids::BLOCK_UPDATE, ids::BLOCK_UPDATE]);
+        let updates = sent::<BlockUpdate>(&recorder);
+        assert_eq!((updates[1].pos, updates[1].state), (up(target), VarInt(0)));
+        assert!(hooks.observed().is_empty());
+    }
+
+    /// Paper's cancelled `PlayerInteractEvent` on a block: no use at all, the whole inventory
+    /// resent (`updateInventory`), then the handler's two block updates.
+    #[test]
+    fn cancelled_block_use_runs_nothing() {
+        let (
+            Setup {
+                mut state,
+                recorder,
+                target,
+                ..
+            },
+            hooks,
+        ) = hooked("stone");
+        hooks.answer(HookId::Interact, Answer::Cancel);
+        place_on_top(&mut state, target, 1);
+        assert_eq!(state_name(&mut state, up(target)), "minecraft:air");
+        let uuid = state.players[&1].uuid().as_u128();
+        let entity_id = state.players[&1].entity_id();
+        assert_eq!(
+            hooks.calls_of(HookId::Interact),
+            [Call::Interact(
+                plank_game::hooks::Scope::level("minecraft:overworld"),
+                Interact {
+                    player: plank_game::hooks::PlayerRef { entity_id, uuid },
+                    action: InteractAction::RightClickBlock {
+                        pos: target,
+                        face: 1
+                    },
+                    main_hand: true,
+                    item: Some(ItemRef {
+                        item: "minecraft:stone",
+                        count: 2
+                    }),
+                }
+            )]
+        );
+        assert!(hooks.calls_of(HookId::BlockPlace).is_empty());
+        assert!(all_ids(&recorder).contains(&ids::CONTAINER_SET_CONTENT));
+        assert_eq!(block_ids(&recorder), [ids::BLOCK_UPDATE, ids::BLOCK_UPDATE]);
+    }
+
+    /// `RIGHT_CLICK_AIR`: a cancelled snowball throw spawns nothing and keeps the stack.
+    #[test]
+    fn cancelled_use_in_the_air_throws_nothing() {
+        let (
+            Setup {
+                mut state,
+                recorder,
+                ..
+            },
+            hooks,
+        ) = hooked("snowball");
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .change_game_mode(GameMode::Survival);
+        let throw = |state: &mut ServerState, sequence: i32| {
+            state.handle(
+                Inbound::Packet {
+                    connection: 1,
+                    packet: play::Serverbound::UseItem(UseItem {
+                        hand: InteractionHand::MainHand,
+                        sequence: VarInt(sequence),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    }),
+                },
+                Instant::now(),
+            );
+        };
+        let entities = |state: &ServerState| state.block_changes.context.entities.iter().count();
+        hooks.answer(HookId::Interact, Answer::Cancel);
+        throw(&mut state, 1);
+        assert_eq!(entities(&state), 0);
+        assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+        assert!(all_ids(&recorder).contains(&ids::CONTAINER_SET_CONTENT));
+        assert!(matches!(
+            hooks.calls_of(HookId::Interact).as_slice(),
+            [Call::Interact(
+                _,
+                Interact {
+                    action: InteractAction::RightClickAir,
+                    ..
+                }
+            )]
+        ));
+        hooks.allow(HookId::Interact);
+        throw(&mut state, 2);
+        assert_eq!(entities(&state), 1);
+        assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    }
+}

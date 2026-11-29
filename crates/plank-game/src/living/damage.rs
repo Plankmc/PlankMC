@@ -409,12 +409,25 @@ pub fn hurt(
     if !blocked {
         state.last_damage = Some((source.clone(), game_time));
     }
+    observe_damage(ctx, source, dealt);
     HurtOutcome {
         hurt: !blocked,
         dealt,
         blocked: shield_share,
         died,
     }
+}
+
+/// ADR 0022: the `Damaged` post-event of a hurt that went past the gates.
+fn observe_damage(ctx: &mut dyn LivingCtx, source: &DamageSource, dealt: f32) {
+    let victim = self_ref(ctx);
+    ctx.world()
+        .context()
+        .observe(|| crate::hooks::Observed::Damaged {
+            victim,
+            cause: source.kind.clone(),
+            dealt,
+        });
 }
 
 /// The amounts of a hurt past the gates.
@@ -458,6 +471,25 @@ fn deal(
     }
     let previous = if cooldown { state.last_hurt } else { 0.0 };
     let reduced = amount - previous;
+    // ADR 0022: `entity.damage`, where Paper fires its `EntityDamageEvent` (past the cooldown
+    // gate, before anything of the step is applied); a modified amount replaces this step's.
+    let victim = self_ref(ctx);
+    let world = ctx.world();
+    let context = world.context_ref();
+    let decision = context.hooks.ask(|hooks| {
+        let event = crate::hooks::Damage {
+            victim,
+            cause: source.kind.clone(),
+            causing: source.causing,
+            amount: reduced,
+        };
+        hooks.damage(context.hook_scope(), &event)
+    });
+    let (amount, reduced) = match decision {
+        crate::hooks::Decision::Allow => (amount, reduced),
+        crate::hooks::Decision::Cancel => return None,
+        crate::hooks::Decision::Modify(changed) => (previous + changed, changed),
+    };
     let shield_share = shield::blocked_damage(state, ctx, source, hit.source_position, reduced);
     let helmet_damage = hit
         .helmet
@@ -1992,5 +2024,53 @@ mod tests {
         assert!(ctx.take().is_empty());
         set_health(&mut state, &mut ctx, f32::NAN);
         assert_eq!(state.health, 20.0);
+    }
+
+    /// ADR 0022: `entity.damage` past the cooldown gate; a cancel leaves no trace, a
+    /// modification replaces the step's amount.
+    #[test]
+    fn damage_hook_cancels_and_modifies() {
+        use crate::hooks::recording::{Answer, Call, RecordingHooks};
+        use crate::hooks::{Damage, HookId, Observed, Scope};
+
+        let hooks = Arc::new(RecordingHooks::new());
+        let mut ctx = TestCtx::new();
+        ctx.world.context().hooks = hooks.clone();
+        let generic = DamageSource::of("minecraft:generic");
+
+        let (outcome, state, _) = fresh(&mut ctx, &generic, 4.0);
+        assert!(outcome.hurt);
+        assert_eq!(state.health, 16.0);
+        assert_eq!(
+            hooks.calls(),
+            [Call::Damage(
+                Scope::level("minecraft:overworld"),
+                Damage {
+                    victim: EntityRef::Player(VICTIM),
+                    cause: "minecraft:generic".to_owned(),
+                    causing: None,
+                    amount: 4.0,
+                }
+            )]
+        );
+        assert_eq!(
+            std::mem::take(&mut ctx.world.context().events.observed),
+            [Observed::Damaged {
+                victim: EntityRef::Player(VICTIM),
+                cause: "minecraft:generic".to_owned(),
+                dealt: 4.0,
+            }]
+        );
+
+        hooks.answer(HookId::Damage, Answer::Cancel);
+        assert!(refused(&mut ctx, &generic));
+        assert!(ctx.world.context().events.observed.is_empty());
+
+        hooks.answer(HookId::Damage, Answer::Amount(1.5));
+        let (outcome, state, _) = fresh(&mut ctx, &generic, 4.0);
+        assert!(outcome.hurt);
+        assert_eq!(outcome.dealt, 1.5);
+        assert_eq!(state.health, 18.5);
+        assert_eq!(state.last_hurt, 1.5);
     }
 }

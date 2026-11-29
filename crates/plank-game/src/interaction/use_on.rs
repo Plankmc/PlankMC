@@ -46,7 +46,7 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_types::{BlockPos, GameMode};
 
 use super::clip::{self, ClipFluid};
-use super::place::{Placed, place_block_item};
+use super::place::{Placed, REVERT_PLACE_FLAGS, place_block_item};
 use super::place_context::{Hand, Hit, PlaceContext, Placer};
 use super::rules::{SpawnProtection, within_world_border};
 use crate::block_entity::{campfire, jukebox, lectern};
@@ -779,10 +779,6 @@ pub fn use_item_with(
     place_on_water(world, context, hand, stack, item_use)
 }
 
-/// The flags of Paper's `CraftBlockState.revertPlace`: clients, known shape, no drops, no
-/// `onPlace`, no block-entity side effects.
-const REVERT_PLACE_FLAGS: UpdateFlags = UpdateFlags(818);
-
 /// `PlaceOnWaterBlockItem.use`: the ray trace with `SOURCE_ONLY` (a miss counts as aimed at
 /// the cell where the ray ended), moved up one block, then `BlockItem.useOn` there without
 /// capture and without a place sound (Paper plays it only from `ItemStack.useOn`'s replay).
@@ -1005,6 +1001,77 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// ADR 0022: `block.place` sees the captured door halves; a cancel reverts both, keeps
+    /// the stack, resyncs the held slot and plays no sound.
+    #[test]
+    fn place_hook_sees_the_capture_and_cancel_reverts_it() {
+        use std::sync::Arc;
+
+        use crate::hooks::recording::{Answer, Call, RecordingHooks};
+        use crate::hooks::{HookId, Observed};
+
+        let who = looking_down(GameMode::Survival, 3.5, 0.5);
+        let place = |hooks: &Arc<RecordingHooks>| {
+            let mut world = MemoryWorld::new();
+            world.put(p(0, -1, 0), s("stone"));
+            world.context().hooks = hooks.clone();
+            let mut stack = item("minecraft:oak_door", 2);
+            let outcome = with_context(&who, |context| {
+                use_item_on(
+                    &mut world,
+                    context,
+                    Hand::Main,
+                    &mut stack,
+                    &ItemStack::EMPTY,
+                    top(p(0, -1, 0)),
+                )
+            });
+            (world, stack, outcome)
+        };
+
+        let hooks = Arc::new(RecordingHooks::new());
+        let (mut world, stack, outcome) = place(&hooks);
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        let (lower, upper) = (world.state(p(0, 0, 0)), world.state(p(0, 1, 0)));
+        assert_ne!(lower, 0);
+        assert_ne!(upper, 0);
+        let calls = hooks.calls_of(HookId::BlockPlace);
+        let [Call::BlockPlace(_, event)] = calls.as_slice() else {
+            panic!("one block.place call: {calls:?}");
+        };
+        assert_eq!(event.player, who.player());
+        assert_eq!(event.against, p(0, -1, 0));
+        assert!(event.main_hand);
+        assert_eq!(event.placed.len(), 2);
+        assert!(event.placed.contains(&(p(0, 0, 0), lower)));
+        assert!(event.placed.iter().any(|&(pos, state)| pos == p(0, 1, 0)
+            && crate::blocks::families::state::same_block(state, upper)));
+        assert!(matches!(
+            world.context().events.observed.as_slice(),
+            [Observed::BlockPlaced { placed, .. }] if placed.len() == 2
+        ));
+
+        let hooks = Arc::new(RecordingHooks::new());
+        hooks.answer(HookId::BlockPlace, Answer::Cancel);
+        let (mut world, stack, outcome) = place(&hooks);
+        assert_eq!(
+            outcome,
+            UseOutcome {
+                result: InteractionResult::Fail,
+                replies: vec![UseReply::ResyncHeldSlot {
+                    hand: Hand::Main,
+                    all: false
+                }],
+            }
+        );
+        assert_eq!(stack.count(), 2);
+        assert_eq!(world.state(p(0, 0, 0)), 0);
+        assert_eq!(world.state(p(0, 1, 0)), 0);
+        assert!(sounds(&world).is_empty());
+        assert!(world.context().events.observed.is_empty());
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub(crate) struct Levels {
 
 impl ServerState {
     /// Loads `world` beside the levels already loaded. Its rules' context shares the entity
-    /// id allocator and the gameplay features with the others; its randoms are seeded from
+    /// id allocator, the gameplay features and the plugin hooks with the others; its randoms are seeded from
     /// the clock, like vanilla's.
     pub(crate) fn add_level(&mut self, world: World) {
         let level = world.level;
@@ -74,6 +74,7 @@ impl ServerState {
         let shared = &self.block_changes.context;
         changes.context.entity_ids = shared.entity_ids.clone();
         changes.context.features = std::sync::Arc::clone(&shared.features);
+        changes.context.hooks = std::sync::Arc::clone(&shared.hooks);
         self.levels.parked.insert(
             level,
             ParkedLevel {
