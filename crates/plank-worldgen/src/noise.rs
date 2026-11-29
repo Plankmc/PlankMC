@@ -556,6 +556,10 @@ pub struct NormalNoise {
     octaves: Vec<OctaveInfo>,
     normalization_factor: f64,
     target_amplitude: f64,
+    base_amplitude: f64,
+    base_octave: i32,
+    octave_count: i32,
+    amplitude_modifiers: Vec<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -605,6 +609,10 @@ impl NormalNoise {
             octaves,
             normalization_factor,
             target_amplitude,
+            base_amplitude,
+            base_octave,
+            octave_count,
+            amplitude_modifiers: amplitude_modifiers.to_vec(),
         }
     }
 
@@ -653,6 +661,77 @@ impl NormalNoise {
         }
         NoiseStack::new(layers)
     }
+}
+
+impl NormalNoise {
+    /// `createForLegacyNetherBiome(random)`: the pre-1.18 layout the nether's temperature and
+    /// vegetation noises keep. Two legacy perlin stacks drawn in turn from one legacy random,
+    /// the second sampled at `INPUT_FACTOR` times the frequency, both scaled by the
+    /// normalization factor times the base amplitude.
+    pub fn create_for_legacy_nether_biome(&self, random: &mut Random) -> NoiseStack {
+        let amplitudes = if self.amplitude_modifiers.is_empty() {
+            vec![1.0; usize::try_from(self.octave_count).unwrap_or_default()]
+        } else {
+            self.amplitude_modifiers.clone()
+        };
+        let first = legacy_nether_fbm(random, self.base_octave, &amplitudes);
+        let second = legacy_nether_fbm(random, self.base_octave, &amplitudes);
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+        let value_factor = (self.normalization_factor * self.base_amplitude) as f32;
+        let mut layers = Vec::with_capacity(first.len() + second.len());
+        for (frequency_factor, stack) in [(1.0, first), (INPUT_FACTOR, second)] {
+            for (noise, frequency, amplitude) in stack {
+                layers.push((
+                    Box::new(noise) as Box<dyn Noise>,
+                    frequency * frequency_factor,
+                    amplitude * value_factor,
+                ));
+            }
+        }
+        NoiseStack::new(layers)
+    }
+}
+
+/// The perlin draws of one legacy nether fbm (`LegacyFbmInitializer`): the octave of
+/// frequency 1 is drawn first (and dropped when it is outside the octave list), then the
+/// octaves below it from the highest frequency down. An octave with a zero amplitude, or one
+/// above the list, still consumes the 262 draws of a perlin noise. Returns the layers lowest
+/// frequency first as `(noise, frequency, amplitude)`.
+fn legacy_nether_fbm(
+    random: &mut Random,
+    first_octave: i32,
+    amplitudes: &[f64],
+) -> Vec<(PerlinNoise, f64, f32)> {
+    let octaves = i32::try_from(amplitudes.len()).unwrap_or_default();
+    let zero_octave_index = -first_octave;
+    let amplitude = |index: i32| amplitudes[usize::try_from(index).unwrap_or_default()];
+    let mut levels: Vec<Option<PerlinNoise>> = (0..octaves).map(|_| None).collect();
+    let zero_octave = PerlinNoise::new(random);
+    if (0..octaves).contains(&zero_octave_index) && amplitude(zero_octave_index) != 0.0 {
+        levels[usize::try_from(zero_octave_index).unwrap_or_default()] = Some(zero_octave);
+    }
+    for index in (0..zero_octave_index).rev() {
+        if index < octaves && amplitude(index) != 0.0 {
+            levels[usize::try_from(index).unwrap_or_default()] = Some(PerlinNoise::new(random));
+        } else {
+            for _ in 0..262 {
+                random.next_int();
+            }
+        }
+    }
+    let mut factor = 2.0f64.powi(-zero_octave_index);
+    let mut value_factor = 2.0f64.powi(octaves - 1) / (2.0f64.powi(octaves) - 1.0);
+    let mut layers = Vec::new();
+    for (index, level) in levels.into_iter().enumerate() {
+        if let Some(noise) = level {
+            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+            let amplitude = (value_factor * amplitudes[index]) as f32;
+            layers.push((noise, factor, amplitude));
+        }
+        factor *= 2.0;
+        value_factor /= 2.0;
+    }
+    layers
 }
 
 /// `buildOctaves`: the octave list from the parameters, skipping zero-amplitude octaves.
