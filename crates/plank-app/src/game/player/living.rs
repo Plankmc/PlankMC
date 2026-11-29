@@ -1020,9 +1020,13 @@ impl ServerState {
             seed: self.block_changes.next_seed(),
         };
         let range = 16.0 * f64::from(volume.max(1.0));
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut targets: Vec<ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(id, _)| Some(**id) != except)
             .filter(|(_, p)| p.pos().distance_squared(pos) < range * range)
             .map(|(id, _)| *id)

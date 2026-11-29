@@ -147,17 +147,11 @@ impl ServerState {
             },
         });
         if show_messages {
-            let chat = SystemChat {
+            // M12: to every player of every level, as vanilla's player list does.
+            self.send_to_everyone(&SystemChat {
                 content: message,
                 overlay: false,
-            };
-            let mut everyone: Vec<ConnectionId> = self.players.keys().copied().collect();
-            everyone.sort_unstable();
-            for other in everyone {
-                if let Some(other) = self.players.get_mut(&other) {
-                    other.send(&chat);
-                }
-            }
+            });
         }
         // 5. The experience orbs.
         let level = self
@@ -201,10 +195,7 @@ impl ServerState {
             pos.z.floor() as i32,
         );
         player.living.respawn.set_last_death(block);
-        player.last_death = Some((
-            plank_game::living::respawn::OVERWORLD.to_owned(),
-            [block.x, block.y, block.z],
-        ));
+        player.last_death = Some((self.world.name().to_owned(), [block.x, block.y, block.z]));
         player.movement.mark_unloaded_after_death();
         player.loaded = false;
     }

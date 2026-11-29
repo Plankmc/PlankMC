@@ -305,9 +305,13 @@ impl ServerState {
         };
         let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
         let range = LEVEL_EVENT_RANGE * LEVEL_EVENT_RANGE;
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut targets: Vec<ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(_, p)| p.pos().distance_squared(at) < range)
             .map(|(id, _)| *id)
             .collect();
@@ -719,9 +723,13 @@ impl ServerState {
             return;
         };
         let at = Vec3::new(packet.x, packet.y, packet.z);
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut targets: Vec<ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(_, p)| p.pos().distance_squared(at) < PARTICLE_RANGE * PARTICLE_RANGE)
             .map(|(id, _)| *id)
             .collect();

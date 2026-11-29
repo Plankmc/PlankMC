@@ -1,9 +1,10 @@
-//! A loaded world: its dimension, generator, running level state and chunk lifecycle.
+//! A loaded level: its dimension, generator, chunk lifecycle and the server's level data.
 
 use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
+use uuid::Uuid;
 
 use super::chunks::ChunkManager;
 use super::level::LevelState;
@@ -22,9 +23,16 @@ pub(crate) struct World {
     pub generator: Arc<dyn ChunkGenerator>,
     /// The loaded chunks and their lifecycle.
     pub chunks: ChunkManager,
+    /// The level's world UUID (Paper's `paper/metadata`), stamped on the players saved in it.
+    pub uuid: Option<Uuid>,
     /// The level values the game changes while it runs (game time, clocks) and the stored
     /// ones it reads (seed, spawn, difficulty). Built from the opened [`WorldInfo`] and saved
     /// back through [`LevelState::save_request`], so the opened info is not kept.
+    ///
+    /// These are the server's (the overworld's) values: like vanilla's `DerivedLevelData`,
+    /// the other levels share the overworld's time, weather, rules and difficulty. Only the
+    /// level the game is working on holds the live state; it moves with that level
+    /// ([`super::levels`]), so a level waiting its turn holds a stale copy nobody reads.
     pub level_state: LevelState,
     /// The server's tick rate state as of the last change or tick start (kept by the server
     /// state, which owns the manager): the join sequence sends it and movement validation
@@ -40,18 +48,38 @@ impl World {
         view_distance: u8,
         tuning: &StorageTuning,
     ) -> Self {
-        let dimension = dimension_type("minecraft:overworld")
-            .unwrap_or_else(|| panic!("generated data has no minecraft:overworld dimension type"));
-        Self {
-            dimension_name: "minecraft:overworld",
+        Self::new(LevelId::OVERWORLD, info, generator, view_distance, tuning)
+            .unwrap_or_else(|| panic!("generated data has no minecraft:overworld dimension type"))
+    }
+
+    /// The vanilla level `level` of the world described by `info`; `None` for an id that
+    /// names no vanilla level or whose dimension type the generated data lacks.
+    pub fn new(
+        level: LevelId,
+        info: &WorldInfo,
+        generator: Arc<dyn ChunkGenerator>,
+        view_distance: u8,
+        tuning: &StorageTuning,
+    ) -> Option<Self> {
+        let dimension_name = level.name()?;
+        let dimension = dimension_type(dimension_name)?;
+        Some(Self {
+            dimension_name,
             level_name: info.level_name.clone(),
-            level: LevelId::OVERWORLD,
+            level,
             dimension,
             generator,
-            chunks: ChunkManager::new(LevelId::OVERWORLD, dimension, view_distance, tuning),
+            chunks: ChunkManager::new(level, dimension, view_distance, tuning),
+            uuid: info.world_uuid_of(level),
             level_state: LevelState::new(info),
             ticking: TickingView::default(),
-        }
+        })
+    }
+
+    /// Whether nothing can happen in the level this tick: no loaded chunk (so no block, block
+    /// entity or entity to tick) and no player in it.
+    pub fn is_idle(&self, players_here: bool) -> bool {
+        !players_here && self.chunks.loaded_count() == 0
     }
 
     /// The dimension (level) identifier.

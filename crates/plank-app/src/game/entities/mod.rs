@@ -961,9 +961,13 @@ impl ServerState {
     /// `PlayerList.broadcast(except, x, y, z, range, ...)`: every player but `except` (an
     /// entity id) strictly within `range` of `at`, in connection order.
     fn broadcast_near(&mut self, except: Option<i32>, at: Vec3, range: f64, packet: &Bytes) {
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut ids: Vec<plank_ports::ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(_, p)| Some(p.entity_id()) != except)
             .filter(|(_, p)| p.pos().distance_squared(at) < range * range)
             .map(|(id, _)| *id)

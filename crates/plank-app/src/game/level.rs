@@ -22,7 +22,6 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
-use uuid::Uuid;
 
 use super::world_state::game_rules::GameRules;
 use super::world_state::timelines;
@@ -180,7 +179,6 @@ pub(crate) struct LevelState {
     difficulty: Difficulty,
     difficulty_locked: bool,
     hardcore: bool,
-    world_uuid: Option<Uuid>,
 }
 
 impl LevelState {
@@ -219,7 +217,6 @@ impl LevelState {
             difficulty: info.difficulty,
             difficulty_locked: info.difficulty_locked,
             hardcore: info.hardcore,
-            world_uuid: info.world_uuid,
         }
     }
 
@@ -266,7 +263,8 @@ impl LevelState {
     /// The values to save (R54, R76); `default_mode` becomes `level.dat`'s `GameType`.
     pub fn save_request(&self, default_mode: GameMode) -> LevelSave {
         LevelSave {
-            // Plank runs only the overworld so far (D1).
+            // The overworld holds the server's level data (M12: `derived_save_request` for
+            // the other levels).
             level: LevelId::OVERWORLD,
             game_time: self.game_time,
             clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),
@@ -278,6 +276,26 @@ impl LevelState {
                 locked: self.difficulty_locked,
             }),
             spawn: Some(self.spawn),
+        }
+    }
+
+    /// The values a level other than the overworld saves (M12): vanilla's `DerivedLevelData`
+    /// shares the overworld's, so only what Paper keeps per level goes to storage (the game
+    /// time and the difficulty settings in the level's `level_overrides`); everything else
+    /// stays as stored.
+    pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
+        LevelSave {
+            level,
+            game_time: self.game_time,
+            clocks: Vec::new(),
+            default_game_mode: default_mode,
+            game_rules: None,
+            weather: None,
+            difficulty: Some(DifficultySetting {
+                difficulty: self.difficulty,
+                locked: self.difficulty_locked,
+            }),
+            spawn: None,
         }
     }
 
@@ -294,11 +312,6 @@ impl LevelState {
     /// The world spawn.
     pub fn spawn(&self) -> SpawnPoint {
         self.spawn
-    }
-
-    /// The overworld UUID, if known.
-    pub fn world_uuid(&self) -> Option<Uuid> {
-        self.world_uuid
     }
 
     /// The world difficulty.
@@ -562,14 +575,12 @@ mod tests {
     #[test]
     fn new_takes_world_values_and_registry_clocks() {
         let mut world = info(vec![clock("minecraft:the_end", 5, 0.0, 1.0, false)], true);
-        world.world_uuid = Some(Uuid::from_u128(7));
         world.difficulty_locked = true;
         world.hardcore = true;
         let state = LevelState::new(&world);
         assert_eq!(state.seed(), 1234);
         assert_eq!(state.game_time(), 100);
         assert_eq!(state.spawn(), world.spawn);
-        assert_eq!(state.world_uuid(), Some(Uuid::from_u128(7)));
         assert_eq!(state.difficulty(), Difficulty::Hard);
         assert!(state.difficulty_locked());
         assert!(state.hardcore());

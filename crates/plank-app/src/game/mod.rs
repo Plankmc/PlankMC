@@ -27,6 +27,7 @@ mod interaction;
 mod inventory;
 mod level;
 mod level_tick;
+mod levels;
 pub mod light;
 mod player;
 mod player_data;
@@ -50,8 +51,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
-    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, Outbound, PlayerLoadRequest,
-    PlayerLoadResult, WorldStorage,
+    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, Outbound,
+    PlayerLoadRequest, PlayerLoadResult, WorldStorage,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -170,16 +171,9 @@ impl GameLoop {
         io_sink: &Arc<dyn IoCompletionSink>,
         ports: AppPorts,
     ) -> Self {
-        let generator = Arc::clone(&world.generator);
         let mut state = ServerState::with_admin(settings, shared, world, admin, ports);
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
-        if generator.offload() {
-            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-            state
-                .world
-                .chunks
-                .offload_generation(&generator, io_sink, (cpus / 2).clamp(1, 4));
-        }
+        state.offload_generation(io_sink);
         Self { state, inbox }
     }
 
@@ -266,7 +260,11 @@ struct PendingJoin {
 pub(crate) struct ServerState {
     settings: Arc<ServerSettings>,
     shared: Arc<SharedState>,
+    /// The level the game is working on: the overworld, except while a tick phase or a
+    /// player's packet runs in another level (`levels`, M12).
     world: World,
+    /// The other loaded levels, and the players set aside while the game works on one level.
+    levels: levels::Levels,
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache).
     ports: AppPorts,
@@ -337,17 +335,19 @@ impl ServerState {
         let WorldSetup {
             info,
             generator,
+            other_levels,
             storage,
             features,
         } = setup;
-        let tuning = &settings.storage;
+        let tuning = settings.storage;
         let world_seed = info.seed;
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
-        let mut world = World::overworld(&info, generator, settings.view_distance, tuning);
+        let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
-        Self {
+        let mut state = Self {
             world,
+            levels: levels::Levels::default(),
             player_saves: PlayerSaveSchedule::new(
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
@@ -384,6 +384,39 @@ impl ServerState {
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
+        };
+        // M12: the other levels the world stores, in vanilla's order.
+        for (level, generator) in other_levels {
+            if level == LevelId::OVERWORLD || info.generator_of(level).is_none() {
+                warn!("Ignoring a generator for level {level:?}, which the world does not store");
+                continue;
+            }
+            let view_distance = state.settings.view_distance;
+            let Some(mut world) = World::new(level, &info, generator, view_distance, &tuning)
+            else {
+                warn!("Level {level:?} has no dimension type; it is not loaded");
+                continue;
+            };
+            world.chunks.set_light_settings(state.settings.light);
+            state.add_level(world);
+        }
+        state
+    }
+
+    /// Starts the generation workers (ADR 0004) when a level's generator is slow
+    /// ([`plank_ports::ChunkGenerator::offload`]): one pool for every level, each level with
+    /// its own queue (`chunks::generation`).
+    fn offload_generation(&mut self, io_sink: &Arc<dyn IoCompletionSink>) {
+        let mut worlds = self.worlds_mut();
+        worlds.retain(|world| world.generator.offload());
+        if worlds.is_empty() {
+            return;
+        }
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let pool = chunks::GenerationPool::new(io_sink, (cpus / 2).clamp(1, 4));
+        for world in worlds {
+            let queue = pool.queue(&world.generator);
+            world.chunks.offload_generation(queue);
         }
     }
 
@@ -415,13 +448,46 @@ impl ServerState {
         }
     }
 
-    /// Dispatches a play packet. Chat reaches every player (and needs the auth ports), so it is
-    /// handled here (`game::chat`); everything else goes to the sender's [`Player`].
+    /// Dispatches a play packet in the sender's level (M12, `levels`): chat in no level,
+    /// commands in the player's level with every player visible (selectors), movement and the
+    /// connection's own packets in the player's level, and every other packet (it touches the
+    /// level's blocks, entities or menus) with the other levels' players set aside.
+    fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
+        use play::Serverbound as S;
+        let Some(level) = self.player_level(connection) else {
+            self.handle_packet_in_level(connection, packet);
+            return;
+        };
+        let park = match &packet {
+            S::Chat(_) | S::ChatAck(_) | S::ChatSessionUpdate(_) => {
+                self.handle_packet_in_level(connection, packet);
+                return;
+            }
+            S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_)
+            | S::AcceptTeleportation(_)
+            | S::MovePlayerPos(_)
+            | S::MovePlayerPosRot(_)
+            | S::MovePlayerRot(_)
+            | S::MovePlayerStatusOnly(_)
+            | S::ClientTickEnd(_)
+            | S::KeepAlive(_) => false,
+            _ => true,
+        };
+        self.in_level(level, park, |state| {
+            state.handle_packet_in_level(connection, packet);
+        });
+    }
+
+    /// Dispatches a play packet in the level worked on. Chat reaches every player (and needs
+    /// the auth ports), so it is handled here (`game::chat`); everything else goes to the
+    /// sender's [`Player`].
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per packet family, each a few lines"
     )]
-    fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
+    fn handle_packet_in_level(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
         // A kick only closes the writer; the adapter's reader can keep delivering packets until
         // EOF or its read timeout. Never let a kicked connection drive chat, relay, caches or
@@ -548,29 +614,34 @@ impl ServerState {
     /// Dispatches a storage completion. Failures were already logged by the adapter, so
     /// nothing is logged again here.
     fn complete(&mut self, completion: IoCompletion, now: Instant) {
+        // M12: chunk completions go to their level, worked on or not.
+        let now_tick = self.tick_count;
         match completion {
             IoCompletion::ChunkLoaded {
                 key,
                 result,
                 entities,
-            } if key.level == self.world.level => {
-                self.world.chunks.on_loaded_with_entities(
-                    key.pos,
-                    result,
-                    entities,
-                    self.tick_count,
-                );
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world
+                        .chunks
+                        .on_loaded_with_entities(key.pos, result, entities, now_tick);
+                }
             }
-            IoCompletion::ChunkGenerated { key, chunk } if key.level == self.world.level => {
-                self.world
-                    .chunks
-                    .on_generated(key.pos, chunk, self.tick_count);
+            IoCompletion::ChunkGenerated { key, chunk } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_generated(key.pos, chunk, now_tick);
+                }
             }
-            IoCompletion::EntitySaveFailed { key, error } if key.level == self.world.level => {
-                self.world.chunks.on_entity_save_failed(key.pos, &error);
+            IoCompletion::EntitySaveFailed { key, error } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_entity_save_failed(key.pos, &error);
+                }
             }
-            IoCompletion::ChunkSaveFailed { key, error } if key.level == self.world.level => {
-                self.world.chunks.on_save_failed(key.pos, &error);
+            IoCompletion::ChunkSaveFailed { key, error } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_save_failed(key.pos, &error);
+                }
             }
             IoCompletion::PlayerLoaded {
                 uuid,
@@ -695,10 +766,14 @@ impl ServerState {
         };
         self.pending_by_conn.remove(&pending.request.connection);
 
-        let level = &self.world.level_state;
+        let levels = self
+            .level_ids()
+            .into_iter()
+            .map(|level| (level, self.world_uuid_of(level)))
+            .collect();
         let ctx = SpawnContext {
-            spawn: level.spawn(),
-            world_uuid: level.world_uuid(),
+            spawn: self.world.level_state.spawn(),
+            levels,
             default_mode: self.settings.game_mode,
             name: pending.request.profile.name.clone(),
         };
@@ -733,9 +808,25 @@ impl ServerState {
         }
     }
 
-    /// Puts a player whose data resolved into the game: join sequence, join message and tab
-    /// list (Paper's order, D12), chunk tickets and the rolling save timer.
+    /// Puts a player whose data resolved into the game, in their level: join sequence, join
+    /// message and tab list (Paper's order, D12), chunk tickets and the rolling save timer.
     fn place_player(
+        &mut self,
+        request: JoinRequest,
+        mut spawn: player_data::PlayerSpawn,
+        now: Instant,
+        previous_name: Option<&str>,
+    ) {
+        if !self.has_level(spawn.level) {
+            spawn.level = LevelId::OVERWORLD;
+        }
+        self.in_level(spawn.level, false, |state| {
+            state.place_player_in_level(request, spawn, now, previous_name);
+        });
+    }
+
+    /// [`Self::place_player`] once the game works on the player's level.
+    fn place_player_in_level(
         &mut self,
         request: JoinRequest,
         spawn: player_data::PlayerSpawn,
@@ -753,9 +844,11 @@ impl ServerState {
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
+        let levels = self.level_ids();
         player.send_join_sequence(
             &self.settings,
             &self.world,
+            &levels,
             op_level,
             &tree,
             enforces_secure_chat,
@@ -810,6 +903,22 @@ impl ServerState {
             }
             return;
         }
+        // M12: the quit runs in the player's level (their chunk tickets and pearls are there).
+        let Some(level) = self.player_level(connection) else {
+            return;
+        };
+        if self
+            .in_level(level, false, |state| {
+                state.remove_placed(connection, reason);
+            })
+            .is_none()
+        {
+            warn!("Connection {connection} left while another level was being ticked");
+        }
+    }
+
+    /// The quit path of a placed player, once the game works on the player's level.
+    fn remove_placed(&mut self, connection: ConnectionId, reason: &str) {
         // M10b (B22): the player's pearls are taken for the save, then leave the level
         // (their `remove_entities` before the player's).
         self.save_pearls(connection);
@@ -825,11 +934,7 @@ impl ServerState {
         containers::player_left(self, connection, &mut player);
         let events = &mut self.block_changes.context.events;
         inventory::before_quit_save(events, &mut player);
-        save_player(
-            self.storage.as_ref(),
-            self.world.level_state.world_uuid(),
-            &player,
-        );
+        save_player(self.storage.as_ref(), self.world.uuid, &player);
         inventory::after_quit_save(&mut self.block_changes.context.events, &mut player);
         self.player_saves.left(connection);
         self.world.chunks.remove_player(connection, self.tick_count);
@@ -858,6 +963,10 @@ impl ServerState {
     /// One tick, in the order of §4.2 with M9's phases (design D7; `level_tick`) and M10's
     /// (design D8, D47): 6a″ entity trackers, the 6b entity phase with drain 2b, the Spigot TNT
     /// counter reset after 6b′ and the 6b″ player living ticks.
+    ///
+    /// M12: steps 4b to 6d run once per loaded level, in vanilla's level order, each with the
+    /// players of the other levels set aside (`levels`); a level other than the overworld with
+    /// no loaded chunk and no player is skipped, since nothing can happen in it.
     fn tick(&mut self, now: Instant) {
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
         // game runs normally (M6 D16).
@@ -890,6 +999,56 @@ impl ServerState {
         // 4. Joins whose data did not arrive in time.
         self.expire_pending_joins();
 
+        // 4b–6d. Every level's phases.
+        for level in self.level_ids() {
+            let idle = level != LevelId::OVERWORLD
+                && self
+                    .level_world(level)
+                    .is_none_or(|world| world.is_idle(self.has_players_in(level)));
+            if idle {
+                continue;
+            }
+            self.in_level(level, true, |state| state.tick_level(now));
+        }
+
+        // M9 D30: the debug subscriptions advance every tick, frozen or not.
+        self.tick_debug_subscriptions();
+
+        // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
+        if self.latency_timer.tick() {
+            chat::broadcast_latency(&mut self.players);
+        }
+
+        // 7. Rolling player saves (R66), each stamped with its level's world UUID.
+        for connection in self.player_saves.due(self.tick_count) {
+            let Some(level) = self.player_level(connection) else {
+                continue;
+            };
+            // M10b (B22): the pearls are saved with the player.
+            self.in_level(level, false, |state| state.save_pearls(connection));
+            let world_uuid = self.world_uuid_of(level);
+            if let Some(player) = self.players.get(&connection) {
+                save_player(self.storage.as_ref(), world_uuid, player);
+            }
+        }
+
+        // 8. Level autosave (R76).
+        let period = self.settings.storage.autosave_period_ticks;
+        if period > 0 && self.tick_count.is_multiple_of(period) {
+            self.save_level();
+        }
+
+        // 9a. Block change acknowledgements (M7 D7), after everything else of the tick.
+        broadcast::send_acks(&mut self.block_changes, &mut self.players);
+
+        // 9. Flush.
+        for player in self.players.values_mut() {
+            player.flush();
+        }
+    }
+
+    /// Steps 4b to 6d of a tick for the level worked on, with only its players in view.
+    fn tick_level(&mut self, now: Instant) {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
         self.refresh_environment();
@@ -989,42 +1148,10 @@ impl ServerState {
         // M10 D42: the server-side travel of every player, after the living ticks.
         self.players_server_travel();
 
-        // M9 D30: the debug subscriptions advance every tick, frozen or not.
-        self.tick_debug_subscriptions();
-
         // 6d. Light pass (M8 D35) over this tick's light work; its light updates go out in the
         // next tick's broadcast.
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
-
-        // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
-        if self.latency_timer.tick() {
-            chat::broadcast_latency(&mut self.players);
-        }
-
-        // 7. Rolling player saves (R66).
-        let world_uuid = self.world.level_state.world_uuid();
-        for connection in self.player_saves.due(self.tick_count) {
-            // M10b (B22): the pearls are saved with the player.
-            self.save_pearls(connection);
-            if let Some(player) = self.players.get(&connection) {
-                save_player(self.storage.as_ref(), world_uuid, player);
-            }
-        }
-
-        // 8. Level autosave (R76).
-        let period = self.settings.storage.autosave_period_ticks;
-        if period > 0 && self.tick_count.is_multiple_of(period) {
-            self.save_level();
-        }
-
-        // 9a. Block change acknowledgements (M7 D7), after everything else of the tick.
-        broadcast::send_acks(&mut self.block_changes, &mut self.players);
-
-        // 9. Flush.
-        for player in self.players.values_mut() {
-            player.flush();
-        }
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
@@ -1055,9 +1182,19 @@ impl ServerState {
     }
 
     /// Hands the level values to storage (R54); `GameType` is the server's default mode.
+    ///
+    /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
+    /// level data, each other level with what Paper keeps per level (`level_overrides`).
     fn save_level(&self) {
-        self.storage
-            .save_level(self.world.level_state.save_request(self.settings.game_mode));
+        let level_state = &self.world.level_state;
+        for level in self.level_ids() {
+            let save = if level == LevelId::OVERWORLD {
+                level_state.save_request(self.settings.game_mode)
+            } else {
+                level_state.derived_save_request(level, self.settings.game_mode)
+            };
+            self.storage.save_level(save);
+        }
     }
 
     /// The shutdown sequence (§4.2, vanilla log texts): save the players, kick everyone,
@@ -1070,14 +1207,20 @@ impl ServerState {
 
         // Players first, so their saves precede the chunk saves (R77).
         info!("Saving players");
-        let world_uuid = self.world.level_state.world_uuid();
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
         for connection in &connections {
-            self.save_pearls(*connection);
-            // M10b (B22): the pearls leave the level with their owner (vanilla's `removeAll`
-            // goes through the normal remove), so the chunk save below does not keep a copy.
-            self.remove_pearls(*connection);
+            let Some(level) = self.player_level(*connection) else {
+                continue;
+            };
+            self.in_level(level, false, |state| {
+                state.save_pearls(*connection);
+                // M10b (B22): the pearls leave the level with their owner (vanilla's
+                // `removeAll` goes through the normal remove), so the chunk save below does not
+                // keep a copy.
+                state.remove_pearls(*connection);
+            });
+            let world_uuid = self.world_uuid_of(level);
             if let Some(player) = self.players.get_mut(connection) {
                 inventory::before_shutdown_save(player);
                 save_player(self.storage.as_ref(), world_uuid, player);
@@ -1104,21 +1247,27 @@ impl ServerState {
         }
 
         info!("Saving worlds");
-        info!(
-            "Saving chunks for level 'ServerLevel[{}]'/{}",
-            self.world.level_name(),
-            self.world.name()
-        );
-        debug!(
-            "{} chunk holders at shutdown",
-            self.world.chunks.loaded_count()
-        );
-        let ctx = ChunkCtx {
-            storage: self.storage.as_ref(),
-            generator: self.world.generator.as_ref(),
-            game_time: self.game_time(),
-        };
-        let saved = self.world.chunks.save_all(&ctx);
+        let storage = Arc::clone(&self.storage);
+        let game_time = self.game_time();
+        let mut saved = 0;
+        for world in self.worlds_mut() {
+            info!(
+                "Saving chunks for level 'ServerLevel[{}]'/{}",
+                world.level_name(),
+                world.name()
+            );
+            debug!(
+                "{} chunk holders at shutdown in {}",
+                world.chunks.loaded_count(),
+                world.name()
+            );
+            let ctx = ChunkCtx {
+                storage: storage.as_ref(),
+                generator: world.generator.as_ref(),
+                game_time,
+            };
+            saved += world.chunks.save_all(&ctx);
+        }
         self.save_level();
 
         let report = self.storage.shutdown();

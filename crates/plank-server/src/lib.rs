@@ -61,12 +61,12 @@ use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, FlatSettings, IoCompletionSink,
     LevelId, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
     ProfileKeyAuthority, ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore,
-    StoredGenerator, UserCache, WorldStorage,
+    StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
 use plank_types::{ChunkPos, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::pipeline::OverworldGenerator;
-use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
+use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, biome_id, plains_biome_id};
 use tracing::{error, info, warn};
 
 /// Everything needed to start a server.
@@ -796,9 +796,11 @@ fn open_and_pregenerate(
         stop_storage(storage.as_ref());
         return Ok(None);
     }
+    let other_levels = other_level_generators(&info);
     Ok(Some(WorldSetup {
         info,
         generator,
+        other_levels,
         storage,
         features: match plank_worldgen::live::LiveFeatures::shared() {
             Ok(features) => Some(features),
@@ -885,6 +887,58 @@ pub fn choose_generator(
         StoredGenerator::Debug => Arc::new(unsupported_generator("minecraft:debug")),
         StoredGenerator::Other { kind } => Arc::new(unsupported_generator(kind)),
     }
+}
+
+/// The generators of the levels other than the overworld that the world stores (M12), in
+/// vanilla's order: the game loop loads, ticks and saves each of them.
+fn other_level_generators(info: &WorldInfo) -> Vec<(LevelId, Arc<dyn ChunkGenerator>)> {
+    info.dimensions
+        .iter()
+        .filter(|(level, _)| *level != LevelId::OVERWORLD)
+        .filter_map(|(level, stored)| {
+            let dimension = dimension_type(level.name()?)?;
+            Some((
+                *level,
+                choose_level_generator(*level, stored, dimension, info.seed),
+            ))
+        })
+        .collect()
+}
+
+/// The generator of a level other than the overworld (M12). Flat settings build a
+/// [`FlatGenerator`] as for the overworld (`flat_all_dimensions`). Every other stored
+/// generator, the vanilla nether and end noise included until Plank generates them, gives an
+/// [`EmptyGenerator`]: chunks on disk are served, missing ones are served empty (in the
+/// level's own biome) and never saved.
+pub fn choose_level_generator(
+    level: LevelId,
+    stored: &StoredGenerator,
+    dimension: &'static DimensionType,
+    seed: i64,
+) -> Arc<dyn ChunkGenerator> {
+    if matches!(stored, StoredGenerator::Flat(_)) {
+        return choose_generator(stored, dimension, seed);
+    }
+    let name = level.name().unwrap_or(dimension.name);
+    let (biome, sea_level) = if level == LevelId::NETHER {
+        ("minecraft:nether_wastes", 32)
+    } else if level == LevelId::END {
+        ("minecraft:the_end", 0)
+    } else {
+        ("minecraft:plains", 63)
+    };
+    warn!(
+        "The {name} generator cannot run in Plank yet: chunks missing from disk are served \
+         empty and never saved"
+    );
+    Arc::new(
+        EmptyGenerator::new(
+            false,
+            sea_level,
+            biome_id(biome).unwrap_or_else(plains_biome_id),
+        )
+        .unlit(),
+    )
 }
 
 /// The stand-in for a generator Plank cannot run: clients see a normal (not flat) sky with

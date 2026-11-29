@@ -16,6 +16,8 @@ use plank_world::Chunk;
 use super::*;
 use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
+/// The nether and the end beside the overworld (M12).
+mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
@@ -142,6 +144,7 @@ pub(super) fn state_full(
     let setup = WorldSetup {
         info: world,
         generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
         storage: storage.clone(),
         features: None,
     };
@@ -304,6 +307,7 @@ fn dropping_the_server_ends_the_loop_with_its_shutdown() {
     let world = WorldSetup {
         info: info(),
         generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
         storage,
         features: None,
     };
@@ -328,6 +332,7 @@ fn server_shutdown_sets_stopping_before_the_loop_stops() {
     let world = WorldSetup {
         info: info(),
         generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
         storage,
         features: None,
     };

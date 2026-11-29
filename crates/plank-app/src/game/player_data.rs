@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use plank_game::inventory::persist::{LoadedItems, decode_items};
 use plank_nbt::Compound;
-use plank_ports::{ConnectionId, PlayerLoadResult, SpawnPoint, StoredAbilities, StoredPlayer};
+use plank_ports::{
+    ConnectionId, LevelId, PlayerLoadResult, SpawnPoint, StoredAbilities, StoredPlayer,
+};
 use plank_types::{GameMode, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::warn;
@@ -28,16 +30,16 @@ const MAX_HORIZONTAL: f64 = 3.000_051_2E7;
 const MAX_VERTICAL: f64 = 2.0E7;
 /// Velocity components above this are dropped on load (`Entity.load`).
 const MAX_MOTION: f64 = 10.0;
-/// The only dimension Plank runs in M3 (D1).
+#[cfg(test)]
 const OVERWORLD: &str = "minecraft:overworld";
 
 /// What the join path knows about the world when it places a player.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SpawnContext {
-    /// The world spawn.
+    /// The world spawn (in the overworld).
     pub spawn: SpawnPoint,
-    /// The overworld's UUID, if known (R63).
-    pub world_uuid: Option<Uuid>,
+    /// The loaded levels with their world UUIDs, if known (R63; M12), in vanilla's order.
+    pub levels: Vec<(LevelId, Option<Uuid>)>,
     /// The server's default game mode, for players without a stored one.
     pub default_mode: GameMode,
     /// The player's name (log text).
@@ -68,6 +70,8 @@ pub(crate) enum PlayerPersistence {
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // independent stored values
 pub(crate) struct PlayerSpawn {
+    /// The level the player appears in (M12).
+    pub level: LevelId,
     /// Feet position.
     pub pos: Vec3,
     /// Yaw in degrees (raw, not wrapped).
@@ -133,6 +137,7 @@ pub(crate) fn resolve_spawn(
 fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> PlayerSpawn {
     let (yaw, pitch) = sanitize_rotation(None, &ctx.spawn);
     PlayerSpawn {
+        level: LevelId::OVERWORLD,
         pos: spawn_centre(&ctx.spawn),
         yaw,
         pitch,
@@ -169,11 +174,12 @@ fn loaded(
                 stored.selected_slot
             ))
         })?;
-    select_world(stored, ctx);
+    let level = select_level(stored, ctx);
 
     let game_mode = stored.game_type.map_or(ctx.default_mode, game_type_by_id);
     let previous_game_mode = stored.previous_game_type.map(game_type_by_id);
     let mut spawn = PlayerSpawn {
+        level,
         pos,
         yaw: 0.0,
         pitch: 0.0,
@@ -200,6 +206,7 @@ fn loaded(
         .is_some_and(|health| health <= 0.0 || health.is_nan())
     {
         spawn.health_reset = true;
+        spawn.level = LevelId::OVERWORLD;
         spawn.pos = spawn_centre(&ctx.spawn);
         (spawn.yaw, spawn.pitch) = sanitize_rotation(None, &ctx.spawn);
         spawn.motion = [0.0; 3];
@@ -227,25 +234,38 @@ fn load_items(stored: &StoredPlayer, selected_slot: u8, name: &str) -> LoadedIte
     items
 }
 
-/// R63: Plank runs only the overworld, so every player lands there with their stored
-/// position; this only decides which warning, if any, explains it.
-fn select_world(stored: &StoredPlayer, ctx: &SpawnContext) {
+/// R63 with Paper's level choice (`PrepareSpawnTask`; M12): a stored world UUID picks the
+/// loaded level with that UUID, and a UUID no loaded level has means the overworld; without
+/// a UUID, the stored `Dimension` picks its level when it is loaded, and the overworld
+/// otherwise. The player keeps their stored position either way; the warnings explain a
+/// player who does not land in the level they were saved in.
+fn select_level(stored: &StoredPlayer, ctx: &SpawnContext) -> LevelId {
     if let Some(saved_in) = stored.world_uuid {
-        if ctx
-            .world_uuid
-            .is_some_and(|overworld| overworld != saved_in)
-        {
+        if let Some((level, _)) = ctx.levels.iter().find(|(_, uuid)| *uuid == Some(saved_in)) {
+            return *level;
+        }
+        let overworld_known = ctx
+            .levels
+            .iter()
+            .any(|(level, uuid)| *level == LevelId::OVERWORLD && uuid.is_some());
+        if overworld_known {
             warn!(
                 "Player {} was saved in another world ({saved_in}); placing them in the overworld at their saved position",
                 ctx.name
             );
         }
-        return;
+        return LevelId::OVERWORLD;
     }
-    match stored.dimension.as_deref() {
-        None | Some(OVERWORLD) => {}
-        Some(other) => warn!("Unknown respawn dimension {other}, defaulting to overworld"),
+    let Some(name) = stored.dimension.as_deref() else {
+        return LevelId::OVERWORLD;
+    };
+    if let Some(level) =
+        LevelId::from_name(name).filter(|level| ctx.levels.iter().any(|(l, _)| l == level))
+    {
+        return level;
     }
+    warn!("Unknown respawn dimension {name}, defaulting to overworld");
+    LevelId::OVERWORLD
 }
 
 /// The bottom centre of the spawn block, where players without a position appear.
@@ -433,7 +453,7 @@ mod tests {
                 yaw: 45.0,
                 pitch: 10.0,
             },
-            world_uuid: Some(Uuid::from_u128(1)),
+            levels: vec![(LevelId::OVERWORLD, Some(Uuid::from_u128(1)))],
             default_mode: GameMode::Adventure,
             name: "Bot".to_owned(),
         }
@@ -650,6 +670,53 @@ mod tests {
         // The UUID decides when present, whatever the dimension says.
         let uuid_wins = with(|s| s.dimension = Some("minecraft:the_end".to_owned())).unwrap();
         assert_eq!(uuid_wins.pos, Vec3::new(1.5, 64.0, -2.5));
+        for spawn in [nether, other_world, uuid_wins] {
+            assert_eq!(spawn.level, LevelId::OVERWORLD);
+        }
+    }
+
+    /// M12: with the nether and the end loaded, players join the level they were saved in:
+    /// by its world UUID first (Paper), by the stored dimension without one; an unknown UUID
+    /// and a player saved dead land in the overworld.
+    #[test]
+    fn players_join_the_loaded_level_they_were_saved_in() {
+        let mut ctx = ctx();
+        ctx.levels.push((LevelId::NETHER, Some(Uuid::from_u128(2))));
+        ctx.levels.push((LevelId::END, Some(Uuid::from_u128(3))));
+        let place = |edit: &dyn Fn(&mut StoredPlayer)| {
+            let mut stored = stored();
+            edit(&mut stored);
+            resolve_spawn(
+                PlayerLoadResult::Loaded(Box::new(PlayerData { stored, raw: raw() })),
+                1_000,
+                &ctx,
+            )
+            .unwrap()
+        };
+        let by_uuid = place(&|s| {
+            s.world_uuid = Some(Uuid::from_u128(2));
+            s.dimension = Some("minecraft:the_nether".to_owned());
+        });
+        assert_eq!(by_uuid.level, LevelId::NETHER);
+        assert_eq!(by_uuid.pos, Vec3::new(1.5, 64.0, -2.5));
+        let uuid_beats_dimension = place(&|s| {
+            s.world_uuid = Some(Uuid::from_u128(3));
+            s.dimension = Some("minecraft:the_nether".to_owned());
+        });
+        assert_eq!(uuid_beats_dimension.level, LevelId::END);
+        let by_dimension = place(&|s| {
+            s.world_uuid = None;
+            s.dimension = Some("minecraft:the_end".to_owned());
+        });
+        assert_eq!(by_dimension.level, LevelId::END);
+        let unknown_uuid = place(&|s| s.world_uuid = Some(Uuid::from_u128(99)));
+        assert_eq!(unknown_uuid.level, LevelId::OVERWORLD);
+        let dead = place(&|s| {
+            s.world_uuid = Some(Uuid::from_u128(2));
+            s.health = Some(0.0);
+        });
+        assert_eq!(dead.level, LevelId::OVERWORLD);
+        assert_eq!(dead.pos, Vec3::new(10.5, -60.0, -19.5));
     }
 
     #[test]

@@ -1,0 +1,286 @@
+//! The loaded levels (M12): one [`World`] per level stem the world stores, in vanilla's level
+//! order (overworld, nether, end), ticked one after the other on the game thread (decision D1).
+//!
+//! The game works on one level at a time, the way vanilla hands a `ServerLevel` to the code
+//! that runs in it. That level's [`World`], its [`BlockChanges`] (the rules' context with the
+//! outbox, the scheduled ticks and the block-entity and entity stores, and the changed blocks
+//! waiting for the broadcast) and its entity bookkeeping ([`Entities`]) are the server state's
+//! `world`, `block_changes` and `entities` fields; every other loaded level waits in
+//! [`Levels`]. [`ServerState::enter_level`] swaps the level worked on. Outside the per-level
+//! part of a tick and outside a player's packet, the overworld is the level worked on, so a
+//! world that only has the overworld never swaps anything.
+//!
+//! What the levels share moves with the level worked on: the level data (vanilla's
+//! `DerivedLevelData`: game time, clocks, weather, game rules, difficulty and spawn), the tick
+//! rate view, the rules' game-rule snapshot, the crossbow sound flags, the statistics port and
+//! the block-change acknowledgements waiting for the end of the tick. The entity id allocator
+//! is one handle shared by every level's context, and so are the world-generation features
+//! gameplay grows.
+//!
+//! Players stay in one map, each with its level ([`Player::level`]). While the game works on a
+//! level for a tick phase or for a player's world packet, the players of the other levels wait
+//! aside ([`ServerState::park_players`]), so everything that walks the players sees only the
+//! level's own; global work (chat, the tab list, commands, saves, the join and quit paths) sees
+//! everyone.
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use plank_ports::{ConnectionId, LevelId};
+use plank_protocol::{Encode, Packet, encode_packet};
+use rustc_hash::FxHashMap;
+use tracing::warn;
+use uuid::Uuid;
+
+use super::ServerState;
+use super::block_world::BlockChanges;
+use super::entities::Entities;
+use super::player::Player;
+use super::world::World;
+
+/// A loaded level the game is not working on.
+pub(crate) struct ParkedLevel {
+    world: World,
+    changes: BlockChanges,
+    entities: Entities,
+}
+
+/// The loaded levels other than the one the game works on, and the players set aside while
+/// the game works on one level.
+#[derive(Default)]
+pub(crate) struct Levels {
+    parked: BTreeMap<LevelId, ParkedLevel>,
+    /// The players of the other levels while players are parked.
+    away: FxHashMap<ConnectionId, Player>,
+}
+
+impl ServerState {
+    /// Loads `world` beside the levels already loaded. Its rules' context shares the entity
+    /// id allocator and the gameplay features with the others; its randoms are seeded from
+    /// the clock, like vanilla's.
+    pub(crate) fn add_level(&mut self, world: World) {
+        let level = world.level;
+        if self.has_level(level) {
+            warn!("Level {level:?} is already loaded; ignoring the second copy");
+            return;
+        }
+        let mut changes =
+            BlockChanges::new(self.settings.max_chained_neighbor_updates, super::now_ms());
+        let shared = &self.block_changes.context;
+        changes.context.entity_ids = shared.entity_ids.clone();
+        changes.context.features = std::sync::Arc::clone(&shared.features);
+        self.levels.parked.insert(
+            level,
+            ParkedLevel {
+                world,
+                changes,
+                entities: Entities::default(),
+            },
+        );
+    }
+
+    /// The loaded levels in vanilla's order.
+    pub(crate) fn level_ids(&self) -> Vec<LevelId> {
+        let mut ids: Vec<LevelId> = self.levels.parked.keys().copied().collect();
+        ids.push(self.world.level);
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Whether `level` is loaded.
+    pub(crate) fn has_level(&self, level: LevelId) -> bool {
+        self.world.level == level || self.levels.parked.contains_key(&level)
+    }
+
+    /// The loaded level `level`, worked on or not.
+    pub(crate) fn level_world(&self, level: LevelId) -> Option<&World> {
+        if self.world.level == level {
+            Some(&self.world)
+        } else {
+            self.levels.parked.get(&level).map(|parked| &parked.world)
+        }
+    }
+
+    /// The loaded level `level`, worked on or not.
+    pub(crate) fn level_world_mut(&mut self, level: LevelId) -> Option<&mut World> {
+        if self.world.level == level {
+            Some(&mut self.world)
+        } else {
+            self.levels
+                .parked
+                .get_mut(&level)
+                .map(|parked| &mut parked.world)
+        }
+    }
+
+    /// Every loaded level in vanilla's order, worked on or not.
+    pub(crate) fn worlds_mut(&mut self) -> Vec<&mut World> {
+        let mut worlds: Vec<&mut World> = self
+            .levels
+            .parked
+            .values_mut()
+            .map(|parked| &mut parked.world)
+            .collect();
+        worlds.push(&mut self.world);
+        worlds.sort_unstable_by_key(|world| world.level);
+        worlds
+    }
+
+    /// Every loaded level's block-change state, worked on or not.
+    pub(crate) fn all_block_changes_mut(&mut self) -> Vec<&mut BlockChanges> {
+        let mut all: Vec<&mut BlockChanges> = self
+            .levels
+            .parked
+            .values_mut()
+            .map(|parked| &mut parked.changes)
+            .collect();
+        all.push(&mut self.block_changes);
+        all
+    }
+
+    /// `/save-on` and `/save-off` (vanilla's `noSave` of every level): whether any level's
+    /// chunk autosave changed.
+    pub(crate) fn set_autosave(&mut self, on: bool) -> bool {
+        let mut changed = false;
+        for world in self.worlds_mut() {
+            changed |= world.chunks.set_autosave(on);
+        }
+        changed
+    }
+
+    /// The world UUID of `level`, stamped on the players saved in it.
+    pub(crate) fn world_uuid_of(&self, level: LevelId) -> Option<Uuid> {
+        self.level_world(level).and_then(|world| world.uuid)
+    }
+
+    /// Makes `level` the level the game works on (see the module documentation); `false`
+    /// when it is not loaded. Players must not be parked.
+    pub(crate) fn enter_level(&mut self, level: LevelId) -> bool {
+        if self.world.level == level {
+            return true;
+        }
+        debug_assert!(
+            self.levels.away.is_empty(),
+            "the level changes while players are parked"
+        );
+        let Some(mut incoming) = self.levels.parked.remove(&level) else {
+            return false;
+        };
+        // What the levels share moves to the level worked on.
+        std::mem::swap(&mut self.world.level_state, &mut incoming.world.level_state);
+        std::mem::swap(&mut self.world.ticking, &mut incoming.world.ticking);
+        self.block_changes.hand_over_shared(&mut incoming.changes);
+        let outgoing = ParkedLevel {
+            world: std::mem::replace(&mut self.world, incoming.world),
+            changes: std::mem::replace(&mut self.block_changes, incoming.changes),
+            entities: std::mem::replace(&mut self.entities, incoming.entities),
+        };
+        self.levels.parked.insert(outgoing.world.level, outgoing);
+        true
+    }
+
+    /// Sets aside the players of the other levels (see the module documentation). Nothing to
+    /// do while only one level is loaded.
+    pub(crate) fn park_players(&mut self) {
+        if self.levels.parked.is_empty() {
+            return;
+        }
+        let level = self.world.level;
+        let away: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| player.level() != level)
+            .map(|(connection, _)| *connection)
+            .collect();
+        for connection in away {
+            if let Some(player) = self.players.remove(&connection) {
+                self.levels.away.insert(connection, player);
+            }
+        }
+    }
+
+    /// Brings the parked players back.
+    pub(crate) fn unpark_players(&mut self) {
+        if !self.levels.away.is_empty() {
+            self.players.extend(self.levels.away.drain());
+        }
+    }
+
+    /// Whether a player of the other levels is set aside right now.
+    pub(crate) fn players_parked(&self) -> bool {
+        !self.levels.away.is_empty()
+    }
+
+    /// Runs `f` while the game works on `level` (with the players of the other levels set
+    /// aside when `park`), then goes back to the level worked on before. `None` when `level`
+    /// is not loaded, or when players are already parked for another level.
+    pub(crate) fn in_level<R>(
+        &mut self,
+        level: LevelId,
+        park: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        if self.players_parked() {
+            // Already working on a level with its players only: nested work stays there.
+            return (self.world.level == level).then(|| f(self));
+        }
+        let previous = self.world.level;
+        if !self.enter_level(level) {
+            return None;
+        }
+        if park {
+            self.park_players();
+        }
+        let result = f(self);
+        self.unpark_players();
+        self.enter_level(previous);
+        Some(result)
+    }
+
+    /// Whether a player is in `level` (parked players included).
+    pub(crate) fn has_players_in(&self, level: LevelId) -> bool {
+        self.players
+            .values()
+            .chain(self.levels.away.values())
+            .any(|player| player.level() == level)
+    }
+
+    /// The level of the player on `connection` (parked players included).
+    pub(crate) fn player_level(&self, connection: ConnectionId) -> Option<LevelId> {
+        self.players
+            .get(&connection)
+            .or_else(|| self.levels.away.get(&connection))
+            .map(Player::level)
+    }
+
+    /// Whether the player on `connection` is parked (in another level than the one worked on).
+    pub(crate) fn is_parked(&self, connection: ConnectionId) -> bool {
+        self.levels.away.contains_key(&connection)
+    }
+
+    /// Whether `connection` is a placed player (parked players included).
+    pub(crate) fn is_placed(&self, connection: ConnectionId) -> bool {
+        self.players.contains_key(&connection) || self.levels.away.contains_key(&connection)
+    }
+
+    /// Encodes `packet` once and queues it for every player of every level, parked or not,
+    /// in connection order (server-wide messages such as death messages).
+    pub(crate) fn send_to_everyone<P: Packet + Encode>(&mut self, packet: &P) {
+        let bytes = match encode_packet(packet) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(e) => {
+                warn!("failed to encode {}: {e}", P::NAME);
+                return;
+            }
+        };
+        let mut everyone: Vec<&mut Player> = self
+            .players
+            .values_mut()
+            .chain(self.levels.away.values_mut())
+            .collect();
+        everyone.sort_unstable_by_key(|player| player.connection_id());
+        for player in everyone {
+            player.send_bytes(&bytes);
+        }
+    }
+}

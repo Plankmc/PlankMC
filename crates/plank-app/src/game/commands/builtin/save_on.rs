@@ -11,7 +11,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let node = literal("save-on")
         .requires(Requirement::Level(MAX_PERMISSION_LEVEL))
         .runs(registry, |_, exec| {
-            if !exec.state().world.chunks.set_autosave(true) {
+            if !exec.state().set_autosave(true) {
                 return Err(command_error_key("commands.save.alreadyOn", vec![]));
             }
             exec.success(tr("commands.save.enabled"), true);

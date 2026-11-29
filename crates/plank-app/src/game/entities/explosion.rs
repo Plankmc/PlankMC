@@ -65,9 +65,13 @@ impl ServerState {
         self.explosion_hits(outcome);
         let particle = particle(&outcome.visuals, outcome.is_small());
         let sound = sound(&outcome.visuals);
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut ids: Vec<plank_ports::ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(_, p)| p.pos().distance_squared(outcome.center) < PACKET_RANGE_SQ)
             .map(|(id, _)| *id)
             .collect();
