@@ -1,0 +1,20 @@
+# M11a PE golden digests (design D18): key, then the first 8 bytes of SHA-256 of the canonical
+# projection of the oracle text. Regenerate with PLANK_M11_WRITE_DIGEST=1 (see the evaluator's tests).
+pathtype:B c93330d42497d958
+pathtype:C 20821bdcc316ad87
+path:swim_open_tank:0 0d57338fbec71016
+path:swim_open_tank:1 47b304ef6c94b5c7
+path:swim_open_tank:3 a8423139272998a4
+path:swim_surface_target:0 8d48b75a4c02a9c6
+path:swim_surface_target:1 729927ee982323dd
+path:swim_bottom_target:0 69c8c7541c2eb78a
+path:swim_bottom_target:1 765a9fb54039e7fc
+path:swim_maze_walls:0 ac1cea56584a6bc4
+path:swim_maze_walls:1 2d9b085ec40e8dc3
+path:swim_narrow_tunnel:0 69376d0db6962644
+path:swim_narrow_tunnel:1 c91581e69f82d263
+path:swim_shore_cross:0 08e15701883a6be2
+path:swim_shore_cross:1 e888c5ca37e05e52
+path:swim_start_on_land:0 0e540eeae3c6fcf8
+path:swim_start_on_land:1 f5798838cc8bf660
+path:swim_lava_pool:0 90f180e719178bfb

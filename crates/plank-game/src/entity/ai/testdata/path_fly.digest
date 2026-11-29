@@ -1,0 +1,26 @@
+# M11a PE golden digests (design D18): key, then the first 8 bytes of SHA-256 of the canonical
+# projection of the oracle text. Regenerate with PLANK_M11_WRITE_DIGEST=1 (see the evaluator's tests).
+pathtype:B d3ba0307200a02d9
+pathtype:C b8d5bb65243207d5
+path:fly_open_air:1 2ee5d1f931b16277
+path:fly_open_air:2 deeb1bf51a5ee827
+path:fly_open_air:5 c569262aa1b12180
+path:fly_down_to_floor:1 81c7a6bbb34d5d43
+path:fly_down_to_floor:2 87208532bc26da8f
+path:fly_down_to_floor:3 2eea9636601f5d4c
+path:fly_pillars:1 cbffc9c37e234c53
+path:fly_pillars:2 9c3912787524921b
+path:fly_window_wall:1 ae6002156b749615
+path:fly_window_wall:2 c970cd770ee12904
+path:fly_window_wall:4 bdded0d0bf2525cf
+path:fly_cage:1 fae36639c6b6c328
+path:fly_cage:2 d5f7be96f2550199
+path:fly_low_ceiling_tunnel:1 280a5d204a659cf8
+path:fly_low_ceiling_tunnel:2 0ec08e8ed1074390
+path:fly_low_ceiling_tunnel:3 2fab3094764ac9a6
+path:fly_over_water:0 94cf2ac69888f7a9
+path:fly_over_water:1 371cbf971af03285
+path:fly_land_on_ground:0 727b0241ed1e7a70
+path:fly_land_on_ground:1 b8ef24138eaa3628
+path:fly_land_on_ground:2 41b05c13d3907b4f
+path:fly_land_on_ground:3 c0e478bde0bf30a0
