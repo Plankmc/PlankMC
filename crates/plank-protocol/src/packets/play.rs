@@ -534,6 +534,16 @@ pub struct Disconnect {
     pub reason: TextComponent,
 }
 
+/// `minecraft:custom_payload` (play, clientbound): a plugin channel message.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CUSTOM_PAYLOAD)]
+pub struct CustomPayload {
+    /// Channel identifier.
+    pub channel: Identifier,
+    /// Channel data (rest of the packet).
+    pub data: RawBytes,
+}
+
 /// `minecraft:system_chat`.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::SYSTEM_CHAT)]
@@ -985,6 +995,21 @@ mod tests {
     use super::*;
     use crate::packets::Unknown;
     use crate::{decode_exact, encode_packet};
+
+    #[test]
+    fn custom_payload_round_trips_both_ways() {
+        let packet = CustomPayload {
+            channel: Identifier::parse("minecraft:register").unwrap(),
+            data: RawBytes(b"a:b c:d".to_vec()),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        // Packet id, then the channel string, then the raw rest.
+        assert_eq!(bytes[0], u8::try_from(cb::CUSTOM_PAYLOAD).unwrap());
+        assert_eq!(decode_exact::<CustomPayload>(&bytes[1..]).unwrap(), packet);
+        let incoming = decode_exact::<ServerboundCustomPayload>(&bytes[1..]).unwrap();
+        assert_eq!(incoming.channel, packet.channel);
+        assert_eq!(incoming.data, packet.data);
+    }
 
     #[test]
     fn optional_game_mode_encoding() {

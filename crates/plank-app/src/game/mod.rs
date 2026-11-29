@@ -13,6 +13,7 @@
 
 mod block_world;
 mod broadcast;
+mod channels;
 mod chat;
 mod chunk_packet;
 mod chunk_view;
@@ -268,7 +269,7 @@ pub(crate) struct ServerState {
     /// The other loaded levels, and the players set aside while the game works on one level.
     levels: levels::Levels,
     storage: Arc<dyn WorldStorage>,
-    /// The auth adapters (profile-key set and name cache).
+    /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
@@ -308,6 +309,8 @@ pub(crate) struct ServerState {
     containers: containers::Containers,
     /// Debug subscriptions (M9 D30).
     debug: debug::DebugSubscriptions,
+    /// Plugin message channels and the players' registered channels (ADR 0022).
+    channels: channels::Channels,
 }
 
 impl ServerState {
@@ -354,6 +357,9 @@ impl ServerState {
             // Vanilla's `setupDebugLevel`: a new debug world's default game mode is spectator.
             Arc::make_mut(&mut settings).game_mode = plank_types::GameMode::Spectator;
         }
+        // ADR 0022: the plugin host's hooks and channels.
+        let hooks = Arc::clone(&ports.hooks);
+        let channels = channels::Channels::from_host(ports.plugins.as_ref());
         let mut state = Self {
             world,
             levels: levels::Levels::default(),
@@ -387,12 +393,14 @@ impl ServerState {
                 if let Some(features) = features {
                     changes.context.features = features;
                 }
+                changes.context.hooks = hooks;
                 changes
             },
             entities: entities::Entities::default(),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
+            channels,
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -516,7 +524,16 @@ impl ServerState {
         match packet {
             S::Chat(chat) => {
                 let enforce = self.enforces_secure_chat();
-                chat::handle_chat(&mut self.players, connection, &chat, now_ms(), enforce);
+                let scope = self.hook_scope();
+                chat::handle_chat(
+                    &mut self.players,
+                    connection,
+                    &chat,
+                    now_ms(),
+                    enforce,
+                    self.ports.hooks.as_ref(),
+                    scope,
+                );
             }
             S::ChatAck(ack) => chat::handle_ack(&mut self.players, connection, &ack),
             S::ChatSessionUpdate(update) => {
@@ -594,6 +611,8 @@ impl ServerState {
                 connection,
                 request.subscriptions.iter().map(|id| id.0).collect(),
             ),
+            // ADR 0022: plugin messages, routed by channel (`channels`).
+            S::CustomPayload(packet) => self.custom_payload(connection, packet),
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
@@ -859,6 +878,8 @@ impl ServerState {
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
         let levels = self.level_ids();
+        // ADR 0022: the plugin channels go out right after the login packet.
+        let channels = self.channels.announcement();
         player.send_join_sequence(
             &self.settings,
             &self.world,
@@ -866,6 +887,7 @@ impl ServerState {
             op_level,
             &tree,
             enforces_secure_chat,
+            channels.as_ref(),
         );
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
@@ -880,7 +902,14 @@ impl ServerState {
         // Join message to everyone (the newcomer included), the newcomer's tab list entry to
         // everyone, then the others' entries to the newcomer. Entity tracking pairs the
         // newcomer with its viewers afterwards (Paper `ChunkSource.addEntity`).
-        chat::announce_join(&mut self.players, connection, previous_name);
+        let scope = self.hook_scope();
+        chat::announce_join(
+            &mut self.players,
+            connection,
+            previous_name,
+            self.ports.hooks.as_ref(),
+            scope,
+        );
         if let Some(player) = self.players.get_mut(&connection) {
             // Paper's second `initInventoryMenu` (window 0 again, state ids 3 and 4), after
             // the join message, the tab list and its second level-info burst (M7 W5).
@@ -902,6 +931,14 @@ impl ServerState {
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
         }
+        let who = plank_game::hooks::PlayerRef {
+            entity_id,
+            uuid: id.as_u128(),
+        };
+        let scope = self.hook_scope();
+        self.ports
+            .hooks
+            .tell(scope, || plank_game::hooks::Observed::Joined(who));
     }
 
     /// The quit path (§6 data flow 7): save the player unless their data is read-only,
@@ -943,6 +980,7 @@ impl ServerState {
         info!("{} lost connection: {reason}", player.name());
         self.command_players.remove(&connection);
         self.debug.player_left(connection);
+        self.channels.player_left(connection);
         self.entities.remove_player(connection);
         // Paper closes the open menu and drops the carried stack before the save (M7 D21).
         containers::player_left(self, connection, &mut player);
@@ -955,10 +993,23 @@ impl ServerState {
         // Paper's quit order (D13): entities and waypoints first (M4 W1-A), then the tab list,
         // then the left message.
         self.tracking.remove_player(connection, &mut self.players);
-        chat::announce_quit(&mut self.players, &player);
+        let scope = self.hook_scope();
+        chat::announce_quit(&mut self.players, &player, self.ports.hooks.as_ref(), scope);
+        let who = plank_game::hooks::PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        self.ports
+            .hooks
+            .tell(scope, || plank_game::hooks::Observed::Quit(who));
         if let Ok(mut players) = self.shared.players.lock() {
             players.retain(|(_, id)| *id != player.uuid());
         }
+    }
+
+    /// The hooks' scope of the level worked on (ADR 0022).
+    fn hook_scope(&self) -> plank_game::hooks::Scope {
+        plank_game::hooks::Scope::level(self.world.name())
     }
 
     /// The effective secure-chat flag (design D6): the property, proxy online mode and a usable

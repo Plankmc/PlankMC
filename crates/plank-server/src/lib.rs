@@ -481,6 +481,20 @@ pub fn launch(config: LaunchConfig) -> Result<RunningServer> {
         .ok_or_else(|| anyhow!("the server start was cancelled"))
 }
 
+/// The application's driven ports: the auth adapters, and no plugin host until M14 (ADR 0022:
+/// the hooks allow everything and build no event).
+fn app_ports(
+    profile_keys: Arc<dyn ProfileKeyAuthority>,
+    user_cache: Arc<dyn UserCache>,
+) -> AppPorts {
+    AppPorts {
+        profile_keys,
+        user_cache,
+        hooks: Arc::new(plank_game::hooks::NoHooks),
+        plugins: Arc::new(plank_ports::NoPlugins),
+    }
+}
+
 /// Starts a server like [`launch`], but stops early when `cancel` is set (Ctrl-C or `stop`
 /// while starting).
 ///
@@ -545,10 +559,7 @@ pub fn launch_cancellable(
         world,
         admin,
         inbox,
-        AppPorts {
-            profile_keys,
-            user_cache,
-        },
+        app_ports(profile_keys, user_cache),
     );
     let frontend = Arc::new(server.frontend());
     let rcon_gateway: Arc<dyn RconGateway> = frontend.clone();

@@ -7,6 +7,7 @@
 use std::net::SocketAddr;
 
 use bytes::Bytes;
+use plank_game::hooks::{self, GameHooks, Observed, PlayerRef, Scope};
 use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
@@ -279,10 +280,14 @@ fn broadcast_system(
 /// is in `players`: the join message to everyone (the newcomer included), the newcomer's
 /// entry to everyone, then the other players' entries to the newcomer (only if there are
 /// any, in join order).
+///
+/// ADR 0022: the `player.join` hook may replace the join message or drop it.
 pub(crate) fn announce_join(
     players: &mut FxHashMap<ConnectionId, Player>,
     newcomer: ConnectionId,
     previous_name: Option<&str>,
+    hooks: &dyn GameHooks,
+    scope: Scope,
 ) {
     let Some(player) = players.get(&newcomer) else {
         return;
@@ -290,6 +295,10 @@ pub(crate) fn announce_join(
     let name = player.name().to_owned();
     let uuid = player.uuid();
     let own_entry = player.info_packet();
+    let who = PlayerRef {
+        entity_id: player.entity_id(),
+        uuid: uuid.as_u128(),
+    };
 
     let message = match previous_name {
         Some(previous) if !previous.eq_ignore_ascii_case(&name) => {
@@ -297,7 +306,22 @@ pub(crate) fn announce_join(
         }
         _ => joined_message(&name, uuid),
     };
-    broadcast_system(players, message, &format!("{name} joined the game"));
+    let decision = hooks.ask(|hooks| {
+        let event = hooks::Join {
+            player: who,
+            name: name.clone(),
+            message: message.clone(),
+        };
+        hooks.join(scope, &event)
+    });
+    match decision.modification() {
+        None => broadcast_system(players, message, &format!("{name} joined the game")),
+        Some(Some(message)) => {
+            let console = message.to_plain_string();
+            broadcast_system(players, message, &console);
+        }
+        Some(None) => {}
+    }
 
     for player in players.values_mut() {
         player.send_bytes(&own_entry);
@@ -326,7 +350,14 @@ pub(crate) fn announce_join(
 /// `removePlayerFromWorld`): `player_info_remove` to the remaining players, then the left
 /// message. The leaver is no longer in `players`. Entity removal comes before this, from
 /// the tracking quit hook.
-pub(crate) fn announce_quit(players: &mut FxHashMap<ConnectionId, Player>, leaver: &Player) {
+///
+/// ADR 0022: the `player.quit` hook may replace the left message or drop it.
+pub(crate) fn announce_quit(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    leaver: &Player,
+    hooks: &dyn GameHooks,
+    scope: Scope,
+) {
     if let Some(removal) = encode(&PlayerInfoRemove {
         profile_ids: vec![leaver.uuid()],
     }) {
@@ -334,11 +365,30 @@ pub(crate) fn announce_quit(players: &mut FxHashMap<ConnectionId, Player>, leave
             player.send_bytes(&removal);
         }
     }
-    broadcast_system(
-        players,
-        left_message(leaver.name(), leaver.uuid()),
-        &format!("{} left the game", leaver.name()),
-    );
+    let message = left_message(leaver.name(), leaver.uuid());
+    let decision = hooks.ask(|hooks| {
+        let event = hooks::Quit {
+            player: PlayerRef {
+                entity_id: leaver.entity_id(),
+                uuid: leaver.uuid().as_u128(),
+            },
+            name: leaver.name().to_owned(),
+            message: message.clone(),
+        };
+        hooks.quit(scope, &event)
+    });
+    match decision.modification() {
+        None => broadcast_system(
+            players,
+            message,
+            &format!("{} left the game", leaver.name()),
+        ),
+        Some(Some(message)) => {
+            let console = message.to_plain_string();
+            broadcast_system(players, message, &console);
+        }
+        Some(None) => {}
+    }
 }
 
 /// The periodic `player_info_update` with only `UPDATE_LATENCY` (action byte 0x10): every
@@ -419,6 +469,8 @@ pub(crate) fn handle_chat(
     packet: &play::Chat,
     now_ms: i64,
     enforce: bool,
+    hooks: &dyn GameHooks,
+    scope: Scope,
 ) {
     let Some(player) = players.get_mut(&sender) else {
         return;
@@ -475,6 +527,24 @@ pub(crate) fn handle_chat(
 
     let name = player.name().to_owned();
     let uuid = player.uuid();
+    let who = PlayerRef {
+        entity_id: player.entity_id(),
+        uuid: uuid.as_u128(),
+    };
+    // ADR 0022: `player.chat`, where Paper fires its `AsyncChatEvent` (the chain is already
+    // advanced). A cancel broadcasts nothing; a new text goes out as the unsigned content.
+    let decision = hooks.ask(|hooks| {
+        let event = hooks::Chat {
+            player: who,
+            message: message.to_owned(),
+        };
+        hooks.chat(scope, &event)
+    });
+    if decision.is_cancelled() {
+        return;
+    }
+    let changed = decision.modification();
+    let shown = changed.as_deref().unwrap_or(message);
     let (signature, index, timestamp, salt) = match decoded {
         Decoded::Unsigned => (None, 0, now_ms, 0),
         Decoded::Signed {
@@ -492,9 +562,9 @@ pub(crate) fn handle_chat(
         }
     };
     if signature.is_some() {
-        info!("<{name}> {message}");
+        info!("<{name}> {shown}");
     } else {
-        info!("[Not Secure] <{name}> {message}");
+        info!("[Not Secure] <{name}> {shown}");
     }
 
     let mut chat = PlayerChat {
@@ -508,7 +578,9 @@ pub(crate) fn handle_chat(
             salt,
             last_seen: Vec::new(),
         },
-        unsigned_content: None,
+        unsigned_content: changed
+            .as_ref()
+            .map(|text| TextComponent::text(text.clone())),
         filter_mask: FilterMask::PassThrough,
         // Paper binds the chat type to `CraftPlayer.displayName()`: the plain name.
         chat_type: ChatTypeBound {
@@ -548,6 +620,10 @@ pub(crate) fn handle_chat(
             }
         }
     }
+    hooks.tell(scope, || Observed::ChatSent {
+        player: who,
+        message: shown.to_owned(),
+    });
 }
 
 /// `chat_ack` applies only the pending offset; failure kicks (`chat_validation_failed`).

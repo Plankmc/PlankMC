@@ -510,7 +510,7 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     }
 }
 
-impl dyn GameHooks {
+impl dyn GameHooks + '_ {
     /// Asks a hook only when the hooks are [`GameHooks::active`]: with [`NoHooks`] the event is
     /// never built.
     pub fn ask<M>(&self, ask: impl FnOnce(&Self) -> Decision<M>) -> Decision<M> {

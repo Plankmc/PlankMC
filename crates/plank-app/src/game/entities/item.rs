@@ -16,8 +16,11 @@
 //!   inventory suites).
 //! * [`ServerState::sync_items`] sends those `remove_entities` (after the menu step).
 
-use plank_game::entity::item::{DATA_ITEM, ItemEntity, SpawnSpec, new_entity, try_pickup};
+use plank_game::entity::item::{
+    DATA_ITEM, ItemEntity, SpawnSpec, new_entity, pickup_ready, try_pickup,
+};
 use plank_game::entity::{Entity, EntityKind, RemovalReason};
+use plank_game::hooks::{ItemRef, Observed, PickupItem, PlayerRef};
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, TakeItemEntity};
@@ -147,6 +150,7 @@ impl ServerState {
     /// module documentation.
     pub(crate) fn touch_items(&mut self, connection: ConnectionId) {
         let crouching = self.tracking.is_crouching(connection);
+        let scope = self.hook_scope();
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -167,7 +171,9 @@ impl ServerState {
             pos.y + height + 0.5,
             pos.z + PLAYER_HALF_WIDTH + 1.0,
         ];
-        let store = &mut self.block_changes.context.entities;
+        let context = &mut self.block_changes.context;
+        let hooks = &*context.hooks;
+        let store = &mut context.entities;
         let touching = store.entities_in(&area, |entity| {
             entity.base.is_alive() && matches!(entity.kind, EntityKind::Item(_))
         });
@@ -176,15 +182,41 @@ impl ServerState {
         }
         let collector = player.uuid().as_u128();
         let collector_id = player.entity_id();
+        let who = PlayerRef {
+            entity_id: collector_id,
+            uuid: collector,
+        };
         let mut takes = Vec::new();
         for id in touching {
             let Some(record) = store.get_mut(id) else {
                 continue;
             };
+            // ADR 0022: `player.pickup_item`, at the gate where Paper asks its pickup events.
+            let ready = pickup_ready(record, collector).map(ItemRef::of);
+            if let Some(item) = ready {
+                let decision = hooks.ask(|hooks| {
+                    let event = PickupItem {
+                        player: who,
+                        item_entity: id,
+                        item,
+                    };
+                    hooks.pickup_item(scope, &event)
+                });
+                if decision.is_cancelled() {
+                    continue;
+                }
+            }
             let mut inventory = pickup_target(player);
             let Some(amount) = try_pickup(record, collector, &mut inventory) else {
                 continue;
             };
+            if let Some(item) = ready {
+                hooks.tell(scope, || Observed::ItemPickedUp {
+                    player: who,
+                    item_entity: id,
+                    item,
+                });
+            }
             if let Some(packet) = encode(&TakeItemEntity {
                 item_id: VarInt(id),
                 player_id: VarInt(collector_id),

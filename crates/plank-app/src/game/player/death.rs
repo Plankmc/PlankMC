@@ -35,6 +35,7 @@ use bytes::Bytes;
 use plank_game::attribute::equipment;
 use plank_game::entity::item::player_drop;
 use plank_game::entity::orb;
+use plank_game::hooks::{self, Observed, PlayerRef};
 use plank_game::living::damage::DamageSource;
 use plank_game::living::death_message::death_message;
 use plank_game::living::effects::{self, Body};
@@ -118,8 +119,25 @@ impl ServerState {
         player.living.dead = true;
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
-        let _ = source;
-        mark_death_attribute_sync(player, !keep_inventory && !spectator);
+        let victim = crate::game::chat::display_name(player.name(), player.uuid());
+        let message = death_message(&player.living.combat, victim);
+        let experience =
+            death_experience(player.living.experience.level, keep_inventory, spectator);
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let (message, drops, experience) = self.ask_death(
+            who,
+            source,
+            message,
+            keep_inventory || spectator,
+            experience,
+        );
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        mark_death_attribute_sync(player, drops);
         // 1. The death sound, to the others only.
         if !silent && let Some(sound) = sound_id("minecraft:entity.player.death") {
             let random = &mut self.block_changes.context.entity_random;
@@ -127,7 +145,7 @@ impl ServerState {
             self.send_sound_near(Some(connection), sound, pos, 1.0, pitch);
         }
         // 2. The inventory (`dropEquipment`).
-        if !keep_inventory && !spectator {
+        if drops {
             self.drop_inventory_on_death(connection);
         }
         // 3. The open container.
@@ -136,17 +154,12 @@ impl ServerState {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let victim = crate::game::chat::display_name(player.name(), player.uuid());
-        let message = death_message(&player.living.combat, victim);
+        let message = message.filter(|_| show_messages);
         player.send(&PlayerCombatKill {
             player_id: VarInt(player.entity_id()),
-            message: if show_messages {
-                message.clone()
-            } else {
-                TextComponent::text("")
-            },
+            message: message.clone().unwrap_or_else(|| TextComponent::text("")),
         });
-        if show_messages {
+        if let Some(message) = message {
             // M12: to every player of every level, as vanilla's player list does.
             self.send_to_everyone(&SystemChat {
                 content: message,
@@ -154,11 +167,7 @@ impl ServerState {
             });
         }
         // 5. The experience orbs.
-        let level = self
-            .players
-            .get(&connection)
-            .map_or(0, |p| p.living.experience.level);
-        let points = death_experience(level, keep_inventory, spectator);
+        let points = experience;
         if points > 0 {
             {
                 let mut world = self.level_blocks();
@@ -200,6 +209,40 @@ impl ServerState {
         player.last_death = Some((dimension.to_owned(), [block.x, block.y, block.z]));
         player.movement.mark_unloaded_after_death();
         player.loaded = false;
+        let scope = self.hook_scope();
+        self.ports.hooks.tell(scope, || Observed::Died(who));
+    }
+
+    /// ADR 0022: `player.death`, where Paper fires `PlayerDeathEvent` (before any of the death
+    /// runs; not cancellable, so a cancel is ignored). Returns the message to show (`None`:
+    /// none), whether the inventory drops, and the experience points.
+    fn ask_death(
+        &self,
+        who: PlayerRef,
+        source: &DamageSource,
+        message: TextComponent,
+        keep_inventory: bool,
+        experience: i32,
+    ) -> (Option<TextComponent>, bool, i32) {
+        let scope = self.hook_scope();
+        let change = self
+            .ports
+            .hooks
+            .ask(|hooks| {
+                let event = hooks::Death {
+                    player: who,
+                    cause: source.kind.clone(),
+                    message: message.clone(),
+                    keep_inventory,
+                    experience,
+                };
+                hooks.death(scope, &event)
+            })
+            .modification();
+        match change {
+            None => (Some(message), !keep_inventory, experience),
+            Some(change) => (change.message, !change.keep_inventory, change.experience),
+        }
     }
 
     /// `destroyVanishingCursedItems` then `Inventory.dropAll` in Paper's order (see the module

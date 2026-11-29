@@ -44,6 +44,7 @@
 
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
+use plank_game::hooks::InteractAction;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
@@ -457,7 +458,7 @@ impl ServerState {
 
     /// Paper's resync after a refused interaction: the container menu's `forceHeldSlot`, or
     /// `sendAllDataToRemote` when `all` (the client predicted the interaction).
-    fn resync_held_slot(&mut self, connection: ConnectionId, off_hand: bool, all: bool) {
+    pub(super) fn resync_held_slot(&mut self, connection: ConnectionId, off_hand: bool, all: bool) {
         let mut out = plank_game::menu::MenuOutput::default();
         containers::with_menus(self, connection, |menus, items, external, _| {
             if all {
@@ -630,6 +631,16 @@ impl ServerState {
             location: packet.hit.location(),
             inside: packet.hit.inside,
         };
+        // ADR 0022: `player.interact` (`RIGHT_CLICK_BLOCK`). A cancel skips the use; Paper then
+        // sends the whole inventory (`updateInventory`), and the caller resends both blocks.
+        let action = InteractAction::RightClickBlock {
+            pos: hit.pos,
+            face: packet.hit.face.min(5),
+        };
+        if self.interact_cancelled(connection, action, hand, &before) {
+            self.resync_held_slot(connection, hand == Hand::Off, true);
+            return;
+        }
         let mut stack = before.clone();
         let (mut outcome, menu) = self.run_use(connection, placer, |world, context| {
             use_on::use_item_on(world, context, hand, &mut stack, &other_hand, hit)

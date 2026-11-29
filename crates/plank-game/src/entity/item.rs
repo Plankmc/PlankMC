@@ -966,6 +966,22 @@ pub fn lava_hurt(world: &mut dyn BlockWorld, id: i32) {
 // Pickup
 // =============================================================================================
 
+/// The stack of the item record `entity` when `collector` may pick it up now: alive, the
+/// delay over, not empty, and no other owner (the gate of `ItemEntity.playerTouch`, where Paper
+/// asks its pickup events; ADR 0022's `player.pickup_item`).
+pub fn pickup_ready(entity: &Entity, collector: u128) -> Option<&ItemStack> {
+    let EntityKind::Item(item) = &entity.kind else {
+        return None;
+    };
+    if !entity.base.is_alive() || item.pickup_delay != 0 || item.stack.is_empty() {
+        return None;
+    }
+    if item.owner.is_some_and(|owner| owner != collector) {
+        return None;
+    }
+    Some(&item.stack)
+}
+
 /// `ItemEntity.playerTouch` (Paper with no plugins) on the record `entity`: when the delay is
 /// over and the owner rule allows `collector`, offers the stack to `target`. Returns the count
 /// to report in `take_item_entity` (the count **before** the pickup, like vanilla) when
@@ -976,15 +992,10 @@ pub fn try_pickup(
     collector: u128,
     target: &mut dyn PickupTarget,
 ) -> Option<i32> {
+    pickup_ready(entity, collector)?;
     let EntityKind::Item(item) = &mut entity.kind else {
         return None;
     };
-    if !entity.base.is_alive() || item.pickup_delay != 0 || item.stack.is_empty() {
-        return None;
-    }
-    if item.owner.is_some_and(|owner| owner != collector) {
-        return None;
-    }
     let original = item.stack.count();
     let mut stack = item.stack.clone();
     if !target.add_item(&mut stack) {

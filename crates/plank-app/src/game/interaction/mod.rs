@@ -22,8 +22,10 @@ mod use_item_on;
 
 use std::time::Instant;
 
+use plank_game::hooks::{Interact, InteractAction, ItemRef, PlayerRef};
 use plank_game::interaction::destroy_speed::{DigConditions, MiningAttributes};
 use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
+use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection, eyes_in_water,
 };
@@ -290,6 +292,39 @@ impl ServerState {
             interaction_range: DEFAULT_BLOCK_INTERACTION_RANGE,
             block_drops: self.game_rule_bool("block_drops"),
         })
+    }
+}
+
+impl ServerState {
+    /// ADR 0022: asks `player.interact` for a use of `hand` holding `stack`; `true` when a
+    /// hook cancelled it.
+    fn interact_cancelled(
+        &self,
+        connection: ConnectionId,
+        action: InteractAction,
+        hand: Hand,
+        stack: &ItemStack,
+    ) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let scope = self.hook_scope();
+        self.ports
+            .hooks
+            .ask(|hooks| {
+                let event = Interact {
+                    player: who,
+                    action,
+                    main_hand: hand == Hand::Main,
+                    item: (!stack.is_empty()).then(|| ItemRef::of(stack)),
+                };
+                hooks.interact(scope, &event)
+            })
+            .is_cancelled()
     }
 }
 

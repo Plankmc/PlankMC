@@ -409,6 +409,17 @@ pub fn hurt(
     if !blocked {
         state.last_damage = Some((source.clone(), game_time));
     }
+    observe_damage(ctx, source, dealt);
+    HurtOutcome {
+        hurt: !blocked,
+        dealt,
+        blocked: shield_share,
+        died,
+    }
+}
+
+/// ADR 0022: the `Damaged` post-event of a hurt that went past the gates.
+fn observe_damage(ctx: &mut dyn LivingCtx, source: &DamageSource, dealt: f32) {
     let victim = self_ref(ctx);
     ctx.world()
         .context()
@@ -417,12 +428,6 @@ pub fn hurt(
             cause: source.kind.clone(),
             dealt,
         });
-    HurtOutcome {
-        hurt: !blocked,
-        dealt,
-        blocked: shield_share,
-        died,
-    }
 }
 
 /// The amounts of a hurt past the gates.

@@ -109,6 +109,23 @@ impl LoginGate for Frontend {
         let profile = attempt
             .profile
             .unwrap_or_else(|| GameProfile::offline(attempt.name));
+        // ADR 0022: `player.pre_login`, where Paper fires `AsyncPlayerPreLoginEvent` (after
+        // authentication, before the admin lists).
+        let decision = self.ports.hooks.ask(|hooks| {
+            let event = plank_game::hooks::PreLogin {
+                name: profile.name.clone(),
+                uuid: profile.id.as_u128(),
+                address: attempt.address.ip(),
+            };
+            hooks.pre_login(&event)
+        });
+        match decision {
+            plank_game::hooks::Decision::Allow => {}
+            plank_game::hooks::Decision::Cancel => {
+                return LoginDecision::Reject(TextComponent::text(""));
+            }
+            plank_game::hooks::Decision::Modify(reason) => return LoginDecision::Reject(reason),
+        }
         // M6 D12: ban, whitelist, IP ban, full, in vanilla's order (the game thread checks
         // again when the player joins). The address is the forwarded one behind a proxy.
         let online = self.online_players().len();
@@ -201,6 +218,8 @@ mod tests {
         AppPorts {
             profile_keys: Arc::new(NoKeys),
             user_cache: Arc::new(EmptyUserCache),
+            hooks: Arc::new(plank_game::hooks::NoHooks),
+            plugins: Arc::new(plank_ports::NoPlugins),
         }
     }
 
@@ -355,6 +374,8 @@ mod tests {
         let ports = |keys: Arc<dyn plank_ports::ProfileKeyAuthority>| AppPorts {
             profile_keys: keys,
             user_cache: Arc::new(EmptyUserCache),
+            hooks: Arc::new(plank_game::hooks::NoHooks),
+            plugins: Arc::new(plank_ports::NoPlugins),
         };
         let settings = ServerSettings {
             enforce_secure_profile: true,
@@ -404,5 +425,44 @@ mod tests {
         .unwrap();
         assert_eq!(bytes.as_ref(), expected.as_slice());
         assert_eq!(sent[1], Outbound::Close);
+    }
+
+    /// ADR 0022: `player.pre_login` refuses before the admin lists; a cancel has an empty
+    /// reason, a change gives its own.
+    #[test]
+    fn pre_login_hook_can_refuse() {
+        use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+        use plank_game::hooks::{HookId, PreLogin};
+
+        let hooks = Arc::new(RecordingHooks::new());
+        let ports = AppPorts {
+            hooks: hooks.clone(),
+            ..test_ports()
+        };
+        let (frontend, _rx) = frontend_with(ServerSettings::default(), ports);
+        assert!(matches!(
+            frontend.login(attempt("Alex")),
+            LoginDecision::Accept(_)
+        ));
+        hooks.answer(HookId::PreLogin, Answer::Cancel);
+        assert_eq!(
+            frontend.login(attempt("Alex")),
+            LoginDecision::Reject(TextComponent::text(""))
+        );
+        let reason = TextComponent::text("Come back tomorrow");
+        hooks.answer(HookId::PreLogin, Answer::Reason(reason.clone()));
+        assert_eq!(
+            frontend.login(attempt("Alex")),
+            LoginDecision::Reject(reason)
+        );
+        let profile = GameProfile::offline("Alex");
+        assert_eq!(
+            hooks.calls()[0],
+            Call::PreLogin(PreLogin {
+                name: "Alex".to_owned(),
+                uuid: profile.id.as_u128(),
+                address: "127.0.0.1".parse().unwrap(),
+            })
+        );
     }
 }

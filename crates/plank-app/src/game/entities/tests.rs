@@ -623,3 +623,153 @@ fn creative_drops_use_one_throttle() {
             .all(|e| matches!(&e.kind, EntityKind::Item(item) if item.thrower == Some(uuid)))
     );
 }
+
+/// ADR 0022: `player.drop_item`, `player.pickup_item` and `player.death` through the game
+/// loop, with Paper's answer to a cancel or a change.
+mod hooks {
+    use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+    use plank_game::hooks::{DeathChange, HookId, ItemRef, Observed};
+    use plank_game::living::damage::DamageSource;
+    use plank_protocol::packets::play::{PlayerCombatKill, SystemChat};
+
+    use super::super::super::tests::install_hooks;
+    use super::*;
+
+    fn hooked() -> (ServerState, Recorder, Arc<RecordingHooks>) {
+        let (mut state, _storage, _channel, recorder) = ready(|_| {});
+        let hooks = Arc::new(RecordingHooks::new());
+        install_hooks(&mut state, hooks.clone());
+        (state, recorder, hooks)
+    }
+
+    fn q(state: &mut ServerState) {
+        state.handle_packet(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action: PlayerActionKind::DropItem,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(0),
+            }),
+        );
+    }
+
+    fn dropped(hooks: &RecordingHooks) -> Vec<Observed> {
+        hooks
+            .observed()
+            .into_iter()
+            .filter(|event| matches!(event, Observed::ItemDropped { .. }))
+            .collect()
+    }
+
+    /// Paper's cancelled `PlayerDropItemEvent`: the item goes back into the hand, and the next
+    /// broadcast resyncs the slot the client predicted empty.
+    #[test]
+    fn cancelled_drop_goes_back_into_the_hand() {
+        let (mut state, recorder, hooks) = hooked();
+        give(&mut state, 0, stone(5));
+        state.tick(Instant::now());
+        hooks.answer(HookId::DropItem, Answer::Cancel);
+        recorder.0.lock().unwrap().clear();
+        q(&mut state);
+        assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(5)));
+        assert_eq!(state.item_count(), 0);
+        let calls = hooks.calls_of(HookId::DropItem);
+        let [Call::DropItem(_, event)] = calls.as_slice() else {
+            panic!("one drop_item call: {calls:?}");
+        };
+        assert_eq!(
+            event.item,
+            ItemRef {
+                item: "minecraft:stone",
+                count: 1
+            }
+        );
+        state.tick(Instant::now());
+        assert!(ids(&recorder).contains(&cb::CONTAINER_SET_SLOT));
+        assert!(dropped(&hooks).is_empty());
+
+        hooks.allow(HookId::DropItem);
+        q(&mut state);
+        assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(4)));
+        assert_eq!(state.item_count(), 1);
+        assert_eq!(dropped(&hooks).len(), 1);
+    }
+
+    /// A cancelled pickup leaves the item where it is; allowed again, it is picked up.
+    #[test]
+    fn cancelled_pickup_leaves_the_item() {
+        let (mut state, _recorder, hooks) = hooked();
+        hooks.answer(HookId::PickupItem, Answer::Cancel);
+        let id = item_at_player(&mut state, stone(3), None);
+        state.tick(Instant::now());
+        assert_eq!(state.item_mut(id).unwrap().1.stack(), &stone(3));
+        assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(0)));
+        let calls = hooks.calls_of(HookId::PickupItem);
+        let Some(Call::PickupItem(_, event)) = calls.first() else {
+            panic!("a pickup_item call: {calls:?}");
+        };
+        assert_eq!((event.item_entity, event.item.count), (id, 3));
+
+        hooks.allow(HookId::PickupItem);
+        state.tick(Instant::now());
+        state.tick(Instant::now());
+        assert_eq!(state.item_count(), 0);
+        assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(3)));
+        assert!(
+            hooks
+                .observed()
+                .iter()
+                .any(|event| matches!(event, Observed::ItemPickedUp { item_entity, .. } if *item_entity == id))
+        );
+    }
+
+    /// A changed `PlayerDeathEvent`: the new message, the inventory kept, no experience.
+    #[test]
+    fn death_message_and_drops_can_change() {
+        let (mut state, recorder, hooks) = hooked();
+        give(&mut state, 0, stone(5));
+        let custom = TextComponent::text("Alex fell asleep");
+        hooks.answer(
+            HookId::Death,
+            Answer::Death(DeathChange {
+                message: Some(custom.clone()),
+                keep_inventory: true,
+                experience: 0,
+            }),
+        );
+        recorder.0.lock().unwrap().clear();
+        state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
+        assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(5)));
+        assert_eq!(state.item_count(), 0);
+        let sent = packets(&recorder);
+        let kill = sent
+            .iter()
+            .find(|(id, _)| *id == cb::PLAYER_COMBAT_KILL)
+            .expect("player_combat_kill");
+        assert_eq!(decode::<PlayerCombatKill>(&kill.1).message, custom);
+        let chat = sent
+            .iter()
+            .find(|(id, _)| *id == cb::SYSTEM_CHAT)
+            .expect("the death message");
+        assert_eq!(decode::<SystemChat>(&chat.1).content, custom);
+        let calls = hooks.calls_of(HookId::Death);
+        let [Call::Death(_, event)] = calls.as_slice() else {
+            panic!("one death call: {calls:?}");
+        };
+        assert_eq!(event.cause, "minecraft:generic");
+        assert!(!event.keep_inventory);
+        assert!(
+            hooks
+                .observed()
+                .iter()
+                .any(|event| matches!(event, Observed::Died(_)))
+        );
+
+        // Without a change the inventory drops (the unchanged path).
+        let (mut state, _recorder, _hooks) = hooked();
+        give(&mut state, 0, stone(5));
+        state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
+        assert_eq!(state.item_count(), 1);
+    }
+}

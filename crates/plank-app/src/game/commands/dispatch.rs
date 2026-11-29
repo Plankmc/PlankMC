@@ -414,11 +414,39 @@ impl ServerState {
             ));
             return;
         }
-        info!("{} issued server command: /{command}", player.name());
         let uuid = player.uuid();
-        if let Some(mut source) = self.player_source(connection) {
-            source.signed_command = signed;
-            self.dispatch_command(source, command, None);
+        let who = plank_game::hooks::PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: uuid.as_u128(),
+        };
+        // ADR 0022: `player.command`, where Paper fires `PlayerCommandPreprocessEvent` (before
+        // the log line). A cancel runs nothing; the spam counter below still counts the line.
+        let scope = self.hook_scope();
+        let hooks = Arc::clone(&self.ports.hooks);
+        let decision = hooks.ask(|hooks| {
+            let event = plank_game::hooks::Command {
+                player: who,
+                command: command.to_owned(),
+            };
+            hooks.command(scope, &event)
+        });
+        let command: Option<std::borrow::Cow<'_, str>> = match decision {
+            plank_game::hooks::Decision::Cancel => None,
+            plank_game::hooks::Decision::Allow => Some(command.into()),
+            plank_game::hooks::Decision::Modify(changed) => Some(changed.into()),
+        };
+        if let Some(command) = command.as_deref() {
+            if let Some(player) = self.players.get(&connection) {
+                info!("{} issued server command: /{command}", player.name());
+            }
+            if let Some(mut source) = self.player_source(connection) {
+                source.signed_command = signed;
+                self.dispatch_command(source, command, None);
+            }
+            hooks.tell(scope, || plank_game::hooks::Observed::CommandRun {
+                player: who,
+                command: command.to_owned(),
+            });
         }
         let under = self
             .command_players

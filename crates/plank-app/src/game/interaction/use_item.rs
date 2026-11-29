@@ -36,6 +36,7 @@
 //! No block is resent; the changed blocks go out with the next chunk broadcast, then the
 //! acknowledgement.
 
+use plank_game::hooks::InteractAction;
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
@@ -93,6 +94,12 @@ impl ServerState {
         };
         let before = self.hand_stack(connection, hand);
         if before.is_empty() {
+            return;
+        }
+        // ADR 0022: `player.interact` (`RIGHT_CLICK_AIR`). A cancel skips the use and sends
+        // the whole inventory, as Paper's `updateInventory`.
+        if self.interact_cancelled(connection, InteractAction::RightClickAir, hand, &before) {
+            self.resync_held_slot(connection, hand == Hand::Off, true);
             return;
         }
         if placer.mode != GameMode::Spectator {

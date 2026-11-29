@@ -27,7 +27,10 @@
 //!   through [`ServerState::creative_drop`]: vanilla's `TickThrottler(20, 1480)`, a drop over the
 //!   threshold is logged and ignored.
 
+use std::sync::Arc;
+
 use plank_game::entity::item::{SpawnSpec, default_motion, player_drop};
+use plank_game::hooks::{self, ItemRef, Observed, PlayerRef};
 use plank_game::world::events::WorldEvent;
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
@@ -217,6 +220,10 @@ impl ServerState {
         };
         let thrower = thrown_from_hand.then(|| player.uuid().as_u128());
         let look = (player.yaw(), player.pitch());
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
         self.tracking.swing_main_hand(connection, &mut self.players);
         let spawn = player_drop(
             [pos.x, pos.y, pos.z],
@@ -226,7 +233,53 @@ impl ServerState {
             thrower,
             &mut self.block_changes.context.entity_random,
         );
-        self.spawn_item(stack, &spawn)
+        // ADR 0022: `player.drop_item`, where Paper fires `PlayerDropItemEvent` (after the
+        // swing and the item's motion, before the item enters the level).
+        let scope = self.hook_scope();
+        let item = ItemRef::of(&stack);
+        let hooks = Arc::clone(&self.ports.hooks);
+        let decision = hooks.ask(|hooks| {
+            let event = hooks::DropItem { player: who, item };
+            hooks.drop_item(scope, &event)
+        });
+        if decision.is_cancelled() {
+            self.put_back(connection, stack, thrown_from_hand);
+            return None;
+        }
+        let id = self.spawn_item(stack, &spawn);
+        if let Some(item_entity) = id {
+            hooks.tell(scope, || Observed::ItemDropped {
+                player: who,
+                item_entity,
+                item,
+            });
+        }
+        id
+    }
+
+    /// Paper's return of a cancelled drop: into the empty main hand, onto a similar main-hand
+    /// stack when one item was thrown from the hand and it has room, else wherever it fits.
+    fn put_back(&mut self, connection: ConnectionId, stack: ItemStack, thrown_from_hand: bool) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let items = &mut player.inventory_mut().items;
+        let selected = usize::from(items.selected());
+        let in_hand = items.stack(selected).unwrap_or(ItemStack::EMPTY);
+        if thrown_from_hand && in_hand.is_empty() {
+            items.set_stack(selected, stack);
+        } else if thrown_from_hand
+            && in_hand.is_same_item_same_components(&stack)
+            && in_hand.count() < in_hand.max_stack_size()
+            && stack.count() == 1
+        {
+            let mut grown = in_hand;
+            grown.grow(1);
+            items.set_stack(selected, grown);
+        } else {
+            let mut rest = stack;
+            items.add(&mut rest, false);
+        }
     }
 
     /// A creative "throw out of the inventory" (`set_creative_mode_slot` with a negative slot

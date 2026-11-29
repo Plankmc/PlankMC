@@ -30,21 +30,28 @@ pub use settings::{ServerSettings, StorageTuning};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use plank_game::hooks::GameHooks;
 use plank_ports::{
-    ChunkGenerator, LevelId, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage,
+    ChunkGenerator, LevelId, PluginHost, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage,
 };
 
-/// The driven authentication adapters the application consumes (frozen for M5).
+/// The driven adapters the application consumes: authentication (frozen for M5) and the
+/// plugin host (ADR 0022).
 ///
 /// Built by the composition root and stored by [`Server`]; the game loop uses them for signed
 /// chat and renames and the frontend for the secure-chat status flag. No ambient defaults:
-/// every caller supplies both ports explicitly.
+/// every caller supplies every port explicitly.
 #[derive(Clone)]
 pub struct AppPorts {
     /// The services profile-key set (chat signing).
     pub profile_keys: Arc<dyn ProfileKeyAuthority>,
     /// The per-player name cache.
     pub user_cache: Arc<dyn UserCache>,
+    /// The plugin hooks every level's rules and the application ask (ADR 0022);
+    /// [`plank_game::hooks::NoHooks`] without plugins.
+    pub hooks: Arc<dyn GameHooks>,
+    /// The plugin host's channels (ADR 0022); [`plank_ports::NoPlugins`] without plugins.
+    pub plugins: Arc<dyn PluginHost>,
 }
 
 /// Shared, read-mostly state visible outside the game thread (status pings, login checks).
