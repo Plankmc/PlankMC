@@ -1,0 +1,202 @@
+//! The debug world (`minecraft:debug_all_block_states`): every block state of the game laid
+//! out on a grid, as vanilla's debug generator does.
+//!
+//! The grid is one state per 2×2 columns at y=70, on odd positive world coordinates, with a
+//! barrier floor at y=60 and plains biomes. The states are listed in protocol state order,
+//! which is the order of the block registry and, inside a block, of its possible states.
+//! Everything else is air.
+
+use plank_data::blocks::{self, STATE_COUNT};
+use plank_data::dimension::DimensionType;
+use plank_ports::ChunkGenerator;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, HeightmapKind};
+
+use crate::plains_biome_id;
+
+/// The Y of the block-state grid.
+pub const GRID_Y: i32 = 70;
+/// The Y of the barrier floor under the grid.
+pub const BARRIER_Y: i32 = 60;
+/// The fixed world spawn Y of a new debug world (`(0, 80, 0)`).
+pub const SPAWN_Y: i32 = 80;
+
+/// The generator of the debug world.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugGenerator {
+    barrier: u16,
+    /// Fill simple light into generated chunks (see the crate documentation).
+    simple_light: bool,
+}
+
+impl Default for DebugGenerator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DebugGenerator {
+    /// The debug generator.
+    pub fn new() -> Self {
+        Self {
+            barrier: blocks::default_state("minecraft:barrier").unwrap_or_default(),
+            simple_light: true,
+        }
+    }
+
+    /// The same generator returning unlit chunks, for a server that lights them itself.
+    #[must_use]
+    pub fn unlit(mut self) -> Self {
+        self.simple_light = false;
+        self
+    }
+
+    /// The width of the grid in cells: the ceiling of the square root of the state count,
+    /// taken in single precision as vanilla does.
+    pub fn grid_width() -> i32 {
+        grid_size().0
+    }
+
+    /// The height of the grid in cells.
+    pub fn grid_height() -> i32 {
+        grid_size().1
+    }
+
+    /// The block state the debug world has at world column `(x, z)` on [`GRID_Y`]: the state
+    /// at that cell's index, or air (0) outside the grid and on even or non-positive columns.
+    pub fn state_at(x: i32, z: i32) -> u16 {
+        let (width, height) = grid_size();
+        if x > 0 && z > 0 && x % 2 != 0 && z % 2 != 0 {
+            let (cell_x, cell_z) = (x / 2, z / 2);
+            if cell_x <= width && cell_z <= height {
+                let index = i64::from(cell_x) * i64::from(width) + i64::from(cell_z);
+                if index < i64::from(STATE_COUNT) {
+                    return u16::try_from(index).unwrap_or_default();
+                }
+            }
+        }
+        0
+    }
+}
+
+/// `(width, height)`: `ceil(sqrt(n))` as an `f32`, then `ceil(n / width)` as an `f32` division.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn grid_size() -> (i32, i32) {
+    let count = STATE_COUNT as f32;
+    let width = count.sqrt().ceil() as i32;
+    let height = (count / width as f32).ceil() as i32;
+    (width, height)
+}
+
+impl ChunkGenerator for DebugGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+        for z in 0..16usize {
+            for x in 0..16usize {
+                let world_x = pos.x * 16 + i32::try_from(x).unwrap_or(0);
+                let world_z = pos.z * 16 + i32::try_from(z).unwrap_or(0);
+                chunk.set_block(x, BARRIER_Y, z, self.barrier);
+                let state = Self::state_at(world_x, world_z);
+                if state != 0 {
+                    chunk.set_block(x, GRID_Y, z, state);
+                }
+            }
+        }
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        if self.simple_light {
+            chunk.fill_simple_light(dimension.has_skylight);
+        }
+        chunk
+    }
+
+    fn sea_level(&self) -> i32 {
+        63
+    }
+
+    /// The world spawn of a new debug world is fixed at `(0, 80, 0)`.
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        SPAWN_Y
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::dimension::dimension_type;
+
+    use super::*;
+
+    #[test]
+    fn the_grid_is_190_by_189() {
+        assert_eq!(STATE_COUNT, 35_723);
+        assert_eq!(DebugGenerator::grid_width(), 190);
+        assert_eq!(DebugGenerator::grid_height(), 189);
+    }
+
+    #[test]
+    fn states_sit_on_odd_positive_columns_in_state_order() {
+        // Cell (x / 2, z / 2) holds state x / 2 * width + z / 2.
+        assert_eq!(DebugGenerator::state_at(1, 1), 0);
+        assert_eq!(DebugGenerator::state_at(1, 3), 1);
+        assert_eq!(DebugGenerator::state_at(1, 5), 2);
+        assert_eq!(DebugGenerator::state_at(3, 1), 190);
+        assert_eq!(DebugGenerator::state_at(3, 3), 191);
+        assert_eq!(DebugGenerator::state_at(5, 7), 2 * 190 + 3);
+        for (x, z) in [(0, 1), (2, 1), (1, 2), (-1, 1), (1, -1), (-3, -3), (4, 4)] {
+            assert_eq!(DebugGenerator::state_at(x, z), 0, "({x}, {z})");
+        }
+    }
+
+    #[test]
+    fn the_grid_ends_at_the_last_state_or_the_edge() {
+        // The last state is 35722 = 188 * 190 + 2: cell (188, 2) is world (377, 5).
+        assert_eq!(DebugGenerator::state_at(377, 5), 35_722);
+        // Cell (188, 3) would be state 35723, past the end.
+        assert_eq!(DebugGenerator::state_at(377, 7), 0);
+        // Cells past the width, or past the height, are empty.
+        assert_eq!(DebugGenerator::state_at(2 * 191 + 1, 1), 0);
+        assert_eq!(DebugGenerator::state_at(1, 2 * 190 + 1), 0);
+    }
+
+    #[test]
+    fn generated_chunks_hold_the_barrier_floor_and_the_grid() {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let barrier = blocks::default_state("minecraft:barrier").unwrap();
+        let generator = DebugGenerator::new().unlit();
+        let chunk = generator.generate(ChunkPos::new(0, 0), dimension);
+        for z in 0..16usize {
+            for x in 0..16usize {
+                assert_eq!(chunk.block(x, BARRIER_Y, z), barrier);
+                let (world_x, world_z) = (i32::try_from(x).unwrap(), i32::try_from(z).unwrap());
+                let expected = DebugGenerator::state_at(world_x, world_z);
+                assert_eq!(chunk.block(x, GRID_Y, z), expected, "({x}, {z})");
+                assert_eq!(chunk.block(x, GRID_Y + 1, z), 0);
+                assert_eq!(chunk.block(x, BARRIER_Y - 1, z), 0);
+            }
+        }
+        // A negative chunk has the floor but no grid.
+        let chunk = generator.generate(ChunkPos::new(-1, -1), dimension);
+        assert_eq!(chunk.block(3, BARRIER_Y, 3), barrier);
+        assert_eq!(chunk.block(3, GRID_Y, 3), 0);
+        // A chunk inside the grid reads its cells in world coordinates.
+        let chunk = generator.generate(ChunkPos::new(2, 1), dimension);
+        assert_eq!(chunk.block(1, GRID_Y, 3), DebugGenerator::state_at(33, 19));
+        assert_ne!(DebugGenerator::state_at(33, 19), 0);
+    }
+
+    #[test]
+    fn the_first_states_follow_the_block_registry() {
+        assert_eq!(blocks::BLOCKS[0].name, "minecraft:air");
+        assert_eq!(blocks::BLOCKS[1].name, "minecraft:stone");
+        let stone = blocks::block_of_state(DebugGenerator::state_at(1, 3)).unwrap();
+        assert_eq!(stone.name, "minecraft:stone");
+    }
+
+    #[test]
+    fn spawn_and_flags() {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let generator = DebugGenerator::new();
+        assert_eq!(generator.spawn_height(dimension), 80);
+        assert!(!generator.is_flat());
+        assert!(generator.persistent());
+    }
+}
