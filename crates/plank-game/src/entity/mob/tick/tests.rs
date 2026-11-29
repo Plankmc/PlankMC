@@ -268,6 +268,28 @@ fn the_inactive_tick_ages_and_runs_selectors_every_third_call() {
     assert!(mob(&world, baby).ai.is_some());
 }
 
+/// Paper's `AgeableMob.inactiveTick` ages through `canAgeUp`: an age-locked baby stays, and an
+/// unaware mob still ages.
+#[test]
+fn the_inactive_tick_respects_the_age_lock_and_ages_unaware_mobs() {
+    let mut world = floor_world();
+    let locked = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        let ageable = m.mob.ageable.as_mut().unwrap();
+        ageable.age = -10;
+        ageable.age_locked = true;
+    });
+    let unaware = add(&mut world, "cow", Vec3::new(2.5, 64.0, 2.5), |m| {
+        m.mob.ageable.as_mut().unwrap().age = -10;
+        m.mob.aware = false;
+    });
+    for _ in 0..3 {
+        inactive_tick(&mut world, locked);
+        inactive_tick(&mut world, unaware);
+    }
+    assert_eq!(mob(&world, locked).mob.ageable.unwrap().age, -10);
+    assert_eq!(mob(&world, unaware).mob.ageable.unwrap().age, -7);
+}
+
 /// An unaware mob counts `noActionTime` but runs no selector, active or inactive.
 #[test]
 fn an_unaware_mob_runs_no_selector() {

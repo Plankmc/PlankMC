@@ -3,9 +3,10 @@
 //!
 //! **Constructor** ([`construct`], design D5): from the entity random `E`, in this order, the
 //! UUID (two longs, `Mth.createInsecureUUID`), the yaw (`nextFloat × 2π`, a radians number
-//! stored as degrees, copied to the head yaw), then the species fields (chicken `eggTime`,
-//! armadillo `scuteTime`: `nextInt(6000) + 6000`). The goals are registered between the yaw
-//! and the species fields ([`super::kinds::register_goals`]). A loaded mob makes the same
+//! stored as degrees, copied to the head yaw), a brain mob's sensor delays, then the species
+//! fields (chicken `eggTime`, armadillo `scuteTime`: `nextInt(6000) + 6000`). The goals are
+//! registered between the yaw and the sensor delays ([`super::kinds::register_goals`]); the
+//! navigation is the type's ([`PathNavigation::for_type`]). A loaded mob makes the same
 //! draws before its keys are read ([`super::nbt::decode`]).
 //!
 //! **`finalizeSpawn`** ([`finalize_spawn`], research M2.2 and M3): from the level random `L`
@@ -53,6 +54,7 @@ use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
 use crate::attribute::{AttributeModifier, Operation};
 use crate::entity::ai::MobAi;
+use crate::entity::ai::navigation::{PathNavigation, base_follow_range};
 use crate::entity::data::{DataValue, index};
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::CollisionContext;
@@ -123,8 +125,16 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if species.is_ageable() {
         mob.ageable = Some(AgeableState::default());
     }
-    let mut ai = MobAi::default();
+    // The type's navigation first (`Mob`'s constructor), so the goals' flags land on it.
+    let mut ai = MobAi {
+        navigation: PathNavigation::for_type(type_id, base_follow_range(type_id)),
+        ..MobAi::default()
+    };
     super::kinds::register_goals(&species, &mut ai, type_id);
+    // A brain mob's sensor delays, in sensor list order (`makeBrain` in the constructor).
+    if let Some(brain) = ai.brain.as_deref_mut() {
+        brain.delay_sensors(e);
+    }
     let mut record = Mob {
         living: LivingState::new_mob(type_id),
         mob,

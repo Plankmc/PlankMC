@@ -99,13 +99,11 @@ fn melee_tick_repaths_with_its_draws() {
     assert_eq!(goal.pathed_target, Vec3::new(6.5, 64.0, 0.5));
     assert_eq!(
         h.nav.requests,
-        [
-            NavRequest::CreatePathToEntity { target, reach: 0 },
-            NavRequest::MoveToPath {
-                some: true,
-                speed: 1.0
-            }
-        ]
+        [NavRequest::MoveToEntityReach {
+            target,
+            reach: 0,
+            speed: 1.0
+        }]
     );
     assert_eq!(next_e(&mut h), reference.next_int_unbounded());
     // A failed search adds 15.

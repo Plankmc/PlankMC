@@ -90,7 +90,7 @@ pub fn decode(
     base.height = entity.base.height;
     entity.base = base;
     if let EntityKind::Mob(mob) = &mut entity.kind {
-        load(mob, stored);
+        load(mob, stored, type_id, e);
     }
     super::spawn::sync_data(&mut entity);
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -104,8 +104,10 @@ pub fn decode(
     Some(Box::new(entity))
 }
 
-/// `readAdditionalSaveData` of the living, mob, ageable, animal and species keys.
-fn load(mob: &mut Mob, stored: &Compound) {
+/// `readAdditionalSaveData` of the living, mob, ageable, animal and species keys. A `Brain`
+/// key rebuilds the brain from scratch (new behaviors, new sensor delays drawn from `e`, design
+/// D5 and research A6.1) before its memories are restored.
+fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     let living = &mut mob.living;
     living.absorption = stored
         .float("AbsorptionAmount")
@@ -126,9 +128,15 @@ fn load(mob: &mut Mob, stored: &Compound) {
     living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
     living.impulse = ImpulseContext::from_nbt(stored);
     if let (Some(brain), Some(ai)) = (stored.compound("Brain"), mob.ai.as_deref_mut())
-        && let Some(state) = ai.brain.as_deref_mut()
+        && ai.brain.is_some()
     {
-        crate::entity::ai::brain::nbt::decode(brain, state);
+        let mut fresh = crate::entity::ai::MobAi::default();
+        super::kinds::register_goals(&mob.species, &mut fresh, type_id);
+        ai.brain = fresh.brain;
+        if let Some(state) = ai.brain.as_deref_mut() {
+            state.delay_sensors(e);
+            crate::entity::ai::brain::nbt::decode(brain, state);
+        }
     }
     let state = &mut mob.mob;
     state.last_hurt_by_player = read_uuid(stored, "last_hurt_by_player").map(|uuid| {

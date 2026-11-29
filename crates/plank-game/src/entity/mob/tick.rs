@@ -14,6 +14,8 @@
 //!    suffocation, air and drowning; the hurt time and damage cooldown, `tickDeath`
 //!    ([`super::death::tick_death`]), the attacker memories' expiry, the effects, the old head
 //!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
+//!    then `LivingEntity.tick`'s item use update
+//!    ([`crate::inventory::use_state::updating_using_item`]: a bow's draw counts down);
 //! 2. `aiStep`: the jump delay, the small-motion cut, the input decay; `serverAiStep` when
 //!    alive and not `NoAI` ([`server_ai_step`]); the jump (with Paper's `entity.jump` hook);
 //!    the travel through TR's [`crate::living::travel::travel_stored`] (not for `NoAI`) with
@@ -30,10 +32,10 @@
 //!
 //! # The inactive tick ([`inactive_tick`], design D12)
 //!
-//! `noActionTime + 1`; an ageable mob ages one step toward 0 (alive only); then, for an aware
-//! mob, the goal selector's every-third full tick and the target selector's
-//! ([`crate::entity::ai::goal::selector::inactive_tick_selectors`]). No sensing, navigation,
-//! brain, controls or travel.
+//! `noActionTime + 1`; for an aware mob, the goal selector's every-third full tick and the
+//! target selector's ([`crate::entity::ai::goal::selector::inactive_tick_selectors`]); then an
+//! ageable mob ages one step toward 0 ([`super::breeding::age_step`]: alive, and a baby only
+//! when not age-locked), aware or not. No sensing, navigation, brain, controls or travel.
 //!
 //! # Gaps
 //!
@@ -272,6 +274,14 @@ fn run(
     let Some(fluids) = base_tick(world, id) else {
         return;
     };
+    // `LivingEntity.tick`: `updatingUsingItem` (a skeleton's bow draw counts down; another
+    // item in the hand stops the use).
+    super::living::with_living(world, id, |state, ctx| {
+        crate::inventory::use_state::updating_using_item(state, ctx);
+    });
+    if mob_of(world.as_dyn(), id).is_none() {
+        return;
+    }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
@@ -948,62 +958,42 @@ fn is_sun_burn_tick(cx: &mut MobCtx<'_>) -> bool {
 // The inactive tick (design D12)
 // =============================================================================================
 
-/// Paper's inactive tick of the mob `id` (design D12); see the module documentation.
+/// Paper's inactive tick of the mob `id` (design D12); see the module documentation. Paper's
+/// order: `noActionTime`, then (aware only) `Mob.inactiveTick`'s selectors, then
+/// `AgeableMob.inactiveTick`'s age step (an alive baby that can age up, so not age-locked,
+/// or an adult on cooldown; unaware mobs age too).
 pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
-    let Some((base, mob)) = mob_mut(world, id) else {
+    let Some((_, mob)) = mob_mut(world, id) else {
         return;
     };
-    let alive = base.is_alive() && mob.living.health > 0.0;
     mob.mob.body.no_action_time = mob.mob.body.no_action_time.wrapping_add(1);
-    if alive && let Some(age) = mob.mob.ageable.map(|a| a.age) {
-        if age < 0 {
-            set_age(world, id, age + 1);
-        } else if age > 0 {
-            set_age(world, id, age - 1);
-        }
-    }
-    let aware = mob_of(world.as_dyn(), id).is_some_and(|(_, mob)| mob.mob.aware);
-    if !aware {
-        return;
-    }
-    let Some(mut ai) = detach(world, id) else {
-        return;
-    };
+    let aware = mob.mob.aware;
     let mut players = NoPlayers;
-    if let Some(ai) = ai.as_deref_mut() {
-        let mut mob_cx = MobCtx {
-            world: &mut *world,
-            players: &mut players,
-            id,
+    if aware {
+        let Some(mut ai) = detach(world, id) else {
+            return;
         };
-        let (goals, targets, _, mut parts) = ai.split();
-        let mut cx = parts.cx(&mut mob_cx);
-        inactive_tick_selectors(goals, targets, &mut cx);
+        if let Some(ai) = ai.as_deref_mut() {
+            let mut mob_cx = MobCtx {
+                world: &mut *world,
+                players: &mut players,
+                id,
+            };
+            let (goals, targets, _, mut parts) = ai.split();
+            let mut cx = parts.cx(&mut mob_cx);
+            inactive_tick_selectors(goals, targets, &mut cx);
+        }
+        reattach(world, &mut players, id, ai);
     }
-    reattach(world, &mut players, id, ai);
-}
-
-/// `AgeableMob.setAge`: crossing 0 either way flips the synched baby flag and the box
-/// (`ageBoundaryReached`, `refreshDimensions`).
-pub fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
-    let Some((base, mob)) = mob_mut(world, id) else {
+    if mob_of(world.as_dyn(), id).is_none() {
         return;
+    }
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut players,
+        id,
     };
-    let Some(ageable) = mob.mob.ageable.as_mut() else {
-        return;
-    };
-    let old = ageable.age;
-    ageable.age = age;
-    if (old < 0) == (age < 0) {
-        return;
-    }
-    let baby = age < 0;
-    let (width, height, _) = super::dimensions(base.type_id, &mob.species, baby);
-    base.width = width;
-    base.height = height;
-    if let Some(index) = crate::entity::data::index(base.type_id, "DATA_BABY_ID") {
-        base.data.set(index, DataValue::Boolean(baby));
-    }
+    super::breeding::age_step(&mut cx);
 }
 
 #[cfg(test)]

@@ -60,11 +60,16 @@ fn can_attack_rules() {
         |f: &mut LivingFacts| f.invulnerable = true,
         |f: &mut LivingFacts| f.spectator = true,
         |f: &mut LivingFacts| f.alive = false,
+        |f: &mut LivingFacts| f.creative = true,
     ] {
         let mut target = player;
         change(&mut target);
         assert!(!can_attack_on(2, &target));
     }
+    // Only a player's creative abilities protect it.
+    let mut creative_cow = cow;
+    creative_cow.creative = true;
+    assert!(can_attack_on(2, &creative_cow));
 }
 
 #[test]

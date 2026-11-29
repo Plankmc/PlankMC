@@ -122,7 +122,7 @@ pub(crate) fn players(mob: &MobCtx<'_>) -> Vec<LivingFacts> {
 /// `getNearestEntity(candidates, conditions, mob, from)`: every candidate is tested in order
 /// (so line of sight is cast for each), and the nearest passing one to `from` wins; a tie
 /// keeps the earlier one. A creative player fails a combat test before any raycast
-/// (`Player.canBeSeenAsEnemy`).
+/// (`Player.canBeSeenAsEnemy` in [`crate::entity::ai::targeting::can_attack`]).
 pub(crate) fn nearest(
     cx: &mut AiCx<'_, '_>,
     candidates: &[LivingFacts],
@@ -131,9 +131,6 @@ pub(crate) fn nearest(
 ) -> Option<LivingFacts> {
     let mut best: Option<(f64, LivingFacts)> = None;
     for facts in candidates {
-        if conditions.combat && facts.is_player && facts.creative {
-            continue;
-        }
         if !conditions.test(cx.mob, Some(&mut *cx.sensing), facts) {
             continue;
         }

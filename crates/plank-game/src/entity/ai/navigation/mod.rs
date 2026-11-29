@@ -8,9 +8,9 @@
 //!
 //! * `createPath` drops the targets outside the world border or cancelled by `entity.pathfind`
 //!   (after the same-path shortcut);
-//! * `moveTo(entity)` stops searching for 40 ticks once more than 10 searches in a row failed
-//!   while the mob has no path (the clock is the level's game time, which advances with the
-//!   server tick);
+//! * `moveTo(entity, reach)` stops searching for 40 ticks once more than 10 searches in a row
+//!   failed while the mob has no path (the clock is the level's game time, which advances
+//!   with the server tick);
 //! * `update-pathfinding-on-block-update` is hard-wired on: [`on_block_updated`] recomputes
 //!   the paths a collision shape change touches.
 //!
@@ -1077,6 +1077,17 @@ impl Navigator for PathNavigation {
             self.speed_modifier = speed;
             return true;
         }
+        self.move_to_entity_reach(mob, target, 1, speed)
+    }
+
+    fn move_to_entity_reach(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        target: EntityRef,
+        reach: i32,
+        speed: f64,
+    ) -> bool {
+        self.ensure_for(mob);
         // Paper's failure throttle.
         let now = mob.game_time();
         if self.pathfind_failures > MAX_FAILURES
@@ -1085,7 +1096,7 @@ impl Navigator for PathNavigation {
         {
             return false;
         }
-        let path = self.create_path_entity(mob, target, 1);
+        let path = self.create_path_entity(mob, target, reach);
         if path.is_some() && self.move_to(mob, path, speed) {
             self.last_failure = 0;
             self.pathfind_failures = 0;
@@ -1122,6 +1133,10 @@ impl Navigator for PathNavigation {
 
     fn is_done(&self) -> bool {
         self.path.as_ref().is_none_or(Path::is_done)
+    }
+
+    fn is_stuck(&self) -> bool {
+        self.is_stuck
     }
 
     fn stop(&mut self) {

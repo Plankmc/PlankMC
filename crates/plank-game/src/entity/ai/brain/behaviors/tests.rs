@@ -343,6 +343,28 @@ fn reaching_path(target: BlockPos) -> Path {
     Path::new(Vec::new(), target, true)
 }
 
+/// A stop short of the target while the navigation is stuck draws the retry cooldown from
+/// `L`; a stop that is not stuck draws nothing.
+#[test]
+fn move_to_target_sink_draws_its_retry_cooldown_on_a_stuck_stop() {
+    let mut h = harness();
+    let far = BlockPos::new(10, 64, 0);
+    let mut sink = MoveToTargetSink::new();
+    let mut m = move_memories();
+    m.set(Walk, walk_to(far, 0));
+    h.run(|cx| sink.stop(cx, &mut m, 0));
+    assert_eq!(sink.remaining_cooldown, 0);
+    assert_eq!(h.world.context().random.next_int(), l().next_int());
+    h.world.seed_randoms(E_SEED, L_SEED, 33);
+    h.nav.stuck = true;
+    m.set(Walk, walk_to(far, 0));
+    h.run(|cx| sink.stop(cx, &mut m, 0));
+    let mut reference = l();
+    assert_eq!(sink.remaining_cooldown, reference.next_int_bounded(40));
+    assert_eq!(h.world.context().random.next_int(), reference.next_int());
+    assert!(!m.has(Walk));
+}
+
 #[test]
 fn move_to_target_sink_paths_to_the_walk_target() {
     let mut h = harness();

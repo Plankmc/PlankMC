@@ -186,7 +186,7 @@ impl MoveToTargetSink {
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
         if let Some(walk) = walk_target(memories)
             && !reached_target(cx, &walk)
-            && navigation_is_stuck(cx)
+            && cx.nav.is_stuck()
         {
             self.remaining_cooldown = cx.mob.l().next_int_bounded(MAX_COOLDOWN_BEFORE_RETRYING);
         }
@@ -241,12 +241,6 @@ fn reached_target(cx: &AiCx<'_, '_>, walk: &WalkTarget) -> bool {
     tracker_block_pos(cx.mob, &walk.target).is_some_and(|target| {
         block_distance_manhattan(target, cx.mob.base().block_pos()) <= walk.close_enough
     })
-}
-
-/// `navigation.isStuck()`. The navigator seam has no stuck query yet, so a stop is never a
-/// stuck stop and the retry cooldown is never drawn (a known gap until the seam grows one).
-fn navigation_is_stuck(_cx: &AiCx<'_, '_>) -> bool {
-    false
 }
 
 /// `armadillo.isScared()`: an armadillo whose state is not idle.

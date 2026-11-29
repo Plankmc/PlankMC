@@ -83,16 +83,6 @@ fn intersects(a: &[f64; 6], b: &[f64; 6]) -> bool {
     a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
 }
 
-/// `moveTo(entity, reach, speed)` through the seam: a path to the entity with the reach,
-/// followed when found (a refused search leaves the current path alone). Paper's failure
-/// throttle lives in the navigation's own `moveTo(entity)`, which takes no reach.
-fn move_to_entity_reach(cx: &mut AiCx<'_, '_>, target: EntityRef, reach: i32, speed: f64) -> bool {
-    match cx.nav.create_path_to_entity(cx.mob, target, reach) {
-        Some(path) => cx.nav.move_to_path(cx.mob, Some(path), speed),
-        None => false,
-    }
-}
-
 /// Which `MeleeAttackGoal` it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MeleeKind {
@@ -260,7 +250,7 @@ impl MeleeAttackGoal {
                 } else if dist > 256.0 {
                     self.ticks_until_repath += 5;
                 }
-                if !move_to_entity_reach(cx, target, 0, self.speed) {
+                if !cx.nav.move_to_entity_reach(cx.mob, target, 0, self.speed) {
                     self.ticks_until_repath += 15;
                 }
                 self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
@@ -497,16 +487,15 @@ fn max_fleeing_time() -> i32 {
     reduced_tick_delay(100)
 }
 
-/// `LandRandomPos.getPosAway(mob, min, max, vertical, away)`: not in the random-position
-/// seam yet, so no position (the spear user charges again instead of backing off).
+/// `LandRandomPos.getPosAway(mob, min, max, vertical, away)`.
 fn land_pos_away(
-    _cx: &mut AiCx<'_, '_>,
-    _min: f64,
-    _max: f64,
-    _vertical: i32,
-    _away: Vec3,
+    cx: &mut AiCx<'_, '_>,
+    min: f64,
+    max: f64,
+    vertical: i32,
+    away: Vec3,
 ) -> Option<Vec3> {
-    None
+    crate::entity::ai::random_pos::land_pos_away(cx.mob, &*cx.nav, (min, max), vertical, away)
 }
 
 /// `SpearUseGoal.SpearUseState`.

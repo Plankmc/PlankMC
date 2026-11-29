@@ -184,6 +184,15 @@ pub trait Navigator {
     fn move_to_pos(&mut self, mob: &mut MobCtx<'_>, x: f64, y: f64, z: f64, speed: f64) -> bool;
     /// `moveTo(entity, speed)`: whether a path was found.
     fn move_to_entity(&mut self, mob: &mut MobCtx<'_>, target: EntityRef, speed: f64) -> bool;
+    /// `moveTo(entity, reach, speed)` with Paper's failure throttle: whether a path was found
+    /// and followed (`MeleeAttackGoal`'s repath uses reach 0).
+    fn move_to_entity_reach(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        target: EntityRef,
+        reach: i32,
+        speed: f64,
+    ) -> bool;
     /// `createPath(pos, reach)`.
     fn create_path_to_pos(
         &mut self,
@@ -202,6 +211,8 @@ pub trait Navigator {
     fn move_to_path(&mut self, mob: &mut MobCtx<'_>, path: Option<Path>, speed: f64) -> bool;
     /// `isDone`.
     fn is_done(&self) -> bool;
+    /// `isStuck`: the last stuck check found no progress (`MoveToTargetSink`).
+    fn is_stuck(&self) -> bool;
     /// `stop`.
     fn stop(&mut self);
     /// `getPath`.
@@ -249,6 +260,15 @@ pub enum NavRequest {
         /// Speed modifier.
         speed: f64,
     },
+    /// `moveTo(entity, reach, speed)`.
+    MoveToEntityReach {
+        /// The target.
+        target: EntityRef,
+        /// The reach.
+        reach: i32,
+        /// Speed modifier.
+        speed: f64,
+    },
     /// `createPath(pos, reach)`.
     CreatePathToPos {
         /// The target.
@@ -276,8 +296,9 @@ pub enum NavRequest {
 
 /// A navigator for goal and behavior tests: records every request, answers what the test
 /// scripted and reports `is_done` as the test sets it. `move_to_pos` and `move_to_entity`
-/// answer `accept`; `move_to_path` answers `accept` for a given path; `create_path_*` answer a
-/// clone of `path`; a successful move clears `done`, `stop` sets it.
+/// answer `accept`; `move_to_path` answers `accept` for a given path and
+/// `move_to_entity_reach` `accept` when `path` is set (the path it would create);
+/// `create_path_*` answer a clone of `path`; a successful move clears `done`, `stop` sets it.
 #[derive(Debug, Clone)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -310,6 +331,8 @@ pub struct RecordingNavigator {
     pub walkable: bool,
     /// What `malus` answers for every type.
     pub malus: f32,
+    /// What `is_stuck` answers.
+    pub stuck: bool,
 }
 
 impl Default for RecordingNavigator {
@@ -329,6 +352,7 @@ impl Default for RecordingNavigator {
             stable: false,
             walkable: false,
             malus: 0.0,
+            stuck: false,
         }
     }
 }
@@ -368,6 +392,22 @@ impl Navigator for RecordingNavigator {
         self.moved(self.accept)
     }
 
+    fn move_to_entity_reach(
+        &mut self,
+        _mob: &mut MobCtx<'_>,
+        target: EntityRef,
+        reach: i32,
+        speed: f64,
+    ) -> bool {
+        self.requests.push(NavRequest::MoveToEntityReach {
+            target,
+            reach,
+            speed,
+        });
+        let accepted = self.accept && self.path.is_some();
+        self.moved(accepted)
+    }
+
     fn create_path_to_pos(
         &mut self,
         _mob: &mut MobCtx<'_>,
@@ -401,6 +441,10 @@ impl Navigator for RecordingNavigator {
 
     fn is_done(&self) -> bool {
         self.done
+    }
+
+    fn is_stuck(&self) -> bool {
+        self.stuck
     }
 
     fn stop(&mut self) {

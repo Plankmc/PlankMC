@@ -76,7 +76,7 @@ impl AnimalMakeLove {
         cx: &mut AiCx<'_, '_>,
         memories: &mut Memories,
     ) -> bool {
-        self_facts(cx).is_some_and(|me| me.in_love) && self.find_partner(cx, memories).is_some()
+        breeding::is_in_love(cx.mob.mob()) && self.find_partner(cx, memories).is_some()
     }
 
     /// `start`: both breed targets, both gazes and walks locked on each other, then the
@@ -112,11 +112,8 @@ impl AnimalMakeLove {
         if facts.type_id != self.partner_type {
             return false;
         }
-        let Some(me) = self_facts(cx) else {
-            return false;
-        };
         facts.alive
-            && can_mate(&me, &facts)
+            && mateable(cx, partner)
             && memories.contains_visible(cx, partner)
             && time <= self.spawn_child_at
             && !memories.has(MemoryId::IsPanicking)
@@ -174,13 +171,18 @@ impl AnimalMakeLove {
     /// `findValidBreedPartner`: the nearest visible entity of the partner type the mob can
     /// mate with and that is not panicking.
     fn find_partner(&self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> Option<LivingFacts> {
-        let me = self_facts(cx)?;
-        // The panic state of every candidate, read before the walk (the filter cannot reach
-        // the other mobs' AI while it holds the context); reading it has no side effects.
+        // The mating and panic states of every candidate, read before the walk (the filter
+        // cannot reach the records or the other mobs' AI while it holds the context); reading
+        // them has no side effects.
         let candidates = match memories.get(MemoryId::NearestVisibleLivingEntities) {
             Some(MemoryValue::Visible(visible)) => visible.entities.clone(),
             _ => Vec::new(),
         };
+        let mates: HashSet<EntityRef> = candidates
+            .iter()
+            .copied()
+            .filter(|&entity| mateable(cx, entity))
+            .collect();
         let panicking: HashSet<EntityRef> = candidates
             .into_iter()
             .filter(|&entity| other_is_panicking(cx, entity))
@@ -189,18 +191,14 @@ impl AnimalMakeLove {
         memories.find_visible(cx, &mut |facts| {
             facts.type_id == partner_type
                 && !facts.is_player
-                && can_mate(&me, facts)
+                && mates.contains(&facts.entity)
                 && !panicking.contains(&facts.entity)
         })
     }
 }
 
-/// The mob's own snapshot.
-fn self_facts(cx: &AiCx<'_, '_>) -> Option<LivingFacts> {
-    cx.mob.living(EntityRef::Stored(cx.mob.id))
-}
-
-/// `Animal.canMate(partner)`: another animal of the same type, both in love.
-pub fn can_mate(me: &LivingFacts, partner: &LivingFacts) -> bool {
-    partner.entity != me.entity && partner.type_id == me.type_id && me.in_love && partner.in_love
+/// `Animal.canMate(partner)` ([`breeding::can_mate`]): another stored animal of the same
+/// type, both in love.
+fn mateable(cx: &AiCx<'_, '_>, partner: EntityRef) -> bool {
+    matches!(partner, EntityRef::Stored(id) if breeding::can_mate(cx.mob, id))
 }

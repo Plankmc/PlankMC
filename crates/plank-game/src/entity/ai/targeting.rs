@@ -160,10 +160,11 @@ pub fn can_be_seen_by_anyone(target: &LivingFacts) -> bool {
     !target.spectator && target.alive
 }
 
-/// `LivingEntity.canBeSeenAsEnemy()` (a player's ability invulnerability arrives as
-/// `invulnerable`).
+/// `LivingEntity.canBeSeenAsEnemy()`, with `Player.canBeSeenAsEnemy`'s ability
+/// invulnerability: a creative player (whose abilities are invulnerable) is never an enemy.
 pub fn can_be_seen_as_enemy(target: &LivingFacts) -> bool {
-    !target.invulnerable && can_be_seen_by_anyone(target)
+    let protected = target.invulnerable || (target.is_player && target.creative);
+    !protected && can_be_seen_by_anyone(target)
 }
 
 /// `Mob.canAttack(target)`: never a ghast, never a player on peaceful, else
