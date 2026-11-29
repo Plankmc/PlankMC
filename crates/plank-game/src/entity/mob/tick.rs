@@ -1,23 +1,1010 @@
 //! The mob tick (M11a design §5 LT): the living base tick, `aiStep`, `serverAiStep`, `Mob
 //! .aiStep`, the body rotation, and Paper's inactive tick (design D12).
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: LT fills the bodies and drops this allow"
-)]
+//!
+//! # The active tick ([`tick`], research A1)
+//!
+//! The mob's AI leaves the record for the whole tick (design §3.1 rule 1,
+//! [`super::MobTickScratch::detached`]) and comes back only when the record is still there and
+//! the mob is not dying; its inbox ([`super::state::MobState::ai_inbox`]) is drained first and
+//! the block updates kept for it ([`super::MobTickScratch::pending`]) are flushed into its
+//! navigation (rule 3). In order:
+//!
+//! 1. the base tick ([`base_tick`]): the fluid update, burning, lava halving the fall
+//!    distance, the void (4 `out_of_world` damage), the on-fire flag; then for a live mob
+//!    suffocation, air and drowning; the hurt time and damage cooldown, `tickDeath`
+//!    ([`super::death::tick_death`]), the attacker memories' expiry, the effects, the old head
+//!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
+//! 2. `aiStep`: the jump delay, the small-motion cut, the input decay; `serverAiStep` when
+//!    alive and not `NoAI` ([`server_ai_step`]); the jump (with Paper's `entity.jump` hook);
+//!    the travel through TR's [`crate::living::travel::travel_stored`] (not for `NoAI`) with
+//!    its landing's fall damage; the block effects; freezing; pushing
+//!    ([`super::push::push_entities`]); then `Mob.aiStep`: sunburn ([`sunburn`], design D10),
+//!    pickup (ZS), [`super::kinds::ai_step`] and [`super::breeding::ai_step`] (GL);
+//! 3. the body rotation (`tickHeadTurn` → `BodyRotationControl`), and every 5 ticks
+//!    `updateControlFlags` (no mob rides or carries one in M11a: MOVE, JUMP and LOOK on).
+//!
+//! `serverAiStep`: `noActionTime + 1`; nothing more for an unaware mob (Paper); the sensing
+//! cache cleared; the target then goal selectors (full ticks or the alternate every-tick goals,
+//! [`crate::entity::ai::goal::selector::tick_selectors`]); the navigation; the species' custom
+//! step (brains); the move, look and jump controls.
+//!
+//! # The inactive tick ([`inactive_tick`], design D12)
+//!
+//! `noActionTime + 1`; an ageable mob ages one step toward 0 (alive only); then, for an aware
+//! mob, the goal selector's every-third full tick and the target selector's
+//! ([`crate::entity::ai::goal::selector::inactive_tick_selectors`]). No sensing, navigation,
+//! brain, controls or travel.
+//!
+//! # Gaps
+//!
+//! The enchantments' `tick` and location effects of mob equipment, the powder snow speed
+//! modifier (frost), `onChangedBlock`, the arrow-count decay and the combat tracker of a mob,
+//! the yaw wrap fix-ups (`yRotO` adjustments), and the block's own fall sound.
 
-use crate::entity::players::PlayerPort;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::{BlockPos, Vec3};
+
+use super::MobCtx;
+use super::state::AiNote;
+use crate::entity::ai::control::body_moved;
+use crate::entity::ai::goal::selector::{inactive_tick_selectors, tick_selectors};
+use crate::entity::ai::goal::{JUMP, LOOK, MOVE};
+use crate::entity::ai::{MobAi, Navigator};
+use crate::entity::data::DataValue;
+use crate::entity::events::EntityEvent;
+use crate::entity::physics::fluid::{self, FluidHeights};
+use crate::entity::physics::inside::{self, ContactBody, WorldHost};
+use crate::entity::players::{NoPlayers, PlayerPort};
+use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::{Decision, EntityCombust, EntityJump};
+use crate::living::damage::DamageSource;
+use crate::living::travel::{self, Drive, TravelInput};
+use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
-/// One tick of the active mob `id` (after its `commonTick`), in the order of A1.
-pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {}
+/// `getMaxAirSupply` of a mob.
+pub const MAX_AIR: i32 = 300;
+/// `getTicksRequiredToFreeze`.
+pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
+/// Entity event 67 (`EntityEvent.DROWN_PARTICLES`).
+pub const DROWN_EVENT: i8 = 67;
+/// Entity event 49: the head slot's item broke.
+pub const HEAD_BREAK_EVENT: i8 = 49;
 
-/// Paper's inactive tick of the mob `id` (design D12).
-pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {}
+// =============================================================================================
+// Small helpers
+// =============================================================================================
+
+/// Whether the entity type `type_id` is in the entity type tag `tag`.
+pub fn type_tagged(type_id: i32, tag: &str) -> bool {
+    let (Some(tag), Ok(id)) = (
+        plank_data::tags::registry_tag("minecraft:entity_type", tag),
+        u32::try_from(type_id),
+    ) else {
+        return false;
+    };
+    tag.contains(id)
+}
+
+/// Whether `state` has an effect named `name`.
+fn has_effect(living: &crate::living::LivingState, name: &str) -> bool {
+    plank_data::effects::mob_effect_id(name).is_some_and(|id| living.effects.has(u32::from(id)))
+}
+
+/// The amplifier of the effect `name`, if active.
+fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
+    plank_data::effects::mob_effect_id(name).and_then(|id| living.effects.amplifier(u32::from(id)))
+}
+
+/// `BlockPos.containing`.
+#[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+fn containing(x: f64, y: f64, z: f64) -> BlockPos {
+    BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32)
+}
+
+/// The stored mob `id`'s record, `None` when gone or another kind.
+fn mob_of(world: &dyn BlockWorld, id: i32) -> Option<(&crate::entity::EntityBase, &super::Mob)> {
+    let entity = world.context_ref().entities.get(id)?;
+    match &entity.kind {
+        EntityKind::Mob(mob) => Some((&entity.base, mob)),
+        _ => None,
+    }
+}
+
+/// The stored mob `id`'s record, mutable.
+fn mob_mut(
+    world: &mut dyn BlockWorld,
+    id: i32,
+) -> Option<(&mut crate::entity::EntityBase, &mut super::Mob)> {
+    let entity = world.context().entities.get_mut(id)?;
+    match &mut entity.kind {
+        EntityKind::Mob(mob) => Some((&mut entity.base, mob)),
+        _ => None,
+    }
+}
+
+/// Hurts the stored mob `id` (`hurtServer` through MB's pipeline).
+fn hurt_self(world: &mut dyn BlockWorld, id: i32, kind: &str, amount: f32) -> bool {
+    super::living::hurt_stored(world, id, &DamageSource::of(kind), amount).hurt
+}
+
+/// The entity random as a [`RandomSource`] (item damage draws).
+struct EntityRandom<'a>(&'a mut JavaRandom);
+
+impl RandomSource for EntityRandom<'_> {
+    fn next_long(&mut self) -> i64 {
+        self.0.next_long()
+    }
+    fn next_int(&mut self) -> i32 {
+        self.0.next_int_unbounded()
+    }
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        self.0.next_int(bound)
+    }
+    fn next_float(&mut self) -> f32 {
+        self.0.next_float()
+    }
+    fn next_double(&mut self) -> f64 {
+        self.0.next_double()
+    }
+}
+
+// =============================================================================================
+// The detach pattern
+// =============================================================================================
+
+/// Takes the AI of the stored mob `id` out of its record (`None` inside when it has none);
+/// `None` when there is no such mob.
+#[allow(
+    clippy::option_option,
+    reason = "the outer `None`: no such mob; the inner one: a mob without an AI"
+)]
+fn detach(world: &mut dyn BlockWorld, id: i32) -> Option<Option<Box<MobAi>>> {
+    let (_, mob) = mob_mut(world, id)?;
+    let ai = mob.ai.take();
+    world.context().mob_tick.detached = Some(id);
+    Some(ai)
+}
+
+/// Applies the block updates kept for the detached mob to `navigation` (design §3.1 rule 3:
+/// `shouldRecomputePath` → `recomputePath`).
+fn flush_pending(
+    navigation: &mut crate::entity::ai::navigation::PathNavigation,
+    cx: &mut MobCtx<'_>,
+) {
+    let pending = std::mem::take(&mut cx.world.context().mob_tick.pending);
+    for pos in pending {
+        recompute_for(navigation, cx, pos);
+    }
+}
+
+fn recompute_for(
+    navigation: &mut crate::entity::ai::navigation::PathNavigation,
+    cx: &mut MobCtx<'_>,
+    pos: BlockPos,
+) {
+    let Some(mob_pos) = cx.entity().map(|entity| entity.base.pos) else {
+        return;
+    };
+    if navigation.should_recompute_path(mob_pos, pos) {
+        navigation.recompute_path(cx);
+    }
+}
+
+/// Puts the AI back (rule 1): the inbox is drained into it and the pending block updates
+/// flushed; it goes back only when the record is still there and the mob is not dying.
+fn reattach(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    ai: Option<Box<MobAi>>,
+) {
+    world.context().mob_tick.detached = None;
+    let Some(mut ai) = ai else {
+        world.context().mob_tick.pending.clear();
+        return;
+    };
+    let Some((_, mob)) = mob_mut(world, id) else {
+        world.context().mob_tick.pending.clear();
+        return;
+    };
+    let inbox = std::mem::take(&mut mob.mob.ai_inbox);
+    let dying = mob.living.is_dead_or_dying();
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players,
+        id,
+    };
+    for note in inbox {
+        apply_note(&mut ai, &mut cx, note);
+    }
+    flush_pending(&mut ai.navigation, &mut cx);
+    if dying {
+        return;
+    }
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.ai = Some(ai);
+    }
+}
+
+/// One [`AiNote`] written while the AI was out.
+fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
+    match note {
+        AiNote::SetMemory(memory, value, ttl) => {
+            if let Some(brain) = ai.brain.as_deref_mut() {
+                match ttl {
+                    Some(ttl) => brain.memories.set_with_expiry(memory, value, ttl),
+                    None => brain.memories.set(memory, value),
+                }
+            }
+        }
+        AiNote::EraseMemory(memory) => {
+            if let Some(brain) = ai.brain.as_deref_mut() {
+                brain.memories.erase(memory);
+            }
+        }
+        AiNote::BlockUpdated(pos) => recompute_for(&mut ai.navigation, cx, pos),
+    }
+}
+
+// =============================================================================================
+// The active tick
+// =============================================================================================
+
+/// One tick of the active mob `id` (after its `commonTick`), in the order of A1; see the
+/// module documentation.
+pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let Some(mut ai) = detach(world, id) else {
+        return;
+    };
+    run(world, players, id, ai.as_deref_mut());
+    reattach(world, players, id, ai);
+}
+
+/// The tick with the AI out of the record.
+fn run(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    mut ai: Option<&mut MobAi>,
+) {
+    let Some(fluids) = base_tick(world, id) else {
+        return;
+    };
+    ai_step(world, players, id, ai.as_deref_mut(), fluids);
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    if let Some(ai) = ai {
+        // `tickHeadTurn`: the body rotation control.
+        let max_head_y_rot = super::kinds::max_head_yaw(mob);
+        let moved = body_moved(base.old_pos, base.pos);
+        let yaw = base.yaw;
+        let tick_count = base.tick_count;
+        let mut body = mob.mob.body;
+        ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
+        if let Some((_, mob)) = mob_mut(world, id) {
+            mob.mob.body.head_yaw = body.head_yaw;
+            mob.mob.body.body_yaw = body.body_yaw;
+        }
+        // `Mob.tick`'s tail: `updateControlFlags` (no controlling mob passenger, no boat).
+        if tick_count % 5 == 0 {
+            ai.goals.enable_flag(MOVE | JUMP | LOOK);
+        }
+    }
+}
+
+/// The living base tick of the stored mob `id` (see the module documentation). Returns the
+/// fluids it is in, `None` once the mob left the store.
+pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
+    mob_of(world.as_dyn(), id)?;
+    // `Entity.baseTick`.
+    let fluids = fluid::update_fluid_state(world, EntityRef::Stored(id));
+    let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
+    let before = body.clone();
+    inside::burn_tick(&mut WorldHost(world), &mut body, fluids.in_lava);
+    if fluids.in_lava {
+        body.fall_distance *= 0.5;
+    }
+    inside::write_back(world, &before, &body);
+    let (base, _) = mob_of(world.as_dyn(), id)?;
+    if base.pos.y < f64::from(world.min_y() - 64) {
+        // `LivingEntity.onBelowWorld`.
+        hurt_self(world, id, "minecraft:out_of_world", 4.0);
+    }
+    sync_on_fire_flag(world, id);
+    // `LivingEntity.baseTick`.
+    let (_, mob) = mob_of(world.as_dyn(), id)?;
+    if mob.living.health > 0.0 {
+        let eyes = super::MobCtx {
+            world: &mut *world,
+            players: &mut NoPlayers,
+            id,
+        }
+        .eye_pos();
+        let width = mob_of(world.as_dyn(), id).map_or(0.0, |(base, _)| base.width);
+        if is_in_wall(world.as_dyn(), eyes, width) {
+            hurt_self(world, id, "minecraft:in_wall", 1.0);
+        }
+        tick_air(world, id, eyes);
+    }
+    let (tick_count, dying) = {
+        let (base, mob) = mob_mut(world, id)?;
+        let living = &mut mob.living;
+        if living.hurt_time > 0 {
+            living.hurt_time -= 1;
+        }
+        if living.damage_cooldown > 0 {
+            living.damage_cooldown -= 1;
+        }
+        (base.tick_count, living.is_dead_or_dying())
+    };
+    if dying && super::death::tick_death(world, id) {
+        return None;
+    }
+    expire_attackers(world, id, tick_count);
+    super::living::with_living(world, id, |state, ctx| {
+        crate::living::effects::tick_effects(state, ctx);
+    });
+    let (_, mob) = mob_mut(world, id)?;
+    let body = &mut mob.mob.body;
+    body.old_head_yaw = body.head_yaw;
+    body.old_body_yaw = body.body_yaw;
+    // `Mob.baseTick`.
+    super::sounds::tick_ambient(world, id);
+    mob_of(world.as_dyn(), id)?;
+    Some(fluids)
+}
+
+/// The on-fire shared flag (bit 0 of `DATA_SHARED_FLAGS_ID`) follows the fire ticks.
+fn sync_on_fire_flag(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let base = &mut entity.base;
+    let Some(index) = crate::entity::data::index(base.type_id, "DATA_SHARED_FLAGS_ID") else {
+        return;
+    };
+    let old = match base.data.get(index) {
+        Some(DataValue::Byte(flags)) => Some(*flags),
+        _ => None,
+    };
+    let flags = old.unwrap_or(0);
+    let flags = if base.remaining_fire_ticks > 0 {
+        flags | 1
+    } else {
+        flags & !1
+    };
+    if old.is_some() || flags != 0 {
+        base.data.set(index, DataValue::Byte(flags));
+    }
+}
+
+/// `Entity.isInWall` of an entity `width` wide with its eyes at `eyes`: a box 0.8 × the width
+/// wide and 1e-6 high around the eyes meets the collision shape of a suffocating block.
+pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3, width: f32) -> bool {
+    let half = f64::from(width * 0.8) / 2.0;
+    let half_y = 1.0E-6 / 2.0;
+    let lo = containing(eyes.x - half, eyes.y - half_y, eyes.z - half);
+    let hi = containing(eyes.x + half, eyes.y + half_y, eyes.z + half);
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let state = world.state(BlockPos::new(x, y, z));
+                if plank_data::blocks::is_air(state) {
+                    continue;
+                }
+                let Some(physics) = plank_data::physics::state(state) else {
+                    continue;
+                };
+                if !physics.suffocating {
+                    continue;
+                }
+                let (fx, fy, fz) = (f64::from(x), f64::from(y), f64::from(z));
+                let hit = physics.collision_shape().iter().any(|s| {
+                    s[0] + fx < eyes.x + half
+                        && s[3] + fx > eyes.x - half
+                        && s[1] + fy < eyes.y + half_y
+                        && s[4] + fy > eyes.y - half_y
+                        && s[2] + fz < eyes.z + half
+                        && s[5] + fz > eyes.z - half
+                });
+                if hit {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The air part of `LivingEntity.baseTick` for a live mob with its eyes at `eyes`: under
+/// water (not in a bubble column) a mob that cannot breathe there loses air (`oxygen_bonus`
+/// may spare it, one `nextDouble`), and at −20 the air resets to 0 with entity event 67 and 2
+/// `drown` damage; otherwise the air refills by 4.
+fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
+    let eye_block = containing(eyes.x, eyes.y, eyes.z);
+    let under_water = fluid::eyes_in_water_at(world.as_dyn(), eyes)
+        && crate::blocks::families::state::name(world.state(eye_block))
+            != "minecraft:bubble_column";
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    let mut air = base.air;
+    let old = air;
+    let breathes = type_tagged(base.type_id, "minecraft:can_breathe_under_water")
+        || has_effect(&mob.living, "minecraft:water_breathing")
+        || has_effect(&mob.living, "minecraft:conduit_power");
+    let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
+    let mut drowned = false;
+    if under_water && !breathes {
+        let spared = oxygen_bonus > 0.0
+            && world.context().entity_random.next_double() >= 1.0 / (oxygen_bonus + 1.0);
+        if !spared {
+            air -= 1;
+        }
+        if air <= -20 {
+            air = 0;
+            drowned = true;
+        }
+    } else if air < MAX_AIR {
+        air = (air + 4).min(MAX_AIR);
+    }
+    if let Some((base, _)) = mob_mut(world, id) {
+        base.air = air;
+        if air != old
+            && let Some(index) = crate::entity::data::index(base.type_id, "DATA_AIR_SUPPLY_ID")
+        {
+            base.data.set(index, DataValue::Int(air));
+        }
+    }
+    if drowned {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::EntityEvent {
+                id,
+                event: DROWN_EVENT,
+            });
+        hurt_self(world, id, "minecraft:drown", 2.0);
+    }
+}
+
+/// The attacker memories of the base tick: `lastHurtByPlayer` counts down its memory and is
+/// forgotten at 0; `lastHurtByMob` is forgotten when that entity is gone or dead, or 100 ticks
+/// after the stamp.
+fn expire_attackers(world: &mut dyn BlockWorld, id: i32, tick_count: i32) {
+    let by_mob = mob_of(world.as_dyn(), id).and_then(|(_, mob)| mob.mob.last_hurt_by_mob);
+    let mob_alive = by_mob.is_some_and(|(by, _)| match by {
+        EntityRef::Player(player) => world
+            .players()
+            .iter()
+            .any(|p| p.entity_id == player && p.alive),
+        EntityRef::Stored(other) => world
+            .context_ref()
+            .entities
+            .get(other)
+            .and_then(super::mob_facts)
+            .is_some_and(|facts| facts.alive),
+    });
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let state = &mut mob.mob;
+    state.last_hurt_by_player = match state.last_hurt_by_player {
+        Some((uuid, player, time)) if time > 0 => Some((uuid, player, time - 1)),
+        _ => None,
+    };
+    if let Some((_, stamp)) = state.last_hurt_by_mob
+        && (!mob_alive || tick_count.wrapping_sub(stamp) > 100)
+    {
+        state.last_hurt_by_mob = None;
+    }
+}
+
+/// `LivingEntity.aiStep` then `Mob.aiStep` of the stored mob `id` (see the module
+/// documentation); `fluids` are the base tick's.
+fn ai_step(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    ai: Option<&mut MobAi>,
+    fluids: FluidHeights,
+) {
+    let Some((base, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let body = &mut mob.mob.body;
+    if body.no_jump_delay > 0 {
+        body.no_jump_delay -= 1;
+    }
+    base.motion = travel::zero_small_motion(base.motion);
+    travel::apply_input_decay(body);
+    let dying = mob.living.is_dead_or_dying();
+    let no_ai = mob.mob.no_ai;
+    if dying {
+        body.jumping = false;
+        body.xxa = 0.0;
+        body.zza = 0.0;
+    }
+    let mut can_float = false;
+    if let Some(ai) = ai {
+        if !dying && !no_ai {
+            server_ai_step(world, players, id, ai);
+        }
+        can_float = ai.navigation.can_float();
+    }
+    if mob_of(world.as_dyn(), id).is_none() {
+        return;
+    }
+    jump(world, id, fluids, can_float);
+    if !no_ai {
+        travel_mob(world, id, fluids, can_float);
+    }
+    inside::apply_recorded_effects(world, id);
+    freezing(world, id);
+    if mob_of(world.as_dyn(), id).is_none() {
+        return;
+    }
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    };
+    super::push::push_entities(&mut cx);
+    // `Mob.aiStep`.
+    if !cx.entity().is_some_and(|e| e.base.is_alive()) {
+        return;
+    }
+    sunburn(&mut cx);
+    if cx.entity().is_none() {
+        return;
+    }
+    super::pickup::tick(&mut cx);
+    super::kinds::ai_step(&mut cx);
+    if cx.entity().is_none() {
+        return;
+    }
+    super::breeding::ai_step(&mut cx);
+}
+
+/// `Mob.serverAiStep` of the stored mob `id` with its detached `ai`.
+pub fn server_ai_step(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    ai: &mut MobAi,
+) {
+    let Some((base, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    mob.mob.body.no_action_time = mob.mob.body.no_action_time.wrapping_add(1);
+    // Paper: an unaware mob stops here (`spawner-nerfed-mobs-should-jump` is off).
+    if !mob.mob.aware {
+        return;
+    }
+    let tick_count = base.tick_count;
+    let mut mob_cx = MobCtx {
+        world: &mut *world,
+        players,
+        id,
+    };
+    let (goals, targets, brain, mut parts) = ai.split();
+    parts.sensing.clear();
+    {
+        let mut cx = parts.cx(&mut mob_cx);
+        tick_selectors(targets, goals, &mut cx, tick_count, id);
+    }
+    flush_pending(parts.navigation, &mut mob_cx);
+    if mob_cx.entity().is_none() {
+        return;
+    }
+    parts.navigation.tick(&mut mob_cx, parts.moves);
+    {
+        let mut cx = parts.cx(&mut mob_cx);
+        super::kinds::custom_server_ai_step(&mut cx, brain);
+    }
+    flush_pending(parts.navigation, &mut mob_cx);
+    if mob_cx.entity().is_none() {
+        return;
+    }
+    parts
+        .moves
+        .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
+    let nav_done = parts.navigation.is_done();
+    parts.look.tick(&mut mob_cx, nav_done);
+    parts.jump.tick(&mut mob_cx);
+}
+
+/// The jump part of `aiStep` (vanilla's branch order): a jumping mob in deep water or lava
+/// swims up (`jumpInLiquid`), else jumps from the ground once its delay is over (with
+/// Paper's `entity.jump` hook: a cancel clears `jumping`); a mob that does not jump has no
+/// delay.
+fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    let body = mob.mob.body;
+    if !body.jumping {
+        if let Some((_, mob)) = mob_mut(world, id) {
+            mob.mob.body.no_jump_delay = 0;
+        }
+        return;
+    }
+    let on_ground = base.on_ground;
+    let height = if fluids.in_lava {
+        fluids.lava
+    } else {
+        fluids.water
+    };
+    let threshold = fluid_jump_threshold(world.as_dyn(), id);
+    let in_water_with_height = fluids.in_water && height > 0.0;
+    let motion = base.motion;
+    if in_water_with_height && !(on_ground && height <= threshold) {
+        set_motion(world, id, travel::jump_in_liquid(motion, can_float));
+        return;
+    }
+    if fluids.in_lava && !(on_ground && fluids.lava <= threshold) {
+        set_motion(world, id, travel::jump_in_liquid(motion, can_float));
+        return;
+    }
+    if !((on_ground || (in_water_with_height && height <= threshold)) && body.no_jump_delay == 0) {
+        return;
+    }
+    let decision = {
+        let context = world.context_ref();
+        context
+            .hooks
+            .ask(|hooks| hooks.entity_jump(context.hook_scope(), &EntityJump { entity: id }))
+    };
+    if matches!(decision, Decision::Cancel) {
+        if let Some((_, mob)) = mob_mut(world, id) {
+            mob.mob.body.jumping = false;
+        }
+        return;
+    }
+    jump_from_ground(world, id);
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.mob.body.no_jump_delay = 10;
+    }
+}
+
+/// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
+/// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
+fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    let factor = travel::block_jump_factor(world.as_dyn(), base.pos, &base.bounding_box());
+    let power = travel::jump_power(
+        mob.living.attributes.value("minecraft:jump_strength"),
+        factor,
+        effect_amplifier(&mob.living, "minecraft:jump_boost"),
+    );
+    if power <= 1.0e-5 {
+        return;
+    }
+    let motion = travel::jump_from_ground(base.motion, power, base.yaw, is_sprinting(base));
+    if let Some((base, _)) = mob_mut(world, id) {
+        base.motion = motion;
+        base.needs_sync = true;
+    }
+}
+
+fn set_motion(world: &mut dyn BlockWorld, id: i32, motion: Vec3) {
+    if let Some((base, _)) = mob_mut(world, id) {
+        base.motion = motion;
+    }
+}
+
+/// Sprinting: bit 3 of the shared flags.
+fn is_sprinting(base: &crate::entity::EntityBase) -> bool {
+    crate::entity::data::index(base.type_id, "DATA_SHARED_FLAGS_ID")
+        .and_then(|index| base.data.get(index))
+        .is_some_and(|value| matches!(value, DataValue::Byte(flags) if flags & 8 != 0))
+}
+
+/// `getFluidJumpThreshold`: 0.4, or 0 when the eyes (a baby's included) are lower than 0.4.
+fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
+    let Some((base, mob)) = mob_of(world, id) else {
+        return travel::FLUID_JUMP_THRESHOLD;
+    };
+    let (_, _, eye) = super::dimensions(base.type_id, &mob.species, mob.is_baby());
+    if eye < 0.4 {
+        0.0
+    } else {
+        travel::FLUID_JUMP_THRESHOLD
+    }
+}
+
+/// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
+/// distance, then TR's travel with the mob's drive; a landing with a fall hurts.
+fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+    let threshold = fluid_jump_threshold(world.as_dyn(), id);
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let body = mob.mob.body;
+    let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
+        || has_effect(&mob.living, "minecraft:levitation");
+    let drive = Drive {
+        xxa: body.xxa,
+        yya: body.yya,
+        zza: body.zza,
+        speed: body.speed,
+        jumping: body.jumping,
+        can_float,
+    };
+    let mut input = TravelInput::for_mob(entity, fluids, drive);
+    input.fluid_jump_threshold = threshold;
+    input.sprinting = is_sprinting(&entity.base);
+    if reset_fall && let Some((base, _)) = mob_mut(world, id) {
+        base.fall_distance = 0.0;
+    }
+    let Some(outcome) = travel::travel_stored(world, id, &input) else {
+        return;
+    };
+    if let Some(landing) = outcome.landing {
+        fall_damage(world, id, &landing.damage);
+    }
+}
+
+/// `causeFallDamage` of a landing: nothing for `#fall_damage_immune` types (design D10);
+/// otherwise the damage over the safe fall distance through the pipeline, and when it hurt
+/// the mob's fall sound.
+fn fall_damage(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    if type_tagged(base.type_id, "minecraft:fall_damage_immune") {
+        return;
+    }
+    let attributes = &mob.living.attributes;
+    let damage = crate::living::tick::fall_damage(
+        fall,
+        attributes.value("minecraft:safe_fall_distance"),
+        attributes.value("minecraft:fall_damage_multiplier"),
+    );
+    if damage <= 0 {
+        return;
+    }
+    let sound = super::sounds::fall_sound(mob, damage);
+    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
+    let hurt = hurt_self(world, id, fall.kind, damage as f32);
+    if hurt && let Some(sound) = super::sounds::sound_id(sound) {
+        MobCtx {
+            world,
+            players: &mut NoPlayers,
+            id,
+        }
+        .sound(sound, 1.0, 1.0);
+    }
+}
+
+/// The freezing part of `aiStep`: out of powder snow (or unable to freeze) the frozen ticks
+/// fall by 2; a fully frozen mob that can freeze takes 1 `freeze` damage every 40 ticks.
+fn freezing(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    let feet = base.block_pos();
+    let in_powder_snow =
+        crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
+    let can_freeze = !type_tagged(base.type_id, "minecraft:freeze_immune_entity_types")
+        && !freeze_immune_wearer(mob);
+    let tick_count = base.tick_count;
+    let Some((base, _)) = mob_mut(world, id) else {
+        return;
+    };
+    if !in_powder_snow || !can_freeze {
+        let frozen = (base.ticks_frozen - 2).max(0);
+        if frozen != base.ticks_frozen {
+            base.ticks_frozen = frozen;
+            if let Some(index) = crate::entity::data::index(base.type_id, "DATA_TICKS_FROZEN") {
+                base.data.set(index, DataValue::Int(frozen));
+            }
+        }
+    }
+    if tick_count % 40 == 0 && base.ticks_frozen >= TICKS_REQUIRED_TO_FREEZE && can_freeze {
+        hurt_self(world, id, "minecraft:freeze", 1.0);
+    }
+}
+
+/// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
+fn freeze_immune_wearer(mob: &super::Mob) -> bool {
+    let Some(tag) =
+        plank_data::tags::registry_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+    else {
+        return false;
+    };
+    [
+        EquipmentSlot::Head,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Feet,
+    ]
+    .iter()
+    .map(|slot| mob.mob.equipment.get(*slot))
+    .any(|stack| !stack.is_empty() && tag.contains(u32::from(stack.item().raw())))
+}
+
+// =============================================================================================
+// Sunburn (design D10)
+// =============================================================================================
+
+/// `Mob.burnUndead` for the mob in `cx` (design D10): a type of `#minecraft:burn_in_daylight`
+/// (Paper: whose `ShouldBurnInDay` is set) burns on a sun-burn tick. A damageable helmet takes
+/// `nextInt(2)` damage instead; no helmet sets it on fire for 8 seconds through the
+/// `entity.combust` hook.
+pub fn sunburn(cx: &mut MobCtx<'_>) {
+    let type_id = cx.type_id();
+    if !type_tagged(type_id, "minecraft:burn_in_daylight") || !should_burn_in_day(cx.mob()) {
+        return;
+    }
+    if !cx.is_alive() || !is_sun_burn_tick(cx) {
+        return;
+    }
+    let helmet = cx.mob().mob.equipment.get(EquipmentSlot::Head).clone();
+    if !helmet.is_empty() {
+        if crate::inventory::durability::is_damageable(&helmet) {
+            let amount = cx.e().next_int(2);
+            let mut stack = helmet;
+            let result = crate::inventory::durability::hurt_and_break(
+                &mut stack,
+                amount,
+                false,
+                &mut EntityRandom(cx.e()),
+            );
+            cx.mob_mut().mob.equipment.set(EquipmentSlot::Head, stack);
+            if result == crate::inventory::durability::Durability::Broke {
+                cx.entity_event(HEAD_BREAK_EVENT);
+            }
+        }
+        return;
+    }
+    let decision = {
+        let context = cx.world.context_ref();
+        context.hooks.ask(|hooks| {
+            let event = EntityCombust {
+                entity: EntityRef::Stored(cx.id),
+                combuster: None,
+                seconds: 8.0,
+            };
+            hooks.entity_combust(context.hook_scope(), &event)
+        })
+    };
+    let seconds = match decision {
+        Decision::Cancel => return,
+        Decision::Modify(seconds) => seconds,
+        Decision::Allow => 8.0,
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Mth.floor of the fire ticks"
+    )]
+    let ticks = (seconds * 20.0).floor() as i32;
+    let base = cx.base_mut();
+    if base.remaining_fire_ticks < ticks {
+        base.remaining_fire_ticks = ticks;
+    }
+}
+
+/// Paper's `ShouldBurnInDay` (zombies and skeletons; other types always).
+fn should_burn_in_day(mob: &super::Mob) -> bool {
+    match &mob.species {
+        super::species::Species::Zombie(data) | super::species::Species::Husk(data) => {
+            data.should_burn_in_day
+        }
+        super::species::Species::Skeleton(data) => data.should_burn_in_day,
+        _ => true,
+    }
+}
+
+/// `isSunBurnTick`: `gameplay/monsters_burn` holds, the light value at the eyes exceeds 0.5
+/// and then `nextFloat × 30 < (light − 0.4) × 2`, the mob is not in water, rain or powder
+/// snow, and the eye block sees the sky.
+fn is_sun_burn_tick(cx: &mut MobCtx<'_>) -> bool {
+    let environment = cx.environment();
+    if !environment.monsters_burn {
+        return false;
+    }
+    let base = cx.base();
+    let pos = base.pos;
+    let top = base.bounding_box()[4];
+    let in_water = base.physics.in_water;
+    let eye = cx.eye_pos();
+    let eye_block = containing(pos.x, eye.y, pos.z);
+    let feet = base.block_pos();
+    let world = cx.world.as_dyn();
+    let light = if world.is_loaded(feet) {
+        crate::environment::attributes::light_level_dependent_magic_value(
+            crate::world::light::max_local_raw_brightness(world, eye_block),
+            crate::environment::attributes::ambient_light(environment.dimension),
+        )
+    } else {
+        0.0
+    };
+    let in_rain = crate::world::weather::is_raining_at(world, feet)
+        || crate::world::weather::is_raining_at(world, containing(pos.x, top, pos.z));
+    let in_powder_snow =
+        crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
+    let sees_sky = crate::world::light::sky_light(world, eye_block) >= 15;
+    light > 0.5
+        && cx.e().next_float() * 30.0 < (light - 0.4) * 2.0
+        && !(in_water || in_rain || in_powder_snow)
+        && sees_sky
+}
+
+// =============================================================================================
+// The inactive tick (design D12)
+// =============================================================================================
+
+/// Paper's inactive tick of the mob `id` (design D12); see the module documentation.
+pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let alive = base.is_alive() && mob.living.health > 0.0;
+    mob.mob.body.no_action_time = mob.mob.body.no_action_time.wrapping_add(1);
+    if alive && let Some(age) = mob.mob.ageable.map(|a| a.age) {
+        if age < 0 {
+            set_age(world, id, age + 1);
+        } else if age > 0 {
+            set_age(world, id, age - 1);
+        }
+    }
+    let aware = mob_of(world.as_dyn(), id).is_some_and(|(_, mob)| mob.mob.aware);
+    if !aware {
+        return;
+    }
+    let Some(mut ai) = detach(world, id) else {
+        return;
+    };
+    let mut players = NoPlayers;
+    if let Some(ai) = ai.as_deref_mut() {
+        let mut mob_cx = MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        let (goals, targets, _, mut parts) = ai.split();
+        let mut cx = parts.cx(&mut mob_cx);
+        inactive_tick_selectors(goals, targets, &mut cx);
+    }
+    reattach(world, &mut players, id, ai);
+}
+
+/// `AgeableMob.setAge`: crossing 0 either way flips the synched baby flag and the box
+/// (`ageBoundaryReached`, `refreshDimensions`).
+pub fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
+    let Some((base, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let Some(ageable) = mob.mob.ageable.as_mut() else {
+        return;
+    };
+    let old = ageable.age;
+    ageable.age = age;
+    if (old < 0) == (age < 0) {
+        return;
+    }
+    let baby = age < 0;
+    let (width, height, _) = super::dimensions(base.type_id, &mob.species, baby);
+    base.width = width;
+    base.height = height;
+    if let Some(index) = crate::entity::data::index(base.type_id, "DATA_BABY_ID") {
+        base.data.set(index, DataValue::Boolean(baby));
+    }
+}
+
+#[cfg(test)]
+mod tests;

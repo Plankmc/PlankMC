@@ -1,0 +1,200 @@
+//! LT's death suite (design D7): the pitch draws, the hook's cancel and change, the outbox
+//! order (orbs, then entity event 3), the dying pose, and `tickDeath`'s event 60 at 20.
+
+use std::sync::Arc;
+
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::mob::spawn;
+use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::hooks::{EntityDeathChange, HookId};
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+
+fn cow(world: &mut MemoryWorld) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:cow").unwrap();
+    let mut entity = spawn::create(world, type_id, Vec3::new(0.5, 64.0, 0.5));
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.living.health = 0.0;
+    }
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+fn record(world: &MemoryWorld, id: i32) -> &super::super::Mob {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => unreachable!(),
+    }
+}
+
+fn hooked() -> (MemoryWorld, Arc<RecordingHooks>) {
+    let mut world = MemoryWorld::new();
+    let hooks = Arc::new(RecordingHooks::new());
+    world.context().hooks = hooks.clone();
+    (world, hooks)
+}
+
+fn source() -> DamageSource {
+    DamageSource::of("minecraft:generic")
+}
+
+/// Step 3 draws the death sound's pitch (two floats); steps 5 and 7 mark the mob dead, play
+/// the sound and queue entity event 3 with the dying pose.
+#[test]
+fn death_draws_the_pitch_and_queues_event_3() {
+    let mut world = MemoryWorld::new();
+    let id = cow(&mut world);
+    let _ = world.context().events.entities.take();
+    world.context().entity_random.set_seed(11);
+    die(&mut world, id, &source());
+    let mut reference = JavaRandom::new(11);
+    reference.next_float();
+    reference.next_float();
+    assert_eq!(
+        world.context().entity_random.next_long(),
+        reference.next_long()
+    );
+    assert!(record(&world, id).living.dead);
+    let events = world.context_ref().events.entities.events();
+    let sound = events
+        .iter()
+        .position(|e| matches!(e, EntityEvent::Sound { .. }))
+        .unwrap();
+    let death = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::EntityEvent {
+                    event: DEATH_EVENT,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(sound < death);
+    let base = &world.context_ref().entities.get(id).unwrap().base;
+    let pose = crate::entity::data::index(base.type_id, "DATA_POSE").unwrap();
+    assert_eq!(base.data.get(pose), Some(&DataValue::Int(POSE_DYING)));
+    // A second death does nothing.
+    let before = world.context_ref().events.entities.events().len();
+    die(&mut world, id, &source());
+    assert_eq!(world.context_ref().events.entities.events().len(), before);
+}
+
+/// Design D7 step 6: the experience orb is queued before entity event 3 (and before the
+/// items); a hook's change sets the experience and silences the sound.
+#[test]
+fn the_hook_changes_the_experience_and_the_orb_comes_first() {
+    let (mut world, hooks) = hooked();
+    let id = cow(&mut world);
+    let _ = world.context().events.entities.take();
+    hooks.answer(
+        HookId::EntityDeath,
+        Answer::EntityDeath(EntityDeathChange {
+            experience: 5,
+            keep: Vec::new(),
+            play_sound: false,
+        }),
+    );
+    die(&mut world, id, &source());
+    assert_eq!(hooks.calls_of(HookId::EntityDeath).len(), 1);
+    let events = world.context_ref().events.entities.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EntityEvent::Sound { .. }))
+    );
+    let orb = events
+        .iter()
+        .position(|e| matches!(e, EntityEvent::Spawned { .. }))
+        .unwrap();
+    let death = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::EntityEvent {
+                    event: DEATH_EVENT,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(orb < death);
+    assert!(world.context_ref().events.observed.iter().any(|o| matches!(
+        o,
+        Observed::EntityDied { entity, .. } if *entity == id
+    )));
+}
+
+/// A cancelled death revives the mob at full health with nothing queued.
+#[test]
+fn a_cancelled_death_revives() {
+    let (mut world, hooks) = hooked();
+    let id = cow(&mut world);
+    let _ = world.context().events.entities.take();
+    hooks.answer(HookId::EntityDeath, Answer::Cancel);
+    die(&mut world, id, &source());
+    let mob = record(&world, id);
+    assert!(!mob.living.dead);
+    assert_eq!(mob.living.health, 10.0);
+    assert!(
+        !world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|e| matches!(
+                e,
+                EntityEvent::EntityEvent { .. } | EntityEvent::Spawned { .. }
+            ))
+    );
+}
+
+/// `tickDeath`: event 60 and the removal when the death time reaches 20.
+#[test]
+fn tick_death_removes_at_20() {
+    let mut world = MemoryWorld::new();
+    let id = cow(&mut world);
+    die(&mut world, id, &source());
+    let _ = world.context().events.entities.take();
+    for _ in 0..19 {
+        assert!(!tick_death(&mut world, id));
+    }
+    assert!(world.context_ref().events.entities.is_empty());
+    assert!(tick_death(&mut world, id));
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert!(
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|e| matches!(
+                e,
+                EntityEvent::EntityEvent { event: POOF_EVENT, id: who } if *who == id
+            ))
+    );
+}
+
+/// `spawnAtLocation`: the item's id, then its UUID (two longs), yaw and motion (two doubles)
+/// from the entity random.
+#[test]
+fn spawn_at_location_draws_like_the_item_constructor() {
+    let mut world = MemoryWorld::new();
+    world.context().entity_random.set_seed(5);
+    let stack = ItemStack::of(plank_items::ItemId::from_name("minecraft:beef").unwrap(), 1);
+    let id = spawn_at_location(&mut world, [0.5, 64.0, 0.5], stack).unwrap();
+    let mut reference = JavaRandom::new(5);
+    let uuid = insecure_uuid(&mut reference);
+    let _yaw = reference.next_float();
+    let motion = item::default_motion(&mut reference);
+    let base = &world.context_ref().entities.get(id).unwrap().base;
+    assert_eq!(base.uuid, uuid);
+    assert_eq!(base.motion.x, motion[0]);
+    assert_eq!(base.motion.z, motion[2]);
+}

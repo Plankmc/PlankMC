@@ -376,3 +376,151 @@ fn store_activation_drives_the_entity_phase() {
     // An unknown id is active.
     assert_eq!(store.check_activation(near), Activity::Active);
 }
+
+// =============================================================================================
+// Mobs (M11a design D12)
+// =============================================================================================
+
+/// An old mob resting on the ground with nothing going on.
+fn resting_mob(id: i32, name: &str) -> MobActivationFacts {
+    MobActivationFacts {
+        base: resting(id, type_of(name), 1_000),
+        leashed_to_player: false,
+        at_last_climbable: false,
+        jumping: false,
+        hurt: false,
+        has_effects: false,
+        freezing: false,
+        has_target: false,
+        animal_baby_or_in_love: false,
+        target_goal_running: false,
+    }
+}
+
+/// Every immunity of Paper's mob chain, each shadowing the ones after it.
+#[test]
+fn mob_immunities_in_paper_order() {
+    let never = EntityActivation::default();
+    let none = &mut [0; 4];
+    let zombie = resting_mob(1, "minecraft:zombie");
+    assert_eq!(mob_immunity(&zombie, &never, 5_000, none), -1);
+    let check = |edit: &dyn Fn(&mut MobActivationFacts)| {
+        let mut facts = zombie;
+        edit(&mut facts);
+        mob_immunity(&facts, &never, 5_000, &mut [0; 4])
+    };
+    assert_eq!(check(&|f| f.target_goal_running = true), 0);
+    assert_eq!(
+        check(&|f| {
+            f.target_goal_running = true;
+            f.has_target = true;
+        }),
+        20
+    );
+    assert_eq!(
+        check(&|f| {
+            f.has_target = true;
+            f.hurt = true;
+        }),
+        1
+    );
+    for edit in [
+        (|f: &mut MobActivationFacts| f.jumping = true) as fn(&mut MobActivationFacts),
+        |f| f.has_effects = true,
+        |f| f.freezing = true,
+        |f| f.at_last_climbable = true,
+    ] {
+        assert_eq!(check(&|f| edit(f)), 1);
+    }
+    assert_eq!(
+        check(&|f| {
+            f.hurt = true;
+            f.base.on_ground = false;
+        }),
+        100
+    );
+    assert_eq!(check(&|f| f.base.motion = Vec3::new(0.01, 0.0, 0.0)), 100);
+    assert_eq!(check(&|f| f.base.in_water = true), 100);
+    assert_eq!(
+        check(&|f| {
+            f.base.in_water = true;
+            f.base.remaining_fire_ticks = 5;
+        }),
+        2
+    );
+    // The piston keep-alive comes after fire.
+    let pushed = EntityActivation {
+        immunity_tick: 5_000,
+        ..EntityActivation::default()
+    };
+    assert_eq!(mob_immunity(&zombie, &pushed, 5_000, &mut [0; 4]), 1);
+    // A baby or loving animal: 5, before a running target goal.
+    let mut cow = resting_mob(2, "minecraft:cow");
+    cow.animal_baby_or_in_love = true;
+    cow.target_goal_running = true;
+    assert_eq!(mob_immunity(&cow, &never, 5_000, &mut [0; 4]), 5);
+}
+
+/// The wake-up budget comes first: an animal inactive for more than 1200 ticks wakes for 100
+/// while a budget unit is left; monsters after 400.
+#[test]
+fn mob_wake_ups_spend_the_budget() {
+    let cow = resting_mob(2, "minecraft:cow");
+    let zombie = resting_mob(1, "minecraft:zombie");
+    let at = |tick: i64| EntityActivation {
+        activated_tick: tick,
+        ..EntityActivation::default()
+    };
+    let mut budgets = [1, 0, 1, 0];
+    assert_eq!(mob_immunity(&cow, &at(0), 1_200, &mut budgets), -1);
+    assert_eq!(mob_immunity(&cow, &at(0), 1_201, &mut budgets), 100);
+    assert_eq!(budgets, [0, 0, 1, 0]);
+    assert_eq!(mob_immunity(&cow, &at(0), 1_201, &mut budgets), -1);
+    assert_eq!(mob_immunity(&zombie, &at(0), 401, &mut budgets), 100);
+    assert_eq!(budgets, [0, 0, 0, 0]);
+}
+
+/// The budgets refill by one per stepped tick up to 4 (animals, villagers) and 8 (monsters,
+/// flying monsters).
+#[test]
+fn wake_up_budgets_refill_per_tick() {
+    let mut state = ActivationState::new();
+    for _ in 0..3 {
+        state.activate(&[], &[], 10, 384);
+    }
+    assert_eq!(state.wakeups(), [3, 3, 3, 3]);
+    for _ in 0..10 {
+        state.activate(&[], &[], 10, 384);
+    }
+    assert_eq!(state.wakeups(), [4, 4, 8, 8]);
+}
+
+/// `check_mob`: young, dead and leashed mobs are active; an old idle mob far from players is
+/// inactive between its immunity checks and temporarily active on them.
+#[test]
+fn check_mob_follows_check_if_active() {
+    let mut state = ActivationState::new();
+    state.set_server_tick(100);
+    let mut young = resting_mob(1, "minecraft:zombie");
+    young.base.tick_count = 10;
+    assert_eq!(state.check_mob(&young), Activity::Active);
+    let mut leashed = resting_mob(2, "minecraft:zombie");
+    leashed.leashed_to_player = true;
+    assert_eq!(state.check_mob(&leashed), Activity::Active);
+    let idle = resting_mob(3, "minecraft:zombie");
+    // `Integer.MIN_VALUE` start: (100 − MIN − 1) % 20 decides the first check.
+    let mut answers = Vec::new();
+    for tick in 100..140 {
+        state.set_server_tick(tick);
+        answers.push(state.check_mob(&idle));
+    }
+    let temporarily = answers
+        .iter()
+        .filter(|a| **a == Activity::TemporarilyActive)
+        .count();
+    assert_eq!(temporarily, 2);
+    assert_eq!(
+        answers.iter().filter(|a| **a == Activity::Active).count(),
+        0
+    );
+}

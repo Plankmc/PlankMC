@@ -1,0 +1,115 @@
+//! LT's pushing suite: the cramming roll's gate (design D8), cramming damage, Paper's
+//! collision cap and the symmetric push.
+
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::mob::spawn;
+use crate::entity::players::NoPlayers;
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+
+fn cow_at(world: &mut MemoryWorld, x: f64) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:cow").unwrap();
+    let entity = spawn::create(world, type_id, Vec3::new(x, 64.0, 0.5));
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+fn push(world: &mut MemoryWorld, id: i32) {
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    push_entities(&mut cx);
+}
+
+fn motion(world: &MemoryWorld, id: i32) -> Vec3 {
+    world.context_ref().entities.get(id).unwrap().base.motion
+}
+
+fn health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    }
+}
+
+/// Design D8: no draw while at most `max − 1` entities overlap; one `nextInt(4)` above.
+#[test]
+fn the_cramming_roll_draws_only_above_the_threshold() {
+    let mut world = MemoryWorld::new();
+    world.context().rules.max_entity_cramming = 3;
+    let ids: Vec<i32> = (0..3)
+        .map(|i| cow_at(&mut world, 0.5 + f64::from(i) * 0.1))
+        .collect();
+    world.context().entity_random.set_seed(1);
+    push(&mut world, ids[0]);
+    assert_eq!(
+        world.context().entity_random.next_long(),
+        JavaRandom::new(1).next_long()
+    );
+    cow_at(&mut world, 0.8);
+    world.context().entity_random.set_seed(1);
+    push(&mut world, ids[0]);
+    let mut reference = JavaRandom::new(1);
+    reference.next_int(4);
+    assert_eq!(
+        world.context().entity_random.next_long(),
+        reference.next_long()
+    );
+}
+
+/// A roll of 0 with too many neighbours deals 6 cramming damage.
+#[test]
+fn cramming_hurts_on_a_zero_roll() {
+    let mut world = MemoryWorld::new();
+    world.context().rules.max_entity_cramming = 2;
+    let ids: Vec<i32> = (0..3)
+        .map(|i| cow_at(&mut world, 0.5 + f64::from(i) * 0.1))
+        .collect();
+    // Find a seed whose first `nextInt(4)` is 0.
+    let seed = (0..1000_i64)
+        .map(|s| s * 0x5DEE_CE66 + 12_345)
+        .find(|s| JavaRandom::new(*s).next_int(4) == 0)
+        .unwrap();
+    world.context().entity_random.set_seed(seed);
+    push(&mut world, ids[0]);
+    assert_eq!(health(&world, ids[0]), 4.0);
+}
+
+/// Two overlapping mobs are pushed apart by `Entity.push`'s share, each the opposite way.
+#[test]
+fn a_push_moves_both_apart() {
+    let mut world = MemoryWorld::new();
+    let a = cow_at(&mut world, 0.5);
+    let b = cow_at(&mut world, 0.9);
+    push(&mut world, a);
+    let (ma, mb) = (motion(&world, a), motion(&world, b));
+    assert!(ma.x < 0.0 && mb.x > 0.0);
+    assert_eq!(ma.x, -mb.x);
+    assert_eq!(ma.z, 0.0);
+}
+
+/// Paper's cap: one call pushes at most 8 entities, and the counters record the pushes on
+/// both sides.
+#[test]
+fn collisions_are_capped_at_8() {
+    let mut world = MemoryWorld::new();
+    world.context().rules.max_entity_cramming = 0;
+    let ids: Vec<i32> = (0..11)
+        .map(|i| cow_at(&mut world, 0.5 + f64::from(i) * 0.01))
+        .collect();
+    push(&mut world, ids[0]);
+    let activation = &world.context_ref().entities.activation;
+    assert_eq!(activation.collisions(ids[0]), 8);
+    let others: i32 = ids[1..].iter().map(|id| activation.collisions(*id)).sum();
+    assert_eq!(others, 8);
+    // The next call first decays the counter by the cap.
+    push(&mut world, ids[0]);
+    assert_eq!(
+        world.context_ref().entities.activation.collisions(ids[0]),
+        8
+    );
+}
