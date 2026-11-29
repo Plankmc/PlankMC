@@ -65,3 +65,46 @@ pub struct PathfindingContext<'a> {
     /// The mob's block position.
     pub mob_pos: BlockPos,
 }
+
+impl FallFacts {
+    /// `Mob.getMaxFallDistance`: 3 without a target; with one, 3 plus the health the mob is
+    /// willing to lose (above a third of its max health, less 4 per difficulty step below
+    /// hard).
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's float to int casts"
+    )]
+    pub fn max_fall_distance(&self) -> i32 {
+        if !self.has_target {
+            return 3;
+        }
+        let mut sacrifice = (self.health - self.max_health * 0.33) as i32;
+        sacrifice -= (3 - self.difficulty) * 4;
+        sacrifice.max(0) + 3
+    }
+}
+
+impl PathMob {
+    /// `getPathfindingMalus(t)`.
+    pub fn malus(&self, t: super::types::PathType) -> f32 {
+        self.malus.get(t)
+    }
+}
+
+impl PathfindingContext<'_> {
+    /// `getPathTypeFromState(x, y, z)` through the level's cache.
+    pub fn raw(&mut self, x: i32, y: i32, z: i32) -> super::types::PathType {
+        self.cache
+            .get_or_compute(self.world, BlockPos::new(x, y, z))
+    }
+
+    /// The block state at `pos` (the region's read).
+    pub fn state(&self, pos: BlockPos) -> u16 {
+        self.world.state(pos)
+    }
+
+    /// The level's lowest block y.
+    pub fn min_y(&self) -> i32 {
+        self.world.min_y()
+    }
+}
