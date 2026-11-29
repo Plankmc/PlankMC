@@ -14,10 +14,7 @@ use super::types::{
 };
 
 /// Structures of generated types that layer 7 leaves out (nether structures).
-const DEFERRED_IDS: [&str; 2] = [
-    "minecraft:bastion_remnant",
-    "minecraft:ruined_portal_nether",
-];
+const DEFERRED_IDS: [&str; 1] = ["minecraft:bastion_remnant"];
 
 /// Every structure and structure set, in registry order.
 #[derive(Debug, Clone)]
@@ -41,13 +38,11 @@ impl StructureRegistry {
             let structure = decode_structure(index, id, source)
                 .map_err(|error| structure_error(format!("{id}: {error}")))?;
             if structure.generator.is_none() {
-                gaps.push(
-                    if structure.kind.is_deferred() || DEFERRED_IDS.contains(id) {
-                        format!("{id}: deferred structure, not generated")
-                    } else {
-                        format!("{id}: structure type not implemented yet")
-                    },
-                );
+                gaps.push(if DEFERRED_IDS.contains(id) {
+                    format!("{id}: deferred structure, not generated")
+                } else {
+                    format!("{id}: structure type not implemented yet")
+                });
             }
             by_id.insert((*id).to_owned(), index);
             structures.push(Arc::new(structure));
@@ -159,7 +154,7 @@ fn decode_structure(index: usize, id: &str, source: &str) -> Result<Structure, S
         Some(name) => TerrainAdaptation::decode(name)
             .ok_or_else(|| structure_error(format!("unknown terrain adaptation '{name}'")))?,
     };
-    let generator = if kind.is_deferred() || DEFERRED_IDS.contains(&id) {
+    let generator = if DEFERRED_IDS.contains(&id) {
         None
     } else if kind == StructureType::Jigsaw {
         super::jigsaw::generator(kind, &config)?
@@ -378,7 +373,7 @@ mod tests {
     #[test]
     fn deferred_structures_stay_in_the_registry_without_generator() {
         let registry = StructureRegistry::builtin().unwrap();
-        for id in ["minecraft:bastion_remnant", "minecraft:nether_fossil"] {
+        for id in ["minecraft:bastion_remnant"] {
             assert!(registry.structure(id).unwrap().generator.is_none());
             assert!(registry.gaps().iter().any(|gap| gap.starts_with(id)));
         }

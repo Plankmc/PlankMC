@@ -161,7 +161,7 @@ pub enum StructureType {
     JungleTemple,
     /// `minecraft:mineshaft`.
     Mineshaft,
-    /// `minecraft:nether_fossil` (deferred).
+    /// `minecraft:nether_fossil`.
     NetherFossil,
     /// `minecraft:ocean_monument`.
     OceanMonument,
@@ -201,11 +201,6 @@ impl StructureType {
             "minecraft:woodland_mansion" => Self::WoodlandMansion,
             _ => return None,
         })
-    }
-
-    /// Types layer 7 does not generate (nether structures).
-    pub const fn is_deferred(self) -> bool {
-        matches!(self, Self::NetherFossil)
     }
 }
 
