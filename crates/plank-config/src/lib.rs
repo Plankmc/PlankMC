@@ -17,7 +17,8 @@
 //! Runtime changes (`/whitelist on|off` rewrites `white-list`) go through [`set_property`],
 //! run off the game thread by [`PropertiesWriter`] (the `ServerPropertiesStore` port).
 //!
-//! `plank.toml` holds Plank-only settings (proxy forwarding, the auth discovery URL and light). It is
+//! `plank.toml` holds Plank-only settings (proxy forwarding, the auth discovery URL, light, tick
+//! caps and which levels load). It is
 //! read when present and never created, so a server folder Plank did not configure stays clean.
 
 #![forbid(unsafe_code)]
@@ -33,8 +34,8 @@ use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
 pub use plank_toml::{
-    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LightConfig,
-    PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig,
+    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LevelsConfig,
+    LightConfig, PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};
@@ -189,7 +190,17 @@ pub struct ServerProperties {
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
     pub pregen_radius: Option<u32>,
+    /// `allow-nether`: whether the nether level is loaded at all (Paper's `enable-nether`).
+    /// See [`ALLOW_NETHER_KEY`].
+    pub allow_nether: bool,
 }
+
+/// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
+/// configuration (`misc.enable-nether`, read only from there afterwards), so Plank reads it
+/// here but never writes it: absent means on, and a present value is on only when it is
+/// exactly `true`, as Paper's migration reads it. Off, the nether is neither loaded, ticked,
+/// listed at login nor saved, as on Paper.
+pub const ALLOW_NETHER_KEY: &str = "allow-nether";
 
 /// The Plank-only key holding the pregeneration radius (read, never written).
 pub const PREGEN_RADIUS_KEY: &str = "plank-pregen-radius";
@@ -371,6 +382,9 @@ impl ServerProperties {
             spawn_protection: parse_num!("spawn-protection"),
             max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
             pregen_radius,
+            allow_nether: props
+                .get(ALLOW_NETHER_KEY)
+                .is_none_or(|value| value == "true"),
         })
     }
 
@@ -466,6 +480,34 @@ mod tests {
             ServerProperties::load_or_create(&path)
                 .unwrap()
                 .allow_flight
+        );
+    }
+
+    /// `allow-nether`: on when absent, on only for exactly `true` (Paper's migration), and
+    /// never added to a file.
+    #[test]
+    fn allow_nether_is_read_like_paper_and_never_written() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        assert!(parse("").unwrap().allow_nether);
+        assert!(parse("allow-nether=true\n").unwrap().allow_nether);
+        assert!(!parse("allow-nether=false\n").unwrap().allow_nether);
+        assert!(!parse("allow-nether=TRUE\n").unwrap().allow_nether);
+        assert!(!parse("allow-nether=yes\n").unwrap().allow_nether);
+
+        let dir = TempDir::new("nether");
+        let path = dir.0.join("server.properties");
+        assert!(
+            ServerProperties::load_or_create(&path)
+                .unwrap()
+                .allow_nether
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(ALLOW_NETHER_KEY), "{text}");
+        fs::write(&path, format!("{text}allow-nether=false\n")).unwrap();
+        assert!(
+            !ServerProperties::load_or_create(&path)
+                .unwrap()
+                .allow_nether
         );
     }
 

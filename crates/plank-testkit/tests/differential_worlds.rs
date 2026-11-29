@@ -114,6 +114,9 @@ const PLAYER_KEYS_ADDED: &[&str] = &[
     "foodLevel",
     "foodSaturationLevel",
     "foodTickTimer",
+    // Vanilla's Entity and ServerPlayer always write them (M12 Q2, Q3).
+    "PortalCooldown",
+    "seenCredits",
 ];
 /// Paper log lines that mean a chunk Plank rewrote was not taken as is (A2).
 const A2_FORBIDDEN: &[&str] = &[

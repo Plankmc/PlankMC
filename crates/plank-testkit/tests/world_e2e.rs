@@ -27,7 +27,7 @@ use plank_server::{WorldConfig, launch, launch_cancellable};
 use plank_testkit::client::{KnownPacks, Session, TestClient};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config, launch_config_with, reference_settings,
-    reference_world, start_plank_in, start_plank_launch,
+    reference_world, start_plank_in, start_plank_launch, with_dimensions,
 };
 use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_testkit::session::PlaySession;
@@ -390,13 +390,21 @@ fn cancelling_pregeneration_returns_none_and_releases_the_lock() {
 /// A new world of `level_type` with structures off (as the reference world), RCON on and a
 /// short view distance, started with the default pregeneration (none): `Done` comes right
 /// after the spawn search and every chunk is generated on demand.
-fn start_new_world(level_type: &str) -> (PlankUnderTest, Rcon) {
-    let world = TempWorld::empty().unwrap();
+fn start_new_world(level_type: &str, dimensions: bool) -> (PlankUnderTest, Rcon) {
+    start_world(TempWorld::empty().unwrap(), level_type, dimensions)
+}
+
+/// Plank with RCON on `world` (view distance 2, `level_type` for a new world), with the nether
+/// and the end loaded only when `dimensions` is set.
+fn start_world(world: TempWorld, level_type: &str, dimensions: bool) -> (PlankUnderTest, Rcon) {
     let mut settings = reference_settings();
     settings.view_distance = 2;
     settings.simulation_distance = 2;
     let mut config = config(0);
     level_type.clone_into(&mut config.level_type);
+    if dimensions {
+        config = with_dimensions(config);
+    }
     let mut launch =
         launch_config_with(&world, settings, config, None, PlankConfig::default()).unwrap();
     launch.rcon = Some(RconSettings {
@@ -433,7 +441,7 @@ async fn stand_still(session: &mut Session) -> anyhow::Result<()> {
 /// ground: it is not kicked for floating and gets its chunks.
 #[test]
 fn a_join_at_done_in_a_new_noise_world_stands_on_its_chunks() {
-    let (plank, _rcon) = start_new_world("minecraft:normal");
+    let (plank, _rcon) = start_new_world("minecraft:normal", false);
     let addr = plank.local_addr();
     let result = runtime().block_on(async {
         let mut session = Session::join(addr, "Early").await?;
@@ -478,7 +486,7 @@ fn a_level_change_and_a_respawn_into_ungenerated_terrain_get_their_chunks() {
     use plank_protocol::packets::play::{ClientCommand, ClientCommandAction};
 
     // A superflat overworld keeps the test short; its nether is a noise level all the same.
-    let (plank, mut rcon) = start_new_world("minecraft:flat");
+    let (plank, mut rcon) = start_new_world("minecraft:flat", true);
     let addr = plank.local_addr();
     let result = runtime().block_on(async {
         let mut session = Session::join(addr, "Traveller").await?;
@@ -518,4 +526,75 @@ fn a_level_change_and_a_respawn_into_ungenerated_terrain_get_their_chunks() {
     });
     plank.shutdown();
     result.unwrap();
+}
+
+/// M12 FX6: with `allow-nether` and `allow-end` off, as on Paper, only the overworld is loaded
+/// and listed at login, a player saved in the nether joins the overworld at their saved
+/// position, commands naming a disabled level fail as for an unknown dimension, and nothing is
+/// written in the disabled levels' folders.
+#[test]
+fn disabled_levels_are_neither_loaded_nor_listed_nor_written() {
+    use plank_protocol::packets::play::Login;
+
+    // A first start with both levels on leaves a player saved in the nether.
+    let (plank, mut rcon) = start_new_world("minecraft:flat", true);
+    let addr = plank.local_addr();
+    let result = runtime().block_on(async {
+        let mut session = Session::join(addr, "Traveller").await?;
+        session.wait_ready().await?;
+        session.wait_chunks(9, GENERATION_WAIT).await?;
+        let mark = session.mark();
+        rcon.command("execute in minecraft:the_nether run tp Traveller 0.5 128 0.5")?;
+        let moved = session
+            .pump_until(GENERATION_WAIT, &mut |t| chunks_after_respawn(t, mark, 9))
+            .await?;
+        anyhow::ensure!(moved, "no nether chunks");
+        session.disconnect().await?;
+        anyhow::Ok(())
+    });
+    let world = plank.shutdown();
+    result.unwrap();
+    let nether = world.path().join("dimensions/minecraft/the_nether");
+    let end = world.path().join("dimensions/minecraft/the_end");
+    let snapshot = |dir: &Path| world_scan::snapshot(dir).unwrap();
+    let nether_before = snapshot(&nether);
+    let end_before = snapshot(&end);
+
+    // The second start has both off.
+    let (plank, mut rcon) = start_world(world, "minecraft:flat", false);
+    let addr = plank.local_addr();
+    let result = runtime().block_on(async {
+        let mut session = Session::join(addr, "Traveller").await?;
+        session.wait_ready().await?;
+        let login: Login = plank_testkit::compare::first_login(session.trace())?;
+        let levels: Vec<String> = login.levels.iter().map(ToString::to_string).collect();
+        anyhow::ensure!(levels == ["minecraft:overworld"], "login levels {levels:?}");
+        anyhow::ensure!(
+            login.spawn.dimension.to_string() == "minecraft:overworld",
+            "joined {}",
+            login.spawn.dimension
+        );
+        let position = plank_testkit::compare::first_position(session.trace())?;
+        anyhow::ensure!(
+            (position.x, position.y, position.z) == (0.5, 128.0, 0.5),
+            "joined at {:?}",
+            (position.x, position.y, position.z)
+        );
+        for level in ["the_nether", "the_end"] {
+            let reply = rcon.command(&format!(
+                "execute in minecraft:{level} run tp Traveller 0 100 0"
+            ))?;
+            anyhow::ensure!(
+                reply.contains(&format!("Unknown dimension 'minecraft:{level}'")),
+                "{level}: {reply}"
+            );
+        }
+        session.disconnect().await?;
+        anyhow::Ok(())
+    });
+    // Keeps the folder until the checks below.
+    let _world = plank.shutdown();
+    result.unwrap();
+    assert_eq!(snapshot(&nether), nether_before, "the nether's folder");
+    assert_eq!(snapshot(&end), end_before, "the end's folder");
 }

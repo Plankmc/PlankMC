@@ -1,6 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
-//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]` and `[ticks]`.
+//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`, `[ticks]` and
+//! `[levels]`.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -65,6 +66,28 @@ pub struct PlankConfig {
     pub light: LightConfig,
     /// Scheduled-tick settings (M9).
     pub ticks: TicksConfig,
+    /// Which levels are loaded (M12).
+    pub levels: LevelsConfig,
+}
+
+/// Which levels are loaded: `[levels]` (M12).
+///
+/// Plank has no `bukkit.yml`, so Bukkit's `settings.allow-end` lives here. The nether's
+/// switch is `allow-nether` in `server.properties`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct LevelsConfig {
+    /// `allow-end` (default true, as in Bukkit): whether the end level is loaded at all. Off,
+    /// as on Paper, the end is neither loaded, ticked, listed at login nor saved; end portals
+    /// do nothing, a player saved in the end joins the overworld at their saved position, and
+    /// commands naming `minecraft:the_end` fail as for an unknown dimension.
+    pub allow_end: bool,
+}
+
+impl Default for LevelsConfig {
+    fn default() -> Self {
+        Self { allow_end: true }
+    }
 }
 
 /// The default of `[ticks] max-block-ticks` and `max-fluid-ticks` (M9 design D4; Paper's
@@ -301,6 +324,7 @@ mod tests {
             auth: AuthConfig::default(),
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
+            levels: LevelsConfig::default(),
         };
 
         for rendered in [
@@ -375,6 +399,34 @@ mod tests {
             })
         ));
         assert!(load_text("[light]\nchunks-per-tick = -1\n").is_err());
+    }
+
+    /// M12: `[levels] allow-end`, on by default as in Bukkit.
+    #[test]
+    fn levels_table_is_read_with_defaults() {
+        assert!(PlankConfig::default().levels.allow_end);
+        assert!(load_text("").unwrap().levels.allow_end);
+        assert!(load_text("[levels]\n").unwrap().levels.allow_end);
+        assert!(
+            !load_text("[levels]\nallow-end = false\n")
+                .unwrap()
+                .levels
+                .allow_end
+        );
+        assert!(matches!(
+            load_text("[levels]\nallow-end = \"no\"\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::InvalidValue,
+                ..
+            })
+        ));
+        assert!(matches!(
+            load_text("[levels]\nallow-nether = false\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
     }
 
     /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at

@@ -94,7 +94,7 @@ use plank_testkit::compare::{self, OVERWORLD_SECTIONS};
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
-    start_plank_launch,
+    start_plank_launch, with_dimensions,
 };
 use plank_testkit::interaction::face_centre;
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayPaper};
@@ -149,7 +149,8 @@ fn plank_launch(world: &TempWorld, level_type: &str) -> plank_server::LaunchConf
     let mut settings = reference_settings();
     settings.view_distance = VIEW_DISTANCE;
     settings.simulation_distance = VIEW_DISTANCE;
-    let mut config = reference_world(world.path());
+    // Both levels on, as `paper_props` keeps them on Paper's side.
+    let mut config = with_dimensions(reference_world(world.path()));
     level_type.clone_into(&mut config.level_type);
     // `paper_props` leaves `generate-structures` at Paper's default (on), so Plank's world
     // stores it on as well.

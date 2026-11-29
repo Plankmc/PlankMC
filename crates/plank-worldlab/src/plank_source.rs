@@ -723,7 +723,17 @@ mod tests {
         let (world, square) = load(&PlankSource::InProcess(spec(0, None)), OVERWORLD).unwrap();
         assert_eq!(world.chunks.len(), 1);
         assert_eq!(square, Some(spec(0, None)));
-        assert!(load(&PlankSource::InProcess(spec(0, None)), "minecraft:the_end").is_err());
+        // Since M12 the end generates in process (the flat preset's end stem is the noise end).
+        let (end, _) = load(&PlankSource::InProcess(spec(0, None)), "minecraft:the_end").unwrap();
+        assert_eq!(end.dimension, "minecraft:the_end");
+        assert_eq!(end.chunks.len(), 1);
+        assert!(
+            load(
+                &PlankSource::InProcess(spec(0, None)),
+                "plank:no_such_level"
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

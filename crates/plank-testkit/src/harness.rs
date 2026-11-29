@@ -44,6 +44,10 @@ pub fn reference_settings() -> ServerSettings {
 /// The world configuration matching the Paper reference world, for a world in `dir`: level
 /// name `world`, flat, no structures, deflate, and no pregeneration (chunks are generated as players need
 /// them, which keeps startup fast). The seed is part of [`reference_settings`].
+///
+/// The nether and the end are off, as in every Paper throwaway (`PaperProps::dimensions`, D1):
+/// only the overworld is loaded. [`with_dimensions`] turns both on, for the suites whose
+/// Paper side runs with `PaperProps::with_dimensions`.
 pub fn reference_world(dir: &Path) -> WorldConfig {
     WorldConfig {
         level_name: "world".to_owned(),
@@ -54,7 +58,21 @@ pub fn reference_world(dir: &Path) -> WorldConfig {
         io_threads: 2,
         pregen_radius: 0,
         pregen_threads: 1,
+        // `allow-nether=false` and `settings.allow-end: false` on the Paper side.
+        allow_nether: false,
+        allow_end: false,
         ..WorldConfig::new(dir.to_path_buf())
+    }
+}
+
+/// `config` with the nether and the end loaded (`allow-nether`, `allow-end`), like a Paper
+/// throwaway started with `PaperProps::with_dimensions`.
+#[must_use]
+pub fn with_dimensions(config: WorldConfig) -> WorldConfig {
+    WorldConfig {
+        allow_nether: true,
+        allow_end: true,
+        ..config
     }
 }
 

@@ -118,6 +118,14 @@ pub struct WorldConfig {
     pub pregen_radius: u32,
     /// Threads generating chunks during pregeneration.
     pub pregen_threads: usize,
+    /// `allow-nether` (default on): whether the nether level is loaded. Off, as on Paper, the
+    /// nether is neither loaded, ticked, listed at login nor saved, even when the world stores
+    /// it; nether portals do nothing and commands naming it fail as for an unknown dimension.
+    pub allow_nether: bool,
+    /// `[levels] allow-end` of `plank.toml` (default on; Bukkit's `settings.allow-end`): the
+    /// same switch for the end. [`launch`] also turns it off when `plank.levels.allow_end` is
+    /// off, so a configuration built in code obeys either.
+    pub allow_end: bool,
 }
 
 /// The default `plank-pregen-radius`: 0, no pregeneration. Vanilla 26.3 and Paper prepare no
@@ -140,6 +148,8 @@ impl WorldConfig {
             io_threads: default_io_threads(),
             pregen_radius: DEFAULT_PREGEN_RADIUS,
             pregen_threads: default_pregen_threads(),
+            allow_nether: true,
+            allow_end: true,
         }
     }
 }
@@ -256,6 +266,8 @@ impl LaunchConfig {
                 &props.region_file_compression,
             ),
             pregen_radius: props.pregen_radius.unwrap_or(DEFAULT_PREGEN_RADIUS),
+            allow_nether: props.allow_nether,
+            allow_end: plank.levels.allow_end,
             ..WorldConfig::new(server_dir.join(&props.level_name))
         };
         Self {
@@ -430,11 +442,12 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 /// Makes `plank` the source of the game settings it configures, so a [`LaunchConfig`] built in
 /// code starts like one loaded from `plank.toml`: the `[light]` table replaces
 /// `settings.light` and the `[ticks]` table the tick caps (the file loader fills both from the
-/// file).
+/// file). `[levels] allow-end` off also switches the end off in `world`.
 fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.light = light_settings(&config.plank);
     config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
     config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
+    config.world.allow_end &= config.plank.levels.allow_end;
     config
 }
 
@@ -836,7 +849,7 @@ fn open_and_pregenerate(
         return Ok(None);
     }
     info!("Time elapsed: {} ms", prepare_started.elapsed().as_millis());
-    let other_levels = other_level_generators(&info);
+    let other_levels = other_level_generators(&info, world);
     Ok(Some(WorldSetup {
         info,
         generator,
@@ -1008,11 +1021,15 @@ pub fn choose_generator(
 }
 
 /// The generators of the levels other than the overworld that the world stores (M12), in
-/// vanilla's order: the game loop loads, ticks and saves each of them.
-fn other_level_generators(info: &WorldInfo) -> Vec<(LevelId, Arc<dyn ChunkGenerator>)> {
+/// vanilla's order: the game loop loads, ticks and saves each of them. A level switched off
+/// (`allow-nether`, `[levels] allow-end`) is left out, as Paper's world loader skips it.
+fn other_level_generators(
+    info: &WorldInfo,
+    world: &WorldConfig,
+) -> Vec<(LevelId, Arc<dyn ChunkGenerator>)> {
     info.dimensions
         .iter()
-        .filter(|(level, _)| *level != LevelId::OVERWORLD)
+        .filter(|(level, _)| level_enabled(*level, world))
         .filter_map(|(level, stored)| {
             let dimension = dimension_type(level.name()?)?;
             Some((
@@ -1021,6 +1038,18 @@ fn other_level_generators(info: &WorldInfo) -> Vec<(LevelId, Arc<dyn ChunkGenera
             ))
         })
         .collect()
+}
+
+/// Whether `level` is loaded (Paper's `PaperWorldLoader.getWorldInfo`): the nether only with
+/// `allow-nether`, the end only with `allow-end`. The overworld is handled on its own and any
+/// other stem is always on.
+fn level_enabled(level: LevelId, world: &WorldConfig) -> bool {
+    match level {
+        LevelId::OVERWORLD => false,
+        LevelId::NETHER => world.allow_nether,
+        LevelId::END => world.allow_end,
+        _ => true,
+    }
 }
 
 /// The generator of a level other than the overworld (M12): the same choice as the
@@ -1348,6 +1377,7 @@ mod tests {
             auth: plank_config::AuthConfig::default(),
             light: plank_config::LightConfig::default(),
             ticks: plank_config::TicksConfig::default(),
+            levels: plank_config::LevelsConfig::default(),
         }
     }
 
@@ -1459,6 +1489,35 @@ max-fluid-ticks = 2
         config.plank.ticks.max_block_ticks = std::num::NonZeroU32::new(5).unwrap();
         let config = apply_plank_settings(config);
         assert_eq!(config.settings.max_block_ticks, 5);
+    }
+
+    /// M12: `allow-nether` comes from `server.properties` and `allow-end` from `plank.toml`;
+    /// either one off leaves its level out, as Paper's world loader does.
+    #[test]
+    fn the_level_switches_come_from_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert!(config.world.allow_nether && config.world.allow_end);
+        std::fs::write(dir.path().join("server.properties"), "allow-nether=false\n").unwrap();
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            "[levels]\nallow-end = false\n",
+        )
+        .unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert!(!config.world.allow_nether);
+        assert!(!config.world.allow_end);
+        assert!(!level_enabled(LevelId::NETHER, &config.world));
+        assert!(!level_enabled(LevelId::END, &config.world));
+        assert!(!level_enabled(LevelId::OVERWORLD, &config.world));
+        assert!(level_enabled(LevelId(7), &config.world));
+        // A config built in code that turns only `plank.levels.allow_end` off starts like a
+        // loaded one.
+        let mut config = LaunchConfig::load(tempfile::tempdir().unwrap().path()).unwrap();
+        config.plank.levels.allow_end = false;
+        let config = apply_plank_settings(config);
+        assert!(!config.world.allow_end);
+        assert!(config.world.allow_nether);
     }
 
     #[test]

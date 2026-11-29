@@ -150,7 +150,18 @@ max-block-ticks = 65536   # scheduled block ticks run per game tick at most (at 
 max-fluid-ticks = 65536   # scheduled fluid ticks run per game tick at most (at least 1)
 ```
 
-Ticks over a cap run first in the next game tick. Paper's other redstone and fluid settings are
+Ticks over a cap run first in the next game tick.
+
+As on Paper, `allow-nether` in `server.properties` and `allow-end` in `plank.toml` decide whether
+the nether and the end are loaded at all (both on by default; Plank has no `bukkit.yml`):
+
+```toml
+[levels]
+allow-end = true   # Bukkit's settings.allow-end: off, the end is neither loaded nor saved
+```
+
+A disabled level is not listed at login, its portals do nothing, a player saved in it joins the
+overworld at their saved position, and commands naming it fail as for an unknown dimension. Paper's other redstone and fluid settings are
 fixed to their defaults (vanilla redstone, no piston duplication, `water-over-lava-flow-speed`
 5); a world that enables the `redstone_experiments` feature logs a warning and runs vanilla
 redstone.
