@@ -358,6 +358,10 @@ fn with_max_block_ticks(text: &str, cap: NonZeroU32) -> Result<String> {
     Ok(patched.join("\n") + "\n")
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one harness value per test; boxing buys nothing"
+)]
 enum Backend {
     Paper(ThrowawayPaper),
     Plank(PlankUnderTest),

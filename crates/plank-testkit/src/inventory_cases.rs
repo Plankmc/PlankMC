@@ -83,6 +83,10 @@ pub enum Kind {
 }
 
 /// A server under test.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one harness value per test; boxing buys nothing"
+)]
 pub enum Server {
     /// A throwaway Paper container.
     Paper(ThrowawayPaper),
