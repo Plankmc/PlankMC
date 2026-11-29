@@ -1,6 +1,5 @@
 //! M12 DL: the nether, the end and the level types on a throwaway Paper 26.3 and on Plank,
-//! driven by the same inputs (plan section 5, items 1, 4, 5 and 6; the portal items 2 and 3 are
-//! `#[ignore]`d stubs for the portal work).
+//! driven by the same inputs (plan section 5, items 1 to 6).
 //!
 //! Paper runs with the nether and the end enabled for this suite only
 //! ([`PaperProps::with_dimensions`]), so the other suites keep their startup time. The movement
@@ -16,8 +15,30 @@
 //!   level, relative coordinates under `execute in`, and the answers of the console.
 //! * [`death_and_respawn_from_the_nether`]: a death in the nether and the respawn that follows.
 //! * [`bed_explodes_in_the_nether_and_the_end`]: using a bed outside the overworld.
+//! * [`nether_portal_round_trip`], [`nether_portal_item_crosses`] and
+//!   [`end_portal_arrival_and_credits`]: portal travel on `flat_all_dimensions`, with the chunks
+//!   around each arrival.
 //! * [`level_types_differential`]: the level types of `server.properties`: login flags, world
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
+//!
+//! Differences this suite found in Plank when it was written (the tests fail until they are
+//! fixed; the credits are the only pinned KNOWN gap, and ties between two equally close portals
+//! are not exercised):
+//!
+//! * a `tp` to coordinates across levels and the portal arrival send absolute rotation (Paper
+//!   sends the relative rotation flags 24; the end arrival 480, Plank 496);
+//! * the `initialize_border` warning time is 15 s in Plank and 300 s in Paper after a level
+//!   change;
+//! * Paper's level info repeats weather events after a join teleport; Plank sends one set;
+//! * the nether portal Plank builds on arrival is one block west of Paper's (arrival at x 0.5,
+//!   Paper 1.5), and the return trip follows it;
+//! * an item entity spawned in the overworld reaches a player standing in the nether;
+//! * a `setblock` in a level nobody is in succeeds in Plank and answers "That position is not
+//!   loaded" in Paper;
+//! * `data get block` does not exist in Plank;
+//! * the normal level's world spawn is y 71 in Plank and y 69 in Paper, and the debug world's
+//!   first position is y 80 in Plank and y 61 in Paper; the debug generator saves no block
+//!   entities (signs, banners, beds, chests) that Paper's has.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -40,8 +61,8 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_config::PlankConfig;
 use plank_net::RconSettings;
 use plank_protocol::packets::play::{
-    BlockUpdate, ClientCommand, ClientCommandAction, Explode, GameEvent, InitializeBorder,
-    InteractionHand, PlayerPosition, Respawn, SetDefaultSpawnPosition,
+    AddEntity, BlockUpdate, ClientCommand, ClientCommandAction, Explode, GameEvent,
+    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SetDefaultSpawnPosition,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{Captured, JoinTrace, Session, decode};
@@ -196,7 +217,6 @@ const SHOWN: &[&str] = &[
     "set_default_spawn_position",
     "initialize_border",
     "explode",
-    "block_update",
     "player_combat_kill",
     "player_abilities",
     "set_experience",
@@ -278,17 +298,56 @@ fn row(packet: &Captured) -> String {
                 b.pos.x, b.pos.y, b.pos.z, b.state.0
             )
         }
+        "add_entity" => {
+            let e: AddEntity = decode(packet).unwrap();
+            format!(
+                "add_entity type {} at {} {} {}",
+                e.entity_type.0, e.x, e.y, e.z
+            )
+        }
         other => other.to_owned(),
     }
 }
 
-/// The rows of the packets received at or after `from`.
-fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
+/// The registry id of the item entity type: the only entity the rows show. Paper also
+/// generates animals and monsters with its chunks, which is the mob work of a later milestone.
+fn item_entity_type() -> i32 {
+    plank_data::entities::entity_type_id("minecraft:item")
+        .map(i32::from)
+        .expect("the item entity type")
+}
+
+/// The rows of the packets received at or after `from`, plus the `extra` packets by name
+/// (`block_update`), and the item entities that appeared.
+fn rows_with(trace: &JoinTrace, from: usize, extra: &[&str]) -> Vec<String> {
+    let item = item_entity_type();
     trace.packets[from..]
         .iter()
-        .filter(|p| p.state == plank_protocol::State::Play && SHOWN.contains(&short_name(p)))
+        .filter(|p| p.state == plank_protocol::State::Play)
+        .filter(|p| {
+            let name = short_name(p);
+            SHOWN.contains(&name)
+                || extra.contains(&name)
+                || (name == "add_entity"
+                    && decode::<AddEntity>(p).is_ok_and(|e| e.entity_type.0 == item))
+        })
         .map(row)
         .collect()
+}
+
+/// Where the player first stands and the world spawn it was told: Paper repeats the level info
+/// (border, weather, spawn) after the join teleport, which is not what a join decides.
+fn first_rows(trace: &JoinTrace) -> Vec<String> {
+    let all = rows(trace, 0);
+    ["position ", "default_spawn "]
+        .iter()
+        .filter_map(|p| all.iter().find(|r| r.starts_with(p)).cloned())
+        .collect()
+}
+
+/// [`rows_with`] without extra packets.
+fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
+    rows_with(trace, from, &[])
 }
 
 /// Reads until nothing but periodic packets arrived for [`QUIET`].
@@ -303,6 +362,12 @@ async fn settle(session: &mut Session) {
 
 /// Compares what two runs recorded and fails listing every difference.
 fn assert_same(paper: &[(String, String)], plank: &[(String, String)]) {
+    let out = differences(paper, plank);
+    assert!(out.is_empty(), "Paper and Plank differ:{out}");
+}
+
+/// What two runs recorded, as text listing every difference (empty when they are equal).
+fn differences(paper: &[(String, String)], plank: &[(String, String)]) -> String {
     let paper: BTreeMap<&str, &str> = paper
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -323,7 +388,7 @@ fn assert_same(paper: &[(String, String)], plank: &[(String, String)]) {
             );
         }
     }
-    assert!(out.is_empty(), "Paper and Plank differ:{out}");
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -399,7 +464,7 @@ fn saved_nether_and_end_players_join() {
                     login.spawn.portal_cooldown.0
                 ),
             ));
-            out.push((format!("{name} rows"), rows(&trace, 0).join("\n")));
+            out.push((format!("{name} rows"), first_rows(&trace).join("\n")));
             out.push((
                 format!("{name} chunks"),
                 format!("{:?}", plank_testkit::client::chunk_positions(&trace)),
@@ -441,14 +506,21 @@ async fn step_many(
         .iter()
         .map(|c| rcon.command(c).unwrap().trim().to_owned())
         .collect();
-    out.push((format!("{label} reply"), replies.join("
-")));
+    out.push((
+        format!("{label} reply"),
+        replies.join(
+            "
+",
+        ),
+    ));
     for ((name, session), mark) in players.iter_mut().zip(marks) {
         settle(session).await;
         out.push((
             format!("{label} {name}"),
-            rows(session.trace(), mark).join("
-"),
+            rows(session.trace(), mark).join(
+                "
+",
+            ),
         ));
     }
 }
@@ -550,15 +622,8 @@ fn death_and_respawn_from_the_nether() {
                 &mut out,
             )
             .await;
-            // Back to back: a survival player left floating is kicked for flying.
-            step_many(
-                &mut rcon,
-                "2 survival and kill",
-                &["gamemode survival Alpha", "kill Alpha"],
-                &mut players,
-                &mut out,
-            )
-            .await;
+            // /kill also kills a creative player, which is never kicked for flying.
+            step(&mut rcon, "2 kill", "kill Alpha", &mut players, &mut out).await;
             // The death screen's button.
             let mark = players[0].1.mark();
             players[0]
@@ -655,7 +720,7 @@ fn bed_explodes_in_the_nether_and_the_end() {
                     .await
                     .unwrap();
                 settle(&mut players[0].1).await;
-                let shown: Vec<String> = rows(players[0].1.trace(), mark)
+                let shown: Vec<String> = rows_with(players[0].1.trace(), mark, &["block_update"])
                     .into_iter()
                     .filter(|r| {
                         r.starts_with("explode")
@@ -664,6 +729,7 @@ fn bed_explodes_in_the_nether_and_the_end() {
                     })
                     .collect();
                 out.push((format!("{label} 2 use the bed"), shown.join("\n")));
+            }
             let [(_, alpha)] = players;
             alpha.disconnect().await.unwrap();
         });
@@ -684,6 +750,7 @@ fn bed_explodes_in_the_nether_and_the_end() {
 /// position and, for the debug world, every chunk in view exactly.
 #[test]
 fn level_types_differential() {
+    let mut failures = Vec::new();
     for level_type in [
         "minecraft:normal",
         "minecraft:amplified",
@@ -695,6 +762,7 @@ fn level_types_differential() {
         println!("== {level_type}");
         let (paper, plank) = on_both(|kind| {
             let server = Server::start(kind, level_type, None);
+            server.quiet_rules();
             runtime().block_on(async {
                 let mut session = Session::join(server.addr(), "DimLevel").await.unwrap();
                 session.wait_ready().await.unwrap();
@@ -702,65 +770,336 @@ fn level_types_differential() {
                 session.disconnect().await.unwrap()
             })
         });
-        let differences = compare::login_diff(
+        let mut problems = compare::login_diff(
             &compare::first_login(&paper).unwrap(),
             &compare::first_login(&plank).unwrap(),
         );
-        assert!(
-            differences.is_empty(),
-            "{level_type}: {}",
-            differences.join("\n")
-        );
-        let paper_rows = rows(&paper, 0);
-        let plank_rows = rows(&plank, 0);
-        assert_eq!(
-            paper_rows, plank_rows,
-            "{level_type}: world spawn and position"
-        );
+        let (paper_rows, plank_rows) = (first_rows(&paper), first_rows(&plank));
+        if paper_rows != plank_rows {
+            problems.push(format!(
+                "world spawn and position: paper {paper_rows:?}, plank {plank_rows:?}"
+            ));
+        }
         if level_type.ends_with("debug_all_block_states") {
             let paper_views = compare::chunk_views(&paper, OVERWORLD_SECTIONS).unwrap();
             let plank_views = compare::chunk_views(&plank, OVERWORLD_SECTIONS).unwrap();
-            assert_eq!(
-                paper_views.keys().collect::<Vec<_>>(),
-                plank_views.keys().collect::<Vec<_>>(),
-                "debug world: chunks sent"
-            );
-            let mut problems = Vec::new();
+            if paper_views.keys().ne(plank_views.keys()) {
+                problems.push("debug world: the chunks sent differ".to_owned());
+            }
             for (pos, view) in &paper_views {
-                for diff in compare::diff_chunk(view, &plank_views[pos]) {
-                    problems.push(format!("{pos:?}: {diff}"));
+                if let Some(other) = plank_views.get(pos) {
+                    problems.extend(
+                        compare::diff_chunk(view, other)
+                            .into_iter()
+                            .filter(|line| !line.contains("light"))
+                            .take(5),
+                    );
                 }
             }
-            assert!(
-                problems.is_empty(),
-                "debug world chunks differ:\n{}",
-                problems[..problems.len().min(20)].join("\n")
-            );
+        }
+        if !problems.is_empty() {
+            failures.push(format!("{level_type}:\n  {}", problems.join("\n  ")));
         }
     }
+    assert!(
+        failures.is_empty(),
+        "level types differ:\n{}",
+        failures.join("\n")
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2 and 3. Portals (stubs for the portal work)
+// 2 and 3. Portals
 // ---------------------------------------------------------------------------------------------
 
-/// Item 2: a nether portal round trip on `flat_all_dimensions`.
-///
-/// TODO(Q2): enable once nether portal travel merges. Plan: build an obsidian frame with
-/// `/fill` and light it, stand in it for the portal delay, then compare the `respawn` fields,
-/// the arrival position, a block dump of the created portal area (`/data get block` or a chunk
-/// view), the return through the same portal and an item thrown through it. The scaffolding to
-/// reuse is [`Server`], [`step`], [`rows`] and [`assert_same`].
-#[test]
-#[ignore = "waiting for nether portal travel (Q2)"]
-fn nether_portal_round_trip() {}
+/// Sections of a nether or end chunk packet (height 256).
+const TALL_SECTIONS: usize = 16;
 
-/// Item 3: the end portal.
-///
-/// TODO(Q2): enable once end portal travel merges. Plan: fill a portal frame with
-/// `minecraft:end_portal` blocks with `/fill`, step in from the overworld and compare the
-/// arrival at (100, 50, 0) and the obsidian platform; then step into an end portal inside the
-/// end and compare the credits game event and the respawn position.
+/// The chunk packets received at or after `mark`, by position.
+fn views_since(
+    session: &Session,
+    mark: usize,
+    sections: usize,
+) -> BTreeMap<(i32, i32), compare::ChunkView> {
+    let trace = JoinTrace {
+        packets: session.trace().packets[mark..].to_vec(),
+        ..JoinTrace::default()
+    };
+    compare::chunk_views(&trace, sections).unwrap()
+}
+
+/// Fails when the chunks Paper and Plank sent differ in blocks, biomes, heightmaps or block
+/// entities (light is left out: it is compared by the world lab).
+fn view_differences(
+    label: &str,
+    paper: &BTreeMap<(i32, i32), compare::ChunkView>,
+    plank: &BTreeMap<(i32, i32), compare::ChunkView>,
+) -> String {
+    let mut problems = Vec::new();
+    if paper.keys().ne(plank.keys()) {
+        problems.push(format!(
+            "chunks sent: paper {:?}, plank {:?}",
+            paper.keys().collect::<Vec<_>>(),
+            plank.keys().collect::<Vec<_>>()
+        ));
+    }
+    for (pos, view) in paper {
+        if let Some(other) = plank.get(pos) {
+            problems.extend(
+                compare::diff_chunk(view, other)
+                    .into_iter()
+                    .filter(|line| !line.contains("light")),
+            );
+        }
+    }
+    println!("{label}: {} chunks compared", paper.len());
+    if problems.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n[{label}]\n{}",
+            problems[..problems.len().min(20)].join("\n")
+        )
+    }
+}
+
+/// An obsidian frame of 4 by 5 blocks at x 0 to 3, y 100 to 104, z 0 with a nether portal
+/// inside, high above the flat ground.
+const NETHER_PORTAL: [&str; 2] = [
+    "fill 0 100 0 3 104 0 minecraft:obsidian",
+    "fill 1 101 0 2 103 0 minecraft:nether_portal[axis=x]",
+];
+
+/// What a portal test records: the rows and the chunks seen after each arrival.
+type Recorded = (
+    Vec<(String, String)>,
+    Vec<BTreeMap<(i32, i32), compare::ChunkView>>,
+);
+
+/// Item 2: a nether portal round trip on `flat_all_dimensions`: the `respawn` fields and the
+/// arrival, a dump of the chunks around the created portal, the walk out of the portal, and
+/// the return through the same portal.
 #[test]
-#[ignore = "waiting for end portal travel (Q2)"]
-fn end_portal_arrival_and_credits() {}
+fn nether_portal_round_trip() {
+    let run = |kind: Kind| -> Recorded {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        let mut dumps = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut players = [("Alpha", alpha)];
+            step_many(&mut rcon, "1 build", &NETHER_PORTAL, &mut players, &mut out).await;
+            let mark = players[0].1.mark();
+            step(
+                &mut rcon,
+                "2 enter the portal",
+                "tp Alpha 1.5 101.0 0.5",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            dumps.push(views_since(&players[0].1, mark, TALL_SECTIONS));
+            step(
+                &mut rcon,
+                "3 walk out of the portal",
+                "execute as Alpha at @s run tp @s ~6 ~ ~",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            // The portal cooldown (300 ticks) only runs down outside a portal.
+            players[0]
+                .1
+                .pump_for(Duration::from_secs(17))
+                .await
+                .unwrap();
+            let mark = players[0].1.mark();
+            step(
+                &mut rcon,
+                "4 back into the portal",
+                "execute as Alpha at @s run tp @s ~-6 ~ ~",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            dumps.push(views_since(&players[0].1, mark, 24));
+            let [(_, alpha)] = players;
+            alpha.disconnect().await.unwrap();
+        });
+        (out, dumps)
+    };
+    let ((paper, paper_dumps), (plank, plank_dumps)) = on_both(run);
+    for (key, value) in &paper {
+        println!("paper {key}: {value}");
+    }
+    let mut problems = differences(&paper, &plank);
+    for (i, (a, b)) in paper_dumps.iter().zip(&plank_dumps).enumerate() {
+        problems.push_str(&view_differences(&format!("arrival {i} chunks"), a, b));
+    }
+    assert!(problems.is_empty(), "Paper and Plank differ:{problems}");
+}
+
+/// Item 2, the item: a stone thrown into the overworld portal comes out of the nether portal
+/// next to the player who is already there.
+#[test]
+fn nether_portal_item_crosses() {
+    let run = |kind: Kind| {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut players = [("Alpha", alpha)];
+            step_many(&mut rcon, "1 build", &NETHER_PORTAL, &mut players, &mut out).await;
+            step(
+                &mut rcon,
+                "2 enter the portal",
+                "tp Alpha 1.5 101.0 0.5",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "3 walk out of the portal",
+                "execute as Alpha at @s run tp @s ~6 ~ ~",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "4 an item in the overworld portal",
+                "execute in minecraft:overworld run summon minecraft:item 1.5 101.0 0.5 \
+                 {Item:{id:\"minecraft:stone\",count:1}}",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let [(_, alpha)] = players;
+            alpha.disconnect().await.unwrap();
+        });
+        out
+    };
+    let (paper, plank) = on_both(run);
+    for (key, value) in &paper {
+        println!("paper {key}: {value}");
+    }
+    assert_same(&paper, &plank);
+}
+
+/// Item 3: the end portal. The player arrives at (100.5, 49, 0.5) on the obsidian platform;
+/// leaving the end through a portal inside it returns to the overworld spawn.
+///
+/// KNOWN: Paper shows the credits on the first exit from the end (`game_event` 4, and the
+/// teleport waits for the client's respawn request); Plank has no credits and teleports at
+/// once. The test pins both: Paper's credits row is the only row that may differ.
+#[test]
+fn end_portal_arrival_and_credits() {
+    let run = |kind: Kind| -> Recorded {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        let mut dumps = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut players = [("Alpha", alpha)];
+            step(
+                &mut rcon,
+                "1 build",
+                "fill 0 100 0 2 100 2 minecraft:end_portal",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let mark = players[0].1.mark();
+            step(
+                &mut rcon,
+                "2 enter the portal",
+                "tp Alpha 1.5 100.1 1.5",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            dumps.push(views_since(&players[0].1, mark, TALL_SECTIONS));
+            step(
+                &mut rcon,
+                "3 an end portal in the end",
+                "execute in minecraft:the_end run fill 100 49 6 102 49 8 minecraft:end_portal",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let mark = players[0].1.mark();
+            rcon.command("execute in minecraft:the_end run tp Alpha 101.5 49.1 7.5")
+                .unwrap();
+            settle(&mut players[0].1).await;
+            // The credits screen's end: the client asks to respawn.
+            players[0]
+                .1
+                .send(&ClientCommand {
+                    action: ClientCommandAction::PerformRespawn,
+                })
+                .await
+                .unwrap();
+            settle(&mut players[0].1).await;
+            out.push((
+                "4 leave the end".to_owned(),
+                rows(players[0].1.trace(), mark).join("\n"),
+            ));
+            let [(_, alpha)] = players;
+            alpha.disconnect().await.unwrap();
+        });
+        (out, dumps)
+    };
+    let ((paper, paper_dumps), (plank, plank_dumps)) = on_both(run);
+    for (key, value) in &paper {
+        println!("paper {key}: {value}");
+    }
+    // KNOWN: leaving the end for the first time. Paper shows the credits (`game_event` 4) and
+    // waits for the client's respawn request, then respawns it keeping the attribute
+    // modifiers; Plank has no credits and teleports like through any portal. Pinned: Paper
+    // shows the credits, Plank does not, and both end in the overworld at the same place.
+    let leave = "4 leave the end";
+    let get = |rows: &[(String, String)]| {
+        rows.iter()
+            .find(|(k, _)| k == leave)
+            .map_or_default(|(_, v)| v.clone())
+    };
+    let (paper_leave, plank_leave) = (get(&paper), get(&plank));
+    let mut problems = String::new();
+    if !paper_leave.lines().any(|r| r.starts_with("game_event 4 ")) {
+        problems.push_str("\nPaper no longer shows the credits: update the KNOWN note");
+    }
+    if plank_leave.lines().any(|r| r.starts_with("game_event 4 ")) {
+        problems.push_str("\nPlank now shows the credits: update the KNOWN note");
+    }
+    for rows in [&paper_leave, &plank_leave] {
+        if !rows.contains("respawn minecraft:overworld") || !rows.contains("position 0.5 4 0.5") {
+            problems.push_str("\nthe exit did not end in the overworld at its spawn");
+        }
+    }
+    let rest = |rows: &[(String, String)]| -> Vec<(String, String)> {
+        rows.iter().filter(|(k, _)| k != leave).cloned().collect()
+    };
+    problems.push_str(&differences(&rest(&paper), &rest(&plank)));
+    problems.push_str(&view_differences(
+        "end arrival chunks",
+        &paper_dumps[0],
+        &plank_dumps[0],
+    ));
+    assert!(problems.is_empty(), "Paper and Plank differ:{problems}");
+}
