@@ -29,6 +29,16 @@ use plank_testkit::world_scan;
 use plank_types::{ChunkPos, GameMode, offline_uuid};
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
+const NETHER: &str = "dimensions/minecraft/the_nether";
+const END: &str = "dimensions/minecraft/the_end";
+/// The files a new Plank world holds in the nether's folder.
+const NETHER_FILES: &[&str] = &["data/paper/level_overrides.dat", "data/paper/metadata.dat"];
+/// The files a new Plank world holds in the end's folder.
+const END_FILES: &[&str] = &[
+    "data/minecraft/ender_dragon_fight.dat",
+    "data/paper/level_overrides.dat",
+    "data/paper/metadata.dat",
+];
 const WAIT: Duration = Duration::from_secs(180);
 
 /// Paper log lines that mean a world Plank wrote was not taken as is.
@@ -98,6 +108,43 @@ async fn visit(addr: SocketAddr, name: &str, min: usize) -> JoinTrace {
         seen = now;
     }
     session.disconnect().await.unwrap()
+}
+
+/// Every file below `world/level`, relative to it, with `/` separators, sorted.
+fn files_under(world: &Path, level: &str) -> Vec<String> {
+    let root = world.join(level);
+    let mut out = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let relative = path.strip_prefix(&root).unwrap();
+                let parts: Vec<String> = relative
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.push(parts.join("/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The bytes of every file in the nether's and the end's folders, by path.
+fn level_bytes_of(world: &Path) -> Vec<(String, Vec<u8>)> {
+    [NETHER, END]
+        .iter()
+        .flat_map(|level| {
+            files_under(world, level).into_iter().map(move |file| {
+                let bytes = std::fs::read(world.join(level).join(&file)).unwrap();
+                (format!("{level}/{file}"), bytes)
+            })
+        })
+        .collect()
 }
 
 fn assert_clean_log(log: &str) {
@@ -175,8 +222,12 @@ fn plank_world_opens_in_paper() {
         !dir.join("data/minecraft").exists(),
         "no root data/minecraft"
     );
-    assert!(!dir.join("dimensions/minecraft/the_nether").exists());
-    assert!(!dir.join("dimensions/minecraft/the_end").exists());
+    // Since M12 Plank keeps the nether's and the end's level documents under the names a
+    // fresh Paper world uses for them (Paper also writes `data/minecraft/*` defaults and its own
+    // `paper-world.yml` there). Nobody entered them, so they hold no chunks.
+    assert_eq!(files_under(dir, NETHER), NETHER_FILES, "the nether's files");
+    assert_eq!(files_under(dir, END), END_FILES, "the end's files");
+    let other_levels = level_bytes_of(dir);
     let second_copy = copy_of(dir);
 
     // 4. Paper with adversarial properties.
@@ -245,6 +296,12 @@ fn plank_world_opens_in_paper() {
     let out = tempfile::tempdir().unwrap();
     let after = fresh(&out, "after");
     paper.stop_and_copy_world(&after).unwrap();
+    // Paper (nether and end off, as in the other suites) keeps the other levels' documents.
+    assert_eq!(
+        level_bytes_of(&after),
+        other_levels,
+        "the nether's and the end's documents after Paper saved"
+    );
     let player = read_nbt(
         &after
             .join("players/data")
