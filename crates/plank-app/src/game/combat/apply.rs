@@ -456,7 +456,21 @@ impl ServerState {
         source: &DamageSource,
         amount: f32,
     ) -> HurtOutcome {
+        // A player's melee hit: its main hand is the killer's weapon of a death in this hurt.
+        let weapon = match (source.direct, source.causing) {
+            (Some(EntityRef::Player(direct)), Some(EntityRef::Player(causing)))
+                if direct == causing =>
+            {
+                self.players
+                    .values()
+                    .find(|player| player.entity_id() == causing)
+                    .map(|player| (causing, player.main_hand_stack()))
+            }
+            _ => None,
+        };
+        self.block_changes.context.mob_tick.killer_weapon = weapon;
         let outcome = hurt_stored(&mut self.level_blocks(), id, source, amount);
+        self.block_changes.context.mob_tick.killer_weapon = None;
         self.drain_entity_events();
         outcome
     }

@@ -104,6 +104,9 @@ pub struct TargetSnapshot {
     pub living: bool,
     /// Attackable (static entities are, and nothing happens: D38).
     pub attackable: bool,
+    /// What the enchantment requirements read of the target (M11a: a mob's type and
+    /// equipment, for Smite and Bane of Arthropods); `None` reads only its reference.
+    pub facts: Option<crate::enchant::condition::EntityFacts>,
 }
 
 /// One ordered effect of an attack.
@@ -508,7 +511,12 @@ pub fn attack(
     let source = damage_source(attacker);
     let mut base = attacker.attack_damage as f32;
     let strength = attacker.strength;
-    let enchanted = enchant::modify_damage(weapon, Some(victim), &source, base, random);
+    let enchanted = match &target.facts {
+        Some(facts) => {
+            enchant::modify_damage_filtered("damage", weapon, Some(facts), &source, base, random)
+        }
+        None => enchant::modify_damage(weapon, Some(victim), &source, base, random),
+    };
     let magic = (enchanted - base) * strength;
     base *= 0.2 + strength * strength * 0.8;
     if !(base > 0.0 || magic > 0.0) {

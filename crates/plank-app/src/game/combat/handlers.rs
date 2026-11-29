@@ -284,11 +284,17 @@ impl ServerState {
                 let Some(attacker) = self.attacker_snapshot(connection, strength) else {
                     return;
                 };
+                // M11a: a mob's type and equipment reach the damage enchantments.
+                let facts = match target.entity {
+                    EntityRef::Stored(id) => self.mob_facts(id).map(|(facts, _)| facts),
+                    EntityRef::Player(_) => None,
+                };
                 let target = TargetSnapshot {
                     target: target.entity,
                     bounding_box: target.bounding_box,
                     living: true,
                     attackable: true,
+                    facts,
                 };
                 let effects = attack::attack(
                     &attacker,

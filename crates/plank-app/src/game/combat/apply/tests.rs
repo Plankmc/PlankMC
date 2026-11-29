@@ -324,6 +324,7 @@ impl Arena {
             bounding_box,
             living: true,
             attackable: true,
+            facts: None,
         }
     }
 

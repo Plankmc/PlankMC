@@ -58,6 +58,7 @@ fn victim() -> TargetSnapshot {
         bounding_box: player_box(Vec3::new(2.5, -60.0, 0.5)),
         living: true,
         attackable: true,
+        facts: None,
     }
 }
 
@@ -401,4 +402,26 @@ fn animate_crit_and_magic() {
     assert_eq!(strength_sound(0.9), sound_id(sounds::WEAK));
     // An axe's weapon component costs 2.
     assert_eq!(weapon_damage(&item("minecraft:diamond_axe")), Some(2));
+}
+
+/// M11a: a mob target's facts reach the damage enchantments: Smite V adds 12.5 against a
+/// zombie and nothing against a cow (or when only the reference is known).
+#[test]
+fn smite_reads_the_mob_target_type() {
+    let mut attacker = attacker();
+    attacker.weapon = tool("minecraft:diamond_sword", &[("smite", 5)]);
+    let against = |type_name: Option<&str>| {
+        let mut target = victim();
+        target.target = EntityRef::Stored(9);
+        target.facts = type_name.map(|name| {
+            let mut facts = crate::enchant::condition::EntityFacts::of_ref(target.target);
+            facts.type_id =
+                crate::entity::types::type_id(name).and_then(|id| u32::try_from(id).ok());
+            facts
+        });
+        hurt_amount(&attack(&attacker, &target, &mut JavaRandom::new(1))).unwrap()
+    };
+    let plain = against(None);
+    assert_eq!(against(Some("minecraft:cow")), plain);
+    assert_eq!(against(Some("minecraft:zombie")), plain + 12.5);
 }

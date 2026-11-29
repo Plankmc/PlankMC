@@ -200,6 +200,19 @@ fn spawn_egg_spawns_on_the_ground() {
 fn hit_on_a_cow() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = feet(&state);
+    // The test level has no ground and the cow ticks (falls) now: give it a floor.
+    {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        #[allow(clippy::cast_possible_truncation, reason = "a test position")]
+        let below = BlockPos::new(
+            (at.x + 1.5).floor() as i32,
+            at.y.floor() as i32 - 1,
+            at.z.floor() as i32,
+        );
+        state
+            .level_blocks()
+            .set_block_default(below, stone, UpdateFlags::CLIENTS);
+    }
     let id = summon(
         &mut state,
         "minecraft:cow",

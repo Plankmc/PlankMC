@@ -202,6 +202,10 @@ pub struct MobTickScratch {
     pub pending: Vec<BlockPos>,
     /// The node arena of the pathfinder (taken out for a search, put back after).
     pub arena: NodeArena,
+    /// The main-hand stack of the player (entity id) whose melee hit is being applied to a
+    /// mob: the world facts hold only item ids, so the application sets it around the hurt
+    /// and a death in that hurt reads it as the killer's weapon (Looting, `smelts_loot`).
+    pub killer_weapon: Option<(i32, plank_items::ItemStack)>,
 }
 
 /// The context of a mob during its own tick (design §3.1): the world, the players and the

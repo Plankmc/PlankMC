@@ -39,9 +39,9 @@
 //!
 //! # Gaps
 //!
-//! The enchantments' `tick` and location effects of mob equipment, the powder snow speed
-//! modifier (frost), `onChangedBlock`, the arrow-count decay and the combat tracker of a mob,
-//! the yaw wrap fix-ups (`yRotO` adjustments), and the block's own fall sound.
+//! The enchantments' `tick` and location effects of mob equipment, `onChangedBlock`, the
+//! arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
+//! adjustments), and the block's own fall sound.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, Vec3};
@@ -824,10 +824,48 @@ fn freezing(world: &mut dyn BlockWorld, id: i32) {
             }
         }
     }
+    frost(world, id);
+    let Some((base, _)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
     if tick_count % 40 == 0 && base.ticks_frozen >= TICKS_REQUIRED_TO_FREEZE && can_freeze {
         hurt_self(world, id, "minecraft:freeze", 1.0);
     }
 }
+
+/// `removeFrost` then `tryAddFrost`: the powder snow slowdown leaves the movement speed (whose
+/// instance this creates, dirty, the first time: a fresh mob's first update syncs it, as X0
+/// saw), then comes back as `-0.05 × percentFrozen` while frozen above a non-air block (the
+/// legacy on-position `y - 0.2`; the supporting-block refinement is a gap).
+fn frost(world: &mut dyn BlockWorld, id: i32) {
+    let Some((base, _)) = mob_of(world.as_dyn(), id) else {
+        return;
+    };
+    let frozen = base.ticks_frozen;
+    let on = containing(base.pos.x, base.pos.y - 0.2, base.pos.z);
+    let on_air = plank_data::blocks::is_air(world.state(on));
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let attributes = &mut mob.living.attributes;
+    attributes.touch(MOVEMENT_SPEED);
+    attributes.remove_modifier(MOVEMENT_SPEED, POWDER_SNOW_SLOW);
+    if !on_air && frozen > 0 {
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's float division")]
+        let percent = frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
+        let modifier = crate::attribute::AttributeModifier::new(
+            POWDER_SNOW_SLOW,
+            f64::from(-0.05 * percent),
+            crate::attribute::Operation::AddValue,
+        );
+        attributes.add_modifier(MOVEMENT_SPEED, modifier, false);
+    }
+}
+
+/// `MOVEMENT_SPEED`.
+const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
+/// `SPEED_MODIFIER_POWDER_SNOW_ID`.
+const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
 fn freeze_immune_wearer(mob: &super::Mob) -> bool {

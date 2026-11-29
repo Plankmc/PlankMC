@@ -72,7 +72,10 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         return;
     };
     // (1) and (2): the drops and the experience, captured.
-    let drops = super::drops::capture_death_drops(world, id, source);
+    let weapon = killer_weapon(world.as_dyn(), source);
+    let captured = super::drops::capture(world, id, source, weapon.as_ref());
+    super::drops::clear_slots(world, id, &captured.cleared);
+    let drops = captured.items;
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby);
@@ -149,6 +152,13 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
     }
+}
+
+/// The main-hand stack of the player behind `source` when the application said which one
+/// hit ([`super::MobTickScratch::killer_weapon`]).
+fn killer_weapon(world: &dyn BlockWorld, source: &DamageSource) -> Option<ItemStack> {
+    let (player, stack) = world.context_ref().mob_tick.killer_weapon.as_ref()?;
+    (source.causing == Some(crate::entity::EntityRef::Player(*player))).then(|| stack.clone())
 }
 
 /// A cancelled death: alive again with full health, nothing queued.
