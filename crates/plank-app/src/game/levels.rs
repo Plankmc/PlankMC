@@ -52,6 +52,9 @@ pub(crate) struct Levels {
     parked: BTreeMap<LevelId, ParkedLevel>,
     /// The players of the other levels while players are parked.
     away: FxHashMap<ConnectionId, Player>,
+    /// Level changes and respawns asked for while players were parked (M12,
+    /// `player::dimension`).
+    pub(in crate::game) queued: Vec<super::player::QueuedLevelWork>,
 }
 
 impl ServerState {

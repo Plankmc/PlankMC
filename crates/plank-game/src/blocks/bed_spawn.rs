@@ -1,24 +1,35 @@
-//! Beds as spawn points (M10 design D32): using a bed sets the spawn
-//! (`block.minecraft.set_spawn`) before the night check, then the sleep attempt fails with
-//! vanilla's reason messages (no sleeping, §5).
+//! Beds as spawn points (M10 design D32; M12): using a bed applies the dimension's bed rule
+//! (`gameplay/bed_rule`, `gameplay/straw_bed_rule` for a straw bed): it explodes, or sets the
+//! spawn (`block.minecraft.set_spawn`) before the sleep check, then the sleep attempt fails
+//! with vanilla's reason messages (no sleeping, §5).
 //!
-//! `BedBlock.useWithoutItem` and `ServerPlayer.startSleepInBed` up to the sleep itself: a click
-//! on the foot goes to the head (a foot without its head consumes the click); an occupied bed
-//! answers `block.minecraft.bed.occupied`; a bed farther than 3 blocks laterally or 2
-//! vertically from the user (head and foot) is `too_far_away`; a suffocating block above the
-//! head or the foot is `obstructed`; otherwise the spawn is set at the head with the user's
-//! angles ([`UseReply::SetRespawn`]), and in daylight the attempt ends with `no_sleep`. At night
-//! Plank stops there without a message: nobody sleeps (§5 "Sleeping"). Refusals are shown
-//! above the hotbar.
+//! `AbstractBedBlock.useWithoutItem` and `ServerPlayer.startSleepInBed` up to the sleep itself:
+//! a click on the foot goes to the head (a foot without its head consumes the click). A rule
+//! that destroys the bed on use (the nether's and the end's) destroys it at once: a bed's head
+//! and foot are removed and a fire explosion of power 5 goes off at the head's centre with the
+//! `bad_respawn_point` source (Paper explodes an occupied bed too, and sends the rule's error
+//! message after the explosion; vanilla's rules have none there); a straw bed's head is
+//! removed with `block.straw_bed.break_leave`. Otherwise an occupied bed answers
+//! `block.minecraft.bed.occupied`; a bed farther than 3 blocks laterally or 2 vertically from
+//! the user (head and foot) is `too_far_away`; a suffocating block above the head or the foot
+//! is `obstructed`; then the spawn is set at the head with the user's angles when the rule's
+//! `can_set_spawn` holds ([`UseReply::SetRespawn`]), and when its `can_sleep` does not hold the
+//! attempt ends with the rule's error message (`no_sleep` in daylight in the overworld). When
+//! the player could sleep Plank stops there without a message: nobody sleeps (§5
+//! "Sleeping"). Refusals are shown above the hotbar.
 
 use plank_types::{BlockPos, Vec3};
 
 use crate::blocks::families::state::{self, get_bool, get_dir};
+use crate::blocks::respawn_anchor::bad_respawn_point_explosion;
+use crate::blocks::sign::play_block_sound;
 use crate::interaction::place_context::Hit;
 use crate::interaction::use_on::{
     InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
 };
-use crate::world::BlockWorld;
+use crate::living::respawn::bed_rule;
+use crate::world::flags::UpdateFlags;
+use crate::world::{BlockWorld, remove_block};
 
 /// `BlockPos.offset`.
 trait Offset {
@@ -50,6 +61,19 @@ pub fn use_without_item(
         }
     }
     let success = InteractionResult::Success(SwingSource::Server);
+    let straw = state::name(head) == "minecraft:straw_bed";
+    let dimension = world.context_ref().environment.dimension;
+    let rule = bed_rule(dimension, straw);
+    if rule.destroy_on_use {
+        destroy_on_use(world, head, pos, straw);
+        let mut outcome = UseOutcome::of(success);
+        if let Some(key) = rule.error_message {
+            outcome
+                .replies
+                .push(UseReply::Message { key, overlay: true });
+        }
+        return Some(outcome);
+    }
     if get_bool(head, "occupied") {
         return Some(refused(success, "block.minecraft.bed.occupied"));
     }
@@ -63,17 +87,40 @@ pub fn use_without_item(
     {
         return Some(refused(success, "block.minecraft.bed.obstructed"));
     }
-    let mut replies = vec![UseReply::SetRespawn { pos, anchor: false }];
-    if !is_dark_outside(world) {
-        replies.push(UseReply::Message {
-            key: "block.minecraft.bed.no_sleep",
-            overlay: true,
-        });
+    let mut replies = Vec::new();
+    if rule.can_set_spawn.test(world.as_dyn()) {
+        replies.push(UseReply::SetRespawn { pos, anchor: false });
+    }
+    if !rule.can_sleep.test(world.as_dyn())
+        && let Some(key) = rule.error_message
+    {
+        replies.push(UseReply::Message { key, overlay: true });
     }
     Some(UseOutcome {
         result: success,
         replies,
     })
+}
+
+/// `destroyOnUse` of the bed whose head is `head` at `pos`: a bed's head, then its foot when
+/// it is still there (`removeBlock`), then the fire explosion of power 5 at the head's centre
+/// (`BedBlock`); a straw bed's head set to air with `block.straw_bed.break_leave`
+/// (`StrawBedBlock`).
+fn destroy_on_use(world: &mut dyn BlockWorld, head: u16, pos: BlockPos, straw: bool) {
+    if straw {
+        play_block_sound(world, pos, "minecraft:block.straw_bed.break_leave");
+        world.set_block_default(pos, 0, UpdateFlags::ALL);
+        return;
+    }
+    remove_block(world, pos, false);
+    if let Some(facing) = get_dir(head, "facing") {
+        let [fx, _, fz] = state::step(facing);
+        let foot = pos.offset(-fx, 0, -fz);
+        if state::same_block(world.state(foot), head) {
+            remove_block(world, foot, false);
+        }
+    }
+    bad_respawn_point_explosion(world, pos);
 }
 
 /// A refusal shown above the hotbar.
@@ -95,12 +142,6 @@ fn reachable(feet: Vec3, pos: BlockPos) -> bool {
 /// `isSuffocating` (`freeAt` is its negation).
 fn suffocating(state: u16) -> bool {
     plank_data::physics::state(state).is_some_and(|p| p.suffocating)
-}
-
-/// `Level.isDarkOutside`: the sky darkened by 4 or more (night or a thunderstorm), the bed
-/// rule's `when_dark` in the overworld.
-fn is_dark_outside(world: &dyn BlockWorld) -> bool {
-    world.context_ref().environment.sky_darken >= 4
 }
 
 #[cfg(test)]
@@ -218,6 +259,39 @@ mod tests {
                 key: "block.minecraft.bed.obstructed",
                 overlay: true
             }]
+        );
+        // M12: in the nether (and the end) the bed explodes, occupied or not, at any distance:
+        // both parts go, and nothing sets the spawn.
+        world.put(BlockPos::new(0, 1, 0), 0);
+        for dimension in ["minecraft:the_nether", "minecraft:the_end"] {
+            world.put(
+                BlockPos::new(0, 0, 0),
+                sw("red_bed", &[("facing", "south"), ("part", "foot")]),
+            );
+            world.put(
+                BlockPos::new(0, 0, 1),
+                sw(
+                    "red_bed",
+                    &[("facing", "south"), ("part", "head"), ("occupied", "true")],
+                ),
+            );
+            world.set_environment(Environment {
+                dimension,
+                ..Environment::default()
+            });
+            let outcome = use_bed(&mut world, BlockPos::new(0, 0, 0), Vec3::new(9.0, 0.0, 0.5));
+            assert_eq!(
+                outcome.result,
+                InteractionResult::Success(SwingSource::Server)
+            );
+            assert!(outcome.replies.is_empty());
+            assert!(state::is_air(world.state(BlockPos::new(0, 0, 0))));
+            assert!(state::is_air(world.state(BlockPos::new(0, 0, 1))));
+        }
+        world.set_environment(Environment::default());
+        world.put(
+            BlockPos::new(0, 0, 0),
+            sw("red_bed", &[("facing", "south"), ("part", "foot")]),
         );
         // A foot without its head consumes the click.
         world.put(BlockPos::new(0, 0, 1), 0);

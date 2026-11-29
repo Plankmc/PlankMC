@@ -472,12 +472,16 @@ impl ServerState {
             | S::MovePlayerRot(_)
             | S::MovePlayerStatusOnly(_)
             | S::ClientTickEnd(_)
-            | S::KeepAlive(_) => false,
+            | S::KeepAlive(_)
+            // A respawn may cross levels (`player::respawn`).
+            | S::ClientCommand(_) => false,
             _ => true,
         };
         self.in_level(level, park, |state| {
             state.handle_packet_in_level(connection, packet);
         });
+        // Level changes the packet asked for while players were parked.
+        self.run_queued_level_work();
     }
 
     /// Dispatches a play packet in the level worked on. Chat reaches every player (and needs
@@ -1009,6 +1013,8 @@ impl ServerState {
                 continue;
             }
             self.in_level(level, true, |state| state.tick_level(now));
+            // Level changes the level's tick asked for (portals), before the next level.
+            self.run_queued_level_work();
         }
 
         // M9 D30: the debug subscriptions advance every tick, frozen or not.

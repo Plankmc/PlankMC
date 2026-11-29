@@ -34,13 +34,23 @@ fn floored() -> MemoryWorld {
 }
 
 fn data(pos: BlockPos, yaw: f32, forced: bool) -> RespawnData {
+    data_in(OVERWORLD, pos, yaw, forced)
+}
+
+const NETHER: &str = "minecraft:the_nether";
+const END: &str = "minecraft:the_end";
+
+fn data_in(dimension: &str, pos: BlockPos, yaw: f32, forced: bool) -> RespawnData {
     let mut data = RespawnData::default();
-    data.set_config(Some(RespawnConfig {
-        pos,
-        yaw,
-        pitch: 0.0,
-        forced,
-    }));
+    data.set_config_in(
+        dimension,
+        Some(RespawnConfig {
+            pos,
+            yaw,
+            pitch: 0.0,
+            forced,
+        }),
+    );
     data
 }
 
@@ -173,18 +183,18 @@ fn anchor_charge_consumed_deplete_sound() {
     assert_eq!(get_int(world.state(pos), "charges"), Some(2));
     // Where anchors work, a set point uses one charge and reports the anchor (the deplete
     // sound); a forced one keeps its charges.
-    let target = find_respawn(&mut world, &data(pos, 0.0, false), true);
+    let target = find_respawn(&mut world, &data_in(NETHER, pos, 0.0, false), NETHER);
     assert!(
         matches!(target, RespawnTarget::Block { anchor: true, pos, .. }
         if pos == Vec3::new(3.5, -60.0, 2.5))
     );
     assert_eq!(get_int(world.state(pos), "charges"), Some(1));
-    find_respawn(&mut world, &data(pos, 0.0, true), true);
+    find_respawn(&mut world, &data_in(NETHER, pos, 0.0, true), NETHER);
     assert_eq!(get_int(world.state(pos), "charges"), Some(1));
     // An empty anchor set by use is missing.
     world.put(pos, sw("respawn_anchor", &[("charges", "0")]));
     assert_eq!(
-        find_respawn(&mut world, &data(pos, 0.0, false), true),
+        find_respawn(&mut world, &data_in(NETHER, pos, 0.0, false), NETHER),
         RespawnTarget::Missing
     );
 }
@@ -219,5 +229,96 @@ fn respawn_world_spawn_radius() {
     assert_eq!(
         world_spawn_position(&empty, spawn, 2, |_| 0),
         Vec3::new(0.5, -50.0, 0.5)
+    );
+}
+
+/// M12: each dimension type's spawn-block attributes, from the registry data.
+#[test]
+fn dimension_rules_come_from_the_data() {
+    let overworld = bed_rule(OVERWORLD, false);
+    assert_eq!(overworld, BedRule::CAN_SLEEP_WHEN_DARK);
+    for dimension in [NETHER, END] {
+        let rule = bed_rule(dimension, false);
+        assert!(rule.destroy_on_use);
+        assert_eq!(rule.can_set_spawn, BedCondition::Never);
+        assert_eq!(rule.error_message, None);
+    }
+    let straw = bed_rule(OVERWORLD, true);
+    assert_eq!(straw.can_set_spawn, BedCondition::Never);
+    assert!(straw.destroy_on_leave && !straw.destroy_on_use);
+    assert!(bed_rule(NETHER, true).destroy_on_use);
+    assert!(respawn_anchor_works(NETHER));
+    assert!(!respawn_anchor_works(OVERWORLD) && !respawn_anchor_works(END));
+    // An unknown dimension type has the attributes' defaults.
+    assert_eq!(bed_rule("plank:void", false), BedRule::CAN_SLEEP_WHEN_DARK);
+    assert_eq!(bed_rule("plank:void", true), BedRule::DESTROY_ON_LEAVE);
+    assert!(!respawn_anchor_works("plank:void"));
+}
+
+/// M12: the configuration and the death location keep their dimension; the same block in
+/// another dimension is another position.
+#[test]
+fn respawn_data_keeps_its_dimensions() {
+    let mut data = data_in(NETHER, BlockPos::new(1, 70, 2), 0.0, false);
+    data.set_last_death_in(END, BlockPos::new(3, 50, 4));
+    let mut nbt = Compound::new();
+    data.write_nbt(&mut nbt);
+    assert_eq!(
+        nbt.compound("respawn").unwrap().string("dimension"),
+        Some(NETHER)
+    );
+    assert_eq!(
+        nbt.compound("LastDeathLocation")
+            .unwrap()
+            .string("dimension"),
+        Some(END)
+    );
+    let back = RespawnData::from_nbt(&nbt);
+    assert_eq!(back, data);
+    assert_eq!(back.config_dimension(), NETHER);
+    assert!(back.overworld_config().is_none());
+    assert!(back.is_config_at(NETHER, BlockPos::new(1, 70, 2)));
+    assert!(!back.is_config_at(OVERWORLD, BlockPos::new(1, 70, 2)));
+    let config = back.config;
+    let mut moved = back.clone();
+    assert!(moved.set_config_in(OVERWORLD, config), "another dimension");
+    assert!(!moved.set_config_in(OVERWORLD, config), "the same position");
+    assert_eq!(moved.config_dimension(), OVERWORLD);
+    assert!(moved.set_config_in(NETHER, None));
+    assert_eq!(moved.config_dimension(), OVERWORLD);
+}
+
+/// M12: a bed in the nether is no respawn block (its rule never sets the spawn): a set
+/// point is missing, a forced one falls back to the forced check; a configuration in another
+/// dimension is no configuration here.
+#[test]
+fn nether_beds_are_no_respawn_block() {
+    let mut world = floored();
+    let head = BlockPos::new(0, -60, 1);
+    world.put(
+        BlockPos::new(0, -60, 0),
+        sw("red_bed", &[("facing", "south"), ("part", "foot")]),
+    );
+    world.put(
+        head,
+        sw("red_bed", &[("facing", "south"), ("part", "head")]),
+    );
+    assert!(matches!(
+        find_respawn(&mut world, &data(head, 0.0, false), OVERWORLD),
+        RespawnTarget::Block { anchor: false, .. }
+    ));
+    assert_eq!(
+        find_respawn(&mut world, &data_in(NETHER, head, 0.0, false), NETHER),
+        RespawnTarget::Missing
+    );
+    // A forced point falls back to the forced check, and a bed (legacy solid) is no place
+    // to respawn inside.
+    assert_eq!(
+        find_respawn(&mut world, &data_in(NETHER, head, 0.0, true), NETHER),
+        RespawnTarget::Missing
+    );
+    assert_eq!(
+        find_respawn(&mut world, &data(head, 0.0, false), NETHER),
+        RespawnTarget::WorldSpawn
     );
 }

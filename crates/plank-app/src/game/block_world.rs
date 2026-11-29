@@ -212,6 +212,7 @@ impl<'a> LevelBlocks<'a> {
 
 /// Refreshes the dimension's facts the block rules read (D13, D22; M9b D4).
 fn refresh_dimension(environment: &mut Environment, dimension: &DimensionType) {
+    environment.dimension = dimension.name;
     environment.fast_lava = dimension.fast_lava;
     environment.water_evaporates = dimension.water_evaporates;
     environment.has_skylight = dimension.has_skylight;
@@ -622,6 +623,7 @@ mod tests {
         assert_eq!(
             world.context_ref().environment,
             Environment {
+                dimension: "minecraft:the_nether",
                 fast_lava: true,
                 water_evaporates: true,
                 has_skylight: false,

@@ -53,7 +53,11 @@ mod using;
 
 use movement::Movement;
 
-#[allow(unused_imports, reason = "M12 T2: the API C2 and Q2 call")]
+pub(in crate::game) use dimension::QueuedLevelWork;
+#[allow(
+    unused_imports,
+    reason = "M12: the API cross-level `/tp` and the portals call"
+)]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.

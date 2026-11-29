@@ -7,9 +7,11 @@
 //!   Vanilla passes the main hand's click when the off hand holds the glowstone; the rules here
 //!   do not see the other hand, so such a click goes on to the empty-hand use (a deviation of
 //!   that rare case: an anchor with charges then explodes instead of charging).
-//! * `useWithoutItem` of an empty anchor passes. Where anchors work (the nether, which Plank
-//!   lacks) it sets the spawn ([`UseReply::SetRespawn`]); everywhere else (the overworld) the
-//!   block is removed and a fire explosion of power 5 goes off at its centre with the
+//! * `useWithoutItem` of an empty anchor passes. Where anchors work
+//!   (`gameplay/respawn_anchor_works`: the nether) it sets the spawn
+//!   ([`UseReply::SetRespawn`]; the application answers `CONSUME`, without the swing, when
+//!   the spawn is already there); everywhere else (the overworld, the end) the block is
+//!   removed and a fire explosion of power 5 goes off at its centre with the
 //!   `bad_respawn_point` source, decaying drops when `block_explosion_drop_decay` is on.
 //!   Vanilla also gives the anchor's position the resistance of water when water would flow
 //!   into it; the explosion has no per-block resistance hook, so that protection is not modelled.
@@ -24,6 +26,7 @@ use crate::interaction::use_on::{
     InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
 };
 use crate::living::damage::DamageSource;
+use crate::living::respawn::respawn_anchor_works;
 use crate::world::explosion::{self, ExplosionParams};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, remove_block};
@@ -32,10 +35,6 @@ use crate::world::{BlockWorld, remove_block};
 pub const MAX_CHARGES: i32 = 4;
 /// The explosion's power.
 const EXPLOSION_POWER: f32 = 5.0;
-
-/// Whether respawn anchors work in the level (`respawn_anchor_works`): only in the nether,
-/// which Plank does not run.
-const ANCHORS_WORK: bool = false;
 
 /// `RespawnAnchorBlock.useItemOn` (glowstone charges it); `None` for a click it does not
 /// take.
@@ -79,7 +78,7 @@ pub fn use_without_item(
         return None;
     }
     let result = InteractionResult::Success(SwingSource::Server);
-    if ANCHORS_WORK {
+    if respawn_anchor_works(world.context_ref().environment.dimension) {
         return Some(UseOutcome {
             result,
             replies: vec![UseReply::SetRespawn {
@@ -96,6 +95,13 @@ pub fn use_without_item(
 /// centre.
 pub fn explode(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
     remove_block(world, pos, false);
+    bad_respawn_point_explosion(world, pos);
+}
+
+/// The explosion of a respawn block used where it does not work (an anchor outside the
+/// nether, a bed outside the overworld): fire, power 5, at the centre of `pos`, with the
+/// `bad_respawn_point` source and `ExplosionInteraction.BLOCK`.
+pub fn bad_respawn_point_explosion(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
     let center = Vec3::new(
         f64::from(pos.x) + 0.5,
         f64::from(pos.y) + 0.5,
@@ -222,6 +228,34 @@ mod tests {
         world.put(P, anchor(0));
         click(&mut world, GameMode::Creative, Some(&mut stack)).unwrap();
         assert_eq!(stack.count(), 1);
+    }
+
+    /// M12: in the nether a charged anchor sets the spawn (no charge used, no explosion); in
+    /// the end it explodes like in the overworld.
+    #[test]
+    fn anchor_sets_the_spawn_in_the_nether_only() {
+        let mut world = MemoryWorld::new();
+        world.set_environment(crate::world::Environment {
+            dimension: "minecraft:the_nether",
+            ..crate::world::Environment::default()
+        });
+        world.put(P, anchor(2));
+        let outcome = click(&mut world, GameMode::Survival, None).unwrap();
+        assert_eq!(
+            outcome.replies,
+            [UseReply::SetRespawn {
+                pos: P,
+                anchor: true
+            }]
+        );
+        assert_eq!(world.state(P), anchor(2));
+        world.set_environment(crate::world::Environment {
+            dimension: "minecraft:the_end",
+            ..crate::world::Environment::default()
+        });
+        let outcome = click(&mut world, GameMode::Survival, None).unwrap();
+        assert!(outcome.replies.is_empty());
+        assert!(crate::blocks::families::state::is_air(world.state(P)));
     }
 
     #[test]
