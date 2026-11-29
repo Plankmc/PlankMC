@@ -47,7 +47,7 @@ observed behaviour and reading, never copied.
 | `server.level.ChunkMap`, `DistanceManager`, Moonrise chunk loader | `plank-app::game::chunks` | Square of view distance + 2, Paper's load caps and unload pacing, Moonrise autosave cap |
 | `world.clock.ServerClockManager` | `plank-app::game::level` | Clock ticking in IEEE `f32`, `set_time` rate rule |
 | `server.network.config.PrepareSpawnTask`, `Entity.load`/`snapTo`, `Inventory` slot checks | `plank-app::game::player_data` | Sanitising, world selection, no spawn finder |
-| Paper/vanilla spawn preparation logs (`Preparing spawn area: N%`) | `plank-app::pregen` | Pregeneration of new worlds (D18), region-major, cancellable |
+| Paper/vanilla spawn preparation logs (`Preparing spawn area: N%`) | `plank-server` (`Selecting global world spawn...`, `Loading 0 persistent chunks...`, `Time elapsed`), `plank-app::pregen` | Vanilla's stage lines; pregeneration of new worlds (D18, opt-in with `plank-pregen-radius`), region-major, cancellable |
 | `util.Crypt` (RSA key pair, server hash, CFB8 cipher) | `plank-protocol::crypto` | Signed hex SHA-1 like `BigInteger.toString(16)` |
 | `server.network.ServerLoginPacketListenerImpl` (online mode) | `plank-net::login`, `connection` | Encryption request, key, `hasJoined`, login deadline |
 | authlib `YggdrasilMinecraftSessionService`, services key set, endpoint discovery | `plank-auth::{session, discovery, keys}` | One shared HTTP client (reqwest + rustls/ring) |
