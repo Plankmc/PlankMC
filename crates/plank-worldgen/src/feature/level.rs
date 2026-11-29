@@ -132,6 +132,9 @@ pub struct FeatureLevel<'a> {
     /// Live placement: writes create and remove no block entities (Paper's tree capture keeps
     /// them out of the world until the replay).
     live: bool,
+    /// The ticks the block behaviours schedule while [`FeatureLevel::capturing_ticks`] runs
+    /// (`ScheduledTickAccess` of a `WorldGenRegion`); no ticks are taken otherwise.
+    captured_ticks: Option<plank_world::ScheduledTicks>,
 }
 
 impl std::fmt::Debug for FeatureLevel<'_> {
@@ -197,6 +200,7 @@ impl<'a> FeatureLevel<'a> {
             region_random: region_random(seed, center),
             writes: None,
             live: false,
+            captured_ticks: None,
         }
     }
 
@@ -537,6 +541,28 @@ impl<'a> FeatureLevel<'a> {
             .get_mut(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
     }
 
+    /// Runs `f` with the ticks that block behaviours schedule through the level (such as the
+    /// shape updates of `plank_game`'s block families) taken into the proto chunks holding
+    /// their positions, as a `WorldGenRegion` passes them to its chunks.
+    pub fn capturing_ticks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self
+            .captured_ticks
+            .replace(plank_world::ScheduledTicks::new());
+        let result = f(self);
+        let captured = std::mem::replace(&mut self.captured_ticks, outer);
+        if let Some(captured) = captured {
+            for tick in captured.blocks.scheduled() {
+                let delay = i32::try_from(tick.trigger_tick).unwrap_or(i32::MAX);
+                self.schedule_block_tick(tick.pos, tick.kind, delay);
+            }
+            for tick in captured.fluids.scheduled() {
+                let delay = i32::try_from(tick.trigger_tick).unwrap_or(i32::MAX);
+                self.schedule_fluid_tick(tick.pos, tick.kind, delay);
+            }
+        }
+        result
+    }
+
     /// Schedules a block tick (`scheduleTick(pos, block, delay)`).
     pub fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32) {
         if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
@@ -709,11 +735,14 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn ticks(&self, _pos: BlockPos) -> Option<&plank_world::ScheduledTicks> {
-        None
+        self.captured_ticks.as_ref()
     }
 
-    fn ticks_mut(&mut self, _pos: BlockPos) -> Option<&mut plank_world::ScheduledTicks> {
-        None
+    fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut plank_world::ScheduledTicks> {
+        if !self.chunks.contains_key(&pos.chunk()) {
+            return None;
+        }
+        self.captured_ticks.as_mut()
     }
 
     fn game_time(&self) -> i64 {

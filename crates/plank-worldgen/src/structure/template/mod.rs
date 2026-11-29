@@ -848,7 +848,9 @@ fn update_shape(
         neighbor_pos,
         neighbor_state,
     };
-    plank_game::blocks::families::update_shape(level, &update)
+    // The behaviours' own ticks (seagrass and kelp water, plant checks, ...) go to the proto
+    // chunks, as the region's tick access does.
+    level.capturing_ticks(|level| plank_game::blocks::families::update_shape(level, &update))
 }
 
 #[cfg(test)]

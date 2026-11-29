@@ -334,7 +334,7 @@ fn find_suitable_y(
     surface_y: i32,
     bbox: &BoundingBox,
 ) -> i32 {
-    let min_y = env.heights.min_y + 15;
+    let min_y = env.level.min_y + 15;
     let y_span = bbox.y_span();
     let new_y = match placement {
         VerticalPlacement::InNether => {

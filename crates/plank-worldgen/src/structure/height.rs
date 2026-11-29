@@ -28,14 +28,14 @@ impl NoiseColumn {
 
 impl StructureEnv<'_> {
     /// `getBaseHeight(x, z, type)`: one above the highest base-column block the heightmap
-    /// `kind` counts, or the bottom of the world when none does.
+    /// `kind` counts, or the bottom of the level when none does.
     pub fn base_height(&self, x: i32, z: i32, kind: HeightmapKind) -> i32 {
         let heights = self.heights;
         self.noise
             .walk_base_column(x, z, heights.min_y, heights.height, |_, state| {
                 kind.matches(state)
             })
-            .map_or(heights.min_y, |y| y + 1)
+            .map_or(self.level.min_y, |y| y + 1)
     }
 
     /// `getFirstFreeHeight(x, z, type)`: the base height.
@@ -83,7 +83,7 @@ impl StructureEnv<'_> {
         self.corner_heights(min_x, size_x, min_z, size_z)
             .into_iter()
             .min()
-            .unwrap_or(self.heights.min_y)
+            .unwrap_or(self.level.min_y)
     }
 
     /// The first occupied `WORLD_SURFACE_WG` heights of the corners, in vanilla's order.

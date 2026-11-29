@@ -174,11 +174,12 @@ impl StructureGenerator for JigsawGenerator {
         context: &mut GenerationContext<'_>,
     ) -> Option<GenerationStub<'s>> {
         let env = context.env;
-        let heights = env.heights;
-        let min_y = heights.min_y;
-        let max_y = heights.min_y + heights.height - 1;
+        // The start height samples the generation context; the column check, the padding and
+        // the free space are bounded by the level.
+        let min_y = env.level.min_y;
+        let max_y = env.level.min_y + env.level.height - 1;
         let chunk = context.chunk;
-        let height = self.start_height.sample(&mut context.random, heights);
+        let height = self.start_height.sample(&mut context.random, env.heights);
         let position = BlockPos::new(chunk.x * 16, height, chunk.z * 16);
         let lookup = AliasLookup::create(&self.aliases, position, env.seed);
 

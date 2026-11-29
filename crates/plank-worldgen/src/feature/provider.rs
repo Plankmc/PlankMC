@@ -410,7 +410,7 @@ impl IntProvider {
     }
 
     /// Samples with vanilla's exact integer draw order.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn sample(&self, random: &mut Random) -> i32 {
         match self {
             Self::Constant(value) => *value,
@@ -444,8 +444,10 @@ impl IntProvider {
                 min,
                 max,
             } => {
-                let gaussian = random.next_gaussian();
-                ((f64::from(*mean) + gaussian * f64::from(*deviation)) as i32).clamp(*min, *max)
+                // `Mth.normal` in float arithmetic, clamped as a float, then truncated: a
+                // double sum can land on the other side of an integer.
+                (*mean + random.next_gaussian() as f32 * *deviation).clamp(*min as f32, *max as f32)
+                    as i32
             }
         }
     }
