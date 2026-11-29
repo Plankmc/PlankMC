@@ -42,7 +42,13 @@ const FOREIGN: &[&str] = &[
     "dimensions/minecraft/the_end/region/**",
     "dimensions/minecraft/the_end/entities/**",
     "dimensions/minecraft/the_end/poi/**",
-    "dimensions/minecraft/the_end/data/minecraft/**",
+    // Paper writes the end's `ender_dragon_fight.dat` on a level's first save (the fight's
+    // gateways are shuffled and saved at startup), so Plank does too; the end's other saved
+    // data stays untouched.
+    "dimensions/minecraft/the_end/data/minecraft/chunk_tickets.dat",
+    "dimensions/minecraft/the_end/data/minecraft/game_rules.dat",
+    "dimensions/minecraft/the_end/data/minecraft/weather.dat",
+    "dimensions/minecraft/the_end/data/minecraft/world_clocks.dat",
     "players/advancements/**",
     "players/stats/**",
 ];
@@ -490,8 +496,8 @@ fn pregenerated_chunks_are_served_without_rewrites() {
     }
 }
 
-/// Stores noise settings Plank cannot generate (`minecraft:amplified`) for the overworld of
-/// `world`; the built-in `minecraft:overworld` settings are generated since M12.
+/// Stores noise settings Plank cannot generate (a custom id with no definition) for the
+/// overworld of `world`; every built-in noise settings id is generated since M12.
 fn use_unsupported_noise_settings(world: &Path) {
     let path = world.join("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat");
     let mut root = read_gzip_nbt(&path)
@@ -510,7 +516,7 @@ fn use_unsupported_noise_settings(world: &Path) {
         .compound_mut(key)
         .and_then(|stem| stem.compound_mut("generator"))
         .expect("overworld generator")
-        .insert("settings", "minecraft:amplified");
+        .insert("settings", "plank_test:custom_noise");
     write_atomic(&path, &encode_gzip_nbt(&root).unwrap()).unwrap();
 }
 
