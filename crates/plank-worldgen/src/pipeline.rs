@@ -154,24 +154,50 @@ pub struct NoiseChunkGenerator {
 const FINISHED_CACHE: usize = 1024;
 
 /// The shared decoration state: proto chunks being written by decorations, which chunks are
-/// decorated, and recently finished chunks.
+/// decorated, which were handed out, and recently finished chunks.
 #[derive(Default)]
 struct DecorationState {
     protos: HashMap<ChunkPos, ProtoChunk>,
     decorated: HashSet<ChunkPos>,
+    /// Every chunk handed out as finished. Its proto chunk left `protos` then, so once its
+    /// copy leaves `finished` it can only be rebuilt ([`Decorations::rebuild`]).
+    handed_out: HashSet<ChunkPos>,
     finished: HashMap<ChunkPos, ProtoChunk>,
     finished_order: VecDeque<ChunkPos>,
+}
+
+/// The callbacks of [`Decorations::finish`].
+struct Steps<'a> {
+    dimension: &'static DimensionType,
+    terrain: &'a dyn Fn(ChunkPos) -> Chunk,
+    decorate: &'a dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+    finish: &'a dyn Fn(&mut Chunk),
 }
 
 /// A generator's decorations (see the module docs): every chunk is decorated exactly once,
 /// into shared proto chunks, and a finished chunk is handed out once its 3×3 is decorated.
 /// Shared by the noise and the flat generators.
-#[derive(Default)]
 pub(crate) struct Decorations {
     state: Mutex<DecorationState>,
+    /// How many finished chunks are kept ([`FINISHED_CACHE`] by default).
+    capacity: usize,
+}
+
+impl Default for Decorations {
+    fn default() -> Self {
+        Self::with_capacity(FINISHED_CACHE)
+    }
 }
 
 impl Decorations {
+    /// Decorations keeping `capacity` finished chunks (at least one).
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            state: Mutex::default(),
+            capacity: capacity.max(1),
+        }
+    }
+
     /// The finished chunk at `pos` if it was handed out recently.
     pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
         self.state.lock().ok()?.finished.get(&pos).cloned()
@@ -181,6 +207,12 @@ impl Decorations {
     /// each west to east) and returns the finished chunk at `pos`. `terrain` gives a chunk at
     /// the terrain status, `decorate` decorates a chunk inside the 5×5 window around it, and
     /// `finish` completes the finished chunk (its `structures` compound).
+    ///
+    /// A chunk asked for again after its finished copy left the cache (the spawn search and
+    /// the margins of lit pregeneration ask for chunks twice) is rebuilt the way a fresh
+    /// generator builds it ([`Self::rebuild`]): its proto chunk left the shared state when it
+    /// was handed out and its 3×3 is decorated, so the shared state alone would give an
+    /// empty chunk.
     pub(crate) fn finish(
         &self,
         pos: ChunkPos,
@@ -196,6 +228,43 @@ impl Decorations {
         if let Some(proto) = state.finished.get(&pos) {
             return proto.clone();
         }
+        let steps = Steps {
+            dimension,
+            terrain,
+            decorate,
+            finish,
+        };
+        let proto = if state.handed_out.contains(&pos) {
+            Self::rebuild(pos, &steps)
+        } else {
+            self.decorate_neighbourhood(state, pos, &steps);
+            let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+                ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()))
+            });
+            finish(&mut proto.chunk);
+            proto
+        };
+        // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
+        // plain terrain, rebuilt from the terrain when needed again.
+        let decorated = &state.decorated;
+        state.protos.retain(|at, _| {
+            (-1..=1).any(|dz| {
+                (-1..=1).any(|dx| decorated.contains(&ChunkPos::new(at.x + dx, at.z + dz)))
+            })
+        });
+        state.handed_out.insert(pos);
+        self.keep_finished(state, pos, proto.clone());
+        proto
+    }
+
+    /// Decorates the chunks of the 3×3 around `pos` that are not decorated yet, into the
+    /// proto chunks of `state`.
+    fn decorate_neighbourhood(
+        &self,
+        state: &mut DecorationState,
+        pos: ChunkPos,
+        steps: &Steps<'_>,
+    ) {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let target = ChunkPos::new(pos.x + dx, pos.z + dz);
@@ -207,6 +276,11 @@ impl Decorations {
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
+                        if !state.finished.contains_key(&at) && state.handed_out.contains(&at) {
+                            // Handed out and no longer cached: it is read rebuilt.
+                            let rebuilt = Self::rebuild(at, steps);
+                            self.keep_finished(state, at, rebuilt);
+                        }
                         if let Some(done) = state.finished.get(&at) {
                             // Finished chunks are only read (no decoration left can reach
                             // them).
@@ -214,46 +288,52 @@ impl Decorations {
                             continue;
                         }
                         let proto = state.protos.remove(&at).unwrap_or_else(|| {
-                            let mut proto = ProtoChunk::new(terrain(at));
+                            let mut proto = ProtoChunk::new((steps.terrain)(at));
                             proto.decorated = state.decorated.contains(&at);
                             proto
                         });
                         window.insert(at, proto);
                     }
                 }
-                decorate(&mut window, target);
+                (steps.decorate)(&mut window, target);
                 if let Some(proto) = window.get_mut(&target) {
                     proto.decorated = true;
                 }
                 state.decorated.insert(target);
                 for (at, proto) in window {
-                    if !state.finished.contains_key(&at) {
+                    if !state.handed_out.contains(&at) {
                         state.protos.insert(at, proto);
                     }
                 }
             }
         }
-        let mut proto = state
-            .protos
-            .remove(&pos)
-            .unwrap_or_else(|| ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id())));
-        finish(&mut proto.chunk);
-        // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
-        // plain terrain, rebuilt from the terrain when needed again.
-        let decorated = &state.decorated;
-        state.protos.retain(|at, _| {
-            (-1..=1).any(|dz| {
-                (-1..=1).any(|dx| decorated.contains(&ChunkPos::new(at.x + dx, at.z + dz)))
-            })
+    }
+
+    /// The finished chunk at `pos` as a fresh generator builds it: its 3×3 decorated in order
+    /// from terrain alone, in a scratch state; the shared state is not touched.
+    fn rebuild(pos: ChunkPos, steps: &Steps<'_>) -> ProtoChunk {
+        let scratch = Self::with_capacity(1);
+        let mut state = DecorationState::default();
+        scratch.decorate_neighbourhood(&mut state, pos, steps);
+        let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+            ProtoChunk::new(Chunk::empty(pos, steps.dimension, plains_biome_id()))
         });
-        if state.finished.len() >= FINISHED_CACHE
-            && let Some(oldest) = state.finished_order.pop_front()
-        {
+        (steps.finish)(&mut proto.chunk);
+        proto
+    }
+
+    /// Caches the finished chunk at `pos`, dropping the oldest ones past the capacity.
+    fn keep_finished(&self, state: &mut DecorationState, pos: ChunkPos, proto: ProtoChunk) {
+        if state.finished.insert(pos, proto).is_some() {
+            return;
+        }
+        state.finished_order.push_back(pos);
+        while state.finished.len() > self.capacity {
+            let Some(oldest) = state.finished_order.pop_front() else {
+                break;
+            };
             state.finished.remove(&oldest);
         }
-        state.finished.insert(pos, proto.clone());
-        state.finished_order.push_back(pos);
-        proto
     }
 }
 
@@ -371,6 +451,14 @@ impl NoiseChunkGenerator {
     #[must_use]
     pub fn unlit(mut self) -> Self {
         self.simple_light = false;
+        self
+    }
+
+    /// Keeps `chunks` finished chunks (at least one; 1024 by default) to answer a repeated
+    /// request without rebuilding the chunk. Call it before generating anything.
+    #[must_use]
+    pub fn with_finished_cache(mut self, chunks: usize) -> Self {
+        self.decoration = Decorations::with_capacity(chunks);
         self
     }
 
@@ -1015,6 +1103,12 @@ impl OverworldGenerator {
     #[must_use]
     pub fn unlit(self) -> Self {
         Self(self.0.unlit())
+    }
+
+    /// See [`NoiseChunkGenerator::with_finished_cache`].
+    #[must_use]
+    pub fn with_finished_cache(self, chunks: usize) -> Self {
+        Self(self.0.with_finished_cache(chunks))
     }
 
     /// See [`NoiseChunkGenerator::without_features`].
