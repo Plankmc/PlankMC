@@ -43,7 +43,9 @@
 //!   after, so its chunk has air there and the falling lava follows as a `block_update` a few
 //!   packets later (from y 57 down both sides send the same flow). The arrival dump of that
 //!   chunk is accepted with exactly this one block different when Plank's `block_update`
-//!   follows ([`nether_portal_round_trip`]);
+//!   follows ([`nether_portal_round_trip`]). The flow's `block_update`s then reach a player in
+//!   the nether at each side's own pace, so a step that shows block updates there keeps only
+//!   those of the block it placed ([`execute_in_and_cross_level_tp`]);
 //! * an item entity leaving the nether portal lands at (1.5, 4, 0.5) in Paper and
 //!   (0.5, 4, 2.5) in Plank: the exit position of a non-player traveller
 //!   ([`nether_portal_item_crosses`]);
@@ -56,6 +58,11 @@
 //!
 //! The block a command places in another level is checked through the `block_update` its
 //! viewers receive (Plank has no `/data`).
+//!
+//! A step that moves a player to another level waits until that player holds the chunks
+//! around its arrival ([`arrival_ready`]) before the next command, reading every player
+//! meanwhile so none misses its keep-alives: a block command right after a level change
+//! would otherwise race the chunk loads ("That position is not loaded").
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -197,12 +204,19 @@ impl Server {
     }
 
     /// The rules both servers need for a quiet comparison.
+    ///
+    /// `mob_griefing` is off for Paper's ender dragon: Paper starts the dragon fight when a
+    /// player enters the flat end, and its dragon breaks the blocks it flies through that are
+    /// not dragon immune (the exit podium's torches). Vanilla removes those blocks without a
+    /// drop, but `CraftBukkit` drops them as items, so an item entity appeared next to a player
+    /// in the end in some runs. Plank has no dragon yet (M12b).
     fn quiet_rules(&self) {
         let mut rcon = self.connect();
         for rule in [
             "gamerule spawn_mobs false",
             "gamerule spawn_monsters false",
             "gamerule mob_drops false",
+            "gamerule mob_griefing false",
             "gamerule respawn_radius 0",
         ] {
             rcon.command(rule).unwrap();
@@ -374,6 +388,81 @@ fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
     rows_with(trace, from, &[])
 }
 
+/// The longest wait for a player's arrival in another level and for its chunks.
+const ARRIVAL: Duration = Duration::from_secs(60);
+/// The chunks around an arrival that must be in the client's hands before the next step: the
+/// square of this radius around the arrival chunk, inside every view of [`VIEW_DISTANCE`].
+const READY_RADIUS: i32 = VIEW_DISTANCE as i32 - 1;
+
+/// The index of the first `respawn` (a level change) at or after `mark`.
+fn respawn_since(session: &Session, mark: usize) -> Option<usize> {
+    session.trace().packets[mark..]
+        .iter()
+        .position(|p| short_name(p) == "respawn")
+        .map(|at| mark + at)
+}
+
+/// Whether the client holds the chunks around where it arrived after the first `respawn` at
+/// or after `mark`: both servers send a chunk only once it is fully loaded, so a block command
+/// there no longer answers "That position is not loaded". True without a level change, or
+/// when the arrival position is relative.
+fn arrival_ready(session: &Session, mark: usize) -> bool {
+    let Some(from) = respawn_since(session, mark) else {
+        return true;
+    };
+    let packets = &session.trace().packets[from..];
+    let Some(position) = packets
+        .iter()
+        .find(|p| short_name(p) == "player_position")
+        .and_then(|p| decode::<PlayerPosition>(p).ok())
+    else {
+        return false;
+    };
+    // X and Z relative flags.
+    if position.relative & 0b101 != 0 {
+        return true;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "positions inside the world"
+    )]
+    let (cx, cz) = (
+        (position.x.floor() as i32).div_euclid(16),
+        (position.z.floor() as i32).div_euclid(16),
+    );
+    let trace = JoinTrace {
+        packets: packets.to_vec(),
+        ..JoinTrace::default()
+    };
+    let received = plank_testkit::client::chunk_positions(&trace);
+    (-READY_RADIUS..=READY_RADIUS)
+        .all(|dz| (-READY_RADIUS..=READY_RADIUS).all(|dx| received.contains(&(cx + dx, cz + dz))))
+}
+
+/// The players of a scenario: each name with its client.
+type Players<'a> = [(&'a str, Session)];
+
+/// Reads every player's packets in turn (so none of them misses its keep-alives) until `done`
+/// holds or `timeout` passed; whether `done` held.
+async fn pump_all_until(
+    players: &mut Players<'_>,
+    timeout: Duration,
+    done: &dyn Fn(&Players<'_>) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if done(players) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        for (_, session) in players.iter_mut() {
+            session.pump_for(Duration::from_millis(50)).await.unwrap();
+        }
+    }
+}
+
 /// Reads until nothing but periodic packets arrived for [`QUIET`].
 async fn settle(session: &mut Session) {
     session
@@ -537,29 +626,32 @@ async fn step_showing(
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
-    step_inner(rcon, label, commands, extra, false, players, out).await;
+    step_inner(rcon, label, commands, extra, None, players, out).await;
 }
 
-/// Like [`step`] for a command that sends the players through a portal: each player's rows
-/// start settling once its `respawn` arrived. A portal waits its delay and its destination
-/// chunks first, which can take longer than [`QUIET`], so the next step does not race the
-/// arrival.
+/// Like [`step`] for a command that sends `traveller` through a portal: the rows start
+/// settling once its `respawn` arrived. A portal waits its delay and its destination chunks
+/// first, which can take longer than [`QUIET`], so the next step does not race the arrival.
 async fn step_travel(
     rcon: &mut Rcon,
     label: &str,
     command: &str,
+    traveller: &str,
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
-    step_inner(rcon, label, &[command], &[], true, players, out).await;
+    step_inner(rcon, label, &[command], &[], Some(traveller), players, out).await;
 }
 
+/// Sends `commands`, waits for `traveller`'s level change (when given) and for every player
+/// that changed level to hold the chunks around its arrival ([`arrival_ready`]), reading all
+/// players meanwhile, then settles each player and records its rows.
 async fn step_inner(
     rcon: &mut Rcon,
     label: &str,
     commands: &[&str],
     extra: &[&str],
-    travel: bool,
+    traveller: Option<&str>,
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
@@ -575,20 +667,24 @@ async fn step_inner(
 ",
         ),
     ));
+    if let Some(traveller) = traveller {
+        let arrived = pump_all_until(players, ARRIVAL, &|players| {
+            players.iter().zip(&marks).any(|((name, session), mark)| {
+                *name == traveller && respawn_since(session, *mark).is_some()
+            })
+        })
+        .await;
+        assert!(arrived, "{label}: {traveller} never travelled");
+    }
+    let ready = pump_all_until(players, ARRIVAL, &|players| {
+        players
+            .iter()
+            .zip(&marks)
+            .all(|((_, session), mark)| arrival_ready(session, *mark))
+    })
+    .await;
+    assert!(ready, "{label}: the chunks around an arrival never came");
     for ((name, session), mark) in players.iter_mut().zip(marks) {
-        if travel {
-            // Plank generates the destination area before the respawn: about 23 s in an
-            // unoptimized test build for the flat nether's first chunks and their structures.
-            let arrived = session
-                .pump_until(Duration::from_secs(60), &mut |trace| {
-                    trace.packets[mark..]
-                        .iter()
-                        .any(|p| short_name(p) == "respawn")
-                })
-                .await
-                .unwrap();
-            assert!(arrived, "{label}: {name} never travelled");
-        }
         settle(session).await;
         out.push((
             format!("{label} {name}"),
@@ -667,6 +763,23 @@ fn execute_in_and_cross_level_tp() {
                     &[]
                 };
                 step_showing(&mut rcon, label, &[command], extra, &mut players, &mut out).await;
+                if label.starts_with("1b") {
+                    // Only the placed block: the fortress well's lava next to the arrival
+                    // flows down at its own pace on each side (KNOWN, in the module
+                    // documentation), so its updates fall into whichever step is running.
+                    for (key, rows) in &mut out {
+                        if key.starts_with("1b") && !key.ends_with(" reply") {
+                            *rows = rows
+                                .lines()
+                                .filter(|row| {
+                                    !row.starts_with("block_update ")
+                                        || row.starts_with("block_update 1 100 1 ")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                        }
+                    }
+                }
             }
             for (_, session) in players {
                 session.disconnect().await.unwrap();
@@ -788,13 +901,19 @@ fn bed_explodes_in_the_nether_and_the_end() {
                     &mut out,
                 )
                 .await;
-                for (part, z) in [("foot", 8), ("head", 9)] {
-                    rcon.command(&format!(
-                        "execute in {dimension} run setblock {x} 100 {z} \
-                         minecraft:red_bed[facing=south,part={part}]"
-                    ))
-                    .unwrap();
-                }
+                let replies: Vec<String> = [("foot", 8), ("head", 9)]
+                    .into_iter()
+                    .map(|(part, z)| {
+                        rcon.command(&format!(
+                            "execute in {dimension} run setblock {x} 100 {z} \
+                             minecraft:red_bed[facing=south,part={part}]"
+                        ))
+                        .unwrap()
+                        .trim()
+                        .to_owned()
+                    })
+                    .collect();
+                out.push((format!("{label} 1b bed reply"), replies.join("\n")));
                 settle(&mut players[0].1).await;
                 let mark = players[0].1.mark();
                 players[0]
@@ -1045,6 +1164,7 @@ fn nether_portal_round_trip() {
                 &mut rcon,
                 "2 enter the portal",
                 "tp Alpha 1.5 101.0 0.5",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
@@ -1070,6 +1190,7 @@ fn nether_portal_round_trip() {
                 &mut rcon,
                 "4 back into the portal",
                 "execute as Alpha at @s run tp @s ~-6 ~ ~",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
@@ -1137,22 +1258,23 @@ fn nether_portal_item_crosses() {
             alpha.wait_ready().await.unwrap();
             rcon.command("gamemode creative Alpha").unwrap();
             settle(&mut alpha).await;
-            // Beta stays by the overworld portal, so its chunks stay loaded for the item.
+            // Beta stays by the overworld portal, so its chunks stay loaded for the item; its
+            // rows are compared too.
             let mut beta = Session::join(server.addr(), "Beta").await.unwrap();
             beta.wait_ready().await.unwrap();
             rcon.command("gamemode creative Beta").unwrap();
             settle(&mut beta).await;
-            let mut players = [("Alpha", alpha)];
+            let mut players = [("Alpha", alpha), ("Beta", beta)];
             step_many(&mut rcon, "1 build", &NETHER_PORTAL, &mut players, &mut out).await;
             step_travel(
                 &mut rcon,
                 "2 enter the portal",
                 "tp Alpha 1.5 101.0 0.5",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
             .await;
-            settle(&mut beta).await;
             step(
                 &mut rcon,
                 "3 walk out of the portal",
@@ -1170,8 +1292,7 @@ fn nether_portal_item_crosses() {
                 &mut out,
             )
             .await;
-            settle(&mut beta).await;
-            let [(_, alpha)] = players;
+            let [(_, alpha), (_, beta)] = players;
             alpha.disconnect().await.unwrap();
             beta.disconnect().await.unwrap();
         });
@@ -1230,6 +1351,7 @@ fn end_portal_arrival_and_credits() {
                 &mut rcon,
                 "2 enter the portal",
                 "tp Alpha 1.5 100.1 1.5",
+                "Alpha",
                 &mut players,
                 &mut out,
             )
