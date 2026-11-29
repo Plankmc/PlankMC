@@ -8,8 +8,9 @@
 //!
 //! The rules' outbox is translated into the entity outbox: entity events, sounds (at the mob,
 //! in its category; none for a silent mob), the motion sync (`hurtMarked`) and the synched
-//! health. Events with no entity-outbox form for a mob (the `damage_event` packet, combat and
-//! player-only events) are dropped here; the tracker sends the health and the motion.
+//! health, and the `damage_event` packet ([`EntityEvent::DamageEvent`]). Events with no
+//! entity-outbox form for a mob (combat and player-only events) are dropped here; the tracker
+//! sends the health and the motion.
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -378,6 +379,13 @@ fn apply_event(
         }
         LivingEvent::EntityEvent(event) | LivingEvent::OwnEntityEvent(event) => {
             return Some(EntityEvent::EntityEvent { id, event });
+        }
+        // M11a TK: the `damage_event` packet, before the hurt sound.
+        LivingEvent::DamageEvent { ref source } => {
+            return Some(EntityEvent::DamageEvent {
+                id,
+                source: source.clone(),
+            });
         }
         LivingEvent::MotionChanged | LivingEvent::MotionToTrackers(_) => {
             entity.base.sync_velocity = true;

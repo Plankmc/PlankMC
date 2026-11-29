@@ -21,7 +21,28 @@ use plank_game::environment::attributes::{self, WeatherLevels};
 use plank_game::environment::biome_zoom::hashed_seed;
 use plank_game::world::Environment;
 
+use plank_game::loot::random::RandomSequences;
+
 use super::ServerState;
+
+/// The overworld clock (`getOverworldClockTime`: the day time of every level).
+const OVERWORLD_CLOCK: &str = "minecraft:overworld";
+/// The sunburn attribute (`gameplay/monsters_burn`).
+const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
+/// `DimensionType.MOON_BRIGHTNESS_PER_PHASE`.
+const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+
+/// `getMoonBrightness`: the brightness of the `visual/moon_phase` attribute, which only the
+/// `minecraft:moon` timeline moves (one phase per day of the overworld clock); a level
+/// without it keeps the default full moon.
+fn moon_brightness(dimension: Option<&attributes::Dimension>, day_time: i64) -> f32 {
+    let moving = dimension.is_some_and(|d| d.timelines.iter().any(|t| t.id == "minecraft:moon"));
+    if !moving {
+        return MOON_BRIGHTNESS_PER_PHASE[0];
+    }
+    let phase = usize::try_from(day_time.div_euclid(24_000).rem_euclid(8)).unwrap_or(0);
+    MOON_BRIGHTNESS_PER_PHASE[phase]
+}
 
 impl ServerState {
     /// Refreshes the level's facts in the rules' environment snapshot (see the module
@@ -58,6 +79,22 @@ impl ServerState {
         environment.sun_angle = values.sun_angle;
         environment.eyeblossom_open = values.eyeblossom_open;
         environment.turtle_egg_hatch_chance = values.turtle_egg_hatch_chance;
+        // M11a (design D9, D10): the local difficulty's day time and moon, and sunburn.
+        let day_time = clock_ticks(OVERWORLD_CLOCK);
+        let moon_brightness = moon_brightness(dimension, day_time);
+        let monsters_burn = attributes::definition(MONSTERS_BURN).is_some_and(|definition| {
+            attributes::dimension_value(dimension, definition, &clock_ticks, levels).as_bool(false)
+        });
+        let world_seed = level.seed();
+        let environment: &mut Environment = &mut self.block_changes.context.environment;
+        environment.day_time = day_time;
+        environment.moon_brightness = moon_brightness;
+        environment.monsters_burn = monsters_burn;
+        // M11a (design D6): the entity loot sequences, seeded once with the world seed.
+        if !self.entities.loot_sequences_seeded {
+            self.entities.loot_sequences_seeded = true;
+            self.block_changes.context.loot_sequences = RandomSequences::new(world_seed);
+        }
     }
 
     /// Refreshes the difficulty in the rules' snapshot (with every view, like the game rules:

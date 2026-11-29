@@ -15,8 +15,8 @@
 //!
 //! Not here: the deflect of redirectable projectiles (the application's, M10b B48);
 //! statistics (`damage_dealt`, D4); teams (allies are never skipped). Static targets (D38) and
-//! every target that is not a player yield nothing: the application adds the armor stand's
-//! wobble (CI).
+//! every target that is not living yield nothing: the application adds the armor stand's
+//! wobble (CI). M11a: a living stored target (a mob) is resolved like a player.
 //!
 //! M10b (design B43–B47): the mace's item bonus and source (`mace_smash`), its `hurtEnemy`
 //! ([`AttackEffect::Smash`], resolved by [`super::mace::hurt_enemy`] at apply time) and
@@ -100,7 +100,7 @@ pub struct TargetSnapshot {
     pub target: EntityRef,
     /// Its box.
     pub bounding_box: Aabb,
-    /// A living target (players in M10).
+    /// A living target (players; M11a: stored mobs).
     pub living: bool,
     /// Attackable (static entities are, and nothing happens: D38).
     pub attackable: bool,
@@ -498,8 +498,9 @@ pub fn attack(
     random: &mut JavaRandom,
 ) -> Vec<AttackEffect> {
     let mut out = Vec::new();
-    // D38: static targets accept the attack and nothing happens; M10 simulates players only.
-    if !target.attackable || !target.living || !target.target.is_player() {
+    // D38: static targets accept the attack and nothing happens; M11a: living stored targets
+    // (mobs) are hurt like players.
+    if !target.attackable || !target.living {
         return out;
     }
     let victim = target.target;
