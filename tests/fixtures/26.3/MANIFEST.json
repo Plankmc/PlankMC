@@ -1762,6 +1762,38 @@
       "kind": "packet",
       "source": "m10b-x2/bodies/level_event.mace_smash.bin",
       "note": "CB S11: mace smash: event 2013 at (2, -61, 0), data 750"
+    },
+    {
+      "path": "m11a/x0/breeding.txt",
+      "bytes": 574,
+      "sha256": "c2b434a6e3ce98f67bbb958837932bbe0ecb51f7e0d245b1fa990b912411456c",
+      "kind": "text",
+      "source": "m11a-x0/breeding.txt",
+      "note": "X0 spike: the packets of two cows fed and breeding (hearts, orb, baby) as Alpha receives them"
+    },
+    {
+      "path": "m11a/x0/ear_ranges.txt",
+      "bytes": 2016,
+      "sha256": "9fc6eea38e8e28207904dd750c6789b677bcd109407e6b9e20abb78115a445b0",
+      "kind": "text",
+      "source": "m11a-x0/ear_ranges.txt",
+      "note": "X0 spike: which activation range probes (chickens, endermites, babies) are active or inactive around a player"
+    },
+    {
+      "path": "m11a/x0/hit_death.txt",
+      "bytes": 1138,
+      "sha256": "6cac8d089921e5c4e4d0adb9fbc2bb647c7aa7183c468cba5c64440decfe99a6",
+      "kind": "text",
+      "source": "m11a-x0/hit_death.txt",
+      "note": "X0 spike: the packets of a killing hit on a zombie and the 20 ticks after it"
+    },
+    {
+      "path": "m11a/x0/spawn.txt",
+      "bytes": 1480,
+      "sha256": "dfa8f707bbf8a59238a12d14e54e4457814c916abdf4911b805b2cd87715eaa9",
+      "kind": "text",
+      "source": "m11a-x0/spawn.txt",
+      "note": "X0 spike: the pairing packets of summoned mobs (add_entity, data, attributes, equipment)"
     }
   ]
 }

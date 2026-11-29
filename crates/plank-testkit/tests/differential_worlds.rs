@@ -184,6 +184,48 @@ fn start_frozen_plank(world: TempWorld, settings: ServerSettings) -> PlankUnderT
     plank
 }
 
+/// Every entity of the overworld's entity regions by chunk: `<id> <UUID> <Pos>`.
+fn entity_summary(world: &Path) -> BTreeMap<ChunkPos, BTreeSet<String>> {
+    let dir = world.join("dimensions/minecraft/overworld/entities");
+    let mut out = BTreeMap::new();
+    let Ok(files) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    for file in files {
+        let path = file.unwrap().path();
+        if world_scan::region_coords(&path).is_none() {
+            continue;
+        }
+        for record in world_scan::read_region(&path).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            let Some(entities) = root.list("Entities") else {
+                continue;
+            };
+            let summary: BTreeSet<String> = entities
+                .iter()
+                .filter_map(|tag| match tag {
+                    Tag::Compound(entity) => Some(entity),
+                    _ => None,
+                })
+                .map(|entity| {
+                    format!(
+                        "{} {:?} {:?}",
+                        entity.get("id").and_then(Tag::as_str).unwrap_or("?"),
+                        entity.get("UUID"),
+                        entity.get("Pos"),
+                    )
+                })
+                .collect();
+            if !summary.is_empty() {
+                out.insert(record.pos, summary);
+            }
+        }
+    }
+    out
+}
+
 /// Joins, reads until the chunk count has not grown for 3 s (at least `min`), quits.
 async fn capture(addr: SocketAddr, name: &str, min: usize) -> JoinTrace {
     let mut session = Session::join(addr, name).await.unwrap();
@@ -474,15 +516,22 @@ fn terrain_world_parity() {
     );
     assert!(count >= 150, "only {count} chunks compared");
 
-    // A, on disk: a spectator in volatile noise terrain changes no chunk data.
+    // A, on disk: a spectator in volatile noise terrain changes no chunk data. The world's
+    // mobs load as live records (M11a) and are written back when their chunks unload, as
+    // Paper does, so the entity regions are compared by content: the same entities (type,
+    // UUID, position: the server is frozen) in the same chunks.
     let after = world_scan::snapshot(world.path()).unwrap();
     let mut kept = FOREIGN.to_vec();
     kept.extend([
         "dimensions/minecraft/overworld/region/**",
-        "dimensions/minecraft/overworld/entities/**",
         "dimensions/minecraft/overworld/poi/**",
     ]);
     world_scan::assert_untouched(&before, &after, &kept).unwrap();
+    assert_eq!(
+        entity_summary(&s),
+        entity_summary(world.path()),
+        "the overworld's entities changed"
+    );
     let level_after = read_nbt(&world.path().join("level.dat"));
     assert_only(
         &changed_keys(

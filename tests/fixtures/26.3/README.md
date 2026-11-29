@@ -436,6 +436,18 @@ Play bodies from Paper 26.3-259 staged by `tests/paper_m10b_combat.rs` (answers 
 | `m10b/x2/cooldown.shield_disabled.bin` | CB S5: an axe disabled the victim's shield: minecraft:shield, 100 ticks |
 | `m10b/x2/level_event.mace_smash.bin` | CB S11: mace smash: event 2013 at (2, -61, 0), data 750 |
 
+### Mob packet sequences (`m11a/x0/`)
+
+Text renderings of the X0 spike's captures against Paper (packet kinds and the fields the
+suites compare; attribute order is a hash order, compared as a set).
+
+| File | What |
+|---|---|
+| `m11a/x0/spawn.txt` | The pairing of summoned mobs: `add_entity`, data, attributes and equipment, then the first update behind a position sync |
+| `m11a/x0/hit_death.txt` | A killing hit on a zombie: damage event, death sound, orbs before items, entity event 3, and event 60 with the removal 20 ticks later |
+| `m11a/x0/breeding.txt` | Two cows fed and breeding: love hearts, the orb before the baby, the baby's first attributes |
+| `m11a/x0/ear_ranges.txt` | Entity activation range: which probes (chickens, endermites, babies) are active or inactive around a player |
+
 ### Worlds (`worlds/`)
 
 `worlds/flat/` is a small copy of the reference world (open it through a copy):

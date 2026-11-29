@@ -36,17 +36,27 @@ pub(crate) const DIGEST: &str = include_str!("../ai/testdata/trace.digest");
 
 /// The cases and tick ranges that match the oracle with the generic mob tick (before any
 /// goal, path or brain memory of the oracle starts): `(fixture, idx, last tick)`.
-pub(crate) const MATCHED: [(&str, usize, usize); 5] = [
+pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
+    // A zombie with a target diverges once its goals run (ZS).
+    ("walk_flat_open", 0, 0),
     // A zombie idles until its stroll starts at tick 15 (GL, NV).
     ("walk_flat_open", 1, 14),
     // A cow idles until its random look starts at tick 6 (GL).
     ("walk_flat_open", 2, 5),
+    // Tick 0 only, then the species' goals (ZS, CC).
+    ("walk_flat_open", 3, 0),
+    ("walk_flat_open", 4, 21),
     // A husk never starts a goal in its 60 ticks.
     ("walk_flat_open", 5, 60),
     // An armadillo's brain writes memories from tick 1 (BH, CC).
     ("walk_flat_open", 6, 0),
     // A cow between fences idles until tick 104 (GL).
     ("walk_fence_gap", 0, 103),
+    // Idle prefixes of the path cases, up to the first goal start (ZS, CC).
+    ("walk_door_wood_closed", 0, 21),
+    ("walk_lava_next_to_path", 0, 4),
+    ("walk_shallow_ford", 0, 10),
+    ("walk_wall_gap", 0, 21),
 ];
 
 /// One mob of a case.
