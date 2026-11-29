@@ -57,6 +57,7 @@ fn paper_gen_pregenerates_the_square() {
     let world = spec(ChunkCoord::new(1, -1), 2);
     let outcome = paper::paper_gen(&PaperGenOptions {
         world: world.clone(),
+        dimension: OVERWORLD.to_owned(),
         paper: PaperOptions::default(),
         pregen: PregenStrategy::Auto,
         out: out.clone(),

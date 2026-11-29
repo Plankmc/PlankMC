@@ -21,6 +21,7 @@ mod differential_block_entities;
 mod differential_blocks;
 mod differential_combat;
 mod differential_commands;
+mod differential_dimensions;
 mod differential_entities;
 mod differential_fire;
 mod differential_fluids;

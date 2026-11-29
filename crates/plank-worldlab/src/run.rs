@@ -57,7 +57,15 @@ pub fn run(options: &RunOptions, known: &KnownDifferences) -> Result<RunReport> 
     report.spec = Some(world.clone());
     println!("[run] output: {}", out.display());
 
-    let play = if options.skip_net {
+    // The network comparison walks the overworld only.
+    let skip_net = options.skip_net || options.dimension != OVERWORLD;
+    if skip_net && !options.skip_net {
+        println!(
+            "[run] compare-net skipped: it only visits the overworld, not {}",
+            options.dimension
+        );
+    }
+    let play = if skip_net {
         None
     } else {
         stage(&mut report, "paper-start", || {
@@ -97,6 +105,7 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
     let paper = stage(report, "paper-gen", || {
         let outcome = paper::paper_gen(&PaperGenOptions {
             world: world.clone(),
+            dimension: options.dimension.clone(),
             paper: options.paper.clone(),
             pregen: options.pregen,
             out: paper_dir.clone(),
@@ -122,11 +131,16 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
     };
     let plank = stage(report, "plank-gen", || {
         if options.plank_anvil {
-            plank_source::plank_server_gen(world, &plank_dir, options.write_trusted)?;
+            plank_source::plank_server_gen(
+                world,
+                &options.dimension,
+                &plank_dir,
+                options.write_trusted,
+            )?;
         } else {
-            plank_source::plank_gen(world, &plank_dir)?;
+            plank_source::plank_gen(world, &options.dimension, &plank_dir)?;
         }
-        let (generated, _) = plank_source::load(&plank_side, OVERWORLD)?;
+        let (generated, _) = plank_source::load(&plank_side, &options.dimension)?;
         let detail = format!("{} chunks", generated.chunks.len());
         Ok((generated.source, detail))
     });
@@ -150,7 +164,7 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
                     &CompareDiskOptions {
                         paper_world,
                         plank: plank_side.clone(),
-                        dimension: OVERWORLD.to_owned(),
+                        dimension: options.dimension.clone(),
                         filter: Some(world.clone()),
                         diff: options.diff.clone(),
                     },
@@ -284,6 +298,7 @@ mod tests {
 
     fn options(out: &Path) -> RunOptions {
         RunOptions {
+            dimension: crate::settings::OVERWORLD.to_owned(),
             world: WorldSpec {
                 level_type: LevelType::Flat,
                 seed: DEFAULT_SEED,

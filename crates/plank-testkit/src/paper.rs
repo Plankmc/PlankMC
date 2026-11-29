@@ -174,6 +174,10 @@ pub struct PaperProps {
     /// `BungeeCord` forwarding with this `proxies.bungee-cord.online-mode`; also writes a
     /// `spigot.yml` with `settings.bungeecord: true` before the first boot.
     pub bungee: Option<bool>,
+    /// Keep the nether and the end enabled (`ALLOW_NETHER`, `misc.enable-nether`,
+    /// `allow-end`), so `login.levels` lists all three. Off by default, so the other suites
+    /// keep their startup time and a single level (D1).
+    pub dimensions: bool,
 }
 
 impl PaperProps {
@@ -192,6 +196,7 @@ impl PaperProps {
             add_hosts: Vec::new(),
             velocity: None,
             bungee: None,
+            dimensions: false,
         }
     }
 
@@ -202,6 +207,13 @@ impl PaperProps {
             level_type: "minecraft:normal".to_owned(),
             ..Self::flat(view_distance)
         }
+    }
+
+    /// Keeps the nether and the end enabled (see [`PaperProps::dimensions`]).
+    #[must_use]
+    pub fn with_dimensions(mut self) -> Self {
+        self.dimensions = true;
+        self
     }
 
     /// Adds a `server.properties` entry.
@@ -304,7 +316,10 @@ impl PaperProps {
             ("ENFORCE_SECURE_PROFILE", "FALSE"),
             ("ENABLE_RCON", "TRUE"),
             ("RCON_PASSWORD", THROWAWAY_RCON_PASSWORD),
-            ("ALLOW_NETHER", "FALSE"),
+            (
+                "ALLOW_NETHER",
+                if self.dimensions { "TRUE" } else { "FALSE" },
+            ),
             ("MEMORY", memory),
             ("TZ", "UTC"),
             ("JVM_DD_OPTS", jvm_dd_opts.as_str()),
@@ -349,7 +364,11 @@ impl PaperProps {
         if !cached.contains("enable-nether: true") && !cached.contains("enable-nether: false") {
             bail!("the cached paper-global.yml has no misc.enable-nether setting");
         }
-        let mut global = cached.replace("enable-nether: true", "enable-nether: false");
+        let mut global = if self.dimensions {
+            cached.replace("enable-nether: false", "enable-nether: true")
+        } else {
+            cached.replace("enable-nether: true", "enable-nether: false")
+        };
         if let Some(velocity) = &self.velocity {
             if velocity.secret.is_empty() || velocity.secret.contains(['\'', '\n', '\r']) {
                 bail!("the Velocity test secret must be non-empty and fit a quoted YAML scalar");
@@ -458,6 +477,9 @@ impl ThrowawayExtras {
 /// other default when it loads the file).
 const BUKKIT_YML: &str = "settings:\n  allow-end: false\n  connection-throttle: -1\n";
 
+/// The `bukkit.yml` of a throwaway with [`PaperProps::dimensions`]: the End stays enabled.
+const BUKKIT_YML_DIMENSIONS: &str = "settings:\n  allow-end: true\n  connection-throttle: -1\n";
+
 /// A Paper server in a throwaway container. Dropping it runs `docker rm -f -v`, which also
 /// removes its anonymous `/data` volume; before that, `latest.log` and `docker logs` are saved
 /// under `target/plank-paper-logs/<container>/` (CI uploads them when a job fails).
@@ -557,6 +579,11 @@ impl ThrowawayPaper {
             .context("reading the cached paper-global.yml")?;
         let global = props.paper_global(&cached_global)?;
         let mut plan = provision_plan(cache, world, &global, props.spigot_yml(), extras)?;
+        if props.dimensions {
+            // After the plan's own `bukkit.yml` (a later entry replaces an earlier one), before
+            // the extras, which still win.
+            plan.add_bytes("bukkit.yml", BUKKIT_YML_DIMENSIONS);
+        }
         if let Some(aot) = aot {
             let in_container = if let Some(mount) = aot_mount(aot) {
                 args.push("--mount".to_owned());

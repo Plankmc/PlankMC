@@ -71,7 +71,7 @@ use crate::model::{
     decode_heightmap, unpack, words_from_longs,
 };
 use crate::plank_source;
-use crate::settings::{CompareDiskOptions, LevelType, WorldSpec};
+use crate::settings::{CompareDiskOptions, WorldSpec};
 use crate::stats::{StatsReport, Tolerance, compare_stats};
 
 /// The status of a chunk that is compared.
@@ -891,10 +891,7 @@ pub fn compare_disk_with_stats(
     });
     report.notes.extend(skipped_note(&paper));
     report.notes.extend(skipped_note(&plank));
-    let noise = force_stats
-        || filter
-            .as_ref()
-            .is_some_and(|f| f.level_type == LevelType::Normal);
+    let noise = force_stats || filter.as_ref().is_some_and(|f| f.level_type.is_noise());
     if !noise {
         return Ok(DiskComparison {
             diff: report,

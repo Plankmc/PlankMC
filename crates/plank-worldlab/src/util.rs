@@ -122,6 +122,13 @@ fn numbers<T: std::str::FromStr>(text: &str, what: &str) -> Result<Vec<T>, Strin
         .collect()
 }
 
+/// Parses a `--dimension` value into a vanilla dimension id (CLI value parser).
+pub fn parse_dimension_arg(text: &str) -> Result<String, String> {
+    crate::settings::parse_dimension(text)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{text}` is not a dimension: use overworld, the_nether or the_end"))
+}
+
 /// Parses a chunk coordinate `x,z` (CLI value parser).
 pub fn parse_chunk_coord(text: &str) -> Result<ChunkCoord, String> {
     match numbers::<i32>(text, "chunk coordinate")?.as_slice() {

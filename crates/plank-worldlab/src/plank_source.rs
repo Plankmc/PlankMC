@@ -27,11 +27,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
+use plank_anvil::WorldPreset;
+use plank_anvil::level::{parse_world_gen_settings, world_gen_settings_for_preset};
+use plank_data::dimension::DimensionType;
 use plank_data::dimension::dimension_type;
 use plank_data::{blocks, registry};
-use plank_ports::ChunkGenerator;
+use plank_ports::{ChunkGenerator, FlatSettings, LevelId};
 use plank_types::ChunkPos;
 use plank_world::light::LightEngine;
 use plank_world::{BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, Section};
@@ -45,7 +49,7 @@ use crate::model::{
     COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LightState, NormalizedChunk, NormalizedSection,
     NormalizedWorld, Paletted, SECTION_BIOMES, SourceInfo, SourceKind, canonical_state_name,
 };
-use crate::settings::{LevelType, OVERWORLD, PlankSource, WorldSpec};
+use crate::settings::{LevelType, PlankSource, WorldSpec};
 
 /// Label of Plank's side in reports.
 pub const LABEL: &str = "plank";
@@ -54,9 +58,10 @@ const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 /// Biome of a flat world without `biome` in its settings.
 const DEFAULT_FLAT_BIOME: &str = "minecraft:plains";
 
-/// `worldlab plank-gen`: generates the square in-process and writes a dump to `out`.
-pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
-    let world = generate_in_process(spec)?;
+/// `worldlab plank-gen`: generates the square of `dimension` in-process and writes a dump to
+/// `out`.
+pub fn plank_gen(spec: &WorldSpec, dimension: &str, out: &Path) -> Result<NormalizedWorld> {
+    let world = generate_in_process(spec, dimension)?;
     dump::write(&world, Some(spec), out)
         .with_context(|| format!("writing the dump to {}", out.display()))?;
     Ok(world)
@@ -73,6 +78,7 @@ pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
 /// pregeneration radius limit.
 pub fn plank_server_gen(
     spec: &WorldSpec,
+    dimension: &str,
     out: &Path,
     write_trusted: bool,
 ) -> Result<std::path::PathBuf> {
@@ -89,6 +95,14 @@ pub fn plank_server_gen(
     let pregen_radius = reach
         .checked_add(spec.radius)
         .context("the square is too far from the spawn")?;
+    let level = level_of(dimension)?;
+    // The server pregenerates the overworld only; another level is pregenerated below, from
+    // the world the first start created.
+    let server_radius = if level == LevelId::OVERWORLD {
+        pregen_radius
+    } else {
+        0
+    };
     let world = out.join("world");
     ensure!(
         !world.exists(),
@@ -127,7 +141,7 @@ pub fn plank_server_gen(
             level_name: "world".to_owned(),
             level_type: spec.level_type.server_property().to_owned(),
             generate_structures: spec.structures,
-            pregen_radius,
+            pregen_radius: server_radius,
             ..plank_server::WorldConfig::new(world.clone())
         },
         admin_dir: None,
@@ -136,25 +150,132 @@ pub fn plank_server_gen(
     plank_server::launch(config)
         .context("starting Plank")?
         .shutdown();
+    if level != LevelId::OVERWORLD {
+        pregenerate_level(&world, level, spec, pregen_radius, write_trusted)?;
+    }
     Ok(world)
+}
+
+/// The vanilla level of a dimension id.
+fn level_of(dimension: &str) -> Result<LevelId> {
+    LevelId::from_name(dimension)
+        .with_context(|| format!("`{dimension}` is not a vanilla dimension"))
+}
+
+/// Opens the world the server just created and pregenerates `level` around the origin chunk
+/// with the generator of the level's stored stem, the way the server pregenerates the
+/// overworld, then closes it again. (Vanilla does not pregenerate the nether and the end, so
+/// the server itself leaves them alone.)
+fn pregenerate_level(
+    world: &Path,
+    level: LevelId,
+    spec: &WorldSpec,
+    radius: u32,
+    write_trusted: bool,
+) -> Result<()> {
+    use std::sync::atomic::AtomicBool;
+
+    struct Ignore;
+    impl plank_ports::IoCompletionSink for Ignore {
+        fn complete(&self, _completion: plank_ports::IoCompletion) {}
+    }
+
+    let name = level.name().context("no level name")?;
+    let dimension = dimension_type(name).with_context(|| format!("no dimension type {name}"))?;
+    let options = plank_anvil::AnvilOptions::new(
+        world.to_path_buf(),
+        "world".to_owned(),
+        plank_anvil::NewWorldOptions {
+            seed: spec.seed,
+            game_mode: plank_types::GameMode::Survival,
+            difficulty: plank_types::Difficulty::Normal,
+            hardcore: false,
+            preset: WorldPreset::Normal,
+            generate_structures: spec.structures,
+            spawn_y: 64,
+        },
+    );
+    let opened = plank_anvil::open_world(options).context("reopening Plank's world")?;
+    let info = opened.info().clone();
+    let stored = info
+        .dimensions
+        .iter()
+        .find(|(l, _)| *l == level)
+        .map(|(_, generator)| generator.clone())
+        .with_context(|| format!("the world stores no {name} stem"))?;
+    let generator = plank_server::choose_generator(&stored, dimension, info.seed);
+    let storage = opened.start(Arc::new(Ignore));
+    let threads = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let request = plank_app::pregen::PregenRequest {
+        level,
+        dimension,
+        center: ChunkPos::new(0, 0),
+        radius,
+        threads,
+        max_pending_writes: plank_app::ServerSettings::default()
+            .storage
+            .max_pending_writes,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let light = plank_app::LightSettings {
+        write_trusted,
+        ..plank_app::LightSettings::default()
+    };
+    let report =
+        plank_app::pregen::pregenerate_with_light(&request, light, generator.as_ref(), &storage);
+    let shutdown = plank_ports::WorldStorage::shutdown(&storage);
+    ensure!(
+        report.outcome == plank_app::pregen::PregenOutcome::Completed,
+        "pregenerating {name} ended as {:?} after {} of {} chunks",
+        report.outcome,
+        report.submitted,
+        report.total
+    );
+    ensure!(
+        shutdown.failures == 0 && shutdown.lost_writes == 0,
+        "saving {name} lost writes ({} failures)",
+        shutdown.failures
+    );
+    Ok(())
+}
+
+/// The generator of `level` for the world a [`WorldSpec`] describes, built like the server
+/// builds it from the stored stems of the spec's level type.
+fn stored_generator(
+    spec: &WorldSpec,
+    level: LevelId,
+    dimension: &'static DimensionType,
+) -> Result<Arc<dyn ChunkGenerator>> {
+    let preset = spec
+        .level_type
+        .preset()
+        .unwrap_or_else(|| WorldPreset::Flat(FlatSettings::classic()));
+    let data = world_gen_settings_for_preset(spec.seed, &preset, spec.structures);
+    let (_, stems) = parse_world_gen_settings(&data).map_err(|e| anyhow::anyhow!(e))?;
+    let stored = stems
+        .into_iter()
+        .find(|(l, _)| *l == level)
+        .map(|(_, generator)| generator)
+        .with_context(|| format!("the {} preset stores no stem for {level:?}", preset.id()))?;
+    Ok(plank_server::choose_generator(
+        &stored, dimension, spec.seed,
+    ))
 }
 
 /// Generates the square of `spec` in-process and lights it with Plank's engine: the square
 /// plus one ring is generated unlit and lit in rings from the centre, each chunk like the
 /// lighting step lights a chunk that became ready (M8 D34), so every chunk of the square has
 /// its whole neighbourhood lit; the extra ring is not part of the result.
-pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
-    let generator: Box<dyn ChunkGenerator + Sync> = if spec.level_type == LevelType::Normal {
-        Box::new(
-            plank_worldgen::pipeline::OverworldGenerator::new(spec.seed)
-                .map_err(|cause| anyhow::anyhow!("building the overworld generator: {cause}"))?
-                .with_structures(spec.structures)
-                .unlit(),
-        )
+pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<NormalizedWorld> {
+    let level = level_of(dimension_id)?;
+    let dimension = dimension_type(dimension_id)
+        .with_context(|| format!("no dimension type {dimension_id}"))?;
+    let flat_overworld = level == LevelId::OVERWORLD && spec.level_type == LevelType::Flat;
+    let generator: Arc<dyn ChunkGenerator> = if flat_overworld {
+        Arc::new(flat_generator(spec.generator_settings.as_deref())?.unlit())
     } else {
-        Box::new(flat_generator(spec.generator_settings.as_deref())?.unlit())
+        stored_generator(spec, level, dimension)?
     };
-    let dimension = dimension_type(OVERWORLD).context("no overworld dimension type")?;
     let lit_square = WorldSpec {
         radius: spec.radius.saturating_add(1),
         ..spec.clone()
@@ -175,12 +296,15 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     details.insert(
         "generator".to_owned(),
         match (&spec.level_type, &spec.generator_settings) {
-            (LevelType::Normal, _) => if spec.structures {
-                "noise overworld with structures"
-            } else {
-                "noise overworld (no structures)"
-            }
-            .to_owned(),
+            _ if !flat_overworld => format!(
+                "{dimension_id} stem of {} ({})",
+                spec.level_type.server_property(),
+                if spec.structures {
+                    "with structures"
+                } else {
+                    "no structures"
+                }
+            ),
             (_, None) => "flat (classic preset)".to_owned(),
             (_, Some(json)) => format!("flat ({json})"),
         },
@@ -192,12 +316,7 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     details.insert("seed".to_owned(), spec.seed.to_string());
     details.insert(
         "level_type".to_owned(),
-        if spec.level_type == LevelType::Normal {
-            "normal"
-        } else {
-            "flat"
-        }
-        .to_owned(),
+        spec.level_type.server_property().to_owned(),
     );
     details.insert("chunks".to_owned(), chunks.len().to_string());
     let mut world = NormalizedWorld::new(
@@ -206,7 +325,7 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
             label: LABEL.to_owned(),
             details,
         },
-        OVERWORLD,
+        dimension_id,
         dimension.min_section_y(),
         dimension.section_count(),
     );
@@ -444,11 +563,7 @@ pub fn detect(dir: &Path) -> Result<PlankSource> {
 pub fn load(source: &PlankSource, dimension: &str) -> Result<(NormalizedWorld, Option<WorldSpec>)> {
     match source {
         PlankSource::InProcess(spec) => {
-            ensure!(
-                dimension == OVERWORLD,
-                "in-process generation only produces the overworld, not {dimension}"
-            );
-            Ok((generate_in_process(spec)?, Some(spec.clone())))
+            Ok((generate_in_process(spec, dimension)?, Some(spec.clone())))
         }
         PlankSource::Dump(dir) => {
             let (world, spec) = dump::read(dir)?;
@@ -473,6 +588,7 @@ mod tests {
     use plank_data::dimension::dimension_type;
 
     use super::*;
+    use crate::settings::OVERWORLD;
 
     fn spec(radius: u32, settings: Option<&str>) -> WorldSpec {
         WorldSpec {
@@ -487,7 +603,7 @@ mod tests {
 
     #[test]
     fn classic_flat_chunk_is_normalized() {
-        let world = generate_in_process(&spec(1, None)).unwrap();
+        let world = generate_in_process(&spec(1, None), OVERWORLD).unwrap();
         assert_eq!(world.chunks.len(), 9);
         assert_eq!(world.source.kind, SourceKind::PlankInProcess);
         assert_eq!((world.min_section_y, world.section_count), (-4, 24));
@@ -528,7 +644,7 @@ mod tests {
         let json = r#"{"layers":[{"block":"minecraft:bedrock","height":1},
             {"block":"stone","height":20},{"block":"minecraft:water","height":2}],
             "biome":"minecraft:desert","features":false}"#;
-        let world = generate_in_process(&spec(0, Some(json))).unwrap();
+        let world = generate_in_process(&spec(0, Some(json)), OVERWORLD).unwrap();
         let chunk = &world.chunks[&ChunkCoord::new(3, -2)];
         assert_eq!(chunk.sections[0].blocks.get(0), "minecraft:bedrock");
         assert_eq!(chunk.sections[0].blocks.get(1 << 8), "minecraft:stone");
@@ -585,7 +701,7 @@ mod tests {
         assert!(detect(&dir).is_err());
 
         let dump_dir = dir.join("dump");
-        let generated = plank_gen(&spec(1, None), &dump_dir).unwrap();
+        let generated = plank_gen(&spec(1, None), OVERWORLD, &dump_dir).unwrap();
         assert_eq!(
             detect(&dump_dir).unwrap(),
             PlankSource::Dump(dump_dir.clone())

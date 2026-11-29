@@ -100,9 +100,17 @@ pub struct PregenOutcome {
 pub fn pregenerate(
     container: &PaperContainer,
     world: &WorldSpec,
+    dimension: &str,
     strategy: PregenStrategy,
     scratch: &Path,
 ) -> Result<PregenOutcome> {
+    // Chunky is only driven for the overworld; other dimensions are forceloaded through
+    // `execute in <dimension>`.
+    let strategy = if dimension == OVERWORLD {
+        strategy
+    } else {
+        PregenStrategy::Forceload
+    };
     let started = Instant::now();
     fs::create_dir_all(scratch).with_context(|| format!("creating {}", scratch.display()))?;
     let mut used = Vec::new();
@@ -117,15 +125,15 @@ pub fn pregenerate(
         },
         PregenStrategy::Forceload => {}
     }
-    let mut missing = missing_full_chunks(container, world, scratch)?;
+    let mut missing = missing_full_chunks(container, world, dimension, scratch)?;
     if !missing.is_empty() && strategy != PregenStrategy::Chunky {
         println!(
             "[pregen] forceloading {} chunks not full on disk",
             missing.len()
         );
-        forceload(container, &missing, scratch)?;
+        forceload(container, dimension, &missing, scratch)?;
         used.push("forceload");
-        missing = missing_full_chunks(container, world, scratch)?;
+        missing = missing_full_chunks(container, world, dimension, scratch)?;
     }
     if used.is_empty() {
         used.push(match strategy {
@@ -217,7 +225,13 @@ pub fn chunky(container: &PaperContainer, world: &WorldSpec) -> Result<()> {
 }
 
 /// Forceloads `chunks` rectangle by rectangle until each is FULL on disk.
-pub fn forceload(container: &PaperContainer, chunks: &[ChunkCoord], scratch: &Path) -> Result<()> {
+pub fn forceload(
+    container: &PaperContainer,
+    dimension: &str,
+    chunks: &[ChunkCoord],
+    scratch: &Path,
+) -> Result<()> {
+    let scope = execute_in(dimension);
     let wanted: BTreeSet<ChunkCoord> = chunks.iter().copied().collect();
     let rects = rectangles(chunks);
     for (i, &(min, max)) in rects.iter().enumerate() {
@@ -228,7 +242,7 @@ pub fn forceload(container: &PaperContainer, chunks: &[ChunkCoord], scratch: &Pa
             .collect();
         let block = |chunk: i32, offset: i64| i64::from(chunk) * 16 + offset;
         let command = format!(
-            "forceload add {} {} {} {}",
+            "{scope}forceload add {} {} {} {}",
             block(min.x, 0),
             block(min.z, 0),
             block(max.x, 15),
@@ -241,7 +255,7 @@ pub fn forceload(container: &PaperContainer, chunks: &[ChunkCoord], scratch: &Pa
         let result = loop {
             thread::sleep(wait);
             wait = FORCELOAD_POLL;
-            let missing = missing_among(container, &inside, scratch)?;
+            let missing = missing_among(container, dimension, &inside, scratch)?;
             if missing.is_empty() {
                 break Ok(());
             }
@@ -255,7 +269,7 @@ pub fn forceload(container: &PaperContainer, chunks: &[ChunkCoord], scratch: &Pa
                 ));
             }
         };
-        container.command("forceload remove all")?;
+        container.command(&format!("{scope}forceload remove all"))?;
         result?;
         println!(
             "[pregen] forceload {}/{}: {} chunks full ({} to {})",
@@ -344,21 +358,33 @@ fn runs(xs: &BTreeSet<i32>, max: i64) -> Vec<(i32, i32)> {
 pub fn missing_full_chunks(
     container: &PaperContainer,
     world: &WorldSpec,
+    dimension: &str,
     scratch: &Path,
 ) -> Result<Vec<ChunkCoord>> {
-    missing_among(container, &world.chunks(), scratch)
+    missing_among(container, dimension, &world.chunks(), scratch)
+}
+
+/// The prefix that runs a command in `dimension` (`execute in <dimension> run `); empty for the
+/// overworld, where the plain command already applies.
+fn execute_in(dimension: &str) -> String {
+    if dimension == OVERWORLD {
+        String::new()
+    } else {
+        format!("execute in {dimension} run ")
+    }
 }
 
 /// Those of `chunks` that are not FULL on disk, sorted.
 fn missing_among(
     container: &PaperContainer,
+    dimension: &str,
     chunks: &[ChunkCoord],
     scratch: &Path,
 ) -> Result<Vec<ChunkCoord>> {
     container.save_all()?;
     remove_old_copies(scratch);
     let k = COPY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = container.copy_region_dir(OVERWORLD, &scratch.join(format!("regions-{k}")))?;
+    let dir = container.copy_region_dir(dimension, &scratch.join(format!("regions-{k}")))?;
     let statuses = anvil::scan_statuses(&dir);
     fs::remove_dir_all(&dir).ok();
     Ok(not_full(chunks, &statuses?))

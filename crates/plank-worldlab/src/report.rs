@@ -177,6 +177,11 @@ fn spec_line(spec: &WorldSpec) -> String {
     let level = match spec.level_type {
         LevelType::Flat => "flat",
         LevelType::Normal => "normal",
+        LevelType::Amplified => "amplified",
+        LevelType::LargeBiomes => "large_biomes",
+        LevelType::SingleBiome => "single_biome",
+        LevelType::Debug => "debug",
+        LevelType::FlatAll => "flat_all",
     };
     let mut line = format!(
         "{level}, seed {}, chunks within {} of {} ({} chunks), structures {}",
