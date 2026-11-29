@@ -773,6 +773,45 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(step.pos.y, start.y);
 }
 
+/// M12 FX7: a still client's position reminder while a knockback carries the player through
+/// the air plays no step at the client's position: the move has no vertical part, so it keeps
+/// the ground state of the server-side travel (in the air), as vanilla's `Entity.move` does for
+/// a client authoritative player.
+#[test]
+fn position_reminder_in_the_air_plays_no_step() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    rig.player().movement.vitals.body.motion = Vec3::new(-0.4, 0.360_800_830_128_791_94, 0.0);
+    rig.player().movement.travel_on_ground = Some(true);
+    // The client's last move stood on the ground.
+    rig.player().on_ground = true;
+    rig.player().movement.move_dist = 0.0;
+    rig.player().movement.next_step = 0.5;
+    let travel = |rig: &mut Rig| {
+        let state = &mut rig.state;
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .server_travel(&state.world.chunks);
+        rig.player().take_step_sounds()
+    };
+    for _ in 1..=4 {
+        assert!(travel(&mut rig).is_empty());
+    }
+    assert_eq!(rig.player().movement.travel_on_ground, Some(false));
+    // Past the next step: a move standing on the ground would play one.
+    let movement = &rig.player().movement;
+    assert!(movement.move_dist > movement.next_step);
+    rig.move_to(start, play::move_flags::ON_GROUND);
+    // A step would have moved the next one a block of walking further (the move's sounds go
+    // out as the move is handled).
+    assert!(
+        (rig.player().movement.next_step - 0.5).abs() < f32::EPSILON,
+        "a reminder in the air plays no step"
+    );
+}
+
 /// M10b FX2 (A1): a motion marked by the entity phase (after the snapshot of the players'
 /// common tick) is not sent by that tick's tracker pass: it goes to the player (and its
 /// viewers) after the server-side travel, with the travel's motion. A mark set before the
