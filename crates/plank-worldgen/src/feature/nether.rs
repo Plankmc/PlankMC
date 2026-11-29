@@ -1,0 +1,734 @@
+//! Nether configured features (M12 rest, package F1): glowstone and wart spreads
+//! (`random_neighbor_spread`), the soul sand valley's basalt pillars (`single_block_pillar`
+//! capped by a `projected_random_patchy_square`), and the basalt deltas' `delta_feature`,
+//! basalt columns (`stepped_column_cluster`) and `netherrack_replace_blobs`.
+//!
+//! [`ManhattanBox`] (vanilla `BlockPos.withinBoxByManhattanDistance`) is shared with the end
+//! features.
+
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use plank_data::blocks;
+use plank_game::loot::random::RandomSource;
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+
+use super::blockset::BlockSet;
+use super::config::FeatureKind;
+use super::level::{FeatureLevel, UPDATE_ALL, UPDATE_CLIENTS, offset, step};
+use super::predicate::BlockPredicate;
+use super::provider::{BlockStateProvider, IntProvider, block_state};
+use super::{FeatureContext, FeatureError, PlacedFeature, Placer, Resolver, invalid};
+use crate::random::Random;
+
+/// Decodes the feature types of this family; `None` for other types.
+pub(super) fn decode(
+    kind: FeatureKind,
+    value: &Value,
+    resolver: &mut Resolver<'_>,
+) -> Result<Option<Arc<dyn Placer>>, FeatureError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("feature must be an object"))?;
+    let placer: Arc<dyn Placer> = match kind {
+        FeatureKind::RandomNeighborSpread => Arc::new(RandomNeighborSpread::decode(object)?),
+        FeatureKind::SingleBlockPillar => Arc::new(SingleBlockPillar::decode(object, resolver)?),
+        FeatureKind::ProjectedRandomPatchySquare => {
+            Arc::new(ProjectedRandomPatchySquare::decode(object)?)
+        }
+        FeatureKind::Delta => Arc::new(Delta::decode(object)?),
+        FeatureKind::SteppedColumnCluster => Arc::new(SteppedColumnCluster::decode(object)?),
+        FeatureKind::NetherrackReplaceBlobs => Arc::new(ReplaceBlobs::decode(object)?),
+        _ => return Ok(None),
+    };
+    Ok(Some(placer))
+}
+
+// --- Decoding helpers (shared with `end`) ---------------------------------------------------
+
+pub(super) fn field<'v>(
+    object: &'v Map<String, Value>,
+    name: &str,
+) -> Result<&'v Value, FeatureError> {
+    object
+        .get(name)
+        .ok_or_else(|| invalid(format!("missing feature field '{name}'")))
+}
+
+fn state_provider(
+    object: &Map<String, Value>,
+    name: &str,
+) -> Result<BlockStateProvider, FeatureError> {
+    BlockStateProvider::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
+}
+
+fn int_provider(object: &Map<String, Value>, name: &str) -> Result<IntProvider, FeatureError> {
+    IntProvider::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
+}
+
+fn predicate(object: &Map<String, Value>, name: &str) -> Result<BlockPredicate, FeatureError> {
+    BlockPredicate::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
+}
+
+fn block_set(object: &Map<String, Value>, name: &str) -> Result<BlockSet, FeatureError> {
+    BlockSet::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
+}
+
+fn state_field(object: &Map<String, Value>, name: &str) -> Result<u16, FeatureError> {
+    block_state(field(object, name)?)
+        .ok_or_else(|| invalid(format!("feature field '{name}' must be a block state")))
+}
+
+/// Whether `a` and `b` are states of the same block (`BlockState.is(Block)`).
+pub(super) fn same_block(a: u16, b: u16) -> bool {
+    match (blocks::block_of_state(a), blocks::block_of_state(b)) {
+        (Some(a), Some(b)) => a.name == b.name,
+        _ => a == b,
+    }
+}
+
+/// The block name of `state`.
+pub(super) fn block_name(state: u16) -> &'static str {
+    blocks::block_of_state(state).map_or("", |block| block.name)
+}
+
+/// The default state of a block, by name.
+pub(super) fn default_state(name: &str) -> u16 {
+    blocks::default_state(name).unwrap_or(0)
+}
+
+/// Manhattan distance between two positions (`Vec3i.distManhattan`).
+pub(super) const fn manhattan(a: BlockPos, b: BlockPos) -> i32 {
+    (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs()
+}
+
+// --- Iteration orders -------------------------------------------------------------------------
+
+/// `BlockPos.withinBoxByManhattanDistance`: every position of the box `origin ± reach` in
+/// rings of growing Manhattan distance. Each ring walks X from negative to positive, then Y,
+/// and yields the positive Z offset before its mirror.
+#[derive(Debug, Clone)]
+pub(super) struct ManhattanBox {
+    origin: BlockPos,
+    reach: (i32, i32, i32),
+    max_depth: i32,
+    depth: i32,
+    max_x: i32,
+    max_y: i32,
+    x: i32,
+    y: i32,
+    mirror: Option<BlockPos>,
+    done: bool,
+}
+
+impl ManhattanBox {
+    pub(super) const fn new(origin: BlockPos, reach_x: i32, reach_y: i32, reach_z: i32) -> Self {
+        Self {
+            origin,
+            reach: (reach_x, reach_y, reach_z),
+            max_depth: reach_x + reach_y + reach_z,
+            depth: 0,
+            max_x: 0,
+            max_y: 0,
+            x: 0,
+            y: 0,
+            mirror: None,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for ManhattanBox {
+    type Item = BlockPos;
+
+    fn next(&mut self) -> Option<BlockPos> {
+        if let Some(mirror) = self.mirror.take() {
+            return Some(mirror);
+        }
+        if self.done {
+            return None;
+        }
+        loop {
+            if self.y > self.max_y {
+                self.x += 1;
+                if self.x > self.max_x {
+                    self.depth += 1;
+                    if self.depth > self.max_depth {
+                        self.done = true;
+                        return None;
+                    }
+                    self.max_x = self.reach.0.min(self.depth);
+                    self.x = -self.max_x;
+                }
+                self.max_y = self.reach.1.min(self.depth - self.x.abs());
+                self.y = -self.max_y;
+            }
+            let (x, y) = (self.x, self.y);
+            let z = self.depth - x.abs() - y.abs();
+            self.y += 1;
+            if z <= self.reach.2 {
+                if z != 0 {
+                    self.mirror = Some(offset(self.origin, x, y, -z));
+                }
+                return Some(offset(self.origin, x, y, z));
+            }
+        }
+    }
+}
+
+/// `BlockPos.betweenClosed(min, max)`: X fastest, then Y, then Z.
+pub(super) fn between_closed(min: BlockPos, max: BlockPos) -> impl Iterator<Item = BlockPos> {
+    (min.z..=max.z).flat_map(move |z| {
+        (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| BlockPos::new(x, y, z)))
+    })
+}
+
+// --- random_neighbor_spread -----------------------------------------------------------------
+
+/// `random_neighbor_spread`: sets the origin, then tries random offsets and sets each air (or
+/// otherwise replaceable) spot that touches exactly one accepted neighbour.
+#[derive(Debug)]
+struct RandomNeighborSpread {
+    block: BlockStateProvider,
+    accepted_neighbors: BlockSet,
+    can_replace: BlockPredicate,
+    attempts: IntProvider,
+    xz_offset: IntProvider,
+    y_offset: IntProvider,
+}
+
+impl RandomNeighborSpread {
+    fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
+        Ok(Self {
+            block: state_provider(object, "block")?,
+            accepted_neighbors: block_set(object, "accepted_neighbors")?,
+            can_replace: predicate(object, "can_replace")?,
+            attempts: int_provider(object, "attempts")?,
+            xz_offset: int_provider(object, "xz_offset")?,
+            y_offset: int_provider(object, "y_offset")?,
+        })
+    }
+}
+
+impl Placer for RandomNeighborSpread {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let state = self.block.state(level, random, origin);
+        level.set_block(origin, state, UPDATE_CLIENTS);
+        let attempts = self.attempts.sample(random);
+        for _ in 0..attempts {
+            let dx = self.xz_offset.sample(random);
+            let dy = self.y_offset.sample(random);
+            let dz = self.xz_offset.sample(random);
+            let pos = offset(origin, dx, dy, dz);
+            if !self.can_replace.test(level, pos) {
+                continue;
+            }
+            let mut neighbours = 0;
+            for direction in Direction::ALL {
+                if self
+                    .accepted_neighbors
+                    .contains(level.block(step(pos, direction)))
+                {
+                    neighbours += 1;
+                }
+                if neighbours > 1 {
+                    break;
+                }
+            }
+            if neighbours == 1 {
+                let state = self.block.state(level, random, pos);
+                level.set_block(pos, state, UPDATE_CLIENTS);
+            }
+        }
+        true
+    }
+}
+
+// --- single_block_pillar ----------------------------------------------------------------------
+
+/// `single_block_pillar`: a column grown up or down while the predicate holds and a chance
+/// roll succeeds, then an optional placed feature at its last block.
+#[derive(Debug)]
+struct SingleBlockPillar {
+    block: BlockStateProvider,
+    can_replace: Option<BlockPredicate>,
+    direction: Direction,
+    chance_to_continue: f32,
+    cap_feature: Option<Arc<PlacedFeature>>,
+}
+
+impl SingleBlockPillar {
+    fn decode(
+        object: &Map<String, Value>,
+        resolver: &mut Resolver<'_>,
+    ) -> Result<Self, FeatureError> {
+        let direction = match field(object, "direction")?.as_str() {
+            Some("up") => Direction::Up,
+            Some("down") => Direction::Down,
+            _ => return Err(invalid("single_block_pillar direction must be up or down")),
+        };
+        let can_replace = if object.contains_key("can_replace") {
+            Some(predicate(object, "can_replace")?)
+        } else {
+            None
+        };
+        #[allow(clippy::cast_possible_truncation)] // a Java `float` field
+        let chance_to_continue = match object.get("chance_to_continue") {
+            None => 1.0,
+            Some(value) => value
+                .as_f64()
+                .ok_or_else(|| invalid("chance_to_continue must be a number"))?
+                as f32,
+        };
+        let cap_feature = match object.get("cap_feature") {
+            None => None,
+            Some(value) => Some(resolver.placed(value)?),
+        };
+        Ok(Self {
+            block: state_provider(object, "block")?,
+            can_replace,
+            direction,
+            chance_to_continue,
+            cap_feature,
+        })
+    }
+}
+
+impl Placer for SingleBlockPillar {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let mut pos = origin;
+        loop {
+            let level = &mut *context.level;
+            let replaceable = self
+                .can_replace
+                .as_ref()
+                .is_none_or(|predicate| predicate.test(level, pos));
+            if !replaceable
+                || random.next_float() >= self.chance_to_continue
+                || level.is_outside_build_height(pos.y)
+            {
+                break;
+            }
+            let state = self.block.state(level, random, pos);
+            level.set_block(pos, state, UPDATE_CLIENTS);
+            pos = step(pos, self.direction);
+        }
+        pos = step(pos, self.direction.opposite());
+        if let Some(cap) = &self.cap_feature {
+            cap.place(context, random, pos);
+        }
+        true
+    }
+}
+
+// --- projected_random_patchy_square -------------------------------------------------------------
+
+/// `projected_random_patchy_square`: a square whose corners are thinned out at random; each
+/// kept column drops through the `project_through` blocks below it (up to a limit) before
+/// the provider's state is set there.
+#[derive(Debug)]
+struct ProjectedRandomPatchySquare {
+    block: BlockStateProvider,
+    project_through: BlockPredicate,
+    size: IntProvider,
+    max_projection_height: i32,
+}
+
+impl ProjectedRandomPatchySquare {
+    fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
+        let max_projection_height = field(object, "max_projection_height")?
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| invalid("max_projection_height must be a non-negative integer"))?;
+        Ok(Self {
+            block: state_provider(object, "block")?,
+            project_through: predicate(object, "project_through")?,
+            size: int_provider(object, "size")?,
+            max_projection_height,
+        })
+    }
+}
+
+impl Placer for ProjectedRandomPatchySquare {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let size = self.size.sample(random);
+        let bound = size.wrapping_mul(size).wrapping_add(1);
+        for dx in -size..=size {
+            for dz in -size..=size {
+                let probability = dx.abs() * dz.abs();
+                if random.next_int_bounded(bound) >= bound - probability {
+                    continue;
+                }
+                let mut base = offset(origin, dx, 0, dz);
+                let mut drop = self.max_projection_height;
+                while self.project_through.test(level, offset(base, 0, -1, 0)) {
+                    base = offset(base, 0, -1, 0);
+                    drop -= 1;
+                    if drop <= 0 {
+                        break;
+                    }
+                }
+                if let Some(state) = self.block.optional_state(level, random, base) {
+                    level.set_block(base, state, UPDATE_CLIENTS);
+                }
+            }
+        }
+        true
+    }
+}
+
+// --- delta_feature ------------------------------------------------------------------------------
+
+/// Blocks a delta never replaces (`DeltaFeature.CANNOT_REPLACE`).
+const DELTA_CANNOT_REPLACE: [&str; 7] = [
+    "minecraft:bedrock",
+    "minecraft:nether_bricks",
+    "minecraft:nether_brick_fence",
+    "minecraft:nether_brick_stairs",
+    "minecraft:nether_wart",
+    "minecraft:chest",
+    "minecraft:spawner",
+];
+
+/// `delta_feature`: a lava pool shaped by Manhattan distance, offset from an optional rim of
+/// magma blocks, on spots that are solid on five sides and open above.
+#[derive(Debug)]
+struct Delta {
+    contents: u16,
+    rim: u16,
+    size: IntProvider,
+    rim_size: IntProvider,
+}
+
+impl Delta {
+    fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
+        Ok(Self {
+            contents: state_field(object, "contents")?,
+            rim: state_field(object, "rim")?,
+            size: int_provider(object, "size")?,
+            rim_size: int_provider(object, "rim_size")?,
+        })
+    }
+
+    fn is_clear(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        let state = level.block(pos);
+        if same_block(state, self.contents) || DELTA_CANNOT_REPLACE.contains(&block_name(state)) {
+            return false;
+        }
+        Direction::ALL.into_iter().all(|direction| {
+            let air = blocks::is_air(level.block(step(pos, direction)));
+            air == (direction == Direction::Up)
+        })
+    }
+}
+
+impl Placer for Delta {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let mut placed = false;
+        let spawn_rim = random.next_double() < 0.9;
+        let rim_x = if spawn_rim {
+            self.rim_size.sample(random)
+        } else {
+            0
+        };
+        let rim_z = if spawn_rim {
+            self.rim_size.sample(random)
+        } else {
+            0
+        };
+        let has_rim = spawn_rim && rim_x != 0 && rim_z != 0;
+        let radius_x = self.size.sample(random);
+        let radius_z = self.size.sample(random);
+        let limit = radius_x.max(radius_z);
+        for pos in ManhattanBox::new(origin, radius_x, 0, radius_z) {
+            if manhattan(pos, origin) > limit {
+                break;
+            }
+            if self.is_clear(level, pos) {
+                if has_rim {
+                    placed = true;
+                    level.set_block(pos, self.rim, UPDATE_ALL);
+                }
+                let shifted = offset(pos, rim_x, 0, rim_z);
+                if self.is_clear(level, shifted) {
+                    placed = true;
+                    level.set_block(shifted, self.contents, UPDATE_ALL);
+                }
+            }
+        }
+        placed
+    }
+}
+
+// --- stepped_column_cluster ---------------------------------------------------------------------
+
+/// `stepped_column_cluster`: the basalt deltas' columns. Random columns around the origin,
+/// shorter with distance, each a square of stepped stacks that start on the nearest floor
+/// below (or the nearest air above) and grow through the replaceable blocks.
+#[derive(Debug)]
+struct SteppedColumnCluster {
+    block: BlockStateProvider,
+    continue_through: BlockPredicate,
+    can_replace: BlockPredicate,
+    cannot_place_on: BlockSet,
+    cluster_reach: IntProvider,
+    column_count: IntProvider,
+    column_reach: IntProvider,
+    height: IntProvider,
+}
+
+impl SteppedColumnCluster {
+    fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
+        Ok(Self {
+            block: state_provider(object, "block")?,
+            continue_through: predicate(object, "continue_through")?,
+            can_replace: predicate(object, "can_replace")?,
+            cannot_place_on: block_set(object, "cannot_place_on")?,
+            cluster_reach: int_provider(object, "cluster_reach")?,
+            column_count: int_provider(object, "column_count")?,
+            column_reach: int_provider(object, "column_reach")?,
+            height: int_provider(object, "height")?,
+        })
+    }
+
+    /// `canPlaceAt`: replaceable, on a block that is neither air nor excluded.
+    fn can_place_at(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        if !self.can_replace.test(level, pos) {
+            return false;
+        }
+        let below = level.block(offset(pos, 0, -1, 0));
+        !blocks::is_air(below) && !self.cannot_place_on.contains(below)
+    }
+
+    /// `findSurface`: walks down at most `limit` blocks to a placeable spot.
+    fn find_surface(
+        &self,
+        level: &FeatureLevel<'_>,
+        mut pos: BlockPos,
+        mut limit: i32,
+    ) -> Option<BlockPos> {
+        while pos.y > level.min_y() + 1 && limit > 0 {
+            limit -= 1;
+            if self.can_place_at(level, pos) {
+                return Some(pos);
+            }
+            pos = offset(pos, 0, -1, 0);
+        }
+        None
+    }
+
+    /// `findAir`: walks up at most `limit` blocks to air, stopping at an excluded block.
+    fn find_air(
+        &self,
+        level: &FeatureLevel<'_>,
+        mut pos: BlockPos,
+        mut limit: i32,
+    ) -> Option<BlockPos> {
+        while pos.y < level.max_y() && limit > 0 {
+            limit -= 1;
+            let state = level.block(pos);
+            if self.cannot_place_on.contains(state) {
+                return None;
+            }
+            if blocks::is_air(state) {
+                return Some(pos);
+            }
+            pos = offset(pos, 0, 1, 0);
+        }
+        None
+    }
+
+    fn place_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+        column_height: i32,
+        reach: i32,
+    ) -> bool {
+        let mut placed = false;
+        let min = offset(origin, -reach, 0, -reach);
+        let max = offset(origin, reach, 0, reach);
+        for pos in between_closed(min, max) {
+            let step_limit = manhattan(pos, origin);
+            let start = if self.can_replace.test(level, pos) {
+                self.find_surface(level, pos, step_limit)
+            } else {
+                self.find_air(level, pos, step_limit)
+            };
+            let Some(mut cursor) = start else {
+                continue;
+            };
+            let mut remaining = column_height - step_limit / 2;
+            while remaining >= 0 {
+                if self.can_replace.test(level, cursor) {
+                    let state = self.block.state(level, random, cursor);
+                    level.set_block(cursor, state, UPDATE_ALL);
+                    cursor = offset(cursor, 0, 1, 0);
+                    placed = true;
+                } else {
+                    if !self.continue_through.test(level, cursor) {
+                        break;
+                    }
+                    cursor = offset(cursor, 0, 1, 0);
+                }
+                remaining -= 1;
+            }
+        }
+        placed
+    }
+}
+
+impl Placer for SteppedColumnCluster {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        if !self.can_place_at(level, origin) {
+            return false;
+        }
+        let column_height = self.height.sample(random);
+        let cluster_reach = column_height.min(self.cluster_reach.sample(random));
+        let count = self.column_count.sample(random);
+        let width = 2 * cluster_reach + 1;
+        let mut placed = false;
+        // `BlockPos.randomBetweenClosed`: each position is drawn just before it is used.
+        for _ in 0..count {
+            let x = origin.x - cluster_reach + random.next_int_bounded(width);
+            let y = origin.y + random.next_int_bounded(1);
+            let z = origin.z - cluster_reach + random.next_int_bounded(width);
+            let pos = BlockPos::new(x, y, z);
+            let blocks_y = column_height - manhattan(pos, origin);
+            if blocks_y >= 0 {
+                let reach = self.column_reach.sample(random);
+                placed |= self.place_column(level, random, pos, blocks_y, reach);
+            }
+        }
+        placed
+    }
+}
+
+// --- netherrack_replace_blobs -------------------------------------------------------------------
+
+/// `netherrack_replace_blobs`: finds the target block below the origin and replaces it within
+/// a Manhattan-shaped blob around that spot.
+#[derive(Debug)]
+struct ReplaceBlobs {
+    target: u16,
+    state: u16,
+    radius: IntProvider,
+}
+
+impl ReplaceBlobs {
+    fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
+        Ok(Self {
+            target: state_field(object, "target")?,
+            state: state_field(object, "state")?,
+            radius: int_provider(object, "radius")?,
+        })
+    }
+}
+
+impl Placer for ReplaceBlobs {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        // The highest block Y is one below `max_y`.
+        let top = level.max_y() - 1;
+        let mut cursor = BlockPos::new(origin.x, origin.y.clamp(level.min_y() + 1, top), origin.z);
+        let center = loop {
+            if cursor.y <= level.min_y() + 1 {
+                return false;
+            }
+            if same_block(level.block(cursor), self.target) {
+                break cursor;
+            }
+            cursor = offset(cursor, 0, -1, 0);
+        };
+        let radius_x = self.radius.sample(random);
+        let radius_y = self.radius.sample(random);
+        let radius_z = self.radius.sample(random);
+        let limit = radius_x.max(radius_y.max(radius_z));
+        let mut replaced = false;
+        for pos in ManhattanBox::new(center, radius_x, radius_y, radius_z) {
+            if manhattan(pos, center) > limit {
+                break;
+            }
+            if same_block(level.block(pos), self.target) {
+                level.set_block(pos, self.state, UPDATE_ALL);
+                replaced = true;
+            }
+        }
+        replaced
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manhattan_box_visits_rings_in_vanilla_order() {
+        let origin = BlockPos::new(0, 0, 0);
+        let positions: Vec<_> = ManhattanBox::new(origin, 1, 0, 1)
+            .map(|pos| (pos.x, pos.z))
+            .collect();
+        assert_eq!(
+            positions,
+            vec![
+                (0, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 0),
+                (-1, 1),
+                (-1, -1),
+                (1, 1),
+                (1, -1)
+            ]
+        );
+    }
+
+    #[test]
+    fn manhattan_box_covers_the_box_once() {
+        let origin = BlockPos::new(5, 6, 7);
+        let mut seen: Vec<_> = ManhattanBox::new(origin, 2, 1, 3).collect();
+        assert_eq!(seen.len(), 5 * 3 * 7);
+        seen.sort_by_key(|pos| (pos.x, pos.y, pos.z));
+        seen.dedup();
+        assert_eq!(seen.len(), 5 * 3 * 7);
+    }
+}
