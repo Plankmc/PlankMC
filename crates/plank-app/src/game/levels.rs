@@ -192,6 +192,7 @@ impl ServerState {
             entities: std::mem::replace(&mut self.entities, incoming.entities),
         };
         self.levels.parked.insert(outgoing.world.level, outgoing);
+        self.tracking.set_level(level);
         true
     }
 
