@@ -339,6 +339,10 @@ impl WalkNodeEvaluator {
     /// water's surface when floating, scanning down when airborne), or the first box corner
     /// it can start at.
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "mirrors the evaluator's getStart, which may fail"
+    )]
     pub(crate) fn walk_start(
         &mut self,
         cx: &mut PathfindingContext<'_>,
@@ -459,6 +463,7 @@ impl WalkNodeEvaluator {
     /// `isDiagonalValid(pos, ew, ns)`: both side nodes exist, neither is above the node nor a
     /// walkable door, a mob wider than a block refuses costly sides, and each side is lower,
     /// passable, or one of two fence posts a thin mob squeezes between.
+    #[allow(clippy::unused_self, reason = "an evaluator method like vanilla's")]
     fn diagonal_sides_allow(
         &self,
         mob: &PathMob,
