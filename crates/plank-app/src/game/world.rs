@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
-use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
+use plank_ports::{BorderSettings, ChunkGenerator, LevelId, WorldInfo};
 use plank_world::DebugBlocks;
 use uuid::Uuid;
 
@@ -46,6 +46,8 @@ pub(crate) struct World {
     pub ticking: TickingView,
     /// The end's dragon fight, without the dragon (`game::end`); `None` in every other level.
     pub end_fight: Option<EndFight>,
+    /// The level's world border as stored (every level has its own; nothing changes it yet).
+    pub border: BorderSettings,
 }
 
 impl World {
@@ -90,6 +92,7 @@ impl World {
                     .and_then(|data| data.end_fight.as_ref());
                 EndFight::new(info.seed, stored)
             }),
+            border: info.border_of(level),
         })
     }
 

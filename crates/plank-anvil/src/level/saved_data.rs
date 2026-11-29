@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    ClockSnapshot, EndFightState, GameRuleSetting, LevelId, SpawnPoint, WeatherSnapshot,
+    BorderSettings, ClockSnapshot, EndFightState, GameRuleSetting, LevelId, SpawnPoint,
+    WeatherSnapshot,
 };
 use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
 use tracing::warn;
@@ -39,6 +40,8 @@ pub(super) const WEATHER: &str = "minecraft:weather";
 pub(super) const SCHEDULED_EVENTS: &str = "minecraft:scheduled_events";
 /// The wandering trader's spawn timer (preserved, only copied by the import).
 pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
+/// A level's world border (read only: Plank never changes a border, so it never writes one).
+pub(super) const WORLD_BORDER: &str = "minecraft:world_border";
 /// The end's dragon fight (the end only).
 pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
 /// Paper's world UUID.
@@ -431,6 +434,28 @@ pub(super) fn write_weather(data: &mut Compound, weather: &WeatherSnapshot) {
 }
 
 // --- other values ---------------------------------------------------------------------------
+
+/// The world border of a `world_border` `data` compound (vanilla `WorldBorder.Settings`):
+/// every field is required and the centre must lie within ±29,999,984; anything else fails
+/// the codec, and the level then starts with [`BorderSettings::DEFAULT`] like vanilla.
+pub(super) fn read_border(data: Option<&Compound>) -> BorderSettings {
+    const MAX_CENTER: f64 = 29_999_984.0;
+    let centre = |value: f64| (-MAX_CENTER..=MAX_CENTER).contains(&value).then_some(value);
+    data.and_then(|data| {
+        Some(BorderSettings {
+            center_x: centre(data.double("center_x")?)?,
+            center_z: centre(data.double("center_z")?)?,
+            damage_per_block: data.double("damage_per_block")?,
+            safe_zone: data.double("safe_zone")?,
+            warning_blocks: data.int("warning_blocks")?,
+            warning_time: data.int("warning_time")?,
+            size: data.double("size")?,
+            lerp_time: data.long("lerp_time")?,
+            lerp_target: data.double("lerp_target")?,
+        })
+    })
+    .unwrap_or_default()
+}
 
 /// The world UUID of a `paper:metadata` `data` compound (`uuid` as four ints, vanilla
 /// `UUIDUtil.CODEC`).

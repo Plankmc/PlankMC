@@ -14,11 +14,11 @@ use plank_ports::{
 };
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::{
-    self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
-    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate,
-    SetChunkCacheCenter, SetHeldSlot, SpawnInfo, game_event,
+    self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos, Login,
+    PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, SetChunkCacheCenter, SetHeldSlot,
+    SpawnInfo, game_event,
 };
-use plank_protocol::types::{VarInt, VarLong};
+use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3};
 use tracing::{debug, trace, warn};
@@ -653,16 +653,7 @@ impl Player {
         self.teleport_to(self.pos, self.yaw, self.pitch);
 
         // `PlayerList.sendLevelInfo`.
-        self.send(&InitializeBorder {
-            center_x: 0.0,
-            center_z: 0.0,
-            old_size: 59_999_968.0,
-            new_size: 59_999_968.0,
-            lerp_time: VarLong(0),
-            absolute_max_size: VarInt(29_999_984),
-            warning_blocks: VarInt(5),
-            warning_time: VarInt(15),
-        });
+        self.send(&dimension::border_packet(&world.border));
         self.send(&level.set_time_packet());
         self.send(&level.spawn_packet());
         for event in level.weather().join_events() {
