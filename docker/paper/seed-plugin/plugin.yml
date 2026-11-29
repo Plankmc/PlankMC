@@ -1,0 +1,18 @@
+name: PlankSeed
+main: dev.plank.seed.PlankSeed
+version: "1"
+api-version: "26.3"
+description: Test-only plugin of the Plank differential harness. Reseeds the entity random.
+load: STARTUP
+commands:
+  plankseed:
+    description: "Reseeds Paper's shared entity random (and optionally the level randoms) to a long."
+    usage: "/plankseed <long> [level]"
+    permission: plankseed.use
+  plankdraws:
+    description: "Reports (and resets) the draws made from the shared entity random. Needs counting mode."
+    usage: "/plankdraws [on|off|reset]"
+    permission: plankseed.use
+permissions:
+  plankseed.use:
+    default: op
