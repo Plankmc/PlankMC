@@ -15,7 +15,8 @@
 //! generator places no features, lakes or structures.
 //!
 //! **Plank's own worlds.** [`plank_server_gen`] (`plank-gen --anvil`, `run --plank-anvil`)
-//! starts the real server on a new world, lets it pregenerate the square and stops it; the
+//! starts the real server on a new world and stops it, then pregenerates the square around its
+//! own centre with the server's pregeneration; the
 //! world is then read like any [`PlankSource::AnvilWorld`] with the independent region reader.
 //! With `write_trusted` (the server's default `[light] write-trusted`, D36) its light is
 //! written in Starlight form and compared; without it Plank does not mark its computed light
@@ -68,14 +69,17 @@ pub fn plank_gen(spec: &WorldSpec, dimension: &str, out: &Path) -> Result<Normal
 }
 
 /// `worldlab plank-gen --anvil`: starts the real Plank server on a new world in
-/// `out/world`, lets it pregenerate a square around the spawn that covers `spec`'s square,
-/// stops it cleanly and returns the world folder (read later as [`PlankSource::AnvilWorld`]).
-/// `write_trusted` sets `plank.toml`'s `[light] write-trusted` (pregeneration then lights the
-/// chunks and writes their light in Starlight form, D36).
+/// `out/world` (it creates the world, runs the spawn search and stops cleanly), then reopens
+/// the world and pregenerates `spec`'s square of the level with the server's pregeneration
+/// and returns the world folder (read later as [`PlankSource::AnvilWorld`]). `write_trusted`
+/// sets `plank.toml`'s `[light] write-trusted` (pregeneration then lights the chunks and
+/// writes their light in Starlight form, D36).
 ///
-/// The server creates classic flat or normal (noise) worlds, so `generator_settings` is
-/// refused; the square must be centred close enough to the spawn chunk (0, 0) for the
-/// pregeneration radius limit.
+/// The square is pregenerated around its own centre, not around the spawn: since the spawn
+/// search (M12) the spawn chunk is rarely (0, 0), so a square around the spawn would miss
+/// part of the target.
+///
+/// The server creates the vanilla presets only, so `generator_settings` is refused.
 pub fn plank_server_gen(
     spec: &WorldSpec,
     dimension: &str,
@@ -87,22 +91,7 @@ pub fn plank_server_gen(
         "Plank's server only creates the classic flat preset; drop --generator-settings or use \
          the in-process generator"
     );
-    let reach = spec
-        .center
-        .x
-        .unsigned_abs()
-        .max(spec.center.z.unsigned_abs());
-    let pregen_radius = reach
-        .checked_add(spec.radius)
-        .context("the square is too far from the spawn")?;
     let level = level_of(dimension)?;
-    // The server pregenerates the overworld only; another level is pregenerated below, from
-    // the world the first start created.
-    let server_radius = if level == LevelId::OVERWORLD {
-        pregen_radius
-    } else {
-        0
-    };
     let world = out.join("world");
     ensure!(
         !world.exists(),
@@ -141,7 +130,9 @@ pub fn plank_server_gen(
             level_name: "world".to_owned(),
             level_type: spec.level_type.server_property().to_owned(),
             generate_structures: spec.structures,
-            pregen_radius: server_radius,
+            // The server would pregenerate around the spawn; the square is pregenerated
+            // below, around its own centre, from the world this start created.
+            pregen_radius: 0,
             ..plank_server::WorldConfig::new(world.clone())
         },
         admin_dir: None,
@@ -150,9 +141,7 @@ pub fn plank_server_gen(
     plank_server::launch(config)
         .context("starting Plank")?
         .shutdown();
-    if level != LevelId::OVERWORLD {
-        pregenerate_level(&world, level, spec, pregen_radius, write_trusted)?;
-    }
+    pregenerate_level(&world, level, spec, write_trusted)?;
     Ok(world)
 }
 
@@ -162,15 +151,13 @@ fn level_of(dimension: &str) -> Result<LevelId> {
         .with_context(|| format!("`{dimension}` is not a vanilla dimension"))
 }
 
-/// Opens the world the server just created and pregenerates `level` around the origin chunk
-/// with the generator of the level's stored stem, the way the server pregenerates the
-/// overworld, then closes it again. (Vanilla does not pregenerate the nether and the end, so
-/// the server itself leaves them alone.)
+/// Opens the world the server just created and pregenerates `spec`'s square of `level` with
+/// the generator of the level's stored stem, the way the server pregenerates the overworld
+/// (the same generator choice and the same lit pregeneration), then closes it again.
 fn pregenerate_level(
     world: &Path,
     level: LevelId,
     spec: &WorldSpec,
-    radius: u32,
     write_trusted: bool,
 ) -> Result<()> {
     use std::sync::atomic::AtomicBool;
@@ -209,8 +196,8 @@ fn pregenerate_level(
     let request = plank_app::pregen::PregenRequest {
         level,
         dimension,
-        center: ChunkPos::new(0, 0),
-        radius,
+        center: ChunkPos::new(spec.center.x, spec.center.z),
+        radius: spec.radius,
         threads,
         max_pending_writes: plank_app::ServerSettings::default()
             .storage
@@ -723,7 +710,9 @@ mod tests {
         let (world, square) = load(&PlankSource::InProcess(spec(0, None)), OVERWORLD).unwrap();
         assert_eq!(world.chunks.len(), 1);
         assert_eq!(square, Some(spec(0, None)));
-        assert!(load(&PlankSource::InProcess(spec(0, None)), "minecraft:the_end").is_err());
+        // Flat worlds store vanilla's nether and end stems (M12), so only a level that is not
+        // vanilla's is refused.
+        assert!(load(&PlankSource::InProcess(spec(0, None)), "minecraft:nowhere").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

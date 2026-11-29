@@ -634,11 +634,16 @@ cargo run --release -p plank-worldlab -- run --type normal --radius 2 --plank-an
 `paper-gen`, `plank-gen` and `compare-disk`) picks the level that is generated and compared.
 Paper pregenerates a level other than the overworld through `execute in <dimension> run
 forceload` (Chunky is only driven for the overworld); with `--plank-anvil` the server creates
-the world and the lab then pregenerates the level from the stems the world stores, because the
-server itself only pregenerates the overworld. Outside the overworld `compare-net` is skipped.
+the world (running the spawn search) and the lab then pregenerates the compared square of the
+level around the square's own centre, with the generator of the stem the world stores and the
+server's lit pregeneration (the spawn is rarely chunk (0, 0), so a square around the spawn
+would miss part of it). Outside the overworld `compare-net` is skipped.
 `--type` also takes `amplified`, `large-biomes`, `single-biome`, `debug` and `flat-all`; every
 type but `debug` and `flat-all` compares statistically like `normal`, the debug world
-compares exactly. The entity comparison of the end leaves out the ender dragon and end
+compares exactly. In a debug world Paper pregenerates one ring more than the compared square:
+Moonrise pulls light only from neighbours that are already lit, so the fire just outside a
+small square would otherwise never light its edge, while Plank lights the edge with its whole
+neighbourhood. The entity comparison of the end leaves out the ender dragon and end
 crystals (`entities::excluded_entity`), because Paper spawns a dragon and Plank does not yet.
 
 Reports go to `target/worldlab/<YYYYMMDD-HHMMSS>/` (or `--out` / `--report`): `report.md`,

@@ -115,6 +115,11 @@ pub fn default_fields(kind: u32) -> Compound {
             c.insert("Items", empty_list());
             c.insert("last_interacted_slot", Tag::Int(-1));
         }
+        "minecraft:shelf" => {
+            // `ShelfBlockEntity.saveAdditional`: `Items` even when empty, then the alignment.
+            c.insert("Items", empty_list());
+            c.insert("align_items_to_bottom", Tag::Byte(0));
+        }
         "minecraft:comparator" => {
             c.insert("OutputSignal", Tag::Int(0));
         }
