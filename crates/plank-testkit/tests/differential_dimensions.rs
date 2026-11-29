@@ -21,24 +21,24 @@
 //! * [`level_types_differential`]: the level types of `server.properties`: login flags, world
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
 //!
-//! Differences this suite found in Plank when it was written (the tests fail until they are
-//! fixed; the credits are the only pinned KNOWN gap, and ties between two equally close portals
-//! are not exercised):
+//! Differences this suite found in Plank when it was written, all fixed since: a cross-level
+//! `tp` and the portal arrivals sent their rotation flags as vanilla's, not Paper's; the border
+//! after a level change was not the level's; an item entity spawned in the overworld reached
+//! a player in the nether; a command could change a block in a chunk nothing holds; the debug
+//! world's first position and its block entities.
 //!
-//! * a `tp` to coordinates across levels and the portal arrival send absolute rotation (Paper
-//!   sends the relative rotation flags 24; the end arrival 480, Plank 496);
-//! * the `initialize_border` warning time is 15 s in Plank and 300 s in Paper after a level
-//!   change;
-//! * Paper's level info repeats weather events after a join teleport; Plank sends one set;
-//! * the nether portal Plank builds on arrival is one block west of Paper's (arrival at x 0.5,
-//!   Paper 1.5), and the return trip follows it;
-//! * an item entity spawned in the overworld reaches a player standing in the nether;
-//! * a `setblock` in a level nobody is in succeeds in Plank and answers "That position is not
-//!   loaded" in Paper;
-//! * `data get block` does not exist in Plank;
-//! * the normal level's world spawn is y 71 in Plank and y 69 in Paper, and the debug world's
-//!   first position is y 80 in Plank and y 61 in Paper; the debug generator saves no block
-//!   entities (signs, banners, beds, chests) that Paper's has.
+//! KNOWN differences (each pinned, so a change on either side shows):
+//!
+//! * the credits on the first exit from the end ([`end_portal_arrival_and_credits`]);
+//! * the normal level's world spawn for seed 1234567890 is y 69 in Paper and y 71 in Plank and
+//!   the vanilla jar. The spawn search reads the spawn chunk while it is generated: vanilla's
+//!   chunk is full only once its neighbours are decorated (their tree reaches the spawn
+//!   column), and Paper's chunk system lights chunks without their neighbours, so the column
+//!   depends on which neighbours it has decorated by then ([`level_types_differential`]);
+//! * ties between two equally close portals are not exercised.
+//!
+//! The block a command places in another level is checked through the `block_update` its
+//! viewers receive (Plank has no `/data`).
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -501,6 +501,18 @@ async fn step_many(
     players: &mut [(&str, Session)],
     out: &mut Vec<(String, String)>,
 ) {
+    step_showing(rcon, label, commands, &[], players, out).await;
+}
+
+/// Like [`step_many`], the rows also showing the `extra` packets by name ([`rows_with`]).
+async fn step_showing(
+    rcon: &mut Rcon,
+    label: &str,
+    commands: &[&str],
+    extra: &[&str],
+    players: &mut [(&str, Session)],
+    out: &mut Vec<(String, String)>,
+) {
     let marks: Vec<usize> = players.iter().map(|(_, s)| s.mark()).collect();
     let replies: Vec<String> = commands
         .iter()
@@ -517,7 +529,7 @@ async fn step_many(
         settle(session).await;
         out.push((
             format!("{label} {name}"),
-            rows(session.trace(), mark).join(
+            rows_with(session.trace(), mark, extra).join(
                 "
 ",
             ),
@@ -559,6 +571,10 @@ fn execute_in_and_cross_level_tp() {
                     "execute in minecraft:the_nether run setblock 1 100 1 minecraft:stone",
                 ),
                 (
+                    "1c setblock in a level nobody is in",
+                    "execute in minecraft:the_end run setblock 500 80 500 minecraft:stone",
+                ),
+                (
                     "2 beta to the end",
                     "execute in minecraft:the_end run tp Beta 10.5 80.0 10.5",
                 ),
@@ -581,7 +597,13 @@ fn execute_in_and_cross_level_tp() {
                     "execute in minecraft:the_nether run tp Alpha 1.5 101.0 1.5",
                 ),
             ] {
-                step(&mut rcon, label, command, &mut players, &mut out).await;
+                // The block placed in the nether reaches Alpha, who stands there.
+                let extra: &[&str] = if label.starts_with("1b") {
+                    &["block_update"]
+                } else {
+                    &[]
+                };
+                step_showing(&mut rcon, label, &[command], extra, &mut players, &mut out).await;
             }
             for (_, session) in players {
                 session.disconnect().await.unwrap();
@@ -775,7 +797,22 @@ fn level_types_differential() {
             &compare::first_login(&plank).unwrap(),
         );
         let (paper_rows, plank_rows) = (first_rows(&paper), first_rows(&plank));
-        if paper_rows != plank_rows {
+        // KNOWN (module documentation): the normal level's spawn is y 69 in Paper, 71 in
+        // Plank and the jar.
+        let known_normal = |rows: &[String], y: i32| {
+            rows == [
+                format!("position 0.5 {y} 0.5 yaw 0 pitch 0 relative 0"),
+                format!(
+                    "default_spawn minecraft:overworld BlockPos {{ x: 0, y: {y}, z: 0 }}                      yaw 0 pitch 0"
+                ),
+            ]
+        };
+        if level_type == "minecraft:normal"
+            && known_normal(&paper_rows, 69)
+            && known_normal(&plank_rows, 71)
+        {
+            println!("KNOWN: the normal level's spawn is y 69 in Paper and y 71 in Plank");
+        } else if paper_rows != plank_rows {
             problems.push(format!(
                 "world spawn and position: paper {paper_rows:?}, plank {plank_rows:?}"
             ));
