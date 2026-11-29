@@ -1,15 +1,18 @@
 //! Generation off the tick thread (ADR 0004): chunks the generator says are slow
-//! ([`ChunkGenerator::offload`], the noise overworld) are made by a small pool of worker
-//! threads, and each result comes back through the inbox as
+//! ([`ChunkGenerator::offload`], the noise generators) are made by one pool of worker threads
+//! shared by every level, and each result comes back through the inbox as
 //! [`IoCompletion::ChunkGenerated`], like a chunk load.
 //!
-//! Requests are numbered in the order the game thread submits them. A worker first runs
-//! [`ChunkGenerator::prepare`] (the part that may run in parallel), then waits until every
-//! earlier request has finished its [`ChunkGenerator::generate`] and runs its own, so what
-//! generation shares between chunks (decoration into shared proto chunks) is built in request
-//! order, exactly as when the tick thread generated one chunk after another, whatever the
-//! number of workers or their timing. A holder that unloads before its request runs cancels
-//! it ([`CancelFlag`]); a cancelled request still takes its turn but makes nothing.
+//! Each level submits through its own [`GenerationQueue`], and every job carries the
+//! generator of its level. Requests are numbered per level in the order the game thread
+//! submits them. A worker first runs [`ChunkGenerator::prepare`] (the part that may run in
+//! parallel), then waits until every earlier request of the same level has finished its
+//! [`ChunkGenerator::generate`] and runs its own, so what generation shares between the
+//! chunks of a level (decoration into shared proto chunks) is built in request order, exactly
+//! as when the tick thread generated one chunk after another, whatever the number of workers
+//! or their timing. Levels do not wait for each other. A holder that unloads before its
+//! request runs cancels it ([`CancelFlag`]); a cancelled request still takes its turn but
+//! makes nothing.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -41,7 +44,7 @@ impl PartialEq for CancelFlag {
     }
 }
 
-/// Whose turn it is to run the ordered part of a generation.
+/// Whose turn it is to run the ordered part of a level's generation.
 #[derive(Debug, Default)]
 struct Turn {
     current: Mutex<u64>,
@@ -68,57 +71,76 @@ impl Turn {
 struct Job {
     key: ChunkKey,
     dimension: &'static DimensionType,
+    /// The generator of the job's level.
+    generator: Arc<dyn ChunkGenerator>,
+    /// The turn order of the job's level.
+    turn: Arc<Turn>,
     ticket: u64,
     cancel: CancelFlag,
 }
 
-/// The worker threads and their queue. Dropping the pool lets the workers finish the request
-/// they are on and stop; the queue's remaining requests are dropped with it.
+/// The worker threads and their queue, shared by every level. Once the pool and every
+/// [`GenerationQueue`] are dropped, the workers finish the request they are on and stop; the
+/// queue's remaining requests are dropped with it.
 pub(crate) struct GenerationPool {
     jobs: flume::Sender<Job>,
-    next_ticket: u64,
 }
 
 impl std::fmt::Debug for GenerationPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GenerationPool")
-            .field("submitted", &self.next_ticket)
-            .finish_non_exhaustive()
+        f.debug_struct("GenerationPool").finish_non_exhaustive()
     }
 }
 
 impl GenerationPool {
-    /// Starts `threads` workers (at least one) that make chunks with `generator` and report
-    /// to `sink`.
-    pub fn new(
-        generator: &Arc<dyn ChunkGenerator>,
-        sink: &Arc<dyn IoCompletionSink>,
-        threads: usize,
-    ) -> Self {
+    /// Starts `threads` workers (at least one) that report to `sink`.
+    pub fn new(sink: &Arc<dyn IoCompletionSink>, threads: usize) -> Self {
         let (jobs, queue) = flume::unbounded::<Job>();
-        let turn = Arc::new(Turn::default());
         for index in 0..threads.max(1) {
             let queue = queue.clone();
-            let generator = Arc::clone(generator);
             let sink = Arc::clone(sink);
-            let turn = Arc::clone(&turn);
             let spawned = std::thread::Builder::new()
                 .name(format!("plank-generation-{index}"))
                 .spawn(move || {
                     while let Ok(job) = queue.recv() {
-                        run(&*generator, &*sink, &turn, &job);
+                        run(&*sink, &job);
                     }
                 });
             if let Err(cause) = spawned {
                 error!("Could not start a chunk generation thread: {cause}");
             }
         }
-        Self {
-            jobs,
+        Self { jobs }
+    }
+
+    /// A queue for one level, whose chunks `generator` makes in submission order.
+    pub fn queue(&self, generator: &Arc<dyn ChunkGenerator>) -> GenerationQueue {
+        GenerationQueue {
+            jobs: self.jobs.clone(),
+            generator: Arc::clone(generator),
+            turn: Arc::new(Turn::default()),
             next_ticket: 0,
         }
     }
+}
 
+/// One level's way into the shared [`GenerationPool`]: its generator and its turn order.
+pub(crate) struct GenerationQueue {
+    jobs: flume::Sender<Job>,
+    generator: Arc<dyn ChunkGenerator>,
+    turn: Arc<Turn>,
+    next_ticket: u64,
+}
+
+impl std::fmt::Debug for GenerationQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenerationQueue")
+            .field("submitted", &self.next_ticket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GenerationQueue {
     /// Queues the generation of `key`; the result arrives as [`IoCompletion::ChunkGenerated`]
     /// unless the returned flag is cancelled first.
     pub fn submit(&mut self, key: ChunkKey, dimension: &'static DimensionType) -> CancelFlag {
@@ -126,6 +148,8 @@ impl GenerationPool {
         let job = Job {
             key,
             dimension,
+            generator: Arc::clone(&self.generator),
+            turn: Arc::clone(&self.turn),
             ticket: self.next_ticket,
             cancel: cancel.clone(),
         };
@@ -138,11 +162,12 @@ impl GenerationPool {
 }
 
 /// One request on a worker.
-fn run(generator: &dyn ChunkGenerator, sink: &dyn IoCompletionSink, turn: &Turn, job: &Job) {
+fn run(sink: &dyn IoCompletionSink, job: &Job) {
     let pos = job.key.pos;
+    let generator = job.generator.as_ref();
     let prepared = job.cancel.is_cancelled()
         || catch_unwind(AssertUnwindSafe(|| generator.prepare(pos, job.dimension))).is_ok();
-    turn.wait_for(job.ticket);
+    job.turn.wait_for(job.ticket);
     let result: Option<Result<_, Box<dyn Any + Send>>> = if job.cancel.is_cancelled() {
         None
     } else if prepared {
@@ -152,7 +177,7 @@ fn run(generator: &dyn ChunkGenerator, sink: &dyn IoCompletionSink, turn: &Turn,
     } else {
         Some(Err(Box::new("the preparation failed")))
     };
-    turn.finish(job.ticket);
+    job.turn.finish(job.ticket);
     match result {
         None => {}
         Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
@@ -243,11 +268,8 @@ mod tests {
     fn the_ordered_part_runs_in_request_order_whatever_the_workers() {
         let generator = recording(None);
         let sink = CollectingSink::new();
-        let mut pool = GenerationPool::new(
-            &as_dyn(&generator),
-            &(sink.clone() as Arc<dyn IoCompletionSink>),
-            4,
-        );
+        let pool = GenerationPool::new(&(sink.clone() as Arc<dyn IoCompletionSink>), 4);
+        let mut pool = pool.queue(&as_dyn(&generator));
         for x in 0..8 {
             pool.submit(ChunkKey::overworld(ChunkPos::new(x, 0)), overworld());
         }
@@ -275,11 +297,8 @@ mod tests {
     fn a_cancelled_request_makes_nothing_and_does_not_block_the_others() {
         let generator = recording(None);
         let sink = CollectingSink::new();
-        let mut pool = GenerationPool::new(
-            &as_dyn(&generator),
-            &(sink.clone() as Arc<dyn IoCompletionSink>),
-            2,
-        );
+        let pool = GenerationPool::new(&(sink.clone() as Arc<dyn IoCompletionSink>), 2);
+        let mut pool = pool.queue(&as_dyn(&generator));
         let cancelled = pool.submit(ChunkKey::overworld(ChunkPos::new(0, 0)), overworld());
         cancelled.cancel();
         pool.submit(ChunkKey::overworld(ChunkPos::new(1, 0)), overworld());
@@ -298,11 +317,8 @@ mod tests {
     fn a_failing_generation_reports_none_and_the_next_still_runs() {
         let generator = recording(Some(1));
         let sink = CollectingSink::new();
-        let mut pool = GenerationPool::new(
-            &as_dyn(&generator),
-            &(sink.clone() as Arc<dyn IoCompletionSink>),
-            3,
-        );
+        let pool = GenerationPool::new(&(sink.clone() as Arc<dyn IoCompletionSink>), 3);
+        let mut pool = pool.queue(&as_dyn(&generator));
         for x in 0..3 {
             pool.submit(ChunkKey::overworld(ChunkPos::new(x, 0)), overworld());
         }
@@ -316,5 +332,49 @@ mod tests {
             .collect();
         assert_eq!(failed, [1]);
         assert_eq!(*generator.order.lock().unwrap(), [0, 2]);
+    }
+
+    /// Two levels share the workers: each level's ordered part runs in its own request order,
+    /// every job uses its own level's generator, and the results carry their level.
+    #[test]
+    fn levels_share_the_workers_and_keep_their_own_order() {
+        let overworld_generator = recording(None);
+        let nether_generator = recording(None);
+        let sink = CollectingSink::new();
+        let pool = GenerationPool::new(&(sink.clone() as Arc<dyn IoCompletionSink>), 3);
+        let mut overworld_queue = pool.queue(&as_dyn(&overworld_generator));
+        let mut nether_queue = pool.queue(&as_dyn(&nether_generator));
+        for x in 0..6 {
+            overworld_queue.submit(ChunkKey::overworld(ChunkPos::new(x, 0)), overworld());
+            nether_queue.submit(
+                ChunkKey::new(plank_ports::LevelId::NETHER, ChunkPos::new(x, 1)),
+                overworld(),
+            );
+        }
+        let done = wait_for(&sink, 12);
+        assert_eq!(
+            *overworld_generator.order.lock().unwrap(),
+            (0..6).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *nether_generator.order.lock().unwrap(),
+            (0..6).collect::<Vec<_>>()
+        );
+        for completion in done {
+            let IoCompletion::ChunkGenerated {
+                key,
+                chunk: Some(chunk),
+            } = completion
+            else {
+                panic!("unexpected {completion:?}");
+            };
+            assert_eq!(chunk.pos(), key.pos);
+            let expected = if key.pos.z == 1 {
+                plank_ports::LevelId::NETHER
+            } else {
+                plank_ports::LevelId::OVERWORLD
+            };
+            assert_eq!(key.level, expected);
+        }
     }
 }

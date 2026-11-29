@@ -1,0 +1,270 @@
+//! M12: the nether and the end loaded beside the overworld (`game::levels`): vanilla's level
+//! order, joins in the saved level, chunk completions routed by level, players of different
+//! levels kept apart, and every level saved.
+
+use plank_ports::testing::{MemoryStorage, Request};
+use plank_ports::{ChunkKey, FlatSettings, LevelData, LevelId, StoredGenerator};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_types::Identifier;
+
+use super::*;
+
+const NETHER_UUID: u128 = 0x2;
+const END_UUID: u128 = 0x3;
+
+/// A world that stores all three level stems, with the overworld's and the other levels'
+/// world UUIDs.
+fn three_levels() -> WorldInfo {
+    let mut world = info();
+    world.world_uuid = Some(Uuid::from_u128(1));
+    for (level, uuid) in [(LevelId::NETHER, NETHER_UUID), (LevelId::END, END_UUID)] {
+        world
+            .dimensions
+            .push((level, StoredGenerator::Flat(FlatSettings::classic())));
+        world.levels.push(LevelData {
+            level,
+            world_uuid: Uuid::from_u128(uuid),
+        });
+    }
+    world
+}
+
+/// A server state with the overworld and the given other levels, on `MemoryStorage`.
+fn state_with_levels(
+    world: WorldInfo,
+    others: &[LevelId],
+) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    let inbox = GameInbox::new();
+    let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
+    let settings = Arc::new(ServerSettings {
+        view_distance: 2,
+        storage: StorageTuning {
+            max_concurrent_loads_per_player: 10_000,
+            max_generations_per_tick: 10_000,
+            ..StorageTuning::default()
+        },
+        white_list: false,
+        ..ServerSettings::default()
+    });
+    let other_levels = others
+        .iter()
+        .map(|level| (*level, Arc::new(TestGenerator) as Arc<dyn ChunkGenerator>))
+        .collect();
+    let setup = WorldSetup {
+        info: world,
+        generator: Arc::new(TestGenerator),
+        other_levels,
+        storage: storage.clone(),
+        features: None,
+    };
+    let GameInbox { tx, rx } = inbox;
+    let state = ServerState::new(
+        settings,
+        Arc::new(SharedState::default()),
+        setup,
+        test_ports(),
+    );
+    (state, storage, Channel { rx, _tx: tx })
+}
+
+/// A stored player in the level with world UUID `uuid`, above the spawn block (inside the
+/// nether's height range too).
+fn saved_in(uuid: u128) -> PlayerLoadResult {
+    let mut stored = stored_player();
+    let y = if uuid == 1 { -60.0 } else { 64.0 };
+    stored.pos = Some([0.5, y, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(uuid));
+    loaded(stored)
+}
+
+/// Ticks `count` times, handing the storage completions to the state after each tick.
+fn run(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel, count: usize) {
+    for _ in 0..count {
+        state.tick(Instant::now());
+        pump(state, storage, channel);
+    }
+}
+
+/// The entity ids the recorder saw spawned.
+fn added_entities(recorder: &Recorder) -> Vec<i32> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) if packet_id(bytes) == Some(cb::ADD_ENTITY) => {
+                let mut body: &[u8] = bytes;
+                VarInt::decode(&mut body).ok()?;
+                plank_protocol::decode_exact::<play::AddEntity>(body)
+                    .ok()
+                    .map(|p| p.entity_id.0)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn id(text: &str) -> Identifier {
+    Identifier::parse(text).unwrap()
+}
+
+/// The levels load in vanilla's order whatever order the setup lists them in, a level the
+/// world does not store is ignored, and the login lists every loaded level.
+#[test]
+fn levels_load_in_vanilla_order_and_the_login_lists_them() {
+    let (mut state, storage, rx) =
+        state_with_levels(three_levels(), &[LevelId::END, LevelId::NETHER]);
+    assert_eq!(
+        state.level_ids(),
+        [LevelId::OVERWORLD, LevelId::NETHER, LevelId::END]
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let login: play::Login = first(&client).unwrap();
+    assert_eq!(
+        login.levels,
+        [
+            id("minecraft:overworld"),
+            id("minecraft:the_nether"),
+            id("minecraft:the_end")
+        ]
+    );
+    assert_eq!(login.spawn.dimension, id("minecraft:overworld"));
+
+    // Only the overworld stored: the setup's nether is not loaded.
+    let (state, _storage, _rx) = state_with_levels(info(), &[LevelId::NETHER]);
+    assert_eq!(state.level_ids(), [LevelId::OVERWORLD]);
+}
+
+/// A player saved in the nether joins there: the login names the nether, their chunks load
+/// from the nether's storage and reach them, and their save is stamped with the nether.
+#[test]
+fn a_player_saved_in_the_nether_joins_and_is_saved_there() {
+    let (mut state, storage, rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let login: play::Login = first(&client).unwrap();
+    assert_eq!(login.spawn.dimension, id("minecraft:the_nether"));
+    let nether_type = plank_data::registry::synced_registry("minecraft:dimension_type")
+        .and_then(|r| r.id_of("minecraft:the_nether"))
+        .unwrap();
+    assert_eq!(
+        login.spawn.dimension_type,
+        VarInt(i32::try_from(nether_type).unwrap())
+    );
+    // The tickets are in the nether, not in the overworld.
+    let origin = ChunkPos::new(0, 0);
+    assert!(
+        state
+            .level_world(LevelId::NETHER)
+            .unwrap()
+            .chunks
+            .state(origin)
+            .is_some()
+    );
+    assert!(state.world.chunks.state(origin).is_none());
+
+    run(&mut state, &storage, &rx, 4);
+    let loads: Vec<ChunkKey> = storage
+        .requests()
+        .iter()
+        .filter_map(|r| match r {
+            Request::LoadChunk(key) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(loads.len(), 81);
+    assert!(loads.iter().all(|key| key.level == LevelId::NETHER));
+    assert!(client.packet_ids().contains(&cb::LEVEL_CHUNK_WITH_LIGHT));
+    assert_eq!(
+        state.world.level,
+        LevelId::OVERWORLD,
+        "back in the overworld"
+    );
+
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    storage.complete_all();
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    assert_eq!(saved.fields.dimension, LevelId::NETHER);
+    assert_eq!(saved.world_uuid, Some(Uuid::from_u128(NETHER_UUID)));
+    assert!(!state.has_players_in(LevelId::NETHER));
+}
+
+/// Players of different levels at the same position never see each other, while two
+/// players of one level do; each receives only their own level's chunks.
+#[test]
+fn players_of_different_levels_do_not_see_each_other() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    storage.script_player(uuid_of("Cal"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    let cal = join(&mut state, &storage, &rx, 3, "Cal");
+    assert_eq!(state.player_level(2), Some(LevelId::NETHER));
+    run(&mut state, &storage, &rx, 12);
+
+    let bea_id = state.players[&2].entity_id();
+    let cal_id = state.players[&3].entity_id();
+    assert!(added_entities(&alex).contains(&cal_id), "same level: seen");
+    assert!(
+        !added_entities(&alex).contains(&bea_id),
+        "other level: not seen"
+    );
+    assert!(!added_entities(&cal).contains(&bea_id));
+    assert!(added_entities(&bea).is_empty());
+    assert!(bea.packet_ids().contains(&cb::LEVEL_CHUNK_WITH_LIGHT));
+    // Nobody is left aside once the tick is over.
+    assert_eq!(state.players.len(), 3);
+    assert!(!state.players_parked());
+}
+
+/// Every loaded level is saved, the overworld first with the server's values; the other
+/// levels share its game time.
+#[test]
+fn every_level_is_saved_in_order() {
+    let (mut state, storage, _rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    state.tick(Instant::now());
+    storage.clear_requests();
+    state.save_level();
+    let game_time = state.game_time();
+    assert_eq!(
+        storage.requests(),
+        [
+            Request::SaveLevel(game_time),
+            Request::SaveLevel(game_time),
+            Request::SaveLevel(game_time)
+        ]
+    );
+    storage.complete_all();
+    let last = storage.level().unwrap();
+    assert_eq!(last.level, LevelId::END);
+    assert!(last.weather.is_none() && last.game_rules.is_none() && last.spawn.is_none());
+    assert!(last.difficulty.is_some());
+}
+
+/// The shutdown saves the chunks of every level: here only the nether has any.
+#[test]
+fn shutdown_saves_every_levels_chunks() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    join(&mut state, &storage, &rx, 1, "Bea");
+    run(&mut state, &storage, &rx, 4);
+    storage.clear_requests();
+    state.shutdown();
+    let saves: Vec<ChunkKey> = storage
+        .requests()
+        .iter()
+        .filter_map(|r| match r {
+            Request::SaveChunk(key, _) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saves.len(), 81);
+    assert!(saves.iter().all(|key| key.level == LevelId::NETHER));
+    let player = storage.player(uuid_of("Bea")).unwrap();
+    assert_eq!(player.fields.dimension, LevelId::NETHER);
+}

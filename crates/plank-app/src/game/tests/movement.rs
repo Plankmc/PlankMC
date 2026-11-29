@@ -60,6 +60,7 @@ fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Ch
     let setup = WorldSetup {
         info: info(),
         generator: Arc::new(FloorGenerator),
+        other_levels: Vec::new(),
         storage: storage.clone(),
         features: None,
     };

@@ -86,6 +86,8 @@ pub(crate) struct Player {
     raw: Option<Arc<Compound>>,
     /// When the player logged in, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     login_ms: i64,
+    /// The level the player is in (M12; `game::levels`).
+    level: LevelId,
     pos: Vec3,
     yaw: f32,
     pitch: f32,
@@ -163,6 +165,7 @@ impl Player {
             entity_id,
             profile: request.profile,
             sink: request.sink,
+            level: spawn.level,
             game_mode: spawn.game_mode,
             previous_game_mode: spawn.previous_game_mode,
             abilities: spawn.abilities,
@@ -233,6 +236,11 @@ impl Player {
         self.entity_id
     }
 
+    /// The level the player is in.
+    pub fn level(&self) -> LevelId {
+        self.level
+    }
+
     /// The client's socket address (`None` for in-memory test clients).
     pub fn address(&self) -> Option<SocketAddr> {
         self.address
@@ -291,7 +299,7 @@ impl Player {
     /// and must not be written this session (R61).
     ///
     /// Motion is not tracked (Plank has no physics), so storage writes it as zero, as R64
-    /// says. `world_uuid` is the overworld's UUID: Plank runs only the overworld (D1).
+    /// says. `world_uuid` is the UUID of the player's level (Paper's `WorldUUID`).
     pub fn save_request(&self, world_uuid: Option<Uuid>) -> Option<PlayerSave> {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
@@ -300,8 +308,7 @@ impl Player {
             // M10 D22: the living state's keys replace the stored ones.
             raw: self.living_save_raw(),
             fields: PlayerFields {
-                // Plank runs only the overworld so far (D1).
-                dimension: LevelId::OVERWORLD,
+                dimension: self.level,
                 pos: [self.pos.x, self.pos.y, self.pos.z],
                 rotation: [self.yaw, self.pitch],
                 on_ground: self.on_ground,
@@ -535,10 +542,13 @@ impl Player {
     ///
     /// `op_level` and `commands` (the encoded `commands` packet for that level) are sent where
     /// vanilla's `sendPlayerPermissionLevel` does: right after the held slot (M6 D5).
+    /// `world` is the player's level and `levels` every loaded level, in vanilla's order (the
+    /// login's level list, vanilla's `levelKeys`).
     pub fn send_join_sequence(
         &mut self,
         settings: &ServerSettings,
         world: &World,
+        levels: &[LevelId],
         op_level: u8,
         commands: &Bytes,
         enforces_secure_chat: bool,
@@ -562,7 +572,11 @@ impl Player {
         self.send(&Login {
             entity_id: self.entity_id,
             hardcore: level.hardcore(),
-            levels: vec![id(world.name())],
+            levels: levels
+                .iter()
+                .filter_map(|level| level.name())
+                .map(id)
+                .collect(),
             max_players: VarInt(i32::try_from(settings.max_players).unwrap_or(i32::MAX)),
             view_distance: VarInt(i32::from(settings.view_distance)),
             simulation_distance: VarInt(i32::from(settings.simulation_distance)),

@@ -225,9 +225,13 @@ impl ServerState {
             return;
         };
         let at = Vec3::new(packet.x, packet.y, packet.z);
+        // M12: only the players of the level worked on (a movement packet does not set the
+        // other levels' players aside).
+        let level = self.world.level;
         let mut targets: Vec<ConnectionId> = self
             .players
             .iter()
+            .filter(|(_, p)| p.level() == level)
             .filter(|(_, p)| p.pos().distance_squared(at) < DUST_RANGE * DUST_RANGE)
             .map(|(id, _)| *id)
             .collect();

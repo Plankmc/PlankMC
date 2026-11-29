@@ -30,7 +30,9 @@ pub use settings::{ServerSettings, StorageTuning};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use plank_ports::{ChunkGenerator, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage};
+use plank_ports::{
+    ChunkGenerator, LevelId, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage,
+};
 
 /// The driven authentication adapters the application consumes (frozen for M5).
 ///
@@ -113,8 +115,13 @@ impl ConsoleInput {
 pub struct WorldSetup {
     /// The stored world values (seed, spawn, difficulty, ...).
     pub info: WorldInfo,
-    /// Makes chunks storage does not have.
+    /// Makes the overworld's chunks storage does not have.
     pub generator: Arc<dyn ChunkGenerator>,
+    /// The generators of the other levels to load (M12), in any order: each level listed
+    /// here whose stem the world stores (`info.dimensions`) is loaded, ticked and saved
+    /// beside the overworld. A level the world stores but that is not listed here is not
+    /// loaded.
+    pub other_levels: Vec<(LevelId, Arc<dyn ChunkGenerator>)>,
     /// The storage adapter, already started with the inbox's [`GameInbox::io_sink`].
     pub storage: Arc<dyn WorldStorage>,
     /// The world-generation features gameplay grows (trees, huge mushrooms, bone meal

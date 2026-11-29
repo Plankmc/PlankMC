@@ -39,9 +39,17 @@ use plank_types::{ChunkPos, offline_uuid};
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const WAIT: Duration = Duration::from_secs(180);
+/// Paths a Plank run must leave alone. Since M12 the nether's and the end's `data/paper/`
+/// documents are written as Paper writes them; their chunks and vanilla data are not.
 const FOREIGN: &[&str] = &[
-    "dimensions/minecraft/the_nether/**",
-    "dimensions/minecraft/the_end/**",
+    "dimensions/minecraft/the_nether/region/**",
+    "dimensions/minecraft/the_nether/entities/**",
+    "dimensions/minecraft/the_nether/poi/**",
+    "dimensions/minecraft/the_nether/data/minecraft/**",
+    "dimensions/minecraft/the_end/region/**",
+    "dimensions/minecraft/the_end/entities/**",
+    "dimensions/minecraft/the_end/poi/**",
+    "dimensions/minecraft/the_end/data/minecraft/**",
     "players/advancements/**",
     "players/stats/**",
 ];

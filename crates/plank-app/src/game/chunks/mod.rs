@@ -57,14 +57,12 @@ pub(crate) mod ticking;
 mod unload;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 
 use plank_data::dimension::DimensionType;
 use plank_game::entity::store::Visibility;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
-    EntitySave, IoCompletionSink, LevelId, SaveIntent, StorageError, StorageErrorKind,
-    WorldStorage,
+    EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
 };
 use plank_types::ChunkPos;
 use plank_world::{Chunk, ProtoCarry};
@@ -74,7 +72,7 @@ use tracing::warn;
 use super::entities::ItemStore;
 use super::light::{LightSettings, Lighting};
 use crate::StorageTuning;
-use generation::GenerationPool;
+pub(crate) use generation::{GenerationPool, GenerationQueue};
 pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
 
 /// A lifecycle change the ticking levels react to (M9 design D5), queued for step 5b.
@@ -167,10 +165,10 @@ pub(crate) struct ChunkManager {
     transitions: Vec<ChunkTransition>,
     /// The `ender_pearl` tickets (M10b B22, `tickets.rs`).
     pearl_tickets: tickets::PearlTickets,
-    /// The workers that generate slow chunks off the tick thread, when the generator asks
-    /// for them ([`ChunkGenerator::offload`]); without them generation runs in
-    /// [`ChunkManager::tick`].
-    generation_pool: Option<GenerationPool>,
+    /// The level's queue into the workers that generate slow chunks off the tick thread, when
+    /// the generator asks for them ([`ChunkGenerator::offload`]); without it generation runs
+    /// in [`ChunkManager::tick`].
+    generation_pool: Option<GenerationQueue>,
 }
 
 impl ChunkManager {
@@ -205,15 +203,11 @@ impl ChunkManager {
         }
     }
 
-    /// Makes chunks on `threads` worker threads from now on (see [`generation`]): results
-    /// arrive through `sink` and are handed to [`ChunkManager::on_generated`].
-    pub fn offload_generation(
-        &mut self,
-        generator: &Arc<dyn ChunkGenerator>,
-        sink: &Arc<dyn IoCompletionSink>,
-        threads: usize,
-    ) {
-        self.generation_pool = Some(GenerationPool::new(generator, sink, threads));
+    /// Makes chunks through `queue` (the level's queue into the shared worker pool, see
+    /// [`generation`]) from now on: results arrive through the pool's sink and are handed to
+    /// [`ChunkManager::on_generated`].
+    pub fn offload_generation(&mut self, queue: GenerationQueue) {
+        self.generation_pool = Some(queue);
     }
 
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).

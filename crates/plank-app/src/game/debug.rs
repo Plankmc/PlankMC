@@ -156,17 +156,20 @@ impl ServerState {
     }
 
     /// The end of every tick, frozen or not: the staged copies advance, the audience is
-    /// refreshed and the updater's listener is switched (see the module documentation). A
-    /// collecting listener (tests) is left alone.
+    /// refreshed and every level's updater listener is switched (see the module
+    /// documentation). A collecting listener (tests) is left alone. Runs once per tick, after
+    /// the levels' phases (the audience moves with the level worked on, `game::levels`).
     pub(super) fn tick_debug_subscriptions(&mut self) {
         let effective = self.neighbor_update_subscribers();
         let listening = self.debug.advance(&effective);
         self.block_changes.debug_audience = NeighborUpdateAudience::new(effective);
-        let updater = &mut self.block_changes.context.updater;
-        match (listening, updater.listener()) {
-            (true, UpdateListener::Off) => updater.set_listener(UpdateListener::Outbox),
-            (false, UpdateListener::Outbox) => updater.set_listener(UpdateListener::Off),
-            _ => {}
+        for changes in self.all_block_changes_mut() {
+            let updater = &mut changes.context.updater;
+            match (listening, updater.listener()) {
+                (true, UpdateListener::Off) => updater.set_listener(UpdateListener::Outbox),
+                (false, UpdateListener::Outbox) => updater.set_listener(UpdateListener::Off),
+                _ => {}
+            }
         }
     }
 

@@ -127,11 +127,21 @@ impl ServerState {
     /// its acknowledgement. Drops stay in the outbox for the next broadcast.
     pub(super) fn tick_digging(&mut self, now: Instant) {
         let now_tick = self.lag_tick(now);
+        // M12: a parked player (in another level) keeps their digging state for their own
+        // level's tick; only players who left lose it.
+        let mut gone: Vec<ConnectionId> = self.interaction.digs.keys().copied().collect();
+        gone.retain(|id| !self.is_placed(*id));
+        for id in gone {
+            self.interaction.digs.remove(&id);
+        }
         let players = &self.players;
-        self.interaction
+        let mut ids: Vec<ConnectionId> = self
+            .interaction
             .digs
-            .retain(|id, _| players.contains_key(id));
-        let mut ids: Vec<ConnectionId> = self.interaction.digs.keys().copied().collect();
+            .keys()
+            .copied()
+            .filter(|id| players.contains_key(id))
+            .collect();
         ids.sort_unstable();
         for connection in ids {
             self.tick_dig(connection, now_tick);
