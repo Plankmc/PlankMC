@@ -1,6 +1,6 @@
 //! Jigsaw structures (`JigsawStructure`, `JigsawPlacement`): template pools, pool elements and
 //! aliases, the placer and `PoolElementStructurePiece`. Villages, pillager outposts, abandoned
-//! camps, ancient cities, trail ruins and trial chambers (bastions are deferred).
+//! camps, ancient cities, trail ruins, trial chambers and bastion remnants.
 //!
 //! * `pool`: template pools, decoded once per id.
 //! * `element`: pool elements (single, legacy, list, feature, empty) and their placement.
@@ -73,7 +73,7 @@ struct JigsawGenerator {
 }
 
 /// The generator of a `minecraft:jigsaw` structure configured by `config`; `None` for other
-/// types and for bastions (deferred).
+/// types.
 pub(crate) fn generator(
     kind: StructureType,
     config: &Value,
@@ -81,11 +81,7 @@ pub(crate) fn generator(
     if kind != StructureType::Jigsaw {
         return Ok(None);
     }
-    let generator = JigsawGenerator::decode(config)?;
-    if generator.start_pool.starts_with("minecraft:bastion/") {
-        return Ok(None);
-    }
-    Ok(Some(Arc::new(generator)))
+    Ok(Some(Arc::new(JigsawGenerator::decode(config)?)))
 }
 
 impl JigsawGenerator {
