@@ -7,9 +7,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, Chat, Command, Damage, Death, DeathChange, Decision,
-    DropItem, GameHooks, HookId, Interact, Join, Observed, PickupItem, PreLogin, Quit, Scope,
+    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
+    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
+    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
+    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
+    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
+    ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
+use crate::entity::EntityRef;
 
 /// One hook call, with its event.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +43,45 @@ pub enum Call {
     DropItem(Scope, DropItem),
     /// `player.pickup_item`.
     PickupItem(Scope, PickupItem),
+    // M11a (design §4).
+    /// `entity.spawn`.
+    EntitySpawn(Scope, EntitySpawn),
+    /// `entity.target`.
+    EntityTarget(Scope, EntityTarget),
+    /// `entity.death`.
+    EntityDeath(Scope, EntityDeath),
+    /// `entity.breed`.
+    EntityBreed(Scope, EntityBreed),
+    /// `entity.enter_love_mode`.
+    EnterLoveMode(Scope, EnterLoveMode),
+    /// `player.toggle_age_lock`.
+    ToggleAgeLock(Scope, ToggleAgeLock),
+    /// `entity.transform`.
+    EntityTransform(Scope, EntityTransform),
+    /// `entity.combust`.
+    EntityCombust(Scope, EntityCombust),
+    /// `entity.drop_item`.
+    EntityDropItem(Scope, EntityDropItem),
+    /// `entity.pickup_item`.
+    EntityPickupItem(Scope, EntityPickupItem),
+    /// `entity.break_door`.
+    EntityBreakDoor(Scope, EntityBreakDoor),
+    /// `entity.interact`.
+    EntityInteract(Scope, EntityInteract),
+    /// `entity.shoot_bow`.
+    EntityShootBow(Scope, EntityShootBow),
+    /// `projectile.launch`.
+    ProjectileLaunch(Scope, ProjectileLaunch),
+    /// `entity.pathfind`.
+    EntityPathfind(Scope, EntityPathfind),
+    /// `entity.jump`.
+    EntityJump(Scope, EntityJump),
+    /// `player.interact_entity`.
+    InteractEntity(Scope, InteractEntity),
+    /// `player.bucket_fill`.
+    BucketFill(Scope, BucketFill),
+    /// `player.egg_throw`.
+    EggThrow(Scope, EggThrow),
 }
 
 impl Call {
@@ -56,6 +100,25 @@ impl Call {
             Self::Death(..) => HookId::Death,
             Self::DropItem(..) => HookId::DropItem,
             Self::PickupItem(..) => HookId::PickupItem,
+            Self::EntitySpawn(..) => HookId::EntitySpawn,
+            Self::EntityTarget(..) => HookId::EntityTarget,
+            Self::EntityDeath(..) => HookId::EntityDeath,
+            Self::EntityBreed(..) => HookId::EntityBreed,
+            Self::EnterLoveMode(..) => HookId::EnterLoveMode,
+            Self::ToggleAgeLock(..) => HookId::ToggleAgeLock,
+            Self::EntityTransform(..) => HookId::EntityTransform,
+            Self::EntityCombust(..) => HookId::EntityCombust,
+            Self::EntityDropItem(..) => HookId::EntityDropItem,
+            Self::EntityPickupItem(..) => HookId::EntityPickupItem,
+            Self::EntityBreakDoor(..) => HookId::EntityBreakDoor,
+            Self::EntityInteract(..) => HookId::EntityInteract,
+            Self::EntityShootBow(..) => HookId::EntityShootBow,
+            Self::ProjectileLaunch(..) => HookId::ProjectileLaunch,
+            Self::EntityPathfind(..) => HookId::EntityPathfind,
+            Self::EntityJump(..) => HookId::EntityJump,
+            Self::InteractEntity(..) => HookId::InteractEntity,
+            Self::BucketFill(..) => HookId::BucketFill,
+            Self::EggThrow(..) => HookId::EggThrow,
         }
     }
 }
@@ -77,6 +140,15 @@ pub enum Answer {
     Break(BreakChange),
     /// `Modify` of a death.
     Death(DeathChange),
+    // M11a (design §4).
+    /// `Modify` with a target (`entity.target`).
+    Target(Option<EntityRef>),
+    /// `Modify` with an integer (`entity.breed` experience, `entity.enter_love_mode` ticks).
+    Int(i32),
+    /// `Modify` of a mob's death (`entity.death`).
+    EntityDeath(EntityDeathChange),
+    /// `Modify` of an egg's hatching (`player.egg_throw`).
+    Hatch(HatchChange),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -226,6 +298,103 @@ impl GameHooks for RecordingHooks {
 
     fn pickup_item(&self, scope: Scope, event: &PickupItem) -> Decision {
         self.record(Call::PickupItem(scope, *event), |_| None)
+    }
+
+    fn entity_spawn(&self, scope: Scope, event: &EntitySpawn) -> Decision {
+        self.record(Call::EntitySpawn(scope, *event), |_| None)
+    }
+
+    fn entity_target(&self, scope: Scope, event: &EntityTarget) -> Decision<Option<EntityRef>> {
+        self.record(Call::EntityTarget(scope, *event), |answer| match answer {
+            Answer::Target(target) => Some(target),
+            _ => None,
+        })
+    }
+
+    fn entity_death(&self, scope: Scope, event: &EntityDeath) -> Decision<EntityDeathChange> {
+        self.record(
+            Call::EntityDeath(scope, event.clone()),
+            |answer| match answer {
+                Answer::EntityDeath(change) => Some(change),
+                _ => None,
+            },
+        )
+    }
+
+    fn entity_breed(&self, scope: Scope, event: &EntityBreed) -> Decision<i32> {
+        self.record(Call::EntityBreed(scope, *event), |answer| match answer {
+            Answer::Int(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn enter_love_mode(&self, scope: Scope, event: &EnterLoveMode) -> Decision<i32> {
+        self.record(Call::EnterLoveMode(scope, *event), |answer| match answer {
+            Answer::Int(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn toggle_age_lock(&self, scope: Scope, event: &ToggleAgeLock) -> Decision {
+        self.record(Call::ToggleAgeLock(scope, *event), |_| None)
+    }
+
+    fn entity_transform(&self, scope: Scope, event: &EntityTransform) -> Decision {
+        self.record(Call::EntityTransform(scope, *event), |_| None)
+    }
+
+    fn entity_combust(&self, scope: Scope, event: &EntityCombust) -> Decision<f32> {
+        self.record(Call::EntityCombust(scope, *event), |answer| match answer {
+            Answer::Amount(seconds) => Some(seconds),
+            _ => None,
+        })
+    }
+
+    fn entity_drop_item(&self, scope: Scope, event: &EntityDropItem) -> Decision {
+        self.record(Call::EntityDropItem(scope, *event), |_| None)
+    }
+
+    fn entity_pickup_item(&self, scope: Scope, event: &EntityPickupItem) -> Decision {
+        self.record(Call::EntityPickupItem(scope, *event), |_| None)
+    }
+
+    fn entity_break_door(&self, scope: Scope, event: &EntityBreakDoor) -> Decision {
+        self.record(Call::EntityBreakDoor(scope, *event), |_| None)
+    }
+
+    fn entity_interact(&self, scope: Scope, event: &EntityInteract) -> Decision {
+        self.record(Call::EntityInteract(scope, *event), |_| None)
+    }
+
+    fn entity_shoot_bow(&self, scope: Scope, event: &EntityShootBow) -> Decision {
+        self.record(Call::EntityShootBow(scope, *event), |_| None)
+    }
+
+    fn projectile_launch(&self, scope: Scope, event: &ProjectileLaunch) -> Decision {
+        self.record(Call::ProjectileLaunch(scope, *event), |_| None)
+    }
+
+    fn entity_pathfind(&self, scope: Scope, event: &EntityPathfind) -> Decision {
+        self.record(Call::EntityPathfind(scope, *event), |_| None)
+    }
+
+    fn entity_jump(&self, scope: Scope, event: &EntityJump) -> Decision {
+        self.record(Call::EntityJump(scope, *event), |_| None)
+    }
+
+    fn interact_entity(&self, scope: Scope, event: &InteractEntity) -> Decision {
+        self.record(Call::InteractEntity(scope, *event), |_| None)
+    }
+
+    fn bucket_fill(&self, scope: Scope, event: &BucketFill) -> Decision {
+        self.record(Call::BucketFill(scope, *event), |_| None)
+    }
+
+    fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
+        self.record(Call::EggThrow(scope, *event), |answer| match answer {
+            Answer::Hatch(change) => Some(change),
+            _ => None,
+        })
     }
 }
 

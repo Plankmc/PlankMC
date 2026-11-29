@@ -49,6 +49,45 @@ and the `RecordingHooks` tests check Plank against it.
 | `player.drop_item` | the item is not added; it goes back into the empty hand, onto a similar hand stack when one item was thrown, else wherever it fits; the next broadcast resyncs the slot | the same (the item entity's id is not drawn) |
 | `player.pickup_item` | the item stays on the ground | the same |
 
+## M11a: mobs
+
+The mob hooks exist in `GameHooks` (allowing defaults) and `RecordingHooks`; each owner package
+wires its row, and the M11a close flips the status to "Wired". Each hook is asked through
+`hooks.ask(..)` in Paper's place, and its post-event goes through `WorldContext::observe`. A
+cancel rolls back what Paper rolls back; draws already made stay made. Ids shared with rows of
+the planned tables below (`entity.combust`, `entity.interact`, `projectile.launch`,
+`player.bucket_fill`, `player.egg_throw`) get their mob points here; their other points stay
+planned.
+
+| Paper event | Hook id | Cancel | Modify | Post-event | Status | Owner, point |
+|---|---|---|---|---|---|---|
+| `CreatureSpawnEvent` | `entity.spawn` | yes: the entity and its passengers are discarded before adding | none | `EntitySpawned` | Planned | MB, `entity/mob/spawn.rs` `add_mob`, after `finalizeSpawn` |
+| `EntityTargetLivingEntityEvent` | `entity.target` | yes: target unchanged, `set_target` returns false | `Option<EntityRef>` (validated again) | `TargetChanged` | Planned | GS, `MobCtx::set_target` through `goal::set_target` (no event when unchanged) |
+| `EntityDeathEvent` (non-player) | `entity.death` | yes: alive again, queue cleared, health = max | `EntityDeathChange { experience, keep, play_sound }` | `EntityDied` | Planned | LT, `entity/mob/death.rs` `die`, step 4 of Paper's death order |
+| `EntityBreedEvent` | `entity.breed` | yes: love reset, no child (its draws stay) | experience | `Bred` | Planned | GL, `entity/mob/breeding.rs` `spawn_child` |
+| `EntityEnterLoveModeEvent` | `entity.enter_love_mode` | yes: not in love (the food is already used) | love ticks | none | Planned | GL, `breeding.rs` `set_in_love` |
+| `PlayerToggleEntityAgeLockEvent` | `player.toggle_age_lock` | yes: nothing changes | none | none | Planned | GL, the age lock in `breeding.rs` |
+| `EntityTransformEvent` | `entity.transform` | yes: no conversion, timer reset | none | `Transformed` | Planned | ZS, `entity/mob/convert.rs` `convert_to` |
+| `EntityCombustEvent`, `EntityCombustByEntityEvent` | `entity.combust` | yes: no fire | seconds | none | Planned | LT sunburn (`entity/mob/tick.rs`); DR the burning zombie's ignite (`entity/mob/attack.rs`) |
+| `EntityDropItemEvent` | `entity.drop_item` | yes: the item is not added | none | `ItemDroppedByEntity` | Planned | CC eggs and scutes (`kinds/chicken.rs`, `kinds/armadillo.rs`); ZS the pickup swap (`entity/mob/pickup.rs`) |
+| `EntityPickupItemEvent` (mob) | `entity.pickup_item` | yes: the item stays | none | `ItemPickedUpByEntity` | Planned | ZS, `pickup.rs` `equip_item_if_possible` (asked only when vanilla accepts; forcing is a gap) |
+| `EntityBreakDoorEvent` | `entity.break_door` | yes: the door stays, the goal restarts | none | none | Planned | GL, `BreakDoorGoal::tick` (`entity/ai/goal/door.rs`) |
+| `EntityInteractEvent` (turtle egg) | `entity.interact` | yes: retried next tick | none | none | Planned | GL, `RemoveBlockGoal` (`entity/ai/goal/block.rs`) |
+| `EntityShootBowEvent` | `entity.shoot_bow` | yes: arrow discarded, no sound | none | none | Planned | ZS, the skeleton's shot (`entity/projectile/mob_shot.rs`), before `projectile.launch` |
+| `ProjectileLaunchEvent` | `projectile.launch` | yes: arrow removed | none | none | Planned | ZS, mob shots only (`mob_shot.rs`) |
+| `EntityPathfindEvent` | `entity.pathfind` | yes: that target is dropped | none | none | Planned | NV, `create_path` after the same-path shortcut (`entity/ai/navigation`) |
+| `EntityJumpEvent` | `entity.jump` | yes: `jumping` cleared | none | none | Planned | LT, the ground jump of `aiStep` (`tick.rs`) |
+| `PlayerInteractEntityEvent` | `player.interact_entity` | yes: no use; metadata, equipment and leash resent | none | none | Planned | TK, the interact dispatch in `plank-app` |
+| `PlayerBucketFillEvent` (milking) | `player.bucket_fill` | yes: bucket kept, inventory resent | none | none | Planned | CC, the cow's interact (`kinds/cow.rs`) |
+| `PlayerEggThrowEvent` | `player.egg_throw` | no | `HatchChange { hatching, count, entity_type }` | none | Planned | CC, the egg hit (`entity/projectile/throwable.rs`) |
+| `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Planned | MB, `remove_entity` for mobs |
+
+Planned with their points written down (the hook lands with the next package that touches the
+mechanic): `entity.move` (the end of `aiStep`, LT's travel call; only with subscribers),
+`entity.potion_effect` (husk hunger at the `living/effects` add), `entity.knockback`
+(`living/knockback.rs`), `entity.resurrect` (mob totems, `check_totem`),
+`entity.regain_health`, `entity.air_change`.
+
 ## Planned
 
 Ids follow `<subject>.<verb>`. Each row names the point where the hook goes when the next package

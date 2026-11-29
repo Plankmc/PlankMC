@@ -23,16 +23,21 @@
 //! clouds) and [`players`] (the player port the entity phase passes to the kinds that hurt or
 //! change players at once).
 //!
+//! M11a (design §2) adds [`mob`] (the mob record, [`EntityKind::Mob`]) and [`ai`] (goals,
+//! brains, navigation and pathfinding).
+//!
 //! The entity phase of a tick ([`tick_entities`], D8 step 6b) runs after the block events and
 //! before the block entities, like vanilla.
 
 pub mod activation;
+pub mod ai;
 pub mod cloud;
 pub mod data;
 pub mod events;
 pub mod falling_block;
 pub mod index;
 pub mod item;
+pub mod mob;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
@@ -317,7 +322,7 @@ impl EntityBase {
     }
 }
 
-/// What kind of entity a record is (D5); M10b adds the projectiles and clouds (B8), M11 the
+/// What kind of entity a record is (D5); M10b adds the projectiles and clouds (B8), M11a the
 /// mobs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityKind {
@@ -335,6 +340,8 @@ pub enum EntityKind {
     Projectile(Box<projectile::Projectile>),
     /// `minecraft:area_effect_cloud` (M10b B8, B25).
     AreaEffectCloud(cloud::AreaEffectCloud),
+    /// A mob (M11a design §3.1).
+    Mob(Box<mob::Mob>),
 }
 
 /// One entity record of the store (D5).
@@ -427,6 +434,7 @@ enum Kind {
     Static,
     Projectile,
     Cloud,
+    Mob,
 }
 
 /// One entity of the tick list (`tickNonPassenger`).
@@ -446,6 +454,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::Static(_) => Kind::Static,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
+        EntityKind::Mob(_) => Kind::Mob,
     };
     match kind {
         // Never throttled (D7, S4).
@@ -457,6 +466,9 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         Kind::Item if activation::is_active(world, id) => item::tick(world, id),
         Kind::Item => item::inactive_tick(world, id),
         Kind::Orb if activation::is_active(world, id) => orb::tick(world, id),
+        // M11a: the mob tick, or Paper's inactive mob tick (design D12).
+        Kind::Mob if activation::is_active(world, id) => mob::tick::tick(world, players, id),
+        Kind::Mob => mob::tick::inactive_tick(world, id),
         // Static entities never tick; an inactive orb or cloud does nothing
         // (`Entity.inactiveTick`, S4).
         Kind::Static | Kind::Orb | Kind::Cloud => {}

@@ -551,7 +551,9 @@ impl ServerState {
             EntityKind::PrimedTnt(_)
             | EntityKind::Static(_)
             | EntityKind::Projectile(_)
-            | EntityKind::AreaEffectCloud(_) => TargetKind::Inert,
+            | EntityKind::AreaEffectCloud(_)
+            // M11a: mobs are inert targets until TK wires player attacks on them.
+            | EntityKind::Mob(_) => TargetKind::Inert,
         };
         Some(Target {
             entity: EntityRef::Stored(id),

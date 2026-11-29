@@ -102,6 +102,10 @@ pub fn decode(stored: &Compound) -> Decoded {
 fn decode_record(stored: &Compound) -> Option<Box<Entity>> {
     let name = stored.string("id")?;
     let type_id = types::type_id(name)?;
+    // M11a: the simulated mobs (MB); anything else falls through as before.
+    if let Some(mob) = super::mob::nbt::decode(stored, name, type_id) {
+        return Some(mob);
+    }
     let (kind, kind_keys): (EntityKind, &[&str]) = match name {
         "minecraft:item" => (
             EntityKind::Item(Box::new(ItemEntity::from_nbt(stored)?)),
@@ -188,6 +192,7 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
             super::projectile::nbt::encode(&mut out, projectile);
         }
         EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
+        EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Static(_) => {}
     }
     if !base.passengers.is_empty() {

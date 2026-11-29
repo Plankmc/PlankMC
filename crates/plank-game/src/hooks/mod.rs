@@ -21,15 +21,20 @@
 //!
 //! Non-cancellable events (join, quit, death) document that a [`Decision::Cancel`] is treated
 //! as [`Decision::Allow`].
+//!
+//! M11a (design §4) adds the mob hooks: spawn, target, death, breeding, love mode, age lock,
+//! transform, combust, mob drops and pickups, door breaking, turtle-egg trampling, bow shots,
+//! projectile launches, pathfinding, jumps, player-entity interaction, milking and egg
+//! hatching, with their post-events. Each owner package wires its rows.
 
 pub mod recording;
 
 use std::net::IpAddr;
 
 use plank_items::ItemStack;
-use plank_types::{BlockPos, TextComponent};
+use plank_types::{BlockPos, TextComponent, Vec3};
 
-use crate::entity::EntityRef;
+use crate::entity::{EntityRef, RemovalReason};
 
 /// A hook's answer.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -127,6 +132,45 @@ pub enum HookId {
     DropItem,
     /// `player.pickup_item`: `PlayerAttemptPickupItemEvent` / `EntityPickupItemEvent`.
     PickupItem,
+    // M11a (design §4).
+    /// `entity.spawn`: `CreatureSpawnEvent`.
+    EntitySpawn,
+    /// `entity.target`: `EntityTargetLivingEntityEvent`.
+    EntityTarget,
+    /// `entity.death`: `EntityDeathEvent` (non-player).
+    EntityDeath,
+    /// `entity.breed`: `EntityBreedEvent`.
+    EntityBreed,
+    /// `entity.enter_love_mode`: `EntityEnterLoveModeEvent`.
+    EnterLoveMode,
+    /// `player.toggle_age_lock`: `PlayerToggleEntityAgeLockEvent`.
+    ToggleAgeLock,
+    /// `entity.transform`: `EntityTransformEvent`.
+    EntityTransform,
+    /// `entity.combust`: `EntityCombustEvent` / `EntityCombustByEntityEvent`.
+    EntityCombust,
+    /// `entity.drop_item`: `EntityDropItemEvent`.
+    EntityDropItem,
+    /// `entity.pickup_item`: `EntityPickupItemEvent` (mobs).
+    EntityPickupItem,
+    /// `entity.break_door`: `EntityBreakDoorEvent`.
+    EntityBreakDoor,
+    /// `entity.interact`: `EntityInteractEvent`.
+    EntityInteract,
+    /// `entity.shoot_bow`: `EntityShootBowEvent`.
+    EntityShootBow,
+    /// `projectile.launch`: `ProjectileLaunchEvent`.
+    ProjectileLaunch,
+    /// `entity.pathfind`: `EntityPathfindEvent`.
+    EntityPathfind,
+    /// `entity.jump`: `EntityJumpEvent`.
+    EntityJump,
+    /// `player.interact_entity`: `PlayerInteractEntityEvent`.
+    InteractEntity,
+    /// `player.bucket_fill`: `PlayerBucketFillEvent`.
+    BucketFill,
+    /// `player.egg_throw`: `PlayerEggThrowEvent`.
+    EggThrow,
 }
 
 impl HookId {
@@ -145,6 +189,25 @@ impl HookId {
             Self::Death => "player.death",
             Self::DropItem => "player.drop_item",
             Self::PickupItem => "player.pickup_item",
+            Self::EntitySpawn => "entity.spawn",
+            Self::EntityTarget => "entity.target",
+            Self::EntityDeath => "entity.death",
+            Self::EntityBreed => "entity.breed",
+            Self::EnterLoveMode => "entity.enter_love_mode",
+            Self::ToggleAgeLock => "player.toggle_age_lock",
+            Self::EntityTransform => "entity.transform",
+            Self::EntityCombust => "entity.combust",
+            Self::EntityDropItem => "entity.drop_item",
+            Self::EntityPickupItem => "entity.pickup_item",
+            Self::EntityBreakDoor => "entity.break_door",
+            Self::EntityInteract => "entity.interact",
+            Self::EntityShootBow => "entity.shoot_bow",
+            Self::ProjectileLaunch => "projectile.launch",
+            Self::EntityPathfind => "entity.pathfind",
+            Self::EntityJump => "entity.jump",
+            Self::InteractEntity => "player.interact_entity",
+            Self::BucketFill => "player.bucket_fill",
+            Self::EggThrow => "player.egg_throw",
         }
     }
 }
@@ -319,6 +382,338 @@ pub struct PickupItem {
     pub item: ItemRef,
 }
 
+// =============================================================================================
+// M11a: mobs (design §4)
+// =============================================================================================
+
+/// Why a mob was spawned (Paper's `CreatureSpawnEvent.SpawnReason`, the reasons M11a uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpawnReason {
+    /// `NATURAL`.
+    Natural,
+    /// `CHUNK_GEN`.
+    ChunkGen,
+    /// `SPAWNER`.
+    Spawner,
+    /// `SPAWNER_EGG`.
+    SpawnerEgg,
+    /// `DISPENSE_EGG`.
+    DispenseEgg,
+    /// `EGG` (a thrown egg's chicks).
+    Egg,
+    /// `BREEDING`.
+    Breeding,
+    /// `REINFORCEMENTS`.
+    Reinforcements,
+    /// `MOUNT` (jockeys).
+    Mount,
+    /// `DROWNED` (a conversion).
+    Drowned,
+    /// `FROZEN` (a conversion).
+    Frozen,
+    /// `COMMAND`.
+    Command,
+    /// `DEFAULT`.
+    Default,
+}
+
+/// Why a mob's target changes (Paper's `EntityTargetEvent.TargetReason`, the reasons M11a
+/// uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetReason {
+    /// `CLOSEST_PLAYER`.
+    ClosestPlayer,
+    /// `CLOSEST_ENTITY`.
+    ClosestEntity,
+    /// `TARGET_ATTACKED_ENTITY`.
+    TargetAttackedEntity,
+    /// `TARGET_ATTACKED_NEARBY_ENTITY`.
+    TargetAttackedNearbyEntity,
+    /// `REINFORCEMENT_TARGET`.
+    ReinforcementTarget,
+    /// `TEMPT`.
+    Tempt,
+    /// `FOLLOW_LEADER`.
+    FollowLeader,
+    /// `FORGOT_TARGET`.
+    ForgotTarget,
+    /// `TARGET_DIED`.
+    TargetDied,
+    /// `TARGET_INVALID`.
+    TargetInvalid,
+    /// `UNKNOWN`.
+    Unknown,
+}
+
+/// Why an entity turns into another (Paper's `EntityTransformEvent.TransformReason`, the
+/// reasons M11a uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransformReason {
+    /// `CURED`.
+    Cured,
+    /// `FROZEN`.
+    Frozen,
+    /// `INFECTION`.
+    Infection,
+    /// `DROWNED` (a husk to a zombie, a zombie to a drowned).
+    Drowned,
+    /// `UNKNOWN`.
+    Unknown,
+}
+
+/// `entity.spawn`: a mob is about to be added to the level (after `finalizeSpawn`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntitySpawn {
+    /// The new entity's id.
+    pub entity: i32,
+    /// Its type, e.g. `minecraft:zombie`.
+    pub entity_type: &'static str,
+    /// Where.
+    pub pos: Vec3,
+    /// Why.
+    pub reason: SpawnReason,
+}
+
+/// `entity.target`: a mob's target is about to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityTarget {
+    /// The mob.
+    pub entity: i32,
+    /// The new target, `None` to forget it.
+    pub target: Option<EntityRef>,
+    /// Why.
+    pub reason: TargetReason,
+}
+
+/// `entity.death`: a mob died (non-player); its drops and experience are captured and
+/// nothing is spawned yet (design D7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityDeath {
+    /// The mob.
+    pub entity: i32,
+    /// Its type.
+    pub entity_type: &'static str,
+    /// The killing damage type.
+    pub cause: String,
+    /// The experience to drop.
+    pub experience: i32,
+    /// The captured drops, in drop order.
+    pub drops: Vec<ItemRef>,
+}
+
+/// What an `entity.death` hook may change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityDeathChange {
+    /// The experience to drop.
+    pub experience: i32,
+    /// Per captured drop, whether it stays in the list.
+    pub keep: Vec<bool>,
+    /// Whether the death sound plays.
+    pub play_sound: bool,
+}
+
+/// `entity.breed`: two animals made a child; the child is not added yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityBreed {
+    /// The mother (this animal).
+    pub mother: i32,
+    /// The father (the partner).
+    pub father: i32,
+    /// The child's entity id.
+    pub child: i32,
+    /// The player who fed them, if any.
+    pub breeder: Option<EntityRef>,
+    /// The experience to drop.
+    pub experience: i32,
+}
+
+/// `entity.enter_love_mode`: an animal is about to fall in love.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnterLoveMode {
+    /// The animal.
+    pub entity: i32,
+    /// The player who fed it, if any.
+    pub cause: Option<EntityRef>,
+    /// The love ticks.
+    pub ticks: i32,
+}
+
+/// `player.toggle_age_lock`: a player is about to lock or unlock an animal's age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToggleAgeLock {
+    /// The player.
+    pub player: PlayerRef,
+    /// The animal.
+    pub entity: i32,
+    /// Whether the age becomes locked.
+    pub lock: bool,
+}
+
+/// `entity.transform`: an entity is about to turn into another type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityTransform {
+    /// The converting entity.
+    pub from: i32,
+    /// The type it turns into.
+    pub to_type: &'static str,
+    /// Why.
+    pub reason: TransformReason,
+}
+
+/// `entity.combust`: an entity is about to be set on fire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityCombust {
+    /// The entity.
+    pub entity: EntityRef,
+    /// The entity that set it on fire (`EntityCombustByEntityEvent`), if any.
+    pub combuster: Option<EntityRef>,
+    /// The fire duration in seconds.
+    pub seconds: f32,
+}
+
+/// `entity.drop_item`: a mob drops an item (an egg, a scute, a swapped-out pickup); the item
+/// entity is not in the level yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityDropItem {
+    /// The mob.
+    pub entity: i32,
+    /// The item entity's id.
+    pub item_entity: i32,
+    /// The stack.
+    pub item: ItemRef,
+}
+
+/// `entity.pickup_item`: a mob is about to pick up an item entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityPickupItem {
+    /// The mob.
+    pub entity: i32,
+    /// The item entity.
+    pub item_entity: i32,
+    /// The entity's stack.
+    pub item: ItemRef,
+    /// The count left on the ground.
+    pub remaining: i32,
+}
+
+/// `entity.break_door`: a mob is about to break a door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityBreakDoor {
+    /// The mob.
+    pub entity: i32,
+    /// The door.
+    pub pos: BlockPos,
+    /// Its state.
+    pub state: u16,
+}
+
+/// `entity.interact`: a mob is about to physically interact with a block (a turtle egg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityInteract {
+    /// The mob.
+    pub entity: i32,
+    /// The block.
+    pub pos: BlockPos,
+    /// Its state.
+    pub state: u16,
+}
+
+/// `entity.shoot_bow`: a mob shoots a bow; the arrow is not in the level yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityShootBow {
+    /// The shooter.
+    pub entity: i32,
+    /// The arrow's entity id.
+    pub projectile: i32,
+    /// The bow.
+    pub bow: Option<ItemRef>,
+    /// The draw force.
+    pub force: f32,
+}
+
+/// `projectile.launch`: a projectile is about to enter the level (mob shots in M11a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectileLaunch {
+    /// The projectile.
+    pub projectile: i32,
+    /// Its type.
+    pub projectile_type: &'static str,
+    /// The shooter, if any.
+    pub shooter: Option<EntityRef>,
+}
+
+/// `entity.pathfind`: a mob is about to compute a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityPathfind {
+    /// The mob.
+    pub entity: i32,
+    /// The target entity, when it paths to one.
+    pub target: Option<EntityRef>,
+    /// The target position.
+    pub pos: BlockPos,
+}
+
+/// `entity.jump`: a mob is about to jump from the ground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityJump {
+    /// The mob.
+    pub entity: i32,
+}
+
+/// `player.interact_entity`: a player uses a hand on an entity, before anything runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InteractEntity {
+    /// The player.
+    pub player: PlayerRef,
+    /// The entity.
+    pub entity: EntityRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `player.bucket_fill`: a player fills a bucket (from an entity when milking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BucketFill {
+    /// The player.
+    pub player: PlayerRef,
+    /// The entity milked, if any.
+    pub entity: Option<EntityRef>,
+    /// The block filled from, if any.
+    pub pos: Option<BlockPos>,
+    /// The empty bucket.
+    pub bucket: ItemRef,
+    /// The filled result.
+    pub result: ItemRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `player.egg_throw`: a thrown egg hit something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EggThrow {
+    /// The thrower.
+    pub player: PlayerRef,
+    /// The egg entity.
+    pub egg: i32,
+    /// Whether chicks hatch.
+    pub hatching: bool,
+    /// How many hatch.
+    pub count: i32,
+    /// The type that hatches.
+    pub entity_type: &'static str,
+}
+
+/// What a `player.egg_throw` hook may change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HatchChange {
+    /// Whether chicks hatch.
+    pub hatching: bool,
+    /// How many hatch.
+    pub count: i32,
+    /// The type that hatches.
+    pub entity_type: &'static str,
+}
+
 /// A post-event: what happened, delivered after the fact to [`GameHooks::observe`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Observed {
@@ -398,6 +793,79 @@ pub enum Observed {
         player: PlayerRef,
         /// The channel.
         channel: String,
+    },
+    // M11a (design §4).
+    /// A mob entered the level.
+    EntitySpawned {
+        /// The mob.
+        entity: i32,
+        /// Its type.
+        entity_type: &'static str,
+        /// Why.
+        reason: SpawnReason,
+    },
+    /// A mob's target changed.
+    TargetChanged {
+        /// The mob.
+        entity: i32,
+        /// The new target.
+        target: Option<EntityRef>,
+        /// Why.
+        reason: TargetReason,
+    },
+    /// A mob died.
+    EntityDied {
+        /// The mob.
+        entity: i32,
+        /// Its type.
+        entity_type: &'static str,
+        /// The killing damage type.
+        cause: String,
+    },
+    /// Two animals made a child.
+    Bred {
+        /// The mother.
+        mother: i32,
+        /// The father.
+        father: i32,
+        /// The child.
+        child: i32,
+        /// The player who fed them, if any.
+        breeder: Option<EntityRef>,
+    },
+    /// An entity turned into another.
+    Transformed {
+        /// The old entity.
+        from: i32,
+        /// The new entity.
+        to: i32,
+        /// Why.
+        reason: TransformReason,
+    },
+    /// A mob dropped an item.
+    ItemDroppedByEntity {
+        /// The mob.
+        entity: i32,
+        /// The new item entity.
+        item_entity: i32,
+        /// The stack.
+        item: ItemRef,
+    },
+    /// A mob picked up (part of) an item entity.
+    ItemPickedUpByEntity {
+        /// The mob.
+        entity: i32,
+        /// The item entity.
+        item_entity: i32,
+        /// The stack before the pickup.
+        item: ItemRef,
+    },
+    /// A mob left the level (Paper's `EntityRemoveEvent`; no hook).
+    EntityRemoved {
+        /// The mob.
+        entity: i32,
+        /// Why.
+        cause: RemovalReason,
     },
 }
 
@@ -505,6 +973,141 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `player.pickup_item` (cancellable): [`Decision::Cancel`] leaves the item where it is.
     /// [`Decision::Modify`] is ignored.
     fn pickup_item(&self, scope: Scope, event: &PickupItem) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11a (design §4): mobs. The owner package of each hook wires its call.
+
+    /// `entity.spawn` (cancellable): [`Decision::Cancel`] discards the entity and its
+    /// passengers before they are added. [`Decision::Modify`] is ignored.
+    fn entity_spawn(&self, scope: Scope, event: &EntitySpawn) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.target` (cancellable): [`Decision::Cancel`] keeps the target unchanged;
+    /// [`Decision::Modify`] sets another target (validated again).
+    fn entity_target(&self, scope: Scope, event: &EntityTarget) -> Decision<Option<EntityRef>> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.death` (cancellable): [`Decision::Cancel`] keeps the mob alive at full health
+    /// with nothing dropped; [`Decision::Modify`] changes the experience, the drops kept and
+    /// the death sound.
+    fn entity_death(&self, scope: Scope, event: &EntityDeath) -> Decision<EntityDeathChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.breed` (cancellable): [`Decision::Cancel`] resets the love and spawns no child
+    /// (its draws stay); [`Decision::Modify`] changes the experience.
+    fn entity_breed(&self, scope: Scope, event: &EntityBreed) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.enter_love_mode` (cancellable): [`Decision::Cancel`] leaves the animal out of
+    /// love (the food is already used); [`Decision::Modify`] changes the love ticks.
+    fn enter_love_mode(&self, scope: Scope, event: &EnterLoveMode) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.toggle_age_lock` (cancellable): [`Decision::Cancel`] changes nothing.
+    /// [`Decision::Modify`] is ignored.
+    fn toggle_age_lock(&self, scope: Scope, event: &ToggleAgeLock) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.transform` (cancellable): [`Decision::Cancel`] skips the conversion and resets
+    /// its timer. [`Decision::Modify`] is ignored.
+    fn entity_transform(&self, scope: Scope, event: &EntityTransform) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.combust` (cancellable): [`Decision::Cancel`] sets no fire;
+    /// [`Decision::Modify`] changes the seconds.
+    fn entity_combust(&self, scope: Scope, event: &EntityCombust) -> Decision<f32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.drop_item` (cancellable): [`Decision::Cancel`] does not add the item.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_drop_item(&self, scope: Scope, event: &EntityDropItem) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.pickup_item` (cancellable): [`Decision::Cancel`] leaves the item where it is.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_pickup_item(&self, scope: Scope, event: &EntityPickupItem) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.break_door` (cancellable): [`Decision::Cancel`] keeps the door and restarts
+    /// the goal. [`Decision::Modify`] is ignored.
+    fn entity_break_door(&self, scope: Scope, event: &EntityBreakDoor) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.interact` (cancellable): [`Decision::Cancel`] skips the interaction (retried
+    /// next tick). [`Decision::Modify`] is ignored.
+    fn entity_interact(&self, scope: Scope, event: &EntityInteract) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.shoot_bow` (cancellable): [`Decision::Cancel`] discards the arrow with no
+    /// sound. [`Decision::Modify`] is ignored.
+    fn entity_shoot_bow(&self, scope: Scope, event: &EntityShootBow) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `projectile.launch` (cancellable): [`Decision::Cancel`] removes the projectile.
+    /// [`Decision::Modify`] is ignored.
+    fn projectile_launch(&self, scope: Scope, event: &ProjectileLaunch) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.pathfind` (cancellable): [`Decision::Cancel`] drops that target.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_pathfind(&self, scope: Scope, event: &EntityPathfind) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.jump` (cancellable): [`Decision::Cancel`] clears the jump.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_jump(&self, scope: Scope, event: &EntityJump) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.interact_entity` (cancellable): [`Decision::Cancel`] skips the use; the
+    /// entity's metadata, equipment and leash are resent. [`Decision::Modify`] is ignored.
+    fn interact_entity(&self, scope: Scope, event: &InteractEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.bucket_fill` (cancellable): [`Decision::Cancel`] keeps the empty bucket and
+    /// resends the inventory. [`Decision::Modify`] is ignored.
+    fn bucket_fill(&self, scope: Scope, event: &BucketFill) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.egg_throw` (not cancellable): [`Decision::Modify`] changes the hatching.
+    fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
         let _ = (scope, event);
         Decision::Allow
     }

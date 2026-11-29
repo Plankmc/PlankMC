@@ -43,9 +43,16 @@
 //! M10b (design B9, B21, B34) adds [`Rules::ender_pearls_vanish_on_death`], the crossbows'
 //! shared sound flags ([`WorldContext::crossbow_sounds`]) and the domain tests' player port
 //! ([`memory::MemoryPlayers`]).
+//!
+//! M11a (design §2) adds the mobs' level state: the path type cache
+//! ([`WorldContext::path_cache`]), the entity loot sequences ([`WorldContext::loot_sequences`]),
+//! the brains' shuffle random ([`WorldContext::shuffle_random`]), the mob tick's scratch
+//! ([`WorldContext::mob_tick`]), local [`difficulty`], and the facts mobs read in [`Rules`],
+//! [`Environment`] and [`PlayerFacts`].
 
 pub mod be_tickers;
 pub mod block_events;
+pub mod difficulty;
 pub mod events;
 pub mod explosion;
 pub mod features;
@@ -73,7 +80,7 @@ use crate::block_entity::BlockEntityStore;
 use crate::blocks::{self, BlockBehaviour};
 use crate::entity::EntityIds;
 use crate::entity::store::EntityStore;
-use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::loot::random::{LegacyRandom, RandomSequences, RandomSource};
 use crate::redstone::RedstoneState;
 use crate::util::java_random::JavaRandom;
 use be_tickers::BlockEntityTickers;
@@ -189,6 +196,18 @@ pub struct WorldContext {
     /// The plugin hooks (ADR 0022): [`crate::hooks::NoHooks`] until the application installs
     /// the host. Shared by every level.
     pub hooks: std::sync::Arc<dyn crate::hooks::GameHooks>,
+    // M11a (design §2).
+    /// The path type cache of the level's pathfinding (PF): invalidated by block changes.
+    pub path_cache: crate::entity::ai::path::cache::PathTypeCache,
+    /// The entity loot tables' random sequences (design D6), seeded with the world seed by
+    /// the application.
+    pub loot_sequences: RandomSequences,
+    /// The brains' shuffle random (design D14: every `ShufflingList` draws from it). Seeded
+    /// after [`WorldContext::entity_random`], so the earlier seeds stay as they were.
+    pub shuffle_random: JavaRandom,
+    /// What the tick of one mob keeps aside (the detached mob, its pending block updates, the
+    /// reusable path node arena; design §3.1).
+    pub mob_tick: crate::entity::mob::MobTickScratch,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -238,6 +257,11 @@ impl WorldContext {
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
             hooks: std::sync::Arc::new(crate::hooks::NoHooks),
+            path_cache: crate::entity::ai::path::cache::PathTypeCache::default(),
+            loot_sequences: RandomSequences::new(0),
+            // Drawn after the entity random, so the earlier seeds stay as they were.
+            shuffle_random: JavaRandom::new(seeder.next_long()),
+            mob_tick: crate::entity::mob::MobTickScratch::default(),
         }
     }
 
@@ -319,6 +343,9 @@ pub struct Rules {
     // M10b (design B21).
     /// `ender_pearls_vanish_on_death` (default on): a dead player's pearls vanish.
     pub ender_pearls_vanish_on_death: bool,
+    // M11a (design §2).
+    /// `universal_anger` (default off).
+    pub universal_anger: bool,
 }
 
 impl Default for Rules {
@@ -351,6 +378,7 @@ impl Default for Rules {
             max_entity_cramming: 24,
             mob_drops: true,
             ender_pearls_vanish_on_death: true,
+            universal_anger: false,
         }
     }
 }
@@ -403,6 +431,13 @@ pub struct Environment {
     pub thunder_level: f32,
     /// The difficulty id (0 peaceful, 1 easy, 2 normal, 3 hard).
     pub difficulty: i32,
+    // M11a (design D9, D10).
+    /// The level's day time (`getDayTime`; local difficulty).
+    pub day_time: i64,
+    /// The moon brightness (`getMoonBrightness`; local difficulty).
+    pub moon_brightness: f32,
+    /// `gameplay/monsters_burn`: monsters of `#minecraft:burn_in_daylight` burn in daylight.
+    pub monsters_burn: bool,
 }
 
 impl Default for Environment {
@@ -424,6 +459,9 @@ impl Default for Environment {
             rain_level: 0.0,
             thunder_level: 0.0,
             difficulty: 1,
+            day_time: 0,
+            moon_brightness: 0.0,
+            monsters_burn: false,
         }
     }
 }
@@ -457,6 +495,15 @@ pub struct PlayerFacts {
     pub spectator: bool,
     /// On the ground (the last accepted move).
     pub on_ground: bool,
+    // M11a (design §2): what mobs read about players.
+    /// Sprinting.
+    pub sprinting: bool,
+    /// Invisible (the invisibility effect).
+    pub invisible: bool,
+    /// The item ids in the main hand and the off hand.
+    pub hands: [plank_items::ItemId; 2],
+    /// The item id in the head slot.
+    pub head: plank_items::ItemId,
 }
 
 impl PlayerFacts {
@@ -481,6 +528,10 @@ impl PlayerFacts {
             creative_flying: false,
             spectator: false,
             on_ground: true,
+            sprinting: false,
+            invisible: false,
+            hands: [plank_items::ItemId::AIR; 2],
+            head: plank_items::ItemId::AIR,
         }
     }
 }
@@ -643,6 +694,8 @@ pub fn set_block(
     let old = write.old;
     if flags.contains(UpdateFlags::CLIENTS) {
         world.block_changed(pos);
+        // M11a: `PathNavigation` hears the change (Paper's `update-pathfinding-on-block-update`).
+        crate::entity::ai::navigation::on_block_updated(world, pos, old, state);
     }
     if flags.contains(UpdateFlags::NEIGHBORS) {
         notify_neighbors(world, pos, old, state);

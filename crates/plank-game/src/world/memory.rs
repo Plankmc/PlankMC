@@ -24,6 +24,9 @@
 //! no block light ([`super::light`]); [`MemoryWorld::light_all`] lights every chunk with M8's
 //! engine, and the setters write single levels. The environment, the biome of new chunks and
 //! the sea level are set by the test too.
+//!
+//! M11a (design §2): [`MemoryWorld::add_mob`] creates and adds a mob, and
+//! [`MemoryWorld::seed_randoms`] seeds the level's three randoms.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -218,6 +221,24 @@ impl MemoryWorld {
         self.ports
             .get_mut(id)
             .map_or_else(Vec::new, |player| player.events.take())
+    }
+
+    /// Creates a mob of type `type_name` (e.g. `minecraft:zombie`) at `pos` with its
+    /// constructor (M11a design §2: `mob::spawn::create`) and adds it
+    /// (`add_fresh_entity`); returns its entity id. Panics on an unknown type.
+    pub fn add_mob(&mut self, type_name: &str, pos: Vec3) -> i32 {
+        let type_id = crate::entity::types::type_id(type_name)
+            .unwrap_or_else(|| panic!("unknown entity type {type_name}"));
+        let entity = crate::entity::mob::spawn::create(self, type_id, pos);
+        crate::entity::add_fresh_entity(self, entity)
+    }
+
+    /// Seeds the level's three randoms (M11a design D5): the entity random `E`, the level
+    /// random `L` and the brains' shuffle random `G`.
+    pub fn seed_randoms(&mut self, entity: i64, level: i64, shuffle: i64) {
+        self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
+        self.context.random = crate::loot::random::LegacyRandom::new(level);
+        self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
     }
 
     /// The players of the port (M10b B9).

@@ -269,6 +269,7 @@ fn rules(rules: &GameRules) -> Rules {
         max_entity_cramming: int("max_entity_cramming", defaults.max_entity_cramming),
         mob_drops: rules.get_bool("mob_drops"),
         ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
+        universal_anger: rules.get_bool("universal_anger"),
     }
 }
 
@@ -526,6 +527,11 @@ fn player_snapshot(
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.on_ground(),
+                // M11a: TK fills the real values.
+                sprinting: false,
+                invisible: false,
+                hands: [plank_items::ItemId::AIR; 2],
+                head: plank_items::ItemId::AIR,
             }
         })
         .collect()
