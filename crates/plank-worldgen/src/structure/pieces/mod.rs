@@ -9,6 +9,7 @@ use crate::structure::{StructureError, StructureGenerator, StructureType};
 
 pub mod buried_treasure;
 pub mod end_city;
+pub mod fortress;
 pub mod igloo;
 pub mod mansion;
 pub mod mineshaft;
@@ -39,6 +40,7 @@ pub(crate) fn generator(
         StructureType::OceanRuin => ocean_ruin::generator(kind, config),
         StructureType::RuinedPortal => ruined_portal::generator(kind, config),
         StructureType::EndCity => end_city::generator(kind, config),
-        StructureType::Jigsaw | StructureType::Fortress | StructureType::NetherFossil => Ok(None),
+        StructureType::Fortress => fortress::generator(kind, config),
+        StructureType::Jigsaw | StructureType::NetherFossil => Ok(None),
     }
 }

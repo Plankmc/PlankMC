@@ -378,11 +378,13 @@ mod tests {
     #[test]
     fn deferred_structures_stay_in_the_registry_without_generator() {
         let registry = StructureRegistry::builtin().unwrap();
-        for id in ["minecraft:fortress", "minecraft:bastion_remnant"] {
+        for id in ["minecraft:bastion_remnant"] {
             assert!(registry.structure(id).unwrap().generator.is_none());
             assert!(registry.gaps().iter().any(|gap| gap.starts_with(id)));
         }
         let end_city = registry.structure("minecraft:end_city").unwrap();
         assert!(end_city.generator.is_some());
+        let fortress = registry.structure("minecraft:fortress").unwrap();
+        assert!(fortress.generator.is_some());
     }
 }
