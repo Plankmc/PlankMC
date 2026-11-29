@@ -58,6 +58,10 @@ const CROUCHING_HEIGHT: f64 = 1.5;
 const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 /// Eye height of a crouching player (1.27f widened).
 const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
+/// Height of a swimming, crawling, gliding or spinning player's box (0.6f widened).
+const LOW_HEIGHT: f64 = 0.6_f32 as f64;
+/// Eye height of a swimming, crawling, gliding or spinning player (0.4f widened).
+const LOW_EYE_HEIGHT: f64 = 0.4_f32 as f64;
 
 /// What block changes leave behind between ticks: one per level (`game::levels`).
 #[derive(Debug)]
@@ -495,7 +499,9 @@ fn player_snapshot(
         .map(|(connection, player)| {
             let feet = player.pos();
             let crouching = tracking.is_crouching(connection);
-            let (height, eye) = if crouching {
+            let (height, eye) = if player.in_low_pose() {
+                (LOW_HEIGHT, LOW_EYE_HEIGHT)
+            } else if crouching {
                 (CROUCHING_HEIGHT, CROUCHING_EYE_HEIGHT)
             } else {
                 (PLAYER_HEIGHT, STANDING_EYE_HEIGHT)

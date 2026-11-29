@@ -795,7 +795,9 @@ fn entity_phase_marks_wait_for_the_travel() {
     }
     rig.player().movement.travel_on_ground = Some(true);
     let before = motions(&rig).len();
-    rig.state.tracking.tick(&mut rig.state.players);
+    rig.state
+        .tracking
+        .tick(&mut rig.state.players, &rig.state.world.chunks);
     assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
     assert_eq!(
         rig.state.players[&1]
@@ -823,6 +825,170 @@ fn entity_phase_marks_wait_for_the_travel() {
     let sent = motions(&rig);
     assert_eq!(sent.len(), before + 1);
     assert!((sent.last().unwrap().velocity.0.x - 0.4).abs() < 1e-3);
-    rig.state.tracking.tick(&mut rig.state.players);
+    rig.state
+        .tracking
+        .tick(&mut rig.state.players, &rig.state.world.chunks);
     assert_eq!(motions(&rig).len(), before + 1);
+}
+
+/// The overhead blocks of the swimming test: each lies on the water surface and is thin enough
+/// for the 0.6-tall swimming box to pass under it, but not the 1.8-tall standing one.
+fn thin_blocks() -> Vec<(&'static str, u16)> {
+    use plank_game::blocks::families::state::with_int;
+    let default = |name| plank_data::blocks::default_state(name).unwrap();
+    vec![
+        ("lily pad", default("minecraft:lily_pad")),
+        ("bottom slab", default("minecraft:smooth_stone_slab")),
+        ("carpet", default("minecraft:white_carpet")),
+        ("closed bottom trapdoor", default("minecraft:oak_trapdoor")),
+        (
+            "snow, two layers",
+            with_int(default("minecraft:snow"), "layers", 2),
+        ),
+    ]
+}
+
+/// Sends `START_SPRINTING` (`true`) or `STOP_SPRINTING`.
+fn sprint(rig: &mut Rig, on: bool) {
+    let entity_id = rig.player().entity_id();
+    let action = if on {
+        play::player_command_action::START_SPRINTING
+    } else {
+        play::player_command_action::STOP_SPRINTING
+    };
+    rig.send(play::Serverbound::PlayerCommand(play::PlayerCommand {
+        entity_id: VarInt(entity_id),
+        action: VarInt(action),
+        data: VarInt(0),
+    }));
+}
+
+#[test]
+fn sprint_swimming_under_thin_blocks_is_not_corrected() {
+    // A pool three blocks deep (water from y −63 to −61, surface at about −60.11) with one thin
+    // block on the surface over x +3 to +7: a sprint-swimming player (0.6 tall) rises to just
+    // below the surface and swims under the blocks. With the standing box the blocks stopped
+    // the server's move ("moved wrongly") and every move was corrected.
+    for (label, overhead) in thin_blocks() {
+        let mut rig = Rig::new();
+        let (sx, sz) = (rig.spawn.x.floor() as i32, rig.spawn.z.floor() as i32);
+        for x in sx - 1..=sx + 9 {
+            for z in sz - 1..=sz + 1 {
+                for y in -63..=-61 {
+                    rig.set_block(BlockPos::new(x, y, z), "minecraft:water");
+                }
+            }
+            if (sx + 3..=sx + 7).contains(&x) {
+                rig.set_state(BlockPos::new(x, -60, sz), overhead);
+            }
+        }
+        rig.move_to(rig.offset(0.0, -2.5, 0.0), 0);
+        sprint(&mut rig, true);
+        rig.ticks(3);
+        assert!(rig.player().is_swimming(), "{label}: swimming");
+        assert_eq!(rig.player().pose(), physics::Pose::Swimming, "{label}");
+        // Up to 0.05 below the block's bottom (the box is 0.6 tall).
+        let top = -60.65 - rig.spawn.y;
+        for step in 1..=10 {
+            rig.move_to(
+                rig.offset(0.0, -2.5 + (top + 2.5) * f64::from(step) / 10.0, 0.0),
+                0,
+            );
+            rig.tick();
+        }
+        let mut last = rig.pos();
+        for step in 1..=35 {
+            last = rig.offset(0.2 * f64::from(step), top, 0.0);
+            rig.move_to(last, 0);
+            rig.tick();
+        }
+        assert_eq!(rig.positions().len(), 1, "{label}: no correction");
+        assert_eq!(rig.pos(), last, "{label}");
+        assert_eq!(rig.player().pose(), physics::Pose::Swimming, "{label}");
+        // Without sprinting the swim ends, but the standing box does not fit under the block:
+        // the player crawls (still the swimming pose).
+        sprint(&mut rig, false);
+        rig.ticks(2);
+        assert!(!rig.player().is_swimming(), "{label}: stopped");
+        assert_eq!(
+            rig.player().pose(),
+            physics::Pose::Swimming,
+            "{label}: crawling"
+        );
+    }
+}
+
+#[test]
+fn crawling_and_crouching_under_low_ceilings_are_not_corrected() {
+    // A ceiling over x +2 to +8 whose bottom is 1 block above the floor (stone, a bottom slab,
+    // a closed bottom trapdoor: only the swimming pose fits, the player crawls) or 1.5 blocks
+    // (a top slab: the crouching pose fits). The player is teleported under it and walks.
+    let top_slab = plank_game::blocks::families::state::with(
+        plank_data::blocks::default_state("minecraft:smooth_stone_slab").unwrap(),
+        "type",
+        "top",
+    );
+    let default = |name| plank_data::blocks::default_state(name).unwrap();
+    for (label, ceiling, pose) in [
+        ("stone", default("minecraft:stone"), physics::Pose::Swimming),
+        (
+            "bottom slab",
+            default("minecraft:smooth_stone_slab"),
+            physics::Pose::Swimming,
+        ),
+        (
+            "closed bottom trapdoor",
+            default("minecraft:oak_trapdoor"),
+            physics::Pose::Swimming,
+        ),
+        ("top slab", top_slab, physics::Pose::Crouching),
+    ] {
+        let mut rig = Rig::new();
+        let (sx, sz) = (rig.spawn.x.floor() as i32, rig.spawn.z.floor() as i32);
+        for x in sx + 2..=sx + 8 {
+            rig.set_state(BlockPos::new(x, -59, sz), ceiling);
+        }
+        let under = rig.offset(5.0, 0.0, 0.0);
+        rig.player().teleport_to(under, 0.0, 0.0);
+        rig.send(play::Serverbound::AcceptTeleportation(
+            AcceptTeleportation {
+                teleport_id: VarInt(2),
+                x: under.x,
+                y: under.y,
+                z: under.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        ));
+        rig.ticks(2);
+        assert_eq!(rig.player().pose(), pose, "{label}");
+        let mut last = under;
+        for step in (1..=30).chain((1..=30).rev()) {
+            last = rig.offset(3.5 + 0.1 * f64::from(step), 0.0, 0.0);
+            rig.move_to(last, play::move_flags::ON_GROUND);
+            rig.tick();
+        }
+        assert_eq!(rig.positions().len(), 2, "{label}: only the teleport");
+        assert_eq!(rig.pos(), last, "{label}");
+        assert_eq!(rig.player().pose(), pose, "{label}");
+        assert!(rig.online(), "{label}");
+    }
+}
+
+#[test]
+fn lily_pad_collision_is_a_thin_plate() {
+    // Vanilla's lily pad: x and z from 1/16 to 15/16, y from 0 to 1.5/16.
+    let state = plank_data::blocks::default_state("minecraft:lily_pad").unwrap();
+    let shape = plank_game::entity::physics::shapes::default_collision_shape(state);
+    assert_eq!(
+        shape,
+        [[
+            1.0 / 16.0,
+            0.0,
+            1.0 / 16.0,
+            15.0 / 16.0,
+            1.5 / 16.0,
+            15.0 / 16.0
+        ]]
+    );
 }

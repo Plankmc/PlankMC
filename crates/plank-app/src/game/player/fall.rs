@@ -88,6 +88,7 @@ impl ServerState {
         };
         let entity_id = player.entity_id();
         let flying = player.is_flying();
+        let swimming = player.is_swimming();
         let invulnerable = player.abilities.invulnerable;
         let (eyes_in_water, in_water) = {
             let mut world = self.level_blocks();
@@ -104,7 +105,7 @@ impl ServerState {
         let mut exhaustion = tick::movement_exhaustion(
             delta,
             MoveKind {
-                swimming: false,
+                swimming,
                 eyes_in_water,
                 in_water,
                 on_ground,

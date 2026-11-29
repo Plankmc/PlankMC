@@ -23,9 +23,10 @@
 //! `ServerEntity.sendChanges` with linear paths, the motion first, and Paper patch 0031) and
 //! [`Tracking::remove_entity`] when it leaves.
 //!
-//! Then each player's entity tick runs (vanilla runs it after the tracker): the head yaw
-//! follows the yaw (`Player.aiStep`), the pose follows the shift key (`updatePlayerPose`), the
-//! arm swing advances, and a player's first tick ends.
+//! Then each player's entity tick runs (vanilla runs it after the tracker): the swimming flag
+//! follows sprinting in water (`updateSwimming`), the head yaw follows the yaw
+//! (`Player.aiStep`), the pose follows swimming, gliding, the spin and the shift key where it
+//! fits the blocks (`updatePlayerPose`), the arm swing advances, and a player's first tick ends.
 //!
 //! # Locator bar
 //!
@@ -389,7 +390,11 @@ impl Tracking {
     }
 
     /// One tracker tick for every player, then their entity ticks (see the module docs).
-    pub(super) fn tick(&mut self, players: &mut FxHashMap<ConnectionId, Player>) {
+    pub(super) fn tick(
+        &mut self,
+        players: &mut FxHashMap<ConnectionId, Player>,
+        chunks: &crate::game::chunks::ChunkManager,
+    ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
             .iter()
@@ -401,11 +406,11 @@ impl Tracking {
         for &(_, connection) in &order {
             self.sync_client_options(connection, players);
             self.update_viewers(connection, &order, players);
-            self.end_spin_pose(connection, players);
+            self.end_spin_pose(connection, players, chunks);
             self.send_changes(connection, players);
         }
         for &(_, connection) in &order {
-            self.entity_tick(connection, players);
+            self.entity_tick(connection, players, chunks);
         }
     }
 }

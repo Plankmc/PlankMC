@@ -32,12 +32,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use plank_data::blocks;
 use plank_data::shapes::Aabb;
 use plank_game::entity::EntityRef;
+use plank_game::entity::physics::fluid;
 use plank_game::entity::physics::shapes::CollisionContext;
-use plank_game::world::PlayerFacts;
+use plank_game::fluids::state::fluid_state;
+use plank_game::world::{BlockWorld, PlayerFacts};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
-use plank_types::{ChunkPos, GameMode, TextComponent, Vec3};
+use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, Vec3};
 use tracing::{debug, warn};
 
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
@@ -141,6 +143,11 @@ pub(super) struct Movement {
     shift_key_down: bool,
     /// Sprinting (refreshed like `shift_key_down`).
     sprinting: bool,
+    /// The pose (`Player.updatePlayerPose`, run by the player's entity tick:
+    /// [`Player::update_pose`]); it decides the box the move checks collide.
+    pose: physics::Pose,
+    /// `isSwimming` (shared flag bit 4, `Entity.updateSwimming`: [`Player::update_swimming`]).
+    swimming: bool,
     /// `pistonDeltas` (X, Y, Z) and `pistonDeltasGameTime`: a piston moves the player at most
     /// ±0.51 per axis per game tick.
     piston_deltas: ([f64; 3], i64),
@@ -199,6 +206,8 @@ impl Movement {
             travel_due: 0,
             shift_key_down: false,
             sprinting: false,
+            pose: physics::Pose::Standing,
+            swimming: false,
             piston_deltas: ([0.0; 3], i64::MIN),
             wall_damage: Vec::new(),
             move_dist: 0.0,
@@ -495,9 +504,12 @@ impl Player {
             warn!("{} moved wrongly!", self.profile.name);
         }
         // Paper's `hasNewCollision` after placing the player at the target: a spectator
-        // (`noPhysics`) is never refused.
+        // (`noPhysics`) is never refused. A wrong move is forgiven when the box it started from
+        // already collided (`!noCollision(oldAABB)`), as long as it meets nothing new.
         let no_physics = self.game_mode == GameMode::Spectator;
-        let mut allowed = no_physics || !moved_wrongly;
+        let mut allowed = no_physics
+            || !moved_wrongly
+            || !plank_game::entity::physics::collide::no_collision(&world, &old_box, &context);
         if !no_physics && allowed {
             let new_box = self.pose_box(target);
             #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
@@ -851,7 +863,6 @@ impl Player {
     ) {
         use plank_game::blocks::families::state::in_tag;
         use plank_game::entity::physics::support;
-        use plank_game::world::BlockWorld as _;
 
         let at = Vec3::new(start.x + moved.x, start.y + moved.y, start.z + moved.z);
         let aabb = self.pose_box(at);
@@ -1118,14 +1129,105 @@ impl Player {
         });
     }
 
-    /// The player's box at `pos` in its pose (crouching or standing), scaled.
+    /// The player's box at `pos` in its pose, scaled.
     pub(in crate::game) fn pose_box(&self, pos: Vec3) -> Aabb {
-        let size = if self.crouching() {
-            physics::CROUCHING
+        physics::player_box(
+            pos,
+            self.box_pose().size(),
+            self.living.attributes.value("minecraft:scale"),
+        )
+    }
+
+    /// The pose the box follows: the pose of the last entity tick, except that a standing
+    /// player whose shift key is down already crouches (the shift key reaches the movement
+    /// before the next entity tick; vanilla waits for it, Plank always crouched at once).
+    fn box_pose(&self) -> physics::Pose {
+        match self.movement.pose {
+            physics::Pose::Standing if self.crouching() => physics::Pose::Crouching,
+            pose => pose,
+        }
+    }
+
+    /// The pose of the last entity tick.
+    pub(in crate::game) fn pose(&self) -> physics::Pose {
+        self.movement.pose
+    }
+
+    /// Whether the pose of the last entity tick is one of the 0.6-tall ones (swimming or
+    /// crawling, gliding, Riptide's spin).
+    pub(in crate::game) fn in_low_pose(&self) -> bool {
+        matches!(
+            self.movement.pose,
+            physics::Pose::Swimming | physics::Pose::FallFlying | physics::Pose::SpinAttack
+        )
+    }
+
+    /// `isSwimming`.
+    pub(in crate::game) fn is_swimming(&self) -> bool {
+        self.movement.swimming
+    }
+
+    /// `Player.updateSwimming` (`Entity.updateSwimming`, from `baseTick`): never while flying;
+    /// a swimming player keeps swimming while sprinting in water, and starts when sprinting
+    /// with its eyes under water and water in its block. Plank has no vehicles.
+    pub(in crate::game) fn update_swimming(&mut self, chunks: &ChunkManager, sprinting: bool) {
+        if self.abilities.flying || !sprinting {
+            self.movement.swimming = false;
+            return;
+        }
+        let pos = self.pos;
+        let mut world = ChunkBlocks::new(chunks, Some(self.movement_facts(pos)));
+        let in_water = physics::fluid_heights(&mut world, self.entity_id()).in_water;
+        self.movement.swimming = if self.movement.swimming {
+            in_water
         } else {
-            physics::STANDING
+            let scale = self.living.attributes.value("minecraft:scale");
+            let eyes = Vec3::new(pos.x, pos.y + self.movement.pose.eye_height(scale), pos.z);
+            let block = BlockPos::new(floor_block(pos.x), floor_block(pos.y), floor_block(pos.z));
+            in_water
+                && fluid::eyes_in_water_at(&world, eyes)
+                && fluid_state(world.state(block)).is_water()
         };
-        physics::player_box(pos, size, self.living.attributes.value("minecraft:scale"))
+    }
+
+    /// `Player.updatePlayerPose` (end of `Player.tick`): nothing changes where even the
+    /// swimming box does not fit; otherwise the desired pose (swimming, gliding, Riptide's
+    /// spin, crouching with the shift key down and not flying, else standing) when it fits or
+    /// the player is a spectator, else crouching when that fits, else swimming (crawling).
+    pub(in crate::game) fn update_pose(
+        &mut self,
+        chunks: &ChunkManager,
+        shift_key_down: bool,
+        spin_attack: bool,
+    ) {
+        use physics::Pose;
+        let pos = self.pos;
+        let scale = self.living.attributes.value("minecraft:scale");
+        let world = ChunkBlocks::new(chunks, None);
+        let context = self.collision_context(pos);
+        let fits = |pose: Pose| physics::fits(&world, &context, pos, pose, scale);
+        if !fits(Pose::Swimming) {
+            return;
+        }
+        let desired = if self.movement.swimming {
+            Pose::Swimming
+        } else if self.living.fall_flying {
+            Pose::FallFlying
+        } else if spin_attack {
+            Pose::SpinAttack
+        } else if shift_key_down && !self.abilities.flying {
+            Pose::Crouching
+        } else {
+            Pose::Standing
+        };
+        let pose = if self.is_spectator() || fits(desired) {
+            desired
+        } else if fits(Pose::Crouching) {
+            Pose::Crouching
+        } else {
+            Pose::Swimming
+        };
+        self.movement.pose = pose;
     }
 
     /// The crouching pose: the shift key is down and the player does not fly.
@@ -1202,7 +1304,7 @@ impl Player {
             entity_id: self.entity_id(),
             feet: pos,
             bounding_box: self.pose_box(pos),
-            eyes: Vec3::new(pos.x, pos.y + physics::eye_height(crouching, scale), pos.z),
+            eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),
             game_mode: self.game_mode,
             alive: !self.living.is_dead_or_dying(),
             sneaking: crouching,

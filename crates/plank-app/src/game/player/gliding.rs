@@ -26,8 +26,8 @@
 //!   more than 0.3 a tick (design §7 Q1: a 26.3 server runs a player's `travel`, so Paper deals
 //!   it; [`ServerState::apply_wall_damage`]).
 //!
-//! The player's box and eye height while gliding (pose `FALL_FLYING`, 0.6 × 0.6) are not
-//! modelled: the tracker sends the pose, the server keeps the standing box.
+//! While gliding the player's pose is `FALL_FLYING` (0.6 × 0.6, eyes at 0.4) when it fits
+//! (`Player::update_pose`), and the move checks collide that box.
 
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::fluid;

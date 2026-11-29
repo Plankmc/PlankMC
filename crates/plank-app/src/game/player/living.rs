@@ -542,7 +542,8 @@ impl ServerState {
     pub(in crate::game) fn players_common_tick(&mut self) {
         // M10b FX2: the players' motion marks and synched data as Paper's tracker pass sends
         // them, before the entity phase.
-        self.tracking.sync_players_before_phase(&mut self.players);
+        self.tracking
+            .sync_players_before_phase(&mut self.players, &self.world.chunks);
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
