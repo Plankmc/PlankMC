@@ -141,6 +141,7 @@ pub fn plank_server_gen(
     plank_server::launch(config)
         .context("starting Plank")?
         .shutdown();
+    forget_started_chunks(&world, level)?;
     pregenerate_level(&world, level, spec, write_trusted)?;
     Ok(world)
 }
@@ -149,6 +150,22 @@ pub fn plank_server_gen(
 fn level_of(dimension: &str) -> Result<LevelId> {
     LevelId::from_name(dimension)
         .with_context(|| format!("`{dimension}` is not a vanilla dimension"))
+}
+
+/// Removes the chunks of `level` the server's start saved (the spawn search and the spawn
+/// area load chunks), so pregeneration writes every chunk of the square itself: it only creates
+/// absent chunks, and a chunk the start saved was never lit with its neighbourhood (its light
+/// would read as unknown) and may have been ticked. Those chunks' entities and POIs go too.
+fn forget_started_chunks(world: &Path, level: LevelId) -> Result<()> {
+    let dir = plank_anvil::WorldPaths::new(world).dimension_dir(level);
+    for folder in ["region", "entities", "poi"] {
+        let path = dir.join(folder);
+        if path.exists() {
+            std::fs::remove_dir_all(&path)
+                .with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Opens the world the server just created and pregenerates `spec`'s square of `level` with
