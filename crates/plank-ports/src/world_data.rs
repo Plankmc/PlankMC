@@ -5,7 +5,7 @@
 //! which preserves every key it does not own. The application only sees and sends the values it
 //! owns.
 
-use plank_types::{BlockPos, Difficulty, GameMode};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use uuid::Uuid;
 
 use crate::LevelId;
@@ -49,6 +49,19 @@ pub struct WorldInfo {
     /// The overworld's UUID (Paper's `paper/metadata`), if known; players saved with another
     /// world UUID came from another world.
     pub world_uuid: Option<Uuid>,
+    /// The overworld's stored `portal` chunk tickets (M12 Q3).
+    pub portal_tickets: Vec<StoredPortalTicket>,
+}
+
+/// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
+/// persists that ticket type (`TicketType.PORTAL` has `FLAG_PERSIST`) with its ticks left, and
+/// a restart activates it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredPortalTicket {
+    /// The ticket's centre.
+    pub chunk: ChunkPos,
+    /// `ticks_left`.
+    pub ticks_left: i64,
 }
 
 impl WorldInfo {
@@ -81,6 +94,7 @@ impl WorldInfo {
             difficulty_locked: false,
             hardcore,
             world_uuid: None,
+            portal_tickets: Vec::new(),
         }
     }
 }
@@ -235,6 +249,8 @@ pub struct LevelData {
     /// end that has none, or whose file was refused or cannot be read: the fight then starts
     /// from vanilla's defaults and the file is never written).
     pub end_fight: Option<EndFightState>,
+    /// The level's stored `portal` chunk tickets (M12 Q3).
+    pub portal_tickets: Vec<StoredPortalTicket>,
 }
 
 /// The `ender_dragon_fight` saved data Plank owns: the part of vanilla's `EnderDragonFight`
@@ -414,6 +430,9 @@ pub struct LevelSave {
     /// The end's `ender_dragon_fight` (only a save of the end writes it); `None` leaves the
     /// stored data untouched.
     pub end_fight: Option<EndFightState>,
+    /// The level's `portal` chunk tickets (M12 Q3), replacing the stored ones; `None` leaves
+    /// the stored data untouched.
+    pub portal_tickets: Option<Vec<StoredPortalTicket>>,
 }
 
 impl LevelSave {
@@ -430,6 +449,7 @@ impl LevelSave {
             difficulty: None,
             spawn: None,
             end_fight: None,
+            portal_tickets: None,
         }
     }
 }
@@ -526,6 +546,7 @@ mod tests {
         info.world_uuid = Some(Uuid::from_u128(1));
         info.dimensions.push((LevelId::END, StoredGenerator::Debug));
         info.levels.push(LevelData {
+            portal_tickets: Vec::new(),
             level: LevelId::END,
             world_uuid: Uuid::from_u128(3),
             end_fight: None,

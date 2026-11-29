@@ -1221,6 +1221,10 @@ impl ServerState {
                 .level_world(level)
                 .and_then(|world| world.end_fight.as_ref())
                 .and_then(end::EndFight::take_changes);
+            // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
+            save.portal_tickets = self
+                .level_world(level)
+                .map(|world| world.chunks.stored_portal_tickets());
             self.storage.save_level(save);
         }
     }
