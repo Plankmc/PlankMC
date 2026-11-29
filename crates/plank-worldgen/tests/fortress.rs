@@ -4,7 +4,8 @@
 //! piece count, box and the canonical hash of the start tag; and a fortress start at every
 //! `nether_complexes` hit there whose weighted draw picks the fortress first. Blocks: the
 //! decorated 3×3 around one fortress per seed, comparing the fortress's own writes per chunk
-//! and the centre's `structures` compound. Nether features are compared elsewhere, so the
+//! and the centre's `structures` compound and block entities, plus two 3×3s centred on a
+//! corridor chest and a blaze spawner. Nether features are compared elsewhere, so the
 //! full-chunk hashes are not checked here.
 
 #![allow(missing_docs)]
@@ -17,7 +18,7 @@ use plank_types::ChunkPos;
 use plank_worldgen::feature::level::Trace;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
 use plank_worldgen::structure::large_feature_random;
-use plank_worldgen::structure::nbt::{canonical_hash, piece_tag, start_tag};
+use plank_worldgen::structure::nbt::{canonical_hash, canonical_snbt, piece_tag, start_tag};
 
 const FORTRESS: &str = "minecraft:fortress";
 
@@ -522,15 +523,18 @@ fn fortress_first_hits_hold_oracle_starts() {
 
 /// One decorated case: `writes` holds `(chunk x, chunk z, writes, hash)` of the fortress per
 /// decorated chunk (the oracle's `G` lines); `structures` is the centre's `structures`
-/// compound hash (`K`).
+/// compound hash (`K`); `block_entities` the centre's block entities (`E`) as world position
+/// and canonical SNBT without `id`, `x`, `y`, `z` and `components`.
 struct Case {
     seed: i64,
     chunk: (i32, i32),
     writes: &'static [(i32, i32, u32, i64)],
     structures: i64,
+    block_entities: &'static [((i32, i32, i32), &'static str)],
 }
 
-/// From the official jar's `structure-blocks-nether-<seed>.txt` (case 4 of each seed).
+/// From the official jar's `structure-blocks-nether-<seed>.txt` (case 4 of each seed), and two
+/// extra cases centred on a corridor chest and a monster throne's spawner.
 const CASES: &[Case] = &[
     Case {
         seed: 0,
@@ -544,6 +548,7 @@ const CASES: &[Case] = &[
             (16, 3, 6166, -5_854_868_479_036_718_996),
         ],
         structures: -4_393_512_710_541_890_802,
+        block_entities: &[],
     },
     Case {
         seed: 1_234_567,
@@ -557,6 +562,45 @@ const CASES: &[Case] = &[
             (3, -6, 794, 5_571_982_546_943_719_001),
         ],
         structures: -6_174_198_484_812_019_543,
+        block_entities: &[],
+    },
+    Case {
+        seed: 0,
+        chunk: (20, 4),
+        writes: &[
+            (19, 3, 3643, -4_079_522_524_767_266_377),
+            (20, 3, 2501, 1_545_620_868_891_676),
+            (21, 3, 1741, 5_224_969_451_143_052_064),
+            (19, 4, 1917, 227_648_811_859_958_237),
+            (20, 4, 1337, -1_331_161_695_721_369_542),
+            (21, 4, 1560, -3_861_787_458_727_020_294),
+            (20, 5, 1187, -2_933_061_502_038_908_006),
+            (21, 5, 683, -7_924_734_055_103_324_763),
+        ],
+        structures: 4_536_038_539_113_967_683,
+        block_entities: &[(
+            (320, 75, 64),
+            "{LootTable:\"minecraft:chests/nether_bridge\",LootTableSeed:1069160516443012791L}",
+        )],
+    },
+    Case {
+        seed: 0,
+        chunk: (18, 1),
+        writes: &[
+            (17, 1, 1415, -3_282_807_066_271_703_620),
+            (18, 1, 3220, -6_170_348_533_675_122_086),
+            (19, 1, 2141, -7_214_146_960_474_494_014),
+            (17, 2, 2672, -6_129_302_289_031_023_654),
+            (18, 2, 804, -4_883_702_527_641_120_676),
+            (19, 2, 3135, -8_826_416_517_876_194_889),
+        ],
+        structures: 4_536_038_539_113_967_683,
+        block_entities: &[(
+            (298, 76, 30),
+            "{Delay:20s,MaxNearbyEntities:6s,MaxSpawnDelay:800s,MinSpawnDelay:200s,\
+             RequiredPlayerRange:16s,SpawnCount:4s,SpawnData:{entity:{id:\"minecraft:blaze\"}},\
+             SpawnPotentials:[],SpawnRange:4s}",
+        )],
     },
 ];
 
@@ -566,7 +610,7 @@ fn check(case: &Case) -> Vec<String> {
     let center = ChunkPos::new(case.chunk.0, case.chunk.1);
     let label = format!("seed {} chunk {:?}", case.seed, case.chunk);
     let mut trace = Trace::default();
-    let _chunks = generator.decorate_around(center, dimension, Some(&mut trace), "", None);
+    let chunks = generator.decorate_around(center, dimension, Some(&mut trace), "", None);
     let mut failures = Vec::new();
 
     let writes: Vec<(i32, i32, u32, i64)> = trace
@@ -597,6 +641,45 @@ fn check(case: &Case) -> Vec<String> {
     let hash = canonical_hash(&Tag::Compound(structures)).cast_signed();
     if hash != case.structures {
         failures.push(format!("{label}: structures compound {hash}"));
+    }
+
+    let proto = chunks.get(&center).unwrap();
+    let mut block_entities: Vec<((i32, i32, i32), String)> = proto
+        .chunk
+        .block_entities()
+        .live()
+        .iter()
+        .map(|(pos, entity)| {
+            let mut nbt = entity.nbt.clone();
+            for key in ["id", "x", "y", "z", "components"] {
+                nbt.remove(key);
+            }
+            // Vanilla does not save the items of a container that still has a loot table.
+            if nbt.get("Items") == Some(&Tag::List(Vec::new())) {
+                nbt.remove("Items");
+            }
+            (
+                (
+                    center.x * 16 + i32::from(pos.x),
+                    pos.y,
+                    center.z * 16 + i32::from(pos.z),
+                ),
+                canonical_snbt(&Tag::Compound(nbt)),
+            )
+        })
+        .collect();
+    block_entities.sort();
+    let expected: Vec<((i32, i32, i32), String)> = case
+        .block_entities
+        .iter()
+        .map(|(pos, snbt)| (*pos, (*snbt).to_owned()))
+        .collect();
+    if block_entities != expected {
+        failures.push(format!(
+            "{label}: block entities
+expected {expected:?}
+actual   {block_entities:?}"
+        ));
     }
     failures
 }

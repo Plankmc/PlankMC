@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn deferred_structures_stay_in_the_registry_without_generator() {
         let registry = StructureRegistry::builtin().unwrap();
-        for id in ["minecraft:bastion_remnant"] {
+        for id in ["minecraft:bastion_remnant", "minecraft:nether_fossil"] {
             assert!(registry.structure(id).unwrap().generator.is_none());
             assert!(registry.gaps().iter().any(|gap| gap.starts_with(id)));
         }
