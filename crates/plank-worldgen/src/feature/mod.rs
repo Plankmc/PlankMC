@@ -402,12 +402,18 @@ impl FeatureSet {
 pub struct FeatureCompiler;
 
 impl FeatureCompiler {
-    /// Compiles the built-in 26.3 feature tables.
-    pub fn overworld() -> Result<FeatureSet, FeatureError> {
+    /// Compiles the built-in 26.3 feature tables (every dimension's features; a generator's
+    /// [`decorate::Decorator`] picks the lists of its biome source's possible biomes).
+    pub fn builtin() -> Result<FeatureSet, FeatureError> {
         Self::from_tables(
             plank_data::worldgen::FEATURES,
             plank_data::worldgen::PLACED_FEATURES,
         )
+    }
+
+    /// The built-in tables ([`FeatureCompiler::builtin`]), under the name earlier callers use.
+    pub fn overworld() -> Result<FeatureSet, FeatureError> {
+        Self::builtin()
     }
 
     /// Compiles explicit tables, used for deterministic validation tests.

@@ -36,7 +36,7 @@ pub mod types;
 
 use plank_types::ChunkPos;
 
-use crate::biome::MultiNoiseBiomeSource;
+use crate::biome::BiomeSource;
 use crate::density::{NoiseGenerator, NoiseRouter};
 use crate::feature::FeatureSet;
 use crate::feature::provider::HeightContext;
@@ -64,7 +64,7 @@ pub struct StructureEnv<'g> {
     /// The base noise generator (heights without the beardifier).
     pub noise: &'g NoiseGenerator,
     /// The biome source.
-    pub biomes: &'g MultiNoiseBiomeSource,
+    pub biomes: &'g BiomeSource,
     /// The router the biome source samples.
     pub router: &'g NoiseRouter,
     /// The compiled features.

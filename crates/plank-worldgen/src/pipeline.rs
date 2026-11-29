@@ -1,5 +1,11 @@
-//! The complete overworld noise pipeline (M12): biomes, base terrain, surfaces and carvers for
-//! the terrain status, then biome decoration.
+//! The noise chunk generator (M12): biomes, base terrain, surfaces and carvers for the
+//! terrain status, then biome decoration.
+//!
+//! [`NoiseChunkGenerator`] is vanilla's `NoiseBasedChunkGenerator` for any built-in noise
+//! settings, biome source and dimension ([`GeneratorSpec`]): the overworld and its level
+//! types, the nether and the end. [`OverworldGenerator`] is the overworld one. When the
+//! settings' noise is shorter than the level (the nether and the end fill 128 of 256 blocks),
+//! the blocks above it are air and biomes still cover the whole level.
 //!
 //! A chunk's final blocks depend on the decoration of every chunk around it, and each
 //! decoration reads and writes its own 3×3 neighbourhood. Like vanilla's chunk system, the
@@ -9,13 +15,13 @@
 //! it as it stands at that moment, so the world matches vanilla for the same decoration
 //! order; vanilla's (and Paper's) order follows its scheduling and is not reproducible, so
 //! features that cross into chunks other features also write can differ at chunk borders.
-//! [`OverworldGenerator::decorate_around`] keeps the oracle's fixed, stateless order.
+//! [`NoiseChunkGenerator::decorate_around`] keeps the oracle's fixed, stateless order.
 //!
 //! Terrain chunks do not depend on any neighbour, so they are cached (bounded) and reused.
 //!
 //! # Structures
 //!
-//! With [`OverworldGenerator::with_structures`], structure starts come from the shared
+//! With [`NoiseChunkGenerator::with_structures`], structure starts come from the shared
 //! [`StartCache`]. Starts depend only on the seed, the biome source and the noise without the
 //! beardifier, so they are computed in any order and on any thread. Each terrain chunk gets
 //! a beardifier from the starts it references (`References`: valid starts within ±8 chunks
@@ -25,6 +31,7 @@
 //! finished chunk carries its own starts and `References` in its `structures` compound.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use plank_data::dimension::DimensionType;
@@ -32,7 +39,7 @@ use plank_ports::ChunkGenerator;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, HeightmapKind};
 
-use crate::biome::MultiNoiseBiomeSource;
+use crate::biome::BiomeSource;
 use crate::carver::CarverSet;
 use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
@@ -60,13 +67,75 @@ const TERRAIN_WINDOW: i32 = 3;
 /// How many chunks' `References` the generator keeps for reuse.
 const REFERENCES_CACHE: usize = 4096;
 
-/// The vanilla overworld generator for one world seed.
-pub struct OverworldGenerator {
+/// What a noise generator is built from: the noise settings, the biome source and the
+/// dimension type of the level it generates (vanilla's `NoiseBasedChunkGenerator` codec plus
+/// the level stem's dimension type).
+#[derive(Debug, Clone)]
+pub struct GeneratorSpec {
+    /// A `minecraft:worldgen/noise_settings` id, such as `minecraft:overworld`,
+    /// `minecraft:amplified`, `minecraft:large_biomes`, `minecraft:nether` or `minecraft:end`.
+    pub settings: String,
+    /// The biome source.
+    pub biome_source: BiomeSource,
+    /// The level's dimension type (its height may exceed the settings' noise height).
+    pub dimension: &'static DimensionType,
+}
+
+impl GeneratorSpec {
+    /// A spec from its parts, the dimension type by id (`minecraft:overworld`,
+    /// `minecraft:the_nether`, `minecraft:the_end`, ...).
+    pub fn new(
+        settings: impl Into<String>,
+        biome_source: BiomeSource,
+        dimension: &str,
+    ) -> Result<Self, PipelineError> {
+        let dimension = plank_data::dimension::dimension_type(dimension)
+            .ok_or_else(|| error(format!("unknown dimension type '{dimension}'")))?;
+        Ok(Self {
+            settings: settings.into(),
+            biome_source,
+            dimension,
+        })
+    }
+
+    /// The `minecraft:overworld` stem of the default world preset: overworld settings and
+    /// the overworld multi-noise preset.
+    pub fn overworld() -> Result<Self, PipelineError> {
+        Self::new(
+            "minecraft:overworld",
+            BiomeSource::multi_noise("minecraft:overworld").map_err(error)?,
+            "minecraft:overworld",
+        )
+    }
+
+    /// The `minecraft:the_nether` stem: nether settings and the nether multi-noise preset.
+    pub fn nether() -> Result<Self, PipelineError> {
+        Self::new(
+            "minecraft:nether",
+            BiomeSource::multi_noise("minecraft:nether").map_err(error)?,
+            "minecraft:the_nether",
+        )
+    }
+
+    /// The `minecraft:the_end` stem: end settings and the end biome source.
+    pub fn end() -> Result<Self, PipelineError> {
+        Self::new(
+            "minecraft:end",
+            BiomeSource::the_end().map_err(error)?,
+            "minecraft:the_end",
+        )
+    }
+}
+
+/// A vanilla noise generator for one world seed and [`GeneratorSpec`].
+pub struct NoiseChunkGenerator {
     seed: i64,
+    settings_id: String,
+    dimension: &'static DimensionType,
     settings: &'static CompiledNoiseSettings,
     surface: SurfaceGenerator<'static>,
     noise: NoiseGenerator,
-    biomes: MultiNoiseBiomeSource,
+    biomes: BiomeSource,
     carvers: CarverSet,
     features: FeatureSet,
     decorator: Decorator,
@@ -94,11 +163,13 @@ struct DecorationState {
     finished_order: VecDeque<ChunkPos>,
 }
 
-impl std::fmt::Debug for OverworldGenerator {
+impl std::fmt::Debug for NoiseChunkGenerator {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("OverworldGenerator")
+            .debug_struct("NoiseChunkGenerator")
             .field("seed", &self.seed)
+            .field("settings", &self.settings_id)
+            .field("dimension", &self.dimension.name)
             .finish_non_exhaustive()
     }
 }
@@ -112,7 +183,7 @@ struct TerrainCache {
     order: VecDeque<ChunkPos>,
 }
 
-/// Why the overworld generator could not be built from the built-in data.
+/// Why a noise generator could not be built from the built-in data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineError(pub String);
 
@@ -128,29 +199,36 @@ fn error(cause: impl std::fmt::Display) -> PipelineError {
     PipelineError(cause.to_string())
 }
 
-impl OverworldGenerator {
-    /// Compiles the built-in `minecraft:overworld` noise settings, biome source, carvers and
-    /// features for `seed`.
-    pub fn new(seed: i64) -> Result<Self, PipelineError> {
+impl NoiseChunkGenerator {
+    /// Compiles `spec`'s noise settings, its surface rule, the biome source and the carvers
+    /// and decoration of the source's possible biomes for `seed`.
+    pub fn new(seed: i64, spec: GeneratorSpec) -> Result<Self, PipelineError> {
+        let GeneratorSpec {
+            settings: settings_id,
+            biome_source: biomes,
+            dimension,
+        } = spec;
         // One compiled settings per generator, kept for the generator's lifetime (a world
         // keeps its generator until shutdown) so the compiled surface rules can borrow it.
         let settings: &'static CompiledNoiseSettings = Box::leak(Box::new(
             DensityCompiler::new(seed)
-                .compile_settings("minecraft:overworld")
+                .compile_settings(&settings_id)
                 .map_err(error)?,
         ));
         let surface =
-            SurfaceGenerator::new(seed, "minecraft:overworld", settings).map_err(error)?;
-        let noise = NoiseGenerator::new(seed, "minecraft:overworld")
+            SurfaceGenerator::new(seed, &material_rule(&settings_id)?, settings).map_err(error)?;
+        let noise = NoiseGenerator::new(seed, &settings_id)
             .map_err(error)?
             .unlit();
-        let biomes = MultiNoiseBiomeSource::from_preset("minecraft:overworld").map_err(error)?;
-        let carvers = CarverSet::overworld().map_err(error)?;
-        let features = FeatureCompiler::overworld().map_err(error)?;
-        let decorator = Decorator::new(&features, &biomes.possible_biomes()).map_err(error)?;
+        let possible = biomes.possible_biomes();
+        let carvers = CarverSet::for_biomes(&possible).map_err(error)?;
+        let features = FeatureCompiler::builtin().map_err(error)?;
+        let decorator = Decorator::new(&features, &possible).map_err(error)?;
         let structure_registry = StructureRegistry::builtin().map_err(error)?;
         Ok(Self {
             seed,
+            settings_id,
+            dimension,
             settings,
             surface,
             noise,
@@ -168,6 +246,31 @@ impl OverworldGenerator {
             biome_cells: Mutex::new(HashMap::new()),
             decoration: Mutex::new(DecorationState::default()),
         })
+    }
+
+    /// The noise settings id.
+    pub fn settings_id(&self) -> &str {
+        &self.settings_id
+    }
+
+    /// The compiled noise settings.
+    pub const fn settings(&self) -> &CompiledNoiseSettings {
+        self.settings
+    }
+
+    /// The dimension type of the generated level.
+    pub const fn dimension(&self) -> &'static DimensionType {
+        self.dimension
+    }
+
+    /// The biome source.
+    pub const fn biome_source(&self) -> &BiomeSource {
+        &self.biomes
+    }
+
+    /// The base noise generator (heights without the beardifier).
+    pub const fn noise(&self) -> &NoiseGenerator {
+        &self.noise
     }
 
     /// Returns chunks without generator-provided light, for the server light engine.
@@ -249,10 +352,15 @@ impl OverworldGenerator {
         &self.decorator
     }
 
+    /// The generation heights (`WorldGenerationContext`): the noise settings' bottom and
+    /// height clamped to the level's.
     fn heights(&self) -> HeightContext {
+        let min_y = self.settings.min_y().max(self.dimension.min_y);
+        let top = (self.settings.min_y() + self.settings.height())
+            .min(self.dimension.min_y + self.dimension.height);
         HeightContext {
-            min_y: self.settings.min_y(),
-            height: self.settings.height(),
+            min_y,
+            height: top - min_y,
             sea_level: self.settings.sea_level(),
         }
     }
@@ -301,8 +409,15 @@ impl OverworldGenerator {
             let mut chunk = self.noise.fill(&noise, pos, dimension);
             self.biomes.fill_chunk(self.settings.router(), &mut chunk);
             surface.apply_with(&mut chunk, &noise);
-            self.carvers
-                .carve_with_noise(self.seed, self.settings, &surface, &mut chunk, &noise);
+            let carver_biome = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
+            self.carvers.carve_in_biomes(
+                self.seed,
+                self.settings,
+                &surface,
+                &mut chunk,
+                &noise,
+                Some(&carver_biome),
+            );
             chunk
         } else {
             let mut chunk = self.noise.generate_in(pos, dimension, context);
@@ -440,7 +555,7 @@ impl OverworldGenerator {
     }
 }
 
-impl OverworldGenerator {
+impl NoiseChunkGenerator {
     /// The finished proto chunk at `pos`: every chunk of its 3×3 decorated exactly once into
     /// the shared state (see the module docs).
     fn finished_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> ProtoChunk {
@@ -553,7 +668,7 @@ impl OverworldGenerator {
     }
 }
 
-impl OverworldGenerator {
+impl NoiseChunkGenerator {
     /// `createReferences` for `chunk` (cached): the valid starts within ±8 chunks whose box
     /// crosses the chunk's column, per structure in registry order.
     pub fn chunk_references(&self, chunk: ChunkPos) -> Arc<ChunkReferences> {
@@ -655,13 +770,12 @@ impl OverworldGenerator {
         if !self.structures {
             return None;
         }
-        let heights = self.heights();
         Some(ChunkStructures {
             generator: self,
             env: self.structure_env(),
             references: self.chunk_references(chunk),
             chunk,
-            chunk_box: writable_area(chunk, heights.min_y, heights.height),
+            chunk_box: writable_area(chunk, self.dimension.min_y, self.dimension.height),
         })
     }
 }
@@ -693,7 +807,7 @@ fn lock_starts(starts: &[(ChunkPos, usize, SharedStart)]) -> Vec<MutexGuard<'_, 
 /// The structure pass of one chunk's decoration: the starts the chunk references, placed
 /// structure by structure inside the chunk's writable area.
 struct ChunkStructures<'g> {
-    generator: &'g OverworldGenerator,
+    generator: &'g NoiseChunkGenerator,
     env: StructureEnv<'g>,
     references: Arc<ChunkReferences>,
     chunk: ChunkPos,
@@ -765,7 +879,7 @@ impl StructurePlacer for ChunkStructures<'_> {
     }
 }
 
-impl ChunkGenerator for OverworldGenerator {
+impl ChunkGenerator for NoiseChunkGenerator {
     fn offload(&self) -> bool {
         true
     }
@@ -828,6 +942,103 @@ impl ChunkGenerator for OverworldGenerator {
     fn persistent(&self) -> bool {
         true
     }
+}
+
+/// The vanilla overworld generator (`minecraft:overworld` settings and multi-noise preset): a
+/// [`NoiseChunkGenerator`] built from [`GeneratorSpec::overworld`], which it dereferences to.
+#[derive(Debug)]
+pub struct OverworldGenerator(NoiseChunkGenerator);
+
+impl OverworldGenerator {
+    /// Compiles the built-in overworld generator for `seed`.
+    pub fn new(seed: i64) -> Result<Self, PipelineError> {
+        NoiseChunkGenerator::new(seed, GeneratorSpec::overworld()?).map(Self)
+    }
+
+    /// See [`NoiseChunkGenerator::unlit`].
+    #[must_use]
+    pub fn unlit(self) -> Self {
+        Self(self.0.unlit())
+    }
+
+    /// See [`NoiseChunkGenerator::without_features`].
+    #[must_use]
+    pub fn without_features(self) -> Self {
+        Self(self.0.without_features())
+    }
+
+    /// See [`NoiseChunkGenerator::with_structures`].
+    #[must_use]
+    pub fn with_structures(self, enabled: bool) -> Self {
+        Self(self.0.with_structures(enabled))
+    }
+
+    /// See [`NoiseChunkGenerator::with_structure_generator`].
+    #[must_use]
+    pub fn with_structure_generator(
+        self,
+        id: &str,
+        generator: Arc<dyn StructureGenerator>,
+    ) -> Self {
+        Self(self.0.with_structure_generator(id, generator))
+    }
+
+    /// The generator itself.
+    pub fn into_inner(self) -> NoiseChunkGenerator {
+        self.0
+    }
+}
+
+impl Deref for OverworldGenerator {
+    type Target = NoiseChunkGenerator;
+
+    fn deref(&self) -> &NoiseChunkGenerator {
+        &self.0
+    }
+}
+
+impl From<OverworldGenerator> for NoiseChunkGenerator {
+    fn from(generator: OverworldGenerator) -> Self {
+        generator.0
+    }
+}
+
+impl ChunkGenerator for OverworldGenerator {
+    fn offload(&self) -> bool {
+        self.0.offload()
+    }
+
+    fn prepare(&self, pos: ChunkPos, dimension: &'static DimensionType) {
+        self.0.prepare(pos, dimension);
+    }
+
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        self.0.generate(pos, dimension)
+    }
+
+    fn sea_level(&self) -> i32 {
+        self.0.sea_level()
+    }
+
+    fn spawn_height(&self, dimension: &'static DimensionType) -> i32 {
+        self.0.spawn_height(dimension)
+    }
+
+    fn persistent(&self) -> bool {
+        self.0.persistent()
+    }
+}
+
+/// The surface rule (`material_rule`) the noise settings `settings_id` name.
+fn material_rule(settings_id: &str) -> Result<String, PipelineError> {
+    let source = plank_data::worldgen::noise_settings(settings_id)
+        .ok_or_else(|| error(format!("unknown noise settings '{settings_id}'")))?;
+    let value: serde_json::Value = serde_json::from_str(source).map_err(error)?;
+    value
+        .get("material_rule")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| error(format!("{settings_id}: missing material_rule")))
 }
 
 /// The oracle's block hash of a chunk: FNV over every state id, Y then Z then X.
