@@ -225,6 +225,11 @@ pub(super) fn apply_save(root: &mut Compound, save: &LevelSave, level_name: &str
     }
 }
 
+/// Sets Paper's respawn dimension, `paperSpawnDimension`, in `level.dat`'s `Data`.
+pub(super) fn set_spawn_dimension(data: &mut Compound, name: &str) {
+    data.insert(PAPER_SPAWN_DIMENSION, name);
+}
+
 /// Writes the world values a save carries into `level.dat`'s `Data` (Paper keeps the
 /// overworld's root data in sync): the difficulty settings (hardcore as `stored`) and the
 /// spawn, the latter only while the stored spawn is in the overworld or does not decode.

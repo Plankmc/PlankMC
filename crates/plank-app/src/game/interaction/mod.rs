@@ -263,7 +263,8 @@ impl ServerState {
         // Eye height of a standing player; crouching and swimming poses are not tracked here.
         let eyes = Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z);
         let uuid = player.uuid();
-        let spawn = self.world.level_state.spawn().pos;
+        let spawn_point = self.world.level_state.spawn();
+        let spawn = spawn_point.pos;
         let any_ops = self.admin.snapshot().ops().next().is_some();
         let in_water = eyes_in_water_at(&self.world.chunks, eyes);
         Some(Digger {
@@ -281,7 +282,7 @@ impl ServerState {
                 radius: self.settings.spawn_protection,
                 any_ops,
                 is_op: self.is_op(uuid),
-                in_spawn_dimension: true,
+                in_spawn_dimension: player.level() == spawn_point.level,
             },
             feet,
             eyes,

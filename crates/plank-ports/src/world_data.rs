@@ -179,9 +179,13 @@ fn default_clocks() -> Vec<ClockSnapshot> {
     })
 }
 
-/// The world spawn: a block position and the facing new players get.
+/// The world spawn: a block position, the facing new players get and the level it is in
+/// (vanilla's `RespawnData` holds a global position; `/setworldspawn` stores the level it ran
+/// in).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SpawnPoint {
+    /// The level the spawn is in (the overworld by default).
+    pub level: LevelId,
     /// The spawn block.
     pub pos: BlockPos,
     /// Yaw in degrees.
@@ -486,6 +490,7 @@ mod tests {
             pos: BlockPos::new(0, -60, 0),
             yaw: 0.0,
             pitch: 0.0,
+            ..Default::default()
         };
         let info = WorldInfo::transient("world", 42, spawn, Difficulty::Hard, true);
         assert_eq!(info.level_name, "world");

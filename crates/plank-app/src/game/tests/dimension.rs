@@ -7,7 +7,7 @@ use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
-    Serverbound,
+    Serverbound, SetDefaultSpawnPosition,
 };
 use plank_types::Vec3;
 
@@ -248,6 +248,34 @@ fn death_in_the_nether_respawns_in_the_overworld() {
     );
 }
 
+/// A console `/kill`, `/damage` and an instant `/effect` on a player in the nether run the
+/// death there: the drops land in the nether, not in the overworld the console works in.
+#[test]
+fn console_kill_and_damage_run_in_the_players_level() {
+    for command in [
+        "kill Alex",
+        "damage Alex 1000",
+        "effect give Alex minecraft:instant_damage 1 100",
+    ] {
+        let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+        let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+        run(&mut state, &storage, &rx, 4);
+        send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+        state.console_command("gamemode survival Alex");
+        state.console_command("give Alex minecraft:stone 10");
+        run(&mut state, &storage, &rx, 30);
+        state.console_command(command);
+        // An instant effect acts on the next tick.
+        run(&mut state, &storage, &rx, 2);
+        assert!(state.players[&1].is_dead(), "{command}");
+        assert_eq!(state.world.level, LevelId::OVERWORLD);
+        assert_eq!(state.item_count(), 0, "{command}: nothing in the overworld");
+        let in_nether = state.in_level(LevelId::NETHER, false, |state| state.item_count());
+        assert_eq!(in_nether, Some(1), "{command}: the drop is in the nether");
+    }
+}
+
 /// A charged anchor in the nether is the respawn point there: one charge used, the
 /// deplete sound, and the player stays in the nether; a point in the nether whose block is
 /// gone sends the player to the overworld with `game_event` 0 and forgets the point.
@@ -345,4 +373,68 @@ fn commands_move_players_across_levels() {
     assert_eq!(respawn.config_dimension(), "minecraft:the_nether");
     state.console_command("execute in minecraft:overworld run tp Alex 0.5 -60 0.5");
     assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}
+
+/// `/give` drops what does not fit at a player in the nether, in the nether.
+#[test]
+fn console_give_overflow_drops_in_the_players_level() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 4);
+    state.console_command("gamemode survival Alex");
+    state.console_command("give Alex minecraft:stone 2400");
+    run(&mut state, &storage, &rx, 1);
+    assert_eq!(state.item_count(), 0, "nothing in the overworld");
+    let in_nether = state.in_level(LevelId::NETHER, false, |state| state.item_count());
+    assert!(
+        in_nether.is_some_and(|n| n > 0),
+        "the overflow is in the nether"
+    );
+}
+
+/// `/setworldspawn` in the nether stores the spawn there: only the nether's players get the
+/// packet (Paper), joining players and the console follow it, and a player who dies
+/// respawns at it in the nether.
+#[test]
+fn a_world_spawn_in_the_nether_moves_respawns_and_joins() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    send(&mut state, 2, Serverbound::PlayerLoaded(PlayerLoaded));
+    clear(&alex);
+    clear(&bea);
+    state.console_command("execute in minecraft:the_nether run setworldspawn 40 70 40");
+    assert!(all::<SetDefaultSpawnPosition>(&alex).is_empty());
+    let packets = all::<SetDefaultSpawnPosition>(&bea);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].dimension, nether_name());
+    assert_eq!(packets[0].pos, BlockPos::new(40, 70, 40));
+    assert_eq!(state.spawn_level(), LevelId::NETHER);
+    assert_eq!(state.console_source().level, LevelId::NETHER);
+
+    // Alex dies in the overworld with no respawn point: he comes back in the nether.
+    state.console_command("gamemode survival Alex");
+    run(&mut state, &storage, &rx, 30);
+    state.console_command("kill Alex");
+    clear(&alex);
+    respawn(&mut state, 1);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let spawn: SetDefaultSpawnPosition = first(&alex).unwrap();
+    assert_eq!(spawn.dimension, nether_name());
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 40.5).abs() <= 11.0 && (pos.z - 40.5).abs() <= 11.0,
+        "{pos:?}"
+    );
+
+    // A player joining without data starts there too.
+    let cara = join(&mut state, &storage, &rx, 3, "Cara");
+    run(&mut state, &storage, &rx, 6);
+    assert_eq!(state.player_level(3), Some(LevelId::NETHER));
+    let spawn: SetDefaultSpawnPosition = first(&cara).unwrap();
+    assert_eq!(spawn.dimension, nether_name());
 }

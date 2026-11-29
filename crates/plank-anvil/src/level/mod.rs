@@ -127,7 +127,31 @@ impl LevelDocuments {
     /// A save of another level merges `game_time`, the difficulty settings and the spawn into
     /// that level's `paper/level_overrides` only; a save of a level the world does not have
     /// is ignored.
+    ///
+    /// The spawn of a save of the overworld may name another level (`/setworldspawn` there).
+    /// As Paper keeps it, that level's own `level_overrides` hold the spawn, the overworld's
+    /// stay as stored, and `level.dat`'s `paperSpawnDimension` names the level.
     pub(crate) fn apply_save(&mut self, save: &LevelSave, now_ms: i64) {
+        let elsewhere = save
+            .spawn
+            .filter(|spawn| spawn.level != LevelId::OVERWORLD)
+            .filter(|spawn| self.others.iter().any(|o| o.level == spawn.level));
+        let local;
+        let save = if elsewhere.is_some() {
+            local = LevelSave {
+                spawn: None,
+                ..save.clone()
+            };
+            &local
+        } else {
+            save
+        };
+        if let Some(spawn) = elsewhere
+            && save.level == LevelId::OVERWORLD
+            && let Some(other) = self.others.iter_mut().find(|o| o.level == spawn.level)
+        {
+            other.set_spawn(spawn);
+        }
         if save.level != LevelId::OVERWORLD {
             let level_data = self.level_dat.compound("Data").cloned().unwrap_or_default();
             if let Some(other) = self.others.iter_mut().find(|o| o.level == save.level) {
@@ -168,6 +192,12 @@ impl LevelDocuments {
             save,
             stored_difficulty,
         );
+        let respawn_level = elsewhere
+            .map(|spawn| spawn.level)
+            .or(save.spawn.map(|s| s.level));
+        if let Some(name) = respawn_level.and_then(LevelId::name) {
+            level_dat::set_spawn_dimension(self.level_dat.compound_entry("Data"), name);
+        }
         if let (Some(rules), Some(document)) = (&save.game_rules, &mut self.game_rules) {
             document.insert("DataVersion", DATA_VERSION);
             saved_data::write_game_rules(document.compound_entry("data"), rules);
@@ -290,6 +320,17 @@ impl OtherLevelDocuments {
                 end_fight: stored_fight,
             },
         ))
+    }
+
+    /// Stores the world spawn in this level's `paper/level_overrides`.
+    fn set_spawn(&mut self, spawn: SpawnPoint) {
+        self.saved = true;
+        if let Some(overrides) = &mut self.level_overrides {
+            overrides.insert("DataVersion", DATA_VERSION);
+            overrides
+                .compound_entry("data")
+                .insert("spawn", saved_data::spawn_compound(spawn));
+        }
     }
 
     /// Merges a save into `paper/level_overrides`: `game_time`, and the difficulty settings
@@ -454,7 +495,7 @@ pub(crate) fn read_level(
         seed,
         dimensions,
         levels,
-        spawn: spawn(override_data, level_data),
+        spawn: spawn(override_data, level_data, &others),
         game_time: override_data
             .and_then(|o| o.long("game_time"))
             .or_else(|| level_data.long("Time"))
@@ -573,7 +614,41 @@ fn writable(found: SavedDoc) -> Option<Compound> {
 }
 
 /// The spawn (R53): `level_overrides.spawn`, else `level.dat`'s `spawn`, else the origin.
-fn spawn(overrides: Option<&Compound>, level_data: &Compound) -> SpawnPoint {
+///
+/// Paper's respawn dimension (`level.dat`'s `paperSpawnDimension`, else the dimension of its
+/// `spawn`) picks the level whose own `level_overrides` hold the spawn; a respawn dimension
+/// that is not a loaded level, or whose spawn does not decode, leaves the overworld's.
+fn spawn(
+    overrides: Option<&Compound>,
+    level_data: &Compound,
+    others: &[OtherLevelDocuments],
+) -> SpawnPoint {
+    let respawn_level = level_data
+        .string("paperSpawnDimension")
+        .map(str::to_owned)
+        .or_else(|| {
+            level_data
+                .compound("spawn")
+                .and_then(saved_data::spawn_dimension)
+        })
+        .and_then(|name| LevelId::from_name(&name))
+        .filter(|level| *level != LevelId::OVERWORLD);
+    if let Some(level) = respawn_level
+        && let Some(other) = others.iter().find(|o| o.level == level)
+        && let Some(spawn) = other
+            .level_overrides
+            .as_ref()
+            .and_then(|o| o.compound("data"))
+            .and_then(|d| d.compound("spawn"))
+            .and_then(|s| saved_data::read_spawn(s, false))
+    {
+        return SpawnPoint { level, ..spawn };
+    }
+    overworld_spawn(overrides, level_data)
+}
+
+/// The overworld's own spawn.
+fn overworld_spawn(overrides: Option<&Compound>, level_data: &Compound) -> SpawnPoint {
     overrides
         .and_then(|o| o.compound("spawn"))
         .and_then(|s| saved_data::read_spawn(s, false))

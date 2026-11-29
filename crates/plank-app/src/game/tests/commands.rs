@@ -108,7 +108,7 @@ fn with_logs(body: impl FnOnce()) -> Vec<String> {
         .with_level(false)
         .with_target(false)
         .finish();
-    tracing::subscriber::with_default(subscriber, body);
+    super::with_subscriber(subscriber, body);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     text.lines().map(|line| line.trim().to_owned()).collect()
 }

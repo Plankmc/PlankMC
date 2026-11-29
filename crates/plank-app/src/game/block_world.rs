@@ -565,6 +565,7 @@ mod tests {
                 pos: BlockPos::new(0, -60, 0),
                 yaw: 0.0,
                 pitch: 0.0,
+                ..Default::default()
             },
             Difficulty::Easy,
             false,
@@ -650,6 +651,7 @@ mod tests {
                 pos: BlockPos::new(0, -60, 0),
                 yaw: 0.0,
                 pitch: 0.0,
+                ..Default::default()
             },
             Difficulty::Easy,
             false,

@@ -385,11 +385,11 @@ fn world_spawn_is_normalized_broadcast_and_saved() {
     let (mut state, storage, rx) = state(2);
     let client = join(&mut state, &storage, &rx, 1, "Alex");
     let before = sent::<SetDefaultSpawnPosition>(&client).len();
-    let spawn = state.set_world_spawn(BlockPos::new(5, 70, -3), 270.0, 100.0);
+    let spawn = state.set_world_spawn(LevelId::OVERWORLD, BlockPos::new(5, 70, -3), 270.0, 100.0);
     assert_eq!((spawn.yaw, spawn.pitch), (-90.0, 90.0));
     assert_eq!(state.world_spawn(), spawn);
     // Unchanged: nothing is sent.
-    state.set_world_spawn(BlockPos::new(5, 70, -3), -90.0, 90.0);
+    state.set_world_spawn(LevelId::OVERWORLD, BlockPos::new(5, 70, -3), -90.0, 90.0);
     let packets = sent::<SetDefaultSpawnPosition>(&client);
     assert_eq!(packets.len(), before + 1);
     assert_eq!(packets.last().unwrap().pos, BlockPos::new(5, 70, -3));

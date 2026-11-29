@@ -16,7 +16,7 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
     InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate,
-    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, game_event,
+    SetChunkCacheCenter, SetHeldSlot, SpawnInfo, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -563,7 +563,6 @@ impl Player {
         enforces_secure_chat: bool,
     ) {
         let level = &world.level_state;
-        let overworld = id("minecraft:overworld");
         let dimension_type = synced_registry("minecraft:dimension_type")
             .and_then(|r| r.id_of(world.dimension().name))
             .unwrap_or_default();
@@ -640,13 +639,7 @@ impl Player {
             warning_time: VarInt(15),
         });
         self.send(&level.set_time_packet());
-        let spawn = level.spawn();
-        self.send(&SetDefaultSpawnPosition {
-            dimension: overworld,
-            pos: spawn.pos,
-            yaw: spawn.yaw,
-            pitch: spawn.pitch,
-        });
+        self.send(&level.spawn_packet());
         for event in level.weather().join_events() {
             self.send(&event);
         }
