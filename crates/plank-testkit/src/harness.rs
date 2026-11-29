@@ -42,12 +42,14 @@ pub fn reference_settings() -> ServerSettings {
 }
 
 /// The world configuration matching the Paper reference world, for a world in `dir`: level
-/// name `world`, flat, deflate, and no pregeneration (chunks are generated as players need
+/// name `world`, flat, no structures, deflate, and no pregeneration (chunks are generated as players need
 /// them, which keeps startup fast). The seed is part of [`reference_settings`].
 pub fn reference_world(dir: &Path) -> WorldConfig {
     WorldConfig {
         level_name: "world".to_owned(),
         level_type: "minecraft:flat".to_owned(),
+        // The Paper side runs with `generate-structures=false` (see `PaperProps`).
+        generate_structures: false,
         compression: RegionCompression::Zlib,
         io_threads: 2,
         pregen_radius: 0,
