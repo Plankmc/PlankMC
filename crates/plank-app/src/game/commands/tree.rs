@@ -17,7 +17,8 @@
 //!   provider are announced by the provider's name if it was registered with
 //!   [`named_provider`], vanilla's `SuggestionProviders.register` wrappers such as
 //!   `minecraft:summonable_entities`, otherwise as `minecraft:ask_server`, the id vanilla uses
-//!   for every unnamed provider), restricted (the requirement fails at level 0).
+//!   for every unnamed provider; a `dimension` argument without a provider is announced as
+//!   `minecraft:ask_server` too, as Paper does), restricted (the requirement fails at level 0).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -249,6 +250,11 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
                 },
                 NodeKind::Argument(argument) => {
                     let wire = argument.argument_type().wire();
+                    // Paper (`serverSideDimensionSuggestions`, on by default) has the server
+                    // suggest the loaded dimensions: the node is announced as ask_server.
+                    let dimension = wire
+                        .as_ref()
+                        .is_some_and(|wire| wire.parser == "minecraft:dimension");
                     let parser = wire.map_or_else(
                         || ArgumentParser::plain(0),
                         |wire| ArgumentParser {
@@ -259,7 +265,14 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
                     CommandNodeKind::Argument {
                         name: argument.name().to_owned(),
                         parser,
-                        suggestions: argument.custom_suggestions().and_then(provider_name),
+                        suggestions: argument
+                            .custom_suggestions()
+                            .and_then(provider_name)
+                            .or_else(|| {
+                                dimension
+                                    .then(|| Identifier::minecraft(ASK_SERVER).ok())
+                                    .flatten()
+                            }),
                     }
                 }
             };

@@ -1,4 +1,4 @@
-//! Prints the decoration trace of overworld chunks in the format of the official-jar oracle,
+//! Prints the decoration trace of overworld (or, with `DIM=nether|end`, nether or end) chunks in the format of the official-jar oracle,
 //! for diffing feature by feature.
 //!
 //! Usage: `decoration_trace <seed> [<case>@]<chunk_x,chunk_z>...` — for each case the terrain of the
@@ -11,11 +11,12 @@
 
 #![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
 
-use plank_data::dimension::dimension_type;
 use plank_types::ChunkPos;
 use plank_world::HeightmapKind;
 use plank_worldgen::feature::level::{Trace, mix};
-use plank_worldgen::pipeline::{OverworldGenerator, chunk_block_hash, heightmap_hash};
+use plank_worldgen::pipeline::{
+    GeneratorSpec, NoiseChunkGenerator, chunk_block_hash, heightmap_hash,
+};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -24,14 +25,19 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
     let dump = std::env::var("DUMP").ok();
-    let generator = match OverworldGenerator::new(seed) {
+    let spec = match std::env::var("DIM").as_deref() {
+        Ok("nether") => GeneratorSpec::nether(),
+        Ok("end") => GeneratorSpec::end(),
+        _ => GeneratorSpec::overworld(),
+    };
+    let generator = match spec.and_then(|spec| NoiseChunkGenerator::new(seed, spec)) {
         Ok(generator) => generator,
         Err(error) => {
             println!("FAIL generator {error}");
             return;
         }
     };
-    let dimension = dimension_type("minecraft:overworld").expect("overworld dimension");
+    let dimension = generator.dimension();
     if std::env::var("SORTED").is_ok() {
         for (step, ids) in generator.decorator().step_ids().iter().enumerate() {
             for (index, id) in ids.iter().enumerate() {

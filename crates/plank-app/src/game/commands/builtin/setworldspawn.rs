@@ -6,12 +6,15 @@
 //! the absolute `0, 0` (`WorldCoordinates.ZERO_ROTATION`). The spawn is stored with vanilla's
 //! normalized angles (`RespawnData.of`) and `commands.setworldspawn.success` is broadcast
 //! with six arguments: x, y, z (`Int`), the stored yaw and pitch (`Float`), and the dimension
-//! id (spikes.md (c)). The result is 1.
+//! id (spikes.md (c)). The result is 1. Vanilla stores the spawn with the source's
+//! dimension; Plank only knows the overworld's, so a source in another level fails
+//! (`require_overworld_spawn`).
 
-use plank_brigadier::{Requirement, argument, literal};
+use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
 use plank_types::{BlockPos, TextComponent};
 
 use crate::game::commands::arguments::{BlockPosArgument, Coordinates, RotationArgument};
+use crate::game::commands::level_change::require_overworld_spawn;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{BuilderExt, CommandRegistry, CommandResult, Context, Exec};
 
@@ -27,19 +30,19 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         let rotation = context
             .argument::<Coordinates>("rotation")?
             .rotation(exec.source());
-        Ok(set_spawn(exec, pos, rotation))
+        set_spawn(exec, pos, rotation)
     });
     let pos = argument("pos", BlockPosArgument)
         .runs(registry, |context, exec| {
             let pos = spawnable_pos(context, exec)?;
-            Ok(set_spawn(exec, pos, (0.0, 0.0)))
+            set_spawn(exec, pos, (0.0, 0.0))
         })
         .then(rotation);
     let node = literal("setworldspawn")
         .requires(Requirement::Level(LEVEL))
         .runs(registry, |_, exec| {
             let pos = containing(exec);
-            Ok(set_spawn(exec, pos, (0.0, 0.0)))
+            set_spawn(exec, pos, (0.0, 0.0))
         })
         .then(pos);
     registry.register(node);
@@ -73,7 +76,12 @@ pub(crate) fn spawnable_pos(
 }
 
 /// `setSpawn`: `rotation` is `(pitch, yaw)` as the rotation argument resolves it.
-fn set_spawn(exec: &mut Exec<'_>, pos: BlockPos, rotation: (f32, f32)) -> CommandResult {
+fn set_spawn(
+    exec: &mut Exec<'_>,
+    pos: BlockPos,
+    rotation: (f32, f32),
+) -> Result<CommandResult, CommandSyntaxError> {
+    require_overworld_spawn(exec)?;
     let (pitch, yaw) = rotation;
     let spawn = exec.state().set_world_spawn(pos, yaw, pitch);
     exec.success(
@@ -90,5 +98,5 @@ fn set_spawn(exec: &mut Exec<'_>, pos: BlockPos, rotation: (f32, f32)) -> Comman
         ),
         true,
     );
-    1.into()
+    Ok(1.into())
 }

@@ -22,8 +22,10 @@ pub mod cave;
 pub mod composite;
 pub mod config;
 pub mod decorate;
+pub mod end;
 pub mod hashset;
 pub mod level;
+mod nether;
 pub mod placement;
 pub mod predicate;
 pub mod provider;
@@ -331,6 +333,12 @@ fn decode_placer(
         return Ok(placer);
     }
     if let Some(placer) = tree::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = nether::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = end::decode(kind, value, resolver)? {
         return Ok(placer);
     }
     Ok(Arc::new(Unsupported(kind)))

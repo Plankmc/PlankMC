@@ -10,14 +10,14 @@
 //! spawnable bounds fails with `commands.teleport.invalidPosition`; relative coordinates and
 //! angles become relative `player_position` flags (the value sent is the offset from the
 //! target's own position or angle; the velocity of relative axes is kept); without a rotation
-//! the angles stay (relative 0); the angles are wrapped to ±180. The player is placed at once
+//! the angles stay (relative 0); the angles are wrapped to Â±180. The player is placed at once
 //! and the move awaits the client's confirmation like any teleport. `facing` then turns the
 //! player (`player_look_at`, from the source's anchor). Entity tracking and the locator bar see
 //! the new position.
 //!
 //! A non-player target (`Entity.teleportTo` in the same level, then `performTeleport`'s
 //! tail) gets the absolute position and angles (a relative angle adds the wrapped offset to its
-//! own, the pitch is clamped to ±90), keeps the lateral motion of relative axes only, loses
+//! own, the pitch is clamped to Â±90), keeps the lateral motion of relative axes only, loses
 //! its vertical motion and stands on the ground; a frame, painting or leash knot moves to the
 //! block containing the destination (keeping its offset in its block) and a static record's
 //! stored keys follow (D41). Its viewers get `teleport_entity` at once (absolute, with the
@@ -35,7 +35,7 @@
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::{Entity, EntityKind};
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::{LookAtEntity, PlayerLookAt, relative};
 use plank_protocol::types::VarInt;
 use plank_types::text::TranslationArg;
@@ -46,6 +46,9 @@ use crate::game::commands::arguments::world::{CommandWorld, PLAYER_EYE_HEIGHT};
 use crate::game::commands::arguments::{
     BlockPosArgument, Coordinates, EntityAnchorArgument, EntityArgument, EntitySelector,
     RotationArgument, Vec3Argument, wrap_degrees,
+};
+use crate::game::commands::level_change::{
+    change_entity_level, change_level, source_target, target_level, with_level,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -78,12 +81,12 @@ enum LookAt {
 
 pub(super) fn register(registry: &mut CommandRegistry) {
     let location = argument("location", Vec3Argument::vec3()).runs(registry, |context, exec| {
-        let entity = source_entity(exec)?;
+        let entity = source_target(exec)?;
         to_pos(context, exec, &[entity], false, None)
     });
     let destination =
         argument("destination", EntityArgument::entity()).runs(registry, |context, exec| {
-            let entity = source_entity(exec)?;
+            let entity = source_target(exec)?;
             to_entity(context, exec, &[entity])
         });
 
@@ -141,15 +144,6 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     );
 }
 
-/// The source's entity (`getEntityOrException`).
-fn source_entity(exec: &mut Exec<'_>) -> Result<SelectorTarget, CommandSyntaxError> {
-    let entity = exec.source().entity;
-    entity
-        .and_then(|connection| StateWorld::new(exec.state()).player(connection))
-        .map(SelectorTarget::Player)
-        .ok_or_else(|| command_error_key("permissions.requires.entity", vec![]))
-}
-
 /// `EntityArgument.getEntities(context, name)` over the level's players and entities.
 fn entities(
     context: &Context,
@@ -159,7 +153,7 @@ fn entities(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.selector_entities();
+    let entities = state.command_entities();
     selector.targets(&source, &StateWorld::new(state), &entities)
 }
 
@@ -172,7 +166,7 @@ fn entity(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.selector_entities();
+    let entities = state.command_entities();
     selector.target(&source, &StateWorld::new(state), &entities)
 }
 
@@ -198,8 +192,18 @@ fn facing_entity(context: &Context, exec: &mut Exec<'_>, anchor: Anchor) -> Comm
 fn to_entity(context: &Context, exec: &mut Exec<'_>, targets: &[SelectorTarget]) -> CommandOutcome {
     let destination = entity(context, exec, "destination")?;
     let (pitch, yaw) = rotation_of(&destination);
+    // The destination's level is the one the targets go to (`teleportToEntity`).
+    let level = target_level(&destination);
     for target in targets {
-        perform(exec, target, destination.pos(), 0, (yaw, pitch), None)?;
+        perform(
+            exec,
+            target,
+            level,
+            destination.pos(),
+            0,
+            (yaw, pitch),
+            None,
+        )?;
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
     let message = match targets {
@@ -262,7 +266,22 @@ fn to_pos(
     let angles = rotation.map(|rotation| rotation.rotation(&source));
     for target in targets {
         let (pitch, yaw) = angles.unwrap_or_else(|| rotation_of(target));
-        perform(exec, target, pos, relatives, (yaw, pitch), look_at)?;
+        // A target in another level than the source's gets the position as it is: only the
+        // direction axes stay relative (`getRelatives` with `sameDimension` false).
+        let relatives = if target_level(target) == source.level {
+            relatives
+        } else {
+            relatives & !(relative::X | relative::Y | relative::Z)
+        };
+        perform(
+            exec,
+            target,
+            source.level,
+            pos,
+            relatives,
+            (yaw, pitch),
+            look_at,
+        )?;
     }
     let coordinate = |value: f64| TranslationArg::from(java_fixed(value, 6));
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
@@ -290,11 +309,13 @@ fn to_pos(
     Ok(count.into())
 }
 
-/// `performTeleport` for one target; `angles` is `(yaw, pitch)`, each absolute or, when its
-/// flag is in `relatives`, the target angle to reach from the target's current one.
+/// `performTeleport` for one target, into `level`; `angles` is `(yaw, pitch)`, each absolute
+/// or, when its flag is in `relatives`, the target angle to reach from the target's current
+/// one.
 fn perform(
     exec: &mut Exec<'_>,
     target: &SelectorTarget,
+    level: LevelId,
     pos: Vec3,
     relatives: i32,
     angles: (f32, f32),
@@ -313,20 +334,55 @@ fn perform(
             vec![],
         ));
     }
-    match target {
-        SelectorTarget::Player(player) => {
-            perform_player(exec, player.connection, pos, relatives, angles, look_at);
-        }
-        SelectorTarget::Entity(entity) => {
-            let anchor = exec.source().anchor;
-            let state = exec.state();
-            state.teleport_store_entity(entity.id, pos, relatives, angles);
-            if let Some(look_at) = look_at {
-                state.entity_look_at(entity.id, anchor, look_at);
+    if target_level(target) != level {
+        return move_to_level(exec, target, level, pos, relatives, angles);
+    }
+    with_level(exec, level, |exec| {
+        match target {
+            SelectorTarget::Player(player) => {
+                perform_player(exec, player.connection, pos, relatives, angles, look_at);
+            }
+            SelectorTarget::Entity(entity) => {
+                let anchor = exec.source().anchor;
+                let state = exec.state();
+                state.teleport_store_entity(entity.id, pos, relatives, angles);
+                if let Some(look_at) = look_at {
+                    state.entity_look_at(entity.id, anchor, look_at);
+                }
             }
         }
+        Ok(())
+    })
+}
+
+/// `performTeleport` for a target in another level than `level`: the angles are resolved
+/// against the target's own (relative angles stay relative to them), then the target changes
+/// level.
+fn move_to_level(
+    exec: &mut Exec<'_>,
+    target: &SelectorTarget,
+    level: LevelId,
+    pos: Vec3,
+    relatives: i32,
+    angles: (f32, f32),
+) -> Result<(), CommandSyntaxError> {
+    let (current_pitch, current_yaw) = rotation_of(target);
+    let (yaw, pitch) = angles;
+    let yaw = if relatives & relative::Y_ROT != 0 {
+        current_yaw + wrap_degrees(yaw - current_yaw)
+    } else {
+        wrap_degrees(yaw)
+    };
+    let pitch = if relatives & relative::X_ROT != 0 {
+        current_pitch + wrap_degrees(pitch - current_pitch)
+    } else {
+        wrap_degrees(pitch)
+    };
+    let angles = (yaw, clamp_pitch(pitch, current_pitch));
+    match target {
+        SelectorTarget::Player(player) => change_level(exec, player.connection, level, pos, angles),
+        SelectorTarget::Entity(entity) => change_entity_level(entity.id),
     }
-    Ok(())
 }
 
 /// `performTeleport`'s player part: the change sent relative or absolute per flag.
@@ -380,7 +436,7 @@ fn perform_player(
     }
 }
 
-/// `Entity.setXRot`: the pitch modulo 360, clamped to ±90 (a non-finite value is ignored).
+/// `Entity.setXRot`: the pitch modulo 360, clamped to Â±90 (a non-finite value is ignored).
 fn clamp_pitch(pitch: f32, old: f32) -> f32 {
     if pitch.is_finite() {
         (pitch % 360.0).clamp(-90.0, 90.0)
@@ -435,7 +491,7 @@ impl ServerState {
     /// Teleports a player for a command (`Player::command_teleport`; `angles` is `(yaw,
     /// pitch)`), then moves its chunk tickets and updates entity tracking and the locator bar
     /// like any position change.
-    fn command_teleport(
+    pub(in crate::game::commands) fn command_teleport(
         &mut self,
         connection: ConnectionId,
         change: Vec3,

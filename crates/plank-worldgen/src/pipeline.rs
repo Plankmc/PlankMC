@@ -531,7 +531,8 @@ impl NoiseChunkGenerator {
                     self.seed,
                     self.settings.sea_level(),
                     &fallback,
-                );
+                )
+                .in_dimension(self.dimension.name);
                 if let Some(trace) = trace.as_deref_mut() {
                     level = level.with_trace(trace);
                 }
@@ -621,7 +622,8 @@ impl NoiseChunkGenerator {
                     self.seed,
                     self.settings.sea_level(),
                     &fallback,
-                );
+                )
+                .in_dimension(self.dimension.name);
                 let mut placer = self.structure_placer(target);
                 self.decorator.decorate_with_structures(
                     &mut level,

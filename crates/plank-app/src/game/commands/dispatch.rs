@@ -38,6 +38,12 @@ pub type CommandOutcome = Result<CommandResult, CommandSyntaxError>;
 /// A command with game access (see the module docs).
 pub(crate) type GameCommand = Arc<dyn Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync>;
 
+/// A redirect modifier with game access (`/execute`'s `as`, `at`, `in`, ...): the sources the
+/// command continues with, computed from the stage's context with the source set.
+pub(crate) type GameModifier = Arc<
+    dyn Fn(&Context, &mut Exec<'_>) -> Result<Vec<CommandSource>, CommandSyntaxError> + Send + Sync,
+>;
+
 /// The value an asynchronous completion hands to a pending command (D18); the continuation
 /// downcasts it to what it expects (for example a flush result or a looked-up profile).
 pub type Completion = Box<dyn Any + Send>;
@@ -267,10 +273,26 @@ fn run_chain(
         let modifier = stage.top_context();
         forked |= modifier.is_forked();
         let mut next = Vec::new();
+        let registry = Arc::clone(&exec.registry);
+        let game_modifier = modifier
+            .redirect_modifier()
+            .and_then(|marker| registry.game_modifier(marker));
         for source in sources {
-            next.extend(ContextChain::run_modifier(
-                modifier, source, &ignore, forked,
-            )?);
+            match game_modifier {
+                Some(game_modifier) => {
+                    // The modifier reads the game through the stage's source.
+                    exec.source = source.clone();
+                    match game_modifier(&modifier.copy_for(source), exec) {
+                        Ok(more) => next.extend(more),
+                        // A forked stage drops the source it failed for.
+                        Err(error) if !forked => return Err(error),
+                        Err(_) => {}
+                    }
+                }
+                None => next.extend(ContextChain::run_modifier(
+                    modifier, source, &ignore, forked,
+                )?),
+            }
         }
         if next.is_empty() {
             return Ok(0);
@@ -286,8 +308,12 @@ fn run_chain(
         let context = stage.executable().copy_for(source.clone());
         exec.source = source;
         let registry = Arc::clone(&exec.registry);
+        // The command runs in its source's level (`execute in <dimension> run ...`).
+        let level = context.source().level;
         let outcome = match registry.executor(stage.command()) {
-            Some(executor) => executor(&context, exec),
+            Some(executor) => {
+                super::level_change::with_level(exec, level, |exec| executor(&context, exec))
+            }
             None => (stage.command())(&context).map(CommandResult::Value),
         };
         let value = match outcome {

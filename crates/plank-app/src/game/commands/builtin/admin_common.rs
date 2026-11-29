@@ -34,6 +34,8 @@ use crate::game::commands::{CommandSource, Context, Exec};
 pub(crate) struct SuggestionData {
     /// Online players in join order.
     pub online: Vec<(String, Uuid)>,
+    /// The identifiers of the loaded levels, in vanilla's order.
+    pub levels: Vec<String>,
     /// The admin lists.
     pub admin: Arc<AdminSnapshot>,
     /// The current time in epoch milliseconds.
@@ -58,6 +60,11 @@ pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce(
         online: players_in_join_order(state)
             .into_iter()
             .map(|(_, name, id)| (name, id))
+            .collect(),
+        levels: state
+            .level_ids()
+            .into_iter()
+            .filter_map(|level| level.name().map(str::to_owned))
             .collect(),
         admin: Arc::clone(state.admin.snapshot()),
         now_ms: crate::game::now_ms(),
@@ -87,6 +94,16 @@ pub(crate) fn online_names() -> Vec<String> {
         slot.borrow().as_ref().map_or_else(Vec::new, |data| {
             data.online.iter().map(|(name, _)| name.clone()).collect()
         })
+    })
+}
+
+/// The identifiers of the loaded levels of the current suggestion snapshot (none outside
+/// [`with_suggestion_data`]): what `dimension` arguments suggest.
+pub(crate) fn level_names() -> Vec<String> {
+    SUGGESTION_DATA.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |data| data.levels.clone())
     })
 }
 
