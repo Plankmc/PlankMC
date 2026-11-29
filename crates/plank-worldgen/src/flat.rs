@@ -24,12 +24,12 @@
 //! The decoration order across chunks is the noise generator's (see [`crate::pipeline`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use plank_data::blocks;
 use plank_data::dimension::DimensionType;
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::{Chunk, HeightmapKind};
+use plank_world::{Chunk, HeightmapKind, Section};
 
 use crate::biome::BiomeSource;
 use crate::feature::decorate::{Decorator, StructurePlacer, biome_lists, biome_name};
@@ -104,6 +104,9 @@ pub struct FlatWorld {
     starts: StartCache,
     references: Mutex<HashMap<ChunkPos, Arc<ChunkReferences>>>,
     decorations: Decorations,
+    /// The written sections of a terrain chunk of the level's own dimension, by index: every
+    /// terrain chunk holds the same blocks, so they are built once ([`FlatWorld::terrain_chunk`]).
+    terrain: OnceLock<Vec<(usize, Section)>>,
 }
 
 impl std::fmt::Debug for FlatWorld {
@@ -115,6 +118,24 @@ impl std::fmt::Debug for FlatWorld {
             .field("biome", &self.biome)
             .finish_non_exhaustive()
     }
+}
+
+/// The sections of `chunk` that hold a written row (any non-air layer state), by index.
+fn written_sections(chunk: &Chunk) -> Vec<(usize, Section)> {
+    let height = i32::try_from(chunk.height()).unwrap_or(i32::MAX);
+    let min_y = chunk.min_y();
+    chunk
+        .sections()
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            let base = min_y + i32::try_from(*index).unwrap_or(i32::MAX) * 16;
+            (base..base + 16)
+                .filter(|y| *y < min_y + height)
+                .any(|y| chunk.block(0, y, 0) != 0)
+        })
+        .map(|(index, section)| (index, Section::clone(section)))
+        .collect()
 }
 
 /// The stored structure overrides resolved to set indices: every set (registry order) when
@@ -217,6 +238,7 @@ impl FlatWorld {
             starts,
             references: Mutex::new(HashMap::new()),
             decorations: Decorations::default(),
+            terrain: OnceLock::new(),
         })
     }
 
@@ -282,6 +304,35 @@ impl FlatWorld {
     /// world-generation heightmaps primed, and no light (features read full sky light).
     pub fn terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, self.biome);
+        if dimension.name == self.dimension.name {
+            // Copying the built sections gives the very containers the block by block writes
+            // below would (palette order and width included) without their per-block cost.
+            let sections = self
+                .terrain
+                .get_or_init(|| written_sections(&self.layer_chunk(dimension)));
+            for (index, section) in sections {
+                if let Some(target) = chunk.section_mut(*index) {
+                    target.clone_from(section);
+                }
+            }
+        } else {
+            chunk = self.layer_chunk_in(chunk, dimension);
+        }
+        chunk.put_light(plank_world::ChunkLight::null(0));
+        chunk.prime_heightmaps(&HeightmapKind::ALL);
+        chunk
+    }
+
+    /// A chunk at the origin holding the layer rows, written block by block.
+    fn layer_chunk(&self, dimension: &'static DimensionType) -> Chunk {
+        self.layer_chunk_in(
+            Chunk::empty(ChunkPos::new(0, 0), dimension, self.biome),
+            dimension,
+        )
+    }
+
+    /// Writes the layer rows into `chunk`, block by block.
+    fn layer_chunk_in(&self, mut chunk: Chunk, dimension: &'static DimensionType) -> Chunk {
         let top = dimension.min_y.saturating_add(dimension.height);
         for (y, &state) in (dimension.min_y..top).zip(&self.rows) {
             if state == 0 {
@@ -293,8 +344,6 @@ impl FlatWorld {
                 }
             }
         }
-        chunk.put_light(plank_world::ChunkLight::null(0));
-        chunk.prime_heightmaps(&HeightmapKind::ALL);
         chunk
     }
 
@@ -443,5 +492,77 @@ impl FlatWorld {
             }
         }
         chunks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use plank_data::dimension::dimension_type;
+    use plank_ports::{FlatLayerSpec, FlatSettings};
+
+    use super::*;
+    use crate::FlatGenerator;
+
+    /// The copied terrain sections equal the block by block writes, containers included.
+    #[test]
+    fn terrain_chunks_equal_the_block_by_block_writes() {
+        for (dimension, layers, biome) in [
+            (
+                "minecraft:overworld",
+                vec![("minecraft:bedrock", 1), ("minecraft:sandstone", 67)],
+                "minecraft:desert",
+            ),
+            (
+                "minecraft:the_nether",
+                vec![("minecraft:bedrock", 1), ("minecraft:basalt", 3)],
+                "minecraft:basalt_deltas",
+            ),
+            (
+                "minecraft:overworld",
+                vec![
+                    ("minecraft:bedrock", 1),
+                    ("minecraft:dirt", 2),
+                    ("minecraft:grass_block", 1),
+                    ("minecraft:short_grass", 1),
+                    ("minecraft:air", 20),
+                    ("minecraft:glass", 1),
+                ],
+                "minecraft:plains",
+            ),
+        ] {
+            let settings = FlatSettings {
+                layers: layers
+                    .iter()
+                    .map(|(block, height)| FlatLayerSpec::new(*block, *height))
+                    .collect(),
+                biome: biome.to_owned(),
+                features: false,
+                lakes: false,
+                structure_overrides: None,
+                generate_structures: true,
+            };
+            let dimension = dimension_type(dimension).unwrap();
+            let (generator, _) = FlatGenerator::from_settings(&settings, dimension, 7).unwrap();
+            let world = generator.world().unwrap();
+            for pos in [
+                ChunkPos::new(0, 0),
+                ChunkPos::new(-3, 5),
+                ChunkPos::new(0, 0),
+            ] {
+                let mut expected =
+                    world.layer_chunk_in(Chunk::empty(pos, dimension, world.biome), dimension);
+                expected.put_light(plank_world::ChunkLight::null(0));
+                expected.prime_heightmaps(&HeightmapKind::ALL);
+                let copied = world.terrain_chunk(pos, dimension);
+                assert_eq!(copied, expected, "{biome} {pos:?}");
+                for (a, b) in copied.sections().iter().zip(expected.sections()) {
+                    assert_eq!(a.blocks().palette(), b.blocks().palette());
+                    assert_eq!(a.blocks().storage(), b.blocks().storage());
+                    assert_eq!(a.random_ticks(), b.random_ticks());
+                }
+            }
+        }
     }
 }
