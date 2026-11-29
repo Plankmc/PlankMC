@@ -151,7 +151,7 @@ pub enum StructureType {
     DesertPyramid,
     /// `minecraft:end_city`.
     EndCity,
-    /// `minecraft:fortress` (deferred).
+    /// `minecraft:fortress`.
     Fortress,
     /// `minecraft:igloo`.
     Igloo,
@@ -205,7 +205,7 @@ impl StructureType {
 
     /// Types layer 7 does not generate (nether structures).
     pub const fn is_deferred(self) -> bool {
-        matches!(self, Self::Fortress | Self::NetherFossil)
+        matches!(self, Self::NetherFossil)
     }
 }
 
