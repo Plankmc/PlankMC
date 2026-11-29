@@ -4,12 +4,12 @@
 //!
 //! # The tick (`ThrownEnderpearl.tick`)
 //!
-//! The owner is resolved first (dead players included). A pearl whose owner is a dead player
-//! is discarded when `ender_pearls_vanish_on_death` is on (the won-game exception needs the
-//! end credits, which Plank does not have); otherwise it runs the throwable tick
-//! (`throwable::flight`). Still alive, a player-owned pearl asks for its owner's
-//! `ender_pearl` ticket ([`EntityEvent::PearlTicket`]) when it changed chunk this tick or its
-//! ticket timer ran out.
+//! The owner is resolved first (dead players included), in the level or, for a player, in
+//! any level ([`PlayerPort::player_elsewhere`], M12 Q3). A pearl whose owner is a dead player
+//! is discarded when `ender_pearls_vanish_on_death` is on, unless that player is watching the
+//! end credits; otherwise it runs the throwable tick (`throwable::flight`). Still alive, a
+//! player-owned pearl asks for its owner's `ender_pearl` ticket ([`EntityEvent::PearlTicket`])
+//! when it changed chunk this tick or its ticket timer ran out.
 //!
 //! Vanilla keeps the timer in the pearl (0 when created or loaded, so the first tick asks; 40
 //! after each request). Plank keeps no timer: it asks on the ticks whose count is 1 modulo 40
@@ -23,11 +23,14 @@
 //! that may teleport (in the level and alive; sleeping is not modelled): a connected player
 //! owner is teleported to the pearl's **start-of-tick position** keeping the rotation
 //! ([`PlayerChange::Teleport`]; the application also resets the fall distance and the impulse
-//! context), Paper's endermite roll is drawn (no endermite in M10b, M11), the owner takes 5
-//! `ender_pearl` damage without knockback, and `entity.player.teleport` (PLAYERS) plays at the
-//! destination (X1 S6: `player_position`, `damage_event`, the sound, the pearl's removal); a
-//! record owner is moved there with its fall distance reset. The pearl is then discarded,
-//! whoever owned it.
+//! context), Paper's endermite roll is drawn (no endermite in M10b, M11), a pearl on portal
+//! cooldown puts its owner on portal cooldown (M12 Q3), the owner takes 5 `ender_pearl` damage
+//! without knockback, and `entity.player.teleport` (PLAYERS) plays at the destination (X1 S6:
+//! `player_position`, `damage_event`, the sound, the pearl's removal); a record owner is moved
+//! there with its fall distance reset. A player owner in another level that is alive
+//! (`canUsePortal`) is moved into the pearl's level by the application
+//! ([`EntityEvent::PearlOwnerTravel`], which lands it the same way), after the endermite roll
+//! (M12 Q3). The pearl is then discarded, whoever owned it.
 //!
 //! The player file side of B22 (pearls saved with the player, removed on quit, re-added on
 //! join) is `plank-app`'s `game/player/pearls.rs`.
@@ -39,7 +42,7 @@ use super::motion::THROWABLE_GRAVITY;
 use super::throwable::{alive, flight, hit_target};
 use super::{get, resolve_uuid};
 use crate::entity::events::EntityEvent;
-use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
+use crate::entity::players::{HitKnockback, PlayerChange, PlayerElsewhere, PlayerHit, PlayerPort};
 use crate::entity::{EntityRef, RemovalReason, remove_entity};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
@@ -63,8 +66,10 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     };
     let owner_uuid = projectile.common.owner;
     let owner = owner_uuid.and_then(|uuid| resolve_uuid(world.as_dyn(), players, uuid));
-    let dead_player_owner = match owner {
-        Some(EntityRef::Player(player)) => players.living(player).is_some_and(|l| !l.alive),
+    let elsewhere = elsewhere_owner(players, owner, owner_uuid);
+    let dead_player_owner = match (owner, elsewhere) {
+        (Some(EntityRef::Player(player)), _) => players.living(player).is_some_and(|l| !l.alive),
+        (None, Some(other)) => !other.alive && !other.won_game,
         _ => false,
     };
     if dead_player_owner && world.context_ref().rules.ender_pearls_vanish_on_death {
@@ -80,7 +85,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
     let chunk = chunk_of(entity.base.pos);
     let timer_out = entity.base.tick_count.rem_euclid(TICKET_PERIOD) == 1;
-    if let (Some(EntityRef::Player(_)), Some(uuid)) = (owner, owner_uuid)
+    let player_owner = matches!(owner, Some(EntityRef::Player(_))) || elsewhere.is_some();
+    if let (true, Some(uuid)) = (player_owner, owner_uuid)
         && (timer_out || chunk != chunk_of(start))
     {
         world
@@ -88,6 +94,18 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             .events
             .entities
             .push(EntityEvent::PearlTicket { owner: uuid, chunk });
+    }
+}
+
+/// The owner as a player the level does not hold, when it did not resolve in the level.
+fn elsewhere_owner(
+    players: &dyn PlayerPort,
+    owner: Option<EntityRef>,
+    uuid: Option<u128>,
+) -> Option<PlayerElsewhere> {
+    match (owner, uuid) {
+        (None, Some(uuid)) => players.player_elsewhere(uuid),
+        _ => None,
     }
 }
 
@@ -102,10 +120,17 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     if !hit_target(world, players, id, hit, true) || !alive(world.as_dyn(), id) {
         return;
     }
-    let Some(destination) = world.context_ref().entities.get(id).map(|e| e.base.old_pos) else {
+    let Some((destination, cooldown)) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|e| (e.base.old_pos, e.base.portal_cooldown > 0))
+    else {
         return;
     };
-    match super::owner(world.as_dyn(), players, id) {
+    let owner_uuid = get(world.as_dyn(), id).and_then(|p| p.common.owner);
+    let owner = super::owner(world.as_dyn(), players, id);
+    match owner {
         Some(EntityRef::Player(player)) => {
             if players.living(player).is_some_and(|living| living.alive) {
                 players.apply(
@@ -118,6 +143,9 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                 );
                 // Paper rolls for an endermite after the teleport (M11 spawns it).
                 let _endermite = world.context().entity_random.next_float() < 0.05;
+                if cooldown {
+                    players.apply(world, player, PlayerChange::SetPortalCooldown);
+                }
                 let hit = PlayerHit {
                     source: DamageSource::of("minecraft:ender_pearl"),
                     amount: TELEPORT_DAMAGE,
@@ -136,13 +164,30 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                 teleport_sound(world, destination);
             }
         }
-        None => {}
+        None => {
+            // M12 Q3: a player owner in another level crosses into the pearl's level.
+            if let (Some(uuid), Some(other)) =
+                (owner_uuid, elsewhere_owner(players, owner, owner_uuid))
+                && other.alive
+            {
+                world
+                    .context()
+                    .events
+                    .entities
+                    .push(EntityEvent::PearlOwnerTravel {
+                        owner: uuid,
+                        pos: destination,
+                        cooldown,
+                    });
+                let _endermite = world.context().entity_random.next_float() < 0.05;
+            }
+        }
     }
     remove_entity(world, id, RemovalReason::Discarded);
 }
 
 /// `entity.player.teleport` (PLAYERS, volume 1, pitch 1) at `pos`, heard by everyone.
-fn teleport_sound(world: &mut dyn BlockWorld, pos: Vec3) {
+pub fn teleport_sound(world: &mut dyn BlockWorld, pos: Vec3) {
     if let Some(sound) = crate::blocks::sign::sound_id(TELEPORT_SOUND) {
         world.context().events.entities.push(EntityEvent::Sound {
             sound,

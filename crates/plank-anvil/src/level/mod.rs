@@ -34,7 +34,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use plank_nbt::Compound;
-use plank_ports::{LevelData, LevelId, LevelSave, SpawnPoint, StoredGenerator, WorldInfo};
+use plank_ports::{
+    LevelData, LevelId, LevelSave, SpawnPoint, StoredGenerator, StoredPortalTicket, WorldInfo,
+};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -44,8 +46,8 @@ use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
 use saved_data::{
-    DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, METADATA, SavedDoc,
-    WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    CHUNK_TICKETS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, METADATA,
+    SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -81,8 +83,58 @@ pub(crate) struct LevelDocuments {
     weather: Option<Compound>,
     weather_path: PathBuf,
     weather_saved: bool,
+    /// The overworld's `chunk_tickets` document (M12 Q3).
+    chunk_tickets: TicketsDocument,
     /// The documents of every level other than the overworld, in level order.
     others: Vec<OtherLevelDocuments>,
+}
+
+/// A level's `chunk_tickets` document and where it lives (M12 Q3): written once a save carried
+/// the level's `portal` tickets (`None` inside: refused or unreadable, never written).
+#[derive(Debug, Clone, PartialEq)]
+struct TicketsDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the tickets this session.
+    saved: bool,
+}
+
+impl TicketsDocument {
+    /// Reads `level`'s `chunk_tickets` and the `portal` tickets it holds.
+    fn read(
+        paths: &WorldPaths,
+        level: LevelId,
+    ) -> Result<(Self, Vec<StoredPortalTicket>), OpenError> {
+        let path = saved_data::data_file(paths, DataScope::Dimension(level), CHUNK_TICKETS)?;
+        let found = SavedDoc::read(&path, CHUNK_TICKETS);
+        found.warn_if_ignored(&path);
+        let stored = found
+            .data()
+            .map_or_else(Vec::new, saved_data::read_portal_tickets);
+        let document = Self {
+            document: writable(found),
+            path,
+            saved: false,
+        };
+        Ok((document, stored))
+    }
+
+    /// Merges the save's `portal` tickets, when it carries them.
+    fn apply_save(&mut self, save: &LevelSave) {
+        if let (Some(tickets), Some(document)) = (&save.portal_tickets, &mut self.document) {
+            document.insert("DataVersion", DATA_VERSION);
+            saved_data::write_portal_tickets(document.compound_entry("data"), tickets);
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the tickets.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The documents a level other than the overworld keeps in its own `data/` folder.
@@ -103,6 +155,8 @@ struct OtherLevelDocuments {
     /// The end's `ender_dragon_fight` document and where it lives (the end only; `None`
     /// inside: refused or unreadable, never written).
     end_fight: Option<EndFightDocument>,
+    /// The level's `chunk_tickets` document (M12 Q3).
+    chunk_tickets: TicketsDocument,
 }
 
 /// The end's `ender_dragon_fight` as read: written once a save carried the fight's values.
@@ -160,6 +214,7 @@ impl LevelDocuments {
             return;
         }
         level_dat::apply_save(&mut self.level_dat, save, &self.level_name, now_ms);
+        self.chunk_tickets.apply_save(save);
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
@@ -260,6 +315,7 @@ impl LevelDocuments {
         if let Some(weather) = self.weather.as_ref().filter(|_| self.weather_saved) {
             record(write_saved_data(&self.weather_path, weather));
         }
+        record(self.chunk_tickets.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
     }
@@ -306,6 +362,7 @@ impl OtherLevelDocuments {
         } else {
             (None, None)
         };
+        let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, level)?;
         let documents = Self {
             level,
             level_overrides: writable(overrides),
@@ -314,6 +371,7 @@ impl OtherLevelDocuments {
             metadata_path,
             saved: false,
             end_fight,
+            chunk_tickets,
         };
         Ok((
             documents,
@@ -322,6 +380,7 @@ impl OtherLevelDocuments {
                 world_uuid,
                 end_fight: stored_fight,
                 border: saved_data::read_border(border.data()),
+                portal_tickets,
             },
         ))
     }
@@ -342,6 +401,7 @@ impl OtherLevelDocuments {
     /// carries them.
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
+        self.chunk_tickets.apply_save(save);
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
             && let Some(document) = &mut fight.document
         {
@@ -390,6 +450,9 @@ impl OtherLevelDocuments {
             && let Some(document) = &fight.document
             && let Err(error) = write_saved_data(&fight.path, document)
         {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.chunk_tickets.write() {
             first_error.get_or_insert(error);
         }
         first_error.map_or(Ok(()), Err)
@@ -492,6 +555,7 @@ pub(crate) fn read_level(
         }
     }
 
+    let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {
@@ -513,6 +577,7 @@ pub(crate) fn read_level(
         hardcore: settings.hardcore,
         world_uuid,
         border: saved_data::read_border(border.data()),
+        portal_tickets,
     };
     let documents = LevelDocuments {
         paths: paths.clone(),
@@ -528,6 +593,7 @@ pub(crate) fn read_level(
         weather: writable(weather),
         weather_path: saved_data::overworld_file(paths, WEATHER)?,
         weather_saved: false,
+        chunk_tickets,
         others,
     };
     Ok(Some((documents, info)))

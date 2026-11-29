@@ -73,13 +73,26 @@ impl World {
     ) -> Option<Self> {
         let dimension_name = level.name()?;
         let dimension = dimension_type(dimension_name)?;
+        let mut chunks = ChunkManager::new(level, dimension, view_distance, tuning);
+        // M12 Q3: the stored `portal` tickets come back (`activateAllDeactivatedTickets`).
+        let stored = if level == LevelId::OVERWORLD {
+            Some(&info.portal_tickets)
+        } else {
+            info.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map(|data| &data.portal_tickets)
+        };
+        for ticket in stored.into_iter().flatten() {
+            chunks.restore_portal_ticket(ticket.chunk, ticket.ticks_left);
+        }
         Some(Self {
             dimension_name,
             level_name: info.level_name.clone(),
             level,
             dimension,
             generator,
-            chunks: ChunkManager::new(level, dimension, view_distance, tuning),
+            chunks,
             uuid: info.world_uuid_of(level),
             level_state: LevelState::new(info),
             debug: None,

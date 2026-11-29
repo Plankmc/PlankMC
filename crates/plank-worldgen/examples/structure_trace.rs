@@ -1,27 +1,39 @@
 //! Prints structure traces in the format of the structure oracle (`STRUCTURES.md` in the
 //! oracle notes), for diffing with its `compare.py`.
 //!
-//! Usage:
+//! Usage: `structure_trace [--dim overworld|nether|end] [--preset amplified|large_biomes|
+//! single_biome] [--no-structures] <mode> <seed> ...` (`--dim` picks the level's generator,
+//! `--preset` the overworld level type; `--no-structures` turns structures off, for the
+//! plain decoration goldens), then:
 //! - `structure_trace blocks <seed> [<case>@]<chunk_x,chunk_z>...`: the decoration trace of
 //!   each case with structures on. Like `decoration_trace` (`R`, `T`, `C`, `P`, `E` lines),
 //!   plus a `G` line per structure that wrote blocks in a decorated chunk and the centre
-//!   chunk's `K` (its `structures` compound) and `N` (its entities: none are stored yet) lines.
+//!   chunk's `K` (its `structures` compound) and `N` (its saved entities: count and hash)
+//!   lines.
 //!   `DUMP=<case>:<id>` lists the writes of that feature or structure (`W`).
 //! - `starts <seed> <id>@<chunk_x,chunk_z>[@dump]...`: an `ST` line per listed start (and `PH`
 //!   lines per piece with `@dump`), computed before any placement.
 //! - `beard <seed> <n>@<id>@<chunk_x,chunk_z>...`: the `BCASE`, `BD` and `BV` lines of beard
 //!   case `n`.
+//! - `scan <seed> <radius> [<chunk_x,chunk_z>...]`: the oracle's `starts` scan: an `ST` line
+//!   per valid start at every chunk within `radius` (and each listed chunk) with a placement
+//!   hit, then `SUM` lines.
+//! - `biomes <seed> <chunk_x,chunk_z>...`: the noise biome of every quart cell of each chunk
+//!   (`BC <seed> <qx> <qy> <qz> <biome>`, the oracle's `BiomeGolden -Dcelldump` lines).
+//! - `column <seed> <x> <z>`: the terrain-status block states of one column (`B x y z state`).
 
 #![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use plank_data::dimension::dimension_type;
 use plank_nbt::Tag;
 use plank_types::ChunkPos;
 use plank_world::HeightmapKind;
+use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::feature::level::{Trace, mix};
-use plank_worldgen::pipeline::{OverworldGenerator, chunk_block_hash, heightmap_hash};
+use plank_worldgen::pipeline::{
+    GeneratorSpec, NoiseChunkGenerator, PipelineError, chunk_block_hash, heightmap_hash,
+};
 use plank_worldgen::structure::nbt::{canonical_hash, canonical_snbt, piece_tag, start_tag};
 
 fn parse_chunk(text: &str) -> Option<ChunkPos> {
@@ -29,15 +41,54 @@ fn parse_chunk(text: &str) -> Option<ChunkPos> {
     Some(ChunkPos::new(x.parse().ok()?, z.parse().ok()?))
 }
 
+/// The generator spec of a level (`nether`, `end`, else the overworld) and level type.
+fn spec(dim: &str, preset: &str) -> Result<GeneratorSpec, PipelineError> {
+    let source = |source: Result<BiomeSource, _>| {
+        source.map_err(|error: plank_worldgen::biome::BiomeSourceError| {
+            PipelineError(error.to_string())
+        })
+    };
+    match (dim, preset) {
+        ("nether", _) => GeneratorSpec::nether(),
+        ("end", _) => GeneratorSpec::end(),
+        (_, "amplified") => GeneratorSpec::new(
+            "minecraft:amplified",
+            source(BiomeSource::multi_noise("minecraft:overworld"))?,
+            "minecraft:overworld",
+        ),
+        (_, "large_biomes") => GeneratorSpec::new(
+            "minecraft:large_biomes",
+            source(BiomeSource::multi_noise("minecraft:overworld"))?,
+            "minecraft:overworld",
+        ),
+        (_, "single_biome" | "single_biome_surface") => GeneratorSpec::new(
+            "minecraft:overworld",
+            source(BiomeSource::fixed("minecraft:plains"))?,
+            "minecraft:overworld",
+        ),
+        _ => GeneratorSpec::overworld(),
+    }
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let (mut dim, mut preset, mut structures) = (String::new(), String::new(), true);
+    while let Some(flag) = args.next_if(|arg| arg.starts_with("--")) {
+        match flag.as_str() {
+            "--dim" => dim = args.next().unwrap_or_default(),
+            "--preset" => preset = args.next().unwrap_or_default(),
+            "--no-structures" => structures = false,
+            _ => println!("FAIL unknown flag {flag}"),
+        }
+    }
     let mode = args.next().unwrap_or_default();
     let seed: i64 = args
         .next()
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
-    let generator = match OverworldGenerator::new(seed) {
-        Ok(generator) => generator.with_structures(true),
+    let generator = match spec(&dim, &preset).and_then(|spec| NoiseChunkGenerator::new(seed, spec))
+    {
+        Ok(generator) => generator.with_structures(structures),
         Err(error) => {
             println!("FAIL generator {error}");
             return;
@@ -46,13 +97,123 @@ fn main() {
     let rest: Vec<String> = args.collect();
     match mode.as_str() {
         "starts" => starts(&generator, &rest),
+        "scan" => scan(&generator, &rest),
         "beard" => beard(&generator, &rest),
         "blocks" => blocks(&generator, seed, &rest),
+        "biomes" => biomes(&generator, seed, &rest),
+        "column" => column(&generator, &rest),
         _ => println!("FAIL unknown mode {mode}"),
     }
 }
 
-fn starts(generator: &OverworldGenerator, args: &[String]) {
+/// The terrain-status states of the column at `x`, `z`.
+fn column(generator: &NoiseChunkGenerator, args: &[String]) {
+    let (Some(x), Some(z)) = (
+        args.first().and_then(|value| value.parse::<i32>().ok()),
+        args.get(1).and_then(|value| value.parse::<i32>().ok()),
+    ) else {
+        return;
+    };
+    let chunk = generator.terrain_chunk(ChunkPos::new(x >> 4, z >> 4), generator.dimension());
+    let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0);
+    let (lx, lz) = (
+        usize::try_from(x & 15).unwrap_or(0),
+        usize::try_from(z & 15).unwrap_or(0),
+    );
+    for y in chunk.min_y()..top {
+        println!("B {x} {y} {z} {}", chunk.block(lx, y, lz));
+    }
+}
+
+/// The noise biome of every quart cell of the listed chunks.
+fn biomes(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
+    let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome");
+    let dimension = generator.dimension();
+    let (bottom, top) = (
+        dimension.min_y >> 2,
+        (dimension.min_y + dimension.height) >> 2,
+    );
+    for chunk in args.iter().filter_map(|text| parse_chunk(text)) {
+        for qy in bottom..top {
+            for qz in chunk.z * 4..chunk.z * 4 + 4 {
+                for qx in chunk.x * 4..chunk.x * 4 + 4 {
+                    let id = generator.noise_biome(qx, qy, qz);
+                    let name = registry.and_then(|r| r.entry(id)).unwrap_or("?");
+                    println!("BC {seed} {qx} {qy} {qz} {name}");
+                }
+            }
+        }
+    }
+}
+
+/// The oracle's `starts` scan without the piece dumps.
+fn scan(generator: &NoiseChunkGenerator, args: &[String]) {
+    let radius: i32 = args
+        .first()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let env = generator.structure_env();
+    let cache = generator.structure_starts();
+    let placement = cache.placement(env);
+    let sets: Vec<usize> = cache.possible_sets(&env).to_vec();
+    let mut chunks = Vec::new();
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            chunks.push(ChunkPos::new(x, z));
+        }
+    }
+    for chunk in args.iter().skip(1).filter_map(|text| parse_chunk(text)) {
+        if chunk.x.abs() > radius || chunk.z.abs() > radius {
+            chunks.push(chunk);
+        }
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for chunk in chunks {
+        let hit = sets.iter().any(|&set| {
+            env.registry
+                .sets()
+                .get(set)
+                .is_some_and(|set| placement.is_structure_chunk(set, chunk.x, chunk.z))
+        });
+        if !hit {
+            continue;
+        }
+        let starts = cache.starts(&env, chunk);
+        let mut lines = BTreeMap::new();
+        for shared in &starts.starts {
+            let start = shared.lock().expect("start lock");
+            let (Some(structure), Some(bbox)) = (start.structure.as_ref(), start.bbox()) else {
+                continue;
+            };
+            let hash = canonical_hash(&Tag::Compound(start_tag(&start))).cast_signed();
+            lines.insert(
+                structure.id.clone(),
+                format!(
+                    "ST {} {} {} {} {} {} {} {} {} {} {hash}",
+                    structure.id,
+                    chunk.x,
+                    chunk.z,
+                    start.pieces.len(),
+                    bbox.min_x,
+                    bbox.min_y,
+                    bbox.min_z,
+                    bbox.max_x,
+                    bbox.max_y,
+                    bbox.max_z
+                ),
+            );
+        }
+        for (id, line) in lines {
+            println!("{line}");
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+    for (id, count) in counts {
+        println!("SUM {id} {count}");
+    }
+}
+
+fn starts(generator: &NoiseChunkGenerator, args: &[String]) {
     let env = generator.structure_env();
     let cache = generator.structure_starts();
     for arg in args {
@@ -103,7 +264,7 @@ fn starts(generator: &OverworldGenerator, args: &[String]) {
     }
 }
 
-fn beard(generator: &OverworldGenerator, args: &[String]) {
+fn beard(generator: &NoiseChunkGenerator, args: &[String]) {
     for arg in args {
         let mut parts = arg.split('@');
         let (Some(n), Some(id), Some(center)) = (
@@ -114,6 +275,8 @@ fn beard(generator: &OverworldGenerator, args: &[String]) {
             continue;
         };
         println!("BCASE {n} {id} {} {}", center.x, center.z);
+        let dimension = generator.dimension();
+        let top = dimension.min_y + dimension.height;
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let (bx, bz) = (center.x + dx, center.z + dz);
@@ -124,8 +287,8 @@ fn beard(generator: &OverworldGenerator, args: &[String]) {
                 }
                 let mut hash = 0xcbf2_9ce4_8422_2325u64;
                 let mut nonzero = Vec::new();
-                let mut y = -63;
-                while y < 320 {
+                let mut y = dimension.min_y + 1;
+                while y < top {
                     for oz in [1, 5, 9, 13] {
                         for ox in [1, 5, 9, 13] {
                             let (x, z) = (bx * 16 + ox, bz * 16 + oz);
@@ -152,8 +315,8 @@ fn beard(generator: &OverworldGenerator, args: &[String]) {
     }
 }
 
-fn blocks(generator: &OverworldGenerator, seed: i64, args: &[String]) {
-    let dimension = dimension_type("minecraft:overworld").expect("overworld dimension");
+fn blocks(generator: &NoiseChunkGenerator, seed: i64, args: &[String]) {
+    let dimension = generator.dimension();
     let dump = std::env::var("DUMP").ok();
     let structure_ids: HashSet<&str> = generator
         .structure_registry()
@@ -247,8 +410,43 @@ fn blocks(generator: &OverworldGenerator, seed: i64, args: &[String]) {
             proto.fluid_ticks.len(),
             proto.block_ticks.len()
         );
-        for (pos, entity) in chunk.block_entities().live() {
-            println!("E {case} {pos:?} {:?}", entity.nbt);
+        // `TICKS=1`: every scheduled tick of the centre (the oracle's `-Dticklist` `TK` lines,
+        // with registry ids in place of names).
+        if std::env::var_os("TICKS").is_some() {
+            for (kind, ticks) in [("block", &proto.block_ticks), ("fluid", &proto.fluid_ticks)] {
+                for tick in ticks {
+                    println!(
+                        "TK {case} {kind} {} {} {} {} {}",
+                        tick.pos.x, tick.pos.y, tick.pos.z, tick.kind, tick.delay
+                    );
+                }
+            }
+        }
+        // The oracle's `E` lines: world position and the saved tag with sorted keys (floats
+        // aside, the canonical text is vanilla's), sorted.
+        let mut block_entities: Vec<String> = chunk
+            .block_entities()
+            .live()
+            .iter()
+            .map(|(pos, entity)| {
+                let mut nbt = entity.nbt.clone();
+                // Vanilla does not save the items of a container that still has a loot table.
+                if nbt.contains_key("LootTable") && nbt.get("Items") == Some(&Tag::List(Vec::new()))
+                {
+                    nbt.remove("Items");
+                }
+                format!(
+                    "E {case} {} {} {} {}",
+                    x * 16 + i32::from(pos.x),
+                    pos.y,
+                    z * 16 + i32::from(pos.z),
+                    canonical_snbt(&Tag::Compound(nbt))
+                )
+            })
+            .collect();
+        block_entities.sort();
+        for line in block_entities {
+            println!("{line}");
         }
         let mut structures = generator.structures_tag(center);
         // The oracle sorts each reference list by packed position.
@@ -267,6 +465,41 @@ fn blocks(generator: &OverworldGenerator, seed: i64, args: &[String]) {
             count_of("References"),
             canonical_hash(&Tag::Compound(structures.clone())).cast_signed()
         );
-        println!("N {case} 0 {}", 0xcbf2_9ce4_8422_2325u64.cast_signed());
+        let (count, hash) = entity_hash(&proto.entities);
+        println!("N {case} {count} {hash}");
+        // `ENTITIES=1`: the centre's entities (the oracle's `-DentityDump` `NE` lines).
+        if std::env::var_os("ENTITIES").is_some() {
+            let mut lines: Vec<String> = proto
+                .entities
+                .iter()
+                .map(|entity| {
+                    let mut entity = entity.clone();
+                    entity.remove("UUID");
+                    canonical_snbt(&Tag::Compound(entity))
+                })
+                .collect();
+            lines.sort();
+            for line in lines {
+                println!("NE {case} {line}");
+            }
+        }
     }
+}
+
+/// The oracle's `N` recipe: FNV-1a over the sorted canonical SNBT lines (`UUID` stripped).
+fn entity_hash(entities: &[plank_nbt::Compound]) -> (usize, i64) {
+    let mut lines: Vec<String> = entities
+        .iter()
+        .map(|entity| {
+            let mut entity = entity.clone();
+            entity.remove("UUID");
+            canonical_snbt(&Tag::Compound(entity))
+        })
+        .collect();
+    lines.sort();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in lines.join("\n").bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (lines.len(), hash.cast_signed())
 }

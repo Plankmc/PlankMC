@@ -65,7 +65,7 @@ pub use storage::{
 pub use world_data::{
     BorderSettings, ClockSnapshot, DifficultySetting, EndFightState, FlatLayerSpec, FlatSettings,
     GameRuleSetting, LevelData, LevelSave, SpawnPoint, StoredBiomeSource, StoredGenerator,
-    WeatherSnapshot, WorldInfo,
+    StoredPortalTicket, WeatherSnapshot, WorldInfo,
 };
 
 use std::net::SocketAddr;

@@ -25,14 +25,19 @@
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::nbt::{self as entity_nbt, Decoded};
 use plank_game::entity::projectile::ProjectileKind;
+use plank_game::entity::projectile::pearl;
 use plank_game::entity::store::Visibility;
 use plank_game::entity::{Entity, EntityKind, RemovalReason};
+use plank_game::fire::portal::process::PLAYER_DELAY;
+use plank_game::living::damage::DamageSource;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
-use plank_types::ChunkPos;
+use plank_protocol::packets::play::relative;
+use plank_types::{ChunkPos, Vec3};
 use tracing::warn;
 
 use super::super::ServerState;
+use super::{AfterTransition, LevelTransition};
 
 /// The player file's list of pearls.
 pub(in crate::game) const ENDER_PEARLS_KEY: &str = "ender_pearls";
@@ -193,16 +198,58 @@ impl ServerState {
     }
 
     /// A live pearl of the player `owner` asks for an `ender_pearl` ticket at `chunk` (the
-    /// entity outbox's `PearlTicket`): applied when the owner is an online player
-    /// (`registerAndUpdateEnderPearlTicket`).
+    /// entity outbox's `PearlTicket`): applied when the owner is an online player, in any
+    /// level (`registerAndUpdateEnderPearlTicket`; M12 Q3).
     pub(in crate::game) fn pearl_ticket(&mut self, owner: u128, chunk: ChunkPos) {
-        if self
-            .players
-            .values()
-            .any(|player| player.uuid().as_u128() == owner)
-        {
+        if self.connection_of_uuid(owner).is_some() {
             self.world.chunks.add_pearl_ticket(chunk);
         }
+    }
+
+    /// The connection of the online player with UUID `uuid`, in any level (parked players
+    /// included).
+    pub(in crate::game) fn connection_of_uuid(&self, uuid: u128) -> Option<ConnectionId> {
+        self.players
+            .iter()
+            .chain(self.levels.away.iter())
+            .find(|(_, player)| player.uuid().as_u128() == uuid)
+            .map(|(connection, _)| *connection)
+    }
+
+    /// An ender pearl of the level worked on hit while its player owner `owner` is in another
+    /// level (the entity outbox's `PearlOwnerTravel`, M12 Q3): the owner changes level to
+    /// `pos` keeping its rotation (queued while players are set aside), then lands
+    /// ([`ServerState::pearl_landing`]).
+    pub(in crate::game) fn pearl_owner_travel(&mut self, owner: u128, pos: Vec3, cooldown: bool) {
+        let Some(connection) = self.connection_of_uuid(owner) else {
+            return;
+        };
+        let transition = LevelTransition::new(self.world.level, pos, 0.0, 0.0)
+            .with_relatives(relative::Y_ROT | relative::X_ROT)
+            .with_after(AfterTransition::PearlLanding { cooldown });
+        self.change_level(connection, transition);
+    }
+
+    /// The landing of a player an ender pearl moved into another level (M12 Q3, the rest of
+    /// `ThrownEnderpearl.onHit`): the portal cooldown when the pearl had one, the fall
+    /// distance and impulse context reset, 5 `ender_pearl` damage, then the teleport sound at
+    /// the player's position.
+    pub(in crate::game) fn pearl_landing(&mut self, connection: ConnectionId, cooldown: bool) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if cooldown {
+            *player.portal_state().0 = PLAYER_DELAY;
+        }
+        let living = player.living_mut();
+        living.fall_distance = 0.0;
+        living.impulse.reset();
+        let (id, pos) = (player.entity_id(), player.pos());
+        let source = DamageSource::of("minecraft:ender_pearl");
+        self.hurt_player(id, &source, pearl::TELEPORT_DAMAGE);
+        let mut view = self.level_blocks();
+        pearl::teleport_sound(&mut view, pos);
+        self.drain_entity_events();
     }
 }
 

@@ -4,8 +4,10 @@
 //!
 //! **Search** ([`find_closest_portal`]): among the `nether_portal` points of interest within
 //! the square of radius 16 (into the nether) or 128 (into the overworld) around the scaled
-//! position, inside the world border, the one closest by squared block distance, then lowest.
-//! The level keeps the points in memory (`game::portal` in the application).
+//! position, inside the world border, the one closest by squared block distance, then lowest,
+//! the first of equally close ones winning. The level keeps the points in memory and hands
+//! them over in Paper's search order, which only walks the sections within the radius of the
+//! scaled y (`game::portal` in the application).
 //!
 //! **Creation** ([`create_portal`]): the columns of a 16-block spiral around the scaled
 //! position (east, then south) whose block and next block along the portal's direction are
@@ -13,7 +15,9 @@
 //! a replaceable block (`canBeReplaced` with no fluid) the run of replaceable blocks below is
 //! followed down; when 4 blocks fit above the run's bottom and the run is 1 or 2 long, or at
 //! least 3, the frame is tried there: every block of the 4 by 5 frame plane below the bottom
-//! row must be solid and every other one replaceable (Paper: and destroyable). A spot whose two
+//! row must be solid and every other one replaceable (Paper: and destroyable). A column of a
+//! chunk the level had not loaded reads the level's bottom as its height (`Level.getHeight`),
+//! and every block read loads its chunk (M12 Q3). A spot whose two
 //! side planes (one block to either side) also fit is a full spot; the closest full spot wins,
 //! else the closest partial one. Without any spot the frame goes at the scaled position
 //! clamped to y in `[max(min y + 1, 70), top placeable y − 9]` (no portal when that range is
@@ -29,7 +33,9 @@
 //! differ.
 
 use plank_data::shapes::Aabb;
-use plank_types::{BlockPos, Vec3};
+use std::collections::HashSet;
+
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::{is_portal, portal_default};
 use crate::blocks::families::state::{self, Axis, fluid_empty, get, is_solid, replaceable, with};
@@ -353,13 +359,14 @@ fn can_replace(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     replaceable(state) && fluid_empty(state)
 }
 
-/// `PortalForcer.canHostFrame(origin, direction, offset)` with Paper's destroyable check.
+/// `PortalForcer.canHostFrame(origin, direction, offset)` with Paper's destroyable check; each
+/// block read loads its chunk (`loaded`).
 fn can_host_frame(
     world: &dyn BlockWorld,
     origin: BlockPos,
-    direction: (i32, i32),
-    clockwise: (i32, i32),
+    (direction, clockwise): ((i32, i32), (i32, i32)),
     offset: i32,
+    loaded: &mut HashSet<ChunkPos>,
 ) -> bool {
     for width in -1..3 {
         for height in -1..4 {
@@ -368,6 +375,7 @@ fn can_host_frame(
                 origin.y + height,
                 origin.z + direction.1 * width + clockwise.1 * offset,
             );
+            loaded.insert(pos.chunk());
             let state = world.state(pos);
             if !is_destroyable(state) {
                 return false;
@@ -416,38 +424,48 @@ fn find_spot(
     view: &dyn BlockWorld,
     origin: BlockPos,
     radius: i32,
-    (direction, clockwise): ((i32, i32), (i32, i32)),
+    frame: ((i32, i32), (i32, i32)),
     max_placeable: i32,
+    loaded: &mut HashSet<ChunkPos>,
 ) -> Option<BlockPos> {
+    let direction = frame.0;
     let min_y = view.min_y();
     let mut full: Option<(i64, BlockPos)> = None;
     let mut partial: Option<(i64, BlockPos)> = None;
+    let replace = |pos: BlockPos, loaded: &mut HashSet<ChunkPos>| {
+        loaded.insert(pos.chunk());
+        can_replace(view, pos)
+    };
     for column in spiral_around(origin, radius, (1, 0), (0, 1)) {
-        let height = max_placeable.min(crate::world::weather::motion_blocking_height(
-            view, column.x, column.z,
-        ));
+        // `Level.getHeight`: the level's bottom for a chunk that is not loaded yet.
+        let surface = if loaded.contains(&column.chunk()) {
+            crate::world::weather::motion_blocking_height(view, column.x, column.z)
+        } else {
+            min_y
+        };
+        let height = max_placeable.min(surface);
         let next = BlockPos::new(column.x + direction.0, column.y, column.z + direction.1);
         if !block_within_border(column) || !block_within_border(next) {
             continue;
         }
         let mut y = height;
         while y >= min_y {
-            if can_replace(view, BlockPos::new(column.x, y, column.z)) {
+            if replace(BlockPos::new(column.x, y, column.z), loaded) {
                 let first_empty = y;
-                while y > min_y && can_replace(view, BlockPos::new(column.x, y - 1, column.z)) {
+                while y > min_y && replace(BlockPos::new(column.x, y - 1, column.z), loaded) {
                     y -= 1;
                 }
                 let delta = first_empty - y;
                 let spot = BlockPos::new(column.x, y, column.z);
                 if y + 4 <= max_placeable
                     && (delta <= 0 || delta >= 3)
-                    && can_host_frame(view, spot, direction, clockwise, 0)
+                    && can_host_frame(view, spot, frame, 0, loaded)
                 {
                     let distance = i64::from(origin.x - spot.x).pow(2)
                         + i64::from(origin.y - spot.y).pow(2)
                         + i64::from(origin.z - spot.z).pow(2);
-                    if can_host_frame(view, spot, direction, clockwise, -1)
-                        && can_host_frame(view, spot, direction, clockwise, 1)
+                    if can_host_frame(view, spot, frame, -1, loaded)
+                        && can_host_frame(view, spot, frame, 1, loaded)
                         && full.is_none_or(|(best, _)| best > distance)
                     {
                         full = Some((distance, spot));
@@ -465,17 +483,21 @@ fn find_spot(
 
 /// `PortalForcer.createPortal(origin, axis)` with Paper's capture (see the module
 /// documentation). `logical_height` is the dimension's; the chunks within `radius + 3`
-/// blocks of `origin` must be loaded.
+/// blocks of `origin` must be readable. `loaded` holds the chunks the level had loaded when
+/// the creation began (`Level.hasChunk`): a column of any other chunk reads the level's bottom
+/// as its height, and every block read adds its chunk, as vanilla's synchronous loads do.
 #[allow(
     clippy::cast_precision_loss,
     reason = "squared block distances are small"
 )]
+#[allow(clippy::implicit_hasher, reason = "a small set the caller builds")]
 pub fn create_portal(
     world: &mut dyn BlockWorld,
     origin: BlockPos,
     axis: Axis,
     radius: i32,
     logical_height: i32,
+    loaded: &mut HashSet<ChunkPos>,
 ) -> Option<FoundRectangle> {
     let direction = if axis == Axis::X { (1, 0) } else { (0, 1) };
     // `getClockWise`: east turns south, south turns west.
@@ -489,6 +511,7 @@ pub fn create_portal(
         radius,
         (direction, clockwise),
         max_placeable,
+        loaded,
     );
     let obsidian = state::default_of("minecraft:obsidian").unwrap_or(0);
     let air = 0;

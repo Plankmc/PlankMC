@@ -115,6 +115,9 @@ pub(super) struct Movement {
     waiting_for_respawn: bool,
     /// Paper's `allowedPlayerTicks`.
     allowed_player_ticks: i32,
+    /// `isChangingDimension` (M12 Q3): set by a change of level, cleared when the client
+    /// confirms a teleport; the portal cooldown holds meanwhile.
+    pub(super) changing_level: bool,
     /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
     last_tick: i32,
     /// The living memory beside the living state (M10 D25, D33): the body, the `set_health`
@@ -183,6 +186,7 @@ impl Movement {
             client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
             waiting_for_respawn: false,
             allowed_player_ticks: 1,
+            changing_level: false,
             // Spigot starts `lastTick` at `MinecraftServer.currentTick`, a tick count that is
             // tiny next to wall-clock milliseconds / 50, so the first checked move gets a huge
             // allowance. 0 reproduces that quirk closely enough: the allowance only decides
@@ -280,6 +284,10 @@ impl Player {
             }
             self.movement.received_position_this_tick = true;
         }
+        // M12 Q3: a player watching the end credits does not move.
+        if self.won_game {
+            return;
+        }
         if self.movement.tick_count == 0 {
             self.reset_position();
         }
@@ -331,6 +339,8 @@ impl Player {
         }
         self.set_pos(clamp_horizontal(awaiting));
         self.movement.last_good = awaiting;
+        // `hasChangedDimension`.
+        self.movement.changing_level = false;
         self.movement.awaiting = None;
         let on_ground = self.on_ground;
         self.position_change(

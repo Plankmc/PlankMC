@@ -16,7 +16,7 @@ use super::*;
 use crate::game::player::{LevelChange, LevelTransition};
 
 /// Every packet of type `P` the recorder saw, decoded.
-fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
+pub(super) fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
     recorder
         .0
         .lock()
@@ -33,7 +33,7 @@ fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
         .collect()
 }
 
-fn clear(recorder: &Recorder) {
+pub(super) fn clear(recorder: &Recorder) {
     recorder.0.lock().unwrap().clear();
 }
 

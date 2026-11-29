@@ -6,7 +6,9 @@
 //! has none or one of another portal type, and a process not yet marked this tick takes the new
 //! entry position and the mark.
 //!
-//! [`handle_portal`] runs once per tick: the cooldown counts down by one, then a process marked
+//! [`handle_portal`] runs once per tick: the cooldown counts down by one (not for a player
+//! changing level, vanilla's `ServerPlayer.processPortalCooldown`: from the cross-level
+//! `respawn` until the client confirms the teleport), then a process marked
 //! this tick clears the mark and fires when the entity may travel and its time, counted up
 //! after the comparison, had reached the portal's transition time; firing restarts the cooldown
 //! at the entity's delay ([`dimension_changing_delay`]). An unmarked process loses 4 ticks of
@@ -116,7 +118,20 @@ pub fn handle_portal(
     transition_time: i32,
     delay: i32,
 ) -> Option<PortalProcess> {
-    if *cooldown > 0 {
+    handle_portal_holding(cooldown, process, can_use, transition_time, delay, false)
+}
+
+/// [`handle_portal`] for a player: `changing_level` (`isChangingDimension`) holds the
+/// cooldown instead of counting it down.
+pub fn handle_portal_holding(
+    cooldown: &mut i32,
+    process: &mut Option<PortalProcess>,
+    can_use: bool,
+    transition_time: i32,
+    delay: i32,
+    changing_level: bool,
+) -> Option<PortalProcess> {
+    if *cooldown > 0 && !changing_level {
         *cooldown -= 1;
     }
     let current = process.as_mut()?;
@@ -158,6 +173,21 @@ pub fn dimension_changing_delay(projectile: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M12 Q3: a player changing level keeps its cooldown; it counts down again afterwards.
+    #[test]
+    fn a_level_change_holds_the_cooldown() {
+        let (mut cooldown, mut process) = (10, None);
+        for _ in 0..5 {
+            assert!(
+                handle_portal_holding(&mut cooldown, &mut process, true, 0, PLAYER_DELAY, true)
+                    .is_none()
+            );
+        }
+        assert_eq!(cooldown, 10);
+        handle_portal_holding(&mut cooldown, &mut process, true, 0, PLAYER_DELAY, false);
+        assert_eq!(cooldown, 9);
+    }
 
     const POS: BlockPos = BlockPos::new(1, 64, 2);
 

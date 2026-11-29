@@ -5,8 +5,8 @@
 //! `nether_complexes` hit there whose weighted draw picks the fortress first. Blocks: the
 //! decorated 3×3 around one fortress per seed, comparing the fortress's own writes per chunk
 //! and the centre's `structures` compound and block entities, plus two 3×3s centred on a
-//! corridor chest and a blaze spawner. Nether features are compared elsewhere, so the
-//! full-chunk hashes are not checked here.
+//! corridor chest and a blaze spawner. The whole decorated chunks (nether features included)
+//! are compared in `full_chunk.rs`.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used, clippy::print_stdout)]

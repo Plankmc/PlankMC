@@ -669,6 +669,8 @@ impl PlayerPort for MemoryPlayers {
                 .state
                 .impulse
                 .set(impact, crate::living::impulse::IMPACT_GRACE),
+            // The memory world's players have no portal cooldown.
+            PlayerChange::SetPortalCooldown => {}
         }
     }
 }

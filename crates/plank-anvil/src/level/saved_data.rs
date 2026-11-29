@@ -14,9 +14,9 @@ use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     BorderSettings, ClockSnapshot, EndFightState, GameRuleSetting, LevelId, SpawnPoint,
-    WeatherSnapshot,
+    StoredPortalTicket, WeatherSnapshot,
 };
-use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode, Identifier};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -44,6 +44,8 @@ pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
 pub(super) const WORLD_BORDER: &str = "minecraft:world_border";
 /// The end's dragon fight (the end only).
 pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
+/// A level's persistent chunk tickets (M12 Q3).
+pub(super) const CHUNK_TICKETS: &str = "minecraft:chunk_tickets";
 /// Paper's world UUID.
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.
@@ -161,6 +163,76 @@ pub(super) fn wrap(data: Compound) -> Compound {
     Compound::new()
         .with("DataVersion", DATA_VERSION)
         .with("data", data)
+}
+
+// --- chunk tickets ---------------------------------------------------------------------------
+
+/// The ticket level of a `portal` ticket (`addTicketWithRadius(PORTAL, _, 3)`: 33 − 3).
+const PORTAL_TICKET_LEVEL: i32 = 30;
+
+/// Whether a `tickets` entry is a `portal` ticket Plank holds (type `minecraft:portal`, ticket
+/// level 30).
+fn is_portal_ticket(entry: &Compound) -> bool {
+    let portal = entry
+        .string("type")
+        .and_then(|name| Identifier::parse(name).ok())
+        .is_some_and(|id| id.namespace() == "minecraft" && id.path() == "portal");
+    portal && entry.int("level") == Some(PORTAL_TICKET_LEVEL)
+}
+
+/// Reads the `portal` tickets of a `chunk_tickets` document's `data` (vanilla's
+/// `TicketStorage` codec: `tickets`, each with its `chunk_pos` int pair, `type`, `level` and
+/// optional `ticks_left`, default 0). Other tickets and entries that do not decode are left
+/// to the document.
+pub(super) fn read_portal_tickets(data: &Compound) -> Vec<StoredPortalTicket> {
+    data.list("tickets")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| match tag {
+            Tag::Compound(entry) if is_portal_ticket(entry) => Some(entry),
+            _ => None,
+        })
+        .filter_map(|entry| {
+            let pos = entry.get("chunk_pos").and_then(int_stream)?;
+            let [x, z] = pos[..] else {
+                return None;
+            };
+            Some(StoredPortalTicket {
+                chunk: ChunkPos::new(x, z),
+                ticks_left: entry.long("ticks_left").unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Replaces the `portal` tickets of a `chunk_tickets` document's `data` with `tickets`, after
+/// the other tickets it holds; the codec leaves out an empty list and a `ticks_left` of 0.
+pub(super) fn write_portal_tickets(data: &mut Compound, tickets: &[StoredPortalTicket]) {
+    let mut entries: Vec<Tag> = data
+        .list("tickets")
+        .unwrap_or_default()
+        .iter()
+        .filter(|tag| !matches!(tag, Tag::Compound(entry) if is_portal_ticket(entry)))
+        .cloned()
+        .collect();
+    for ticket in tickets {
+        let mut entry = Compound::new()
+            .with(
+                "chunk_pos",
+                Tag::IntArray(vec![ticket.chunk.x, ticket.chunk.z]),
+            )
+            .with("type", "minecraft:portal")
+            .with("level", PORTAL_TICKET_LEVEL);
+        if ticket.ticks_left != 0 {
+            entry.insert("ticks_left", ticket.ticks_left);
+        }
+        entries.push(Tag::Compound(entry));
+    }
+    if entries.is_empty() {
+        data.remove("tickets");
+    } else {
+        data.insert("tickets", Tag::List(entries));
+    }
 }
 
 // --- ender dragon fight ---------------------------------------------------------------------
@@ -596,6 +668,55 @@ fn int_stream(tag: &Tag) -> Option<Vec<i32>> {
 mod tests {
     use super::*;
 
+    /// M12 Q3: `portal` tickets round-trip; other tickets (a `forced` one) are kept.
+    #[test]
+    fn portal_tickets_round_trip_and_keep_the_others() {
+        let forced = Compound::new()
+            .with("chunk_pos", Tag::IntArray(vec![1, 2]))
+            .with("type", "minecraft:forced")
+            .with("level", 31);
+        let old_portal = Compound::new()
+            .with("chunk_pos", Tag::IntArray(vec![9, 9]))
+            .with("type", "portal")
+            .with("level", 30)
+            .with("ticks_left", 5_i64);
+        let mut data = Compound::new().with(
+            "tickets",
+            Tag::List(vec![
+                Tag::Compound(forced.clone()),
+                Tag::Compound(old_portal),
+            ]),
+        );
+        assert_eq!(
+            read_portal_tickets(&data),
+            vec![StoredPortalTicket {
+                chunk: ChunkPos::new(9, 9),
+                ticks_left: 5
+            }]
+        );
+        let tickets = [
+            StoredPortalTicket {
+                chunk: ChunkPos::new(-3, 4),
+                ticks_left: 120,
+            },
+            StoredPortalTicket {
+                chunk: ChunkPos::new(0, 0),
+                ticks_left: 0,
+            },
+        ];
+        write_portal_tickets(&mut data, &tickets);
+        assert_eq!(read_portal_tickets(&data), tickets);
+        let list = data.list("tickets").unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0], Tag::Compound(forced));
+        let Tag::Compound(last) = &list[2] else {
+            panic!("a compound");
+        };
+        assert_eq!(last.long("ticks_left"), None, "0 is left out");
+        write_portal_tickets(&mut data, &[]);
+        assert_eq!(data.list("tickets").unwrap().len(), 1);
+    }
+
     #[test]
     fn every_id_has_a_path_in_both_layouts() {
         let paths = WorldPaths::new("w");
@@ -608,6 +729,7 @@ mod tests {
             WANDERING_TRADER,
             METADATA,
             LEVEL_OVERRIDES,
+            CHUNK_TICKETS,
         ] {
             assert!(overworld_file(&paths, id).is_ok(), "{id}");
             assert!(root_file(&paths, id).is_ok(), "{id}");
