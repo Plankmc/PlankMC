@@ -54,6 +54,7 @@ pub mod noise;
 pub mod pipeline;
 pub mod random;
 pub mod region;
+pub mod spawn;
 pub mod structure;
 
 /// The biome registry generated chunks take their biome ids from.

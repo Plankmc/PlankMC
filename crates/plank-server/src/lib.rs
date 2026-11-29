@@ -60,15 +60,16 @@ use plank_net::{
 };
 use plank_ports::{
     AdminListStore, AdminLists, Authenticator, ChunkGenerator, IoCompletionSink, LevelId,
-    NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver, ProfileKeyAuthority,
-    ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore, StoredBiomeSource,
-    StoredGenerator, UserCache, WorldInfo, WorldStorage,
+    LevelSave, NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver,
+    ProfileKeyAuthority, ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore,
+    SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{ChunkPos, GameProfile, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
 
@@ -732,6 +733,19 @@ fn prepare_world(
     })
 }
 
+/// [`parse_level_type`], logging vanilla's warning for an unrecognised value when the world is
+/// about to be created (an existing world keeps its stored generator).
+fn parse_level_type_for(level_type: &str, created: bool) -> ParsedLevelType {
+    let parsed = parse_level_type(level_type);
+    if created && !parsed.recognized {
+        warn!(
+            "Failed to parse level-type {level_type}, defaulting to {}",
+            WorldPreset::Normal.id()
+        );
+    }
+    parsed
+}
+
 /// Opens the world, chooses its generator, starts storage and pregenerates a new world.
 fn open_and_pregenerate(
     config: &LaunchConfig,
@@ -742,17 +756,10 @@ fn open_and_pregenerate(
     let overworld = dimension_type("minecraft:overworld")
         .context("the generated data lacks the overworld dimension type")?;
     let settings = &config.settings;
-    let parsed = parse_level_type(&world.level_type);
     let created = !world.dir.join("level.dat").exists();
-    if created && !parsed.recognized {
-        warn!(
-            "Failed to parse level-type {}, defaulting to {}",
-            world.level_type,
-            WorldPreset::Normal.id()
-        );
-    }
-    // A new world spawns at (0, 0) on the generated surface; computing the height compiles
-    // the generator, so it is only done when the world does not exist yet.
+    let parsed = parse_level_type_for(&world.level_type, created);
+    // A placeholder for a new world: the surface at (0, 0). The spawn search below replaces it
+    // once the generator exists (generators that serve empty chunks keep it).
     let spawn_y = if created {
         new_world_spawn_y(&parsed.preset, settings.seed, overworld)
     } else {
@@ -776,9 +783,22 @@ fn open_and_pregenerate(
     };
     // The open error's own text is the operator message (R50, R51, R55), so it is the error.
     let opened = open_world(options).map_err(anyhow::Error::new)?;
-    let info = opened.info().clone();
+    let mut info = opened.info().clone();
     let generator = choose_generator(info.generator(), overworld, info.seed);
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
+    if info.created
+        && let Some(pos) = initial_world_spawn(&info, generator.as_ref(), overworld)
+    {
+        info.spawn = SpawnPoint {
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        storage.save_level(LevelSave {
+            spawn: Some(info.spawn),
+            ..LevelSave::new(info.game_time, info.clocks.clone(), settings.game_mode)
+        });
+    }
 
     // R80: only a world created by this start, with a generator whose chunks may be saved.
     if info.created && world.pregen_radius > 0 && generator.persistent() {
@@ -834,6 +854,44 @@ fn open_and_pregenerate(
             }
         },
     }))
+}
+
+/// The spawn of a world created by this start (vanilla `setInitialSpawn`, run synchronously
+/// as vanilla does): `(0, 80, 0)` in a debug world; otherwise the generator's origin chunk (the
+/// noise spawn finder for noise settings with spawn targets, else chunk (0, 0)) and spawn
+/// height, then the 11×11 chunk spiral over generated chunks. `None` keeps the stored spawn,
+/// for a generator whose chunks are not real terrain.
+fn initial_world_spawn(
+    info: &WorldInfo,
+    generator: &dyn ChunkGenerator,
+    overworld: &'static DimensionType,
+) -> Option<BlockPos> {
+    if matches!(info.generator(), StoredGenerator::Debug) {
+        return Some(BlockPos::new(0, 80, 0));
+    }
+    if !generator.persistent() {
+        return None;
+    }
+    let (origin, height) = match info.generator() {
+        StoredGenerator::Noise { settings, .. } => {
+            let origin = settings.as_deref().map_or(Ok(ChunkPos::new(0, 0)), |id| {
+                noise_spawn_origin(info.seed, id)
+            });
+            let origin = origin.unwrap_or_else(|cause| {
+                warn!("The spawn search could not read the noise settings: {cause}");
+                ChunkPos::new(0, 0)
+            });
+            (origin, NOISE_SPAWN_HEIGHT)
+        }
+        _ => (ChunkPos::new(0, 0), generator.spawn_height(overworld)),
+    };
+    Some(initial_spawn(
+        origin,
+        height,
+        overworld.min_y,
+        overworld.has_ceiling,
+        |pos| generator.generate(pos, overworld),
+    ))
 }
 
 /// Shuts storage down before the server ever ran (cancelled or failed startup), so every
@@ -1094,6 +1152,44 @@ mod tests {
             let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
             assert_eq!(text, "[]", "{name}");
         }
+    }
+
+    /// Drops every storage completion.
+    struct DropCompletions;
+
+    impl IoCompletionSink for DropCompletions {
+        fn complete(&self, _completion: plank_ports::IoCompletion) {}
+    }
+
+    /// Opens the world of `config` without pregeneration and shuts storage down again,
+    /// returning the world values the server would start with.
+    fn open_world_info(config: &LaunchConfig) -> WorldInfo {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel)
+            .unwrap()
+            .unwrap();
+        stop_storage(setup.storage.as_ref());
+        setup.info
+    }
+
+    #[test]
+    fn a_new_world_takes_the_searched_spawn_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.settings.seed = 1_234_567_890;
+        config.world.level_type = "minecraft:normal".to_owned();
+        let created = open_world_info(&config);
+        assert!(created.created);
+        // The jar's spawn for this seed (the spiral's first chunk is the origin chunk).
+        assert_eq!(created.spawn.pos, BlockPos::new(0, 71, 0));
+        let reopened = open_world_info(&config);
+        assert!(!reopened.created);
+        assert_eq!(reopened.spawn.pos, BlockPos::new(0, 71, 0));
+
+        // A superflat world keeps vanilla's spawn on its top layer at the origin.
+        let flat = tempfile::tempdir().unwrap();
+        let flat = open_world_info(&super::tests::config(flat.path()));
+        assert_eq!(flat.spawn.pos, BlockPos::new(0, -60, 0));
     }
 
     #[test]
