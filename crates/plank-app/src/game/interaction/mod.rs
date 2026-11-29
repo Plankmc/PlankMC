@@ -269,6 +269,7 @@ impl ServerState {
         let in_water = eyes_in_water_at(&self.world.chunks, eyes);
         Some(Digger {
             entity_id: player.entity_id(),
+            uuid: uuid.as_u128(),
             mode: player.game_mode(),
             main_hand,
             conditions: DigConditions {

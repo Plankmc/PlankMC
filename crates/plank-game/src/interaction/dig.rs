@@ -79,6 +79,8 @@ pub enum DigAction {
 pub struct Digger<'a> {
     /// Entity id.
     pub entity_id: i32,
+    /// UUID (the hooks name the player by both, ADR 0022).
+    pub uuid: u128,
     /// Game mode.
     pub mode: GameMode,
     /// The main-hand stack.
@@ -124,10 +126,10 @@ pub struct DigOutcome {
     pub tool_damage: i32,
     /// Whether a block was broken.
     pub broke: bool,
-    /// D23: the break was refused because the block is a container whose loot table was
-    /// never rolled (Paper's handling of a cancelled break: the block and its block entity
-    /// are resent).
-    pub refused_pending_loot: bool,
+    /// The break was refused as Paper refuses a cancelled `BlockBreakEvent` (the block and
+    /// its block entity are resent): by the `block.break` hook (ADR 0022), or (D23) because
+    /// the block is a container whose loot table was never rolled.
+    pub break_cancelled: bool,
 }
 
 /// A player's digging state (`ServerPlayerGameMode`'s digging fields).
@@ -343,7 +345,7 @@ impl DigState {
     ) {
         if !destroy_block(world, random, digger, pos, out) {
             out.replies.push(DigReply::BlockUpdate(pos));
-            if out.refused_pending_loot {
+            if out.break_cancelled {
                 out.replies.push(DigReply::AckNowWithBlockEntity(pos));
             }
         }
@@ -373,9 +375,7 @@ impl DigState {
                     self.has_delayed_destroy = false;
                     // Vanilla resends nothing for a refused delayed destroy; the client has
                     // predicted the break, so a D23 refusal resends the block and its data.
-                    if !destroy_block(world, random, digger, pos, &mut out)
-                        && out.refused_pending_loot
-                    {
+                    if !destroy_block(world, random, digger, pos, &mut out) && out.break_cancelled {
                         out.replies.push(DigReply::BlockUpdate(pos));
                         out.replies.push(DigReply::BlockEntity(pos));
                     }
@@ -477,6 +477,24 @@ pub fn destroy_block(
     if !can_destroy_block(digger.main_hand, digger.mode) {
         return false;
     }
+    // ADR 0022: `block.break`, where Paper fires its `BlockBreakEvent`.
+    let player = crate::hooks::PlayerRef {
+        entity_id: digger.entity_id,
+        uuid: digger.uuid,
+    };
+    let context = world.context_ref();
+    let decision = context.hooks.ask(|hooks| {
+        let event = crate::hooks::BlockBreak { player, pos, state };
+        hooks.block_break(context.hook_scope(), &event)
+    });
+    if decision.is_cancelled() {
+        out.break_cancelled = true;
+        return false;
+    }
+    let block_drops = digger.block_drops
+        && decision
+            .modification()
+            .is_none_or(|change: crate::hooks::BreakChange| change.drop_items);
     if plank_data::blocks::is_air(state) {
         return false;
     }
@@ -484,7 +502,7 @@ pub fn destroy_block(
     // D23 (a known difference): Paper rolls the loot table and drops it; Plank cannot roll
     // chest loot yet, so a survival break is refused like a cancelled `BlockBreakEvent`.
     if !instabuild(digger.mode) && block_entity.as_ref().is_some_and(drops::holds_pending_loot) {
-        out.refused_pending_loot = true;
+        out.break_cancelled = true;
         return false;
     }
     if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
@@ -493,6 +511,11 @@ pub fn destroy_block(
     }
     let adjusted = player_will_destroy(world, digger, pos, state, block_entity.as_ref());
     let changed = world::remove_block(world, pos, false);
+    if changed {
+        world
+            .context()
+            .observe(|| crate::hooks::Observed::BlockBroken { player, pos, state });
+    }
     if instabuild(digger.mode) {
         out.broke = changed;
         return true;
@@ -501,10 +524,14 @@ pub fn destroy_block(
     let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
     out.tool_damage += mine_block_damage(&tool, adjusted);
     if changed && can_destroy {
+        let digger = Digger {
+            block_drops,
+            ..*digger
+        };
         player_destroy(
             world,
             random,
-            digger,
+            &digger,
             pos,
             adjusted,
             block_entity.as_ref(),

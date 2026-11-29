@@ -186,6 +186,9 @@ pub struct WorldContext {
     /// gateway without a matching entry derives it from its age
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
+    /// The plugin hooks (ADR 0022): [`crate::hooks::NoHooks`] until the application installs
+    /// the host. Shared by every level.
+    pub hooks: std::sync::Arc<dyn crate::hooks::GameHooks>,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -234,6 +237,21 @@ impl WorldContext {
             crossbow_sounds: CrossbowSoundFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
+            hooks: std::sync::Arc::new(crate::hooks::NoHooks),
+        }
+    }
+
+    /// The hooks' scope of this level (ADR 0022): the level's key.
+    pub const fn hook_scope(&self) -> crate::hooks::Scope {
+        crate::hooks::Scope::level(self.environment.dimension)
+    }
+
+    /// Queues a post-event for the hooks' observer when it wants them (ADR 0022); the
+    /// application delivers it when it drains the outbox. With [`crate::hooks::NoHooks`]
+    /// nothing is built.
+    pub fn observe(&mut self, event: impl FnOnce() -> crate::hooks::Observed) {
+        if self.hooks.observes() {
+            self.events.observed.push(event());
         }
     }
 }

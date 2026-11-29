@@ -54,6 +54,14 @@ pub struct Placer {
 }
 
 impl Placer {
+    /// The player as the hooks name it (ADR 0022).
+    pub const fn player(&self) -> crate::hooks::PlayerRef {
+        crate::hooks::PlayerRef {
+            entity_id: self.entity_id,
+            uuid: self.uuid,
+        }
+    }
+
     /// `Abilities.mayBuild`.
     pub const fn may_build(&self) -> bool {
         crate::interaction::rules::may_build(self.mode)

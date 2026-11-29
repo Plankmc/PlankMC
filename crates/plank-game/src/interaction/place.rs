@@ -26,7 +26,11 @@
 //! captured and no place sound plays: Paper moved `BlockItem.place`'s sound to the capture's
 //! replay and keeps it in `place` only for placements without a player (dispensers).
 //!
-//! Without plugins the placement is never cancelled, so nothing is reverted.
+//! The `block.place` hook (ADR 0022, Paper's `BlockPlaceEvent` and `BlockMultiPlaceEvent`)
+//! is asked between steps 2 and 3, on the `ItemStack.useOn` path only: a cancel reverts every
+//! captured position in capture order with [`REVERT_PLACE_FLAGS`] (plus `SKIP_POI`: no POI was
+//! registered by the capture), keeps the stack, resends the held slot and fails the use; no
+//! replay, sign editor or sound follows. Without plugins nothing is ever reverted.
 
 use plank_data::physics;
 use plank_items::ItemStack;
@@ -49,6 +53,9 @@ pub const PLACE_FLAGS: UpdateFlags = UpdateFlags::ALL_IMMEDIATE;
 pub const BED_FLAGS: UpdateFlags = UpdateFlags(26);
 /// Flags of `DoubleHighBlockItem` clearing the block above (all, immediate, known shape).
 pub const CLEAR_ABOVE_FLAGS: UpdateFlags = UpdateFlags(27);
+/// The flags of Paper's `CraftBlockState.revertPlace`: clients, known shape, no drops, no
+/// `onPlace`, no block-entity side effects.
+pub const REVERT_PLACE_FLAGS: UpdateFlags = UpdateFlags(818);
 
 /// The block writes made while an item is used, in first-write order.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -290,7 +297,30 @@ pub fn place_block_item(
         set_placed_by(world, &mut capture, pos, placed, placer);
     }
 
+    // ADR 0022: `block.place`, on the captured writes.
+    if capturing && place_cancelled(world.as_dyn(), placer, hand, hit.pos, &capture) {
+        for (pos, old, _) in std::mem::take(&mut capture.entries) {
+            world.set_block_default(pos, old, REVERT_PLACE_FLAGS | UpdateFlags::SKIP_POI);
+        }
+        return Placed {
+            result: InteractionResult::Fail,
+            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+        };
+    }
+
+    let observed: Vec<BlockPos> = if capturing && world.context_ref().hooks.observes() {
+        capture.entries.iter().map(|(pos, _, _)| *pos).collect()
+    } else {
+        Vec::new()
+    };
     capture.replay(world);
+    if !observed.is_empty() {
+        let player = placer.player();
+        let placed = capture_states(world.as_dyn(), &observed);
+        world
+            .context()
+            .observe(|| crate::hooks::Observed::BlockPlaced { player, placed });
+    }
 
     let mut replies = Vec::new();
     let placed = world.state(pos);
@@ -314,6 +344,38 @@ pub fn place_block_item(
         result: InteractionResult::Success(SwingSource::Client),
         replies,
     }
+}
+
+/// Asks the `block.place` hook about the captured writes (ADR 0022).
+fn place_cancelled(
+    world: &dyn BlockWorld,
+    placer: &Placer,
+    hand: Hand,
+    against: BlockPos,
+    capture: &Capture,
+) -> bool {
+    let context = world.context_ref();
+    let positions: Vec<BlockPos> = capture.entries.iter().map(|(pos, _, _)| *pos).collect();
+    context
+        .hooks
+        .ask(|hooks| {
+            let event = crate::hooks::BlockPlace {
+                player: placer.player(),
+                against,
+                placed: capture_states(world, &positions),
+                main_hand: hand == Hand::Main,
+            };
+            hooks.block_place(context.hook_scope(), &event)
+        })
+        .is_cancelled()
+}
+
+/// The current states of `positions`.
+fn capture_states(world: &dyn BlockWorld, positions: &[BlockPos]) -> Vec<(BlockPos, u16)> {
+    positions
+        .iter()
+        .map(|pos| (*pos, world.state(*pos)))
+        .collect()
 }
 
 /// The place sound of `state` (`SoundType.getPlaceSound`, volume `(v + 1) / 2`, pitch
