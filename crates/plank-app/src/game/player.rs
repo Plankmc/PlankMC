@@ -41,6 +41,8 @@ use crate::ServerSettings;
 mod movement;
 // M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
 mod death;
+// M12 (T2): changing level, the API cross-level `/tp` and the portals call.
+mod dimension;
 mod experience;
 mod fall;
 mod gliding;
@@ -50,6 +52,9 @@ mod respawn;
 mod using;
 
 use movement::Movement;
+
+#[allow(unused_imports, reason = "M12 T2: the API C2 and Q2 call")]
+pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
