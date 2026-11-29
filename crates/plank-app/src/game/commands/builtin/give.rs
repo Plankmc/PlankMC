@@ -29,6 +29,7 @@ use super::admin_common::players;
 use crate::game::ServerState;
 use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{EntityArgument, ItemArgument, ItemInput, display_name};
+use crate::game::commands::level_change::with_level;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
@@ -187,21 +188,25 @@ fn give(context: &Context, exec: &mut Exec<'_>, count: i32) -> CommandOutcome {
         return Err(too_many_items(max_allowed, &prototype));
     }
     for target in &targets {
-        let effects = match command_inventory(exec.state(), target.connection) {
-            Some(inventory) => give_to(inventory, &prototype, count),
-            None => continue,
-        };
-        for effect in effects {
-            match effect {
-                GiveEffect::Added => {
-                    play_pickup_sound(exec.state(), target);
-                    if let Some(inventory) = command_inventory(exec.state(), target.connection) {
-                        inventory.broadcast_changes();
+        // The overflow is dropped in the target's own level.
+        with_level(exec, target.level, |exec| {
+            let effects = match command_inventory(exec.state(), target.connection) {
+                Some(inventory) => give_to(inventory, &prototype, count),
+                None => return,
+            };
+            for effect in effects {
+                match effect {
+                    GiveEffect::Added => {
+                        play_pickup_sound(exec.state(), target);
+                        if let Some(inventory) = command_inventory(exec.state(), target.connection)
+                        {
+                            inventory.broadcast_changes();
+                        }
                     }
+                    GiveEffect::Drop(stack) => drop_at(exec.state(), target, stack),
                 }
-                GiveEffect::Drop(stack) => drop_at(exec.state(), target, stack),
             }
-        }
+        });
     }
     let name = display_name(&prototype);
     let message = match targets.as_slice() {
