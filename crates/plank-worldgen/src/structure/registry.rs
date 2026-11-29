@@ -14,10 +14,7 @@ use super::types::{
 };
 
 /// Structures of generated types that layer 7 leaves out (nether structures).
-const DEFERRED_IDS: [&str; 2] = [
-    "minecraft:bastion_remnant",
-    "minecraft:ruined_portal_nether",
-];
+const DEFERRED_IDS: [&str; 1] = ["minecraft:bastion_remnant"];
 
 /// Every structure and structure set, in registry order.
 #[derive(Debug, Clone)]

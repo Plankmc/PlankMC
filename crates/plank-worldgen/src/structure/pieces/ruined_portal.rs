@@ -1,17 +1,20 @@
-//! Ruined portals in their overworld setups (`RuinedPortalStructure`, `RuinedPortalPiece`).
+//! Ruined portals (`RuinedPortalStructure`, `RuinedPortalPiece`), in the overworld setups and
+//! the nether's.
 //!
 //! The start draws a setup by weight, whether it keeps an air pocket, a template (one of the
 //! three giant portals 5% of the time, otherwise one of ten), a rotation and a mirror. The
 //! portal's height follows the setup's vertical placement (on the land surface or the ocean
-//! floor, partly buried, inside a mountain or underground), then sinks until three of the
-//! box's four bottom corners stand on solid ground in the base noise. A portal is cold (no
-//! magma) when its setup allows it and its biome is cold enough to snow there.
+//! floor, partly buried, inside a mountain, underground, or at a random height in the
+//! nether), then sinks until three of the box's four bottom corners stand on solid ground in
+//! the base noise. A portal is cold (no magma) when its setup allows it and its biome is cold
+//! enough to snow there.
 //!
 //! The piece is placed once, from the chunk holding its centre, and may write the whole box
 //! (beyond that chunk). Gold blocks go missing, lava turns into magma or netherrack, blocks
-//! age with the setup's mossiness, and features' protected blocks stay. Netherrack (or magma)
-//! then spreads over the ground around the portal, with columns dripping below, and jungle
-//! and swamp portals get vines and leaves.
+//! age with the setup's mossiness, features' protected blocks stay, and nether portals turn
+//! their stone and cobblestone into blackstone. Netherrack (or magma) then spreads over the
+//! ground around the portal, with columns dripping below, and jungle and swamp portals get
+//! vines and leaves.
 
 use std::sync::{Arc, OnceLock};
 
@@ -200,10 +203,6 @@ pub(crate) fn generator(
         .collect::<Result<Vec<_>, _>>()?;
     if setups.is_empty() {
         return Err(structure_error("ruined portal without setups"));
-    }
-    if setups.iter().any(|setup| setup.replace_with_blackstone) {
-        // The blackstone processor belongs to the nether portals, which are deferred.
-        return Ok(None);
     }
     Ok(Some(Arc::new(RuinedPortalGenerator { setups })))
 }
@@ -458,19 +457,23 @@ fn settings(
             "minecraft:magma_block",
         ));
     }
+    let mut processors = vec![
+        ignore,
+        Processor::Rule(Arc::from(rules)),
+        Processor::BlockAge {
+            mossiness: properties.mossiness,
+        },
+        Processor::Protected(Arc::new(known().cannot_replace.clone())),
+        Processor::LavaSubmerged,
+    ];
+    if properties.replace_with_blackstone {
+        processors.push(Processor::BlackstoneReplace);
+    }
     PlaceSettings {
-        rotation,
         mirror,
+        rotation,
         pivot,
-        processors: vec![
-            ignore,
-            Processor::Rule(Arc::from(rules)),
-            Processor::BlockAge {
-                mossiness: properties.mossiness,
-            },
-            Processor::Protected(Arc::new(known().cannot_replace.clone())),
-            Processor::LavaSubmerged,
-        ],
+        processors,
         ..PlaceSettings::default()
     }
 }

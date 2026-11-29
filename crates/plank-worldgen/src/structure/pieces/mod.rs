@@ -13,6 +13,7 @@ pub mod igloo;
 pub mod mansion;
 pub mod mineshaft;
 pub mod monument;
+pub mod nether_fossil;
 pub mod ocean_ruin;
 pub mod ruined_portal;
 pub mod scattered;
@@ -39,6 +40,7 @@ pub(crate) fn generator(
         StructureType::OceanRuin => ocean_ruin::generator(kind, config),
         StructureType::RuinedPortal => ruined_portal::generator(kind, config),
         StructureType::EndCity => end_city::generator(kind, config),
-        StructureType::Jigsaw | StructureType::Fortress | StructureType::NetherFossil => Ok(None),
+        StructureType::NetherFossil => nether_fossil::generator(kind, config),
+        StructureType::Jigsaw | StructureType::Fortress => Ok(None),
     }
 }
