@@ -477,9 +477,14 @@ impl Player {
         );
         self.movement.vertical_collision_below = result.below(stands_on_something);
         // M10b FX2: the move's step sounds (`Entity.move` of `MoverType.PLAYER`), with the
-        // ground state the move itself leaves (a lateral move keeps the last one).
+        // ground state the move itself leaves. A move without a vertical part keeps the
+        // server's own ground state, the one the last server-side travel left (a player is
+        // client authoritative, so `Entity.move` only updates `onGround` when it moves
+        // vertically): a still client's position reminder while a knockback carries the
+        // player through the air plays no step, the client's ground flag only arrives after
+        // the move (`setOnGroundWithMovement` in `handleMovePlayer`).
         if !self.is_spectator() {
-            let move_ground = result.vertical.map_or(was_on_ground, |(_, below)| below);
+            let move_ground = result.vertical.map_or(server_on_ground, |(_, below)| below);
             self.movement_emission(&world, start, result.movement, move_ground, None);
         }
         // Paper (SPIGOT-5810): the move's ground state is replaced by the client's.
