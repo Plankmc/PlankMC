@@ -1,34 +1,662 @@
 //! Mob drops (M11a design §5 DR): entity loot tables through the random sequences (design
 //! D6), equipment drops and the experience (design D7 order).
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: DR fills the bodies and drops this allow"
-)]
+//!
+//! [`capture_death_drops`] is step 1 of Paper's death order: the loot table rolls (its own
+//! random sequence, or a fresh random seeded with `DeathLootTableSeed`), then
+//! `dropCustomDeathLoot` runs over the equipment slots with the entity random; the items are
+//! returned, nothing is spawned. [`experience`] is step 2: the experience draws. The caller
+//! (the death sequence) runs the death-sound draws after both.
+//!
+//! The loot context carries the dying mob, the damage source's causing and direct entities
+//! and whether a player hurt the mob within the last 100 ticks (`killed_by_player`). Looting
+//! reads the attacker's main hand: a stored mob attacker has it in its equipment; a player's
+//! main-hand stack is not in the world facts (only its item id), so callers that know it pass
+//! it to [`capture`].
 
-use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ComponentValue, ItemStack};
+use plank_types::Vec3;
 
+use super::MobCtx;
+use super::equipment::{DropChances, Equipment};
+use crate::enchant::condition::{EntityFacts, block_containing};
+use crate::enchant::location::facts_from_world;
+use crate::enchant::{EQUIPMENT_ORDER, prevents_equipment_drop, process_equipment_drop_chance};
+use crate::entity::{EntityKind, EntityRef};
+use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
+use crate::loot::entity::{default_table_id, roll};
+use crate::loot::eval::EntityRoll;
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
+/// What [`capture`] collected: the drops (loot table first, then the equipment's) and the
+/// equipment slots whose item is among them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeathDrops {
+    /// The stacks, in drop order.
+    pub items: Vec<ItemStack>,
+    /// The slots dropped (Paper clears them after the death event passes).
+    pub cleared: Vec<EquipmentSlot>,
+}
+
+/// The species facts the rewards read.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools, reason = "independent species facts")]
+struct SpeciesKind {
+    monster: bool,
+    animal: bool,
+    zombie: bool,
+    jockey: bool,
+}
+
+/// The facts of the dying mob that the drops read.
+struct Dying {
+    name: &'static str,
+    kind: SpeciesKind,
+    baby: bool,
+    equipment: Equipment,
+    chances: DropChances,
+    table: Option<(String, i64)>,
+    recent_player: bool,
+    origin: Vec3,
+}
+
+impl Dying {
+    fn read(world: &dyn BlockWorld, id: i32) -> Option<Self> {
+        let entity = world.context_ref().entities.get(id)?;
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return None;
+        };
+        let name = crate::entity::types::type_name(entity.base.type_id)?;
+        let monster = mob.species.is_monster()
+            || crate::entity::types::info(entity.base.type_id)
+                .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
+        let animal = mob.species.is_ageable() || mob.mob.ageable.is_some();
+        Some(Self {
+            name,
+            kind: SpeciesKind {
+                monster,
+                animal,
+                zombie: mob.species.zombie().is_some(),
+                jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
+            },
+            baby: mob.is_baby(),
+            equipment: mob.mob.equipment.clone(),
+            chances: mob.mob.drop_chances,
+            table: mob.mob.death_loot_table.clone(),
+            recent_player: mob
+                .mob
+                .last_hurt_by_player
+                .is_some_and(|(_, _, time)| time > 0),
+            origin: entity.base.pos,
+        })
+    }
+
+    /// `shouldDropLoot`: a `Monster` always, any other mob unless it is a baby.
+    const fn should_drop_loot(&self) -> bool {
+        self.kind.monster || !self.baby
+    }
+
+    /// `shouldDropExperience`: a `Monster` always, any other mob unless it is a baby.
+    const fn should_drop_experience(&self) -> bool {
+        self.kind.monster || !self.baby
+    }
+}
+
+/// The facts of an entity of the damage source for a loot context: its world facts, a player's
+/// main hand from `weapon` (the world facts of a player hold only the item id).
+fn source_facts(
+    world: &dyn BlockWorld,
+    entity: EntityRef,
+    weapon: Option<&ItemStack>,
+) -> Option<EntityFacts> {
+    let mut facts = facts_from_world(world, entity)?;
+    if let EntityRef::Player(player) = entity {
+        let stack = match weapon {
+            Some(weapon) => weapon.clone(),
+            None => world
+                .players()
+                .iter()
+                .find(|p| p.entity_id == player)
+                .map_or(ItemStack::EMPTY, |p| {
+                    ItemStack::new(p.hands[0], 1, plank_items::ComponentPatch::EMPTY)
+                }),
+        };
+        if !stack.is_empty() {
+            facts.equipment.push((EquipmentSlot::Mainhand, stack));
+        }
+    }
+    Some(facts)
+}
+
 /// The drops of the dying stored mob `id` killed by `source`: the loot table's, then the
-/// equipment's (their draws happen here; nothing is spawned).
+/// equipment's (their draws happen here; nothing is spawned). The dropped equipment slots are
+/// cleared at once (a cancelled death hook leaves them cleared: a known difference); use
+/// [`capture`] to clear them later.
 pub fn capture_death_drops(
     world: &mut dyn BlockWorld,
     id: i32,
     source: &DamageSource,
 ) -> Vec<ItemStack> {
-    Vec::new()
+    let drops = capture(world, id, source, None);
+    clear_slots(world, id, &drops.cleared);
+    drops.items
 }
 
-/// The experience the dying stored mob `id` drops (its draws in design D7's order).
+/// Empties `slots` of the mob `id` (the deferred clear of Paper's death order).
+pub fn clear_slots(world: &mut dyn BlockWorld, id: i32, slots: &[EquipmentSlot]) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        for slot in slots {
+            mob.mob.equipment.set(*slot, ItemStack::EMPTY);
+        }
+    }
+}
+
+/// `dropAllDeathLoot` without spawning (Paper's capture): the loot table's stacks, then
+/// `dropCustomDeathLoot`'s equipment. `killer_weapon` is the main-hand stack of the source's
+/// causing entity when it is a player and the caller knows it (Looting, Fire Aspect's
+/// `smelts_loot` on the direct attacker). The equipment slots are not cleared.
+pub fn capture(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    source: &DamageSource,
+    killer_weapon: Option<&ItemStack>,
+) -> DeathDrops {
+    let mut out = DeathDrops::default();
+    let Some(dying) = Dying::read(world.as_dyn(), id) else {
+        return out;
+    };
+    if !dying.should_drop_loot() || !world.context_ref().rules.mob_drops {
+        return out;
+    }
+    let Some(this) = facts_from_world(world.as_dyn(), EntityRef::Stored(id)) else {
+        return out;
+    };
+    let attacker = source
+        .causing
+        .and_then(|e| source_facts(world.as_dyn(), e, killer_weapon));
+    let direct = match (source.direct, source.causing) {
+        (Some(d), Some(c)) if d == c => attacker.clone(),
+        (Some(d), _) => source_facts(world.as_dyn(), d, None),
+        _ => None,
+    };
+    let killed_by_player = dying.recent_player;
+
+    // The loot table (its own random sequence, or the death seed).
+    let (table_id, seed) = match &dying.table {
+        Some((table, seed)) => (table.clone(), *seed),
+        None => (default_table_id(dying.name), 0),
+    };
+    let params = EntityRoll {
+        this: &this,
+        attacker: attacker.as_ref(),
+        direct_attacker: direct.as_ref(),
+        source: Some(source),
+        killed_by_player,
+    };
+    let origin = block_containing(dying.origin);
+    out.items = roll(world, &table_id, seed, &params, origin, 0.0);
+
+    // `Mob.dropCustomDeathLoot`: the equipment, from the entity random.
+    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
+    for slot in EQUIPMENT_ORDER {
+        let stack = dying.equipment.get(slot);
+        let base_chance = dying.chances.get(slot);
+        if base_chance == 0.0 {
+            continue;
+        }
+        let preserved = base_chance > 1.0;
+        if stack.is_empty() || prevents_equipment_drop(stack) || !(killed_by_player || preserved) {
+            continue;
+        }
+        let chance = process_equipment_drop_chance(
+            &this,
+            attacker.as_ref(),
+            direct.as_ref(),
+            source,
+            base_chance,
+            &mut random,
+        );
+        if random.next_float() >= chance {
+            continue;
+        }
+        let mut dropped = stack.clone();
+        if !preserved && is_damageable(&dropped) {
+            let max = dropped.max_damage().unwrap_or(0);
+            let inner = random.next_int((max - 3).max(1));
+            let damage = max - random.next_int(1 + inner);
+            dropped.set(ComponentType::DAMAGE, ComponentValue::Int(damage));
+        }
+        out.items.push(dropped);
+        out.cleared.push(slot);
+    }
+    world.context().entity_random = random;
+    out
+}
+
+/// The experience the dying stored mob `id` drops (its draws in design D7's order): zero
+/// unless a player hurt it within 100 ticks, it may drop experience and `mob_drops` is on.
 pub fn experience(world: &mut dyn BlockWorld, id: i32) -> i32 {
-    0
+    let Some(dying) = Dying::read(world.as_dyn(), id) else {
+        return 0;
+    };
+    if !dying.recent_player
+        || !dying.should_drop_experience()
+        || !world.context_ref().rules.mob_drops
+    {
+        return 0;
+    }
+    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
+    let amount = base_reward(&dying, &mut random);
+    world.context().entity_random = random;
+    amount
+}
+
+/// `getBaseExperienceReward` of the mob `cx` is running for: a `Monster` 5 plus 1 to 3 per
+/// worn item that is not preserved (a baby zombie's 5 first becomes 12, `(int) (5 × 2.5)`),
+/// an animal 1 to 3 (a chicken jockey 10). The species files' `experience_reward` stubs may
+/// delegate here.
+pub fn base_experience_reward(cx: &mut MobCtx<'_>) -> i32 {
+    let Some(dying) = Dying::read(cx.world.as_dyn(), cx.id) else {
+        return 0;
+    };
+    base_reward(&dying, cx.e())
+}
+
+fn base_reward(dying: &Dying, random: &mut JavaRandom) -> i32 {
+    let kind = &dying.kind;
+    if kind.animal {
+        return if kind.jockey {
+            10
+        } else if dying.baby {
+            0
+        } else {
+            1 + random.next_int(3)
+        };
+    }
+    if !kind.monster {
+        return 0;
+    }
+    let mut reward = 5;
+    if kind.zombie && dying.baby {
+        // `xpReward` is multiplied by 2.5 in place and truncated.
+        reward = 12;
+    }
+    for slot in EQUIPMENT_ORDER {
+        if slot == EquipmentSlot::Saddle {
+            continue;
+        }
+        if !dying.equipment.get(slot).is_empty() && dying.chances.get(slot) <= 1.0 {
+            reward += 1 + random.next_int(3);
+        }
+    }
+    reward
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_items::{ItemId, ItemStack};
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::EntityKind;
+    use crate::loot::random::{RandomSequences, RandomSource, sequence};
+    use crate::loot::tests::tool;
+    use crate::world::BlockWorld;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryWorld;
+
+    const AT: Vec3 = Vec3::new(64.5, 64.0, 64.5);
+
+    fn item(name: &str) -> ItemId {
+        ItemId::from_name(name).unwrap_or_else(|| panic!("no item {name}"))
+    }
+
+    fn count_of(items: &[ItemStack], name: &str) -> i32 {
+        items
+            .iter()
+            .filter(|s| s.item() == item(name))
+            .map(ItemStack::count)
+            .sum()
+    }
+
+    fn world(seed: i64) -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        world.context().loot_sequences = RandomSequences::new(seed);
+        world.add_player(PlayerFacts::standing(1, Vec3::new(60.0, 64.0, 60.0)));
+        world
+    }
+
+    fn mob(world: &mut MemoryWorld, id: i32) -> &mut super::super::Mob {
+        match &mut world.context().entities.get_mut(id).unwrap().kind {
+            EntityKind::Mob(mob) => mob,
+            _ => panic!("not a mob"),
+        }
+    }
+
+    /// Marks the mob as hurt by player 1 within the last 100 ticks.
+    fn hurt_by_player(world: &mut MemoryWorld, id: i32) {
+        mob(world, id).mob.last_hurt_by_player = Some((0, 1, 100));
+    }
+
+    fn by_player() -> DamageSource {
+        let mut source = DamageSource::of("minecraft:player_attack");
+        source.causing = Some(EntityRef::Player(1));
+        source.direct = Some(EntityRef::Player(1));
+        source
+    }
+
+    /// The zombie table's draws for a table seed: `rotten_flesh` `uniform(0, 2)` (plus
+    /// Looting's `nextFloat`), then the iron-carrot-potato pool's chance and pick.
+    fn zombie_mirror(seed: i64, killed: bool, looting: i32) -> (i32, Option<&'static str>) {
+        let mut random = sequence(seed, "minecraft:entities/zombie");
+        let mut flesh = random.next_int_between(0, 2);
+        if looting > 0 {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let grown = (looting as f32 * random.next_float() + 0.5).floor() as i32;
+            flesh += grown;
+        }
+        let mut rare = None;
+        if killed {
+            #[allow(clippy::cast_precision_loss)]
+            let chance = if looting > 0 {
+                0.035 + 0.01 * (looting - 1) as f32
+            } else {
+                0.025
+            };
+            if random.next_float() < chance {
+                rare = Some(match random.next_int_bounded(3) {
+                    0 => "minecraft:iron_ingot",
+                    1 => "minecraft:carrot",
+                    _ => "minecraft:potato",
+                });
+            }
+        }
+        (flesh, rare)
+    }
+
+    fn check_zombie(seed: i64, killed: bool, looting: i32, weapon: Option<&ItemStack>) {
+        let mut world = world(seed);
+        let id = world.add_mob("minecraft:zombie", AT);
+        if killed {
+            hurt_by_player(&mut world, id);
+        }
+        let drops = capture(&mut world, id, &by_player(), weapon);
+        let (flesh, rare) = zombie_mirror(seed, killed, looting);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:rotten_flesh"),
+            flesh,
+            "seed {seed}"
+        );
+        let others: Vec<_> = drops
+            .items
+            .iter()
+            .filter(|s| s.item() != item("minecraft:rotten_flesh"))
+            .collect();
+        assert_eq!(others.len(), usize::from(rare.is_some()), "seed {seed}");
+        if let Some(name) = rare {
+            assert_eq!(others[0].item(), item(name), "seed {seed}");
+        }
+    }
+
+    /// D6: a zombie's loot rolls from its own random sequence, in the table's draw order, with
+    /// and without a player's kill.
+    #[test]
+    fn zombie_loot_follows_its_sequence() {
+        for seed in 0..40 {
+            check_zombie(seed, false, 0, None);
+            check_zombie(seed, true, 0, None);
+        }
+    }
+
+    /// Successive rolls continue one sequence (the table's `random_sequence`).
+    #[test]
+    fn successive_rolls_continue_the_sequence() {
+        let mut world = world(5);
+        let first = world.add_mob("minecraft:zombie", AT);
+        let second = world.add_mob("minecraft:zombie", AT);
+        let a = capture(&mut world, first, &by_player(), None);
+        let b = capture(&mut world, second, &by_player(), None);
+        let mut random = sequence(5, "minecraft:entities/zombie");
+        let n1 = random.next_int_between(0, 2);
+        let n2 = random.next_int_between(0, 2);
+        assert_eq!(count_of(&a.items, "minecraft:rotten_flesh"), n1);
+        assert_eq!(count_of(&b.items, "minecraft:rotten_flesh"), n2);
+    }
+
+    /// A non-zero `DeathLootTableSeed` rolls a fresh random seeded with it, whatever the
+    /// sequence did before.
+    #[test]
+    fn death_loot_table_seed_is_a_fresh_random() {
+        let mut world = world(9);
+        let id = world.add_mob("minecraft:zombie", AT);
+        mob(&mut world, id).mob.death_loot_table =
+            Some(("minecraft:entities/zombie".to_owned(), 1234));
+        let drops = capture(&mut world, id, &by_player(), None);
+        let mut random = crate::loot::random::LegacyRandom::new(1234);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:rotten_flesh"),
+            random.next_int_between(0, 2)
+        );
+        // The zombie's own sequence was not touched.
+        let id = world.add_mob("minecraft:zombie", AT);
+        let drops = capture(&mut world, id, &by_player(), None);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:rotten_flesh"),
+            sequence(9, "minecraft:entities/zombie").next_int_between(0, 2)
+        );
+    }
+
+    /// Looting on the killer's main hand: `enchanted_count_increase` adds `round(level × u)`
+    /// with `u` a `nextFloat`, and the rare chance rises to `0.035 + 0.01 × (level − 1)`.
+    #[test]
+    fn looting_raises_counts_and_chances() {
+        let sword = tool("minecraft:diamond_sword", &[("looting", 3)]);
+        for seed in 0..40 {
+            check_zombie(seed, true, 3, Some(&sword));
+        }
+    }
+
+    /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);
+    /// a baby drops nothing and gives no experience.
+    #[test]
+    fn cow_loot_smelts_on_fire_and_babies_drop_nothing() {
+        let mut world = world(3);
+        let cow = world.add_mob("minecraft:cow", AT);
+        let raw = capture(&mut world, cow, &by_player(), None);
+        assert!(count_of(&raw.items, "minecraft:beef") >= 1);
+        assert_eq!(count_of(&raw.items, "minecraft:cooked_beef"), 0);
+
+        let burning = world.add_mob("minecraft:cow", AT);
+        world
+            .context()
+            .entities
+            .get_mut(burning)
+            .unwrap()
+            .base
+            .remaining_fire_ticks = 40;
+        let cooked = capture(&mut world, burning, &by_player(), None);
+        assert!(count_of(&cooked.items, "minecraft:cooked_beef") >= 1);
+        assert_eq!(count_of(&cooked.items, "minecraft:beef"), 0);
+
+        let baby = world.add_mob("minecraft:cow", AT);
+        if let Some(ageable) = &mut mob(&mut world, baby).mob.ageable {
+            ageable.age = -24000;
+        }
+        assert!(
+            capture(&mut world, baby, &by_player(), None)
+                .items
+                .is_empty()
+        );
+        hurt_by_player(&mut world, baby);
+        assert_eq!(experience(&mut world, baby), 0);
+    }
+
+    /// The armadillo has a table without pools: nothing drops.
+    #[test]
+    fn armadillo_table_is_empty() {
+        let mut world = world(1);
+        let id = world.add_mob("minecraft:armadillo", AT);
+        assert!(capture(&mut world, id, &by_player(), None).items.is_empty());
+    }
+
+    /// `mob_drops` off: no loot, no experience.
+    #[test]
+    fn mob_drops_gamerule_off() {
+        let mut world = world(1);
+        world.context().rules.mob_drops = false;
+        let id = world.add_mob("minecraft:zombie", AT);
+        hurt_by_player(&mut world, id);
+        assert!(capture(&mut world, id, &by_player(), None).items.is_empty());
+        assert_eq!(experience(&mut world, id), 0);
+    }
+
+    /// Equipment: a plain slot drops only for a player's kill and `nextFloat < chance`,
+    /// damaged by `max − nextInt(1 + nextInt(...))`; a preserved slot (chance above 1) always
+    /// drops, undamaged, and the slot clears.
+    #[test]
+    fn equipment_drops() {
+        let bow = ItemStack::of(item("minecraft:bow"), 1);
+        for seed in 0..30 {
+            let mut world = world(0);
+            let id = world.add_mob("minecraft:skeleton", AT);
+            mob(&mut world, id)
+                .mob
+                .equipment
+                .set(EquipmentSlot::Mainhand, bow.clone());
+            // No player hit: a plain slot never drops and draws nothing.
+            world.seed_randoms(seed, 0, 0);
+            let peaceful = capture(&mut world, id, &DamageSource::of("minecraft:generic"), None);
+            assert_eq!(count_of(&peaceful.items, "minecraft:bow"), 0);
+            assert_eq!(
+                world.context().entity_random.next_long(),
+                JavaRandom::new(seed).next_long(),
+                "no draw"
+            );
+
+            world.seed_randoms(seed, 0, 0);
+            hurt_by_player(&mut world, id);
+            let drops = capture(&mut world, id, &by_player(), None);
+            let mut mirror = JavaRandom::new(seed);
+            let dropped = mirror.next_float() < 0.085;
+            assert_eq!(
+                count_of(&drops.items, "minecraft:bow"),
+                i32::from(dropped),
+                "{seed}"
+            );
+            if dropped {
+                let max = bow.max_damage().unwrap();
+                let inner = mirror.next_int((max - 3).max(1));
+                let damage = max - mirror.next_int(1 + inner);
+                let stack = drops
+                    .items
+                    .iter()
+                    .find(|s| s.item() == item("minecraft:bow"))
+                    .unwrap();
+                assert_eq!(stack.damage(), damage);
+                assert_eq!(drops.cleared, vec![EquipmentSlot::Mainhand]);
+            }
+        }
+        let mut world = world(0);
+        let id = world.add_mob("minecraft:skeleton", AT);
+        mob(&mut world, id)
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, bow.clone());
+        mob(&mut world, id)
+            .mob
+            .drop_chances
+            .set(EquipmentSlot::Mainhand, 2.0);
+        let items = capture_death_drops(&mut world, id, &DamageSource::of("minecraft:generic"));
+        let stack = items
+            .iter()
+            .find(|s| s.item() == item("minecraft:bow"))
+            .unwrap();
+        assert_eq!(stack.damage(), 0);
+        assert!(
+            mob(&mut world, id)
+                .mob
+                .equipment
+                .get(EquipmentSlot::Mainhand)
+                .is_empty()
+        );
+    }
+
+    /// Looting adds 1% per level to the equipment chance for a player's kill.
+    #[test]
+    fn looting_raises_the_equipment_chance() {
+        let sword = tool("minecraft:diamond_sword", &[("looting", 3)]);
+        let mut world = world(0);
+        let id = world.add_mob("minecraft:skeleton", AT);
+        let facts = source_facts(world.as_dyn(), EntityRef::Player(1), Some(&sword)).unwrap();
+        let this = facts_from_world(world.as_dyn(), EntityRef::Stored(id)).unwrap();
+        let mut random = JavaRandom::new(1);
+        let chance = process_equipment_drop_chance(
+            &this,
+            Some(&facts),
+            Some(&facts),
+            &by_player(),
+            0.085,
+            &mut random,
+        );
+        assert!((chance - 0.115).abs() < 1e-6, "{chance}");
+    }
+
+    /// M2.6: a baby zombie gives 12, an adult 5, plus 1 to 3 per worn item; an animal 1 to 3;
+    /// no experience without a recent player hit.
+    #[test]
+    fn experience_amounts() {
+        let mut world = world(0);
+        let zombie = world.add_mob("minecraft:zombie", AT);
+        assert_eq!(experience(&mut world, zombie), 0, "no player hit");
+        hurt_by_player(&mut world, zombie);
+        assert_eq!(experience(&mut world, zombie), 5);
+
+        let helmet = ItemStack::of(item("minecraft:iron_helmet"), 1);
+        mob(&mut world, zombie)
+            .mob
+            .equipment
+            .set(EquipmentSlot::Head, helmet);
+        world.seed_randoms(8, 0, 0);
+        let mut mirror = JavaRandom::new(8);
+        assert_eq!(experience(&mut world, zombie), 5 + 1 + mirror.next_int(3));
+        // A preserved item counts for nothing.
+        mob(&mut world, zombie)
+            .mob
+            .drop_chances
+            .set(EquipmentSlot::Head, 2.0);
+        assert_eq!(experience(&mut world, zombie), 5);
+
+        let baby = world.add_mob("minecraft:zombie", AT);
+        if let super::super::species::Species::Zombie(data) = &mut mob(&mut world, baby).species {
+            data.baby = true;
+        }
+        hurt_by_player(&mut world, baby);
+        assert_eq!(experience(&mut world, baby), 12);
+
+        let cow = world.add_mob("minecraft:cow", AT);
+        hurt_by_player(&mut world, cow);
+        world.seed_randoms(2, 0, 0);
+        let mut mirror = JavaRandom::new(2);
+        assert_eq!(experience(&mut world, cow), 1 + mirror.next_int(3));
+
+        let jockey = world.add_mob("minecraft:chicken", AT);
+        if let super::super::species::Species::Chicken(data) = &mut mob(&mut world, jockey).species
+        {
+            data.jockey = true;
+        }
+        hurt_by_player(&mut world, jockey);
+        assert_eq!(experience(&mut world, jockey), 10);
+    }
+
+    /// Every entity and gift table decodes (unsupported species predicates never match).
+    #[test]
+    fn every_entity_table_decodes() {
+        let tables = crate::loot::entity::entity_tables();
+        assert!(tables.errors().is_empty(), "{:?}", tables.errors());
+        assert!(tables.len() >= 112, "{}", tables.len());
+        assert!(crate::loot::entity::entity_table("minecraft:gameplay/chicken_lay").is_some());
+        assert!(crate::loot::entity::entity_table("minecraft:brush/armadillo").is_some());
+    }
 }

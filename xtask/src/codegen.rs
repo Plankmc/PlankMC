@@ -986,7 +986,23 @@ fn gen_block_physics(
 /// An `f64` literal.
 fn f64_lit(value: &Value) -> Result<String> {
     let v = value.as_f64().context("expected a number")?;
-    Ok(format!("{v:?}"))
+    Ok(format!("{:?}", widen_like_java(v)))
+}
+
+/// The probe prints some `(double) someFloat` values with one digit too few (`0.2300000041723251`
+/// for Java's `0.23000000417232513`), which parses one ulp low. A value within four ulps of
+/// its own `f32` rounding is that float widened exactly, as Java's float to double does.
+fn widen_like_java(v: f64) -> f64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the narrowing is the point"
+    )]
+    let widened = f64::from(v as f32);
+    if widened.to_bits() != v.to_bits() && (widened - v).abs() <= 4.0 * f64::EPSILON * v.abs() {
+        widened
+    } else {
+        v
+    }
 }
 
 /// A Rust enum variant from a snake-case name (`add_multiplied_total` → `AddMultipliedTotal`).
