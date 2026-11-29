@@ -269,15 +269,43 @@ impl MoveFacts {
         Self::for_kind(kind, entity.base.no_gravity)
     }
 
-    /// The facts of a living stored entity (M11a design §5 TR; SK stub: the static facts
-    /// until TR fills it).
+    /// The facts of a living stored entity (M11a design §5 TR): `getGravity` (the
+    /// `minecraft:gravity` attribute, 0 with `NoGravity`), `getAirDrag` (0.98 through the
+    /// `minecraft:air_drag_modifier`), `maxUpStep` (the `minecraft:step_height` attribute),
+    /// the full block restitution of a living entity, and no bounce suppression. An entity
+    /// without a living state gets the static facts.
     pub fn for_living(entity: &Entity) -> Self {
-        let _ = entity;
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return Self {
+                gravity: 0.0,
+                below_offset: support::BELOW_OFFSET,
+                falling_block: false,
+                ..Self::for_kind(MotionKind::PrimedTnt, true)
+            };
+        };
+        let attributes = &mob.living.attributes;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's step height is a float"
+        )]
+        let max_up_step = attributes.value("minecraft:step_height") as f32;
         Self {
-            gravity: 0.0,
+            gravity: if entity.base.no_gravity {
+                0.0
+            } else {
+                attributes.value("minecraft:gravity")
+            },
+            air_drag: crate::living::travel::modified_friction(
+                0.98,
+                attributes.value("minecraft:air_drag_modifier"),
+            ),
             below_offset: support::BELOW_OFFSET,
+            living: true,
+            max_up_step,
+            suppresses_bounce: false,
+            no_physics: false,
             falling_block: false,
-            ..Self::for_kind(MotionKind::PrimedTnt, true)
+            bounciness: 0.0,
         }
     }
 }
