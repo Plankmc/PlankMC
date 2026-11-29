@@ -203,23 +203,28 @@ impl Server {
         target.wait_ready(Duration::from_secs(60)).unwrap()
     }
 
-    /// The rules both servers need for a quiet comparison.
+    /// The rules both servers need for a quiet comparison, set in every level.
     ///
-    /// `mob_griefing` is off for Paper's ender dragon: Paper starts the dragon fight when a
-    /// player enters the flat end, and its dragon breaks the blocks it flies through that are
-    /// not dragon immune (the exit podium's torches). Vanilla removes those blocks without a
-    /// drop, but `CraftBukkit` drops them as items, so an item entity appeared next to a player
-    /// in the end in some runs. Plank has no dragon yet (M12b).
+    /// Paper keeps game rules per world (`/gamerule` sets the rules of the source's level,
+    /// the overworld for the console), while vanilla and Plank share one set across the
+    /// levels. Set from the console alone, the nether and the end of Paper kept their default
+    /// rules: endermen spawned in the flat end (Plank spawns no mobs yet), one that died next
+    /// to the ender dragon's podium dropped its ender pearl, and the item entity appeared next
+    /// to a player in the end in some runs. `mob_griefing` is off for Paper's dragon (Plank has
+    /// none until M12b): it breaks the exit podium's torches, which `CraftBukkit` drops.
     fn quiet_rules(&self) {
         let mut rcon = self.connect();
-        for rule in [
-            "gamerule spawn_mobs false",
-            "gamerule spawn_monsters false",
-            "gamerule mob_drops false",
-            "gamerule mob_griefing false",
-            "gamerule respawn_radius 0",
-        ] {
-            rcon.command(rule).unwrap();
+        for level in ["minecraft:overworld", NETHER, END] {
+            for rule in [
+                "spawn_mobs false",
+                "spawn_monsters false",
+                "mob_drops false",
+                "mob_griefing false",
+                "respawn_radius 0",
+            ] {
+                rcon.command(&format!("execute in {level} run gamerule {rule}"))
+                    .unwrap();
+            }
         }
     }
 }
