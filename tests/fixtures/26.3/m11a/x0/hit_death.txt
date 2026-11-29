@@ -1,0 +1,28 @@
+## first hit (health masked: the strength scale follows wall time)
+[hit 1]
+  damage_event E1 player_attack cause @Alpha direct @Alpha
+  sound entity.zombie.hurt hostile at (0.5, -60, 2) volume 1 pitch -
+  sound entity.player.attack.strong player at (0.5, -60, 0.5) volume 1 pitch -
+  motion E1 (0.0000, 0.0000, 0.4000)
+  entity_data E1 [9=<health>]
+  motion E1 (0.0000, 0.0000, 0.4000)
+## the ticks after the first hit
+## killing hit and the death sequence (orbs as one line; pickups and bundles left out)
+[killing hit]
+  damage_event E1 player_attack cause @Alpha direct @Alpha
+  sound entity.zombie.death hostile at (0.5, -60, 2) volume 1 pitch -
+  add_entity <orb> experience_orb at (0.5, -60, 2) data 0 (2 or 3 of them, each with entity_data [8=value])
+  add_entity <e> item at (0.5, -60, 2) data 0
+  entity_data <e> [8=1 golden_sword]
+  entity_event E1 3
+  sound entity.player.attack.strong player at (0.5, -60, 0.5) volume 1 pitch -
+  entity_data E1 [6=pose 7, 9=0f]
+  attributes E1 [max_health=20 []]
+  entity_data <e> [8=1 golden_sword]
+[death 1]
+  ~tick~
+  equipment E1 0=-
+[death 20]
+  ~tick~
+  entity_event E1 60
+  remove [E1]

@@ -1,0 +1,52 @@
+## bare summons (shape only)
+[zombie bare]
+  bundle
+  add_entity E1 zombie at (3.5, -60, 0.5) data 0
+  entity_data E1
+  attributes E1
+  bundle
+  entity_data E1
+  attributes E1
+[skeleton bare]
+  bundle
+  add_entity E2 skeleton at (3.5, -60, 3.5) data 0
+  entity_data E2
+  bundle
+  entity_data E2
+[bare 1/3]
+  ~tick~
+  attributes E2
+## nbt summons
+[zombie nbt]
+  equipment E3 0=1 iron_sword 5=1 iron_helmet
+  bundle
+  add_entity E3 zombie at (6.5, -60, 0.5) data 0
+  entity_data E3 [9=20f]
+  attributes E3 [movement_speed=0.23000000417232513 []]
+  equipment E3 0=1 iron_sword 5=1 iron_helmet
+  bundle
+  entity_data E3 [9=20f]
+  attributes E3 [armor=2 [minecraft:armor.helmet:2:0]; armor_toughness=0 [minecraft:armor.helmet:0:0]; movement_speed=0.23000000417232513 []]
+[skeleton nbt]
+  equipment E4 0=1 bow
+  bundle
+  add_entity E4 skeleton at (6.5, -60, 3.5) data 0
+  entity_data E4 [9=20f]
+  equipment E4 0=1 bow
+  bundle
+  entity_data E4 [9=20f]
+[zombie baby nbt]
+  bundle
+  add_entity E5 zombie at (9.5, -60, 0.5) data 0
+  entity_data E5 [9=20f, 15=b1, 16=true]
+  attributes E5 [movement_speed=0.23000000417232513 [minecraft:baby:0.5:1]]
+  bundle
+  entity_data E5 [9=20f, 15=b1, 16=true]
+  attributes E5 [movement_speed=0.23000000417232513 [minecraft:baby:0.5:1]]
+[nbt 1/3]
+  ~tick~
+  attributes E4 [movement_speed=0.25 []]
+## a teleport that turns a mob (NoAI baby; the mobs with AI left out)
+[tp baby]
+  sync E5 at [+3t (9.5, -60, 0.5)] rot 135 20 ground
+  head_rotation E5 96
