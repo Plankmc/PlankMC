@@ -62,6 +62,20 @@ impl DebugGenerator {
         grid_size().1
     }
 
+    /// The block state a debug level reads at `(x, y, z)`, whatever is stored: a barrier at
+    /// [`BARRIER_Y`], [`DebugGenerator::state_at`] at [`GRID_Y`] and air elsewhere.
+    pub fn block_at(x: i32, y: i32, z: i32) -> u16 {
+        match y {
+            BARRIER_Y => {
+                static BARRIER: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+                *BARRIER
+                    .get_or_init(|| blocks::default_state("minecraft:barrier").unwrap_or_default())
+            }
+            GRID_Y => Self::state_at(x, z),
+            _ => 0,
+        }
+    }
+
     /// The block state the debug world has at world column `(x, z)` on [`GRID_Y`]: the state
     /// at that cell's index, or air (0) outside the grid and on even or non-positive columns.
     pub fn state_at(x: i32, z: i32) -> u16 {
@@ -111,6 +125,10 @@ impl ChunkGenerator for DebugGenerator {
 
     fn sea_level(&self) -> i32 {
         63
+    }
+
+    fn debug_blocks(&self) -> Option<plank_world::DebugBlocks> {
+        Some(Self::block_at)
     }
 
     /// The world spawn of a new debug world is fixed at `(0, 80, 0)`.
@@ -192,11 +210,27 @@ mod tests {
     }
 
     #[test]
+    fn a_debug_level_reads_barrier_grid_and_air() {
+        let barrier = blocks::default_state("minecraft:barrier").unwrap();
+        assert_eq!(DebugGenerator::block_at(-40, BARRIER_Y, 900), barrier);
+        assert_eq!(
+            DebugGenerator::block_at(5, GRID_Y, 7),
+            DebugGenerator::state_at(5, 7)
+        );
+        assert_ne!(DebugGenerator::block_at(5, GRID_Y, 7), 0);
+        assert_eq!(DebugGenerator::block_at(-5, GRID_Y, 7), 0);
+        for y in [-64, 0, 59, 61, 69, 71, 300] {
+            assert_eq!(DebugGenerator::block_at(5, y, 7), 0, "{y}");
+        }
+    }
+
+    #[test]
     fn spawn_and_flags() {
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let generator = DebugGenerator::new();
         assert_eq!(generator.spawn_height(dimension), 80);
         assert!(!generator.is_flat());
+        assert!(generator.debug_blocks().is_some());
         assert!(generator.persistent());
     }
 }

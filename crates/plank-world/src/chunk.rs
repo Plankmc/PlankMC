@@ -293,6 +293,8 @@ pub enum ChunkError {
 /// Sections, light, block entities and carried data are shared (`Arc`) and copied on first
 /// write, so cloning a chunk for a save is cheap and the clone is an independent snapshot.
 /// It tracks whether it changed since it was last handed to storage ([`Chunk::is_unsaved`]).
+// The debug view is one of a few fixed functions, compared only by tests of whole chunks.
+#[allow(unpredictable_function_pointer_comparisons)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chunk {
     pos: ChunkPos,
@@ -315,9 +317,21 @@ pub struct Chunk {
     generated_entities: Arc<Vec<plank_nbt::Compound>>,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
+    /// The debug world's fixed view of the blocks, when the level is one ([`Chunk::set_debug_blocks`]).
+    debug_blocks: Option<DebugBlocks>,
 }
 
+/// The block state of a debug level at world coordinates `(x, y, z)`.
+pub type DebugBlocks = fn(i32, i32, i32) -> u16;
+
 impl Chunk {
+    /// Makes this chunk read as a chunk of a debug level, with `blocks` as its block states,
+    /// and refuse [`Chunk::set_block_state`] (vanilla's `Level.setBlock` refuses every write
+    /// there). `None` turns it off. It is not stored: the sections are untouched.
+    pub fn set_debug_blocks(&mut self, blocks: Option<DebugBlocks>) {
+        self.debug_blocks = blocks;
+    }
+
     /// An all-air chunk for a dimension, with every section in `biome`.
     ///
     /// It has zeroed FINAL heightmaps (exact for air), light sections without data and no
@@ -345,6 +359,7 @@ impl Chunk {
             carried: CarriedData::default(),
             generated_entities: Arc::default(),
             unsaved: true,
+            debug_blocks: None,
         }
     }
 
@@ -392,6 +407,7 @@ impl Chunk {
             carried: parts.carried,
             generated_entities: Arc::default(),
             unsaved: false,
+            debug_blocks: None,
         };
         if reprime {
             chunk.prime_heightmaps(&HeightmapKind::FINAL);
@@ -465,9 +481,17 @@ impl Chunk {
     }
 
     /// Block state at local x/z (0–15) and absolute y. Air outside the chunk.
+    ///
+    /// In a debug level ([`Chunk::set_debug_blocks`]) the state is the debug world's own,
+    /// whatever the sections hold, as vanilla's `LevelChunk.getBlockState` does there.
     pub fn block(&self, x: usize, y: i32, z: usize) -> u16 {
         if x >= 16 || z >= 16 {
             return 0;
+        }
+        if let Some(debug_blocks) = self.debug_blocks {
+            let local_x = i32::try_from(x).unwrap_or(0);
+            let local_z = i32::try_from(z).unwrap_or(0);
+            return debug_blocks(self.pos.x * 16 + local_x, y, self.pos.z * 16 + local_z);
         }
         self.section_at(y).map_or(0, |(section, local_y)| {
             self.sections[section].block(x, local_y, z)
@@ -528,7 +552,7 @@ impl Chunk {
         z: usize,
         state: u16,
     ) -> Option<BlockWrite> {
-        if x >= 16 || z >= 16 {
+        if x >= 16 || z >= 16 || self.debug_blocks.is_some() {
             return None;
         }
         let (index, local_y) = self.section_at(y)?;

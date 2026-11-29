@@ -248,6 +248,13 @@ pub trait ChunkGenerator: Send + Sync {
         false
     }
 
+    /// The block states of a debug world, when this generator makes one: the world's levels
+    /// then read as the debug world's fixed blocks, refuse every block write, and tick no
+    /// blocks (vanilla's `Level.isDebug`). Generators of other worlds return `None`.
+    fn debug_blocks(&self) -> Option<plank_world::DebugBlocks> {
+        None
+    }
+
     /// Sea level of generated terrain (vanilla flat worlds use -63).
     fn sea_level(&self) -> i32 {
         63

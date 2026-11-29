@@ -169,6 +169,8 @@ pub(crate) struct ChunkManager {
     /// the generator asks for them ([`ChunkGenerator::offload`]); without it generation runs
     /// in [`ChunkManager::tick`].
     generation_pool: Option<GenerationQueue>,
+    /// The debug world's block view, applied to every chunk that becomes ready.
+    debug: Option<plank_world::DebugBlocks>,
 }
 
 impl ChunkManager {
@@ -200,6 +202,18 @@ impl ChunkManager {
             transitions: Vec::new(),
             pearl_tickets: tickets::PearlTickets::default(),
             generation_pool: None,
+            debug: None,
+        }
+    }
+
+    /// Makes the chunks of this level debug chunks ([`Chunk::set_debug_blocks`]) from now on,
+    /// and the loaded ones too.
+    pub fn set_debug(&mut self, blocks: Option<plank_world::DebugBlocks>) {
+        self.debug = blocks;
+        for holder in self.holders.values_mut() {
+            if let HolderState::Ready { chunk, .. } = &mut holder.state {
+                chunk.set_debug_blocks(blocks);
+            }
         }
     }
 
@@ -344,8 +358,11 @@ impl ChunkManager {
             carry,
         };
         holder.state = match result {
-            ChunkLoadResult::Loaded(chunk) => HolderState::Ready {
-                chunk,
+            ChunkLoadResult::Loaded(mut chunk) => HolderState::Ready {
+                chunk: {
+                    chunk.set_debug_blocks(self.debug);
+                    chunk
+                },
                 persistence: Persistence::Persistent,
                 intent: SaveIntent::Update,
             },
@@ -568,6 +585,7 @@ impl ChunkManager {
         if let Some(slot) = holder.entities.as_mut() {
             slot.adopt_generated(generated);
         }
+        chunk.set_debug_blocks(self.debug);
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,
