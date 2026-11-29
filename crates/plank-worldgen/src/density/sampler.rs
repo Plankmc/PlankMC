@@ -23,7 +23,10 @@ use rustc_hash::FxHashMap;
 use super::{
     Axis, Binary, DensityContext, DensityPos, DistanceMetric, Expr, Node, ShiftKind, Unary,
 };
+use plank_game::environment::noise::SimplexNoise;
+
 use crate::noise::{Noise, NoiseStack};
+use crate::random::{Random, RandomSource};
 use crate::structure::beard::Beardifier;
 
 /// The X axis bit of a domain (`DensityFunction.Axes`).
@@ -466,6 +469,75 @@ fn leaky_relu(factor: f32, value: f32) -> f32 {
 /// A shared compiled sampler.
 pub(crate) type SamplerRef = Arc<Sampler>;
 
+/// The end's outer islands (`EndIslandFunction`): a simplex noise over chunk coordinates picks
+/// island centres outside the 64-chunk central disc, and each eighth-of-a-chunk section takes
+/// the tallest island cone reaching it.
+#[derive(Debug)]
+pub(crate) struct EndIslands {
+    noise: SimplexNoise,
+}
+
+impl EndIslands {
+    /// The `nextInt` draws discarded from the legacy random before the noise is built.
+    const SKIPPED_DRAWS: usize = 17_292;
+    /// The noise value below which a chunk holds an island centre (`ISLAND_THRESHOLD`).
+    const ISLAND_THRESHOLD: f32 = -0.9;
+
+    /// The islands of `seed`: a legacy random seeded with the world seed itself (whatever the
+    /// settings' random source), advanced by [`Self::SKIPPED_DRAWS`] draws, then a simplex noise
+    /// with its offsets discarded.
+    pub(crate) fn new(seed: i64) -> Self {
+        let mut random = Random::legacy(seed);
+        for _ in 0..Self::SKIPPED_DRAWS {
+            random.next_int();
+        }
+        Self {
+            noise: SimplexNoise::new(&mut random, true),
+        }
+    }
+
+    /// `getHeightValue`: the island height (-100 to 80) of a section of 8×8 blocks. Sections
+    /// split into chunks with truncating division, so the half-section offset is negative west
+    /// and north of the origin, as in vanilla. Every operation stays in `f32` like the original.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "vanilla converts the chunk coordinates and offsets to float"
+    )]
+    fn height(&self, section_x: i32, section_z: i32) -> f32 {
+        let chunk_x = section_x / 2;
+        let chunk_z = section_z / 2;
+        let sub_x = section_x % 2;
+        let sub_z = section_z % 2;
+        let mut height = -100.0f32;
+        for offset_x in -12..=12 {
+            for offset_z in -12..=12 {
+                let total_x = i64::from(chunk_x.wrapping_add(offset_x));
+                let total_z = i64::from(chunk_z.wrapping_add(offset_z));
+                if total_x * total_x + total_z * total_z <= 4096
+                    || self.noise.get(total_x as f64, total_z as f64) >= Self::ISLAND_THRESHOLD
+                {
+                    continue;
+                }
+                let size =
+                    ((total_x as f32).abs() * 3439.0 + (total_z as f32).abs() * 147.0) % 13.0 + 9.0;
+                let dx = (sub_x - offset_x * 2) as f32;
+                let dz = (sub_z - offset_z * 2) as f32;
+                // `Mth.sqrt` rounds the double square root of the float to float.
+                let distance = f64::from(dx * dx + dz * dz).sqrt() as f32;
+                let cone = clamp(100.0 - distance * size, -100.0, 80.0);
+                height = java_max(height, cone);
+            }
+        }
+        height
+    }
+
+    /// The density at a block column: the section height, lowered by 8 and scaled by 1/128.
+    fn value(&self, block_x: i32, block_z: i32) -> f32 {
+        (self.height(block_x / 8, block_z / 8) - 8.0) / 128.0
+    }
+}
+
 /// A node of the compiled sampler tree, one variant per vanilla sampler class.
 #[derive(Debug)]
 pub(crate) enum Sampler {
@@ -491,6 +563,8 @@ pub(crate) enum Sampler {
     Max(SamplerRef, SamplerRef, f32),
     ConstMax(SamplerRef, f32),
     Clamp(SamplerRef, f32, f32),
+    /// `EndIslandFunction.Sampler`: depends on X and Z only.
+    EndIslands(Arc<EndIslands>),
     Gradient {
         axis: Axis,
         from: i32,
@@ -1071,6 +1145,7 @@ impl Sampler {
                 let upper = upper.value(cx, x, y, z);
                 find_surface(cx, density, *lower, *cell_height, x, z, upper)
             }
+            Self::EndIslands(islands) => islands.value(x, z),
             Self::Beardifier => cx
                 .beardifier
                 .map_or(0.0, |beardifier| beardifier.sample(x, y, z)),
@@ -1391,6 +1466,18 @@ impl Sampler {
                 }
             }
             Self::Distance { .. } | Self::Beardifier => naive_volume(cx, self, out, volume),
+            Self::EndIslands(islands) => {
+                // One value per column, repeated along Y.
+                #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                let size_y = volume.size_y as usize;
+                for z in 0..volume.size_z {
+                    let block_z = volume.block_z(z);
+                    for x in 0..volume.size_x {
+                        let start = volume.index(x, 0, z);
+                        out[start..start + size_y].fill(islands.value(volume.block_x(x), block_z));
+                    }
+                }
+            }
             Self::IntervalSelect {
                 input,
                 thresholds,
@@ -1931,7 +2018,7 @@ impl SamplerCompiler {
             Node::Beardifier => (AXIS_ALL, Interval::INFINITE),
             Node::FreshBlendAlpha => (AXIS_X | AXIS_Z, Interval::of(0.0, 1.0)),
             Node::FreshZero => (AXIS_X | AXIS_Z, Interval::INFINITE),
-            Node::EndOuterIslands => (AXIS_X | AXIS_Z, Interval::of(-0.843_75, 0.5625)),
+            Node::EndOuterIslands(_) => (AXIS_X | AXIS_Z, Interval::of(-0.843_75, 0.5625)),
         };
         self.info.insert(key, info);
         info
@@ -2253,7 +2340,8 @@ impl SamplerCompiler {
             }
             Node::Beardifier => Sampler::Beardifier,
             Node::FreshBlendAlpha => Sampler::Constant(1.0),
-            Node::FreshZero | Node::EndOuterIslands => Sampler::Constant(0.0),
+            Node::FreshZero => Sampler::Constant(0.0),
+            Node::EndOuterIslands(islands) => Sampler::EndIslands(Arc::clone(islands)),
             Node::Cache { input, key } => return (self.prepared(input, key), None),
         };
         (Arc::new(sampler), None)

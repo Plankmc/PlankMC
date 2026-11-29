@@ -30,9 +30,9 @@ use crate::structure::beard::Beardifier;
 
 mod sampler;
 
-use sampler::SamplerCompiler;
 pub(crate) use sampler::SamplerRef;
 pub use sampler::{DensityVolume, SamplerContext};
+use sampler::{EndIslands, SamplerCompiler};
 
 type Expr = Arc<Node>;
 
@@ -1366,9 +1366,9 @@ enum Node {
     // Fresh terrain has no old-chunk blend contribution.
     FreshBlendAlpha,
     FreshZero,
-    // End-island parity is implemented by the terrain stage; keeping the node distinct avoids
-    // confusing it with a data constant while all settings can still compile.
-    EndOuterIslands,
+    // `minecraft:end_outer_islands` (`EndIslandFunction`): the end's outer islands, seeded from
+    // the world seed alone.
+    EndOuterIslands(Arc<EndIslands>),
     // `minecraft:cache`: one cache id per distinct input JSON (`key`).
     Cache {
         input: Expr,
@@ -1388,6 +1388,7 @@ struct Builder {
     named: HashMap<String, Expr>,
     compiling: HashSet<String>,
     noises: HashMap<String, (Arc<NoiseStack>, f32)>,
+    end_islands: Option<Arc<EndIslands>>,
 }
 
 impl Builder {
@@ -1398,7 +1399,19 @@ impl Builder {
             named: HashMap::new(),
             compiling: HashSet::new(),
             noises: HashMap::new(),
+            end_islands: None,
         }
+    }
+
+    /// The end islands noise of this seed, built on first use. Every `end_outer_islands` node
+    /// would build the same noise (it depends on the seed only, whatever the settings'
+    /// random source), so they share one.
+    fn end_islands(&mut self) -> Arc<EndIslands> {
+        let seed = self.seed;
+        Arc::clone(
+            self.end_islands
+                .get_or_insert_with(|| Arc::new(EndIslands::new(seed))),
+        )
     }
 
     fn named(&mut self, id: &str) -> Result<Expr, DensityError> {
@@ -1588,7 +1601,7 @@ impl Builder {
             "minecraft:blend_alpha" => Node::FreshBlendAlpha,
             "minecraft:blend_offset" => Node::FreshZero,
             "minecraft:beardifier" => Node::Beardifier,
-            "minecraft:end_outer_islands" => Node::EndOuterIslands,
+            "minecraft:end_outer_islands" => Node::EndOuterIslands(self.end_islands()),
             unknown => {
                 return Err(DensityError::new(format!(
                     "unsupported density type '{unknown}'"
