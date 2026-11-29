@@ -227,6 +227,48 @@ pub struct LevelData {
     /// The level's world UUID (Paper's `paper/metadata`). A level that has none yet gets a
     /// new random UUID at open, written with the level's first save.
     pub world_uuid: Uuid,
+    /// The stored `ender_dragon_fight` of the end (`None` for every other level, and for an
+    /// end that has none, or whose file was refused or cannot be read: the fight then starts
+    /// from vanilla's defaults and the file is never written).
+    pub end_fight: Option<EndFightState>,
+}
+
+/// The `ender_dragon_fight` saved data Plank owns: the part of vanilla's `EnderDragonFight`
+/// codec that does not need the dragon. Storage preserves the other keys (the dragon's UUID,
+/// the respawn stage, its time and crystals) of a document it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndFightState {
+    /// `needs_state_scanning`: the first scan of the arena is still to run.
+    pub needs_state_scanning: bool,
+    /// `dragon_killed`.
+    pub dragon_killed: bool,
+    /// `previously_killed`: the dragon was killed before, so the egg no longer spawns.
+    pub previously_killed: bool,
+    /// `exit_portal_location`: the centre of the exit portal, once known.
+    pub exit_portal_location: Option<BlockPos>,
+    /// `gateways`: the indices (0 to 19) of the end gateways still to spawn, in the order
+    /// they are taken from the end of the list.
+    pub gateways: Vec<i32>,
+}
+
+impl EndFightState {
+    /// Vanilla's `EnderDragonFight.createDefault` before its `init` fills the gateways: a
+    /// scan is needed and nothing has happened yet.
+    pub fn new() -> Self {
+        Self {
+            needs_state_scanning: true,
+            dragon_killed: false,
+            previously_killed: false,
+            exit_portal_location: None,
+            gateways: Vec::new(),
+        }
+    }
+}
+
+impl Default for EndFightState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A level stem's generator as stored in `world_gen_settings` (R53).
@@ -365,6 +407,9 @@ pub struct LevelSave {
     pub difficulty: Option<DifficultySetting>,
     /// The world spawn; `None` leaves the stored spawn untouched.
     pub spawn: Option<SpawnPoint>,
+    /// The end's `ender_dragon_fight` (only a save of the end writes it); `None` leaves the
+    /// stored data untouched.
+    pub end_fight: Option<EndFightState>,
 }
 
 impl LevelSave {
@@ -380,6 +425,7 @@ impl LevelSave {
             weather: None,
             difficulty: None,
             spawn: None,
+            end_fight: None,
         }
     }
 }
@@ -477,6 +523,7 @@ mod tests {
         info.levels.push(LevelData {
             level: LevelId::END,
             world_uuid: Uuid::from_u128(3),
+            end_fight: None,
         });
         assert_eq!(
             info.generator_of(LevelId::END),

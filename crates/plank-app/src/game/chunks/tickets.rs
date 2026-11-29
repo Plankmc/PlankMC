@@ -38,6 +38,9 @@ pub(crate) const PEARL_TICKET_RADIUS: i32 = 2;
 /// The timeout of an `ender_pearl` ticket in ticks (`TicketType.ENDER_PEARL`).
 pub(crate) const PEARL_TICKET_TIMEOUT: i64 = 40;
 
+/// The radius of the end's `dragon` ticket's square (`addTicketWithRadius(DRAGON, (0, 0), 9)`).
+pub(crate) const DRAGON_TICKET_RADIUS: i32 = 9;
+
 /// The level's `ender_pearl` tickets and the loads they wait for (B22).
 #[derive(Debug, Default)]
 pub(crate) struct PearlTickets {
@@ -46,6 +49,8 @@ pub(crate) struct PearlTickets {
     /// Positions a pearl ticket wants that may still need a load, in request order (nearest
     /// the ticket's centre first).
     queue: VecDeque<ChunkPos>,
+    /// Whether the end's dragon ticket is held (`EnderDragonFight`, `game::end`).
+    dragon: bool,
 }
 
 impl ChunkManager {
@@ -79,6 +84,35 @@ impl ChunkManager {
             let dz = i64::from(p.z - center.z);
             (dx * dx + dz * dz, p.x, p.z)
         });
+        self.pearl_tickets.queue.extend(wanted);
+    }
+
+    /// Holds (`wanted`) or releases the end's `dragon` ticket: the square of radius 9 around
+    /// chunk (0, 0) (vanilla adds it every tick while a player takes part in the fight and
+    /// removes it once none does). A new one queues the positions that still need a load,
+    /// nearest the centre first, like a pearl ticket; it has no timeout.
+    pub(in crate::game) fn set_dragon_ticket(&mut self, wanted: bool, now: u64) {
+        if self.pearl_tickets.dragon == wanted {
+            return;
+        }
+        self.pearl_tickets.dragon = wanted;
+        let center = ChunkPos::new(0, 0);
+        if !wanted {
+            for pos in Self::square_of(center, DRAGON_TICKET_RADIUS) {
+                self.remove_ref(pos, now);
+            }
+            return;
+        }
+        let mut wanted: Vec<ChunkPos> = Self::square_of(center, DRAGON_TICKET_RADIUS).collect();
+        for &pos in &wanted {
+            self.add_ref(pos);
+        }
+        wanted.retain(|pos| {
+            self.holders
+                .get(pos)
+                .is_some_and(|h| h.state == HolderState::Queued)
+        });
+        wanted.sort_by_key(|p| (i64::from(p.x * p.x) + i64::from(p.z * p.z), p.x, p.z));
         self.pearl_tickets.queue.extend(wanted);
     }
 

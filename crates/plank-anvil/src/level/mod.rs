@@ -44,8 +44,8 @@ use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
 use saved_data::{
-    DifficultySettings, GAME_RULES, LEVEL_OVERRIDES, METADATA, SavedDoc, WEATHER, WORLD_CLOCKS,
-    WORLD_GEN_SETTINGS,
+    DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, METADATA, SavedDoc,
+    WEATHER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -99,6 +99,18 @@ struct OtherLevelDocuments {
     metadata_path: PathBuf,
     /// Whether a save of the level has been applied this session (only then are its files
     /// written).
+    saved: bool,
+    /// The end's `ender_dragon_fight` document and where it lives (the end only; `None`
+    /// inside: refused or unreadable, never written).
+    end_fight: Option<EndFightDocument>,
+}
+
+/// The end's `ender_dragon_fight` as read: written once a save carried the fight's values.
+#[derive(Debug, Clone, PartialEq)]
+struct EndFightDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the values this session.
     saved: bool,
 }
 
@@ -247,6 +259,20 @@ impl OtherLevelDocuments {
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
+        let (end_fight, stored_fight) = if level == LevelId::END {
+            let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
+            let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
+            found.warn_if_ignored(&path);
+            let stored = found.data().map(saved_data::read_end_fight);
+            let document = EndFightDocument {
+                document: writable(found),
+                path,
+                saved: false,
+            };
+            (Some(document), stored)
+        } else {
+            (None, None)
+        };
         let documents = Self {
             level,
             level_overrides: writable(overrides),
@@ -254,8 +280,16 @@ impl OtherLevelDocuments {
             new_metadata,
             metadata_path,
             saved: false,
+            end_fight,
         };
-        Ok((documents, LevelData { level, world_uuid }))
+        Ok((
+            documents,
+            LevelData {
+                level,
+                world_uuid,
+                end_fight: stored_fight,
+            },
+        ))
     }
 
     /// Merges a save into `paper/level_overrides`: `game_time`, and the difficulty settings
@@ -263,6 +297,13 @@ impl OtherLevelDocuments {
     /// carries them.
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
+        if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
+            && let Some(document) = &mut fight.document
+        {
+            document.insert("DataVersion", DATA_VERSION);
+            saved_data::write_end_fight(document.compound_entry("data"), state);
+            fight.saved = true;
+        }
         let Some(overrides) = &mut self.level_overrides else {
             return;
         };
@@ -296,6 +337,13 @@ impl OtherLevelDocuments {
         }
         if let Some(metadata) = &self.new_metadata
             && let Err(error) = write_saved_data(&self.metadata_path, metadata)
+        {
+            first_error.get_or_insert(error);
+        }
+        if let Some(fight) = &self.end_fight
+            && fight.saved
+            && let Some(document) = &fight.document
+            && let Err(error) = write_saved_data(&fight.path, document)
         {
             first_error.get_or_insert(error);
         }

@@ -8,6 +8,7 @@ use plank_world::DebugBlocks;
 use uuid::Uuid;
 
 use super::chunks::ChunkManager;
+use super::end::EndFight;
 use super::level::LevelState;
 use super::tick_rate::TickingView;
 use crate::StorageTuning;
@@ -43,6 +44,8 @@ pub(crate) struct World {
     /// state, which owns the manager): the join sequence sends it and movement validation
     /// reads `runs_normally`.
     pub ticking: TickingView,
+    /// The end's dragon fight, without the dragon (`game::end`); `None` in every other level.
+    pub end_fight: Option<EndFight>,
 }
 
 impl World {
@@ -79,6 +82,14 @@ impl World {
             level_state: LevelState::new(info),
             debug: None,
             ticking: TickingView::default(),
+            end_fight: (level == LevelId::END).then(|| {
+                let stored = info
+                    .levels
+                    .iter()
+                    .find(|data| data.level == level)
+                    .and_then(|data| data.end_fight.as_ref());
+                EndFight::new(info.seed, stored)
+            }),
         })
     }
 
