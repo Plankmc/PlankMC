@@ -157,6 +157,29 @@ pub(super) fn state_full(
     (state, storage, Channel { rx, _tx: tx })
 }
 
+/// Runs `body` with `subscriber` as this thread's subscriber, to capture the console lines it
+/// logs.
+///
+/// A process-wide sink subscriber is installed first. Without one, a callsite that first runs
+/// while no other test's scoped subscriber is registered caches "never interested", and a
+/// parallel test then misses the lines it captures (the intermittent failure of
+/// `console_lines_match_paper`).
+pub(super) fn with_subscriber<S, T>(subscriber: S, body: impl FnOnce() -> T) -> T
+where
+    S: tracing::Subscriber + Send + Sync + 'static,
+{
+    static GLOBAL: std::sync::Once = std::sync::Once::new();
+    GLOBAL.call_once(|| {
+        // Another global subscriber is fine too; only an interested one matters.
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+    });
+    tracing::subscriber::with_default(subscriber, body)
+}
+
 /// Runs storage, then hands every completion to the state, like the loop does between ticks.
 pub(super) fn pump(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
     storage.complete_all();
