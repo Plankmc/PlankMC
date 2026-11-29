@@ -121,6 +121,10 @@ enum Kind {
     Plank,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one harness value per test; boxing buys nothing"
+)]
 enum Server {
     Paper(ThrowawayPaper),
     Plank(PlankUnderTest),
