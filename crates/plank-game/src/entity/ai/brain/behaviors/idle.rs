@@ -1,55 +1,41 @@
 //! `DoNothing` (M11a design §5 BH).
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: BH fills the bodies and drops this allow"
-)]
 
 use crate::entity::ai::AiCx;
+use crate::entity::ai::brain::behavior::BehaviorNode;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryStatus};
 
-/// `DoNothing`.
+/// `DoNothing(min, max)`: always starts, needs no memory, and runs until its duration (drawn
+/// from `L` by the leaf) is over. Build it with [`DoNothing::node`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DoNothing {}
 
 impl DoNothing {
-    /// The behavior's memory requirements.
+    /// The node: [`BehaviorNode::do_nothing`] lasting `min..=max` ticks.
+    pub fn node(min_duration: i32, max_duration: i32) -> BehaviorNode {
+        BehaviorNode::do_nothing(min_duration, max_duration)
+    }
+
+    /// The behavior's memory requirements: none.
     pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
         &[]
     }
 
-    /// `checkExtraStartConditions`.
-    pub fn check_extra_start_conditions(
-        &mut self,
-        cx: &mut AiCx<'_, '_>,
-        memories: &mut Memories,
-    ) -> bool {
-        false
+    /// `checkExtraStartConditions`: always.
+    pub fn check_extra_start_conditions(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+        true
     }
 
-    /// `start`.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {}
+    /// `start`: nothing.
+    pub fn start(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
 
-    /// `canStillUse`.
-    pub fn can_still_use(
-        &mut self,
-        cx: &mut AiCx<'_, '_>,
-        memories: &mut Memories,
-        time: i64,
-    ) -> bool {
-        false
+    /// `canStillUse`: always (only the duration ends it).
+    pub fn can_still_use(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) -> bool {
+        true
     }
 
-    /// `tick`.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {}
+    /// `tick`: nothing.
+    pub fn tick(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
 
-    /// `stop`.
-    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {}
+    /// `stop`: nothing.
+    pub fn stop(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
 }
