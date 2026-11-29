@@ -343,6 +343,9 @@ impl Default for Rules {
     reason = "independent facts of the dimension and the weather"
 )]
 pub struct Environment {
+    /// The dimension type id, e.g. `minecraft:the_nether` (M12: the bed rule and the respawn
+    /// anchors read its attributes).
+    pub dimension: &'static str,
     /// `gameplay/fast_lava` (the nether).
     pub fast_lava: bool,
     /// `gameplay/water_evaporates` (the nether).
@@ -381,6 +384,7 @@ pub struct Environment {
 impl Default for Environment {
     fn default() -> Self {
         Self {
+            dimension: "minecraft:overworld",
             fast_lava: false,
             water_evaporates: false,
             has_skylight: true,

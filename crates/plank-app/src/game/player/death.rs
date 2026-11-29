@@ -194,8 +194,10 @@ impl ServerState {
             pos.y.floor() as i32,
             pos.z.floor() as i32,
         );
-        player.living.respawn.set_last_death(block);
-        player.last_death = Some((self.world.name().to_owned(), [block.x, block.y, block.z]));
+        // M12: the death location is in the player's level.
+        let dimension = player.level().name().unwrap_or(self.world.name());
+        player.living.respawn.set_last_death_in(dimension, block);
+        player.last_death = Some((dimension.to_owned(), [block.x, block.y, block.z]));
         player.movement.mark_unloaded_after_death();
         player.loaded = false;
     }

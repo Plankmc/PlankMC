@@ -4,20 +4,28 @@
 //!
 //! * The codec follows vanilla's: `respawn` is `{dimension, pos: [I; x, y, z], yaw, pitch}`
 //!   with `forced` only when set; `LastDeathLocation` is a global position `{dimension, pos}`.
-//!   A configuration in another dimension is kept for the save and treated as none (Plank runs
-//!   the overworld only).
-//! * [`respawn_target`] answers where a respawning player appears: a charged respawn anchor
-//!   where anchors work (never in the overworld, S9: even a forced anchor is no respawn block
-//!   there), a bed at its stand-up position facing the bed, a forced point whose block and the
-//!   block above it let a player respawn inside (+0.5, +0.1, +0.5 with the stored angles; a
-//!   forced bed whose block is gone falls back to this, S9), else [`RespawnTarget::Missing`]
-//!   (`game_event` 0); no configuration is the world spawn.
+//!   Both keep their dimension (M12): the configuration names the level the player respawns
+//!   in ([`RespawnData::config_dimension`]).
+//! * [`find_respawn`] answers where a respawning player appears in the configuration's level:
+//!   a charged respawn anchor where anchors work (`gameplay/respawn_anchor_works`, the nether;
+//!   never in the overworld, S9: even a forced anchor is no respawn block there), a bed whose
+//!   rule lets it set the spawn there (`gameplay/bed_rule`, the overworld) at its stand-up
+//!   position facing the bed, a forced point whose block and the block above it let a player
+//!   respawn inside (+0.5, +0.1, +0.5 with the stored angles; a forced bed whose block is gone
+//!   falls back to this, S9), else [`RespawnTarget::Missing`] (`game_event` 0); no
+//!   configuration is the world spawn.
+//! * [`bed_rule`] and [`respawn_anchor_works`] read a dimension type's attributes (vanilla's
+//!   `EnvironmentAttributes.BED_RULE`, `STRAW_BED_RULE` and `RESPAWN_ANCHOR_WORKS`; no vanilla
+//!   biome overrides them, so the dimension's value holds everywhere).
 //! * [`world_spawn_position`] is the world spawn with the `respawn_radius` fuzz: the
 //!   `(2r + 1)²` columns around the spawn visited in a coprime stride from a random start, the
 //!   first with a standing surface and room for a player.
 
+use std::sync::OnceLock;
+
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
+use serde_json::Value as Json;
 
 use crate::blocks::families::state::{self, get_dir, get_int, in_tag, name, with_int};
 use crate::entity::physics::collide::no_collision;
@@ -39,7 +47,7 @@ impl Offset for BlockPos {
 /// The keys of the respawn data.
 pub const KEYS: [&str; 2] = ["respawn", "LastDeathLocation"];
 
-/// The dimension of Plank's only level.
+/// The overworld's dimension, where a configuration or death location without one is.
 pub const OVERWORLD: &str = "minecraft:overworld";
 
 /// `ServerPlayer.RespawnConfig`.
@@ -60,11 +68,11 @@ pub struct RespawnConfig {
 pub struct RespawnData {
     /// The respawn configuration, `None` for the world spawn.
     pub config: Option<RespawnConfig>,
-    /// `LastDeathLocation`'s position (Plank has one dimension).
+    /// `LastDeathLocation`'s position.
     pub last_death: Option<BlockPos>,
-    /// The dimension of a configuration loaded from another dimension (`None`: overworld).
+    /// The dimension of the configuration (`None`: overworld).
     config_dimension: Option<String>,
-    /// The dimension of a loaded `LastDeathLocation` (`None`: overworld).
+    /// The dimension of `LastDeathLocation` (`None`: overworld).
     last_death_dimension: Option<String>,
 }
 
@@ -93,9 +101,8 @@ impl RespawnData {
     /// Writes the keys (`forced` only when set).
     pub fn write_nbt(&self, out: &mut Compound) {
         if let Some(config) = self.config {
-            let dimension = self.config_dimension.as_deref().unwrap_or(OVERWORLD);
             let mut respawn = Compound::new()
-                .with("dimension", dimension)
+                .with("dimension", self.config_dimension())
                 .with("pos", pos_tag(config.pos))
                 .with("yaw", config.yaw)
                 .with("pitch", config.pitch);
@@ -117,27 +124,56 @@ impl RespawnData {
         }
     }
 
-    /// The configuration when it is in the overworld (Plank's only level).
-    pub fn overworld_config(&self) -> Option<RespawnConfig> {
-        self.config.filter(|_| self.config_dimension.is_none())
+    /// The dimension of the configuration (`RespawnConfig.getDimensionOrDefault`: the
+    /// overworld without one).
+    pub fn config_dimension(&self) -> &str {
+        self.config_dimension.as_deref().unwrap_or(OVERWORLD)
     }
 
-    /// `setRespawnPosition(config, …)` in the overworld. Returns whether the position changed
-    /// (`isSamePosition`: dimension and block), which decides `block.minecraft.set_spawn`.
+    /// The configuration when it is in the overworld.
+    pub fn overworld_config(&self) -> Option<RespawnConfig> {
+        self.config_in(OVERWORLD)
+    }
+
+    /// The configuration when it is in `dimension`.
+    pub fn config_in(&self, dimension: &str) -> Option<RespawnConfig> {
+        self.config.filter(|_| self.config_dimension() == dimension)
+    }
+
+    /// `setRespawnPosition(config, …)` in the overworld; see [`Self::set_config_in`].
     pub fn set_config(&mut self, config: Option<RespawnConfig>) -> bool {
-        let same = match (self.overworld_config(), config) {
-            (Some(old), Some(new)) => old.pos == new.pos,
+        self.set_config_in(OVERWORLD, config)
+    }
+
+    /// `setRespawnPosition(config, …)` with a configuration in `dimension` (`None` clears
+    /// it). Returns whether the position changed (`isSamePosition`: dimension and block),
+    /// which decides `block.minecraft.set_spawn`.
+    pub fn set_config_in(&mut self, dimension: &str, config: Option<RespawnConfig>) -> bool {
+        let same = match (self.config, config) {
+            (Some(old), Some(new)) => old.pos == new.pos && self.config_dimension() == dimension,
             _ => false,
         };
         self.config = config;
-        self.config_dimension = None;
+        self.config_dimension =
+            (config.is_some() && dimension != OVERWORLD).then(|| dimension.to_owned());
         !same
     }
 
-    /// Records the death location (`LastDeathLocation`, in the overworld).
+    /// Whether the configuration is the block `pos` in `dimension` (`isSamePosition`).
+    pub fn is_config_at(&self, dimension: &str, pos: BlockPos) -> bool {
+        self.config_in(dimension)
+            .is_some_and(|config| config.pos == pos)
+    }
+
+    /// Records the death location (`LastDeathLocation`) in the overworld.
     pub fn set_last_death(&mut self, pos: BlockPos) {
+        self.set_last_death_in(OVERWORLD, pos);
+    }
+
+    /// Records the death location (`LastDeathLocation`) in `dimension`.
+    pub fn set_last_death_in(&mut self, dimension: &str, pos: BlockPos) {
         self.last_death = Some(pos);
-        self.last_death_dimension = None;
+        self.last_death_dimension = (dimension != OVERWORLD).then(|| dimension.to_owned());
     }
 
     /// `LastDeathLocation` as `(dimension, position)`.
@@ -187,27 +223,28 @@ pub enum RespawnTarget {
     WorldSpawn,
 }
 
-/// The respawn position for `data` (consuming an anchor charge when used). Plank runs the
-/// overworld, where respawn anchors never work.
+/// The respawn position for `data` in the overworld (consuming an anchor charge when used),
+/// where respawn anchors never work; see [`find_respawn`].
 pub fn respawn_target(world: &mut dyn BlockWorld, data: &RespawnData) -> RespawnTarget {
-    find_respawn(world, data, false)
+    find_respawn(world, data, OVERWORLD)
 }
 
-/// [`respawn_target`] in a level where respawn anchors work (`anchors_work`, the dimension's
-/// `respawn_anchor_works`) or not.
+/// `findRespawnAndUseSpawnBlock` for the configuration of `data` when it is in `dimension`
+/// (the level `world` shows), consuming an anchor charge when used; no configuration, or one
+/// in another dimension, is [`RespawnTarget::WorldSpawn`].
 pub fn find_respawn(
     world: &mut dyn BlockWorld,
     data: &RespawnData,
-    anchors_work: bool,
+    dimension: &str,
 ) -> RespawnTarget {
-    let Some(config) = data.overworld_config() else {
+    let Some(config) = data.config_in(dimension) else {
         return RespawnTarget::WorldSpawn;
     };
     let pos = config.pos;
     let block = world.state(pos);
     if name(block) == "minecraft:respawn_anchor" {
         let charges = get_int(block, "charges").unwrap_or(0);
-        if anchors_work && (config.forced || charges > 0) {
+        if respawn_anchor_works(dimension) && (config.forced || charges > 0) {
             let Some(feet) = anchor_stand_up(world.as_dyn(), pos) else {
                 return RespawnTarget::Missing;
             };
@@ -225,7 +262,11 @@ pub fn find_respawn(
                 anchor: true,
             };
         }
-    } else if is_bed(block) {
+    } else if is_bed(block)
+        && bed_rule(dimension, false)
+            .can_set_spawn
+            .test(world.as_dyn())
+    {
         let facing = get_dir(block, "facing").unwrap_or(Direction::North);
         return match bed_stand_up(world.as_dyn(), pos, facing, config.yaw) {
             Some(feet) => RespawnTarget::Block {
@@ -255,6 +296,150 @@ pub fn find_respawn(
     } else {
         RespawnTarget::Missing
     }
+}
+
+/// `BedRule.Rule`: when a bed lets a player sleep or set the spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BedCondition {
+    /// `always`.
+    Always,
+    /// `when_dark` (`Level.isDarkOutside`: the sky darkened by 4 or more).
+    WhenDark,
+    /// `never`.
+    Never,
+}
+
+impl BedCondition {
+    fn parse(json: Option<&Json>) -> Self {
+        match json.and_then(Json::as_str) {
+            Some("always") => Self::Always,
+            Some("when_dark") => Self::WhenDark,
+            _ => Self::Never,
+        }
+    }
+
+    /// `Rule.test(level)` in the level `world` shows.
+    pub fn test(self, world: &dyn BlockWorld) -> bool {
+        match self {
+            Self::Always => true,
+            Self::WhenDark => world.context_ref().environment.sky_darken >= 4,
+            Self::Never => false,
+        }
+    }
+}
+
+/// `BedRule`: what using a bed does in a dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "the attribute's own fields")]
+pub struct BedRule {
+    /// `can_sleep`.
+    pub can_sleep: BedCondition,
+    /// `can_set_spawn`.
+    pub can_set_spawn: BedCondition,
+    /// `destroy_on_use`: using the bed destroys it (a bed explodes).
+    pub destroy_on_use: bool,
+    /// `destroy_on_leave`: leaving the bed destroys it.
+    pub destroy_on_leave: bool,
+    /// `error_message`'s translation key, when it is a translatable text.
+    pub error_message: Option<&'static str>,
+}
+
+impl BedRule {
+    /// `BedRule.CAN_SLEEP_WHEN_DARK`, the attribute's default.
+    pub const CAN_SLEEP_WHEN_DARK: Self = Self {
+        can_sleep: BedCondition::WhenDark,
+        can_set_spawn: BedCondition::Always,
+        destroy_on_use: false,
+        destroy_on_leave: false,
+        error_message: Some("block.minecraft.bed.no_sleep"),
+    };
+
+    /// `BedRule.DESTROY_ON_LEAVE`, the straw bed attribute's default.
+    pub const DESTROY_ON_LEAVE: Self = Self {
+        can_sleep: BedCondition::WhenDark,
+        can_set_spawn: BedCondition::Never,
+        destroy_on_use: false,
+        destroy_on_leave: true,
+        error_message: Some("block.minecraft.bed.no_sleep"),
+    };
+
+    fn parse(json: &Json) -> Self {
+        let flag = |key: &str| json.get(key).and_then(Json::as_bool).unwrap_or(false);
+        // Parsed once per dimension type for the whole run (`spawn_block_facts`).
+        let error_message = json
+            .get("error_message")
+            .and_then(|message| message.get("translate"))
+            .and_then(Json::as_str)
+            .map(|key| &*Box::leak(key.to_owned().into_boxed_str()));
+        Self {
+            can_sleep: BedCondition::parse(json.get("can_sleep")),
+            can_set_spawn: BedCondition::parse(json.get("can_set_spawn")),
+            destroy_on_use: flag("destroy_on_use"),
+            destroy_on_leave: flag("destroy_on_leave"),
+            error_message,
+        }
+    }
+}
+
+/// The spawn-block attributes of one dimension type.
+#[derive(Debug, Clone, Copy)]
+struct SpawnBlockFacts {
+    bed: BedRule,
+    straw_bed: BedRule,
+    anchors_work: bool,
+}
+
+/// The spawn-block attributes of the dimension type `dimension`, from the registry data.
+fn spawn_block_facts(dimension: &str) -> Option<SpawnBlockFacts> {
+    static FACTS: OnceLock<Vec<(&'static str, SpawnBlockFacts)>> = OnceLock::new();
+    FACTS
+        .get_or_init(|| {
+            plank_data::registry::registry_data("minecraft:dimension_type")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|(id, json)| {
+                    let json: Json = serde_json::from_str(json).ok()?;
+                    let attributes = json.get("attributes");
+                    let attribute = |key: &str| attributes.and_then(|map| map.get(key));
+                    let rule = |key: &str, default: BedRule| {
+                        attribute(key).map_or(default, BedRule::parse)
+                    };
+                    Some((
+                        *id,
+                        SpawnBlockFacts {
+                            bed: rule("minecraft:gameplay/bed_rule", BedRule::CAN_SLEEP_WHEN_DARK),
+                            straw_bed: rule(
+                                "minecraft:gameplay/straw_bed_rule",
+                                BedRule::DESTROY_ON_LEAVE,
+                            ),
+                            anchors_work: attribute("minecraft:gameplay/respawn_anchor_works")
+                                .and_then(Json::as_bool)
+                                .unwrap_or(false),
+                        },
+                    ))
+                })
+                .collect()
+        })
+        .iter()
+        .find(|(id, _)| *id == dimension)
+        .map(|(_, facts)| *facts)
+}
+
+/// The bed rule of `dimension` (`gameplay/bed_rule`, or `gameplay/straw_bed_rule` for a
+/// straw bed); the attribute's default for a dimension the data does not know.
+pub fn bed_rule(dimension: &str, straw: bool) -> BedRule {
+    match (spawn_block_facts(dimension), straw) {
+        (Some(facts), false) => facts.bed,
+        (Some(facts), true) => facts.straw_bed,
+        (None, false) => BedRule::CAN_SLEEP_WHEN_DARK,
+        (None, true) => BedRule::DESTROY_ON_LEAVE,
+    }
+}
+
+/// `RespawnAnchorBlock.canSetSpawn`: `gameplay/respawn_anchor_works` of `dimension` (the
+/// nether's; `false`, the default, elsewhere).
+pub fn respawn_anchor_works(dimension: &str) -> bool {
+    spawn_block_facts(dimension).is_some_and(|facts| facts.anchors_work)
 }
 
 /// Whether the state is a bed.

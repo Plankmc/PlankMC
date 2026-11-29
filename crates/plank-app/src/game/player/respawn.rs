@@ -6,10 +6,14 @@
 //!
 //! 1. a body still in the level is removed at once, without entity event 60 (a respawn within
 //!    20 ticks of the death, `immediate_respawn`);
-//! 2. the position: [`respawn_target`] (a bed's stand-up position, a forced point, an anchor's
-//!    charge where anchors work), else the world spawn with the `respawn_radius` fuzz
-//!    ([`world_spawn_position`]) and the world spawn's angles; a configured point that is
-//!    missing or obstructed sends `game_event` 0 first;
+//! 2. the level and position (M12: `findRespawnPositionAndUseSpawnBlock`): in the level the
+//!    respawn configuration names, when it is loaded, [`find_respawn`] (a bed's stand-up
+//!    position where beds set the spawn, a forced point, an anchor's charge where anchors
+//!    work); otherwise the world spawn's level (the overworld) at the world spawn with the
+//!    `respawn_radius` fuzz ([`world_spawn_position`]) and the world spawn's angles. A
+//!    configured point that is missing or obstructed sends `game_event` 0 first and clears the
+//!    configuration (Paper, SPIGOT-5988). A respawn in another level leaves the old one first
+//!    (`removePlayerImmediately`, `game::player::dimension`);
 //! 3. `restoreFrom`: a fresh living state (full health, new food, no effects) keeping the
 //!    attribute base values, the respawn data and last death location and the enchantment
 //!    seed; the inventory, experience and score only with `keep_inventory` (or for a
@@ -21,37 +25,41 @@
 //!    the held slot, the reduced-debug-info event (22 or 23), `game_event` 11 with
 //!    `immediate_respawn`, the abilities again and the command tree; the living tick's
 //!    sentinels send `set_health` and the tracker pairs the player with the others again;
-//! 5. an anchor's charge used plays `block.respawn_anchor.deplete` to the player; the load
-//!    window restarts (60 ticks or `player_loaded`); hardcore worlds turn the player into a
-//!    spectator.
+//! 5. a respawn at an anchor plays `block.respawn_anchor.deplete` to the player at the
+//!    anchor's corner (vanilla passes the block coordinates as they are); the load window
+//!    restarts (60 ticks or `player_loaded`); hardcore worlds turn the player into a spectator.
+//!
+//! A respawn may cross levels, so it runs while no player is set aside: the packet dispatch
+//! hands `client_command` over unparked, and a respawn asked for while players are parked
+//! waits for the end of that level's work (`game::player::dimension`).
 
 use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
 use plank_game::living::LivingState;
 use plank_game::living::respawn::{
-    RespawnConfig, RespawnTarget, respawn_target, world_spawn_position,
+    RespawnConfig, RespawnTarget, find_respawn, world_spawn_position,
 };
 use plank_game::living::tick::{HealthSync, PlayerBody};
 use plank_game::loot::random::RandomSource;
 use plank_game::world::events::SoundSource;
 use plank_items::ItemStack;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, InitializeBorder, PostEffects, Respawn, SetChunkCacheCenter,
-    SetChunkCacheRadius, SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHeldSlot,
-    SetSimulationDistance, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes,
-    game_event,
+    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetDefaultSpawnPosition,
+    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
+    UpdateAttributes, game_event,
 };
-use plank_protocol::types::{VarInt, VarLong};
+use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::chunk_view::ChunkTracker;
 use super::super::world::World;
+use super::dimension::QueuedLevelWork;
 use super::living::max_health_snapshot;
 use super::{Player, chunk_of, id};
 use crate::ServerSettings;
@@ -68,6 +76,7 @@ const INVENTORY_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
 
 /// Where the respawn puts the player.
 struct Destination {
+    level: LevelId,
     pos: Vec3,
     yaw: f32,
     pitch: f32,
@@ -80,20 +89,49 @@ struct Destination {
 impl ServerState {
     /// `client_command` `PERFORM_RESPAWN` from `connection`; see the module documentation.
     pub(in crate::game) fn respawn_player(&mut self, connection: ConnectionId) {
-        let Some(player) = self.players.get(&connection) else {
+        if self.players_parked() {
+            self.queue_level_work(QueuedLevelWork::Respawn(connection));
+            return;
+        }
+        let Some(old_level) = self.player_level(connection) else {
             return;
         };
-        if !player.is_dead() {
+        if !self.players.get(&connection).is_some_and(Player::is_dead) {
             return;
         }
-        if !player.body_removed() {
-            self.remove_dead_body(connection, false);
-        }
+        self.in_level(old_level, true, |state| {
+            if state
+                .players
+                .get(&connection)
+                .is_some_and(|player| !player.body_removed())
+            {
+                state.remove_dead_body(connection, false);
+            }
+        });
         let rules = self.world.level_state.rules();
         let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
         let destination = self.respawn_destination(connection, radius);
+        if destination.level != old_level {
+            self.in_level(old_level, true, |state| state.leave_level(connection));
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.set_level(destination.level);
+            }
+        }
+        self.in_level(destination.level, true, |state| {
+            state.finish_respawn(connection, &destination, keep_inventory, immediate);
+        });
+    }
+
+    /// The respawn of `connection`'s player once the game works on the destination level.
+    fn finish_respawn(
+        &mut self,
+        connection: ConnectionId,
+        destination: &Destination,
+        keep_inventory: bool,
+        immediate: bool,
+    ) {
         let op_level = self.op_level_of(connection);
         let tree = self.commands.tree_packet(op_level);
         let Some(mut player) = self.players.remove(&connection) else {
@@ -101,10 +139,14 @@ impl ServerState {
         };
         let keep = keep_inventory || player.is_spectator();
         player.restore_after_death(keep);
+        if destination.missing {
+            // CraftBukkit (SPIGOT-5988): an obstructed respawn point is forgotten.
+            player.living.respawn.set_config(None);
+        }
         player.send_respawn_sequence(
             &self.settings,
             &self.world,
-            &destination,
+            destination,
             op_level,
             &tree,
             immediate,
@@ -113,13 +155,13 @@ impl ServerState {
             player.finish_game_mode_change();
         }
         self.tracking.add_player(&mut player, &self.players);
-        let center = player.take_moved_chunk();
+        player.take_moved_chunk();
+        let center = player.ticket_chunk();
         self.players.insert(connection, player);
-        if let Some(center) = center {
-            self.world
-                .chunks
-                .move_player(connection, center, self.tick_count);
-        }
+        // The player's tickets in this level: moved, or new after a change of level.
+        self.world
+            .chunks
+            .add_player(connection, center, self.tick_count);
         self.resend_player_effects(connection);
         if let Some(anchor) = destination.anchor {
             self.send_deplete_sound(connection, anchor);
@@ -137,48 +179,68 @@ impl ServerState {
             .map_or(0, |player| self.op_level(player.uuid()))
     }
 
-    /// The respawn position of `connection`'s player (consuming an anchor charge).
+    /// The respawn level and position of `connection`'s player (consuming an anchor charge):
+    /// see the module documentation. Runs while no player is parked.
     fn respawn_destination(&mut self, connection: ConnectionId, radius: i32) -> Destination {
         let data = self
             .players
             .get(&connection)
             .map_or_else(Default::default, |player| player.living.respawn.clone());
-        let target = {
-            let mut world = self.level_blocks();
-            respawn_target(&mut world, &data)
-        };
-        if let RespawnTarget::Block {
-            pos,
-            yaw,
-            pitch,
-            anchor,
-        } = target
-        {
-            return Destination {
+        let config_level = data
+            .config
+            .and_then(|_| LevelId::from_name(data.config_dimension()))
+            .filter(|level| self.has_level(*level));
+        let mut missing = false;
+        if let (Some(level), Some(config)) = (config_level, data.config) {
+            let target = self
+                .in_level(level, true, |state| {
+                    let dimension = state.world.name();
+                    let mut world = state.level_blocks();
+                    find_respawn(&mut world, &data, dimension)
+                })
+                .unwrap_or(RespawnTarget::Missing);
+            if let RespawnTarget::Block {
                 pos,
                 yaw,
                 pitch,
-                missing: false,
-                anchor: data
-                    .overworld_config()
-                    .filter(|_| anchor)
-                    .map(|config| config.pos),
-            };
+                anchor,
+            } = target
+            {
+                return Destination {
+                    level,
+                    pos,
+                    yaw,
+                    pitch,
+                    missing: false,
+                    anchor: anchor.then_some(config.pos),
+                };
+            }
+            missing = true;
         }
+        // `MinecraftServer.findRespawnDimension`: the world spawn's level, which is always the
+        // overworld in Plank.
+        let level = LevelId::OVERWORLD;
         let spawn = self.world.level_state.spawn();
         let side = radius.max(0).saturating_mul(2).saturating_add(1);
         let count = side.saturating_mul(side).max(1);
-        // `RandomSource.create()`: a fresh, unseeded start.
-        let first = self.block_changes.context.random.next_int_bounded(count);
-        let pos = {
-            let world = self.level_blocks();
-            world_spawn_position(&world, spawn.pos, radius, |_| first)
-        };
+        let pos = self
+            .in_level(level, true, |state| {
+                // `RandomSource.create()`: a fresh, unseeded start.
+                let first = state.block_changes.context.random.next_int_bounded(count);
+                let world = state.level_blocks();
+                world_spawn_position(&world, spawn.pos, radius, |_| first)
+            })
+            .unwrap_or(Vec3::new(
+                f64::from(spawn.pos.x) + 0.5,
+                f64::from(spawn.pos.y),
+                f64::from(spawn.pos.z) + 0.5,
+            ));
         Destination {
+            level,
             pos,
             yaw: spawn.yaw,
             pitch: spawn.pitch,
-            missing: target == RespawnTarget::Missing,
+            missing,
             anchor: None,
         }
     }
@@ -195,17 +257,18 @@ impl ServerState {
         player.send(&Sound {
             sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
             source: VarInt(SoundSource::Blocks as i32),
-            x: sound_coord(f64::from(anchor.x) + 0.5),
-            y: sound_coord(f64::from(anchor.y) + 0.5),
-            z: sound_coord(f64::from(anchor.z) + 0.5),
+            x: sound_coord(f64::from(anchor.x)),
+            y: sound_coord(f64::from(anchor.y)),
+            z: sound_coord(f64::from(anchor.z)),
             volume: 1.0,
             pitch: 1.0,
             seed,
         });
     }
 
-    /// A bed or a respawn anchor set `connection`'s spawn at `pos` (`setRespawnPosition` with
-    /// the message): not forced, with the player's angles (an anchor's are 0);
+    /// A bed or a respawn anchor set `connection`'s spawn at `pos` in the level worked on
+    /// (`setRespawnPosition` with the message): not forced, with the player's angles (an
+    /// anchor's are 0);
     /// `block.minecraft.set_spawn` when the position changed, and the anchor's set-spawn
     /// sound.
     pub(in crate::game) fn set_respawn_from_block(
@@ -214,6 +277,7 @@ impl ServerState {
         pos: BlockPos,
         anchor: bool,
     ) {
+        let dimension = self.world.name();
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -225,12 +289,15 @@ impl ServerState {
                 player.pitch().clamp(-90.0, 90.0),
             )
         };
-        let changed = player.living.respawn.set_config(Some(RespawnConfig {
-            pos,
-            yaw,
-            pitch,
-            forced: false,
-        }));
+        let changed = player.living.respawn.set_config_in(
+            dimension,
+            Some(RespawnConfig {
+                pos,
+                yaw,
+                pitch,
+                forced: false,
+            }),
+        );
         if !changed {
             return;
         }
@@ -253,6 +320,31 @@ impl ServerState {
                 1.0,
                 1.0,
             );
+        }
+    }
+
+    /// `RespawnAnchorBlock.useWithoutItem` answers `CONSUME` (no swing) when the player's
+    /// spawn is already the anchor in this level: the result of a use whose replies set the
+    /// spawn at such an anchor.
+    pub(in crate::game) fn anchor_use_result(
+        &self,
+        connection: ConnectionId,
+        outcome: &mut plank_game::interaction::use_on::UseOutcome,
+    ) {
+        use plank_game::interaction::use_on::{InteractionResult, UseReply};
+        let dimension = self.world.name();
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let already = outcome.replies.iter().any(|reply| {
+            matches!(reply, UseReply::SetRespawn { pos, anchor: true }
+                if player.living.respawn.is_config_at(dimension, *pos))
+        });
+        if already {
+            outcome.result = InteractionResult::Consume;
+            outcome
+                .replies
+                .retain(|reply| !matches!(reply, UseReply::SetRespawn { anchor: true, .. }));
         }
     }
 
@@ -380,33 +472,7 @@ impl Player {
             effects: Vec::new(),
         });
         // `PlayerList.sendLevelInfo` (Paper's: the view distances and the player weather).
-        self.send(&InitializeBorder {
-            center_x: 0.0,
-            center_z: 0.0,
-            old_size: 59_999_968.0,
-            new_size: 59_999_968.0,
-            lerp_time: VarLong(0),
-            absolute_max_size: VarInt(29_999_984),
-            warning_blocks: VarInt(5),
-            warning_time: VarInt(15),
-        });
-        self.send(&level.set_time_packet());
-        self.send(&spawn_packet);
-        self.send(&SetChunkCacheRadius {
-            radius: VarInt(i32::from(settings.view_distance)),
-        });
-        self.send(&SetSimulationDistance {
-            distance: VarInt(i32::from(settings.simulation_distance)),
-        });
-        for event in level.weather().respawn_events() {
-            self.send(&event);
-        }
-        self.send(&GameEvent {
-            event: game_event::LEVEL_CHUNKS_LOAD_START,
-            param: 0.0,
-        });
-        self.send(&world.ticking.state_packet());
-        self.send(&world.ticking.step_packet());
+        self.send_level_info(settings, world);
         self.send(&EntityEvent {
             entity_id: self.entity_id,
             event: entity_event::permission_level(op_level),
@@ -463,7 +529,7 @@ impl Player {
     /// Paper's full `update_attributes` of a respawn: every created syncable instance with
     /// its modifiers, the maximum health replaced by its scaled snapshot (`base` = the
     /// current maximum, no modifiers; `injectScaledMaxHealth` forced).
-    fn all_attributes(&self) -> Vec<AttributeSnapshot> {
+    pub(super) fn all_attributes(&self) -> Vec<AttributeSnapshot> {
         let attributes = &self.living.attributes;
         let max_health = attributes.value(names::MAX_HEALTH);
         attributes
@@ -499,7 +565,7 @@ impl Player {
 
     /// Paper's `refreshEntityData`: every synched data value of the respawned player
     /// (`packAll`, defaults included), in index order.
-    fn all_entity_data(&self) -> Vec<EntityDataItem> {
+    pub(super) fn all_entity_data(&self) -> Vec<EntityDataItem> {
         let living = self.living_data();
         let flags = (u8::from(living.on_fire) * SHARED_FLAG_ON_FIRE)
             | (u8::from(living.invisible) * SHARED_FLAG_INVISIBLE)
@@ -541,8 +607,8 @@ impl Player {
             .collect()
     }
 
-    /// `createCommonSpawnInfo` for the overworld, with the last death location.
-    fn spawn_info(&self, world: &World) -> SpawnInfo {
+    /// `createCommonSpawnInfo` for the level `world`, with the last death location.
+    pub(super) fn spawn_info(&self, world: &World) -> SpawnInfo {
         let level = &world.level_state;
         let dimension_type = synced_registry("minecraft:dimension_type")
             .and_then(|r| r.id_of(world.dimension().name))

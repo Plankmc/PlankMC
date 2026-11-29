@@ -586,6 +586,24 @@ impl Player {
         pitch: f32,
         relatives: i32,
     ) {
+        self.teleport_to_destination(change, Vec3::new(0.0, 0.0, 0.0), yaw, pitch, relatives);
+        self.movement.above_ground_ticks = 0;
+        self.on_ground = true;
+        self.movement.travel_on_ground = None;
+    }
+
+    /// `ServerGamePacketListenerImpl.teleport(destination, relatives)` then `resetPosition`
+    /// (M12: also the arrival of a level change): `change` and the angles are absolute values
+    /// or, for the axes in `relatives`, offsets from the current ones; `motion` is the
+    /// destination's delta, sent as it is.
+    pub(in crate::game) fn teleport_to_destination(
+        &mut self,
+        change: Vec3,
+        motion: Vec3,
+        yaw: f32,
+        pitch: f32,
+        relatives: i32,
+    ) {
         use play::relative;
         let has = |flag: i32| relatives & flag != 0;
         let offset = |flag: i32, value: f64| if has(flag) { value } else { 0.0 };
@@ -621,17 +639,14 @@ impl Player {
             x: change.x,
             y: change.y,
             z: change.z,
-            delta_x: 0.0,
-            delta_y: 0.0,
-            delta_z: 0.0,
+            delta_x: motion.x,
+            delta_y: motion.y,
+            delta_z: motion.z,
             yaw,
             pitch,
             relative: relatives,
         });
         self.reset_position();
-        self.movement.above_ground_ticks = 0;
-        self.on_ground = true;
-        self.movement.travel_on_ground = None;
     }
 
     /// `Entity.lookAt(anchor, target)`: turns the player towards `target` from its feet or

@@ -1,0 +1,348 @@
+//! M12: changing level (`player::dimension`) and respawning across levels
+//! (`player::respawn`): the packet sequence, the tickets and tracking that follow the player,
+//! the queue while players are parked, and the respawn level rules (the nether's anchors, the
+//! overworld fallback).
+
+use plank_ports::LevelId;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
+    Serverbound,
+};
+use plank_types::Vec3;
+
+use super::levels::{NETHER_UUID, run, saved_in, state_with_levels, three_levels};
+use super::*;
+use crate::game::player::{LevelChange, LevelTransition};
+
+/// Every packet of type `P` the recorder saw, decoded.
+fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) if packet_id(bytes) == Some(P::ID) => {
+                let mut body: &[u8] = bytes;
+                VarInt::decode(&mut body).ok()?;
+                plank_protocol::decode_exact::<P>(body).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+/// The index of the first `id` in `ids`.
+fn at(ids: &[i32], id: i32) -> usize {
+    ids.iter()
+        .position(|i| *i == id)
+        .unwrap_or_else(|| panic!("packet {id} missing in {ids:?}"))
+}
+
+fn send(state: &mut ServerState, connection: ConnectionId, packet: Serverbound) {
+    state.handle(Inbound::Packet { connection, packet }, Instant::now());
+}
+
+fn respawn(state: &mut ServerState, connection: ConnectionId) {
+    send(
+        state,
+        connection,
+        Serverbound::ClientCommand(ClientCommand {
+            action: ClientCommandAction::PerformRespawn,
+        }),
+    );
+}
+
+/// `/kill Alex` run in the nether (as Alex's own command would be).
+fn kill_in_nether(state: &mut ServerState) {
+    state.in_level(LevelId::NETHER, false, |state| {
+        state.console_command("kill Alex");
+    });
+}
+
+fn nether_name() -> plank_types::Identifier {
+    plank_types::Identifier::parse("minecraft:the_nether").unwrap()
+}
+
+fn overworld_name() -> plank_types::Identifier {
+    plank_types::Identifier::parse("minecraft:overworld").unwrap()
+}
+
+/// A player moved to the nether gets Paper's sequence (respawn keeping everything,
+/// difficulty, the permission level and commands, the position, the chunk centre, the
+/// abilities, the level info, the player info), leaves the overworld's tickets and tracking
+/// (the other player gets `remove_entities`) and loads the nether's chunks.
+#[test]
+fn change_level_moves_a_player_to_the_nether() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    storage.script_player(uuid_of("Bea"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 8);
+    let alex_id = state.players[&1].entity_id();
+    clear(&alex);
+    clear(&bea);
+    storage.clear_requests();
+
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 90.0, 10.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    assert_eq!(
+        state.world.level,
+        LevelId::OVERWORLD,
+        "back in the overworld"
+    );
+    assert!(!state.players_parked());
+
+    let packet: Respawn = first(&alex).unwrap();
+    assert_eq!(packet.spawn.dimension, nether_name());
+    assert_eq!(packet.data_to_keep, 3);
+    let position: PlayerPosition = first(&alex).unwrap();
+    assert_eq!(
+        (
+            position.x,
+            position.y,
+            position.z,
+            position.yaw,
+            position.pitch
+        ),
+        (8.5, 70.0, -3.5, 90.0, 10.0)
+    );
+    assert_eq!(position.relative, 0);
+    let ids = alex.packet_ids();
+    let order = [
+        cb::RESPAWN,
+        cb::CHANGE_DIFFICULTY,
+        cb::ENTITY_EVENT,
+        cb::COMMANDS,
+        cb::PLAYER_POSITION,
+        cb::SET_CHUNK_CACHE_CENTER,
+        cb::PLAYER_ABILITIES,
+        cb::INITIALIZE_BORDER,
+        cb::SET_DEFAULT_SPAWN_POSITION,
+        cb::SET_CHUNK_CACHE_RADIUS,
+        cb::GAME_EVENT,
+        cb::TICKING_STATE,
+        cb::CONTAINER_SET_CONTENT,
+        cb::UPDATE_ATTRIBUTES,
+        cb::SET_ENTITY_DATA,
+        cb::SET_HELD_SLOT,
+        cb::POST_EFFECTS,
+    ];
+    let positions: Vec<usize> = order.iter().map(|id| at(&ids, *id)).collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "Paper's order: {ids:?}"
+    );
+    // The overworld player saw Alex leave.
+    assert!(
+        all::<RemoveEntities>(&bea)
+            .iter()
+            .any(|p| p.entity_ids.iter().any(|id| id.0 == alex_id))
+    );
+
+    // The tickets moved: the nether holds the arrival chunk, the overworld lost Alex's.
+    let arrival = ChunkPos::new(0, -1);
+    assert!(
+        state
+            .level_world(LevelId::NETHER)
+            .unwrap()
+            .chunks
+            .state(arrival)
+            .is_some()
+    );
+    run(&mut state, &storage, &rx, 6);
+    assert!(storage.requests().iter().any(|r| matches!(
+        r,
+        plank_ports::testing::Request::LoadChunk(key) if key.level == LevelId::NETHER
+    )));
+    assert!(alex.packet_ids().contains(&cb::LEVEL_CHUNK_WITH_LIGHT));
+    // Players of different levels stay apart.
+    let bea_id = state.players[&2].entity_id();
+    clear(&alex);
+    run(&mut state, &storage, &rx, 4);
+    assert!(
+        !all::<play::AddEntity>(&alex)
+            .iter()
+            .any(|p| p.entity_id.0 == bea_id)
+    );
+}
+
+/// A transition into the player's own level is a plain teleport; one into a level that is
+/// not loaded is refused.
+#[test]
+fn same_level_teleports_and_missing_levels_refuse() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    clear(&alex);
+    let here = LevelTransition::new(LevelId::OVERWORLD, Vec3::new(1.5, -60.0, 1.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, here), LevelChange::SameLevel);
+    assert!(!alex.packet_ids().contains(&cb::RESPAWN));
+    let position: PlayerPosition = first(&alex).unwrap();
+    assert_eq!(position.x, 1.5);
+    let end = LevelTransition::new(LevelId::END, Vec3::new(0.0, 64.0, 0.0), 0.0, 0.0);
+    assert_eq!(state.change_level(1, end), LevelChange::Refused);
+    assert_eq!(state.change_level(9, here), LevelChange::Refused);
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}
+
+/// While players are parked (a level's tick or world packet) the change waits, and runs
+/// once the level's work is over.
+#[test]
+fn a_change_while_players_are_parked_is_queued() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    let to_nether = LevelTransition::new(LevelId::NETHER, Vec3::new(0.5, 64.0, 0.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, to_nether), LevelChange::Moved);
+
+    // Now Alex is in the nether: working on the overworld parks him.
+    let back = LevelTransition::new(LevelId::OVERWORLD, Vec3::new(0.5, -60.0, 0.5), 0.0, 0.0);
+    let outcome = state
+        .in_level(LevelId::OVERWORLD, true, |state| {
+            assert!(state.players_parked());
+            state.change_level(1, back)
+        })
+        .unwrap();
+    assert_eq!(outcome, LevelChange::Queued);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    state.run_queued_level_work();
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}
+
+/// Dying in the nether without a respawn point respawns at the overworld spawn: the respawn
+/// names the overworld, and the nether's tickets are released.
+#[test]
+fn death_in_the_nether_respawns_in_the_overworld() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 4);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    assert!(state.players[&1].is_dead());
+    clear(&alex);
+    respawn(&mut state, 1);
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    let packet: Respawn = first(&alex).unwrap();
+    assert_eq!(packet.spawn.dimension, overworld_name());
+    assert_eq!(packet.data_to_keep, 0);
+    // The last death location names the nether.
+    let death = packet.spawn.last_death_location.unwrap();
+    assert_eq!(death.dimension, nether_name());
+    assert!(!state.has_players_in(LevelId::NETHER));
+    // Alex's tickets left the nether and start in the overworld.
+    assert!(state.world.chunks.state(ChunkPos::new(0, 0)).is_some());
+    let pos = state.players[&1].pos();
+    assert!(
+        pos.x.abs() <= 11.0 && pos.z.abs() <= 11.0,
+        "near the spawn: {pos:?}"
+    );
+}
+
+/// A charged anchor in the nether is the respawn point there: one charge used, the
+/// deplete sound, and the player stays in the nether; a point in the nether whose block is
+/// gone sends the player to the overworld with `game_event` 0 and forgets the point.
+#[test]
+fn anchors_in_the_nether_hold_the_respawn() {
+    use plank_game::blocks::families::state::get_int;
+    use plank_game::living::respawn::RespawnConfig;
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    let anchor_pos = BlockPos::new(4, 64, 4);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let anchor = plank_data::blocks::block("minecraft:respawn_anchor")
+        .unwrap()
+        .state_with(&[("charges", "2")])
+        .unwrap();
+    state.in_level(LevelId::NETHER, true, |state| {
+        let mut world = state.level_blocks();
+        for x in 2..7 {
+            for z in 2..7 {
+                world.set_block_default(BlockPos::new(x, 63, z), stone, UpdateFlags::ALL);
+            }
+        }
+        world.set_block_default(anchor_pos, anchor, UpdateFlags::ALL);
+    });
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .respawn
+        .set_config_in(
+            "minecraft:the_nether",
+            Some(RespawnConfig {
+                pos: anchor_pos,
+                yaw: 0.0,
+                pitch: 0.0,
+                forced: false,
+            }),
+        );
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    clear(&alex);
+    respawn(&mut state, 1);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let packet: Respawn = first(&alex).unwrap();
+    assert_eq!(packet.spawn.dimension, nether_name());
+    let charges = state
+        .in_level(LevelId::NETHER, true, |state| {
+            state.level_blocks().state(anchor_pos)
+        })
+        .unwrap();
+    assert_eq!(get_int(charges, "charges"), Some(1));
+    assert!(alex.packet_ids().contains(&cb::SOUND));
+    let pos = state.players[&1].pos();
+    assert!((pos.y - 64.0).abs() < 1e-9, "beside the anchor: {pos:?}");
+
+    // The anchor is gone: the overworld spawn, `game_event` 0, and the point is forgotten.
+    state.in_level(LevelId::NETHER, true, |state| {
+        let mut world = state.level_blocks();
+        world.set_block_default(anchor_pos, 0, UpdateFlags::ALL);
+    });
+    run(&mut state, &storage, &rx, 1);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    run(&mut state, &storage, &rx, 1);
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    clear(&alex);
+    respawn(&mut state, 1);
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    let event: play::GameEvent = first(&alex).unwrap();
+    assert_eq!(event.event, 0);
+    assert!(state.players[&1].living().respawn.config.is_none());
+}
+
+/// Cross-level `/tp` (C2's seam): `execute in` the nether moves the player there, and back;
+/// `/spawnpoint` run in the nether stores a nether point.
+#[test]
+fn commands_move_players_across_levels() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    clear(&alex);
+    state.console_command("execute in minecraft:the_nether run tp Alex 0.5 64 0.5");
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let packet: Respawn = first(&alex).unwrap();
+    assert_eq!(packet.spawn.dimension, nether_name());
+    state.console_command("execute in minecraft:the_nether run spawnpoint Alex 1 64 1");
+    let respawn = &state.players[&1].living().respawn;
+    assert_eq!(respawn.config_dimension(), "minecraft:the_nether");
+    state.console_command("execute in minecraft:overworld run tp Alex 0.5 -60 0.5");
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+}

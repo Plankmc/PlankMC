@@ -630,12 +630,14 @@ impl ServerState {
             inside: packet.hit.inside,
         };
         let mut stack = before.clone();
-        let (outcome, menu) = self.run_use(connection, placer, |world, context| {
+        let (mut outcome, menu) = self.run_use(connection, placer, |world, context| {
             use_on::use_item_on(world, context, hand, &mut stack, &other_hand, hit)
         });
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
         }
+        // M12: a working anchor that is already the spawn answers `CONSUME`.
+        self.anchor_use_result(connection, &mut outcome);
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
         if let Some(menu) = menu {

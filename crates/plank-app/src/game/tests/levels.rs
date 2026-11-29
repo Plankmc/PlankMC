@@ -9,12 +9,12 @@ use plank_types::Identifier;
 
 use super::*;
 
-const NETHER_UUID: u128 = 0x2;
+pub(super) const NETHER_UUID: u128 = 0x2;
 const END_UUID: u128 = 0x3;
 
 /// A world that stores all three level stems, with the overworld's and the other levels'
 /// world UUIDs.
-fn three_levels() -> WorldInfo {
+pub(super) fn three_levels() -> WorldInfo {
     let mut world = info();
     world.world_uuid = Some(Uuid::from_u128(1));
     for (level, uuid) in [(LevelId::NETHER, NETHER_UUID), (LevelId::END, END_UUID)] {
@@ -30,7 +30,7 @@ fn three_levels() -> WorldInfo {
 }
 
 /// A server state with the overworld and the given other levels, on `MemoryStorage`.
-fn state_with_levels(
+pub(super) fn state_with_levels(
     world: WorldInfo,
     others: &[LevelId],
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
@@ -69,7 +69,7 @@ fn state_with_levels(
 
 /// A stored player in the level with world UUID `uuid`, above the spawn block (inside the
 /// nether's height range too).
-fn saved_in(uuid: u128) -> PlayerLoadResult {
+pub(super) fn saved_in(uuid: u128) -> PlayerLoadResult {
     let mut stored = stored_player();
     let y = if uuid == 1 { -60.0 } else { 64.0 };
     stored.pos = Some([0.5, y, 0.5]);
@@ -78,7 +78,12 @@ fn saved_in(uuid: u128) -> PlayerLoadResult {
 }
 
 /// Ticks `count` times, handing the storage completions to the state after each tick.
-fn run(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel, count: usize) {
+pub(super) fn run(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    count: usize,
+) {
     for _ in 0..count {
         state.tick(Instant::now());
         pump(state, storage, channel);

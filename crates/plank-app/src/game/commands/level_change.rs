@@ -6,8 +6,9 @@
 //! runs with its source's level swapped in ([`with_level`]) and an operation on a target in
 //! another level swaps that level in for the operation.
 //!
-//! [`change_level`] is the seam to the level change of a player (package T2): until that
-//! lands it moves a player inside its own level and refuses every other move.
+//! [`change_level`] moves a player inside its own level with the command teleport, and to
+//! another level through the level change ([`ServerState::change_level`]). Moving a non-player
+//! entity to another level is not available yet.
 
 use plank_brigadier::CommandSyntaxError;
 use plank_ports::{ConnectionId, LevelId};
@@ -18,6 +19,7 @@ use super::world_impl::StateWorld;
 use super::{Exec, command_error, command_error_key};
 use crate::game::ServerState;
 use crate::game::entities::{EntityTargetView, SelectorTarget};
+use crate::game::player::{LevelChange, LevelTransition};
 
 /// Runs `f` with `level` as the level the game works on, then goes back to the level worked on
 /// before. A level that is not loaded leaves the level as it is.
@@ -84,8 +86,9 @@ const UNAVAILABLE: &str = "Moving to another level is not available yet";
 
 /// Moves the player on `connection` to `pos` in `level`, facing `rot` (`(yaw, pitch)`).
 ///
-/// A move inside the player's own level is a plain absolute teleport. Moving to another level
-/// is the job of the level change (package T2) and fails until it is wired here.
+/// A move inside the player's own level is a plain absolute teleport. A move to another level
+/// is `ServerPlayer.teleport` with an absolute transition (`teleportTo(level, …)`), then
+/// `performTeleport`'s tail is the client's: the player arrives where the transition says.
 pub(crate) fn change_level(
     exec: &mut Exec<'_>,
     connection: ConnectionId,
@@ -99,12 +102,17 @@ pub(crate) fn change_level(
         });
         return Ok(());
     }
-    Err(command_error(TextComponent::text(UNAVAILABLE)))
+    let transition = LevelTransition::new(level, pos, rot.0, rot.1);
+    match exec.state().change_level(connection, transition) {
+        LevelChange::Moved | LevelChange::SameLevel | LevelChange::Queued => Ok(()),
+        LevelChange::Refused => Err(command_error(TextComponent::text(UNAVAILABLE))),
+    }
 }
 
-/// Fails a spawn command whose source is outside the overworld: vanilla stores the spawn with
-/// its dimension, but Plank's world spawn and respawn points only know the overworld, and
-/// storing coordinates of another level there would send players to the wrong place.
+/// Fails a world spawn command whose source is outside the overworld: vanilla stores the
+/// spawn with its dimension, but Plank's world spawn only knows the overworld, and storing
+/// coordinates of another level there would send players to the wrong place. (Respawn points
+/// keep their dimension: `/spawnpoint` works in every level.)
 pub(crate) fn require_overworld_spawn(exec: &Exec<'_>) -> Result<(), CommandSyntaxError> {
     if exec.source().level == LevelId::OVERWORLD {
         Ok(())
