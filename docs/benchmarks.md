@@ -312,3 +312,24 @@ every stage after `rm -rf target/debug`:
   instead of 49–78 s.
 - The slowest suites are now bound by their Paper half: Paper's start (13–15 s) plus one
   quiet window per step.
+
+## 2026-11-29 — M12: no pregeneration by default
+
+- Machine: a Linux build host (6 cores, 16 GB RAM), shared with other builds (load average 4–6
+  during the runs).
+- Plank: release build, offline, a **new** world each run, `level-seed` 12345, defaults
+  otherwise. `plank-pregen-radius` now defaults to 0: like vanilla 26.3 and Paper (which have no
+  spawn chunks any more), only the spawn search runs before `Done` and every other chunk is
+  generated on demand, off the tick thread.
+
+| World | Before (`plank-pregen-radius` 32: 4225 noise chunks with structures and light) | Now (default) |
+|---|---|---|
+| Normal, structures on | 185 s to `Done` | 6.8 s to `Done` (spawn search 6.3 s; two runs: 6.787 s, 6.791 s) |
+| Superflat | — | 0.29 s to `Done` (spawn search 32 ms) |
+
+- The log follows vanilla's stages: `Selecting global world spawn...`, `Loading 0 persistent
+  chunks...`, `Time elapsed: N ms`, then `Done`. With an explicit radius, pregeneration runs
+  between the last two and prints `Preparing spawn area: N%`.
+- A bot joining 3 s or 10 s after `Done` received its first 300 chunks in about 24 s, all
+  generated on demand. A bot joining at once was kicked for floating (see
+  [known differences](known-differences.md), "Spawn chunks before a join").

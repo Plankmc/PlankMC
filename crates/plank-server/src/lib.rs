@@ -114,14 +114,17 @@ pub struct WorldConfig {
     /// Chunk IO worker threads.
     pub io_threads: usize,
     /// The pregeneration radius in chunks for a world created by this start
-    /// (`plank-pregen-radius`, default [`DEFAULT_PREGEN_RADIUS`]); 0 disables it.
+    /// (`plank-pregen-radius`, default [`DEFAULT_PREGEN_RADIUS`], off); 0 disables it.
     pub pregen_radius: u32,
     /// Threads generating chunks during pregeneration.
     pub pregen_threads: usize,
 }
 
-/// The default `plank-pregen-radius`: a 65×65 square (4225 chunks) around the spawn (D18).
-pub const DEFAULT_PREGEN_RADIUS: u32 = 32;
+/// The default `plank-pregen-radius`: 0, no pregeneration. Vanilla 26.3 and Paper prepare no
+/// spawn chunks (the `spawnChunkRadius` game rule is gone): a new world only runs the spawn
+/// search and reloads persistent chunk tickets before `Done`, and every other chunk is
+/// generated on demand. Pregeneration (D18) is an explicit opt-in.
+pub const DEFAULT_PREGEN_RADIUS: u32 = 0;
 
 impl WorldConfig {
     /// The defaults for a world in `dir`: vanilla's `level-name` (`world`) and `level-type`
@@ -794,9 +797,15 @@ fn open_and_pregenerate(
     };
     // The open error's own text is the operator message (R50, R51, R55), so it is the error.
     let opened = open_world(options).map_err(anyhow::Error::new)?;
+    // Vanilla's level load listener: its clock starts at the first stage (the spawn search of
+    // a new world, else the persistent chunks) and "Time elapsed" ends the last one.
+    let prepare_started = Instant::now();
     let mut info = opened.info().clone();
     let generator = choose_generator(info.generator(), overworld, info.seed);
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
+    if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
+        info!("Selecting global world spawn...");
+    }
     if info.created
         && let Some(pos) = initial_world_spawn(&info, generator.as_ref(), overworld)
     {
@@ -814,45 +823,19 @@ fn open_and_pregenerate(
         });
     }
 
-    // R80: only a world created by this start, with a generator whose chunks may be saved.
+    // Vanilla then loads the chunks of persistent tickets (forced chunks); Plank keeps none,
+    // so nothing is loaded before `Done` and chunks are generated on demand.
+    info!("Loading 0 persistent chunks...");
+    // R80: only a world created by this start, with a generator whose chunks may be saved,
+    // and only when `plank-pregen-radius` asks for it.
     if info.created && world.pregen_radius > 0 && generator.persistent() {
-        let request = PregenRequest {
-            level: LevelId::OVERWORLD,
-            dimension: overworld,
-            center: ChunkPos::new(info.spawn.pos.x >> 4, info.spawn.pos.z >> 4),
-            radius: world.pregen_radius,
-            threads: world.pregen_threads.max(1),
-            max_pending_writes: settings.storage.max_pending_writes,
-            cancel: Arc::clone(cancel),
-        };
-        let report = pregenerate_with_light(
-            &request,
-            settings.light,
-            generator.as_ref(),
-            storage.as_ref(),
-        );
-        match report.outcome {
-            PregenOutcome::Completed => {}
-            PregenOutcome::Cancelled => {
-                stop_storage(storage.as_ref());
-                return Ok(None);
-            }
-            PregenOutcome::StorageFailed => {
-                stop_storage(storage.as_ref());
-                bail!(
-                    "Pregeneration of world '{}' failed after {}/{} chunks: chunk storage \
-                     stopped working; refusing to start",
-                    info.level_name,
-                    report.submitted,
-                    report.total
-                );
-            }
-        }
+        pregenerate_new_world(config, &info, generator.as_ref(), storage.as_ref(), cancel)?;
     }
     if cancel.load(Ordering::SeqCst) {
         stop_storage(storage.as_ref());
         return Ok(None);
     }
+    info!("Time elapsed: {} ms", prepare_started.elapsed().as_millis());
     let other_levels = other_level_generators(&info);
     Ok(Some(WorldSetup {
         info,
@@ -868,6 +851,49 @@ fn open_and_pregenerate(
             }
         },
     }))
+}
+
+/// Pregenerates the overworld of a world created by this start around its spawn (D18, opt-in
+/// with `plank-pregen-radius`). A cancelled run returns normally (the caller sees the cancel
+/// flag and stops storage); a storage failure stops storage and is an error.
+fn pregenerate_new_world(
+    config: &LaunchConfig,
+    info: &WorldInfo,
+    generator: &dyn ChunkGenerator,
+    storage: &dyn WorldStorage,
+    cancel: &Arc<AtomicBool>,
+) -> Result<()> {
+    let world = &config.world;
+    let settings = &config.settings;
+    let request = PregenRequest {
+        level: LevelId::OVERWORLD,
+        dimension: dimension_type("minecraft:overworld")
+            .context("the generated data lacks the overworld dimension type")?,
+        center: ChunkPos::new(info.spawn.pos.x >> 4, info.spawn.pos.z >> 4),
+        radius: world.pregen_radius,
+        threads: world.pregen_threads.max(1),
+        max_pending_writes: settings.storage.max_pending_writes,
+        cancel: Arc::clone(cancel),
+    };
+    let report = pregenerate_with_light(&request, settings.light, generator, storage);
+    match report.outcome {
+        PregenOutcome::Completed => Ok(()),
+        PregenOutcome::Cancelled => {
+            // The run stopped because the flag is set; make sure the caller sees it.
+            cancel.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        PregenOutcome::StorageFailed => {
+            stop_storage(storage);
+            bail!(
+                "Pregeneration of world '{}' failed after {}/{} chunks: chunk storage \
+                 stopped working; refusing to start",
+                info.level_name,
+                report.submitted,
+                report.total
+            );
+        }
+    }
 }
 
 /// The spawn of a world created by this start (vanilla `setInitialSpawn`, run synchronously
@@ -1293,7 +1319,8 @@ mod tests {
         assert_eq!(config.world.level_name, "my world");
         assert_eq!(config.world.level_type, "minecraft:flat");
         assert_eq!(config.world.compression, RegionCompression::Lz4);
-        assert_eq!(config.world.pregen_radius, DEFAULT_PREGEN_RADIUS);
+        // Vanilla prepares no spawn chunks: pregeneration is off unless asked for.
+        assert_eq!(config.world.pregen_radius, 0);
         assert_eq!(config.world.io_threads, default_io_threads());
         assert_eq!(config.world.pregen_threads, default_pregen_threads());
 

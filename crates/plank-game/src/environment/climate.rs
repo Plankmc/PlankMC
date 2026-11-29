@@ -80,7 +80,12 @@ fn climates() -> &'static [Climate] {
                 data.iter()
                     .find(|(id, _)| id == name)
                     .and_then(|(_, json)| parse_climate(&serde_json::from_str(json).ok()?))
-                    .unwrap_or(PLAINS)
+                    .unwrap_or_else(|| {
+                        tracing::warn!(
+                            "The biome {name} has no readable climate; using plains' climate"
+                        );
+                        PLAINS
+                    })
             })
             .collect()
     })
@@ -102,12 +107,21 @@ fn parse_climate(json: &Json) -> Option<Climate> {
 }
 
 /// The climate of the biome with `minecraft:worldgen/biome` id `biome` (plains' for an unknown
-/// id).
+/// id, logged once). Chunks never hold such an id: the chunk codec loads a biome name Plank does
+/// not know as plains and keeps the name for the save.
 pub fn climate(biome: u32) -> Climate {
     usize::try_from(biome)
         .ok()
         .and_then(|index| climates().get(index).copied())
-        .unwrap_or(PLAINS)
+        .unwrap_or_else(|| {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "Biome id {biome} is not in the biome registry; using plains' climate (logged once)"
+                );
+            });
+            PLAINS
+        })
 }
 
 /// `TemperatureModifier.FROZEN.modifyTemperature(pos, base)`: 0.2 inside the ice patches at

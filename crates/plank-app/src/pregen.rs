@@ -153,6 +153,7 @@ pub fn pregenerate_with_light(
     }
     let regions = RegionCursor::new(r.center, radius);
     let total = regions.chunk_count();
+    info!("Pregenerating {total} chunks around the spawn (radius {radius})...");
     let shared = Shared {
         request: r,
         write_trusted: light.write_trusted,
@@ -165,7 +166,7 @@ pub fn pregenerate_with_light(
 
     run_workers(&shared, total);
     let submitted = shared.submitted.load(Ordering::SeqCst);
-    info!("Time elapsed: {} ms", started.elapsed().as_millis());
+    debug!("Pregeneration took {} ms", started.elapsed().as_millis());
 
     if !shared.failed.load(Ordering::SeqCst) {
         drain(storage, &shared.failed);

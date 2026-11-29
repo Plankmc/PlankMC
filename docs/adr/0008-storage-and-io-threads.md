@@ -120,8 +120,10 @@ players, kicks everyone, saves dirty chunks, saves the level and calls `storage.
 
 ### Pregeneration (D18)
 
-A world created by this start is pregenerated before the network binds: a `(2R+1)²` square of
-chunks around the spawn (radius `plank-pregen-radius`, default 32, 0 disables), whole regions
+When `plank-pregen-radius` asks for it, a world created by this start is pregenerated before
+the network binds: a `(2R+1)²` square of chunks around the spawn (radius `plank-pregen-radius`;
+the default became 0, off, at M12, because vanilla 26.3 prepares no spawn chunks and Plank
+generates chunks off the tick thread), whole regions
 handed out in region-major order to `cpus-1` generator threads. Each chunk is submitted as
 `save_chunk(CreateIfAbsent)`; the worker writes it only into an empty, unprotected slot, so
 pregeneration can never overwrite anything, race-free. Threads pause while the write backlog is
