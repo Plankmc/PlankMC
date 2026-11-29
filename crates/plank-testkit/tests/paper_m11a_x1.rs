@@ -254,6 +254,10 @@ fn first_diff(a: &[String], b: &[String]) -> Option<(usize, String, String)> {
 }
 
 /// How many steps of the two traces are identical, and where the first difference is.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "two traces read side by side"
+)]
 fn compare(notes: &mut Notes, what: &str, a: &[String], b: &[String]) -> bool {
     match first_diff(a, b) {
         None => {
@@ -350,7 +354,7 @@ fn x1_same_seed_fresh_servers() {
         notes.trace("b", &b);
         let ok = compare(notes, "fresh servers A and B, same seed", &a, &b);
         notes.line(&format!("cow at the end: {}", pos_rot(&a[STEPS])));
-        notes.line(&format!("record 0: {}", &a[0]));
+        notes.line(&format!("record 0: {}", a[0]));
         ensure!(ok, "traces of the two fresh servers differ");
         Ok(())
     });
@@ -474,7 +478,7 @@ fn x1_draw_census() {
         notes.trace("draws_per_step", &per_step);
         notes.line("200 steps of a cow and a zombie, aggregated by caller:");
         let mut rows: Vec<_> = by_caller.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
         for (who, n) in rows.iter().take(25) {
             notes.line(&format!("    {n:>6}  {who}"));
         }
