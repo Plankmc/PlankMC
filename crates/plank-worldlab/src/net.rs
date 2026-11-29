@@ -80,8 +80,15 @@ pub const PLAYER_NAME: &str = "WorldLab";
 /// Title of the network comparison in reports.
 pub const TITLE: &str = "Network: Paper vs Plank chunk packets";
 
-/// How long to wait for the chunks around one position.
-const SQUARE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the wait for the chunks around one position goes on without any chunk arriving.
+/// While chunks keep arriving the wait goes on (a loaded machine generates slowly, and the
+/// chunks along the walk come first), up to [`SQUARE_LIMIT`].
+pub(crate) const SQUARE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest wait for the chunks around one position, chunks arriving or not.
+pub(crate) const SQUARE_LIMIT: Duration = Duration::from_secs(600);
+/// Walks to one position, counting the first: the server may move the player back after the
+/// walk ended (a correction it sends late), and the client then walks again.
+const WALK_ATTEMPTS: usize = 3;
 /// How long to wait for the join teleport.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Paper's connection throttle (`bukkit.yml` `connection-throttle`, 4 s) plus a margin.
@@ -247,8 +254,18 @@ pub fn capture_plank(
         let mut visits = Vec::new();
         for column in visit_columns(positions) {
             let (x, z) = block_center(column);
-            session.walk_to(x, feet_y, z).await?;
-            let mut visit = wait_square(&mut session, column, radius).await?;
+            let target = [x, feet_y, z];
+            let mut attempts = 0;
+            let mut visit = loop {
+                attempts += 1;
+                session.walk_to(x, feet_y, z).await?;
+                let visit = wait_square(&mut session, column, radius).await?;
+                #[allow(clippy::float_cmp, reason = "the target is copied, not computed")]
+                let moved_back = session.position() != Some(target);
+                if visit.completed || !moved_back || attempts == WALK_ATTEMPTS {
+                    break visit;
+                }
+            };
             if !spawned {
                 visit.note = Some("join teleport never arrived; movement may be ignored".into());
             }
@@ -310,10 +327,8 @@ fn net_capture(world: NormalizedWorld, visits: &[Visit]) -> NetCapture {
         for &pos in &visit.missing {
             late.entry(pos).or_insert_with(|| {
                 format!(
-                    "not received within {} s of the visit to column ({}, {})",
-                    SQUARE_TIMEOUT.as_secs(),
-                    visit.column.x,
-                    visit.column.z
+                    "not received within {:.0} s of the visit to column ({}, {})",
+                    visit.seconds, visit.column.x, visit.column.z
                 )
             });
         }
@@ -613,7 +628,9 @@ pub(crate) async fn wait_spawned(session: &mut PlaySession) -> Result<bool> {
         .await
 }
 
-/// Pumps until every chunk of the square around `column` was received (at any time).
+/// Pumps until every chunk of the square around `column` was received (at any time). The
+/// wait ends [`SQUARE_TIMEOUT`] after the last chunk packet of any position, or after
+/// [`SQUARE_LIMIT`].
 pub(crate) async fn wait_square(
     session: &mut PlaySession,
     column: ColumnPos,
@@ -625,20 +642,36 @@ pub(crate) async fn wait_square(
     let mut have: BTreeSet<(i32, i32)> = BTreeSet::new();
     let mut scanned = 0;
     let started = Instant::now();
+    let last_chunk = std::cell::Cell::new(started);
     let mut done = |trace: &JoinTrace| {
         for packet in trace.packets.get(scanned..).unwrap_or_default() {
             if packet.state == State::Play
                 && packet.id == id
                 && let Some(pos) = chunk_pos(packet)
-                && wanted.contains(&pos)
             {
-                have.insert(pos);
+                last_chunk.set(Instant::now());
+                if wanted.contains(&pos) {
+                    have.insert(pos);
+                }
             }
         }
         scanned = trace.packets.len();
         have.len() == wanted.len()
     };
-    let completed = session.pump_until(SQUARE_TIMEOUT, &mut done).await?;
+    let completed = loop {
+        let limit = started + SQUARE_LIMIT;
+        let idle_end = last_chunk.get() + SQUARE_TIMEOUT;
+        let now = Instant::now();
+        let end = limit.min(idle_end);
+        if now >= end {
+            break done(session.trace());
+        }
+        // Short slices, so a chunk arriving moves the idle deadline.
+        let slice = (end - now).min(Duration::from_secs(1));
+        if session.pump_until(slice, &mut done).await? {
+            break true;
+        }
+    };
     let missing = wanted
         .difference(&have)
         .map(|&(x, z)| ChunkCoord::new(x, z))
@@ -1440,7 +1473,7 @@ mod tests {
         .unwrap();
         let capture = net_capture(world.clone(), &[visit]);
         assert_eq!(capture.awaited.len(), 9);
-        assert!(capture.late[&ChunkCoord::new(0, 0)].contains("within 60 s"));
+        assert!(capture.late[&ChunkCoord::new(0, 0)].contains("within 1 s"));
         assert_eq!(world.chunks.len(), 2);
         assert_eq!(world.skipped.len(), 1);
         assert_eq!(

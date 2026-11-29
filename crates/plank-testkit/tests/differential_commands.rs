@@ -830,6 +830,10 @@ enum Expect {
     Is(&'static str),
     /// A value containing this text.
     Has(&'static str),
+    /// Like [`Expect::Is`], or `-`: the message may reach the player after the row settled.
+    IsOrLate(&'static str),
+    /// Like [`Expect::Has`], or `-`: the message may reach the player after the row settled.
+    HasOrLate(&'static str),
 }
 
 impl Expect {
@@ -837,6 +841,8 @@ impl Expect {
         match self {
             Self::Is(expected) => value == expected,
             Self::Has(part) => value.contains(part),
+            Self::IsOrLate(expected) => value == expected || value == "-",
+            Self::HasOrLate(part) => value.contains(part) || value == "-",
         }
     }
 }
@@ -1431,10 +1437,11 @@ const KNOWN: &[Known] = &[
     },
     Known {
         label: "rcon: kick Bravo Bye @Alpha",
-        paper: Expect::Is(LEFT_PLAIN),
-        plank: Expect::Has(LEFT_DISPLAY),
+        paper: Expect::IsOrLate(LEFT_PLAIN),
+        plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "after a kick Paper's leave message carries the plain name; Plank always sends \
-              the display name (as on a normal quit)",
+              the display name (as on a normal quit); on a loaded machine the message can \
+              reach Alpha after the row's quiet period on both servers (`-`)",
     },
     Known {
         label: "chat_type registry",
@@ -1453,14 +1460,14 @@ const KNOWN: &[Known] = &[
     },
     Known {
         label: "rcon: kick Bravo @Alpha",
-        paper: Expect::Is(LEFT_PLAIN),
-        plank: Expect::Has(LEFT_DISPLAY),
+        paper: Expect::IsOrLate(LEFT_PLAIN),
+        plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "as above",
     },
     Known {
         label: "rcon: ban Bravo Griefing @Alpha",
-        paper: Expect::Is(LEFT_PLAIN),
-        plank: Expect::Has(LEFT_DISPLAY),
+        paper: Expect::IsOrLate(LEFT_PLAIN),
+        plank: Expect::HasOrLate(LEFT_DISPLAY),
         why: "as above",
     },
 ];

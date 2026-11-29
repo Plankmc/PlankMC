@@ -146,6 +146,11 @@ impl PlaySession {
         bail!("did not reach ({x}, {y}, {z}) within {MAX_WALK_STEPS} steps")
     }
 
+    /// Where the client stands: its last move, or the last server teleport after it.
+    pub fn position(&self) -> Option<[f64; 3]> {
+        self.position
+    }
+
     /// Whether the client confirmed at least one server teleport (`player_position`). Servers
     /// ignore movement while a teleport is unconfirmed.
     pub fn teleport_confirmed(&self) -> bool {

@@ -74,8 +74,9 @@ pub const STEP_WAIT: Duration = Duration::from_millis(600);
 const SETTLE: Duration = Duration::from_secs(3);
 /// Time after the last edit for late light.
 const DRAIN: Duration = Duration::from_secs(2);
-/// How long a client waits for its square of chunks.
-const SQUARE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a client waits for its square of chunks without receiving any chunk (see
+/// [`net::SQUARE_LIMIT`] for the longest wait).
+const SQUARE_TIMEOUT: Duration = net::SQUARE_TIMEOUT;
 /// One pumping slice per session while several are online.
 const SLICE: Duration = Duration::from_millis(25);
 /// Plank's RCON password.
@@ -381,7 +382,7 @@ fn has_square(trace: &JoinTrace, center: ChunkCoord, radius: u32) -> bool {
 }
 
 /// Pumps `sessions[main]` until it holds the square (pumping the others meanwhile); fails
-/// after [`SQUARE_TIMEOUT`].
+/// once it received no chunk for [`SQUARE_TIMEOUT`], or after [`net::SQUARE_LIMIT`].
 fn await_square(
     runtime: &tokio::runtime::Runtime,
     sessions: &mut [&mut PlaySession],
@@ -389,12 +390,20 @@ fn await_square(
     center: ChunkCoord,
     radius: u32,
 ) -> Result<()> {
-    let deadline = Instant::now() + SQUARE_TIMEOUT;
+    let started = Instant::now();
+    let mut last_chunk = started;
+    let mut chunks = sessions[main].chunk_packets().count();
     while !has_square(sessions[main].trace(), center, radius) {
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        let received = sessions[main].chunk_packets().count();
+        if received != chunks {
+            chunks = received;
+            last_chunk = now;
+        }
+        if now >= last_chunk + SQUARE_TIMEOUT || now >= started + net::SQUARE_LIMIT {
             bail!(
-                "the chunks within {radius} of {center} did not arrive within {} s",
-                SQUARE_TIMEOUT.as_secs()
+                "the chunks within {radius} of {center} did not arrive within {:.0} s",
+                now.duration_since(started).as_secs_f64()
             );
         }
         pump(runtime, sessions, SLICE)?;

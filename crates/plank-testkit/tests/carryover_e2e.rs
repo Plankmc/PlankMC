@@ -441,6 +441,8 @@ const DRIP_WINDOW: [i32; 3] = [-1, 0, 1];
 /// fill once came one step after the saved delay while Plank's came at it, and both agreed on
 /// a rerun). The window is compared, not the step: nothing at the cauldron before it, the
 /// fill's packets and update trace, and a check that exactly one step of the window filled.
+/// A late fill is the previous step's packets arriving after its quiet period, so the fill's
+/// rows read the whole record, the packets before its delimiter included.
 async fn drip_fill_window(s: &mut TickScript<'_>, delay: i32) -> Result<()> {
     let first = delay + DRIP_WINDOW[0];
     let mut before = "-".to_owned();
@@ -480,8 +482,14 @@ async fn drip_fill_window(s: &mut TickScript<'_>, delay: i32) -> Result<()> {
     let (lines, trace) = fills.first().map_or_else(
         || ("-".to_owned(), "-".to_owned()),
         |(_, record)| {
-            let lines = debug_trace::without_updates(record.lines("Alpha"));
-            let trace: Vec<String> = debug_trace::of_record(record, "Alpha")
+            // Before and after the delimiter: on a loaded machine the fill's packets can reach
+            // the client after the step's quiet period, ahead of the next step's delimiter,
+            // which is the step `changes_at` found the fill in.
+            let received: Vec<String> = record
+                .player("Alpha")
+                .map_or_default(|p| p.early.iter().chain(&p.lines).cloned().collect());
+            let lines = debug_trace::without_updates(&received);
+            let trace: Vec<String> = debug_trace::of_lines(&received)
                 .iter()
                 .map(|pos| format!("({}, {}, {})", pos.x, pos.y, pos.z))
                 .collect();
