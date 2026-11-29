@@ -918,6 +918,12 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            // M12 Q3: a pearl's owner in another level crosses into the pearl's level.
+            EntityEvent::PearlOwnerTravel {
+                owner,
+                pos,
+                cooldown,
+            } => self.pearl_owner_travel(*owner, *pos, *cooldown),
             // M12 Q2: a stored entity's portal fired.
             EntityEvent::Portal { id, kind, entry } => self.entity_portal(*id, *kind, *entry),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the

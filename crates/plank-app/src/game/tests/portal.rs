@@ -268,6 +268,60 @@ fn an_item_crosses_a_nether_portal() {
     assert!(items[0].1 > 0, "the copy keeps its cooldown");
 }
 
+/// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
+/// nether brings its owner over from the overworld with, the pearl being on portal cooldown
+/// inside the arrival portal, the owner's portal cooldown.
+#[test]
+fn a_pearl_crosses_and_brings_its_owner() {
+    use plank_game::entity::projectile::Projectile;
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let type_id = types::type_id("minecraft:ender_pearl").unwrap();
+    let info = types::info(type_id).unwrap();
+    let base = EntityBase::new(
+        0,
+        0,
+        type_id,
+        Vec3::new(5.0, -59.5, 4.5),
+        info.width,
+        info.height,
+    );
+    let mut projectile = Projectile::for_type("minecraft:ender_pearl").unwrap();
+    projectile.common.owner = Some(uuid_of("Alex").as_u128());
+    let id = state.add_store_entity(Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert!(state.block_changes.context.entities.get(id).is_none());
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::NETHER),
+        "the owner followed"
+    );
+    let player = state.players.get_mut(&1).unwrap();
+    // Paper restarts the client's load window on the change of level, so the pearl's damage
+    // is refused (`isInvulnerableTo`: the client has not loaded).
+    assert_eq!(player.living().health, 20.0);
+    assert_eq!(
+        *player.portal_state().0,
+        10,
+        "the pearl's cooldown passed on"
+    );
+    let pearls = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.iter().count()
+        })
+        .unwrap();
+    assert_eq!(pearls, 0, "the pearl is gone after its hit");
+}
+
 /// An end portal takes a player to (100.5, 49, 0.5) in the end, on a fresh obsidian platform.
 #[test]
 fn the_end_portal_builds_the_platform() {

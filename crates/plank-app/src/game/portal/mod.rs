@@ -39,8 +39,11 @@
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
 //! keeping its portal cooldown and process), removed from the old level as `CHANGED_DIMENSION`
-//! and added to the new one. Ender pearls only cross end gateways (their owners' bookkeeping
-//! stays in their level).
+//! and added to the new one. Ender pearls cross every portal (M12 Q3); leaving the end
+//! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
+//! and a pearl that travelled gets a portal ticket on its arrival block
+//! (`ThrownEnderpearl.teleport`). Its owner is looked up in every level
+//! (`game::player::pearls`).
 
 mod index;
 
@@ -51,7 +54,8 @@ use plank_game::entity::events::EntityEvent;
 use plank_game::entity::nbt::{Decoded, decode, encode};
 use plank_game::entity::physics::inside::is_type;
 use plank_game::entity::physics::shapes::CollisionContext;
-use plank_game::entity::{EntityRef, RemovalReason, add_fresh_entity, remove_entity};
+use plank_game::entity::projectile::ProjectileKind;
+use plank_game::entity::{EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use plank_game::fire::portal::end;
 use plank_game::fire::portal::forcer::{
     self, CREATE_RADIUS, NETHER_SEARCH_RADIUS, OVERWORLD_SEARCH_RADIUS, Placement, relative,
@@ -67,7 +71,7 @@ use plank_world::HeightmapKind;
 use tracing::error;
 
 use super::ServerState;
-use super::player::{AfterTransition, LevelTransition};
+use super::player::{AfterTransition, LevelTransition, Player};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
@@ -283,6 +287,19 @@ impl ServerState {
         self.start_journey(Traveller::Entity(id), process);
     }
 
+    /// The owner of the stored entity `id` when it is an ender pearl of the level worked on.
+    fn pearl_owner(&self, id: i32) -> Option<u128> {
+        let entity = self.block_changes.context.entities.get(id)?;
+        match &entity.kind {
+            EntityKind::Projectile(projectile)
+                if matches!(projectile.kind, ProjectileKind::EnderPearl(_)) =>
+            {
+                projectile.common.owner
+            }
+            _ => None,
+        }
+    }
+
     /// The traveller's position and box in the level worked on.
     fn traveller_body(&mut self, traveller: Traveller) -> Option<(Vec3, (f32, f32))> {
         match traveller {
@@ -309,14 +326,20 @@ impl ServerState {
         if journeys.iter().any(|j| j.traveller == traveller) {
             return;
         }
-        if let Traveller::Entity(id) = traveller {
-            let pearl = self
-                .block_changes
-                .context
-                .entities
-                .get(id)
-                .is_some_and(|e| is_type(e.base.type_id, "minecraft:ender_pearl"));
-            if pearl && fired.kind != PortalKind::Gateway {
+        if let Traveller::Entity(id) = traveller
+            && fired.kind == PortalKind::End
+            && from == LevelId::END
+            && let Some(owner) = self.pearl_owner(id)
+            && let Some(connection) = self.connection_of_uuid(owner)
+        {
+            // `ThrownEnderpearl.canTeleport`: out of the end only for an owner that saw the
+            // credits.
+            let seen = self
+                .players
+                .get(&connection)
+                .or_else(|| self.levels.away.get(&connection))
+                .is_some_and(Player::seen_credits);
+            if !seen {
                 return;
             }
         }
@@ -810,9 +833,18 @@ impl ServerState {
         };
         if arrival.level == from {
             self.in_level(from, false, |state| {
+                let pearl = state
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .is_some_and(|e| is_type(e.base.type_id, "minecraft:ender_pearl"));
                 state.teleport_stored(id, change, arrival.relatives);
                 if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                     state.world.chunks.add_portal_ticket(chunk);
+                }
+                if pearl {
+                    state.pearl_arrival_ticket(id);
                 }
             });
             return;
@@ -841,15 +873,29 @@ impl ServerState {
         let Some(mut copy) = copy else {
             return;
         };
+        let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
         self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
-            copy.base.id = view.context().entity_ids.next();
+            let id = view.context().entity_ids.next();
+            copy.base.id = id;
             add_fresh_entity(&mut view, *copy);
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
+            if pearl {
+                state.pearl_arrival_ticket(id);
+            }
             state.refresh_store_records();
         });
+    }
+
+    /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the
+    /// level worked on arrived at.
+    fn pearl_arrival_ticket(&mut self, id: i32) {
+        if let Some(entity) = self.block_changes.context.entities.get(id) {
+            let chunk = containing(entity.base.pos).chunk();
+            self.world.chunks.add_portal_ticket(chunk);
+        }
     }
 
     /// `teleportSameDimension` of the stored entity `id` in the level worked on: the new

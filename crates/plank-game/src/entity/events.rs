@@ -184,6 +184,18 @@ pub enum EntityEvent {
         /// The pearl's chunk.
         chunk: ChunkPos,
     },
+    /// An ender pearl hit while its player owner is in another level (M12 Q3,
+    /// `ThrownEnderpearl.onHit` across levels): the application moves the owner to `pos` in
+    /// the pearl's level, then lands it (the portal cooldown when `cooldown`, the fall
+    /// distance and impulse reset, 5 `ender_pearl` damage and the teleport sound).
+    PearlOwnerTravel {
+        /// The owner's UUID.
+        owner: u128,
+        /// The pearl's start-of-tick position.
+        pos: Vec3,
+        /// The pearl was on portal cooldown (`owner.setPortalCooldown()`).
+        cooldown: bool,
+    },
     /// The stored entity's portal fired (M12 Q2, Paper's `postTick` `handlePortal`): the
     /// application finds the destination and moves the entity.
     Portal {
