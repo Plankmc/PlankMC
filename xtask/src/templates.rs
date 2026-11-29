@@ -5,11 +5,11 @@
 //! collects the ids
 //!
 //! * the configured features in `worldgen/feature.json` name;
-//! * the jigsaw structures use: every non-bastion start pool and pool alias target, each pool's
+//! * the jigsaw structures use: every start pool and pool alias target, each pool's
 //!   fallback and element locations, and the `pool` of every jigsaw block of every collected
 //!   template, followed transitively;
 //! * the legacy (non-jigsaw) template folders: `igloo`, `shipwreck`, `underwater_ruin`,
-//!   `ruined_portal` and `woodland_mansion`;
+//!   `ruined_portal`, `woodland_mansion`, `end_city` and `nether_fossils`;
 //!
 //! reads each template out of the jar and writes one file per family (the first path segment
 //! of the id) to `data/<version>/worldgen/structure_template/<family>.json`.
@@ -51,17 +51,20 @@ pub const STRUCTURE_TEMPLATE_DIR: &str = "structure_template";
 /// The generated table of `(family, family file contents)`.
 pub const STRUCTURE_TEMPLATE_TABLE: &str = "STRUCTURE_TEMPLATE_FAMILIES";
 
-/// The number of templates the structure layers need: 1,276 for the structures (one of them
-/// missing from the jar) plus 28 for the configured features.
-pub const EXPECTED_TEMPLATES: usize = 1276 + 28;
+/// The number of templates the structure layers need: 1,477 for the structures (one of them
+/// missing from the jar; 167 are bastion templates, 20 end city and 14 nether fossil ones)
+/// plus 28 for the configured features.
+pub const EXPECTED_TEMPLATES: usize = 1477 + 28;
 
 /// The legacy template folders (structures that do not use jigsaw pools).
-const LEGACY_FOLDERS: [&str; 5] = [
+const LEGACY_FOLDERS: [&str; 7] = [
     "igloo/",
     "shipwreck/",
     "underwater_ruin/",
     "ruined_portal/",
     "woodland_mansion/",
+    "end_city/",
+    "nether_fossils/",
 ];
 
 /// Printable ASCII without `"` and `\`; the first character is "no block".
@@ -206,10 +209,8 @@ fn collect(
     let structures = structures.as_object().context("structure.json")?;
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut aliases = BTreeSet::new();
-    for (name, structure) in structures {
-        if structure.get("type").and_then(Value::as_str) != Some("minecraft:jigsaw")
-            || name == "minecraft:bastion_remnant"
-        {
+    for structure in structures.values() {
+        if structure.get("type").and_then(Value::as_str) != Some("minecraft:jigsaw") {
             continue;
         }
         queue.push_back(

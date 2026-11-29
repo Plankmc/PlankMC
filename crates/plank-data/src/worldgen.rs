@@ -210,10 +210,10 @@ mod tests {
 
     #[test]
     fn structure_templates_are_complete() {
-        // 1,276 structure templates (one missing from the jar) plus the 28 feature templates.
-        assert_eq!(structure_template_count(), 1304);
+        // 1,477 structure templates (one missing from the jar) plus the 28 feature templates.
+        assert_eq!(structure_template_count(), 1505);
         let families: usize = STRUCTURE_TEMPLATE_FAMILIES.len();
-        assert_eq!(families, 14);
+        assert_eq!(families, 17);
         assert!(
             STRUCTURE_TEMPLATE_FAMILIES
                 .windows(2)
