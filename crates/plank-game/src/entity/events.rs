@@ -184,6 +184,16 @@ pub enum EntityEvent {
         /// The pearl's chunk.
         chunk: ChunkPos,
     },
+    /// The stored entity's portal fired (M12 Q2, Paper's `postTick` `handlePortal`): the
+    /// application finds the destination and moves the entity.
+    Portal {
+        /// The entity id.
+        id: i32,
+        /// The portal type.
+        kind: crate::fire::portal::process::PortalKind,
+        /// The portal block it entered.
+        entry: BlockPos,
+    },
     /// A player the player port's hurt killed (M10b B9): `ServerPlayer.die` needs the whole
     /// game state (drops, the death message, the orbs), which the entity phase has lent out,
     /// so the port queues the death at the hurt's place and the drain runs it there, before

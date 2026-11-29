@@ -237,6 +237,17 @@ pub fn find_respawn(
     data: &RespawnData,
     dimension: &str,
 ) -> RespawnTarget {
+    find_respawn_with(world, data, dimension, true)
+}
+
+/// [`find_respawn`] with `consumeSpawnBlock` (M12 Q2: leaving the end through its portal
+/// uses an anchor without consuming a charge).
+pub fn find_respawn_with(
+    world: &mut dyn BlockWorld,
+    data: &RespawnData,
+    dimension: &str,
+    use_charge: bool,
+) -> RespawnTarget {
     let Some(config) = data.config_in(dimension) else {
         return RespawnTarget::WorldSpawn;
     };
@@ -248,7 +259,7 @@ pub fn find_respawn(
             let Some(feet) = anchor_stand_up(world.as_dyn(), pos) else {
                 return RespawnTarget::Missing;
             };
-            if !config.forced {
+            if !config.forced && use_charge {
                 world.set_block_default(
                     pos,
                     with_int(block, "charges", charges - 1),

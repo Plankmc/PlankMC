@@ -55,6 +55,8 @@ pub(crate) struct Levels {
     /// Level changes and respawns asked for while players were parked (M12,
     /// `player::dimension`).
     pub(in crate::game) queued: Vec<super::player::QueuedLevelWork>,
+    /// The portal journeys waiting for their destination (M12 Q2, `game::portal`).
+    pub(in crate::game) journeys: super::portal::Journeys,
 }
 
 impl ServerState {
@@ -88,6 +90,17 @@ impl ServerState {
         ids.push(self.world.level);
         ids.sort_unstable();
         ids
+    }
+
+    /// `MinecraftServer.findRespawnDimension`: the level the world spawn is in, or the
+    /// overworld when that level is not loaded.
+    pub(crate) fn spawn_level(&self) -> LevelId {
+        let level = self.world.level_state.spawn().level;
+        if self.has_level(level) {
+            level
+        } else {
+            LevelId::OVERWORLD
+        }
     }
 
     /// Whether `level` is loaded.

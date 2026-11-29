@@ -37,7 +37,7 @@ use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
 use plank_game::living::LivingState;
 use plank_game::living::respawn::{
-    RespawnConfig, RespawnTarget, find_respawn, world_spawn_position,
+    RespawnConfig, RespawnTarget, find_respawn_with, world_spawn_position,
 };
 use plank_game::living::tick::{HealthSync, PlayerBody};
 use plank_game::loot::random::RandomSource;
@@ -49,9 +49,8 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetDefaultSpawnPosition,
-    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
-    UpdateAttributes, game_event,
+    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetEntityData, SetExperience,
+    SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes, game_event,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -112,7 +111,7 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
-        let destination = self.respawn_destination(connection, radius);
+        let destination = self.respawn_destination(connection, radius, true);
         if destination.level != old_level {
             self.in_level(old_level, true, |state| state.leave_level(connection));
             if let Some(player) = self.players.get_mut(&connection) {
@@ -181,7 +180,12 @@ impl ServerState {
 
     /// The respawn level and position of `connection`'s player (consuming an anchor charge):
     /// see the module documentation. Runs while no player is parked.
-    fn respawn_destination(&mut self, connection: ConnectionId, radius: i32) -> Destination {
+    fn respawn_destination(
+        &mut self,
+        connection: ConnectionId,
+        radius: i32,
+        use_charge: bool,
+    ) -> Destination {
         let data = self
             .players
             .get(&connection)
@@ -196,7 +200,7 @@ impl ServerState {
                 .in_level(level, true, |state| {
                     let dimension = state.world.name();
                     let mut world = state.level_blocks();
-                    find_respawn(&mut world, &data, dimension)
+                    find_respawn_with(&mut world, &data, dimension, use_charge)
                 })
                 .unwrap_or(RespawnTarget::Missing);
             if let RespawnTarget::Block {
@@ -217,9 +221,8 @@ impl ServerState {
             }
             missing = true;
         }
-        // `MinecraftServer.findRespawnDimension`: the world spawn's level, which is always the
-        // overworld in Plank.
-        let level = LevelId::OVERWORLD;
+        // `MinecraftServer.findRespawnDimension`: the world spawn's level.
+        let level = self.spawn_level();
         let spawn = self.world.level_state.spawn();
         let side = radius.max(0).saturating_mul(2).saturating_add(1);
         let count = side.saturating_mul(side).max(1);
@@ -243,6 +246,30 @@ impl ServerState {
             missing,
             anchor: None,
         }
+    }
+
+    /// `findRespawnPositionAndUseSpawnBlock(false, DO_NOTHING)` for `connection`'s player (M12
+    /// Q2: leaving the end through its portal): the respawn point without consuming an anchor
+    /// charge, or the world spawn with the missing-block flag when the point is gone.
+    pub(in crate::game) fn portal_respawn_transition(
+        &mut self,
+        connection: ConnectionId,
+    ) -> super::LevelTransition {
+        let radius = self
+            .world
+            .level_state
+            .rules()
+            .get_int("respawn_radius")
+            .unwrap_or(10);
+        let destination = self.respawn_destination(connection, radius, false);
+        let mut transition = super::LevelTransition::new(
+            destination.level,
+            destination.pos,
+            destination.yaw,
+            destination.pitch,
+        );
+        transition.missing_respawn_block = destination.missing;
+        transition
     }
 
     /// `block.respawn_anchor.deplete` at the anchor, to the respawned player only.
@@ -448,14 +475,7 @@ impl Player {
             data_to_keep: 0,
         });
         self.teleport_to(destination.pos, destination.yaw, destination.pitch);
-        let world_spawn = level.spawn();
-        let spawn_packet = SetDefaultSpawnPosition {
-            dimension: id("minecraft:overworld"),
-            pos: world_spawn.pos,
-            yaw: world_spawn.yaw,
-            pitch: world_spawn.pitch,
-        };
-        self.send(&spawn_packet);
+        self.send(&level.spawn_packet());
         self.send(&ChangeDifficulty {
             difficulty: VarInt(i32::from(level.difficulty().id())),
             locked: level.difficulty_locked(),

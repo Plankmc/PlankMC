@@ -34,8 +34,8 @@ use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
     ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, Respawn, SetChunkCacheCenter,
-    SetChunkCacheRadius, SetDefaultSpawnPosition, SetEntityData, SetHeldSlot,
-    SetSimulationDistance, UpdateAttributes, game_event,
+    SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance, UpdateAttributes,
+    game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Vec3};
@@ -43,7 +43,7 @@ use plank_types::{BlockPos, Vec3};
 use super::super::ServerState;
 use super::super::chunk_view::ChunkTracker;
 use super::super::world::World;
-use super::{Player, chunk_of, id};
+use super::{Player, chunk_of};
 use crate::ServerSettings;
 
 /// `ClientboundRespawnPacket.KEEP_ALL_DATA`: attributes and entity data.
@@ -59,27 +59,38 @@ const REDUCED_DEBUG_INFO_OFF: i8 = 23;
 
 /// What runs once the player has arrived (vanilla's `PostTeleportTransition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(
-    dead_code,
-    reason = "M12: the portals (Q2) arrive with the sound and the ticket"
-)]
+#[allow(dead_code, reason = "M12: not every arrival action has a caller yet")]
 pub(crate) enum AfterTransition {
     /// `DO_NOTHING`.
     #[default]
     Nothing,
     /// `PLAY_PORTAL_SOUND`: level event 1032 to the player.
     PortalSound,
-    /// `PLACE_PORTAL_TICKET`: a portal ticket around the arrival block. The chunk manager has
-    /// no portal tickets yet; the player's own tickets hold the arrival chunks.
+    /// `PLACE_PORTAL_TICKET`: a `portal` ticket (M12 Q2) on the chunk of the arrival block.
     PortalTicket,
     /// `PLAY_PORTAL_SOUND.then(PLACE_PORTAL_TICKET)`.
     PortalSoundAndTicket,
+    /// `PLAY_PORTAL_SOUND.then(e -> e.placePortalTicket(pos))`: the ticket on the chunk of a
+    /// found exit portal block.
+    PortalSoundAndTicketAt(BlockPos),
 }
 
 impl AfterTransition {
     /// Whether the portal sound plays.
     fn plays_sound(self) -> bool {
-        matches!(self, Self::PortalSound | Self::PortalSoundAndTicket)
+        matches!(
+            self,
+            Self::PortalSound | Self::PortalSoundAndTicket | Self::PortalSoundAndTicketAt(_)
+        )
+    }
+
+    /// The chunk the portal ticket goes on for a player arriving at `arrival`, if any.
+    pub(in crate::game) fn ticket(self, arrival: Vec3) -> Option<plank_types::ChunkPos> {
+        match self {
+            Self::PortalTicket | Self::PortalSoundAndTicket => Some(chunk_of(arrival)),
+            Self::PortalSoundAndTicketAt(pos) => Some(pos.chunk()),
+            Self::Nothing | Self::PortalSound => None,
+        }
     }
 }
 
@@ -295,6 +306,9 @@ impl ServerState {
             if transition.after.plays_sound() {
                 player.send(&portal_sound());
             }
+            if let Some(chunk) = transition.after.ticket(player.pos()) {
+                self.world.chunks.add_portal_ticket(chunk);
+            }
             // `lastSentExp`, `lastSentHealth` and `lastSentFood` = -1: the next player tick
             // sends them.
             player.living.experience.force_sync();
@@ -324,6 +338,7 @@ impl ServerState {
         if transition.after.plays_sound() {
             player.send(&portal_sound());
         }
+        let ticket = transition.after.ticket(player.pos());
         if let Some(center) = player.take_moved_chunk() {
             self.world
                 .chunks
@@ -336,6 +351,10 @@ impl ServerState {
             Some(before),
             &mut self.players,
         );
+        if let Some(chunk) = ticket {
+            self.world.chunks.add_portal_ticket(chunk);
+            self.world.chunks.issue_loads_now(self.storage.as_ref());
+        }
     }
 
     /// Queues level work until no player is set aside (see the module documentation).
@@ -397,13 +416,7 @@ impl Player {
             warning_time: VarInt(15),
         });
         self.send(&level.set_time_packet());
-        let world_spawn = level.spawn();
-        self.send(&SetDefaultSpawnPosition {
-            dimension: id("minecraft:overworld"),
-            pos: world_spawn.pos,
-            yaw: world_spawn.yaw,
-            pitch: world_spawn.pitch,
-        });
+        self.send(&level.spawn_packet());
         self.send(&SetChunkCacheRadius {
             radius: VarInt(i32::from(settings.view_distance)),
         });

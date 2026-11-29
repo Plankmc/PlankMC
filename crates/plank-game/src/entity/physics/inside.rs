@@ -189,6 +189,10 @@ pub struct ContactBody {
     /// Effects the blocks gave (wither rose): `(minecraft:mob_effect key, duration)`, for the
     /// living rules to add.
     pub added_effects: Vec<(&'static str, i32)>,
+    /// The portal blocks whose `entityInside` called `setAsInsidePortal`, in call order (M12
+    /// Q2): the stored entity's portal state takes them in [`write_back`], a player's in the
+    /// living tick.
+    pub portals: Vec<(crate::fire::portal::process::PortalKind, BlockPos)>,
 }
 
 impl Default for ContactBody {
@@ -223,6 +227,7 @@ impl Default for ContactBody {
             silent: false,
             tick_count: 0,
             added_effects: Vec::new(),
+            portals: Vec::new(),
         }
     }
 }
@@ -691,6 +696,19 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
     base.remaining_fire_ticks = body.remaining_fire_ticks;
     base.physics.stuck_speed_multiplier = body.stuck_speed_multiplier;
     base.physics.in_water = body.in_water;
+    if !body.portals.is_empty() {
+        use crate::fire::portal::process::{dimension_changing_delay, set_as_inside_portal};
+        let delay = dimension_changing_delay(matches!(entity.kind, EntityKind::Projectile(_)));
+        for &(kind, pos) in &body.portals {
+            set_as_inside_portal(
+                &mut base.portal_cooldown,
+                &mut base.portal,
+                kind,
+                pos,
+                delay,
+            );
+        }
+    }
     if body.ticks_frozen != before.ticks_frozen {
         base.ticks_frozen = body.ticks_frozen;
         if let Some(index) = crate::entity::data::index(base.type_id, "DATA_TICKS_FROZEN") {
@@ -907,6 +925,8 @@ fn fluid_entity_inside(lava: bool, collector: &mut InsideEffectCollector) {
 /// has none), a string's outline shape (an entity above the string does not touch it).
 pub fn inside_shape(state: u16) -> Option<Vec<Aabb>> {
     let content = match name(state) {
+        // `EndPortalBlock.getEntityInsideCollisionShape`: its 6 to 12 pixel slab (M12 Q2).
+        "minecraft:end_portal" => return Some(vec![[0.0, 6.0 / 16.0, 0.0, 1.0, 12.0 / 16.0, 1.0]]),
         "minecraft:cauldron" => return Some(Vec::new()),
         "minecraft:tripwire" => {
             return Some(

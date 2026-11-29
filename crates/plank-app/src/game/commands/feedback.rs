@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn rcon_collects_and_logs_admin_broadcasts() {
         let rules = FeedbackRules::default();
-        let source = CommandSource::rcon(7, Vec3::new(0.0, 0.0, 0.0));
+        let source = CommandSource::rcon(7, LevelId::OVERWORLD, Vec3::new(0.0, 0.0, 0.0));
         let plan = plan_feedback(&source, success("Saved", true), &rules, &[]);
         assert_eq!(
             plan,

@@ -613,6 +613,8 @@ impl ServerState {
 
     /// One player's living tick and what it asks the application to do.
     fn tick_player_living(&mut self, connection: ConnectionId, facts: &[PlayerFacts]) {
+        // M12 Q2: `handlePortal` runs in the base tick, before the rest of the tick.
+        self.handle_player_portal(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -646,6 +648,8 @@ impl ServerState {
         let Some((report, events)) = outcome else {
             return;
         };
+        // M12 Q2: the portals the contact pass found the player inside.
+        self.mark_player_portals(connection, &report.portals);
         // D29 (W5 living suite): a completed use resends the stack it used to the trackers,
         // before the shrunk one.
         if let Some((slot, stack)) = in_use

@@ -283,6 +283,12 @@ pub struct TickReport {
     pub expired_cooldowns: Vec<String>,
     /// The death time reached 20: the body is due for removal (D31).
     pub body_removal_due: bool,
+    /// The portal blocks the contact pass found the player inside (M12 Q2), in call order:
+    /// the application marks the player's portal process with them.
+    pub portals: Vec<(
+        crate::fire::portal::process::PortalKind,
+        plank_types::BlockPos,
+    )>,
 }
 
 /// D33: one player living tick (step 6b″), in vanilla's order; see the module documentation.
@@ -483,6 +489,7 @@ fn ai_step(
         &movements,
     );
     read_back(state, body, &contact);
+    report.portals.append(&mut contact.portals);
     for (name, duration) in std::mem::take(&mut contact.added_effects) {
         if let Some(effect) = effect_id(name) {
             super::effects::add_effect(state, ctx, MobEffectInstance::new(effect, duration, 0));

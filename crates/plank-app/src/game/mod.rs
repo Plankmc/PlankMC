@@ -32,6 +32,7 @@ mod levels;
 pub mod light;
 mod player;
 mod player_data;
+mod portal;
 mod recipes;
 mod secure_chat;
 // The `/tick` API is called by the W2 world commands.
@@ -1025,6 +1026,9 @@ impl ServerState {
             // Level changes the level's tick asked for (portals), before the next level.
             self.run_queued_level_work();
         }
+
+        // M12 Q2: the portal journeys, once every level ticked.
+        self.tick_portal_journeys();
 
         // M9 D30: the debug subscriptions advance every tick, frozen or not.
         self.tick_debug_subscriptions();

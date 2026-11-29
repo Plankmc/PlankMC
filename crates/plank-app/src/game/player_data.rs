@@ -36,7 +36,7 @@ const OVERWORLD: &str = "minecraft:overworld";
 /// What the join path knows about the world when it places a player.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SpawnContext {
-    /// The world spawn (in the overworld).
+    /// The world spawn (`level` is the level it was set in).
     pub spawn: SpawnPoint,
     /// The loaded levels with their world UUIDs, if known (R63; M12), in vanilla's order.
     pub levels: Vec<(LevelId, Option<Uuid>)>,
@@ -44,6 +44,19 @@ pub(crate) struct SpawnContext {
     pub default_mode: GameMode,
     /// The player's name (log text).
     pub name: String,
+}
+
+impl SpawnContext {
+    /// `MinecraftServer.findRespawnDimension`: the spawn's level when it is loaded, else the
+    /// overworld.
+    fn spawn_level(&self) -> LevelId {
+        let level = self.spawn.level;
+        if self.levels.iter().any(|(known, _)| *known == level) {
+            level
+        } else {
+            LevelId::OVERWORLD
+        }
+    }
 }
 
 /// Why a join was refused.
@@ -137,7 +150,7 @@ pub(crate) fn resolve_spawn(
 fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> PlayerSpawn {
     let (yaw, pitch) = sanitize_rotation(None, &ctx.spawn);
     PlayerSpawn {
-        level: LevelId::OVERWORLD,
+        level: ctx.spawn_level(),
         pos: spawn_centre(&ctx.spawn),
         yaw,
         pitch,
@@ -206,7 +219,7 @@ fn loaded(
         .is_some_and(|health| health <= 0.0 || health.is_nan())
     {
         spawn.health_reset = true;
-        spawn.level = LevelId::OVERWORLD;
+        spawn.level = ctx.spawn_level();
         spawn.pos = spawn_centre(&ctx.spawn);
         (spawn.yaw, spawn.pitch) = sanitize_rotation(None, &ctx.spawn);
         spawn.motion = [0.0; 3];
@@ -452,6 +465,7 @@ mod tests {
                 pos: BlockPos::new(10, -60, -20),
                 yaw: 45.0,
                 pitch: 10.0,
+                ..Default::default()
             },
             levels: vec![(LevelId::OVERWORLD, Some(Uuid::from_u128(1)))],
             default_mode: GameMode::Adventure,

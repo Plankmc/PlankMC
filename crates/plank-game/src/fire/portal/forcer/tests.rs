@@ -1,0 +1,203 @@
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::world::memory::MemoryWorld;
+
+fn block(name: &str) -> u16 {
+    state::default_of(name).unwrap_or(0)
+}
+
+fn portal(axis: Axis) -> u16 {
+    with(portal_default(), "axis", axis.name())
+}
+
+/// A stone floor whose top is at y −61 over the chunks around the origin.
+fn floor_world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let stone = block("minecraft:stone");
+    for x in -40..40 {
+        for z in -40..40 {
+            for y in -64..=-61 {
+                world.write_state(BlockPos::new(x, y, z), stone);
+            }
+        }
+    }
+    world
+}
+
+#[test]
+fn spiral_order() {
+    let spiral = spiral_around(BlockPos::new(0, 5, 0), 1, (1, 0), (0, 1));
+    let expected: Vec<BlockPos> = [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ]
+    .iter()
+    .map(|&(x, z)| BlockPos::new(x, 5, z))
+    .collect();
+    assert_eq!(spiral, expected);
+    let big = spiral_around(BlockPos::new(0, 0, 0), 16, (1, 0), (0, 1));
+    assert_eq!(big.len(), 33 * 33);
+    let unique: std::collections::HashSet<_> = big.iter().copied().collect();
+    assert_eq!(unique.len(), big.len());
+    assert!(big.iter().all(|p| p.x.abs() <= 16 && p.z.abs() <= 16));
+}
+
+#[test]
+fn rectangles() {
+    assert_eq!(max_rectangle_location(&[2, 1, 2]), ((0, 2), 1));
+    assert_eq!(max_rectangle_location(&[1, 3, 3, 1]), ((1, 2), 3));
+    let mut world = MemoryWorld::new();
+    let state = portal(Axis::X);
+    for x in 0..2 {
+        for y in 64..67 {
+            world.write_state(BlockPos::new(x, y, 0), state);
+        }
+    }
+    let (rectangle, axis) = portal_rectangle(&world, BlockPos::new(1, 65, 0));
+    assert_eq!(axis, Axis::X);
+    assert_eq!(
+        rectangle,
+        FoundRectangle {
+            min_corner: BlockPos::new(0, 64, 0),
+            axis1_size: 2,
+            axis2_size: 3,
+        }
+    );
+}
+
+/// On flat ground the portal stands on the floor at the scaled position, along the source
+/// portal's axis, in an obsidian frame.
+#[test]
+fn create_portal_on_the_floor() {
+    let mut world = floor_world();
+    let origin = BlockPos::new(3, -60, 4);
+    let rectangle = create_portal(&mut world, origin, Axis::Z, CREATE_RADIUS, 384).unwrap();
+    assert_eq!(rectangle.min_corner, origin);
+    let obsidian = block("minecraft:obsidian");
+    for width in -1..3 {
+        for height in -1..4 {
+            let pos = BlockPos::new(origin.x, origin.y + height, origin.z + width);
+            let frame = width == -1 || width == 2 || height == -1 || height == 3;
+            let expected = if frame { obsidian } else { portal(Axis::Z) };
+            assert_eq!(world.state(pos), expected, "{pos:?}");
+        }
+    }
+}
+
+/// With nowhere to stand the frame floats at the scaled height on a 2 by 3 obsidian floor,
+/// one block behind the scaled position.
+#[test]
+fn create_portal_in_the_air() {
+    let mut world = MemoryWorld::new();
+    let origin = BlockPos::new(8, 100, 8);
+    let rectangle = create_portal(&mut world, origin, Axis::X, CREATE_RADIUS, 384).unwrap();
+    let corner = BlockPos::new(7, 100, 8);
+    assert_eq!(rectangle.min_corner, corner);
+    let obsidian = block("minecraft:obsidian");
+    for side in -1..2 {
+        for width in 0..2 {
+            assert_eq!(
+                world.state(BlockPos::new(corner.x + width, 99, corner.z + side)),
+                obsidian
+            );
+        }
+    }
+    assert_eq!(world.state(BlockPos::new(7, 100, 9)), 0);
+    assert_eq!(world.state(corner), portal(Axis::X));
+    assert_eq!(world.state(BlockPos::new(6, 100, 8)), obsidian);
+    assert_eq!(world.state(BlockPos::new(9, 103, 8)), obsidian);
+}
+
+#[test]
+fn closest_portal_then_lowest() {
+    let approximate = BlockPos::new(0, 64, 0);
+    let candidates = [
+        BlockPos::new(3, 64, 0),
+        BlockPos::new(0, 61, 0),
+        BlockPos::new(0, 67, 0),
+        BlockPos::new(200, 64, 0),
+    ];
+    assert_eq!(
+        find_closest_portal(candidates, approximate, 128),
+        Some(BlockPos::new(0, 61, 0))
+    );
+    assert_eq!(
+        find_closest_portal([BlockPos::new(20, 64, 0)], approximate, 16),
+        None
+    );
+}
+
+/// The entity keeps its place across the portal: halfway along a 2-wide portal it arrives
+/// halfway along the other.
+#[test]
+fn relative_exit() {
+    let source = FoundRectangle {
+        min_corner: BlockPos::new(0, 64, 0),
+        axis1_size: 2,
+        axis2_size: 3,
+    };
+    let offset = relative_position(source, Axis::X, Vec3::new(1.0, 64.0, 0.5), 0.6, 1.8);
+    assert_eq!(offset, Vec3::new(0.5, 0.0, 0.0));
+    let mut world = MemoryWorld::new();
+    for x in 10..12 {
+        for y in 70..73 {
+            world.write_state(BlockPos::new(x, y, 10), portal(Axis::X));
+        }
+    }
+    let destination = FoundRectangle {
+        min_corner: BlockPos::new(10, 70, 10),
+        axis1_size: 2,
+        axis2_size: 3,
+    };
+    let exit = exit_position(
+        &world,
+        destination,
+        Axis::X,
+        offset,
+        (0.6, 1.8),
+        &CollisionContext::empty(),
+    );
+    assert_eq!(exit.yaw, 0.0);
+    assert!((exit.pos.x - 11.0).abs() < 1e-9 && (exit.pos.z - 10.5).abs() < 1e-9);
+    assert!((exit.pos.y - 70.0).abs() < 1e-9);
+    let turned = exit_position(
+        &world,
+        destination,
+        Axis::Z,
+        offset,
+        (0.6, 1.8),
+        &CollisionContext::empty(),
+    );
+    assert_eq!(turned.yaw, 90.0);
+}
+
+#[test]
+fn absolute_placement_turns_the_motion() {
+    let source = Placement {
+        pos: Vec3::new(1.0, 2.0, 3.0),
+        motion: Vec3::new(1.0, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 10.0,
+    };
+    let change = Placement {
+        pos: Vec3::new(5.0, 6.0, 7.0),
+        motion: Vec3::ZERO,
+        yaw: 90.0,
+        pitch: 0.0,
+    };
+    let result = calculate_absolute(source, change, relative::DELTA | relative::ROTATION);
+    assert_eq!(result.pos, Vec3::new(5.0, 6.0, 7.0));
+    assert_eq!((result.yaw, result.pitch), (90.0, 10.0));
+    assert!(result.motion.x.abs() < 1e-6 && (result.motion.z - 1.0).abs() < 1e-6);
+    let absolute = calculate_absolute(source, change, 0);
+    assert_eq!(absolute.motion, Vec3::ZERO);
+    assert_eq!((absolute.yaw, absolute.pitch), (90.0, 0.0));
+}

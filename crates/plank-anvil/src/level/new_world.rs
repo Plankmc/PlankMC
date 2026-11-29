@@ -134,6 +134,7 @@ fn new_world_overrides(options: &NewWorldOptions) -> Compound {
         pos: BlockPos::new(0, options.spawn_y, 0),
         yaw: 0.0,
         pitch: 0.0,
+        ..Default::default()
     };
     let difficulty = saved_data::new_world_difficulty(options);
     Compound::new()

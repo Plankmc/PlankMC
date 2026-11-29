@@ -16,7 +16,7 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
     InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate,
-    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, game_event,
+    SetChunkCacheCenter, SetHeldSlot, SpawnInfo, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -83,8 +83,11 @@ pub(crate) struct Player {
     recipes: super::recipes::PlayerRecipes,
     /// Where the player last died, sent in `Login` and kept for the save (via `raw`).
     last_death: Option<(String, [i32; 3])>,
-    /// Ticks before the player can use a portal again, sent in `Login`.
+    /// Ticks before the player can use a portal again, sent in `Login` and saved
+    /// (`PortalCooldown`).
     portal_cooldown: i32,
+    /// The portal the player is in (`portalProcess`, M12 Q2; not saved).
+    portal: Option<plank_game::fire::portal::process::PortalProcess>,
     /// Whether the player was placed at the spawn with full health (D12); the save then
     /// writes `Health 20f` and `DeathTime 0s`.
     health_reset: bool,
@@ -188,6 +191,7 @@ impl Player {
             recipes,
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
+            portal: None,
             health_reset: spawn.health_reset,
             persistence: spawn.persistence,
             raw: spawn.raw,
@@ -287,6 +291,21 @@ impl Player {
         self.disconnected
     }
 
+    /// The portal cooldown and process (M12 Q2, `game::portal`).
+    pub(in crate::game) fn portal_state(
+        &mut self,
+    ) -> (
+        &mut i32,
+        &mut Option<plank_game::fire::portal::process::PortalProcess>,
+    ) {
+        (&mut self.portal_cooldown, &mut self.portal)
+    }
+
+    /// Whether the player is invulnerable (`abilities.invulnerable`).
+    pub(in crate::game) fn is_invulnerable(&self) -> bool {
+        self.abilities.invulnerable
+    }
+
     /// The chunk the player's load tickets are centred on.
     pub fn ticket_chunk(&self) -> ChunkPos {
         self.ticket_chunk
@@ -313,9 +332,15 @@ impl Player {
         if self.persistence == PlayerPersistence::ReadOnly {
             return None;
         }
+        // M12 Q2: the portal cooldown (`PortalCooldown`) is the player's own.
+        let raw = self.living_save_raw().map(|raw| {
+            let mut doc = Arc::unwrap_or_clone(raw);
+            doc.insert("PortalCooldown", self.portal_cooldown);
+            Arc::new(doc)
+        });
         Some(PlayerSave {
             // M10 D22: the living state's keys replace the stored ones.
-            raw: self.living_save_raw(),
+            raw,
             fields: PlayerFields {
                 dimension: self.level,
                 pos: [self.pos.x, self.pos.y, self.pos.z],
@@ -563,7 +588,6 @@ impl Player {
         enforces_secure_chat: bool,
     ) {
         let level = &world.level_state;
-        let overworld = id("minecraft:overworld");
         let dimension_type = synced_registry("minecraft:dimension_type")
             .and_then(|r| r.id_of(world.dimension().name))
             .unwrap_or_default();
@@ -640,13 +664,7 @@ impl Player {
             warning_time: VarInt(15),
         });
         self.send(&level.set_time_packet());
-        let spawn = level.spawn();
-        self.send(&SetDefaultSpawnPosition {
-            dimension: overworld,
-            pos: spawn.pos,
-            yaw: spawn.yaw,
-            pitch: spawn.pitch,
-        });
+        self.send(&level.spawn_packet());
         for event in level.weather().join_events() {
             self.send(&event);
         }

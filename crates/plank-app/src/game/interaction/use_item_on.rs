@@ -570,12 +570,13 @@ impl ServerState {
             return;
         }
         let uuid = player.uuid();
+        let spawn = self.world.level_state.spawn();
         let protection = SpawnProtection {
-            spawn: self.world.level_state.spawn().pos,
+            spawn: spawn.pos,
             radius: self.settings.spawn_protection,
             any_ops: self.admin.snapshot().ops().next().is_some(),
             is_op: self.is_op(uuid),
-            in_spawn_dimension: true,
+            in_spawn_dimension: player.level() == spawn.level,
         };
         if protection.protects(pos) {
             self.send_overlay(connection, spawn_protection_message(pos));

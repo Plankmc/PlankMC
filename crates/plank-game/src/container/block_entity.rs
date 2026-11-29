@@ -217,6 +217,10 @@ pub fn items_tag(slots: &[ItemSlot], omit_when_empty: bool) -> Result<Option<Tag
 }
 
 /// Rewrites the `Items` key of a block entity compound (the only key the contents own).
+///
+/// A pending `LootTable` does not stop it: vanilla's `trySaveLootTable` returns true and skips
+/// the items, but Paper's lootable data (`RandomizableContainerBlockEntity.lootableData`) makes
+/// it return false, so Paper saves the (empty) `Items` next to the `LootTable`.
 pub fn write_items(
     nbt: &mut Compound,
     contents: &ContainerContents,
@@ -388,6 +392,17 @@ mod tests {
         let mut shulker = Compound::new().with(ITEMS, Tag::List(vec![]));
         write_items(&mut shulker, &contents, true).unwrap();
         assert!(!shulker.contains_key(ITEMS));
+    }
+
+    /// Paper saves `Items` next to a pending `LootTable` (its lootable data makes
+    /// `trySaveLootTable` return false), where vanilla leaves `Items` out.
+    #[test]
+    fn items_are_saved_next_to_a_pending_loot_table_as_paper_does() {
+        let contents = ContainerContents::empty(27);
+        let mut chest = Compound::new().with(LOOT_TABLE, "minecraft:chests/simple_dungeon");
+        write_items(&mut chest, &contents, false).unwrap();
+        assert_eq!(chest.list(ITEMS), Some(&[][..]));
+        assert!(chest.contains_key(LOOT_TABLE));
     }
 
     #[test]

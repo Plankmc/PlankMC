@@ -307,7 +307,10 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {
         let (x, z) = local(pos);
-        self.chunk_mut(pos)?.set_block_state(x, pos.y, z, state)
+        let write = self.chunk_mut(pos)?.set_block_state(x, pos.y, z, state)?;
+        // M12 Q2: the level's portal points of interest follow the write.
+        self.chunks.portals.on_write(pos, write.old, state);
+        Some(write)
     }
 
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
@@ -565,6 +568,7 @@ mod tests {
                 pos: BlockPos::new(0, -60, 0),
                 yaw: 0.0,
                 pitch: 0.0,
+                ..Default::default()
             },
             Difficulty::Easy,
             false,
@@ -650,6 +654,7 @@ mod tests {
                 pos: BlockPos::new(0, -60, 0),
                 yaw: 0.0,
                 pitch: 0.0,
+                ..Default::default()
             },
             Difficulty::Easy,
             false,

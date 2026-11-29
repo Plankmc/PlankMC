@@ -48,6 +48,10 @@ use super::holder::ChunkHolder;
 /// entity-ticking ticket level 31 is two levels below FULL, 33).
 const NEIGHBOURHOOD: i32 = 2;
 
+/// The inputs of a ticking update: the tick distance, the player centres, the `ender_pearl`
+/// and the `portal` ticket centres.
+type TickingInputs = (i32, Vec<ChunkPos>, Vec<ChunkPos>, Vec<ChunkPos>);
+
 /// The ticking levels of one level's chunks; see the module documentation.
 #[derive(Debug, Default)]
 pub(crate) struct TickingAreas {
@@ -63,8 +67,8 @@ pub(crate) struct TickingAreas {
     /// their saved ticks were unpacked.
     started: FxHashSet<ChunkPos>,
     /// The inputs of the last update (tick distance, player centres in connection order, the
-    /// `ender_pearl` ticket centres in packed-key order).
-    inputs: Option<(i32, Vec<ChunkPos>, Vec<ChunkPos>)>,
+    /// `ender_pearl` ticket centres in packed-key order, the `portal` ones too).
+    inputs: Option<TickingInputs>,
 }
 
 impl TickingAreas {
@@ -114,25 +118,27 @@ impl TickingAreas {
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        self.update_with_tickets(centers, Vec::new(), distance, changed, lit)
+        self.update_with_tickets(centers, (Vec::new(), Vec::new()), distance, changed, lit)
     }
 
-    /// [`TickingAreas::update`] with the centres of the `ender_pearl` tickets (`tickets`, in
-    /// packed-key order), each simulated with distance 0 (B22).
+    /// [`TickingAreas::update`] with the centres of the `ender_pearl` tickets (`tickets.0`, in
+    /// packed-key order), each simulated with distance 0 (B22), and of the `portal` tickets
+    /// (`tickets.1`), each simulated with distance 1 (ticket level 30, M12 Q2).
     pub fn update_with_tickets(
         &mut self,
         centers: Vec<ChunkPos>,
-        tickets: Vec<ChunkPos>,
+        tickets: (Vec<ChunkPos>, Vec<ChunkPos>),
         distance: i32,
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        let inputs = (distance, centers, tickets);
+        let inputs = (distance, centers, tickets.0, tickets.1);
         if !changed && self.inputs.as_ref() == Some(&inputs) {
             return Vec::new();
         }
         let entity = entity_ticking_set(&inputs.1, distance, &lit);
         let mut ticket_entity = entity_ticking_set(&inputs.2, 0, &lit);
+        ticket_entity.extend(entity_ticking_set(&inputs.3, 1, &lit));
         ticket_entity.retain(|pos| !entity.contains(pos));
         let mut simulated = entity.clone();
         simulated.extend(ticket_entity.iter().copied());
@@ -287,7 +293,7 @@ impl ChunkManager {
         changed: bool,
     ) -> Vec<ChunkPos> {
         let centers = self.players.values().map(|p| p.center).collect();
-        let tickets = self.pearl_ticket_centres();
+        let tickets = (self.pearl_ticket_centres(), self.portal_ticket_centres());
         let holders = &self.holders;
         self.ticking
             .update_with_tickets(centers, tickets, distance, changed, |pos| {

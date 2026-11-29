@@ -20,7 +20,15 @@
 //! below, by a block that is not a portal block, removes it unless the shape along its axis is
 //! still complete (valid and full of portal blocks). Removing one frame block therefore
 //! removes the whole portal in the same action, block by block through the shape updates. Its
-//! random tick (piglins, M11) and entity travel (M10) do nothing.
+//! random tick (piglins, M11) does nothing.
+//!
+//! **Travel** (M12, package Q2): [`process`] times an entity's stay in a portal, [`forcer`]
+//! finds or builds the nether portal at the other end, [`end`] builds the end's arrival
+//! platform and finds end gateway exits. The application moves the entities.
+
+pub mod end;
+pub mod forcer;
+pub mod process;
 
 use plank_types::BlockPos;
 
