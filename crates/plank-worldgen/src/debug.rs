@@ -119,9 +119,13 @@ impl ChunkGenerator for DebugGenerator {
                 if state != 0 {
                     chunk.set_block(x, GRID_Y, z, state);
                     // `WorldGenRegion.setBlock` leaves a placeholder that becomes the block's
-                    // fresh block entity when the chunk is promoted.
+                    // fresh block entity when the chunk is promoted (`newBlockEntity`, which
+                    // makes none for a moving piston).
                     let at = BlockPos::new(world_x, GRID_Y, world_z);
+                    let moving_piston = blocks::block_of_state(state)
+                        .is_some_and(|block| block.name == "minecraft:moving_piston");
                     if let Some(entity) = plank_world::expected_block_entity(state)
+                        .filter(|_| !moving_piston)
                         .and_then(|kind| new_for_block(kind, state, at))
                     {
                         chunk
@@ -206,7 +210,9 @@ mod tests {
                     x: u8::try_from(x).unwrap(),
                 };
                 let entity = chunk.block_entities().get(local);
-                match plank_world::expected_block_entity(state) {
+                let moving_piston = blocks::block_of_state(state)
+                    .is_some_and(|block| block.name == "minecraft:moving_piston");
+                match plank_world::expected_block_entity(state).filter(|_| !moving_piston) {
                     Some(kind) => {
                         let entity = entity.unwrap();
                         assert_eq!(entity.kind, kind);
