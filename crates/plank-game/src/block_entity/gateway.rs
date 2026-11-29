@@ -1,5 +1,5 @@
 //! End gateways (M9b design D35; package ST, GR §1.12): the age and the beam block event every
-//! 2400 game ticks with its 40-tick cooldown (teleporting is M10).
+//! 2400 game ticks with its 40-tick cooldown (teleporting: [`crate::fire::portal`]).
 //!
 //! The server ticker (`TheEndGatewayBlockEntity.portalTick`) adds 1 to the age (`Age`, a long
 //! kept in the block entity's NBT); a gateway that is not cooling down and whose new age is a
@@ -9,12 +9,12 @@
 //! quietly on the other ticks (vanilla changes it without `setChanged`: the dirty rule of
 //! D23). The block event (`triggerEvent` 1) is sent while the gateway's block entity is there.
 //!
-//! The cooldown is transient in vanilla (never saved). End gateways have no live entry in the
-//! store, so Plank derives it from the age: 40 ticks after a beam at a positive multiple of
-//! 2400, counting down by one per tick. A gateway reloaded during those 40 ticks therefore
-//! keeps cooling down where vanilla's starts again at 0 (and a gateway whose saved age is
-//! within 40 ticks past a multiple of 2400 cools down until then), and an entity's teleport
-//! (M10) does not start one.
+//! The cooldown (`teleportCooldown`, 40 ticks) is transient, as in vanilla: the level keeps it
+//! by position ([`crate::world::WorldContext::gateway_cooldowns`], M12 Q2). It starts with the
+//! beam, with an entity entering the gateway ([`trigger_cooldown`]) and again when the beam's
+//! block event is run (`triggerEvent` sets it to 40 on the server too), and counts down by one
+//! per tick. A gateway the level has not ticked since it loaded derives it from its age: 40
+//! ticks after a beam at a positive multiple of 2400 ([`cooldown_at`]).
 
 use plank_nbt::Tag;
 use plank_types::BlockPos;
@@ -84,38 +84,65 @@ fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos, age: i64) {
     }
 }
 
-/// The ticker of end gateways (see the module documentation).
+/// The gateway's cooldown at `pos`: the level's live value stored at this `age` (a gateway
+/// placed again starts over), or derived from `age`.
+fn cooldown(world: &dyn BlockWorld, pos: BlockPos, age: i64) -> i64 {
+    match world.context_ref().gateway_cooldowns.get(&pos) {
+        Some(&(left, stored)) if stored == age => left,
+        _ => cooldown_at(age),
+    }
+}
+
+/// Stores the live cooldown of the gateway at `pos` of age `age`.
+fn store_cooldown(world: &mut dyn BlockWorld, pos: BlockPos, left: i64, age: i64) {
+    world.context().gateway_cooldowns.insert(pos, (left, age));
+}
+
+/// `isCoolingDown` of the gateway at `pos`.
+pub fn is_cooling_down(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    cooldown(world, pos, age(world, pos)) > 0
+}
+
+/// `TheEndGatewayBlockEntity.triggerCooldown`: the cooldown restarts at 40, the beam's block
+/// event (1, 0) is queued and the gateway calls `setChanged`.
+pub fn trigger_cooldown(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let age = age(world.as_dyn(), pos);
+    store_cooldown(world, pos, COOLDOWN_TIME, age);
+    let state = world.state(pos);
+    block_event(world, pos, state, EVENT_COOLDOWN, 0);
+    set_changed(world, pos, age);
+}
+
+/// The ticker of end gateways (`portalTick`, see the module documentation).
 pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     if !has_gateway(world.as_dyn(), pos) {
+        world.context().gateway_cooldowns.remove(&pos);
         return;
     }
     let old = age(world.as_dyn(), pos);
     let spawning = is_spawning(old);
-    let cooling_down = cooldown_at(old) > 0;
+    let mut left = cooldown(world.as_dyn(), pos, old);
+    let cooling_down = left > 0;
     let age = old.wrapping_add(1);
-    let mut changes = 0;
-    if !cooling_down && age % ATTENTION_INTERVAL == 0 && age > 0 {
-        // `triggerCooldown`.
-        let state = world.state(pos);
-        block_event(world, pos, state, EVENT_COOLDOWN, 0);
-        changes += 1;
+    if let Some(entity) = world.block_entity_quiet_mut(pos) {
+        entity.nbt.insert(AGE, age);
     }
-    if spawning != is_spawning(age) || cooling_down != (cooldown_at(age) > 0) {
-        changes += 1;
+    if cooling_down {
+        left -= 1;
+        store_cooldown(world, pos, left, age);
+    } else if age % ATTENTION_INTERVAL == 0 {
+        trigger_cooldown(world, pos);
+        left = COOLDOWN_TIME;
+    } else {
+        store_cooldown(world, pos, left, age);
     }
-    if changes == 0 {
-        if let Some(entity) = world.block_entity_quiet_mut(pos) {
-            entity.nbt.insert(AGE, age);
-        }
-        return;
-    }
-    for _ in 0..changes {
+    if spawning != is_spawning(age) || cooling_down != (left > 0) {
         set_changed(world, pos, age);
     }
 }
 
-/// `triggerEvent`: the beam (event 1) is sent while the gateway's block entity is there (it
-/// restarts the cooldown, which Plank derives from the age); any other event is not.
+/// `triggerEvent`: the beam (event 1) restarts the cooldown while the gateway's block entity
+/// is there and is sent; any other event is not.
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -124,7 +151,12 @@ pub fn trigger_event(
     b1: i32,
 ) -> bool {
     let _ = (state, b1);
-    b0 == EVENT_COOLDOWN && has_gateway(world.as_dyn(), pos)
+    if b0 == EVENT_COOLDOWN && has_gateway(world.as_dyn(), pos) {
+        let age = age(world.as_dyn(), pos);
+        store_cooldown(world, pos, COOLDOWN_TIME, age);
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

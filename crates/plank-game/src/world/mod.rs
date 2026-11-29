@@ -181,6 +181,11 @@ pub struct WorldContext {
     /// bone meal vegetation): [`features::NoFeatures`] until the application installs the
     /// adapter.
     pub features: std::sync::Arc<dyn features::FeaturePlacer>,
+    /// The end gateways' teleport cooldowns (M12 Q2: `TheEndGatewayBlockEntity.teleportCooldown`,
+    /// transient as in vanilla), by position, with the gateway's age when it was stored; a
+    /// gateway without a matching entry derives it from its age
+    /// ([`crate::block_entity::gateway`]).
+    pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -228,6 +233,7 @@ impl WorldContext {
             eater: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
+            gateway_cooldowns: std::collections::HashMap::new(),
         }
     }
 }

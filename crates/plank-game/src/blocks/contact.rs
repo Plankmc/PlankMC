@@ -17,6 +17,8 @@
 //! | lit campfire | living entities: `campfire` 1.0 (soul campfire 2.0) at once |
 //! | honey block | sliding down a side: the slide motion, fall distance reset, sound and event 53 one time in five each |
 //! | bubble column | precise contact only: above the column's top the motion rises (`min(1.8, vy + 0.1)`) or sinks (`max(−0.9, vy − 0.03)` with drag); inside `min(0.7, vy + 0.06)` or `max(−0.3, vy − 0.03)` and the fall distance resets |
+//! | nether portal, end portal | an entity that may use portals is marked inside (`setAsInsidePortal`, [`crate::fire::portal::process`]); the end portal only inside its slab |
+//! | end gateway | the same while the gateway is not cooling down, then its cooldown starts |
 //!
 //! `step_on`: magma hurts living entities that are not sneaking (`hot_floor` 1.0); slime slows
 //! an entity that is not sneaking and moves slowly up or down (`|vy| < 0.1`: lateral ×
@@ -45,6 +47,7 @@ use crate::entity::physics::inside::{
     is_type, play_sound, write_back,
 };
 use crate::entity::physics::movement::FallDamage;
+use crate::fire::portal::process::PortalKind;
 use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
@@ -107,8 +110,33 @@ pub fn entity_inside(
         "minecraft:bubble_column" if precise => {
             bubble_column(world, state, pos, collector.body_mut());
         }
+        // M12 Q2: the portals' `entityInside`.
+        "minecraft:nether_portal" if can_use_portal(collector.body()) => {
+            collector.body_mut().portals.push((PortalKind::Nether, pos));
+        }
+        "minecraft:end_portal" if can_use_portal(collector.body()) => {
+            collector.body_mut().portals.push((PortalKind::End, pos));
+        }
+        "minecraft:end_gateway"
+            if can_use_portal(collector.body())
+                && world.block_entity(pos).is_some()
+                && !crate::block_entity::gateway::is_cooling_down(world.as_dyn(), pos) =>
+        {
+            collector
+                .body_mut()
+                .portals
+                .push((PortalKind::Gateway, pos));
+            crate::block_entity::gateway::trigger_cooldown(world, pos);
+        }
         _ => {}
     }
+}
+
+/// `canUsePortal(false)` of the entity in the pass: alive and not a fishing bobber (Plank's
+/// entities carry no riders; the end portal's credits for a player who has not seen them are
+/// not shown, so the player travels as if they had).
+fn can_use_portal(body: &ContactBody) -> bool {
+    body.alive && !is_type(body.type_id, "minecraft:fishing_bobber")
 }
 
 /// `BaseFireBlock.entityInside`.

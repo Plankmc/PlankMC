@@ -207,6 +207,8 @@ pub struct EntityBase {
     pub custom_data: Option<Compound>,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
+    /// `portalProcess` (not saved; M12 Q2).
+    pub portal: Option<crate::fire::portal::process::PortalProcess>,
     /// `tickCount` (not saved).
     pub tick_count: i32,
     /// Set once the entity left the level.
@@ -268,6 +270,7 @@ impl EntityBase {
             tags: Vec::new(),
             custom_data: None,
             portal_cooldown: 0,
+            portal: None,
             tick_count: 0,
             removal: None,
             needs_sync: false,
@@ -458,6 +461,54 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // (`Entity.inactiveTick`, S4).
         Kind::Static | Kind::Orb | Kind::Cloud => {}
     }
+    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
+    // simulated and keep their stored portal state.
+    if !matches!(kind, Kind::Static) {
+        post_tick_portal(world, id);
+    }
+}
+
+/// `Entity.handlePortal` of a stored entity (Paper's `postTick`): the cooldown counts down
+/// and a fired portal goes to the entity outbox ([`events::EntityEvent::Portal`]).
+fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
+    use crate::fire::portal::process::{dimension_changing_delay, handle_portal};
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    if !entity.base.is_alive() || (entity.base.portal.is_none() && entity.base.portal_cooldown <= 0)
+    {
+        return;
+    }
+    let projectile = matches!(entity.kind, EntityKind::Projectile(_));
+    let can_use = can_use_portal(entity);
+    let base = &mut entity.base;
+    let delay = dimension_changing_delay(projectile);
+    if let Some(fired) = handle_portal(
+        &mut base.portal_cooldown,
+        &mut base.portal,
+        can_use,
+        0,
+        delay,
+    ) {
+        world
+            .context()
+            .events
+            .entities
+            .push(events::EntityEvent::Portal {
+                id,
+                kind: fired.kind,
+                entry: fired.entry,
+            });
+    }
+}
+
+/// `canUsePortal(false)` of a stored entity: alive (passengers are opaque, so no record
+/// rides); throwable projectiles always; fishing bobbers never.
+pub fn can_use_portal(entity: &Entity) -> bool {
+    if crate::entity::physics::inside::is_type(entity.base.type_id, "minecraft:fishing_bobber") {
+        return false;
+    }
+    entity.base.is_alive()
 }
 
 /// `Entity`'s part of the level's per-entity tick (`commonTick`): the old position and
