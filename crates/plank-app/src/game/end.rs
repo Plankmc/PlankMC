@@ -18,7 +18,7 @@
 //!   ends up equal to `previously_killed`, as vanilla's scan leaves it for a world without a
 //!   dragon.
 //!
-//! Not here (M12b): the dragon, its boss bar, crystal respawn, the exit portal's activation
+//! Not here (M11c2): the dragon, its boss bar, crystal respawn, the exit portal's activation
 //! and the gateways spawned when the dragon dies. The saved state is ready for them: the
 //! keys storage keeps (`dragon_uuid`, `respawn_stage`, ...) are never touched, and the
 //! gateway list is the list vanilla would spawn from.

@@ -8,7 +8,7 @@
 //! (`structure-blocks-<level>-<seed>.txt`, or `decoration-end-<seed>.txt` for the spikes): its
 //! block hash and six heightmaps, post-processing marks and tick counts, block entity count,
 //! `structures` compound hash and entity count. Entity details are not compared: structure
-//! mob details are M12b's, and some vanilla entities draw from unseeded randoms (shulker
+//! mob details are M11's, and some vanilla entities draw from unseeded randoms (shulker
 //! yaws). Block entity contents are not compared either: proto chunks keep template block
 //! entity tags as loaded, which vanilla prints unnormalised.
 

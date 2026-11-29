@@ -403,7 +403,7 @@ fn only_the_oracle_starts_exist_near_the_origin() {
 /// compound hash (`K`); `entities` the centre's saved entities as `(count, hash)` (`N`). Only
 /// the count is compared: the piglins, brutes and hoglins are stored from their templates as
 /// loaded, without vanilla's `finalizeSpawn` (equipment rolls, the brute's axe) or the keys
-/// their save adds, which are M12b's structure mob details.
+/// their save adds, which are structure mob details left to M11.
 struct Case {
     seed: i64,
     chunk: (i32, i32),
