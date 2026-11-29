@@ -355,9 +355,10 @@ fn perform(
     })
 }
 
-/// `performTeleport` for a target in another level than `level`: the angles are resolved
-/// against the target's own (relative angles stay relative to them), then the target changes
-/// level.
+/// `performTeleport` for a target in another level than `level`: each angle is sent as given
+/// or, when its flag is in `relatives`, as the wrapped offset from the target's own, and the
+/// flags go with the level change (a `tp` without a rotation arrives with the relative
+/// rotation flags and zero offsets, as in vanilla).
 fn move_to_level(
     exec: &mut Exec<'_>,
     target: &SelectorTarget,
@@ -369,18 +370,20 @@ fn move_to_level(
     let (current_pitch, current_yaw) = rotation_of(target);
     let (yaw, pitch) = angles;
     let yaw = if relatives & relative::Y_ROT != 0 {
-        current_yaw + wrap_degrees(yaw - current_yaw)
+        yaw - current_yaw
     } else {
-        wrap_degrees(yaw)
+        yaw
     };
     let pitch = if relatives & relative::X_ROT != 0 {
-        current_pitch + wrap_degrees(pitch - current_pitch)
+        pitch - current_pitch
     } else {
-        wrap_degrees(pitch)
+        pitch
     };
-    let angles = (yaw, clamp_pitch(pitch, current_pitch));
+    let angles = (wrap_degrees(yaw), wrap_degrees(pitch));
     match target {
-        SelectorTarget::Player(player) => change_level(exec, player.connection, level, pos, angles),
+        SelectorTarget::Player(player) => {
+            change_level(exec, player.connection, level, pos, angles, relatives)
+        }
         SelectorTarget::Entity(entity) => change_entity_level(entity.id),
     }
 }
