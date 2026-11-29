@@ -122,9 +122,14 @@ impl TicketsDocument {
     /// Merges the save's `portal` tickets, when it carries them.
     fn apply_save(&mut self, save: &LevelSave) {
         if let (Some(tickets), Some(document)) = (&save.portal_tickets, &mut self.document) {
-            document.insert("DataVersion", DATA_VERSION);
+            // Vanilla saves a `chunk_tickets` document only once its tickets changed, so a
+            // level that never held a ticket gets no file.
+            let before = document.compound("data").cloned().unwrap_or_default();
             saved_data::write_portal_tickets(document.compound_entry("data"), tickets);
-            self.saved = true;
+            if *document.compound_entry("data") != before {
+                document.insert("DataVersion", DATA_VERSION);
+                self.saved = true;
+            }
         }
     }
 
