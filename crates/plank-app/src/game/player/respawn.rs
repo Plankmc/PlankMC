@@ -49,9 +49,8 @@ use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
     self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
-    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetDefaultSpawnPosition,
-    SetEntityData, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat,
-    UpdateAttributes, game_event,
+    GameEvent, GlobalPos, PostEffects, Respawn, SetChunkCacheCenter, SetEntityData, SetExperience,
+    SetHeldSlot, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes, game_event,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -217,9 +216,8 @@ impl ServerState {
             }
             missing = true;
         }
-        // `MinecraftServer.findRespawnDimension`: the world spawn's level, which is always the
-        // overworld in Plank.
-        let level = LevelId::OVERWORLD;
+        // `MinecraftServer.findRespawnDimension`: the world spawn's level.
+        let level = self.spawn_level();
         let spawn = self.world.level_state.spawn();
         let side = radius.max(0).saturating_mul(2).saturating_add(1);
         let count = side.saturating_mul(side).max(1);
@@ -448,14 +446,7 @@ impl Player {
             data_to_keep: 0,
         });
         self.teleport_to(destination.pos, destination.yaw, destination.pitch);
-        let world_spawn = level.spawn();
-        let spawn_packet = SetDefaultSpawnPosition {
-            dimension: id("minecraft:overworld"),
-            pos: world_spawn.pos,
-            yaw: world_spawn.yaw,
-            pitch: world_spawn.pitch,
-        };
-        self.send(&spawn_packet);
+        self.send(&level.spawn_packet());
         self.send(&ChangeDifficulty {
             difficulty: VarInt(i32::from(level.difficulty().id())),
             locked: level.difficulty_locked(),

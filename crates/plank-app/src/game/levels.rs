@@ -90,6 +90,17 @@ impl ServerState {
         ids
     }
 
+    /// `MinecraftServer.findRespawnDimension`: the level the world spawn is in, or the
+    /// overworld when that level is not loaded.
+    pub(crate) fn spawn_level(&self) -> LevelId {
+        let level = self.world.level_state.spawn().level;
+        if self.has_level(level) {
+            level
+        } else {
+            LevelId::OVERWORLD
+        }
+    }
+
     /// Whether `level` is loaded.
     pub(crate) fn has_level(&self, level: LevelId) -> bool {
         self.world.level == level || self.levels.parked.contains_key(&level)

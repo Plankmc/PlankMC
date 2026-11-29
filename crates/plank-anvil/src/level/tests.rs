@@ -243,7 +243,8 @@ fn the_flat_world_reads_like_paper_sees_it() {
         SpawnPoint {
             pos: BlockPos::new(0, -60, 0),
             yaw: 0.0,
-            pitch: 0.0
+            pitch: 0.0,
+            ..Default::default()
         }
     );
     assert_eq!(info.game_time, FLAT_TIME);
@@ -286,7 +287,8 @@ fn game_time_spawn_and_difficulty_come_from_level_overrides() {
         SpawnPoint {
             pos: BlockPos::new(5, 70, 6),
             yaw: 90.0,
-            pitch: 10.0
+            pitch: 10.0,
+            ..Default::default()
         }
     );
     assert_eq!(info.difficulty, Difficulty::Hard);
@@ -1480,6 +1482,7 @@ fn game_rules_weather_difficulty_and_spawn_round_trip() {
         pos: BlockPos::new(5, 70, -3),
         yaw: 45.0,
         pitch: 10.0,
+        ..Default::default()
     };
     let mut level_save = save(10);
     level_save.game_rules = Some(vec![
@@ -1606,6 +1609,7 @@ fn a_level_save_writes_only_that_levels_paper_data() {
         pos: BlockPos::new(1, 66, 2),
         yaw: 0.0,
         pitch: 0.0,
+        ..Default::default()
     };
     let nether_save = LevelSave {
         level: LevelId::NETHER,
@@ -1648,6 +1652,62 @@ fn a_level_save_writes_only_that_levels_paper_data() {
     assert!(!level_file(&world, LevelId::END, saved_data::METADATA).exists());
     let (_, again) = world.read();
     assert_eq!(again.world_uuid_of(LevelId::NETHER), Some(nether_uuid));
+}
+
+#[test]
+fn a_world_spawn_in_the_nether_is_stored_in_that_level() {
+    let world = World::copy_of("flat");
+    let (mut documents, before) = world.read();
+    let overworld_spawn = before.spawn;
+    assert_eq!(overworld_spawn.level, LevelId::OVERWORLD);
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(3, 70, 4),
+        yaw: 90.0,
+        pitch: 5.0,
+    };
+    let mut level_save = save(10);
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+
+    // Paper's layout: the nether's own overrides hold the spawn, level.dat names the
+    // respawn dimension, and the overworld's spawn stays as it was.
+    let nether = data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::LEVEL_OVERRIDES,
+    ));
+    assert_eq!(
+        nether.compound("spawn").cloned(),
+        Some(saved_data::spawn_compound(spawn))
+    );
+    let level_data = doc(&world.paths.level_dat())
+        .compound("Data")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        level_data.string("paperSpawnDimension"),
+        Some("minecraft:the_nether")
+    );
+    let (mut documents, again) = world.read();
+    assert_eq!(again.spawn, spawn);
+
+    // Setting it in the overworld again switches back; the nether keeps its own.
+    let mut level_save = save(20);
+    level_save.spawn = Some(overworld_spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    let (_, back) = world.read();
+    assert_eq!(back.spawn, overworld_spawn);
+    let level_data = doc(&world.paths.level_dat())
+        .compound("Data")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        level_data.string("paperSpawnDimension"),
+        Some("minecraft:overworld")
+    );
 }
 
 #[test]

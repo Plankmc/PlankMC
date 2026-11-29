@@ -7,7 +7,7 @@ use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
-    Serverbound,
+    Serverbound, SetDefaultSpawnPosition,
 };
 use plank_types::Vec3;
 
@@ -391,4 +391,50 @@ fn console_give_overflow_drops_in_the_players_level() {
         in_nether.is_some_and(|n| n > 0),
         "the overflow is in the nether"
     );
+}
+
+/// `/setworldspawn` in the nether stores the spawn there: only the nether's players get the
+/// packet (Paper), joining players and the console follow it, and a player who dies
+/// respawns at it in the nether.
+#[test]
+fn a_world_spawn_in_the_nether_moves_respawns_and_joins() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    send(&mut state, 2, Serverbound::PlayerLoaded(PlayerLoaded));
+    clear(&alex);
+    clear(&bea);
+    state.console_command("execute in minecraft:the_nether run setworldspawn 40 70 40");
+    assert!(all::<SetDefaultSpawnPosition>(&alex).is_empty());
+    let packets = all::<SetDefaultSpawnPosition>(&bea);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].dimension, nether_name());
+    assert_eq!(packets[0].pos, BlockPos::new(40, 70, 40));
+    assert_eq!(state.spawn_level(), LevelId::NETHER);
+    assert_eq!(state.console_source().level, LevelId::NETHER);
+
+    // Alex dies in the overworld with no respawn point: he comes back in the nether.
+    state.console_command("gamemode survival Alex");
+    run(&mut state, &storage, &rx, 30);
+    state.console_command("kill Alex");
+    clear(&alex);
+    respawn(&mut state, 1);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let spawn: SetDefaultSpawnPosition = first(&alex).unwrap();
+    assert_eq!(spawn.dimension, nether_name());
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 40.5).abs() <= 11.0 && (pos.z - 40.5).abs() <= 11.0,
+        "{pos:?}"
+    );
+
+    // A player joining without data starts there too.
+    let cara = join(&mut state, &storage, &rx, 3, "Cara");
+    run(&mut state, &storage, &rx, 6);
+    assert_eq!(state.player_level(3), Some(LevelId::NETHER));
+    let spawn: SetDefaultSpawnPosition = first(&cara).unwrap();
+    assert_eq!(spawn.dimension, nether_name());
 }

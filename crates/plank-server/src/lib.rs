@@ -791,8 +791,7 @@ fn open_and_pregenerate(
     {
         info.spawn = SpawnPoint {
             pos,
-            yaw: 0.0,
-            pitch: 0.0,
+            ..Default::default()
         };
         storage.save_level(LevelSave {
             spawn: Some(info.spawn),

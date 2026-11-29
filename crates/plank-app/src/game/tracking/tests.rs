@@ -40,6 +40,7 @@ fn game(view_distance: u8) -> Game {
             pos: BlockPos::new(8, -60, -9),
             yaw: 0.0,
             pitch: 0.0,
+            ..Default::default()
         },
         Difficulty::Easy,
         false,

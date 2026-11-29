@@ -109,20 +109,6 @@ pub(crate) fn change_level(
     }
 }
 
-/// Fails a world spawn command whose source is outside the overworld: vanilla stores the
-/// spawn with its dimension, but Plank's world spawn only knows the overworld, and storing
-/// coordinates of another level there would send players to the wrong place. (Respawn points
-/// keep their dimension: `/spawnpoint` works in every level.)
-pub(crate) fn require_overworld_spawn(exec: &Exec<'_>) -> Result<(), CommandSyntaxError> {
-    if exec.source().level == LevelId::OVERWORLD {
-        Ok(())
-    } else {
-        Err(command_error(TextComponent::text(
-            "Spawn points outside the overworld are not supported yet",
-        )))
-    }
-}
-
 /// Moves the stored entity `id` to another level: not available yet, like [`change_level`].
 pub(crate) fn change_entity_level(_id: i32) -> Result<(), CommandSyntaxError> {
     Err(command_error(TextComponent::text(UNAVAILABLE)))

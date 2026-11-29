@@ -466,6 +466,7 @@ pub(super) fn read_spawn(spawn: &Compound, with_dimension: bool) -> Option<Spawn
         pos: BlockPos::new(x, y, z),
         yaw: wrap_degrees(yaw),
         pitch: pitch.clamp(-90.0, 90.0),
+        ..Default::default()
     })
 }
 
@@ -870,7 +871,8 @@ mod tests {
             Some(SpawnPoint {
                 pos: BlockPos::new(1, -60, 2),
                 yaw: 90.0,
-                pitch: 10.0
+                pitch: 10.0,
+                ..Default::default()
             })
         );
         // level.dat's spawn also needs a dimension.
