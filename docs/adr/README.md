@@ -5,7 +5,7 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-hexagonal-architecture.md) | Hexagonal architecture and dependency rules | Accepted |
+| [0001](0001-hexagonal-architecture.md) | Hexagonal architecture and dependency rules | Accepted, amended by 0022 |
 | [0002](0002-protocol-as-published-language.md) | The protocol crate is the published language | Accepted |
 | [0003](0003-no-ecs-in-v1.md) | No ECS framework in v1 | Accepted |
 | [0004](0004-tick-drivers-and-regions.md) | Tick drivers and the region-ready design | Accepted |
@@ -19,10 +19,11 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0012](0012-commands.md) | Commands | Accepted |
 | [0013](0013-data-probe.md) | Data probe | Accepted |
 | [0014](0014-items-and-game-domain.md) | Items and the game domain | Accepted |
-| [0015](0015-block-interaction.md) | Block interaction | Accepted, amended by 0017 and 0018 |
+| [0015](0015-block-interaction.md) | Block interaction | Accepted, amended by 0017, 0018 and 0022 |
 | [0016](0016-light-engine.md) | Light engine | Accepted |
-| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019 and 0020 |
+| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019, 0020 and 0022 |
 | [0018](0018-fluids-redstone-and-live-block-entities.md) | Fluids, redstone and live block entities | Accepted, amended by 0019 |
 | [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
 | [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 |
 | [0021](0021-projectiles-and-the-player-port.md) | Projectiles and the player port | Accepted |
+| [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted |
