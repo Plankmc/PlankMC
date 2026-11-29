@@ -29,11 +29,12 @@
 //!
 //! KNOWN differences (each pinned, so a change on either side shows):
 //!
-//! * the normal level's world spawn for seed 1234567890 is y 69 in Paper and y 71 in Plank and
-//!   the vanilla jar. The spawn search reads the spawn chunk while it is generated: vanilla's
-//!   chunk is full only once its neighbours are decorated (their tree reaches the spawn
-//!   column), and Paper's chunk system lights chunks without their neighbours, so the column
-//!   depends on which neighbours it has decorated by then ([`level_types_differential`]);
+//! * the normal level's world spawn for seed 1234567890 is y 71 in Plank and the vanilla jar,
+//!   and varies in Paper (y 69 and y 73 seen on two machines, always at x 0, z 0). The spawn
+//!   search reads the spawn chunk while it is generated: vanilla's chunk is full only once its
+//!   neighbours are decorated (their tree reaches the spawn column), and Paper's chunk system
+//!   lights chunks without their neighbours, so the column depends on which neighbours its
+//!   worker threads have decorated by then ([`level_types_differential`]);
 //! * Paper's `flat_all_dimensions` nether generates structures (a fortress next to the
 //!   portal arrival, chunks [2, 0], [2, 1] and [3, 0]); Plank's flat levels have none yet, so
 //!   arrival chunks holding nether bricks are skipped ([`nether_portal_round_trip`]);
@@ -691,6 +692,9 @@ fn death_and_respawn_from_the_nether() {
                 &mut out,
             )
             .await;
+            // A player is invulnerable until its client has loaded the new level (the
+            // `player_loaded` packet or a 60 tick timeout): past that window on both sides.
+            players[0].1.pump_for(Duration::from_secs(4)).await.unwrap();
             // /kill also kills a creative player, which is never kicked for flying.
             step(&mut rcon, "2 kill", "kill Alpha", &mut players, &mut out).await;
             // The death screen's button.
@@ -844,8 +848,8 @@ fn level_types_differential() {
             &compare::first_login(&plank).unwrap(),
         );
         let (paper_rows, plank_rows) = (first_rows(&paper), first_rows(&plank));
-        // KNOWN (module documentation): the normal level's spawn is y 69 in Paper, 71 in
-        // Plank and the jar.
+        // KNOWN (module documentation): the normal level's spawn varies in Paper; it is 71
+        // in Plank and the jar.
         let known_normal = |rows: &[String], y: i32| {
             rows == [
                 format!("position 0.5 {y} 0.5 yaw 0 pitch 0 relative 0"),
@@ -854,11 +858,12 @@ fn level_types_differential() {
                 ),
             ]
         };
-        if level_type == "minecraft:normal"
-            && known_normal(&paper_rows, 69)
-            && known_normal(&plank_rows, 71)
-        {
-            println!("KNOWN: the normal level's spawn is y 69 in Paper and y 71 in Plank");
+        let paper_y = (60..=90).find(|y| known_normal(&paper_rows, *y));
+        if level_type == "minecraft:normal" && paper_y.is_some() && known_normal(&plank_rows, 71) {
+            println!(
+                "KNOWN: the normal level's spawn is y {} in Paper and y 71 in Plank",
+                paper_y.unwrap_or_default()
+            );
         } else if paper_rows != plank_rows {
             problems.push(format!(
                 "world spawn and position: paper {paper_rows:?}, plank {plank_rows:?}"
