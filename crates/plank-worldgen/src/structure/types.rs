@@ -149,7 +149,7 @@ pub enum StructureType {
     BuriedTreasure,
     /// `minecraft:desert_pyramid`.
     DesertPyramid,
-    /// `minecraft:end_city` (deferred).
+    /// `minecraft:end_city`.
     EndCity,
     /// `minecraft:fortress` (deferred).
     Fortress,
@@ -203,9 +203,9 @@ impl StructureType {
         })
     }
 
-    /// Types layer 7 does not generate (nether and end structures).
+    /// Types layer 7 does not generate (nether structures).
     pub const fn is_deferred(self) -> bool {
-        matches!(self, Self::EndCity | Self::Fortress | Self::NetherFossil)
+        matches!(self, Self::Fortress | Self::NetherFossil)
     }
 }
 
