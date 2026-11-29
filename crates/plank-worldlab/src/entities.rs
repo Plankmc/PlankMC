@@ -2029,9 +2029,36 @@ pub fn saved_entity(chunk: ChunkCoord, entity: &Compound) -> SavedEntity {
     }
 }
 
-/// The entities saved in the entity chunks `chunks` of a world folder.
+/// Entity types left out of an end comparison: Paper spawns the dragon (and its fight's
+/// crystals) while Plank has no dragon until the mob work, so the two never match.
+pub const END_FIGHT_ENTITIES: [&str; 2] = ["minecraft:ender_dragon", "minecraft:end_crystal"];
+
+/// Whether `id` is left out of the entity comparison of `dimension`: the dragon and the end
+/// crystals in the end only.
+pub fn excluded_entity(dimension: &str, id: &str) -> bool {
+    dimension == crate::settings::END && END_FIGHT_ENTITIES.contains(&id)
+}
+
+/// The entities saved in the entity chunks `chunks` of a world folder (the overworld's).
 pub fn read_entities(world: &Path, chunks: &[ChunkCoord]) -> Result<Vec<SavedEntity>> {
-    let dir = world.join(OVERWORLD_ENTITIES);
+    read_entities_in(world, crate::settings::OVERWORLD, chunks)
+}
+
+/// The entities saved in the entity chunks `chunks` of `dimension` in a world folder, without
+/// the ones [`excluded_entity`] names.
+pub fn read_entities_in(
+    world: &Path,
+    dimension: &str,
+    chunks: &[ChunkCoord],
+) -> Result<Vec<SavedEntity>> {
+    let (namespace, path) = dimension
+        .split_once(':')
+        .unwrap_or(("minecraft", dimension));
+    let dir = world
+        .join("dimensions")
+        .join(namespace)
+        .join(path)
+        .join("entities");
     let mut entities = Vec::new();
     if !dir.is_dir() {
         return Ok(entities);
@@ -2048,7 +2075,10 @@ pub fn read_entities(world: &Path, chunks: &[ChunkCoord]) -> Result<Vec<SavedEnt
                 continue;
             }
             for entity in plank_testkit::tick_cases::saved_entities(&record) {
-                entities.push(saved_entity(chunk, entity));
+                let saved = saved_entity(chunk, entity);
+                if !excluded_entity(dimension, &saved.id) {
+                    entities.push(saved);
+                }
             }
         }
     }
@@ -3373,6 +3403,17 @@ trigger setblock 4 -56 7 minecraft:redstone_block
         .unwrap();
         assert_eq!(block_changes(cb::BLOCK_UPDATE, &body), [([7, -57, 4], 42)]);
         assert!(block_changes(cb::SET_HEALTH, &body).is_empty());
+    }
+
+    #[test]
+    fn the_end_comparison_leaves_out_the_fight_entities() {
+        use crate::settings::{END, NETHER, OVERWORLD};
+        for id in END_FIGHT_ENTITIES {
+            assert!(excluded_entity(END, id), "{id}");
+            assert!(!excluded_entity(OVERWORLD, id), "{id}");
+            assert!(!excluded_entity(NETHER, id), "{id}");
+        }
+        assert!(!excluded_entity(END, "minecraft:item"));
     }
 
     #[test]

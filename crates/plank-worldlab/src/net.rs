@@ -203,7 +203,7 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
     spec.level_type
         .server_property()
         .clone_into(&mut config.level_type);
-    if spec.level_type == LevelType::Normal {
+    if spec.level_type.is_noise() {
         // Noise chunks take long to generate and the server generates on its tick thread;
         // pregenerating the view square at startup keeps the capture client from timing out.
         config.pregen_radius = u32::from(distance);
@@ -220,7 +220,7 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
             game_mode: GameMode::Survival,
             white_list: false,
             // Same as Paper: the client hovers above noise terrain.
-            allow_flight: spec.level_type == LevelType::Normal,
+            allow_flight: spec.level_type.is_noise(),
             ..ServerSettings::default()
         },
         config,
@@ -486,7 +486,15 @@ pub(crate) fn overworld() -> Result<&'static DimensionType> {
 /// Feet Y of the visited positions (see module docs).
 pub(crate) fn feet_y(spec: &WorldSpec) -> Result<i32> {
     match spec.level_type {
-        LevelType::Normal => Ok(NORMAL_FEET_Y),
+        LevelType::Normal
+        | LevelType::Amplified
+        | LevelType::LargeBiomes
+        | LevelType::SingleBiome => Ok(NORMAL_FEET_Y),
+        LevelType::Debug | LevelType::FlatAll => {
+            bail!(
+                "compare-net supports the flat and noise level types, not the debug or flat-all ones"
+            )
+        }
         LevelType::Flat => {
             let generator = match spec.generator_settings.as_deref() {
                 None => FlatGenerator::classic(),

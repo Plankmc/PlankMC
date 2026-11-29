@@ -64,6 +64,7 @@ fn relight_noise_interior_matches_paper() {
     };
     let generated = paper::paper_gen(&PaperGenOptions {
         world: square.clone(),
+        dimension: plank_worldlab::settings::OVERWORLD.to_owned(),
         paper: PaperOptions::default(),
         pregen: PregenStrategy::Auto,
         out: out.join("paper"),

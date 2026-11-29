@@ -28,6 +28,7 @@ fn options(tag: &str, radius: u32) -> RunOptions {
     let out: PathBuf =
         std::env::temp_dir().join(format!("worldlab-run-{tag}-{}-{nanos}", std::process::id()));
     RunOptions {
+        dimension: plank_worldlab::settings::OVERWORLD.to_owned(),
         world: WorldSpec {
             level_type: LevelType::Flat,
             seed: DEFAULT_SEED,

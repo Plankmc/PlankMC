@@ -232,7 +232,7 @@ mod tests {
     use super::*;
     use crate::model::ChunkCoord;
     use crate::plank_source::generate_in_process;
-    use crate::settings::LevelType;
+    use crate::settings::{LevelType, OVERWORLD};
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir =
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let dir = temp_dir("round-trip");
-        let mut world = generate_in_process(&spec()).unwrap();
+        let mut world = generate_in_process(&spec(), OVERWORLD).unwrap();
         world.skipped.push(SkippedChunk {
             pos: ChunkCoord::new(9, 9),
             reason: "test".to_owned(),
@@ -282,10 +282,13 @@ mod tests {
         assert_eq!(read_back.source.details["generated_as"], "plank_in_process");
         assert_eq!(read_back.source.label, world.source.label);
         // Writing again over the same directory replaces the dump.
-        let single = generate_in_process(&WorldSpec {
-            radius: 0,
-            ..spec()
-        })
+        let single = generate_in_process(
+            &WorldSpec {
+                radius: 0,
+                ..spec()
+            },
+            OVERWORLD,
+        )
         .unwrap();
         write(&single, None, &dir).unwrap();
         let (again, again_spec) = read(&dir).unwrap();
@@ -297,7 +300,7 @@ mod tests {
     #[test]
     fn rejects_inconsistent_dumps() {
         let dir = temp_dir("bad");
-        let world = generate_in_process(&spec()).unwrap();
+        let world = generate_in_process(&spec(), OVERWORLD).unwrap();
         write(&world, Some(&spec()), &dir).unwrap();
         let manifest_path = dir.join(MANIFEST);
         let text = std::fs::read_to_string(&manifest_path).unwrap();
@@ -325,10 +328,13 @@ mod tests {
     fn rejects_malformed_chunks() {
         type Mutation = fn(&mut NormalizedChunk);
         let dir = temp_dir("malformed");
-        let world = generate_in_process(&WorldSpec {
-            radius: 0,
-            ..spec()
-        })
+        let world = generate_in_process(
+            &WorldSpec {
+                radius: 0,
+                ..spec()
+            },
+            OVERWORLD,
+        )
         .unwrap();
         let good = world.chunks.values().next().unwrap().clone();
         let cases: [(&str, Mutation); 8] = [

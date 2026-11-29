@@ -627,7 +627,19 @@ cargo run --release -p plank-worldlab -- plank-gen --anvil --radius 32 --out tar
 cargo run --release -p plank-worldlab -- paper-gen --radius 32 --out target/paper-r32
 cargo run --release -p plank-worldlab -- compare-disk --paper target/paper-r32/world --plank-inprocess --radius 32
 cargo run --release -p plank-worldlab -- paper-cleanup                           # leftovers
+cargo run --release -p plank-worldlab -- run --type normal --radius 2 --plank-anvil --skip-net --dimension the_nether
 ```
+
+**Other dimensions and level types.** `--dimension overworld|the_nether|the_end` (on `run`,
+`paper-gen`, `plank-gen` and `compare-disk`) picks the level that is generated and compared.
+Paper pregenerates a level other than the overworld through `execute in <dimension> run
+forceload` (Chunky is only driven for the overworld); with `--plank-anvil` the server creates
+the world and the lab then pregenerates the level from the stems the world stores, because the
+server itself only pregenerates the overworld. Outside the overworld `compare-net` is skipped.
+`--type` also takes `amplified`, `large-biomes`, `single-biome`, `debug` and `flat-all`; every
+type but `debug` and `flat-all` compares statistically like `normal`, the debug world
+compares exactly. The entity comparison of the end leaves out the ender dragon and end
+crystals (`entities::excluded_entity`), because Paper spawns a dragon and Plank does not yet.
 
 Reports go to `target/worldlab/<YYYYMMDD-HHMMSS>/` (or `--out` / `--report`): `report.md`,
 `report.json` and `report.html` (with a chunk map per comparison), next to Paper's copied world
@@ -808,6 +820,7 @@ copied from the fixtures:
 | A2 (inside A) | `differential_worlds.rs` | `inspect::rewrite_full_chunks` re-encodes every FULL chunk of S with Plank's codec; a throwaway Paper serving the rewritten world sends what it sent for S, and logs no read error |
 | B `plank_world_opens_in_paper` | `differential_save.rs` | A world created, pregenerated and played by Plank opens in a throwaway Paper started with adversarial properties (`level-seed=999`, `level-type=minecraft:normal`): no regeneration, import or read errors, the stored seed, the player's position and game mode, and chunks equal to Plank's |
 | B-vanilla `vanilla_layout_import_opens_in_paper` | `differential_save.rs` | A vanilla-layout world imported by Plank opens in Paper without a second import; root files stay byte-identical |
+| Dimensions `differential_dimensions` | `differential_dimensions.rs` | Paper runs with the nether and the end enabled (`PaperProps::with_dimensions`, this suite only), on `flat_all_dimensions` for the movement tests. Saved nether and end players join (login, position, spawn, chunks); `/execute in` and cross-level `/tp` (packets and console answers); death in the nether and the end and the respawn; a bed used in the nether and the end (explosion centre and radius, the bed's blocks); the level types normal, amplified, large_biomes, single_biome_surface, flat_all_dimensions and debug (login flags, spawn, first position; the debug world's chunks exactly). The nether and end portal tests are `#[ignore]`d stubs until portal travel lands |
 | Interop | `differential_interop.rs` | LZ4 records written by Plank decode with lz4-java (also RAW blocks); on Linux, `session.lock` conflicts with a Java process holding it, both ways |
 
 ### Determinism

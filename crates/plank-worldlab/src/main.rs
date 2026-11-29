@@ -39,7 +39,7 @@ use plank_worldlab::settings::{
     WorldSpec,
 };
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
-use plank_worldlab::util::{self, parse_chunk_coord, parse_column};
+use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
 use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run, stats};
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
@@ -205,6 +205,10 @@ struct PaperGenArgs {
     /// Pregeneration strategy.
     #[arg(long, value_enum, default_value_t = PregenStrategy::Auto)]
     pregen: PregenStrategy,
+    /// Dimension to pregenerate: `overworld`, `the_nether` or `the_end` (the others go through
+    /// `execute in <dimension> run forceload`).
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
+    dimension: String,
     /// Output directory (receives `world/` and `worldlab-paper.json`).
     #[arg(long)]
     out: PathBuf,
@@ -214,6 +218,9 @@ struct PaperGenArgs {
 struct PlankGenArgs {
     #[command(flatten)]
     world: WorldArgs,
+    /// Dimension to generate: `overworld`, `the_nether` or `the_end`.
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
+    dimension: String,
     /// Output directory of the normalized dump (with `--anvil`: holds the world folder).
     #[arg(long)]
     out: PathBuf,
@@ -245,7 +252,7 @@ struct CompareDiskArgs {
     #[command(flatten)]
     world: WorldArgs,
     /// Dimension to compare.
-    #[arg(long, default_value = OVERWORLD)]
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
     dimension: String,
     #[command(flatten)]
     diff: DiffArgs,
@@ -271,7 +278,7 @@ struct CompareStatsArgs {
     #[command(flatten)]
     world: WorldArgs,
     /// Dimension to compare.
-    #[arg(long, default_value = OVERWORLD)]
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
     dimension: String,
     /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
@@ -312,10 +319,14 @@ struct RunArgs {
     /// Skip paper-gen, plank-gen and compare-disk.
     #[arg(long)]
     skip_disk: bool,
-    /// Compare Paper's world with the Anvil world the real Plank server writes (classic flat
-    /// only) instead of Plank's in-process generator.
+    /// Compare Paper's world with the Anvil world the real Plank server writes instead of
+    /// Plank's in-process generator.
     #[arg(long)]
     plank_anvil: bool,
+    /// Dimension to generate and compare: `overworld`, `the_nether` or `the_end`. Outside the
+    /// overworld compare-net is skipped.
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
+    dimension: String,
     /// With `--plank-anvil`: run the server with `[light] write-trusted` off (the default is
     /// on, D36), so its light is saved untrusted and reads as unknown; with the default it is
     /// saved in Starlight form and compared.
@@ -351,7 +362,7 @@ struct RelightDiskArgs {
     #[arg(long, value_enum, default_value_t = RelightOrder::Load)]
     order: RelightOrder,
     /// Dimension to relight.
-    #[arg(long, default_value = OVERWORLD)]
+    #[arg(long, default_value = OVERWORLD, value_parser = parse_dimension_arg)]
     dimension: String,
     #[command(flatten)]
     diff: DiffArgs,
@@ -435,6 +446,7 @@ fn finish(report: &RunReport, dir: &Path) -> Result<ExitCode> {
 fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
     let outcome = paper::paper_gen(&PaperGenOptions {
         world: args.world.spec(),
+        dimension: args.dimension,
         paper: args.paper.options(),
         pregen: args.pregen,
         out: args.out,
@@ -450,12 +462,16 @@ fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
 
 fn plank_gen(args: &PlankGenArgs) -> Result<ExitCode> {
     if args.anvil {
-        let world =
-            plank_source::plank_server_gen(&args.world.spec(), &args.out, !args.no_write_trusted)?;
+        let world = plank_source::plank_server_gen(
+            &args.world.spec(),
+            &args.dimension,
+            &args.out,
+            !args.no_write_trusted,
+        )?;
         println!("Plank Anvil world: {}", world.display());
         return Ok(ExitCode::SUCCESS);
     }
-    let world = plank_source::plank_gen(&args.world.spec(), &args.out)?;
+    let world = plank_source::plank_gen(&args.world.spec(), &args.dimension, &args.out)?;
     println!(
         "Plank dump: {} ({} chunks)",
         args.out.display(),
@@ -549,6 +565,7 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = RunOptions {
         world,
+        dimension: args.dimension,
         paper: args.paper.options(),
         pregen: args.pregen,
         diff: args.diff.options(),

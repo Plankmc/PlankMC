@@ -655,9 +655,13 @@ pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
         out.join("world").display()
     );
     let mut strategy = options.pregen;
+    if options.dimension != crate::settings::OVERWORLD {
+        strategy = PregenStrategy::Forceload;
+    }
     let with_chunky = strategy != PregenStrategy::Forceload;
     println!(
-        "[paper-gen] {} seed {} radius {} around chunk {} ({} chunks), pregen {strategy:?}",
+        "[paper-gen] {} {} seed {} radius {} around chunk {} ({} chunks), pregen {strategy:?}",
+        options.dimension,
         world.level_type.server_property(),
         world.seed,
         world.radius,
@@ -685,7 +689,7 @@ pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
     }
 
     let scratch = out.join(".scratch");
-    let generated = pregen::pregenerate(&container, world, strategy, &scratch);
+    let generated = pregen::pregenerate(&container, world, &options.dimension, strategy, &scratch);
     fs::remove_dir_all(&scratch).ok();
     let pregen = generated?;
     println!(
@@ -1079,7 +1083,7 @@ fn create_args(
         env.push(("GENERATOR_SETTINGS", settings.clone()));
     }
     // The capture client hovers above noise terrain; without this Paper kicks it for flying.
-    if world.level_type == crate::settings::LevelType::Normal {
+    if world.level_type.is_noise() {
         env.push(("ALLOW_FLIGHT", "TRUE".to_owned()));
     }
     env.extend([
