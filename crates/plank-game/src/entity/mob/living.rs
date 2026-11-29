@@ -1,20 +1,31 @@
 //! Living for stored mobs (M11a design §3.2, MB): the [`crate::living::LivingCtx`] of a mob
 //! record and the mob as a damage victim.
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: MB fills the bodies and drops this allow"
-)]
+//!
+//! The living state leaves the record while a living rule runs on it ([`with_living`]) and
+//! goes back after. [`EntityBase`] is the single source of truth for the fire ticks, the air,
+//! the frozen ticks, the temporary invulnerability and the fall distance (design §3.1 rule
+//! 5): they are copied into the state before the rule and back after it.
+//!
+//! The rules' outbox is translated into the entity outbox: entity events, sounds (at the mob,
+//! in its category; none for a silent mob), the motion sync (`hurtMarked`) and the synched
+//! health. Events with no entity-outbox form for a mob (the `damage_event` packet, combat and
+//! player-only events) are dropped here; the tracker sends the health and the motion.
 
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::Vec3;
+
+use super::spawn::SoundKind;
+use super::{Mob, MobCtx, dimensions};
+use crate::entity::events::EntityEvent;
+use crate::entity::players::NoPlayers;
+use crate::entity::{EntityBase, EntityKind, EntityRef};
 use crate::living::damage::{DamageSource, HurtOutcome};
-use crate::living::{LivingCtx, LivingState};
+use crate::living::{
+    Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState, SourceEntity,
+    default_source_entity, empty_stack,
+};
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
 /// The [`LivingCtx`] of the stored mob `id`: its real type, not a player, its equipment from
@@ -25,26 +36,438 @@ pub struct StoredMobLiving<'w> {
     /// The mob's entity id.
     pub id: i32,
     /// The living rules' outbox, translated into entity events afterwards.
-    pub events: crate::living::LivingEvents,
+    pub events: LivingEvents,
+}
+
+impl StoredMobLiving<'_> {
+    fn base(&self) -> Option<&EntityBase> {
+        self.world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .map(|e| &e.base)
+    }
+
+    fn base_mut(&mut self) -> Option<&mut EntityBase> {
+        let id = self.id;
+        self.world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|e| &mut e.base)
+    }
+
+    fn mob(&self) -> Option<&Mob> {
+        match self
+            .world
+            .context_ref()
+            .entities
+            .get(self.id)
+            .map(|e| &e.kind)
+        {
+            Some(EntityKind::Mob(mob)) => Some(mob),
+            _ => None,
+        }
+    }
+}
+
+impl LivingCtx for StoredMobLiving<'_> {
+    fn entity_id(&self) -> i32 {
+        self.id
+    }
+
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        &mut *self.world
+    }
+
+    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+        match self.mob() {
+            Some(mob) => mob.mob.equipment.get(slot),
+            None => empty_stack(),
+        }
+    }
+
+    fn abilities(&self) -> Abilities {
+        Abilities::default()
+    }
+
+    fn events(&mut self) -> &mut LivingEvents {
+        &mut self.events
+    }
+
+    fn entity_type(&self) -> &'static str {
+        self.base()
+            .and_then(|base| crate::entity::types::type_name(base.type_id))
+            .unwrap_or("")
+    }
+
+    fn is_player(&self) -> bool {
+        false
+    }
+
+    fn position(&self) -> Vec3 {
+        self.base().map_or(Vec3::ZERO, |base| base.pos)
+    }
+
+    fn yaw(&self) -> f32 {
+        self.base().map_or(0.0, |base| base.yaw)
+    }
+
+    fn motion(&self) -> Vec3 {
+        self.base().map_or(Vec3::ZERO, |base| base.motion)
+    }
+
+    fn set_motion(&mut self, motion: Vec3) {
+        if let Some(base) = self.base_mut() {
+            base.motion = motion;
+        }
+    }
+
+    fn on_ground(&self) -> bool {
+        self.base().is_some_and(|base| base.on_ground)
+    }
+
+    fn in_water(&self) -> bool {
+        self.base().is_some_and(|base| base.physics.in_water)
+    }
+
+    fn invulnerable(&self) -> bool {
+        self.base().is_some_and(|base| base.invulnerable)
+    }
+
+    fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
+        let id = self.id;
+        if let Some(EntityKind::Mob(mob)) = self
+            .world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|e| &mut e.kind)
+        {
+            mob.mob.equipment.set(slot, stack);
+        }
+    }
+
+    fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
+        default_source_entity(self.world, entity)
+    }
+
+    fn uuid(&self) -> u128 {
+        self.base().map_or(0, |base| base.uuid)
+    }
+
+    fn pitch(&self) -> f32 {
+        self.base().map_or(0.0, |base| base.pitch)
+    }
+
+    fn eye_position(&self) -> Vec3 {
+        let (Some(base), Some(mob)) = (self.base(), self.mob()) else {
+            return Vec3::ZERO;
+        };
+        let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
+    }
+}
+
+/// Runs `f` on the living state of the stored mob `id` with its [`LivingCtx`] (rule 5's
+/// mirror around it), then puts the state back (unless the record left the store) and returns
+/// what `f` returned with the rules' events, untranslated.
+fn run_living<R>(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    f: impl FnOnce(&mut LivingState, &mut dyn LivingCtx) -> R,
+) -> Option<(R, Vec<LivingEvent>)> {
+    let entity = world.context().entities.get_mut(id)?;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return None;
+    };
+    let mut state = std::mem::take(&mut mob.living);
+    let base = &entity.base;
+    state.fire_ticks = base.remaining_fire_ticks;
+    state.air = base.air;
+    state.ticks_frozen = base.ticks_frozen;
+    state.invulnerable_time = base.invulnerable_time;
+    state.fall_distance = base.fall_distance;
+    let mut ctx = StoredMobLiving {
+        world: &mut *world,
+        id,
+        events: LivingEvents::new(),
+    };
+    let result = f(&mut state, &mut ctx);
+    let events = ctx.events.take();
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let base = &mut entity.base;
+        base.remaining_fire_ticks = state.fire_ticks;
+        base.air = state.air;
+        base.ticks_frozen = state.ticks_frozen;
+        base.invulnerable_time = state.invulnerable_time;
+        base.fall_distance = state.fall_distance;
+        if let EntityKind::Mob(mob) = &mut entity.kind {
+            mob.living = state;
+        }
+    }
+    Some((result, events))
+}
+
+/// Runs `f` on the living state of the stored mob `id` with its [`LivingCtx`]; `None` when
+/// there is no such mob. The rules' events go to the entity outbox (see the module
+/// documentation).
+pub fn with_living<R>(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    f: impl FnOnce(&mut LivingState, &mut dyn LivingCtx) -> R,
+) -> Option<R> {
+    let (result, events) = run_living(world, id, f)?;
+    dispatch(world, id, events, false);
+    Some(result)
 }
 
 /// `hurtServer` of the stored mob `id`: the damage pipeline over its living state, then the
-/// mob's part (design §3.2). A missing or non-mob record refuses.
+/// mob's part (design §3.2, research M2.5): `noActionTime = 0` (once past the invulnerability
+/// and death gates), the attacker memories (`lastHurtByMob` with its stamp, unless the source
+/// is `#no_anger`; `lastHurtByPlayer` for 100 ticks), the species' hurt sound with the
+/// ambient timer reset, [`super::kinds::on_hurt`], and on a death
+/// [`super::death::die`]. A missing or non-mob record refuses.
 pub fn hurt_stored(
     world: &mut dyn BlockWorld,
     id: i32,
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
-    HurtOutcome::default()
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return HurtOutcome::default();
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return HurtOutcome::default();
+    };
+    let bypasses = source.is_tagged("minecraft:bypasses_invulnerability");
+    if entity.base.is_alive()
+        && !mob.living.is_dead_or_dying()
+        && (!entity.base.invulnerable || bypasses)
+    {
+        mob.mob.body.no_action_time = 0;
+    }
+    let Some((outcome, events)) = run_living(world, id, |state, ctx| {
+        crate::living::damage::hurt(state, ctx, source, amount)
+    }) else {
+        return HurtOutcome::default();
+    };
+    if outcome.hurt || outcome.blocked > 0.0 {
+        remember_attackers(world, id, source);
+    }
+    dispatch(world, id, events, true);
+    let mut players = NoPlayers;
+    let alive = world.context_ref().entities.get(id).is_some();
+    if alive {
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        super::kinds::on_hurt(&mut cx, source, &outcome);
+    }
+    if outcome.died {
+        super::death::die(world, id, source);
+    }
+    outcome
 }
 
-/// Runs `f` on the living state of the stored mob `id` with its [`LivingCtx`]; `None` when
-/// there is no such mob.
-pub fn with_living<R>(
+/// `resolveMobResponsibleForDamage` and `resolvePlayerResponsibleForDamage`: a living
+/// causing entity becomes `lastHurtByMob` (with the `tickCount` stamp) unless the source is
+/// `#no_anger` (or a wind charge against `#no_anger_from_wind_charge`); a player also becomes
+/// `lastHurtByPlayer` for 100 ticks. The domain does not know a player's UUID here: it is
+/// stored as 0 with the player's entity id, and the holder of the player port may fill it.
+fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let Some(causing) = source.causing else {
+        return;
+    };
+    let living = match causing {
+        EntityRef::Player(player) => world.players().iter().any(|p| p.entity_id == player),
+        EntityRef::Stored(other) => world
+            .context_ref()
+            .entities
+            .get(other)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Mob(_))),
+    };
+    if !living {
+        return;
+    }
+    let wind_immune = source.kind == "minecraft:wind_charge"
+        && entity_type_tagged(type_of(world, id), "minecraft:no_anger_from_wind_charge");
+    let no_anger = source.is_tagged("minecraft:no_anger") || wind_immune;
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let stamp = entity.base.tick_count;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if !no_anger {
+        mob.mob.last_hurt_by_mob = Some((causing, stamp));
+        mob.mob.last_hurt_by_mob_stamp = stamp;
+    }
+    if let EntityRef::Player(player) = causing {
+        mob.mob.last_hurt_by_player = Some((0, player, LAST_HURT_BY_PLAYER_MEMORY));
+    }
+}
+
+/// `setLastHurtByPlayer(player, 100)`: the memory time.
+pub const LAST_HURT_BY_PLAYER_MEMORY: i32 = 100;
+
+/// Whether the entity type `type_id` is in the entity type tag `tag`.
+fn entity_type_tagged(type_id: i32, tag: &str) -> bool {
+    let (Some(tag), Ok(id)) = (
+        plank_data::tags::registry_tag("minecraft:entity_type", tag),
+        u32::try_from(type_id),
+    ) else {
+        return false;
+    };
+    tag.contains(id)
+}
+
+fn type_of(world: &dyn BlockWorld, id: i32) -> i32 {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(-1, |e| e.base.type_id)
+}
+
+/// Translates the rules' events of the mob `id` into the entity outbox (see the module
+/// documentation). With `hurt`, the pipeline's generic hurt sound is the mob's own: its
+/// species sound and volume, a baby's pitch half a tone up, the ambient timer reset.
+fn dispatch(world: &mut dyn BlockWorld, id: i32, events: Vec<LivingEvent>, hurt: bool) {
+    let generic_hurt = sound_id("minecraft:entity.generic.hurt");
+    for event in events {
+        let Some(out) = apply_event(
+            world,
+            id,
+            &event,
+            hurt && generic_hurt.is_some(),
+            generic_hurt,
+        ) else {
+            continue;
+        };
+        world.context().events.entities.push(out);
+    }
+}
+
+/// One rule event of the mob `id`: its change to the record, and the outbox event it becomes.
+fn apply_event(
     world: &mut dyn BlockWorld,
     id: i32,
-    f: impl FnOnce(&mut LivingState, &mut dyn LivingCtx) -> R,
-) -> Option<R> {
-    None
+    event: &LivingEvent,
+    hurt: bool,
+    generic_hurt: Option<u32>,
+) -> Option<EntityEvent> {
+    let entity = world.context().entities.get_mut(id)?;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return None;
+    };
+    let (pos, silent, category) = (entity.base.pos, entity.base.silent, mob.sound_source());
+    let type_id = entity.base.type_id;
+    let (sound, volume, pitch) = match *event {
+        LivingEvent::HealthChanged | LivingEvent::HealthSync => {
+            if let Some(slot) = crate::entity::data::index(type_id, "DATA_HEALTH_ID") {
+                entity.base.data.set(
+                    slot,
+                    crate::entity::data::DataValue::Float(mob.living.health),
+                );
+            }
+            return None;
+        }
+        LivingEvent::EntityEvent(event) | LivingEvent::OwnEntityEvent(event) => {
+            return Some(EntityEvent::EntityEvent { id, event });
+        }
+        LivingEvent::MotionChanged | LivingEvent::MotionToTrackers(_) => {
+            entity.base.sync_velocity = true;
+            return None;
+        }
+        LivingEvent::Sound {
+            sound,
+            volume,
+            pitch,
+            ..
+        } if hurt && Some(sound) == generic_hurt => {
+            let interval = if mob.species.is_ageable() { 120 } else { 80 };
+            mob.mob.body.ambient_sound_time = -interval;
+            let own = species_sound(mob, type_id, SoundKind::Hurt)?;
+            let _ = volume;
+            let pitch = if mob.is_baby() { pitch + 0.5 } else { pitch };
+            (own, sound_volume(type_id), pitch)
+        }
+        LivingEvent::Sound {
+            sound,
+            volume,
+            pitch,
+            ..
+        }
+        | LivingEvent::SourcedSound {
+            sound,
+            volume,
+            pitch,
+            ..
+        }
+        | LivingEvent::OthersSound {
+            sound,
+            volume,
+            pitch,
+            ..
+        } => (sound, volume, pitch),
+        _ => return None,
+    };
+    (!silent).then_some(EntityEvent::Sound {
+        sound,
+        source: category,
+        pos,
+        volume,
+        pitch,
+        except: None,
+    })
+}
+
+/// `minecraft:sound_event` id of `name`.
+fn sound_id(name: &str) -> Option<u32> {
+    plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+/// The mob's ambient, hurt or death sound: the species' own set
+/// ([`super::kinds::sounds`]), else the type's probed sounds, else `LivingEntity`'s defaults
+/// (no ambient sound, the generic hurt and death sounds).
+pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
+    let set = super::kinds::sounds(mob, type_id);
+    let own = match kind {
+        SoundKind::Ambient => set.ambient,
+        SoundKind::Hurt => set.hurt,
+        SoundKind::Death => set.death,
+    };
+    own.or_else(|| {
+        let probed = plank_data::mob_data::mob_sounds(u16::try_from(type_id).ok()?)?;
+        let name = match kind {
+            SoundKind::Ambient => probed.ambient,
+            SoundKind::Hurt => probed.hurt,
+            SoundKind::Death => probed.death,
+        }?;
+        sound_id(name)
+    })
+    .or_else(|| match kind {
+        SoundKind::Ambient => None,
+        SoundKind::Hurt => sound_id("minecraft:entity.generic.hurt"),
+        SoundKind::Death => sound_id("minecraft:entity.generic.death"),
+    })
+}
+
+/// `getSoundVolume`: 0.4 for the cow, 1 otherwise.
+pub fn sound_volume(type_id: i32) -> f32 {
+    if crate::entity::types::type_name(type_id) == Some("minecraft:cow") {
+        0.4
+    } else {
+        1.0
+    }
+}
+
+/// `getVoicePitch` from the entity random: `(a − b) × 0.2 + 1`, a baby `+ 1.5`.
+pub fn voice_pitch(random: &mut JavaRandom, baby: bool) -> f32 {
+    let spread = (random.next_float() - random.next_float()) * 0.2;
+    if baby { spread + 1.5 } else { spread + 1.0 }
 }

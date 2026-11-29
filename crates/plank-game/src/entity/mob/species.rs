@@ -1,19 +1,21 @@
 //! The species of a mob and their own fields (M11a design §3.1, MB): data and codec only,
 //! the behaviour lives in [`super::kinds`].
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: MB fills the bodies and drops this allow"
-)]
+//!
+//! Keys (`addAdditionalSaveData`, research M2.1), written after the `Mob`, `AgeableMob` and
+//! `Animal` keys:
+//!
+//! * zombie and husk: `IsBaby`, `CanBreakDoors`, the drowning tracker
+//!   (`DrownedConversionTime`, `InWaterTime`), Paper's `Paper.ShouldBurnInDay`;
+//! * skeleton: the freezing tracker (`StrayConversionTime`, `FreezingTime`), Paper's
+//!   `Paper.ShouldBurnInDay`;
+//! * cow: `variant`, `sound_variant`;
+//! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
+//! * armadillo: `state`, `scute_time`.
+//!
+//! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
+//! not know keeps the current variant, as vanilla's lookup does.
 
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 
 /// The species of a mob, with the fields of its subclasses.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -36,34 +38,378 @@ pub enum Species {
 }
 
 impl Species {
-    /// The species of `minecraft:entity_type` id `type_id`, with fresh fields.
+    /// The species of `minecraft:entity_type` id `type_id`, with fresh fields (the
+    /// constructor's random fields are drawn by [`super::spawn::create`]).
     pub fn for_type(type_id: i32) -> Self {
-        Self::Generic
+        match crate::entity::types::type_name(type_id) {
+            Some("minecraft:zombie") => Self::Zombie(ZombieData::default()),
+            Some("minecraft:husk") => Self::Husk(ZombieData::default()),
+            Some("minecraft:skeleton") => Self::Skeleton(SkeletonData::default()),
+            Some("minecraft:cow") => Self::Cow(CowData::default()),
+            Some("minecraft:chicken") => Self::Chicken(ChickenData::default()),
+            Some("minecraft:armadillo") => Self::Armadillo(ArmadilloData::default()),
+            _ => Self::Generic,
+        }
     }
 
-    /// Reads the species keys of `nbt` into this species.
-    pub fn load(&mut self, nbt: &Compound) {}
+    /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
+    pub const fn is_ageable(&self) -> bool {
+        matches!(self, Self::Cow(_) | Self::Chicken(_) | Self::Armadillo(_))
+    }
 
-    /// Writes the species keys into `out`, in vanilla's order.
-    pub fn save(&self, out: &mut Compound) {}
+    /// Whether the species is a `Monster`.
+    pub const fn is_monster(&self) -> bool {
+        matches!(self, Self::Zombie(_) | Self::Husk(_) | Self::Skeleton(_))
+    }
+
+    /// The zombie fields of a zombie or a husk.
+    pub const fn zombie(&self) -> Option<&ZombieData> {
+        match self {
+            Self::Zombie(data) | Self::Husk(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The zombie fields of a zombie or a husk, mutable.
+    pub const fn zombie_mut(&mut self) -> Option<&mut ZombieData> {
+        match self {
+            Self::Zombie(data) | Self::Husk(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
+    pub fn load(&mut self, nbt: &Compound) {
+        match self {
+            Self::Generic => {}
+            Self::Zombie(data) | Self::Husk(data) => {
+                data.baby = nbt.boolean("IsBaby").unwrap_or(false);
+                data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
+                data.drowning
+                    .load(nbt, "InWaterTime", "DrownedConversionTime");
+                data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
+            }
+            Self::Skeleton(data) => {
+                data.freezing
+                    .load(nbt, "FreezingTime", "StrayConversionTime");
+                data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
+            }
+            Self::Cow(data) => {
+                read_variant(nbt, "variant", COW_VARIANTS, &mut data.variant);
+                read_variant(
+                    nbt,
+                    "sound_variant",
+                    COW_SOUND_VARIANTS,
+                    &mut data.sound_variant,
+                );
+            }
+            Self::Chicken(data) => {
+                data.jockey = nbt.boolean("IsChickenJockey").unwrap_or(false);
+                if let Some(time) = nbt.int("EggLayTime") {
+                    data.egg_time = time;
+                }
+                read_variant(nbt, "variant", CHICKEN_VARIANTS, &mut data.variant);
+                read_variant(
+                    nbt,
+                    "sound_variant",
+                    CHICKEN_SOUND_VARIANTS,
+                    &mut data.sound_variant,
+                );
+            }
+            Self::Armadillo(data) => {
+                data.state = nbt
+                    .string("state")
+                    .and_then(ArmadilloState::from_name)
+                    .unwrap_or_default();
+                data.in_state_ticks = 0;
+                if let Some(time) = nbt.int("scute_time") {
+                    data.scute_time = time;
+                }
+            }
+        }
+    }
+
+    /// Writes the species keys into `out`, in vanilla's order (Paper's keys where Paper
+    /// writes them).
+    pub fn save(&self, out: &mut Compound) {
+        match self {
+            Self::Generic => {}
+            Self::Zombie(data) | Self::Husk(data) => {
+                out.insert("IsBaby", data.baby);
+                out.insert("CanBreakDoors", data.can_break_doors);
+                data.drowning
+                    .save(out, "InWaterTime", "DrownedConversionTime");
+                out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
+            }
+            Self::Skeleton(data) => {
+                data.freezing
+                    .save(out, "FreezingTime", "StrayConversionTime");
+                out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
+            }
+            Self::Cow(data) => {
+                out.insert("variant", data.variant);
+                out.insert("sound_variant", data.sound_variant);
+            }
+            Self::Chicken(data) => {
+                out.insert("IsChickenJockey", data.jockey);
+                out.insert("EggLayTime", data.egg_time);
+                out.insert("variant", data.variant);
+                out.insert("sound_variant", data.sound_variant);
+            }
+            Self::Armadillo(data) => {
+                out.insert("state", Tag::String(data.state.name().to_owned()));
+                out.insert("scute_time", data.scute_time);
+            }
+        }
+    }
+}
+
+/// The species keys every species codec owns (they are not unknown keys of a loaded mob).
+pub const SPECIES_KEYS: &[&str] = &[
+    "IsBaby",
+    "CanBreakDoors",
+    "DrownedConversionTime",
+    "InWaterTime",
+    "StrayConversionTime",
+    "FreezingTime",
+    "Paper.ShouldBurnInDay",
+    "variant",
+    "sound_variant",
+    "IsChickenJockey",
+    "EggLayTime",
+    "state",
+    "scute_time",
+];
+
+/// `minecraft:cow_variant` in registry order.
+pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
+/// `minecraft:cow_sound_variant` in registry order.
+pub const COW_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:moody"];
+/// `minecraft:chicken_variant` in registry order.
+pub const CHICKEN_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
+/// `minecraft:chicken_sound_variant` in registry order.
+pub const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:picky"];
+
+/// The default farm animal variant (`TEMPERATE`).
+pub const TEMPERATE: &str = "minecraft:temperate";
+/// The default sound variant (`CLASSIC`).
+pub const CLASSIC: &str = "minecraft:classic";
+
+/// Reads a variant key: a name of `known` replaces `current`, anything else keeps it.
+fn read_variant(nbt: &Compound, key: &str, known: &[&'static str], current: &mut &'static str) {
+    let Some(name) = nbt.string(key) else {
+        return;
+    };
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    if let Some(found) = known.iter().find(|entry| **entry == name) {
+        *current = found;
+    }
+}
+
+/// `ConversionTracker`: the affliction time (ticks in water or powder snow) and the
+/// conversion countdown (research M3.1, M3.3). The conversion itself and its tick are ZS's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConversionTracker {
+    /// `afflictionTime`.
+    pub affliction_time: i32,
+    /// `conversionTime` (meaningful while converting).
+    pub conversion_time: i32,
+    /// The converting flag (synched: the shaking metadata).
+    pub converting: bool,
+    /// Whether the mob was afflicted at its last tick (`isAfflicted`, the condition read when
+    /// saving: not afflicted saves the affliction time as −1).
+    pub afflicted: bool,
+}
+
+impl ConversionTracker {
+    /// `readAdditionalSaveData`: the affliction time (0 when absent), and a conversion time
+    /// other than −1 starts converting.
+    pub fn load(&mut self, nbt: &Compound, affliction_key: &str, conversion_key: &str) {
+        self.affliction_time = nbt.int(affliction_key).unwrap_or(0);
+        let conversion = nbt.int(conversion_key).unwrap_or(-1);
+        if conversion == -1 {
+            self.converting = false;
+        } else {
+            self.conversion_time = conversion;
+            self.converting = true;
+        }
+    }
+
+    /// `addAdditionalSaveData`: the conversion time first (−1 when not converting), then the
+    /// affliction time (−1 when not afflicted).
+    pub fn save(&self, out: &mut Compound, affliction_key: &str, conversion_key: &str) {
+        out.insert(
+            conversion_key,
+            if self.converting {
+                self.conversion_time
+            } else {
+                -1
+            },
+        );
+        out.insert(
+            affliction_key,
+            if self.afflicted {
+                self.affliction_time
+            } else {
+                -1
+            },
+        );
+    }
 }
 
 /// `Zombie`'s fields (also the husk's).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ZombieData {}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZombieData {
+    /// `IsBaby` (synched `DATA_BABY_ID`).
+    pub baby: bool,
+    /// `CanBreakDoors`.
+    pub can_break_doors: bool,
+    /// The drowning tracker (zombie to drowned, husk to zombie).
+    pub drowning: ConversionTracker,
+    /// Paper's `shouldBurnInDay` (default true).
+    pub should_burn_in_day: bool,
+    /// `xpReward` multiplied in place by 2.5 at each baby experience call (research M2.6);
+    /// `None` until the first call.
+    pub xp_reward: Option<i32>,
+}
+
+impl Default for ZombieData {
+    fn default() -> Self {
+        Self {
+            baby: false,
+            can_break_doors: false,
+            drowning: ConversionTracker::default(),
+            should_burn_in_day: true,
+            xp_reward: None,
+        }
+    }
+}
 
 /// `AbstractSkeleton` and `Skeleton`'s fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SkeletonData {}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonData {
+    /// The freezing tracker (skeleton to stray).
+    pub freezing: ConversionTracker,
+    /// Paper's `shouldBurnInDay` (default true).
+    pub should_burn_in_day: bool,
+}
+
+impl Default for SkeletonData {
+    fn default() -> Self {
+        Self {
+            freezing: ConversionTracker::default(),
+            should_burn_in_day: true,
+        }
+    }
+}
 
 /// `Cow`'s fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CowData {}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CowData {
+    /// The `minecraft:cow_variant` entry.
+    pub variant: &'static str,
+    /// The `minecraft:cow_sound_variant` entry.
+    pub sound_variant: &'static str,
+}
+
+impl Default for CowData {
+    fn default() -> Self {
+        Self {
+            variant: TEMPERATE,
+            sound_variant: CLASSIC,
+        }
+    }
+}
 
 /// `Chicken`'s fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ChickenData {}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChickenData {
+    /// `IsChickenJockey`.
+    pub jockey: bool,
+    /// `eggTime` (`EggLayTime`): ticks to the next egg.
+    pub egg_time: i32,
+    /// The `minecraft:chicken_variant` entry.
+    pub variant: &'static str,
+    /// The `minecraft:chicken_sound_variant` entry.
+    pub sound_variant: &'static str,
+    /// `flap` (wing angle; not saved).
+    pub flap: f32,
+    /// `flapSpeed` (not saved).
+    pub flap_speed: f32,
+    /// `flapping` (not saved).
+    pub flapping: f32,
+    /// `nextFlap`: the fly distance of the next flap sound (not saved).
+    pub next_flap: f32,
+}
+
+impl Default for ChickenData {
+    fn default() -> Self {
+        Self {
+            jockey: false,
+            egg_time: 0,
+            variant: TEMPERATE,
+            sound_variant: CLASSIC,
+            flap: 0.0,
+            flap_speed: 0.0,
+            flapping: 1.0,
+            next_flap: 1.0,
+        }
+    }
+}
+
+/// `Armadillo.ArmadilloState` (synched index 18, ids 0 to 3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArmadilloState {
+    /// `idle`.
+    #[default]
+    Idle,
+    /// `rolling` (10 ticks).
+    Rolling,
+    /// `scared` (50 ticks).
+    Scared,
+    /// `unrolling` (30 ticks).
+    Unrolling,
+}
+
+impl ArmadilloState {
+    /// The serialised name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Rolling => "rolling",
+            Self::Scared => "scared",
+            Self::Unrolling => "unrolling",
+        }
+    }
+
+    /// The state named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "idle" => Some(Self::Idle),
+            "rolling" => Some(Self::Rolling),
+            "scared" => Some(Self::Scared),
+            "unrolling" => Some(Self::Unrolling),
+            _ => None,
+        }
+    }
+
+    /// The synched id (declaration order).
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
+}
 
 /// `Armadillo`'s fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArmadilloData {}
+pub struct ArmadilloData {
+    /// The state (`state`).
+    pub state: ArmadilloState,
+    /// `inStateTicks` (reset on every change; not saved).
+    pub in_state_ticks: i64,
+    /// `scuteTime` (`scute_time`): ticks to the next shed scute.
+    pub scute_time: i32,
+}

@@ -68,6 +68,7 @@ use crate::entity::{
 use crate::interaction::clip::{clip_collider, view_vector};
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
 use crate::world::events::SoundSource;
 use crate::world::{BlockWorld, Direction};
 
@@ -177,13 +178,6 @@ pub fn new_rocket(
             }),
         })),
     }
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 /// `FireworkRocketItem.useOn` (B30) for the player `owner` (UUID) with `stack` in hand, clicking

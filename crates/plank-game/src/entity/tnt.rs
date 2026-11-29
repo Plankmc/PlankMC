@@ -47,6 +47,7 @@ use super::physics::{fluid, inside, movement};
 use super::{Entity, EntityBase, EntityKind, EntityRef, RemovalReason, add_fresh_entity};
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
+use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 use crate::world::explosion::{self, ExplosionParams};
@@ -131,19 +132,11 @@ pub fn set_fuse(base: &mut EntityBase, tnt: &mut PrimedTnt, fuse: i32) {
     base.data.set(DATA_FUSE, DataValue::Int(fuse));
 }
 
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of the entity random.
-fn insecure_uuid(world: &mut dyn BlockWorld) -> u128 {
-    let random = &mut world.context().entity_random;
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
-}
-
 /// `new PrimedTnt(level, x, y, z, owner)` at `pos`: a fresh id, the UUID and the launch angle
 /// from the entity random, fuse 80, the default TNT state and power (not added yet).
 pub fn new_entity(world: &mut dyn BlockWorld, pos: Vec3, owner: Option<Owner>) -> Entity {
     let id = world.context().entity_ids.next();
-    let uuid = insecure_uuid(world);
+    let uuid = insecure_uuid(&mut world.context().entity_random);
     let angle = world.context().entity_random.next_double() * TURN;
     let (width, height) =
         super::types::info(tnt_type_id()).map_or((0.98, 0.98), |info| (info.width, info.height));

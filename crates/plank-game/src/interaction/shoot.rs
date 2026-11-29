@@ -65,6 +65,7 @@ use crate::entity::projectile::{Projectile, ProjectileKind};
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef, types};
 use crate::living::{LivingCtx, LivingState};
 use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 
@@ -296,13 +297,6 @@ pub(crate) fn kind_mut(entity: &mut Entity) -> Option<&mut ProjectileKind> {
         EntityKind::Projectile(projectile) => Some(&mut projectile.kind),
         _ => None,
     }
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of the entity random.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 /// `level.playSound(null, x, y, z, sound, source, volume, pitch)`: heard by every player in

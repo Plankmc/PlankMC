@@ -64,6 +64,7 @@ use super::{
     Entity, EntityBase, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity,
 };
 use crate::living::damage::DamageSource;
+use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 
@@ -269,13 +270,6 @@ pub fn new_entity(id: i32, uuid: u128, stack: ItemStack, spawn: &SpawnSpec, yaw:
         base,
         kind: EntityKind::Item(Box::new(item)),
     }
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of `random`.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 /// `level.addFreshEntity(new ItemEntity(level, x, y, z, stack))` from a domain rule (a spilled
