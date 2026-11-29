@@ -73,9 +73,6 @@ fn every_jigsaw_pool_decodes() {
     let source = plank_data::worldgen::TEMPLATE_POOLS;
     let mut failures = Vec::new();
     for (id, _) in source {
-        if id.starts_with("minecraft:bastion/") {
-            continue;
-        }
         if let Err(error) = super::pool::try_pool(id) {
             failures.push(format!("{id}: {error}"));
         }

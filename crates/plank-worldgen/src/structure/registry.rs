@@ -14,10 +14,7 @@ use super::types::{
 };
 
 /// Structures of generated types that layer 7 leaves out (nether structures).
-const DEFERRED_IDS: [&str; 2] = [
-    "minecraft:bastion_remnant",
-    "minecraft:ruined_portal_nether",
-];
+const DEFERRED_IDS: [&str; 1] = ["minecraft:ruined_portal_nether"];
 
 /// Every structure and structure set, in registry order.
 #[derive(Debug, Clone)]
@@ -378,11 +375,11 @@ mod tests {
     #[test]
     fn deferred_structures_stay_in_the_registry_without_generator() {
         let registry = StructureRegistry::builtin().unwrap();
-        for id in ["minecraft:fortress", "minecraft:bastion_remnant"] {
-            assert!(registry.structure(id).unwrap().generator.is_none());
-            assert!(registry.gaps().iter().any(|gap| gap.starts_with(id)));
+        let id = "minecraft:fortress";
+        assert!(registry.structure(id).unwrap().generator.is_none());
+        assert!(registry.gaps().iter().any(|gap| gap.starts_with(id)));
+        for id in ["minecraft:end_city", "minecraft:bastion_remnant"] {
+            assert!(registry.structure(id).unwrap().generator.is_some());
         }
-        let end_city = registry.structure("minecraft:end_city").unwrap();
-        assert!(end_city.generator.is_some());
     }
 }
