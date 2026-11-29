@@ -9,7 +9,7 @@
 //! `commands.spawnpoint.success.single` (x, y, z, yaw, pitch, dimension, target) or `.multiple`
 //! (…, the count) is broadcast to ops; the result is the number of targets.
 
-use plank_brigadier::{Requirement, argument, literal};
+use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
 use plank_game::living::respawn::{OVERWORLD, RespawnConfig};
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, TextComponent};
@@ -21,6 +21,7 @@ use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{
     BlockPosArgument, Coordinates, EntityArgument, RotationArgument, wrap_degrees,
 };
+use crate::game::commands::level_change::require_overworld_spawn;
 use crate::game::commands::{BuilderExt, CommandRegistry, CommandResult, Context, Exec};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -33,20 +34,20 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         let rotation = context
             .argument::<Coordinates>("rotation")?
             .rotation(exec.source());
-        Ok(set_spawn(exec, &targets, pos, rotation))
+        set_spawn(exec, &targets, pos, rotation)
     });
     let pos = argument("pos", BlockPosArgument)
         .runs(registry, |context, exec| {
             let targets = players(context, exec, "targets")?;
             let pos = spawnable_pos(context, exec)?;
-            Ok(set_spawn(exec, &targets, pos, (0.0, 0.0)))
+            set_spawn(exec, &targets, pos, (0.0, 0.0))
         })
         .then(rotation);
     let targets = argument("targets", EntityArgument::players())
         .runs(registry, |context: &Context, exec| {
             let targets = players(context, exec, "targets")?;
             let pos = containing(exec);
-            Ok(set_spawn(exec, &targets, pos, (0.0, 0.0)))
+            set_spawn(exec, &targets, pos, (0.0, 0.0))
         })
         .then(pos);
     let node = literal("spawnpoint")
@@ -54,7 +55,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .runs(registry, |_, exec| {
             let target = source_player(exec)?;
             let pos = containing(exec);
-            Ok(set_spawn(exec, &[target], pos, (0.0, 0.0)))
+            set_spawn(exec, &[target], pos, (0.0, 0.0))
         })
         .then(targets);
     registry.register(node);
@@ -67,7 +68,8 @@ fn set_spawn(
     targets: &[PlayerView],
     pos: BlockPos,
     rotation: (f32, f32),
-) -> CommandResult {
+) -> Result<CommandResult, CommandSyntaxError> {
+    require_overworld_spawn(exec)?;
     let (pitch, yaw) = rotation;
     let yaw = wrap_degrees(yaw);
     let pitch = pitch.clamp(-90.0, 90.0);
@@ -100,7 +102,7 @@ fn set_spawn(
         "commands.spawnpoint.success.multiple"
     };
     exec.success(TextComponent::translatable_with(key, args), true);
-    i32::try_from(targets.len()).unwrap_or(i32::MAX).into()
+    Ok(i32::try_from(targets.len()).unwrap_or(i32::MAX).into())
 }
 
 #[cfg(test)]

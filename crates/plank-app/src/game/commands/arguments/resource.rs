@@ -99,8 +99,7 @@ impl DimensionId {
 
 /// `dimension` (`DimensionArgument.dimension()`).
 ///
-/// Server-side suggestions list the levels Plank always loads (the overworld); the vanilla
-/// client computes this argument's suggestions itself.
+/// Server-side suggestions list the loaded levels (Paper announces the node as `ask_server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DimensionArgument;
 
@@ -121,7 +120,13 @@ impl ArgumentType<CommandSource> for DimensionArgument {
         _context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
-        suggest_resources(["minecraft:overworld"], &mut builder);
+        // The loaded levels (the overworld alone outside a running server).
+        let levels = crate::game::commands::builtin::admin_common::level_names();
+        if levels.is_empty() {
+            suggest_resources(["minecraft:overworld"], &mut builder);
+        } else {
+            suggest_resources(levels.iter().map(String::as_str), &mut builder);
+        }
         Ok(builder.build())
     }
 

@@ -598,8 +598,14 @@ fn paths(tree: &Commands) -> Vec<Option<String>> {
 
 /// A subtree in canonical form: `name[*][!] [-> path] {children sorted}`, where `*` marks an
 /// executable node, `!` a restricted one, and arguments show parser id, properties and
-/// suggestion provider.
-fn render(tree: &Commands, index: usize, name: Option<&str>, paths: &[Option<String>]) -> String {
+/// suggestion provider. Children whose first path is, or is under, one of `skip` are left out.
+fn render(
+    tree: &Commands,
+    index: usize,
+    name: Option<&str>,
+    paths: &[Option<String>],
+    skip: &[&str],
+) -> String {
     let node = &tree.nodes[index];
     let mut out = match (&node.kind, name) {
         (_, Some(name)) => name.to_owned(),
@@ -641,7 +647,14 @@ fn render(tree: &Commands, index: usize, name: Option<&str>, paths: &[Option<Str
     let mut children: Vec<String> = node
         .children
         .iter()
-        .map(|&c| render(tree, usize::try_from(c).unwrap(), None, paths))
+        .map(|&c| usize::try_from(c).unwrap())
+        .filter(|&c| {
+            let path = paths[c].as_deref().unwrap_or_default();
+            !skip
+                .iter()
+                .any(|s| path == *s || path.strip_prefix(s).is_some_and(|r| r.starts_with(' ')))
+        })
+        .map(|c| render(tree, c, None, paths, skip))
         .collect();
     children.sort();
     if !children.is_empty() {
@@ -649,6 +662,20 @@ fn render(tree: &Commands, index: usize, name: Option<&str>, paths: &[Option<Str
     }
     out
 }
+
+/// The subcommands of vanilla's `/execute` Plank does not have yet; Paper's subtree is compared
+/// without them.
+const EXECUTE_NOT_YET: &[&str] = &[
+    "execute if",
+    "execute unless",
+    "execute store",
+    "execute facing",
+    "execute align",
+    "execute anchored",
+    "execute summon",
+    "execute on",
+    "execute positioned over",
+];
 
 /// The comparison rows of one op level: Plank-only roots, commands Plank implements but does
 /// not give at this level, and the canonical subtree of every command both have.
@@ -697,10 +724,17 @@ fn tree_rows(
         let Some(&paper_index) = paper_roots.get(name) else {
             continue;
         };
+        // Plank's `/execute` has the subcommands `run`, `as`, `at`, `positioned` (`<pos>` and
+        // `as`), `rotated` and `in`; compare those against Paper's.
+        let skip: &[&str] = if name == "execute" {
+            EXECUTE_NOT_YET
+        } else {
+            &[]
+        };
         rows.push(Row::new(
             format!("tree op{level}: /{name}"),
-            render(paper, paper_index, Some(name), &paper_paths),
-            render(plank, plank_index, Some(name), &plank_paths),
+            render(paper, paper_index, Some(name), &paper_paths, skip),
+            render(plank, plank_index, Some(name), &plank_paths, &[]),
         ));
     }
     rows
@@ -1182,6 +1216,34 @@ async fn feedback_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
+
+    // `/execute`: `as`, `at`, `positioned`, `rotated`, `in` and `run`, errors, and the results
+    // of forks. Teleports stay on the overworld ground. (Paper's throwaway world has no nether,
+    // Plank's reference world has one, so no row runs a command in another level.)
+    for command in [
+        "execute run say run",
+        "execute as Bravo run gamemode adventure",
+        "execute as @a run gamemode survival @s",
+        "execute as Bravo at @s run tp @s ~ ~ ~",
+        "execute at Bravo run tp Alpha ~ ~ ~",
+        "execute positioned 3 -60 3 run tp Bravo ~ ~ ~",
+        "execute positioned as Alpha run tp Bravo ~ ~ ~",
+        "execute rotated 90 0 run tp Bravo ~ ~ ~",
+        "execute rotated as Alpha run tp Bravo ~ ~ ~",
+        "execute in minecraft:overworld run tp Bravo 5 -60 5",
+        "execute as Bravo at @s in minecraft:overworld positioned 0 -60 0 run tp @s ~ ~ ~",
+        "execute as @e[type=minecraft:cow] run say none",
+        "execute in minecraft:nowhere run say hi",
+        "execute as Nobody run say hi",
+        "execute",
+        "execute as",
+        "execute as Bravo",
+        "execute foo",
+        "execute in minecraft:overworld run foo",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run("Bravo", "execute as Alpha run say ok").await;
 
     // World commands.
     for command in [
