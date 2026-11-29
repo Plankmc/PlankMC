@@ -131,6 +131,7 @@ fn levels() -> Levels {
         world.levels.push(LevelData {
             level,
             world_uuid: Uuid::from_u128(uuid),
+            end_fight: None,
         });
     }
     let inbox = GameInbox::new();

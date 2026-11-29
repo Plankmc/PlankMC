@@ -1699,3 +1699,170 @@ fn new_worlds_store_every_presets_stems() {
         assert_eq!(info.dimensions, expected, "{preset:?}");
     }
 }
+
+// --- ender_dragon_fight ---------------------------------------------------------------------
+
+fn fight_state() -> plank_ports::EndFightState {
+    plank_ports::EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: false,
+        previously_killed: false,
+        exit_portal_location: Some(BlockPos::new(0, 61, 0)),
+        gateways: vec![7, 0, 19, 3],
+    }
+}
+
+fn end_save(state: plank_ports::EndFightState) -> LevelSave {
+    LevelSave {
+        level: LevelId::END,
+        end_fight: Some(state),
+        ..save(10)
+    }
+}
+
+#[test]
+fn an_end_without_a_fight_file_reads_none_and_writes_nothing_until_saved() {
+    let world = World::copy_of("flat");
+    let fight = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
+    assert!(!fight.exists());
+    let (documents, info) = world.read();
+    assert!(info.levels.iter().all(|data| data.end_fight.is_none()));
+    documents.write().unwrap();
+    assert!(!fight.exists());
+}
+
+#[test]
+fn the_end_fight_is_written_the_way_vanilla_stores_it_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    documents.apply_save(&end_save(fight_state()), 5);
+    documents.write_level(LevelId::END).unwrap();
+
+    let path = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
+    assert!(path.ends_with("the_end/data/minecraft/ender_dragon_fight.dat"));
+    let root = doc(&path);
+    assert_eq!(root.int("DataVersion"), Some(DATA_VERSION));
+    let data = root.compound("data").unwrap();
+    let keys: Vec<&str> = data.iter().map(|(key, _)| key).collect();
+    assert_eq!(
+        keys,
+        [
+            "needs_state_scanning",
+            "dragon_killed",
+            "previously_killed",
+            "respawn_time",
+            "exit_portal_location",
+            "gateways"
+        ]
+    );
+    assert_eq!(data.boolean("needs_state_scanning"), Some(false));
+    assert_eq!(data.int("respawn_time"), Some(0));
+    assert_eq!(
+        data.get("exit_portal_location"),
+        Some(&Tag::IntArray(vec![0, 61, 0]))
+    );
+    assert_eq!(
+        data.get("gateways"),
+        Some(&Tag::List(vec![
+            Tag::Int(7),
+            Tag::Int(0),
+            Tag::Int(19),
+            Tag::Int(3)
+        ]))
+    );
+
+    let (_, info) = world.read();
+    let end = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::END)
+        .unwrap();
+    assert_eq!(end.end_fight, Some(fight_state()));
+    let nether = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::NETHER)
+        .unwrap();
+    assert_eq!(nether.end_fight, None);
+}
+
+#[test]
+fn a_saved_fight_keeps_the_keys_plank_does_not_own_and_drops_omitted_ones() {
+    let world = World::copy_of("flat");
+    let path = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
+    let uuid = Tag::IntArray(vec![1, 2, 3, 4]);
+    let mut stored = Compound::new();
+    stored.insert("needs_state_scanning", true);
+    stored.insert("respawn_time", 40i32);
+    stored.insert("respawn_stage", "summoning_pillars");
+    stored.insert("dragon_uuid", uuid.clone());
+    stored.insert("exit_portal_location", vec![1, 2, 3]);
+    put(&path, &saved_data::wrap(stored));
+
+    let (mut documents, info) = world.read();
+    let read = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::END)
+        .and_then(|data| data.end_fight.clone())
+        .unwrap();
+    // The flags default as vanilla's codec does, the location decodes, the list is empty.
+    assert!(read.needs_state_scanning);
+    assert!(!read.dragon_killed && !read.previously_killed);
+    assert_eq!(read.exit_portal_location, Some(BlockPos::new(1, 2, 3)));
+    assert!(read.gateways.is_empty());
+
+    documents.apply_save(
+        &end_save(plank_ports::EndFightState {
+            exit_portal_location: None,
+            gateways: Vec::new(),
+            ..fight_state()
+        }),
+        5,
+    );
+    documents.write_level(LevelId::END).unwrap();
+    let data = data_of(&path);
+    assert_eq!(data.int("respawn_time"), Some(40));
+    assert_eq!(data.string("respawn_stage"), Some("summoning_pillars"));
+    assert_eq!(data.get("dragon_uuid"), Some(&uuid));
+    assert!(!data.contains_key("exit_portal_location"));
+    assert!(!data.contains_key("gateways"));
+    assert_eq!(data.boolean("needs_state_scanning"), Some(false));
+}
+
+#[test]
+fn a_refused_or_unreadable_fight_is_ignored_and_never_rewritten() {
+    for refused in [true, false] {
+        let world = World::copy_of("flat");
+        let path = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
+        if refused {
+            let mut root = saved_data::wrap(Compound::new());
+            root.insert("DataVersion", 100i32);
+            put(&path, &root);
+        } else {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"not nbt").unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        let (mut documents, info) = world.read();
+        assert!(info.levels.iter().all(|data| data.end_fight.is_none()));
+        documents.apply_save(&end_save(fight_state()), 5);
+        documents.write_level(LevelId::END).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes, "refused: {refused}");
+    }
+}
+
+#[test]
+fn only_a_save_of_the_end_writes_the_fight() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    let nether = LevelSave {
+        level: LevelId::NETHER,
+        end_fight: Some(fight_state()),
+        ..save(10)
+    };
+    documents.apply_save(&nether, 5);
+    documents.write().unwrap();
+    assert!(!level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT).exists());
+    assert!(!level_file(&world, LevelId::NETHER, saved_data::ENDER_DRAGON_FIGHT).exists());
+}

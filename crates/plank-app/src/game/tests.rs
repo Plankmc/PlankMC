@@ -20,6 +20,8 @@ use crate::{AppPorts, GameInbox, Server, StorageTuning};
 mod debug_level;
 /// Changing level and respawning across levels (M12).
 mod dimension;
+/// The end's dragon fight without the dragon (M12, D3).
+mod end;
 /// The nether and the end beside the overworld (M12).
 mod levels;
 /// Movement validation through the game loop (M4 W1-B).

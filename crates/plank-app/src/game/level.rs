@@ -276,6 +276,7 @@ impl LevelState {
                 locked: self.difficulty_locked,
             }),
             spawn: Some(self.spawn),
+            end_fight: None,
         }
     }
 
@@ -296,6 +297,7 @@ impl LevelState {
                 locked: self.difficulty_locked,
             }),
             spawn: None,
+            end_fight: None,
         }
     }
 
