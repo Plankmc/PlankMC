@@ -26,7 +26,7 @@ use crate::{EntityLoadResult, EntitySave, LevelSave, PlayerLoadResult, PlayerSav
 /// Levels are numbered in vanilla's level stem registration order (overworld, nether, end),
 /// so ordering by id is the order vanilla creates and ticks its levels. Other ids name no
 /// vanilla level: storage never maps them onto a vanilla or Paper folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct LevelId(pub u16);
 
 impl LevelId {

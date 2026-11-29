@@ -276,6 +276,7 @@ impl LevelState {
                 locked: self.difficulty_locked,
             }),
             spawn: Some(self.spawn),
+            end_fight: None,
         }
     }
 
@@ -296,6 +297,7 @@ impl LevelState {
                 locked: self.difficulty_locked,
             }),
             spawn: None,
+            end_fight: None,
         }
     }
 
@@ -393,16 +395,18 @@ impl LevelState {
         self.difficulty_packet()
     }
 
-    /// `MinecraftServer.setRespawnData` for the overworld: the angles are normalized like
+    /// `ServerLevel.setRespawnData` of `level`: the angles are normalized like
     /// `RespawnData.of` (yaw wrapped to [-180, 180), pitch clamped to [-90, 90]). Returns the
-    /// stored spawn and, when it changed, the packet to send to every player.
+    /// stored spawn and, when it changed, the packet to send to the players of `level`.
     pub fn set_spawn(
         &mut self,
+        level: LevelId,
         pos: BlockPos,
         yaw: f32,
         pitch: f32,
     ) -> (SpawnPoint, Option<SetDefaultSpawnPosition>) {
         let spawn = SpawnPoint {
+            level,
             pos,
             yaw: wrap_degrees(yaw),
             pitch: pitch.clamp(-90.0, 90.0),
@@ -417,7 +421,12 @@ impl LevelState {
     /// The `set_default_spawn_position` packet of the world spawn.
     pub fn spawn_packet(&self) -> SetDefaultSpawnPosition {
         SetDefaultSpawnPosition {
-            dimension: overworld_id(),
+            dimension: self
+                .spawn
+                .level
+                .name()
+                .and_then(|name| Identifier::parse(name).ok())
+                .unwrap_or_else(overworld_id),
             pos: self.spawn.pos,
             yaw: self.spawn.yaw,
             pitch: self.spawn.pitch,
@@ -547,6 +556,7 @@ mod tests {
             pos: BlockPos::new(8, -60, -8),
             yaw: 90.0,
             pitch: 0.0,
+            ..Default::default()
         };
         let mut info = WorldInfo::transient("world", 1234, spawn, Difficulty::Hard, false);
         info.clocks = clocks;

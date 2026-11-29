@@ -24,6 +24,7 @@ pub(super) fn three_levels() -> WorldInfo {
         world.levels.push(LevelData {
             level,
             world_uuid: Uuid::from_u128(uuid),
+            end_fight: None,
         });
     }
     world

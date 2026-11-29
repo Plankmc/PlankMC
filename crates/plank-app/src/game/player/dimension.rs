@@ -34,8 +34,8 @@ use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
     ChangeDifficulty, GameEvent, InitializeBorder, PostEffects, Respawn, SetChunkCacheCenter,
-    SetChunkCacheRadius, SetDefaultSpawnPosition, SetEntityData, SetHeldSlot,
-    SetSimulationDistance, UpdateAttributes, game_event,
+    SetChunkCacheRadius, SetEntityData, SetHeldSlot, SetSimulationDistance, UpdateAttributes,
+    game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, Vec3};
@@ -43,7 +43,7 @@ use plank_types::{BlockPos, Vec3};
 use super::super::ServerState;
 use super::super::chunk_view::ChunkTracker;
 use super::super::world::World;
-use super::{Player, chunk_of, id};
+use super::{Player, chunk_of};
 use crate::ServerSettings;
 
 /// `ClientboundRespawnPacket.KEEP_ALL_DATA`: attributes and entity data.
@@ -416,13 +416,7 @@ impl Player {
             warning_time: VarInt(15),
         });
         self.send(&level.set_time_packet());
-        let world_spawn = level.spawn();
-        self.send(&SetDefaultSpawnPosition {
-            dimension: id("minecraft:overworld"),
-            pos: world_spawn.pos,
-            yaw: world_spawn.yaw,
-            pitch: world_spawn.pitch,
-        });
+        self.send(&level.spawn_packet());
         self.send(&SetChunkCacheRadius {
             radius: VarInt(i32::from(settings.view_distance)),
         });

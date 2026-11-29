@@ -86,6 +86,9 @@ pub(crate) enum Processor {
     JigsawReplacement,
     /// `lava_submerged_block`: blocks without a full shape placed in lava become lava.
     LavaSubmerged,
+    /// `blackstone_replace`: stone, cobblestone and their bricks become blackstone kinds,
+    /// keeping a stair's facing and half and a slab's type.
+    BlackstoneReplace,
     /// `nop`.
     Nop,
     /// `capped`: runs `delegate` on up to `limit` random blocks of the processed list.
@@ -172,6 +175,10 @@ impl Processor {
                     Some(info)
                 }
             }
+            Self::BlackstoneReplace => Some(match blackstone_replacement(info.state) {
+                Some(state) => BlockInfo { state, ..info },
+                None => info,
+            }),
             Self::Nop | Self::Capped { .. } => Some(info),
         }
     }
@@ -222,6 +229,107 @@ impl Processor {
             }
         }
     }
+}
+
+/// The blocks `blackstone_replace` swaps, as (source, replacement).
+const BLACKSTONE_REPLACEMENTS: [(&str, &str); 23] = [
+    ("minecraft:cobblestone", "minecraft:blackstone"),
+    ("minecraft:mossy_cobblestone", "minecraft:blackstone"),
+    ("minecraft:stone", "minecraft:polished_blackstone"),
+    (
+        "minecraft:stone_bricks",
+        "minecraft:polished_blackstone_bricks",
+    ),
+    (
+        "minecraft:mossy_stone_bricks",
+        "minecraft:polished_blackstone_bricks",
+    ),
+    (
+        "minecraft:cobblestone_stairs",
+        "minecraft:blackstone_stairs",
+    ),
+    (
+        "minecraft:mossy_cobblestone_stairs",
+        "minecraft:blackstone_stairs",
+    ),
+    (
+        "minecraft:stone_stairs",
+        "minecraft:polished_blackstone_stairs",
+    ),
+    (
+        "minecraft:stone_brick_stairs",
+        "minecraft:polished_blackstone_brick_stairs",
+    ),
+    (
+        "minecraft:mossy_stone_brick_stairs",
+        "minecraft:polished_blackstone_brick_stairs",
+    ),
+    ("minecraft:cobblestone_slab", "minecraft:blackstone_slab"),
+    (
+        "minecraft:mossy_cobblestone_slab",
+        "minecraft:blackstone_slab",
+    ),
+    (
+        "minecraft:smooth_stone_slab",
+        "minecraft:polished_blackstone_slab",
+    ),
+    ("minecraft:stone_slab", "minecraft:polished_blackstone_slab"),
+    (
+        "minecraft:stone_brick_slab",
+        "minecraft:polished_blackstone_brick_slab",
+    ),
+    (
+        "minecraft:mossy_stone_brick_slab",
+        "minecraft:polished_blackstone_brick_slab",
+    ),
+    (
+        "minecraft:stone_brick_wall",
+        "minecraft:polished_blackstone_brick_wall",
+    ),
+    (
+        "minecraft:mossy_stone_brick_wall",
+        "minecraft:polished_blackstone_brick_wall",
+    ),
+    ("minecraft:cobblestone_wall", "minecraft:blackstone_wall"),
+    (
+        "minecraft:mossy_cobblestone_wall",
+        "minecraft:blackstone_wall",
+    ),
+    (
+        "minecraft:chiseled_stone_bricks",
+        "minecraft:chiseled_polished_blackstone",
+    ),
+    (
+        "minecraft:cracked_stone_bricks",
+        "minecraft:cracked_polished_blackstone_bricks",
+    ),
+    ("minecraft:iron_bars", "minecraft:iron_chain"),
+];
+
+/// The `blackstone_replace` result for `state`: the replacement block's default state with the
+/// source's `facing`, `half` and `type` (stairs and slabs), or `None` when the block is not
+/// replaced. Every other property (waterlogging, stair shapes, wall sides) is the default.
+fn blackstone_replacement(state: u16) -> Option<u16> {
+    static TABLE: std::sync::OnceLock<Vec<(u32, u16)>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        BLACKSTONE_REPLACEMENTS
+            .iter()
+            .filter_map(|(source, target)| {
+                Some((
+                    block_named(source)?,
+                    plank_data::blocks::default_state(target)?,
+                ))
+            })
+            .collect()
+    });
+    let block = block_index(state);
+    let &(_, mut replaced) = table.iter().find(|(source, _)| *source == block)?;
+    for name in ["facing", "half", "type"] {
+        if let Some(value) = crate::feature::provider::property(state, name) {
+            replaced = crate::feature::provider::with_property(replaced, name, value);
+        }
+    }
+    Some(replaced)
 }
 
 /// `IntProvider.maxInclusive()`.
@@ -789,6 +897,7 @@ pub(crate) fn decode_processor(value: &Value) -> Result<Processor, FeatureError>
         "minecraft:jigsaw_replacement" => Processor::JigsawReplacement,
         "minecraft:lava_submerged_block" => Processor::LavaSubmerged,
         "minecraft:nop" => Processor::Nop,
+        "minecraft:blackstone_replace" => Processor::BlackstoneReplace,
         "minecraft:capped" => {
             let delegate = decode_processor(
                 value

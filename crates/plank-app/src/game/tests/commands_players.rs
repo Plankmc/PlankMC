@@ -233,7 +233,7 @@ fn with_logs(body: impl FnOnce()) -> Vec<String> {
         .with_level(false)
         .with_target(false)
         .finish();
-    tracing::subscriber::with_default(subscriber, body);
+    super::with_subscriber(subscriber, body);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     text.lines().map(|line| line.trim().to_owned()).collect()
 }
@@ -998,6 +998,7 @@ fn viewers_see_a_command_teleport() {
             pos: plank_types::BlockPos::new(8, -60, -9),
             yaw: 0.0,
             pitch: 0.0,
+            ..Default::default()
         },
         plank_types::Difficulty::Easy,
         false,

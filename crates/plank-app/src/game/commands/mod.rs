@@ -221,9 +221,9 @@ impl CommandSource {
         Self::constant(Sender::Console, "Server", level, spawn)
     }
 
-    /// An RCON request: level 4, named `Rcon`, at the overworld spawn (block corner).
-    pub fn rcon(id: RconId, spawn: Vec3) -> Self {
-        Self::constant(Sender::Rcon(id), "Rcon", LevelId::OVERWORLD, spawn)
+    /// An RCON request: level 4, named `Rcon`, at the world spawn (block corner) of its level.
+    pub fn rcon(id: RconId, level: LevelId, spawn: Vec3) -> Self {
+        Self::constant(Sender::Rcon(id), "Rcon", level, spawn)
     }
 
     /// A player's source.
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(console.text_name, "Server");
         assert_eq!(console.permissions, PermissionSet::OWNER);
         assert_eq!(console.entity, None);
-        let rcon = CommandSource::rcon(3, Vec3::new(0.0, 64.0, 0.0));
+        let rcon = CommandSource::rcon(3, LevelId::OVERWORLD, Vec3::new(0.0, 64.0, 0.0));
         assert_eq!(rcon.sender, Sender::Rcon(3));
         assert_eq!(rcon.display_name, TextComponent::text("Rcon"));
         let player = CommandSource::player(

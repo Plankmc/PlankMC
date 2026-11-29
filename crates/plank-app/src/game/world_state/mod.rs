@@ -15,7 +15,7 @@ pub(crate) mod weather;
 
 use bytes::Bytes;
 use plank_game::environment::attributes;
-use plank_ports::{ConnectionId, SpawnPoint};
+use plank_ports::{ConnectionId, LevelId, SpawnPoint};
 use plank_protocol::packets::play::{self, GameEvent, game_event};
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, Difficulty};
@@ -285,13 +285,23 @@ impl ServerState {
         self.world.level_state.spawn()
     }
 
-    /// `/setworldspawn` (`setRespawnData`): stores the spawn with normalized angles and, when
-    /// it changed, sends every player `set_default_spawn_position`. Returns the stored spawn
-    /// (its yaw and pitch are what `commands.setworldspawn.success` shows).
-    pub(crate) fn set_world_spawn(&mut self, pos: BlockPos, yaw: f32, pitch: f32) -> SpawnPoint {
-        let (spawn, packet) = self.world.level_state.set_spawn(pos, yaw, pitch);
+    /// `/setworldspawn` in `level` (`ServerLevel.setRespawnData` as Paper has it): the spawn
+    /// is stored with normalized angles and the level it was set in, and when it changed the
+    /// players of that level get `set_default_spawn_position` (the others get it with their
+    /// next level info). Returns the stored spawn (its yaw and pitch are what
+    /// `commands.setworldspawn.success` shows).
+    pub(crate) fn set_world_spawn(
+        &mut self,
+        level: LevelId,
+        pos: BlockPos,
+        yaw: f32,
+        pitch: f32,
+    ) -> SpawnPoint {
+        let (spawn, packet) = self.world.level_state.set_spawn(level, pos, yaw, pitch);
         if let Some(packet) = packet {
-            broadcast(&mut self.players, &packet);
+            for player in self.players.values_mut().filter(|p| p.level() == level) {
+                player.send(&packet);
+            }
         }
         spawn
     }

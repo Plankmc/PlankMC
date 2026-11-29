@@ -23,7 +23,7 @@
 //! * end portal into the end: the platform at (100, 49, 0) is built once its chunks are
 //!   loaded ([`end::place_end_platform`]); players land one block lower than other entities,
 //!   facing west; out of the end: a player goes to its respawn point (an anchor keeps its
-//!   charge) or the world spawn; another entity to the world spawn's column, above its
+//!   charge) or the world spawn; another entity to the world spawn's level and column, above its
 //!   motion-blocking (no leaves) height. The credits a player sees on the first exit are not
 //!   shown: the player travels as if it had seen them;
 //! * end gateway: to its stored exit, or, in the end, to the exit found by the chunk walk of
@@ -317,12 +317,7 @@ impl ServerState {
                     stage: NetherStage::Scan,
                 }
             }
-            PortalKind::End if from == LevelId::END => {
-                if !self.has_level(LevelId::OVERWORLD) {
-                    return;
-                }
-                Route::EndOut
-            }
+            PortalKind::End if from == LevelId::END => Route::EndOut,
             PortalKind::End => {
                 if !self.has_level(LevelId::END) {
                     return;
@@ -440,9 +435,11 @@ impl ServerState {
                         after: AfterTransition::Nothing,
                     })
                 }
-                Traveller::Entity(_) => self
-                    .in_level(LevelId::OVERWORLD, false, ServerState::end_out_step)
-                    .unwrap_or(Step::Done),
+                Traveller::Entity(_) => {
+                    let level = self.spawn_level();
+                    self.in_level(level, false, ServerState::end_out_step)
+                        .unwrap_or(Step::Done)
+                }
             },
             Route::Gateway { entry, stage } => {
                 let entry = *entry;
@@ -595,8 +592,9 @@ impl ServerState {
         })
     }
 
-    /// An end portal journey of a stored entity out of the end, in the overworld: the world
-    /// spawn's column above its motion-blocking (no leaves) height (`adjustSpawnLocation`).
+    /// An end portal journey of a stored entity out of the end, in the world spawn's level:
+    /// the world spawn's column above its motion-blocking (no leaves) height
+    /// (`adjustSpawnLocation`).
     fn end_out_step(&mut self) -> Step {
         let spawn = self.world.level_state.spawn();
         let chunk = spawn.pos.chunk();
@@ -620,7 +618,7 @@ impl ServerState {
         };
         let top = stored.min_y() + i32::try_from(height).unwrap_or(0) + 1;
         Step::Arrive(Arrival {
-            level: LevelId::OVERWORLD,
+            level: self.world.level,
             pos: Vec3::new(
                 f64::from(spawn.pos.x) + 0.5,
                 f64::from(top),

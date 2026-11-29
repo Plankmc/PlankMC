@@ -119,6 +119,7 @@ fn levels() -> Levels {
             pos: BlockPos::new(0, -60, 0),
             yaw: 0.0,
             pitch: 0.0,
+            ..Default::default()
         },
         Difficulty::Easy,
         false,
@@ -131,6 +132,7 @@ fn levels() -> Levels {
         world.levels.push(LevelData {
             level,
             world_uuid: Uuid::from_u128(uuid),
+            end_fight: None,
         });
     }
     let inbox = GameInbox::new();
@@ -387,11 +389,19 @@ fn a_fork_without_targets_does_nothing() {
 }
 
 #[test]
-fn world_spawn_commands_refuse_sources_outside_the_overworld() {
+fn world_spawn_commands_work_in_every_level() {
     let mut levels = levels();
-    let spawn = levels.state.world.level_state.spawn().pos;
+    // The world spawn keeps the level it was set in (Paper stores it in that level).
     let answer = levels.rcon("execute in minecraft:the_nether run setworldspawn 1 64 1");
-    assert!(answer.contains("not supported"), "{answer}");
+    assert!(
+        answer.contains("Set the world spawn point to 1, 64, 1"),
+        "{answer}"
+    );
+    let spawn = levels.state.world.level_state.spawn();
+    assert_eq!(
+        (spawn.level, spawn.pos),
+        (LevelId::NETHER, BlockPos::new(1, 64, 1))
+    );
     // Respawn points keep their level (M12 T2).
     let answer = levels.rcon("execute in minecraft:the_nether run spawnpoint Bravo 1 64 1");
     assert!(answer.contains("minecraft:the_nether"), "{answer}");
@@ -399,14 +409,14 @@ fn world_spawn_commands_refuse_sources_outside_the_overworld() {
         levels.state.players[&2].living().respawn.config_dimension(),
         "minecraft:the_nether"
     );
-    assert_eq!(levels.state.world.level_state.spawn().pos, spawn);
-    let answer = levels.rcon("execute in minecraft:overworld run setworldspawn 1 64 1");
+    let answer = levels.rcon("execute in minecraft:overworld run setworldspawn 2 64 2");
     assert!(
-        answer.contains("Set the world spawn point to 1, 64, 1"),
+        answer.contains("Set the world spawn point to 2, 64, 2"),
         "{answer}"
     );
+    let spawn = levels.state.world.level_state.spawn();
     assert_eq!(
-        levels.state.world.level_state.spawn().pos,
-        BlockPos::new(1, 64, 1)
+        (spawn.level, spawn.pos),
+        (LevelId::OVERWORLD, BlockPos::new(2, 64, 2))
     );
 }

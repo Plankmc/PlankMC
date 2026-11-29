@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 
 use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
-use plank_ports::{ClockSnapshot, GameRuleSetting, LevelId, SpawnPoint, WeatherSnapshot};
+use plank_ports::{
+    ClockSnapshot, EndFightState, GameRuleSetting, LevelId, SpawnPoint, WeatherSnapshot,
+};
 use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
 use tracing::warn;
 use uuid::Uuid;
@@ -37,6 +39,8 @@ pub(super) const WEATHER: &str = "minecraft:weather";
 pub(super) const SCHEDULED_EVENTS: &str = "minecraft:scheduled_events";
 /// The wandering trader's spawn timer (preserved, only copied by the import).
 pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
+/// The end's dragon fight (the end only).
+pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
 /// Paper's world UUID.
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.
@@ -154,6 +158,58 @@ pub(super) fn wrap(data: Compound) -> Compound {
     Compound::new()
         .with("DataVersion", DATA_VERSION)
         .with("data", data)
+}
+
+// --- ender dragon fight ---------------------------------------------------------------------
+
+/// Reads the `ender_dragon_fight` values Plank owns from the document's `data`, as vanilla's
+/// codec does: the three flags default to `true`, `false` and `false`, and the optional
+/// location and the gateway list are lenient (a value that does not decode is absent).
+pub(super) fn read_end_fight(data: &Compound) -> EndFightState {
+    EndFightState {
+        needs_state_scanning: data.boolean("needs_state_scanning").unwrap_or(true),
+        dragon_killed: data.boolean("dragon_killed").unwrap_or(false),
+        previously_killed: data.boolean("previously_killed").unwrap_or(false),
+        exit_portal_location: data
+            .get("exit_portal_location")
+            .and_then(int_stream)
+            .and_then(|values| <[i32; 3]>::try_from(values).ok())
+            .map(|[x, y, z]| BlockPos::new(x, y, z)),
+        gateways: data
+            .get("gateways")
+            .and_then(int_stream)
+            .unwrap_or_default(),
+    }
+}
+
+/// Merges the owned `ender_dragon_fight` values into the document's `data`, keeping every
+/// other key (the dragon's UUID, the respawn stage, time and crystals). A key vanilla's codec
+/// omits (the exit portal before it is known, an empty gateway list) is removed; the always
+/// present ones (the flags and `respawn_time`) are written, in the codec's order for a new
+/// document.
+pub(super) fn write_end_fight(data: &mut Compound, state: &EndFightState) {
+    data.insert("needs_state_scanning", state.needs_state_scanning);
+    data.insert("dragon_killed", state.dragon_killed);
+    data.insert("previously_killed", state.previously_killed);
+    if !data.contains_key("respawn_time") {
+        data.insert("respawn_time", 0i32);
+    }
+    match state.exit_portal_location {
+        Some(pos) => {
+            data.insert("exit_portal_location", vec![pos.x, pos.y, pos.z]);
+        }
+        None => {
+            data.remove("exit_portal_location");
+        }
+    }
+    if state.gateways.is_empty() {
+        data.remove("gateways");
+    } else {
+        data.insert(
+            "gateways",
+            Tag::List(state.gateways.iter().map(|&g| Tag::Int(g)).collect()),
+        );
+    }
 }
 
 // --- world clocks ---------------------------------------------------------------------------
@@ -466,6 +522,7 @@ pub(super) fn read_spawn(spawn: &Compound, with_dimension: bool) -> Option<Spawn
         pos: BlockPos::new(x, y, z),
         yaw: wrap_degrees(yaw),
         pitch: pitch.clamp(-90.0, 90.0),
+        ..Default::default()
     })
 }
 
@@ -870,7 +927,8 @@ mod tests {
             Some(SpawnPoint {
                 pos: BlockPos::new(1, -60, 2),
                 yaw: 90.0,
-                pitch: 10.0
+                pitch: 10.0,
+                ..Default::default()
             })
         );
         // level.dat's spawn also needs a dimension.

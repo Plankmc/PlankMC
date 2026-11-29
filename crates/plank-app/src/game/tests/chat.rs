@@ -544,7 +544,7 @@ fn console_lines_match_paper() {
         .with_level(false)
         .with_target(false)
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    super::with_subscriber(subscriber, || {
         let (mut state, storage, rx) = state(2);
         join_full(&mut state, &storage, &rx, 1, "Alpha");
         join_full(&mut state, &storage, &rx, 2, "Bravo");

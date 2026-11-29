@@ -21,6 +21,7 @@ mod combat;
 pub mod commands;
 mod containers;
 mod debug;
+mod end;
 mod entities;
 mod environment;
 mod interaction;
@@ -1090,6 +1091,8 @@ impl ServerState {
             self.tick_scheduled();
         }
         self.update_ticking_levels();
+        // M12 (D3): the end's fight, without the dragon.
+        self.tick_end_fight();
         if ticks_blocks {
             self.tick_random();
         }
@@ -1208,11 +1211,16 @@ impl ServerState {
     fn save_level(&self) {
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
-            let save = if level == LevelId::OVERWORLD {
+            let mut save = if level == LevelId::OVERWORLD {
                 level_state.save_request(self.settings.game_mode)
             } else {
                 level_state.derived_save_request(level, self.settings.game_mode)
             };
+            // The end's fight goes along when it changed (`SavedData` is saved when dirty).
+            save.end_fight = self
+                .level_world(level)
+                .and_then(|world| world.end_fight.as_ref())
+                .and_then(end::EndFight::take_changes);
             self.storage.save_level(save);
         }
     }

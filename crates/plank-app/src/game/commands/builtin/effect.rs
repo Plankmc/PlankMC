@@ -46,6 +46,7 @@ use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
 use crate::game::commands::arguments::{
     EntityArgument, EntitySelector, ResourceArgument, ResourceRef,
 };
+use crate::game::commands::level_change::with_level;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -198,12 +199,14 @@ fn give(
     let instance = MobEffectInstance::with_flags(effect.id, duration, amplifier, false, visible);
     let mut applied = 0;
     for target in &targets {
-        let added = exec
-            .state()
-            .with_living(target.connection, |state, ctx| {
-                effects::add_effect(state, ctx, instance.clone())
-            })
-            .unwrap_or(false);
+        // An instant effect can kill: the death runs in the target's own level.
+        let added = with_level(exec, target.level, |exec| {
+            exec.state()
+                .with_living(target.connection, |state, ctx| {
+                    effects::add_effect(state, ctx, instance.clone())
+                })
+                .unwrap_or(false)
+        });
         if added {
             applied += 1;
         }

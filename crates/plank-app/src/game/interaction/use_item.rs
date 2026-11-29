@@ -155,13 +155,15 @@ impl ServerState {
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).
     fn spawn_protection_of(&self, connection: ConnectionId) -> Option<SpawnProtection> {
-        let uuid = self.players.get(&connection)?.uuid();
+        let player = self.players.get(&connection)?;
+        let uuid = player.uuid();
+        let spawn = self.world.level_state.spawn();
         Some(SpawnProtection {
-            spawn: self.world.level_state.spawn().pos,
+            spawn: spawn.pos,
             radius: self.settings.spawn_protection,
             any_ops: self.admin.snapshot().ops().next().is_some(),
             is_op: self.is_op(uuid),
-            in_spawn_dimension: true,
+            in_spawn_dimension: player.level() == spawn.level,
         })
     }
 
