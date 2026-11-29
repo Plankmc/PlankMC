@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use plank_nbt::{Compound, Tag};
-use plank_ports::{ClockSnapshot, FlatSettings, LevelSave, SpawnPoint, StoredGenerator};
+use plank_ports::{
+    ClockSnapshot, FlatSettings, GameRuleSetting, LevelSave, SpawnPoint, StoredGenerator,
+};
 use plank_types::{BlockPos, Difficulty, GameMode};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -1241,6 +1243,56 @@ fn new_world_options_are_stored() {
     assert_eq!(
         data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).get("game_type"),
         Some(&Tag::Int(1))
+    );
+}
+
+/// Vanilla's `setupDebugLevel` runs only for a new debug world: peaceful and locked
+/// difficulty, spectator mode, noon, and no weather cycle, whatever is configured.
+#[test]
+fn a_new_debug_world_is_peaceful_locked_spectator_noon_and_without_weather() {
+    let world = World::empty();
+    let options = NewWorldOptions {
+        game_mode: GameMode::Creative,
+        difficulty: Difficulty::Hard,
+        preset: crate::WorldPreset::Debug,
+        spawn_y: 80,
+        ..new_world_options()
+    };
+    create_world(&world.paths, "debug", &options).unwrap();
+    let (_, info) = read_level(&world.paths, "debug").unwrap().unwrap();
+    assert_eq!(info.generator(), &StoredGenerator::Debug);
+    assert_eq!(info.difficulty, Difficulty::Peaceful);
+    assert!(info.difficulty_locked);
+    let clock = |id: &str| info.clocks.iter().find(|c| c.id == id).unwrap().total_ticks;
+    assert_eq!(clock("minecraft:overworld"), 6000);
+    assert_eq!(clock("minecraft:the_end"), 0);
+    assert!(
+        info.game_rules
+            .contains(&("advance_weather".to_owned(), GameRuleSetting::Bool(false)))
+    );
+    let level = doc(&world.paths.level_dat());
+    let data = level.compound("Data").unwrap();
+    assert_eq!(data.get("GameType"), Some(&Tag::Int(3)));
+    assert_eq!(
+        data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).get("game_type"),
+        Some(&Tag::Int(3))
+    );
+
+    // Any other preset keeps what is configured, unlocked, with the rule at its default.
+    let world = World::empty();
+    let options = NewWorldOptions {
+        game_mode: GameMode::Creative,
+        difficulty: Difficulty::Hard,
+        ..new_world_options()
+    };
+    create_world(&world.paths, "flat", &options).unwrap();
+    let (_, info) = read_level(&world.paths, "flat").unwrap().unwrap();
+    assert_eq!(info.difficulty, Difficulty::Hard);
+    assert!(!info.difficulty_locked);
+    assert!(
+        info.game_rules
+            .iter()
+            .all(|(name, _)| name != "advance_weather")
     );
 }
 

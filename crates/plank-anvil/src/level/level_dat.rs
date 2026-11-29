@@ -302,15 +302,14 @@ fn history_with_current(stored: Option<&[Tag]>) -> Tag {
 /// The `level.dat` root of a new world (R55): Paper's key set, without the keys only a running
 /// Paper adds (`Bukkit.Version`, the `paper` data pack).
 pub(super) fn new_world(level_name: &str, options: &NewWorldOptions, now_ms: i64) -> Compound {
-    let difficulty = DifficultySettings {
-        difficulty: options.difficulty,
-        hardcore: options.hardcore,
-        locked: false,
-    };
+    let difficulty = super::saved_data::new_world_difficulty(options);
     let mut data = Compound::new();
     write_version_keys(&mut data);
     data.insert("LevelName", level_name);
-    data.insert("GameType", i32::from(options.game_mode.id()));
+    data.insert(
+        "GameType",
+        i32::from(super::saved_data::new_world_game_mode(options).id()),
+    );
     data.insert("difficulty_settings", difficulty.to_compound());
     data.insert("allowCommands", false);
     data.insert("initialized", true);

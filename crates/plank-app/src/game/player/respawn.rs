@@ -562,7 +562,7 @@ impl Player {
             hashed_seed: super::hashed_seed(level.seed()),
             game_mode: VarInt(i32::from(self.game_mode.id())),
             previous_game_mode: play::OptionalGameMode(self.previous_game_mode.map(GameMode::id)),
-            is_debug: false,
+            is_debug: world.is_debug(),
             is_flat: world.generator().is_flat(),
             last_death_location,
             portal_cooldown: VarInt(self.portal_cooldown),

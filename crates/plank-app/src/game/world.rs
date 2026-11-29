@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
+use plank_world::DebugBlocks;
 use uuid::Uuid;
 
 use super::chunks::ChunkManager;
@@ -34,6 +35,10 @@ pub(crate) struct World {
     /// level the game is working on holds the live state; it moves with that level
     /// ([`super::levels`]), so a level waiting its turn holds a stale copy nobody reads.
     pub level_state: LevelState,
+    /// The debug world's block view when the world is a debug world (vanilla's
+    /// `Level.isDebug`, which every level of such a world shares): no block, fluid or random
+    /// ticks, and every block write refused ([`World::set_debug`]).
+    debug: Option<DebugBlocks>,
     /// The server's tick rate state as of the last change or tick start (kept by the server
     /// state, which owns the manager): the join sequence sends it and movement validation
     /// reads `runs_normally`.
@@ -72,8 +77,21 @@ impl World {
             chunks: ChunkManager::new(level, dimension, view_distance, tuning),
             uuid: info.world_uuid_of(level),
             level_state: LevelState::new(info),
+            debug: None,
             ticking: TickingView::default(),
         })
+    }
+
+    /// Makes the level a level of a debug world, when `blocks` is some: its chunks read as the
+    /// debug world's blocks and refuse writes, and it ticks no blocks.
+    pub fn set_debug(&mut self, blocks: Option<DebugBlocks>) {
+        self.debug = blocks;
+        self.chunks.set_debug(blocks);
+    }
+
+    /// Whether the level is a level of a debug world.
+    pub fn is_debug(&self) -> bool {
+        self.debug.is_some()
     }
 
     /// Whether nothing can happen in the level this tick: no loaded chunk (so no block, block

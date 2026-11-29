@@ -23,9 +23,9 @@ use crate::nbt_file;
 use super::level_dat;
 use super::random_uuid;
 use super::saved_data::{
-    self, DifficultySettings, LEVEL_OVERRIDES, METADATA, SavedDoc, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    self, GAME_RULES, LEVEL_OVERRIDES, METADATA, SavedDoc, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
-use super::world_gen::{parse_world_gen_settings, world_gen_settings_for_preset};
+use super::world_gen::{WorldPreset, parse_world_gen_settings, world_gen_settings_for_preset};
 
 /// How many offending files an [`OpenError::OrphanWorldData`] lists.
 const ORPHAN_EXAMPLES: usize = 8;
@@ -57,7 +57,7 @@ pub(crate) fn create_world(
         &clocks,
         WORLD_CLOCKS,
         |_| true,
-        saved_data::new_world_clocks,
+        || saved_data::new_world_clocks(options.preset == WorldPreset::Debug),
     )?;
     let metadata = saved_data::overworld_file(paths, METADATA)?;
     ensure(
@@ -67,6 +67,10 @@ pub(crate) fn create_world(
         |data| saved_data::metadata_uuid(data).is_some(),
         || saved_data::metadata_for(random_uuid()),
     )?;
+    if let Some(rules) = saved_data::new_world_game_rules(options) {
+        let game_rules = saved_data::overworld_file(paths, GAME_RULES)?;
+        ensure(paths, &game_rules, GAME_RULES, |_| true, || rules)?;
+    }
     let overrides = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
     ensure(
         paths,
@@ -131,16 +135,15 @@ fn new_world_overrides(options: &NewWorldOptions) -> Compound {
         yaw: 0.0,
         pitch: 0.0,
     };
-    let difficulty = DifficultySettings {
-        difficulty: options.difficulty,
-        hardcore: options.hardcore,
-        locked: false,
-    };
+    let difficulty = saved_data::new_world_difficulty(options);
     Compound::new()
         .with("spawn", saved_data::spawn_compound(spawn))
         .with("game_time", 0i64)
         .with("initialized", true)
-        .with("game_type", i32::from(options.game_mode.id()))
+        .with(
+            "game_type",
+            i32::from(saved_data::new_world_game_mode(options).id()),
+        )
         .with("difficulty_settings", difficulty.to_compound())
 }
 

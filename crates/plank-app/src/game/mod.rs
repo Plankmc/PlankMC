@@ -326,7 +326,7 @@ impl ServerState {
     }
 
     fn with_admin(
-        settings: Arc<ServerSettings>,
+        mut settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         setup: WorldSetup,
         admin: AdminState,
@@ -345,6 +345,13 @@ impl ServerState {
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
+        // Vanilla's `isDebug` belongs to the world: every level of a debug world is one.
+        let debug_blocks = world.generator.debug_blocks();
+        world.set_debug(debug_blocks);
+        if info.created && debug_blocks.is_some() {
+            // Vanilla's `setupDebugLevel`: a new debug world's default game mode is spectator.
+            Arc::make_mut(&mut settings).game_mode = plank_types::GameMode::Spectator;
+        }
         let mut state = Self {
             world,
             levels: levels::Levels::default(),
@@ -398,6 +405,7 @@ impl ServerState {
                 continue;
             };
             world.chunks.set_light_settings(state.settings.light);
+            world.set_debug(debug_blocks);
             state.add_level(world);
         }
         state
@@ -1066,11 +1074,13 @@ impl ServerState {
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.
         let runs = self.tick_rate.runs_normally();
-        if runs {
+        // A debug level ticks no blocks and no fluids, and has no random ticks.
+        let ticks_blocks = runs && !self.world.is_debug();
+        if ticks_blocks {
             self.tick_scheduled();
         }
         self.update_ticking_levels();
-        if runs {
+        if ticks_blocks {
             self.tick_random();
         }
         // M10 D8 (S1): the entities the block ticks spawned (falling blocks) pair at once,

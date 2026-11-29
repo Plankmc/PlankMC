@@ -123,6 +123,10 @@ fn place(
     mode: Mode,
     strict: bool,
 ) -> Result<(), CommandSyntaxError> {
+    // Vanilla refuses before looking at the mode: nothing is destroyed in a debug level.
+    if exec.state().world.is_debug() {
+        return Err(failed());
+    }
     let mut world = exec.state().level_blocks();
     if mode == Mode::Keep && !plank_data::blocks::is_air(world.state(pos)) {
         return Err(failed());

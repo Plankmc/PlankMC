@@ -64,7 +64,7 @@ use plank_ports::{
     ProfileKeyAuthority, ProfileResolver, ProxyForwarding, RconGateway, ServerPropertiesStore,
     SpawnPoint, StoredBiomeSource, StoredGenerator, UserCache, WorldInfo, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos, GameProfile, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
@@ -796,7 +796,11 @@ fn open_and_pregenerate(
         };
         storage.save_level(LevelSave {
             spawn: Some(info.spawn),
-            ..LevelSave::new(info.game_time, info.clocks.clone(), settings.game_mode)
+            ..LevelSave::new(
+                info.game_time,
+                info.clocks.clone(),
+                new_world_game_mode(info.generator(), settings.game_mode),
+            )
         });
     }
 
@@ -1022,6 +1026,16 @@ fn noise_generator(
         dimension,
     };
     NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
+}
+
+/// The default game mode a new world saves: spectator in a debug world (vanilla's
+/// `setupDebugLevel`), the configured one in any other.
+fn new_world_game_mode(generator: &StoredGenerator, configured: GameMode) -> GameMode {
+    if matches!(generator, StoredGenerator::Debug) {
+        GameMode::Spectator
+    } else {
+        configured
+    }
 }
 
 /// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
@@ -1616,6 +1630,24 @@ max-fluid-ticks = 2
         let chunk = generator.generate(ChunkPos::new(0, 0), overworld());
         assert_ne!(chunk.block(0, 60, 0), 0);
         assert_ne!(chunk.block(1, 70, 3), 0);
+        assert!(generator.debug_blocks().is_some());
+        // No other world is a debug world.
+        let flat = StoredGenerator::Flat(plank_ports::FlatSettings::classic());
+        let flat = choose_generator(&flat, overworld(), 1);
+        assert!(flat.debug_blocks().is_none());
+    }
+
+    #[test]
+    fn only_a_debug_world_saves_spectator_as_its_default_game_mode() {
+        let flat = StoredGenerator::Flat(plank_ports::FlatSettings::classic());
+        assert_eq!(
+            new_world_game_mode(&StoredGenerator::Debug, GameMode::Creative),
+            GameMode::Spectator
+        );
+        assert_eq!(
+            new_world_game_mode(&flat, GameMode::Creative),
+            GameMode::Creative
+        );
     }
 
     #[test]

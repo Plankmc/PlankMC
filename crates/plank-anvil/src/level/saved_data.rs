@@ -13,14 +13,17 @@ use std::path::{Path, PathBuf};
 use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{ClockSnapshot, GameRuleSetting, LevelId, SpawnPoint, WeatherSnapshot};
-use plank_types::{BlockPos, Difficulty, Identifier};
+use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::NewWorldOptions;
 use crate::error::OpenError;
 use crate::gate::{self, DATA_VERSION, DataKind, Gate};
 use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
+
+use super::world_gen::WorldPreset;
 
 /// The seed and dimension generators.
 pub(super) const WORLD_GEN_SETTINGS: &str = "minecraft:world_gen_settings";
@@ -231,13 +234,63 @@ fn set_or_remove(compound: &mut Compound, key: &str, keep: bool, value: impl Int
     }
 }
 
-/// The `world_clocks` `data` of a new world: every registry clock at zero (R55).
-pub(super) fn new_world_clocks() -> Compound {
+/// The `world_clocks` `data` of a new world: every registry clock at zero (R55), except that a
+/// debug world starts at noon (vanilla moves the overworld clock to its `noon` time marker,
+/// tick 6000 of the day).
+pub(super) fn new_world_clocks(debug: bool) -> Compound {
     let mut data = Compound::new();
     for id in clock_ids() {
-        data.insert(id, Compound::new().with("total_ticks", 0i64));
+        let ticks = if debug && id == "minecraft:overworld" {
+            DEBUG_WORLD_NOON
+        } else {
+            0
+        };
+        data.insert(id, Compound::new().with("total_ticks", ticks));
     }
     data
+}
+
+/// The overworld clock's `noon` time marker, where a new debug world starts.
+const DEBUG_WORLD_NOON: i64 = 6000;
+
+/// Vanilla's `setupDebugLevel`, which only a new debug world runs: peaceful and locked
+/// difficulty, spectator mode and no weather cycle. The other presets keep what is configured.
+pub(super) fn new_world_difficulty(options: &NewWorldOptions) -> DifficultySettings {
+    if options.preset == WorldPreset::Debug {
+        DifficultySettings {
+            difficulty: Difficulty::Peaceful,
+            hardcore: options.hardcore,
+            locked: true,
+        }
+    } else {
+        DifficultySettings {
+            difficulty: options.difficulty,
+            hardcore: options.hardcore,
+            locked: false,
+        }
+    }
+}
+
+/// The default game mode of a new world: spectator for a debug world.
+pub(super) fn new_world_game_mode(options: &NewWorldOptions) -> GameMode {
+    if options.preset == WorldPreset::Debug {
+        GameMode::Spectator
+    } else {
+        options.game_mode
+    }
+}
+
+/// The `game_rules` `data` of a new world, when it needs the file: a debug world turns
+/// `advance_weather` off.
+pub(super) fn new_world_game_rules(options: &NewWorldOptions) -> Option<Compound> {
+    (options.preset == WorldPreset::Debug).then(|| {
+        let mut data = Compound::new();
+        write_game_rules(
+            &mut data,
+            &[("advance_weather".to_owned(), GameRuleSetting::Bool(false))],
+        );
+        data
+    })
 }
 
 // --- game rules -----------------------------------------------------------------------------
@@ -674,7 +727,7 @@ mod tests {
     #[test]
     fn new_world_clocks_are_at_zero() {
         assert_eq!(
-            new_world_clocks(),
+            new_world_clocks(false),
             Compound::new()
                 .with(
                     "minecraft:overworld",

@@ -16,6 +16,8 @@ use plank_world::Chunk;
 use super::*;
 use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
+/// The debug world: flags, fixed blocks, refused writes and no block ticks.
+mod debug_level;
 /// The nether and the end beside the overworld (M12).
 mod levels;
 /// Movement validation through the game loop (M4 W1-B).

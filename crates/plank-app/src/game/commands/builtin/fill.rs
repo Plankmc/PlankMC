@@ -132,6 +132,9 @@ fn fill(
             vec![TranslationArg::Int(limit), TranslationArg::Long(volume)],
         ));
     }
+    if exec.state().world.is_debug() {
+        return Err(command_error_key("commands.fill.failed", Vec::new()));
+    }
     let count = fill_region(
         exec,
         &region,
