@@ -1322,6 +1322,11 @@ impl Player {
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.on_ground,
+            // M11a: TK fills the real values.
+            sprinting: false,
+            invisible: false,
+            hands: [plank_items::ItemId::AIR; 2],
+            head: plank_items::ItemId::AIR,
         }
     }
 

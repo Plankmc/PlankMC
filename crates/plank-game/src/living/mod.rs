@@ -32,6 +32,7 @@ pub mod knockback;
 pub mod respawn;
 pub mod state;
 pub mod tick;
+pub mod travel;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;

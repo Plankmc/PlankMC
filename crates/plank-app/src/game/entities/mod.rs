@@ -53,6 +53,7 @@ mod drops;
 mod explosion;
 mod falling;
 mod item;
+mod mob_view;
 mod orb;
 mod player_port;
 mod projectile_view;
@@ -456,6 +457,8 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         }),
         EntityKind::Static(_) => static_view::view(entity),
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
+        // M11a: TK's mob view; the generic view until it lands.
+        EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
     };
     let view = kind_view.unwrap_or_else(|| generic_view(entity, range));
     let base = &entity.base;

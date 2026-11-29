@@ -254,6 +254,8 @@ impl MoveFacts {
             EntityKind::ExperienceOrb(_) => MotionKind::ExperienceOrb,
             EntityKind::FallingBlock(_) => MotionKind::FallingBlock,
             EntityKind::PrimedTnt(_) => MotionKind::PrimedTnt,
+            // M11a: mobs move with the living facts (TR).
+            EntityKind::Mob(_) => return Self::for_living(entity),
             // Projectiles move by their own rules (M10b B2); clouds do not move.
             EntityKind::Static(_) | EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
                 return Self {
@@ -265,6 +267,18 @@ impl MoveFacts {
             }
         };
         Self::for_kind(kind, entity.base.no_gravity)
+    }
+
+    /// The facts of a living stored entity (M11a design §5 TR; SK stub: the static facts
+    /// until TR fills it).
+    pub fn for_living(entity: &Entity) -> Self {
+        let _ = entity;
+        Self {
+            gravity: 0.0,
+            below_offset: support::BELOW_OFFSET,
+            falling_block: false,
+            ..Self::for_kind(MotionKind::PrimedTnt, true)
+        }
     }
 }
 

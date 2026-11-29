@@ -31,6 +31,7 @@ pub mod deflect;
 pub mod firework;
 pub mod hit;
 pub mod hurting;
+pub mod mob_shot;
 pub mod motion;
 pub mod nbt;
 pub mod pearl;

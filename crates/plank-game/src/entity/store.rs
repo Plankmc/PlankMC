@@ -57,6 +57,9 @@ pub struct EntityStore {
     /// Paper's activation range for the level (D7, EA): the server tick, set by the
     /// application every tick, and what is kept per entity.
     pub activation: ActivationState,
+    /// The mobs with a navigation (`ServerLevel.navigatingMobs`, M11a design §2), in insertion
+    /// order (vanilla's hash set order is harmless, P7).
+    navigating: Vec<i32>,
 }
 
 impl EntityStore {
@@ -77,8 +80,28 @@ impl EntityStore {
         if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
             self.tick_list.push(id);
         }
+        if matches!(entity.kind, super::EntityKind::Mob(_)) {
+            self.add_navigating(id);
+        }
         self.entities.insert(id, entity);
         id
+    }
+
+    /// Files the mob `id` as navigating (once).
+    pub fn add_navigating(&mut self, id: i32) {
+        if !self.navigating.contains(&id) {
+            self.navigating.push(id);
+        }
+    }
+
+    /// Takes the mob `id` off the navigating list (in place).
+    pub fn remove_navigating(&mut self, id: i32) {
+        self.navigating.retain(|&other| other != id);
+    }
+
+    /// The navigating mobs, in insertion order.
+    pub fn navigating(&self) -> &[i32] {
+        &self.navigating
     }
 
     /// The entity with id `id`.
@@ -96,6 +119,9 @@ impl EntityStore {
     /// and the tick list (in place), its removal recorded on the returned record.
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
         let mut entity = self.entities.remove(&id)?;
+        if matches!(entity.kind, super::EntityKind::Mob(_)) {
+            self.remove_navigating(id);
+        }
         entity.base.removal = Some(reason);
         self.index.remove(IndexEntry::Entity(id));
         self.leave_tick_list(id);
