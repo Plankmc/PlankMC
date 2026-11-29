@@ -848,6 +848,12 @@ fn placement_defaults_match_paper() {
         .with("TransferCooldown", -1)
         .with("components", components());
     assert_eq!(default_fields(kind_id("minecraft:hopper")), hopper);
+    // The M12 world lab (a debug world's shelves): `Items` even when empty and the alignment.
+    let shelf = Compound::new()
+        .with("Items", empty())
+        .with("align_items_to_bottom", Tag::Byte(0))
+        .with("components", components());
+    assert_eq!(default_fields(kind_id("minecraft:shelf")), shelf);
     // The same through placement; a fresh entry decodes to the fresh keys.
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(1, 64, 1);

@@ -643,6 +643,25 @@ pub struct PaperGenOutcome {
     pub info: PaperRunInfo,
 }
 
+/// The square Paper pregenerates for `world`: the compared square, plus one ring in a debug
+/// world.
+///
+/// Moonrise lights a chunk from its own light sources and pulls light only from neighbours
+/// that are already lit, so a chunk just outside the pregenerated square (generated far
+/// enough for its neighbour's light step, never lit itself) sends none of its light into the
+/// edge of the square. Plank's pregeneration lights the edge with its whole neighbourhood,
+/// like the in-process generator (square plus one ring). The debug world is the one level
+/// whose light is compared exactly and that has light sources (fire at x = 53..57 lights the
+/// edge of a radius-2 square), so Paper lights one more ring there: light from two rings out
+/// is at least 17 blocks away and cannot reach the square.
+pub fn pregeneration_square(world: &WorldSpec) -> WorldSpec {
+    let mut square = world.clone();
+    if world.level_type == crate::settings::LevelType::Debug {
+        square.radius = square.radius.saturating_add(1);
+    }
+    square
+}
+
 /// `worldlab paper-gen`: start, pregenerate, flush, stop, copy, remove.
 pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
     let started = Instant::now();
@@ -689,7 +708,9 @@ pub fn paper_gen(options: &PaperGenOptions) -> Result<PaperGenOutcome> {
     }
 
     let scratch = out.join(".scratch");
-    let generated = pregen::pregenerate(&container, world, &options.dimension, strategy, &scratch);
+    let square = pregeneration_square(world);
+    let generated =
+        pregen::pregenerate(&container, &square, &options.dimension, strategy, &scratch);
     fs::remove_dir_all(&scratch).ok();
     let pregen = generated?;
     println!(
@@ -1137,6 +1158,20 @@ mod tests {
             center: ChunkCoord::new(0, 0),
             radius: 8,
         }
+    }
+
+    #[test]
+    fn a_debug_world_pregenerates_one_more_ring() {
+        let flat = spec();
+        assert_eq!(pregeneration_square(&flat), flat);
+        let mut normal = spec();
+        normal.level_type = LevelType::Normal;
+        assert_eq!(pregeneration_square(&normal), normal);
+        let mut debug = spec();
+        debug.level_type = LevelType::Debug;
+        let square = pregeneration_square(&debug);
+        assert_eq!(square.radius, 9);
+        assert_eq!(square.center, debug.center);
     }
 
     /// The value of `-e KEY=...`, if present.
