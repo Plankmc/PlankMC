@@ -2,18 +2,6 @@
 //! the tick delays. The goal structs live in the goal library's files (GL): [`movement`],
 //! [`look`], [`animal`], [`combat`], [`target`], [`door`], [`block`]; the selector in
 //! [`selector`] (GS).
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: GS fills the bodies and drops this allow"
-)]
 
 pub mod animal;
 pub mod block;
@@ -24,10 +12,10 @@ pub mod movement;
 pub mod selector;
 pub mod target;
 
-use super::AiCx;
+use super::{AiCx, LivingFacts};
 use crate::entity::EntityRef;
 use crate::entity::mob::MobCtx;
-use crate::hooks::TargetReason;
+use crate::hooks::{Decision, EntityTarget, Observed, TargetReason};
 
 /// A goal's flag set.
 pub type Flags = u8;
@@ -334,62 +322,209 @@ impl GoalKind {
 /// `Goal.adjustedTickDelay(t)`: `t` when the goal updates every tick, else
 /// [`reduced_tick_delay`].
 pub fn adjusted_tick_delay(every_tick: bool, t: i32) -> i32 {
-    t
+    if every_tick { t } else { reduced_tick_delay(t) }
 }
 
-/// `Goal.reducedTickDelay(t)`: half of `t`, rounded up.
+/// `Goal.reducedTickDelay(t)`: half of `t`, rounded up (`Mth.positiveCeilDiv(t, 2)`).
 pub fn reduced_tick_delay(t: i32) -> i32 {
-    t
+    -(-t).div_euclid(2)
 }
 
-/// `Mob.setTarget` with the `asValidTarget` rule, the reason fix-ups and the `entity.target`
-/// hook (GS; `MobCtx::set_target` delegates here): whether the target changed.
-pub fn set_target(cx: &mut MobCtx<'_>, target: Option<EntityRef>, reason: TargetReason) -> bool {
-    false
+/// The flags of `flags`, lowest bit first (enum order: MOVE, LOOK, JUMP, TARGET), as lock
+/// indices.
+pub fn flag_indices(flags: Flags) -> impl Iterator<Item = usize> {
+    (0..4).filter(move |bit| flags & (1 << bit) != 0)
 }
+
+/// How the target rules find a living entity's facts (`MobCtx::living`; tests script it).
+type Living = dyn Fn(&MobCtx<'_>, EntityRef) -> Option<LivingFacts>;
+
+/// `Mob.asValidTarget(target)`: a creative or spectator player, or a target the mob cannot
+/// attack ([`crate::entity::ai::targeting::can_attack`]), becomes `None`; so does an entity
+/// the level no longer knows. `MobCtx::target` (`getTarget`) is this over the raw target.
+pub fn as_valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>) -> Option<EntityRef> {
+    valid_target(mob, target, &|mob, entity| mob.living(entity))
+}
+
+/// [`as_valid_target`] with the facts lookup given.
+fn valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>, living: &Living) -> Option<EntityRef> {
+    let entity = target?;
+    let facts = living(mob, entity)?;
+    if facts.is_player && (facts.creative || facts.spectator) {
+        return None;
+    }
+    super::targeting::can_attack(mob, &facts).then_some(entity)
+}
+
+/// `Mob.setTarget(target, reason)` as Paper has it, with the `entity.target` hook (GS;
+/// `MobCtx::set_target` delegates here): whether the target changed.
+///
+/// Nothing happens (false, no event) when `target` is the raw current target. The target goes
+/// through [`as_valid_target`]; a pruned target turns the reason into `TargetDied` or
+/// `TargetInvalid`, and a `None` target with `ForgotTarget` or `Unknown` into the most
+/// fitting of `TargetDied`, `TargetInvalid` and `ForgotTarget` (Paper's
+/// `getForgotTargetReason`, from the previous target). The hook may cancel (false, target
+/// unchanged) or substitute a target, which is validated again when it differs from the
+/// validated one. The `TargetChanged` post-event follows the assignment.
+pub fn set_target(cx: &mut MobCtx<'_>, target: Option<EntityRef>, reason: TargetReason) -> bool {
+    set_target_with(cx, target, reason, &|mob, entity| mob.living(entity))
+}
+
+/// [`set_target`] with the facts lookup given.
+fn set_target_with(
+    cx: &mut MobCtx<'_>,
+    target: Option<EntityRef>,
+    reason: TargetReason,
+    living: &Living,
+) -> bool {
+    let current = cx.mob().mob.target;
+    if current == target {
+        return false;
+    }
+    let validated = valid_target(cx, target, living);
+    let current_facts = current.and_then(|entity| living(cx, entity));
+    let reason = if validated != target {
+        forgot_reason(cx, current, current_facts.as_ref(), true)
+    } else if reason == TargetReason::ForgotTarget
+        || (reason == TargetReason::Unknown && validated.is_none())
+    {
+        forgot_reason(cx, current, current_facts.as_ref(), false)
+    } else {
+        reason
+    };
+    let entity = cx.id;
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    let decision = hooks.ask(|hooks| {
+        hooks.entity_target(
+            scope,
+            &EntityTarget {
+                entity,
+                target: validated,
+                reason,
+            },
+        )
+    });
+    let target = match decision {
+        Decision::Allow => validated,
+        Decision::Cancel => return false,
+        Decision::Modify(Some(other)) if Some(other) != validated => {
+            valid_target(cx, Some(other), living)
+        }
+        Decision::Modify(other) => other,
+    };
+    cx.mob_mut().mob.target = target;
+    cx.world.context().observe(|| Observed::TargetChanged {
+        entity,
+        target,
+        reason,
+    });
+    true
+}
+
+/// Paper's `getForgotTargetReason(mob, previous, wasInvalid)`.
+fn forgot_reason(
+    cx: &MobCtx<'_>,
+    previous: Option<EntityRef>,
+    facts: Option<&LivingFacts>,
+    was_invalid: bool,
+) -> TargetReason {
+    match (previous, facts) {
+        // A previous target the level no longer knows is not alive.
+        (Some(_), None) => TargetReason::TargetDied,
+        (Some(_), Some(facts)) if !facts.alive => TargetReason::TargetDied,
+        _ if was_invalid => TargetReason::TargetInvalid,
+        (Some(_), Some(facts)) if !super::targeting::can_attack(cx, facts) => {
+            TargetReason::TargetInvalid
+        }
+        _ => TargetReason::ForgotTarget,
+    }
+}
+
+/// What a [`ScriptedGoal`] logged: `(goal id, call)`.
+#[cfg(test)]
+pub type ScriptLog = std::sync::Arc<std::sync::Mutex<Vec<(u8, &'static str)>>>;
 
 /// A goal whose answers a test scripts (the selector's tests).
 #[cfg(test)]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent scripted answers"
+)]
 pub struct ScriptedGoal {
+    /// The id in the log.
+    pub id: u8,
     /// The flags.
     pub flags: Flags,
     /// What `canUse` answers.
     pub can_use: bool,
     /// What `canContinueToUse` answers.
     pub can_continue: bool,
+    /// `isInterruptable` answers false.
+    pub uninterruptable: bool,
+    /// `requiresUpdateEveryTick`.
+    pub every_tick: bool,
+    /// Where the calls go.
+    pub log: Option<ScriptLog>,
 }
 
 #[cfg(test)]
-#[allow(clippy::unused_self, reason = "SK stub: GS fills the bodies")]
+impl PartialEq for ScriptedGoal {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.flags == other.flags
+    }
+}
+
+#[cfg(test)]
 impl ScriptedGoal {
+    fn note(&self, call: &'static str) {
+        if let Some(log) = &self.log {
+            log.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((self.id, call));
+        }
+    }
+
     fn flags(&self) -> Flags {
         self.flags
     }
 
+    #[allow(clippy::unused_self, reason = "the goal method shape")]
     fn java_name(&self) -> &'static str {
         "ScriptedGoal"
     }
 
-    fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+    fn can_use(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+        self.note("can_use");
         self.can_use
     }
 
-    fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+    fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+        self.note("can_continue");
         self.can_continue
     }
 
     fn is_interruptable(&self) -> bool {
-        true
+        !self.uninterruptable
     }
 
-    fn start(&mut self, cx: &mut AiCx<'_, '_>) {}
+    fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("start");
+    }
 
-    fn stop(&mut self, cx: &mut AiCx<'_, '_>) {}
+    fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("stop");
+    }
 
-    fn tick(&mut self, cx: &mut AiCx<'_, '_>) {}
+    fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("tick");
+    }
 
     fn requires_update_every_tick(&self) -> bool {
-        false
+        self.every_tick
     }
 }
+
+#[cfg(test)]
+mod tests;
