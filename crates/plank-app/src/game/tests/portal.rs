@@ -1,0 +1,260 @@
+//! M12 Q2: portal travel through the game loop (`game::portal`): a player and an item through
+//! a nether portal (a portal built in an empty nether, an existing one found), the end portal
+//! into the end with its platform, and an end gateway's exact exit.
+
+use plank_game::blocks::families::state::with;
+use plank_game::world::BlockWorld;
+use plank_game::world::flags::UpdateFlags;
+use plank_items::{ItemId, ItemStack};
+use plank_ports::LevelId;
+use plank_types::{BlockPos, ChunkPos, Vec3};
+
+use super::levels::{run, saved_in, state_with_levels, three_levels};
+use super::*;
+
+fn block(name: &str) -> u16 {
+    plank_data::blocks::default_state(name).unwrap()
+}
+
+fn portal_x() -> u16 {
+    with(block("minecraft:nether_portal"), "axis", "x")
+}
+
+/// Puts a 2 by 3 nether portal along X with its corner at `corner` in `level` (flags 18, no
+/// frame: nothing updates them).
+fn put_portal(state: &mut ServerState, level: LevelId, corner: BlockPos) {
+    state.in_level(level, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            for y in 0..3 {
+                let pos = BlockPos::new(corner.x + x, corner.y + y, corner.z);
+                world.set_block_default(pos, portal_x(), UpdateFlags(18));
+            }
+        }
+    });
+}
+
+/// Alex in the overworld at (0.5, −60, 0.5) with the default nether portal delay at 0.
+fn alex_in_overworld(
+    others: &[LevelId],
+) -> (
+    ServerState,
+    Arc<plank_ports::testing::MemoryStorage>,
+    Channel,
+) {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), others);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::PlayerLoaded(
+                plank_protocol::packets::play::PlayerLoaded,
+            ),
+        },
+        Instant::now(),
+    );
+    state.console_command("gamerule players_nether_portal_default_delay 0");
+    (state, storage, rx)
+}
+
+/// In an empty nether nothing can host a frame: the portal is built at the scaled position
+/// clamped to y 70, on an obsidian floor, and the player arrives in it at its place in the
+/// entry portal.
+#[test]
+fn a_player_crosses_and_a_portal_is_built() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x + 0.5).abs() < 1e-9 && (pos.y - 70.0).abs() < 1e-9 && (pos.z - 0.5).abs() < 1e-9,
+        "{pos:?}"
+    );
+    let obsidian = block("minecraft:obsidian");
+    let blocks = state
+        .in_level(LevelId::NETHER, false, |state| {
+            let world = state.level_blocks();
+            [
+                world.state(BlockPos::new(-1, 70, 0)),
+                world.state(BlockPos::new(0, 72, 0)),
+                world.state(BlockPos::new(-2, 70, 0)),
+                world.state(BlockPos::new(1, 73, 0)),
+                world.state(BlockPos::new(-1, 69, 1)),
+                world.state(BlockPos::new(0, 69, -1)),
+            ]
+        })
+        .unwrap();
+    assert_eq!(
+        blocks,
+        [
+            portal_x(),
+            portal_x(),
+            obsidian,
+            obsidian,
+            obsidian,
+            obsidian
+        ]
+    );
+    // The index knows the new portal and a portal ticket holds it.
+    let found = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state
+                .world
+                .chunks
+                .portals
+                .in_square(BlockPos::new(0, 70, 0), 16)
+        })
+        .unwrap();
+    assert_eq!(found.len(), 6);
+    assert!(
+        state
+            .level_world(LevelId::NETHER)
+            .unwrap()
+            .chunks
+            .portal_ticket_left(ChunkPos::new(-1, 0))
+            .is_some()
+    );
+}
+
+/// An existing portal within 16 blocks of the scaled position is used, not a new one.
+#[test]
+fn a_player_arrives_in_an_existing_portal() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    // Make the nether's chunks exist, then put a portal 5 blocks east of the target.
+    state.in_level(LevelId::NETHER, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+    });
+    run(&mut state, &storage, &rx, 4);
+    put_portal(&mut state, LevelId::NETHER, BlockPos::new(5, 40, 0));
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 5.5).abs() < 1e-9 && (pos.y - 40.0).abs() < 1e-9 && (pos.z - 0.5).abs() < 1e-9,
+        "{pos:?}"
+    );
+    let built = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.level_blocks().state(BlockPos::new(-1, 70, 0))
+        })
+        .unwrap();
+    assert_eq!(built, 0, "no portal was built");
+}
+
+/// An item inside a nether portal is copied into the nether (a new record there, the old one
+/// removed as `CHANGED_DIMENSION`).
+#[test]
+fn an_item_crosses_a_nether_portal() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 3);
+    let spec = plank_game::entity::item::SpawnSpec {
+        pos: [5.0, -59.5, 4.5],
+        motion: [0.0; 3],
+        pickup_delay: 40,
+        thrower: None,
+    };
+    let id = state.spawn_item(stack, &spec).unwrap();
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.block_changes.context.entities.get(id).is_none() {
+            break;
+        }
+    }
+    assert!(state.block_changes.context.entities.get(id).is_none());
+    run(&mut state, &storage, &rx, 1);
+    let items = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .map(|e| (e.base.pos, e.base.portal_cooldown))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0].1 > 0, "the copy keeps its cooldown");
+}
+
+/// An end portal takes a player to (100.5, 49, 0.5) in the end, on a fresh obsidian platform.
+#[test]
+fn the_end_portal_builds_the_platform() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER, LevelId::END]);
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        world.set_block_default(
+            BlockPos::new(0, -60, 0),
+            block("minecraft:end_portal"),
+            UpdateFlags(18),
+        );
+    });
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::END) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    let player = &state.players[&1];
+    assert_eq!(player.pos(), Vec3::new(100.5, 49.0, 0.5));
+    assert_eq!(player.yaw(), 90.0);
+    let floor = state
+        .in_level(LevelId::END, false, |state| {
+            let world = state.level_blocks();
+            (-2..=2)
+                .flat_map(|dx| (-2..=2).map(move |dz| (dx, dz)))
+                .all(|(dx, dz)| {
+                    world.state(BlockPos::new(100 + dx, 48, dz)) == block("minecraft:obsidian")
+                })
+        })
+        .unwrap();
+    assert!(floor);
+}
+
+/// A gateway with an exact exit sends the player there in the same level.
+#[test]
+fn an_end_gateway_with_an_exact_exit() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::END]);
+    let mut stored = stored_player();
+    stored.pos = Some([0.5, 64.0, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(super::levels::END_UUID));
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    let exit = BlockPos::new(20, 70, -10);
+    state.in_level(LevelId::END, false, |state| {
+        let mut world = state.level_blocks();
+        let gateway = BlockPos::new(0, 64, 0);
+        world.set_block_default(gateway, block("minecraft:end_gateway"), UpdateFlags::ALL);
+        plank_game::fire::portal::end::set_exit(&mut world, gateway, exit, true);
+        // Past the spawn phase and the first beam, so the gateway is not cooling down.
+        if let Some(entity) = world.block_entity_mut(gateway) {
+            entity.nbt.insert("Age", 300i64);
+        }
+    });
+    for _ in 0..20 {
+        run(&mut state, &storage, &rx, 1);
+        if state.players[&1].pos() != Vec3::new(0.5, 64.0, 0.5) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    assert_eq!(state.players[&1].pos(), Vec3::new(20.5, 70.0, -9.5));
+}

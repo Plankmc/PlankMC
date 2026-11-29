@@ -24,6 +24,8 @@ mod dimension;
 mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+/// Portal travel (M12 Q2).
+mod portal;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
 mod world_state;
 

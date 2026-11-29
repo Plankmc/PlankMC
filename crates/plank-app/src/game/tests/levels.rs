@@ -10,7 +10,7 @@ use plank_types::Identifier;
 use super::*;
 
 pub(super) const NETHER_UUID: u128 = 0x2;
-const END_UUID: u128 = 0x3;
+pub(super) const END_UUID: u128 = 0x3;
 
 /// A world that stores all three level stems, with the overworld's and the other levels'
 /// world UUIDs.

@@ -164,7 +164,16 @@ pub(crate) struct ChunkManager {
     /// Lifecycle transitions not taken yet, in order (M9 D5).
     transitions: Vec<ChunkTransition>,
     /// The `ender_pearl` tickets (M10b B22, `tickets.rs`).
-    pearl_tickets: tickets::PearlTickets,
+    pearl_tickets: tickets::TimedTickets,
+    /// The `portal` tickets (M12 Q2, `tickets.rs`).
+    portal_tickets: tickets::TimedTickets,
+    /// The chunks portal journeys wait for (M12 Q2, `tickets.rs`).
+    travel_tickets: tickets::TimedTickets,
+    /// The level's nether portal points of interest (M12 Q2, `game::portal`).
+    pub(in crate::game) portals: super::portal::PortalIndex,
+    /// Positions a portal search loads only to read their portal blocks, in request order
+    /// (M12 Q2).
+    probes: VecDeque<ChunkPos>,
     /// The level's queue into the workers that generate slow chunks off the tick thread, when
     /// the generator asks for them ([`ChunkGenerator::offload`]); without it generation runs
     /// in [`ChunkManager::tick`].
@@ -200,7 +209,11 @@ impl ChunkManager {
             lighting: Lighting::default(),
             ticking: ticking::TickingAreas::default(),
             transitions: Vec::new(),
-            pearl_tickets: tickets::PearlTickets::default(),
+            pearl_tickets: tickets::TimedTickets::default(),
+            portal_tickets: tickets::TimedTickets::default(),
+            travel_tickets: tickets::TimedTickets::default(),
+            portals: super::portal::PortalIndex::default(),
+            probes: VecDeque::new(),
             generation_pool: None,
             debug: None,
         }
@@ -351,6 +364,16 @@ impl ChunkManager {
             self.holders.remove(&pos);
             return;
         }
+        // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
+        if holder.probe && holder.refs == 0 {
+            if let ChunkLoadResult::Loaded(chunk) = &result {
+                self.portals.scan(chunk);
+            } else {
+                self.portals.mark_scanned(pos);
+            }
+            self.holders.remove(&pos);
+            return;
+        }
         // Refused and corrupt chunks were already logged by the storage adapter.
         let generating = |persistence, intent, carry| HolderState::Generating {
             persistence,
@@ -386,6 +409,9 @@ impl ChunkManager {
             ),
         };
         holder.entities = Some(EntitySlot::from_load(entities));
+        if let Some(chunk) = holder.chunk() {
+            self.portals.scan(chunk);
+        }
         if holder.is_ready() {
             self.push_transition(ChunkTransition::Ready(pos));
             self.adopt_pending_items(pos);
@@ -586,6 +612,7 @@ impl ChunkManager {
             slot.adopt_generated(generated);
         }
         chunk.set_debug_blocks(self.debug);
+        self.portals.scan(&chunk);
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,
@@ -681,6 +708,42 @@ impl ChunkManager {
                 },
             );
         }
+    }
+
+    /// Asks for the chunk at `pos` to be read into the portal index (M12 Q2): `true` when it
+    /// already is; otherwise a holder that is not there yet is created as a probe (loaded
+    /// within the global in-flight cap, read and dropped unless something else wants it).
+    pub(in crate::game) fn probe(&mut self, pos: ChunkPos) -> bool {
+        if self.portals.is_scanned(pos) {
+            return true;
+        }
+        if !self.holders.contains_key(&pos) {
+            let epoch = self.epoch();
+            let mut holder = ChunkHolder::queued(epoch);
+            holder.probe = true;
+            self.holders.insert(pos, holder);
+            self.probes.push_back(pos);
+        }
+        false
+    }
+
+    /// Issues the probes' loads within the global in-flight cap (M12 Q2).
+    fn issue_probe_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        let mut issued = 0;
+        while self.in_flight < self.tuning.max_in_flight_chunk_loads {
+            let Some(pos) = self.probes.pop_front() else {
+                break;
+            };
+            if self.issue_load(pos, storage) {
+                issued += 1;
+            }
+        }
+        issued
+    }
+
+    /// Whether the holder at `pos` is `Ready`.
+    pub(in crate::game) fn is_ready(&self, pos: ChunkPos) -> bool {
+        self.holders.get(&pos).is_some_and(ChunkHolder::is_ready)
     }
 
     /// The chunk at `pos`, when it is `Ready`.

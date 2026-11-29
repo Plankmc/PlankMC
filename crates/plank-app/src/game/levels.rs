@@ -55,6 +55,8 @@ pub(crate) struct Levels {
     /// Level changes and respawns asked for while players were parked (M12,
     /// `player::dimension`).
     pub(in crate::game) queued: Vec<super::player::QueuedLevelWork>,
+    /// The portal journeys waiting for their destination (M12 Q2, `game::portal`).
+    pub(in crate::game) journeys: super::portal::Journeys,
 }
 
 impl ServerState {

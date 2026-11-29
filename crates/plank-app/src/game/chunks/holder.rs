@@ -105,6 +105,10 @@ pub(crate) struct ChunkHolder {
     /// The chunk's post-processing ran (vanilla runs it once, when the chunk and its 8
     /// neighbours are full, before the chunk is sent or ticks).
     pub post_processed: bool,
+    /// Created by a portal search to read the chunk's portal blocks (M12 Q2): with no
+    /// reference left when the load completes, the chunk is read and dropped, and a missing
+    /// chunk is not generated.
+    pub probe: bool,
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
@@ -212,6 +216,7 @@ impl ChunkHolder {
             entities: None,
             light: HolderLight::default(),
             post_processed: false,
+            probe: false,
         }
     }
 
