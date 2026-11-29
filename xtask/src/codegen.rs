@@ -5,7 +5,7 @@
 //!   registries, network tags, dimension types and the English translation subset.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
-//! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_effects,potions}.rs`:
+//! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_data,mob_effects,potions}.rs`:
 //!   the data probe's entity tables (M10 D12, D44).
 //! * `crates/plank-data/src/generated/context_providers.rs`: the context number providers and the
 //!   predicates they name, one minified JSON string per entry (M9b D36).
@@ -16,7 +16,7 @@
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
 //!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
-//!   loot tables). JSON has no comments, so these copies carry no header.
+//!   and entity loot tables). JSON has no comments, so these copies carry no header.
 //!
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
 //! keeps compile times low. With `--check`, nothing is written and any drift is an error.
@@ -118,6 +118,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         (&game_out, "recipes.json"),
         (&game_out, "recipe_unlocks.json"),
         (&game_out, "loot_blocks.json"),
+        (&game_out, "loot_entities.json"),
     ] {
         files.push((out.join(name), minified(&read(data, name)?)?));
     }
@@ -1008,6 +1009,7 @@ fn gen_entity_tables(
     let attributes = read(data, crate::probe::ATTRIBUTES_FILE)?;
     let types = read(data, crate::probe::ENTITY_TYPES_FILE)?;
     let entity_data = read(data, crate::probe::ENTITY_DATA_FILE)?;
+    let mob_data = read(data, crate::probe::MOB_DATA_FILE)?;
     let effects = read(data, crate::probe::MOB_EFFECTS_FILE)?;
     let potions = read(data, crate::probe::POTIONS_FILE)?;
     let attribute_ids = registry_ids(registries, "minecraft:attribute")?;
@@ -1027,6 +1029,7 @@ fn gen_entity_tables(
             out.join("entity_data.rs"),
             gen_entity_data(&entity_data, &types, &type_ids)?,
         ),
+        (out.join("mob_data.rs"), gen_mob_data(&mob_data, &type_ids)?),
         (
             out.join("mob_effects.rs"),
             gen_mob_effects(&effects, &effect_ids, &attribute_ids)?,
@@ -1082,6 +1085,96 @@ fn gen_attributes(attributes: &Value, ids: &IndexMap<&str, usize>) -> Result<Str
         );
     }
     out.push_str("];\n");
+    Ok(out)
+}
+
+/// `mob_data.rs`: the mob category constants, spawn placements and per-type sounds (M11a).
+fn gen_mob_data(mob_data: &Value, type_ids: &IndexMap<&str, usize>) -> Result<String> {
+    let file = crate::probe::MOB_DATA_FILE;
+    let mut out = header(file);
+    out.push_str(
+        "use crate::entities::MobCategory as C;
+         use crate::mob_data::{CategoryData as D, Heightmap as H, MobSounds as S,          SpawnPlacement as P, SpawnPlacementType as T};
+
+",
+    );
+    out.push_str(
+        "/// The constants of every mob category except `Unset`, in vanilla's order.
+",
+    );
+    out.push_str(
+        "pub static CATEGORIES: &[D] = &[
+",
+    );
+    for c in mob_data["categories"].as_array().context("categories")? {
+        let name = c["name"].as_str().context("name")?;
+        let _ = writeln!(
+            out,
+            "    D {{ category: C::{}, max_per_chunk: {}, friendly: {}, persistent: {},              despawn_distance: {}, no_despawn_distance: {} }},",
+            variant(name),
+            c["max"].as_i64().with_context(|| name.to_owned())?,
+            c["friendly"].as_bool().context("friendly")?,
+            c["persistent"].as_bool().context("persistent")?,
+            c["despawn_distance"].as_u64().context("despawn_distance")?,
+            c["no_despawn_distance"]
+                .as_u64()
+                .context("no_despawn_distance")?,
+        );
+    }
+    out.push_str(
+        "];
+
+",
+    );
+    out.push_str(
+        "/// The registered spawn placements, by entity type id (ascending).
+         pub static SPAWN_PLACEMENTS: &[P] = &[
+",
+    );
+    for p in mob_data["spawn_placements"]
+        .as_array()
+        .context("spawn_placements")?
+    {
+        let name = p["type"].as_str().context("type")?;
+        let _ = writeln!(
+            out,
+            "    P {{ entity_type: {}, placement: T::{}, heightmap: H::{} }},",
+            id_of(type_ids, "minecraft:entity_type", name)?,
+            variant(p["placement"].as_str().context("placement")?),
+            variant(p["heightmap"].as_str().context("heightmap")?),
+        );
+    }
+    out.push_str(
+        "];
+
+",
+    );
+    out.push_str(
+        "/// The sounds of the living types the probe could build, by entity type id (ascending).
+         pub static MOB_SOUNDS: &[S] = &[
+",
+    );
+    let sound = |s: &Value| -> Result<String> {
+        Ok(match s.as_str() {
+            Some(event) => format!("Some({})", lit(event)),
+            None => "None".to_owned(),
+        })
+    };
+    for s in mob_data["sounds"].as_array().context("sounds")? {
+        let name = s["type"].as_str().context("type")?;
+        let _ = writeln!(
+            out,
+            "    S {{ entity_type: {}, ambient: {}, hurt: {}, death: {} }},",
+            id_of(type_ids, "minecraft:entity_type", name)?,
+            sound(&s["ambient"])?,
+            sound(&s["hurt"])?,
+            sound(&s["death"])?,
+        );
+    }
+    out.push_str(
+        "];
+",
+    );
     Ok(out)
 }
 

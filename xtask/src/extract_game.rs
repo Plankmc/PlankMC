@@ -1,6 +1,6 @@
 //! `cargo xtask extract-data`, game data step: the generator output the domain crates decode.
 //!
-//! Writes four minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
+//! Writes five minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
 //! that decode them by `cargo xtask codegen`):
 //!
 //! * `item_components.json`: the default components of every item, from
@@ -21,6 +21,9 @@
 //! * `loot_blocks.json`: `{"predicates": {id: predicate}, "tables": {id: table}}`: every table of
 //!   `loot_table/blocks/` in identifier order, values unchanged, plus the predicate files the
 //!   tables reference by id (`"condition": "minecraft:tool/can_silk_touch"`).
+//! * `loot_entities.json`: the same shape for `loot_table/entities/` (ids
+//!   `minecraft:entities/<mob>` and `minecraft:entities/<mob>/<variant>`), whose tables have type
+//!   `minecraft:entity`.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -83,6 +86,8 @@ pub fn run(inputs: &Inputs<'_>) -> Result<()> {
 
     let loot = loot_blocks(inputs).context("loot_blocks.json")?;
     write_json_minified(&inputs.out.join("loot_blocks.json"), &loot)?;
+    let loot = loot_entities(inputs).context("loot_entities.json")?;
+    write_json_minified(&inputs.out.join("loot_entities.json"), &loot)?;
     Ok(())
 }
 
@@ -858,7 +863,58 @@ fn loot_blocks(inputs: &Inputs<'_>) -> Result<Value> {
         check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
         tables.insert(id, table);
     }
+    let predicates = loot_predicates(inputs, references)?;
+    println!(
+        "loot_blocks: {} tables, {} referenced predicates",
+        tables.len(),
+        predicates.len()
+    );
+    Ok(json!({ "predicates": predicates, "tables": tables }))
+}
 
+// ---------------------------------------------------------------------------------------------
+// Entity loot tables
+// ---------------------------------------------------------------------------------------------
+
+fn loot_entities(inputs: &Inputs<'_>) -> Result<Value> {
+    let files = registry_files(&inputs.pack.join("loot_table/entities"))?;
+    let types = inputs.registry("minecraft:entity_type")?;
+    let mut tables = Map::new();
+    let mut references = BTreeSet::new();
+    for (path_id, path) in &files {
+        let path_id = path_id.as_str();
+        let name = &path_id["minecraft:".len()..];
+        let id = format!("minecraft:entities/{name}");
+        let table = read_json(path)?;
+        // `entities/<mob>` belongs to an entity type; sub-tables (`entities/sheep/white`) to the
+        // type named by their first path segment.
+        let owner = format!("minecraft:{}", name.split('/').next().unwrap_or(name));
+        ensure!(types.contains(&owner), "{id}: no entity type {owner}");
+        ensure!(
+            table["type"] == "minecraft:entity",
+            "{id}: not an entity table"
+        );
+        ensure!(
+            table["random_sequence"] == id.as_str(),
+            "{id}: unexpected random_sequence"
+        );
+        check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
+        tables.insert(id, table);
+    }
+    let predicates = loot_predicates(inputs, references)?;
+    println!(
+        "loot_entities: {} tables, {} referenced predicates",
+        tables.len(),
+        predicates.len()
+    );
+    Ok(json!({ "predicates": predicates, "tables": tables }))
+}
+
+/// The predicate files referenced by id, and the ones they reference in turn, by id.
+fn loot_predicates(
+    inputs: &Inputs<'_>,
+    references: BTreeSet<String>,
+) -> Result<Map<String, Value>> {
     // Predicate files referenced by id, and the ones they reference in turn.
     let mut predicates = Map::new();
     let mut pending: Vec<String> = references.into_iter().collect();
@@ -877,12 +933,7 @@ fn loot_blocks(inputs: &Inputs<'_>) -> Result<Value> {
         predicates.insert(reference, predicate);
     }
     predicates.sort_keys();
-    println!(
-        "loot_blocks: {} tables, {} referenced predicates",
-        tables.len(),
-        predicates.len()
-    );
-    Ok(json!({ "predicates": predicates, "tables": tables }))
+    Ok(predicates)
 }
 
 /// Checks item and tag entries and collects predicate references (string `condition`s).
@@ -894,7 +945,13 @@ fn check_loot(inputs: &Inputs<'_>, value: &Value, references: &mut BTreeSet<Stri
                     check_item(inputs, &object["name"])?;
                 }
                 Some("minecraft:tag") => {
-                    let tag = object["name"].as_str().context("tag entry name")?;
+                    // The tag is `name`, or (expanding entries of 26.x) `items` with a `#`.
+                    let tag = object
+                        .get("name")
+                        .or_else(|| object.get("items"))
+                        .and_then(Value::as_str)
+                        .context("tag entry name")?;
+                    let tag = tag.strip_prefix('#').unwrap_or(tag);
                     ensure!(inputs.has_item_tag(tag), "unknown item tag #{tag}");
                 }
                 _ => {}

@@ -287,9 +287,133 @@ public class DataProbe {
     blockExperience();
     attributes();
     entityTypes();
+    mobData();
     mobEffects();
     potions();
     out.append("}\n");
+  }
+
+  /** The name of the constant of `holder` (an interface or class with public static fields) holding `value`. */
+  static String constantName(Class<?> holder, Object value) throws Exception {
+    for (Field field : holder.getFields()) {
+      if (Modifier.isStatic(field.getModifiers()) && field.get(null) == value) return field.getName();
+    }
+    throw new IllegalStateException("no constant of " + holder.getSimpleName() + " holds " + value);
+  }
+
+  /** The no-argument or one-argument method `name` declared by `from` or a superclass. */
+  static Method findMethod(Class<?> from, String name, Class<?>... params) throws Exception {
+    for (Class<?> c = from; c != null; c = c.getSuperclass()) {
+      try {
+        Method m = c.getDeclaredMethod(name, params);
+        m.setAccessible(true);
+        return m;
+      } catch (NoSuchMethodException e) {
+        // Keep looking in the superclass.
+      }
+    }
+    throw new NoSuchMethodException(from.getName() + "." + name);
+  }
+
+  static String soundName(Object sound) {
+    return sound == null ? "null" : str(((net.minecraft.sounds.SoundEvent) sound).location().toString());
+  }
+
+  /**
+   * Mob data (M11a DP): the mob category constants, the spawn placement type and heightmap of every
+   * entity type with a `SpawnPlacements` registration, and the ambient, hurt and death sounds of every
+   * living type that can be built on the probing level.
+   */
+  void mobData() throws Exception {
+    out.append(",\n\"mob_categories\":[\n");
+    boolean first = true;
+    for (net.minecraft.world.entity.MobCategory c : net.minecraft.world.entity.MobCategory.values()) {
+      if (!first) out.append(",\n");
+      first = false;
+      out.append("{\"name\":").append(str(c.getName()))
+          .append(",\"max\":").append(c.getMaxInstancesPerChunk())
+          .append(",\"friendly\":").append(c.isFriendly())
+          .append(",\"persistent\":").append(c.isPersistent())
+          .append(",\"despawn_distance\":").append(c.getDespawnDistance())
+          .append(",\"no_despawn_distance\":").append(c.getNoDespawnDistance())
+          .append('}');
+    }
+    out.append("\n]");
+
+    Field dataByType = net.minecraft.world.entity.SpawnPlacements.class.getDeclaredField("DATA_BY_TYPE");
+    dataByType.setAccessible(true);
+    Map<?, ?> registered = (Map<?, ?>) dataByType.get(null);
+    out.append(",\n\"spawn_placements\":[\n");
+    first = true;
+    for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+      if (!registered.containsKey(type)) continue;
+      if (!first) out.append(",\n");
+      first = false;
+      out.append("{\"type\":").append(str(BuiltInRegistries.ENTITY_TYPE.getKey(type).toString()))
+          .append(",\"placement\":").append(str(constantName(
+              net.minecraft.world.entity.SpawnPlacementTypes.class,
+              net.minecraft.world.entity.SpawnPlacements.getPlacementType(type))))
+          .append(",\"heightmap\":").append(str(
+              net.minecraft.world.entity.SpawnPlacements.getHeightmapType(type).name()))
+          .append('}');
+    }
+    out.append("\n]");
+
+    ServerLevel level = probeLevel();
+    Method ambient = findMethod(net.minecraft.world.entity.Mob.class, "getAmbientSound");
+    Method hurt = findMethod(LivingEntity.class, "getHurtSound", net.minecraft.world.damagesource.DamageSource.class);
+    Method death = findMethod(LivingEntity.class, "getDeathSound");
+    net.minecraft.world.damagesource.DamageSource source =
+        new net.minecraft.world.damagesource.DamageSources(FULL_REGISTRIES).generic();
+    Map<EntityType<?>, Class<?>> classes = entityClasses();
+    Field levelField = Entity.class.getDeclaredField("level");
+    levelField.setAccessible(true);
+    Field randomField = Entity.class.getDeclaredField("random");
+    randomField.setAccessible(true);
+    out.append(",\n\"mob_sounds\":[\n");
+    first = true;
+    List<String> skipped = new ArrayList<>();
+    for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+      String name = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
+      if (!DefaultAttributes.hasSupplier(type) || type == EntityTypes.PLAYER) continue;
+      Entity entity;
+      try {
+        entity = type.create(level, EntitySpawnReason.LOAD);
+      } catch (Throwable e) {
+        entity = null;
+      }
+      if (!(entity instanceof LivingEntity)) {
+        // Most mobs cannot be built on the probing level: ask an instance whose constructors
+        // never ran (its level and random set), which answers for the types whose sounds are
+        // constants. Types whose sounds read their own state fail below and are left out.
+        try {
+          Entity instance = (Entity) allocate(classes.get(type));
+          levelField.set(instance, level);
+          randomField.set(instance, RandomSource.create(0));
+          entity = instance;
+        } catch (Throwable e) {
+          skipped.add(name + " (" + e + ")");
+          continue;
+        }
+      }
+      LivingEntity living = (LivingEntity) entity;
+      try {
+        String a = living instanceof net.minecraft.world.entity.Mob ? soundName(ambient.invoke(living)) : "null";
+        String h = soundName(hurt.invoke(living, source));
+        String d = soundName(death.invoke(living));
+        if (!first) out.append(",\n");
+        first = false;
+        out.append("{\"type\":").append(str(name))
+            .append(",\"ambient\":").append(a)
+            .append(",\"hurt\":").append(h)
+            .append(",\"death\":").append(d)
+            .append('}');
+      } catch (Throwable e) {
+        skipped.add(name + " (" + e + ")");
+      }
+    }
+    out.append("\n]");
+    System.err.println("DataProbe: living types without probed sounds: " + skipped);
   }
 
   void collectSoundTypes() throws IllegalAccessException {

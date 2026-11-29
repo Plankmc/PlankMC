@@ -28,6 +28,10 @@
 //! * `entity_data.json`: the synched data serializers, every entity class that declares
 //!   accessors (parent, `[index, field, serializer, default]` per accessor) and the per-type
 //!   default overrides.
+//! * `mob_data.json` (M11a): the mob category constants (per-chunk cap, friendly, persistent,
+//!   despawn distances), the spawn placement type and heightmap of every entity type that
+//!   `SpawnPlacements` registers (the others use `no_restrictions` and `motion_blocking_no_leaves`)
+//!   and the ambient, hurt and death sound events of every living type the probe can build.
 //! * `mob_effects.json` and `potions.json`: effects (category, colour, blend durations, particle,
 //!   sound, attribute modifiers at amplifier 0) and potions (base name, effect instances).
 //!
@@ -83,6 +87,7 @@ pub const ITEMS_FILE: &str = "item_blocks.json";
 pub const ATTRIBUTES_FILE: &str = "attributes.json";
 pub const ENTITY_TYPES_FILE: &str = "entity_types.json";
 pub const ENTITY_DATA_FILE: &str = "entity_data.json";
+pub const MOB_DATA_FILE: &str = "mob_data.json";
 pub const MOB_EFFECTS_FILE: &str = "mob_effects.json";
 pub const POTIONS_FILE: &str = "potions.json";
 
@@ -452,6 +457,7 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
     text.push_str("\n}\n");
     let entity_types_text = text;
     let entity_data_text = entity_data(raw, data, &types, &data_classes)?;
+    let mob_data_text = mob_data(raw, data, &types)?;
     let effects = mob_effects(raw, data)?;
     let mut effects_text = String::new();
     push_array(&mut effects_text, &effects)?;
@@ -501,6 +507,7 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
         (ATTRIBUTES_FILE, attributes_text),
         (ENTITY_TYPES_FILE, entity_types_text),
         (ENTITY_DATA_FILE, entity_data_text),
+        (MOB_DATA_FILE, mob_data_text),
         (MOB_EFFECTS_FILE, effects_text),
         (POTIONS_FILE, potions_text),
     ])
@@ -1091,6 +1098,146 @@ const MOB_CATEGORIES: [&str; 9] = [
     "misc",
     "unset",
 ];
+
+/// The spawn placement types of `SpawnPlacementTypes`.
+const SPAWN_PLACEMENTS: [&str; 4] = ["NO_RESTRICTIONS", "IN_WATER", "IN_LAVA", "ON_GROUND"];
+
+/// `Heightmap.Types`.
+const HEIGHTMAPS: [&str; 6] = [
+    "WORLD_SURFACE_WG",
+    "WORLD_SURFACE",
+    "OCEAN_FLOOR_WG",
+    "OCEAN_FLOOR",
+    "MOTION_BLOCKING",
+    "MOTION_BLOCKING_NO_LEAVES",
+];
+
+/// `mob_data.json`: mob categories, spawn placements (registered types only, in entity type
+/// registry order) and per-type sounds (living types the probe could build, registry order).
+#[allow(
+    clippy::too_many_lines,
+    reason = "checks and outputs three small tables, in order"
+)]
+fn mob_data(raw: &Value, data: &Inputs, types: &[Value]) -> Result<String> {
+    let order: Vec<&str> = types
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or_default())
+        .collect();
+    let in_order = |name: &str, what: &str| -> Result<usize> {
+        order
+            .iter()
+            .position(|n| *n == name)
+            .with_context(|| format!("{what}: unknown entity type {name}"))
+    };
+
+    let mut categories = Vec::new();
+    for c in raw["mob_categories"].as_array().context("mob_categories")? {
+        let name = string(c, "name", "mob category")?;
+        ensure!(
+            MOB_CATEGORIES.contains(&name),
+            "unknown mob category {name}"
+        );
+        let max = c["max"].as_i64().context("category max")?;
+        let despawn = c["despawn_distance"].as_u64().context("despawn_distance")?;
+        let no_despawn = c["no_despawn_distance"]
+            .as_u64()
+            .context("no_despawn_distance")?;
+        ensure!(
+            no_despawn <= despawn,
+            "{name}: no-despawn distance {no_despawn} above despawn distance {despawn}"
+        );
+        categories.push(json!({
+            "name": name,
+            "max": max,
+            "friendly": boolean(c, "friendly", name)?,
+            "persistent": boolean(c, "persistent", name)?,
+            "despawn_distance": despawn,
+            "no_despawn_distance": no_despawn,
+        }));
+    }
+    ensure!(
+        categories.len() == MOB_CATEGORIES.len() - 1,
+        "{} mob categories, expected {}",
+        categories.len(),
+        MOB_CATEGORIES.len() - 1
+    );
+
+    let mut placements = Vec::new();
+    let mut last = None;
+    for p in raw["spawn_placements"]
+        .as_array()
+        .context("spawn_placements")?
+    {
+        let name = string(p, "type", "spawn placement")?;
+        let at = in_order(name, "spawn placement")?;
+        ensure!(
+            last < Some(at),
+            "spawn placements out of registry order at {name}"
+        );
+        last = Some(at);
+        let placement = string(p, "placement", name)?;
+        let heightmap = string(p, "heightmap", name)?;
+        ensure!(
+            SPAWN_PLACEMENTS.contains(&placement),
+            "{name}: placement {placement}"
+        );
+        ensure!(
+            HEIGHTMAPS.contains(&heightmap),
+            "{name}: heightmap {heightmap}"
+        );
+        placements.push(json!({
+            "type": name,
+            "placement": placement.to_ascii_lowercase(),
+            "heightmap": heightmap.to_ascii_lowercase(),
+        }));
+    }
+    ensure!(!placements.is_empty(), "no spawn placements");
+
+    let mut sounds = Vec::new();
+    let mut last = None;
+    for s in raw["mob_sounds"].as_array().context("mob_sounds")? {
+        let name = string(s, "type", "mob sounds")?;
+        let at = in_order(name, "mob sounds")?;
+        ensure!(
+            last < Some(at),
+            "mob sounds out of registry order at {name}"
+        );
+        last = Some(at);
+        let mut entry = Map::new();
+        entry.insert("type".to_owned(), json!(name));
+        for key in ["ambient", "hurt", "death"] {
+            match &s[key] {
+                Value::Null => entry.insert(key.to_owned(), Value::Null),
+                Value::String(event) => {
+                    data.check("minecraft:sound_event", event)?;
+                    entry.insert(key.to_owned(), json!(event))
+                }
+                _ => bail!("{name}: {key} is neither null nor a sound event"),
+            };
+        }
+        sounds.push(Value::Object(entry));
+    }
+    ensure!(!sounds.is_empty(), "no mob sounds");
+
+    eprintln!(
+        "probe: {} mob categories, {} spawn placements, {} mobs with sounds",
+        categories.len(),
+        placements.len(),
+        sounds.len()
+    );
+    let mut text = String::from("{");
+    push_lines_first(&mut text, "categories", &categories)?;
+    text.push(',');
+    push_lines_first(&mut text, "spawn_placements", &placements)?;
+    text.push(',');
+    push_lines_first(&mut text, "sounds", &sounds)?;
+    text.push_str(
+        "
+}
+",
+    );
+    Ok(text)
+}
 
 /// The player poses, in the order `entity_types.json` lists them.
 const POSES: [&str; 7] = [

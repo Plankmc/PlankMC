@@ -8,7 +8,8 @@
 //! ([`lang`]). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
 //! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]), block sound types
 //! ([`sound`]), attributes ([`attributes`]), entity types and synched data layouts
-//! ([`entities`]), mob effects and potions ([`effects`]). The context number providers item
+//! ([`entities`]), mob effects and potions ([`effects`]), mob categories, spawn placements and
+//! mob sounds ([`mob_data`]). The context number providers item
 //! components name ([`providers`]), and the data-driven worldgen registries for vanilla-seed
 //! noise generation ([`worldgen`]).
 //!
@@ -28,6 +29,7 @@ pub mod game_rules;
 pub mod items;
 pub mod lang;
 pub mod light;
+pub mod mob_data;
 pub mod physics;
 pub mod providers;
 pub mod registry;
