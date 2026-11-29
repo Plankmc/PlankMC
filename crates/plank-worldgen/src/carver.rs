@@ -6,6 +6,7 @@
     reason = "carver geometry deliberately preserves Java's bounded numeric narrowing and method shapes"
 )]
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::feature::underground::{mth_cos, mth_sin};
@@ -18,10 +19,18 @@ use crate::density::{ChunkNoise, CompiledNoiseSettings, DensityContext, DensityP
 use crate::material::{SurfaceGenerator, VerticalAnchor};
 use crate::random::{Random, RandomSource};
 
-/// Configured overworld carvers in biome-generation order.
+/// The configured carvers of a biome source's possible biomes. Each biome lists its carvers
+/// in biome-generation order; a source chunk runs the list of its carver biome, and the
+/// position of a carver in that list salts its random.
 #[derive(Debug)]
 pub struct CarverSet {
+    /// Every distinct carver some possible biome lists, compiled once.
     carvers: Vec<Carver>,
+    /// Each possible biome's list, as indices into `carvers`.
+    lists: HashMap<u32, Vec<usize>>,
+    /// The list every possible biome shares, when they all list the same carvers (every
+    /// vanilla source does), so no biome has to be sampled.
+    uniform: Option<Vec<usize>>,
 }
 
 /// Carver configuration failure.
@@ -98,18 +107,64 @@ struct CarvingMask {
 }
 
 impl CarverSet {
-    /// Compiles the overworld's cave, extra-underground cave and canyon entries.
+    /// Compiles the overworld's cave, extra-underground cave and canyon entries (the list
+    /// every overworld biome shares).
     pub fn overworld() -> Result<Self, CarverError> {
+        let biome = crate::biome_id("minecraft:plains")
+            .ok_or_else(|| error("missing biome minecraft:plains".to_owned()))?;
+        Self::for_biomes(&[biome])
+    }
+
+    /// Compiles the carvers of `possible_biomes` (network ids) from their generation settings.
+    pub fn for_biomes(possible_biomes: &[u32]) -> Result<Self, CarverError> {
+        let mut carvers = Vec::new();
+        let mut index_of: HashMap<String, usize> = HashMap::new();
+        let mut lists = HashMap::new();
+        for &biome in possible_biomes {
+            let mut list = Vec::new();
+            for id in biome_carvers(biome)? {
+                let index = if let Some(&index) = index_of.get(&id) {
+                    index
+                } else {
+                    carvers.push(compile_carver(&id)?);
+                    index_of.insert(id, carvers.len() - 1);
+                    carvers.len() - 1
+                };
+                list.push(index);
+            }
+            lists.insert(biome, list);
+        }
+        let mut shared = lists.values();
+        let uniform = shared
+            .next()
+            .cloned()
+            .filter(|first| shared.all(|list| list == first));
         Ok(Self {
-            carvers: [
-                "minecraft:cave",
-                "minecraft:cave_extra_underground",
-                "minecraft:canyon",
-            ]
-            .into_iter()
-            .map(compile_carver)
-            .collect::<Result<_, _>>()?,
+            carvers,
+            lists,
+            uniform,
         })
+    }
+
+    /// Whether no possible biome lists a carver.
+    pub fn is_empty(&self) -> bool {
+        self.carvers.is_empty()
+    }
+
+    /// The carver list of source chunk `source`: the shared list, or the list of the noise
+    /// biome `carver_biome` gives at the chunk's first quart column, quart Y 0
+    /// (`getBiomeGenerationSettingsForCarver`).
+    fn list_for(
+        &self,
+        source: ChunkPos,
+        carver_biome: Option<&dyn Fn(i32, i32, i32) -> u32>,
+    ) -> &[usize] {
+        if let Some(list) = &self.uniform {
+            return list;
+        }
+        carver_biome
+            .and_then(|biome| self.lists.get(&biome(source.x * 4, 0, source.z * 4)))
+            .map_or(&[][..], Vec::as_slice)
     }
 
     /// Generates the 17×17 source neighborhood and applies its carving mask.
@@ -145,6 +200,9 @@ impl CarverSet {
 
     /// [`CarverSet::carve_with_surface`] reading the aquifer and density caches of the chunk's
     /// noise state (vanilla's carvers use the noise chunk of the terrain fill).
+    ///
+    /// Only for a set whose possible biomes share one carver list (see
+    /// [`CarverSet::carve_in_biomes`]); otherwise source chunks carve nothing.
     pub fn carve_with_noise(
         &self,
         seed: i64,
@@ -153,6 +211,24 @@ impl CarverSet {
         chunk: &mut Chunk,
         noise: &ChunkNoise<'_>,
     ) {
+        self.carve_in_biomes(seed, settings, surface, chunk, noise, None);
+    }
+
+    /// [`CarverSet::carve_with_noise`] where each source chunk runs the carvers of its carver
+    /// biome: `carver_biome` gives the noise biome at quart coordinates. It is not called
+    /// when every possible biome lists the same carvers.
+    pub fn carve_in_biomes(
+        &self,
+        seed: i64,
+        settings: &CompiledNoiseSettings,
+        surface: &SurfaceGenerator<'_>,
+        chunk: &mut Chunk,
+        noise: &ChunkNoise<'_>,
+        carver_biome: Option<&dyn Fn(i32, i32, i32) -> u32>,
+    ) {
+        if self.carvers.is_empty() {
+            return;
+        }
         let mut mask = CarvingMask::new(
             settings.min_y() + 1,
             settings.min_y() + settings.height() - 8,
@@ -161,7 +237,9 @@ impl CarverSet {
         for dx in -8..=8 {
             for dz in -8..=8 {
                 let source = ChunkPos::new(target.x + dx, target.z + dz);
-                for (index, carver) in self.carvers.iter().enumerate() {
+                let list = self.list_for(source, carver_biome);
+                let carvers = list.iter().filter_map(|&at| self.carvers.get(at));
+                for (index, carver) in carvers.enumerate() {
                     let index = i64::try_from(index).unwrap_or(0);
                     let mut random = large_feature_random(seed.wrapping_add(index), source);
                     if carver.is_start(&mut random) {
@@ -715,6 +793,26 @@ fn apply_mask(
     }
     chunk.prime_heightmaps(&HeightmapKind::FINAL);
     chunk.fill_simple_light(true);
+}
+
+/// The carver ids `biome` (a network id) lists in its generation settings.
+fn biome_carvers(biome: u32) -> Result<Vec<String>, CarverError> {
+    let name = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .and_then(|registry| registry.entry(biome))
+        .ok_or_else(|| error(format!("unknown biome {biome}")))?;
+    let source = worldgen::biome_generation_settings(name)
+        .ok_or_else(|| error(format!("no generation settings for {name}")))?;
+    let value: Value =
+        serde_json::from_str(source).map_err(|cause| error(format!("{name}: {cause}")))?;
+    Ok(value
+        .get("carvers")
+        .and_then(Value::as_array)
+        .map_or_default(|carvers| {
+            carvers
+                .iter()
+                .filter_map(|carver| carver.as_str().map(str::to_owned))
+                .collect()
+        }))
 }
 
 fn compile_carver(id: &str) -> Result<Carver, CarverError> {

@@ -12,10 +12,13 @@
 //!   saved, so the world on disk is never filled with terrain its own generator would not
 //!   have made.
 //!
-//! [`pipeline::OverworldGenerator`] generates the vanilla overworld (`minecraft:overworld`
-//! noise settings) bit for bit from the world seed: biomes, terrain, surfaces, carvers and
-//! biome decoration (M12). Structures (the [`structure`] module) are complete for the
-//! overworld: with [`pipeline::OverworldGenerator::with_structures`] the generator beards the
+//! [`pipeline::NoiseChunkGenerator`] is vanilla's noise generator for a
+//! [`pipeline::GeneratorSpec`]: noise settings, a [`biome::BiomeSource`] (multi-noise, fixed
+//! or the end's) and the level's dimension type. [`pipeline::OverworldGenerator`] builds the
+//! vanilla overworld (`minecraft:overworld` noise settings) bit for bit from the world seed:
+//! biomes, terrain, surfaces, carvers and biome decoration (M12). Structures (the
+//! [`structure`] module) are complete for the overworld: with
+//! [`pipeline::NoiseChunkGenerator::with_structures`] the generator beards the
 //! terrain, places starts and pieces during decoration, stores the entities they spawn and
 //! writes each chunk's `structures` compound. The nether and end structures are not ported.
 //!

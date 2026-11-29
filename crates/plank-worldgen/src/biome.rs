@@ -3,12 +3,15 @@
 //! The extracted registry stores only a preset identifier. The ordered climate tuples are
 //! bootstrap code in vanilla, so this module reproduces that bootstrap and resolves its biome
 //! names through Plank's synchronized biome registry.
+//!
+//! [`BiomeSource`] is the biome source a noise generator samples: a multi-noise preset, one
+//! fixed biome, or the end's island source.
 
 use std::fmt;
 
 use crate::biome_id;
 use crate::climate::{ClimateError, Parameter, ParameterList, ParameterPoint, TargetPoint};
-use crate::density::NoiseRouter;
+use crate::density::{DensityPos, NoiseRouter};
 use plank_world::Chunk;
 
 type Entry = (ParameterPoint, &'static str);
@@ -22,6 +25,8 @@ pub enum BiomeSourceError {
     MissingBiome(&'static str),
     /// The bootstrap unexpectedly produced no entries.
     EmptyParameters,
+    /// A fixed biome source named a biome absent from the synchronized registry.
+    UnknownBiome(String),
 }
 
 impl fmt::Display for BiomeSourceError {
@@ -32,6 +37,7 @@ impl fmt::Display for BiomeSourceError {
             }
             Self::MissingBiome(biome) => write!(formatter, "missing biome registry entry: {biome}"),
             Self::EmptyParameters => formatter.write_str("multi-noise preset has no parameters"),
+            Self::UnknownBiome(biome) => write!(formatter, "unknown biome: {biome}"),
         }
     }
 }
@@ -129,6 +135,162 @@ impl MultiNoiseBiomeSource {
                             if let Some(biome) = self.biome_at(router, quart_x, quart_y, quart_z) {
                                 section.set_biome(x, y, z, biome);
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The five biomes of the end's biome source (`TheEndBiomeSource`), as network ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TheEndBiomeSource {
+    /// `minecraft:the_end`, the central island.
+    pub end: u32,
+    /// `minecraft:end_highlands`.
+    pub highlands: u32,
+    /// `minecraft:end_midlands`.
+    pub midlands: u32,
+    /// `minecraft:small_end_islands`.
+    pub islands: u32,
+    /// `minecraft:end_barrens`.
+    pub barrens: u32,
+}
+
+impl TheEndBiomeSource {
+    /// Resolves the five biomes through the synchronized registry.
+    pub fn new() -> Result<Self, BiomeSourceError> {
+        let id = |name: &'static str| biome_id(name).ok_or(BiomeSourceError::MissingBiome(name));
+        Ok(Self {
+            end: id("minecraft:the_end")?,
+            highlands: id("minecraft:end_highlands")?,
+            midlands: id("minecraft:end_midlands")?,
+            islands: id("minecraft:small_end_islands")?,
+            barrens: id("minecraft:end_barrens")?,
+        })
+    }
+
+    /// The biomes in vanilla's order (`collectPossibleBiomes`).
+    pub const fn possible_biomes(&self) -> [u32; 5] {
+        [
+            self.end,
+            self.highlands,
+            self.midlands,
+            self.islands,
+            self.barrens,
+        ]
+    }
+
+    /// The biome at quart coordinates: the central island within 64 chunks of the origin,
+    /// otherwise a band of the router's `erosion` (the end islands density) sampled once per
+    /// chunk, at the block `(chunk * 2 + 1) * 8` on each horizontal axis and the cell's Y.
+    pub fn biome_at(&self, router: &NoiseRouter, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        let block_y = quart_y * 4;
+        let chunk_x = (quart_x * 4) >> 4;
+        let chunk_z = (quart_z * 4) >> 4;
+        let (cx, cz) = (i64::from(chunk_x), i64::from(chunk_z));
+        if cx * cx + cz * cz <= 4096 {
+            return self.end;
+        }
+        let pos = DensityPos::new((chunk_x * 2 + 1) * 8, block_y, (chunk_z * 2 + 1) * 8);
+        let height = f64::from(router.sample("erosion", pos).unwrap_or(0.0));
+        if height > 0.25 {
+            self.highlands
+        } else if height >= -0.0625 {
+            self.midlands
+        } else if height < -0.21875 {
+            self.islands
+        } else {
+            self.barrens
+        }
+    }
+}
+
+/// The biome source of a noise generator (vanilla's `BiomeSource` subtypes that the built-in
+/// world presets use).
+#[derive(Debug, Clone)]
+pub enum BiomeSource {
+    /// A multi-noise preset (`minecraft:overworld` or `minecraft:nether`): the climate
+    /// router outputs select the nearest parameter point.
+    MultiNoise(MultiNoiseBiomeSource),
+    /// One biome everywhere (`minecraft:fixed`), as a network id.
+    Fixed(u32),
+    /// The end's island biomes (`minecraft:the_end`).
+    TheEnd(TheEndBiomeSource),
+}
+
+impl BiomeSource {
+    /// The multi-noise source of `preset` (`overworld` or `nether`, with or without the
+    /// `minecraft:` namespace).
+    pub fn multi_noise(preset: &str) -> Result<Self, BiomeSourceError> {
+        MultiNoiseBiomeSource::from_preset(preset).map(Self::MultiNoise)
+    }
+
+    /// A fixed source of the biome named `biome` (`plains` or `minecraft:plains`).
+    pub fn fixed(biome: &str) -> Result<Self, BiomeSourceError> {
+        biome_id(biome)
+            .map(Self::Fixed)
+            .ok_or_else(|| BiomeSourceError::UnknownBiome(biome.to_owned()))
+    }
+
+    /// The end's biome source.
+    pub fn the_end() -> Result<Self, BiomeSourceError> {
+        TheEndBiomeSource::new().map(Self::TheEnd)
+    }
+
+    /// The distinct biomes the source can produce, in vanilla's order
+    /// (`BiomeSource.possibleBiomes`). Decoration orders features by it.
+    pub fn possible_biomes(&self) -> Vec<u32> {
+        match self {
+            Self::MultiNoise(source) => source.possible_biomes(),
+            Self::Fixed(biome) => vec![*biome],
+            Self::TheEnd(source) => source.possible_biomes().to_vec(),
+        }
+    }
+
+    /// The noise biome at quart coordinates (`getNoiseBiome`); `None` only when a
+    /// multi-noise source's router lacks a climate output.
+    pub fn biome_at(
+        &self,
+        router: &NoiseRouter,
+        quart_x: i32,
+        quart_y: i32,
+        quart_z: i32,
+    ) -> Option<u32> {
+        match self {
+            Self::MultiNoise(source) => source.biome_at(router, quart_x, quart_y, quart_z),
+            Self::Fixed(biome) => Some(*biome),
+            Self::TheEnd(source) => Some(source.biome_at(router, quart_x, quart_y, quart_z)),
+        }
+    }
+
+    /// Fills every 4×4×4 biome cell in every section of `chunk` (`fillBiomesFromNoise`).
+    pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
+        match self {
+            Self::MultiNoise(source) => source.fill_chunk(router, chunk),
+            _ => fill_cells(chunk, |x, y, z| self.biome_at(router, x, y, z)),
+        }
+    }
+}
+
+/// Sets each biome cell of `chunk` to `biome_at(quart_x, quart_y, quart_z)`, in vanilla's
+/// order (x, then y, then z innermost).
+fn fill_cells(chunk: &mut Chunk, biome_at: impl Fn(i32, i32, i32) -> Option<u32>) {
+    let chunk_pos = chunk.pos();
+    let min_section_y = chunk.min_section_y();
+    let section_count = chunk.sections().len();
+    for section_index in 0..section_count {
+        let section_y = min_section_y + i32::try_from(section_index).unwrap_or(0);
+        if let Some(section) = chunk.section_mut(section_index) {
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        let quart_x = chunk_pos.x * 4 + i32::try_from(x).unwrap_or(0);
+                        let quart_y = section_y * 4 + i32::try_from(y).unwrap_or(0);
+                        let quart_z = chunk_pos.z * 4 + i32::try_from(z).unwrap_or(0);
+                        if let Some(biome) = biome_at(quart_x, quart_y, quart_z) {
+                            section.set_biome(x, y, z, biome);
                         }
                     }
                 }
