@@ -134,7 +134,19 @@ fn a_player_arrives_in_an_existing_portal() {
     });
     run(&mut state, &storage, &rx, 4);
     put_portal(&mut state, LevelId::NETHER, BlockPos::new(5, 40, 0));
-    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    // Paper searches only the sections within 16 blocks of the scaled y: Alex enters at y 40.
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
     for _ in 0..40 {
         run(&mut state, &storage, &rx, 1);
         if state.player_level(1) == Some(LevelId::NETHER) {

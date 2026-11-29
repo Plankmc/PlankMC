@@ -4,8 +4,10 @@
 //!
 //! **Search** ([`find_closest_portal`]): among the `nether_portal` points of interest within
 //! the square of radius 16 (into the nether) or 128 (into the overworld) around the scaled
-//! position, inside the world border, the one closest by squared block distance, then lowest.
-//! The level keeps the points in memory (`game::portal` in the application).
+//! position, inside the world border, the one closest by squared block distance, then lowest,
+//! the first of equally close ones winning. The level keeps the points in memory and hands
+//! them over in Paper's search order, which only walks the sections within the radius of the
+//! scaled y (`game::portal` in the application).
 //!
 //! **Creation** ([`create_portal`]): the columns of a 16-block spiral around the scaled
 //! position (east, then south) whose block and next block along the portal's direction are
