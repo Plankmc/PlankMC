@@ -51,6 +51,7 @@ mod paper_m10_entities;
 mod paper_m10_living;
 mod paper_m10b_combat;
 mod paper_m10b_projectiles;
+mod paper_m11a_x0;
 mod paper_m7;
 mod paper_m9;
 mod paper_m9_area;
