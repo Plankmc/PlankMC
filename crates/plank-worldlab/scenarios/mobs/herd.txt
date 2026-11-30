@@ -1,0 +1,42 @@
+# M11a world lab: many mobs, entity activation range and roll-up (M11 plan section 2, statistical).
+#
+# Forty cows and thirty chickens near a survival player, thirty cows 70 blocks away (beyond the
+# 32-block activation range of Paper's EAR, so they should hardly move on either server), and
+# twenty armadillos 3 to 12 blocks around a point 8 blocks from the player. At 20 seconds the
+# player is teleported into the armadillos (they roll up when a player is near) and at 60 seconds
+# back out. The player is `tough` (Resistance IV) so nothing disturbs the run. Compared over ten
+# runs per server:
+#  * `perf.tps`: Plank's tick rate may not fall below Paper's (one-sided);
+#  * displacement and walked distance of the near and of the far cows (activation range);
+#  * `armadillos.state=<value>.max` and `.end` for every value of the saved `state` key
+#    (`idle`, `scared`, `rolled_up`, ...): how many armadillos rolled up (the roll-up rate) and
+#    how many are still rolled up at the end;
+#  * survivors, newborns and drops.
+# The roll-up state is read from the saved `state` key of the armadillos. Armadillos are scared
+# by entities that move near them (the scripted client stands still, the cows walk), so the
+# roll-up rate also depends on the herd's own movement; it is compared as it comes.
+
+name    herd
+runs    10
+seconds 120
+snapshot 4
+time    6000
+difficulty normal
+
+stand   24 -60 24 tough
+
+mob     cows       minecraft:cow       40 30 -60 30 3 14
+mob     chickens   minecraft:chicken   30 30 -60 30 3 14
+mob     armadillos minecraft:armadillo 20 30 -60 30 3 12
+mob     cows_far   minecraft:cow       30 24 -60 95 0 8
+
+track   armadillos state *
+mark    60
+heat    cows 16 16 28 28 7
+at      20 tp Mob1 30 -60 30
+at      60 tp Mob1 24 -60 24
+
+disp_floor   3
+travel_floor 12
+count_floor  3
+tps_floor    2
