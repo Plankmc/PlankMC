@@ -22,13 +22,12 @@ use plank_config::PlankConfig;
 use plank_data::dimension::dimension_type;
 use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
-use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Session};
 use plank_testkit::compare::{self, ChunkView, OVERWORLD_SECTIONS};
 use plank_testkit::fixtures::{self, copy_tree, workspace_root};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
-    start_plank_in, start_plank_launch,
+    start_plank_launch,
 };
 use plank_testkit::paper::{
     PaperProps, TERRAIN_CONTAINER, ThrowawayPaper, docker, docker_cp_out, reference_rcon,
@@ -144,10 +143,6 @@ fn copy_of(world: &Path) -> TempWorld {
     std::fs::remove_dir(copy.path()).unwrap();
     copy_tree(world, copy.path()).unwrap();
     copy
-}
-
-fn plank_config() -> WorldConfig {
-    reference_world(Path::new("unused"))
 }
 
 fn plank_settings(view_distance: u8) -> ServerSettings {
@@ -338,8 +333,10 @@ fn flat_world_parity() {
     let player_before = read_nbt(&player_path);
     let before = world_scan::snapshot(&captured).unwrap();
 
-    let plank =
-        start_plank_in(copy_of(&captured), plank_settings(10), plank_config(), None).unwrap();
+    // Frozen like Paper's second pass: the hostile mobs Paper's first pass spawned around the
+    // survival player load as live mobs (M11a) and would otherwise attack it, changing its
+    // health and food in the player file.
+    let plank = start_frozen_plank(copy_of(&captured), plank_settings(10));
     let plank_trace = runtime().block_on(capture(plank.local_addr(), "DiffWorld", 400));
     let world = plank.shutdown();
 

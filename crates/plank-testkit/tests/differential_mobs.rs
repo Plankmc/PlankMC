@@ -689,7 +689,8 @@ async fn victim(lab: &mut Lab<'_>, label: &str, kind: &str, health: &str) -> Res
 
 /// A line of a hit or a death, normalised (see the module documentation): the victim is `E1`,
 /// other entities `<e>`, every experience orb one `<orb>` line, pickups, particles, the
-/// attack sound's variant, the drops' own movement and a repeated drop `entity_data` dropped.
+/// attack sound's variant, the victim's tracker movement, the drops' own movement and a
+/// repeated drop `entity_data` dropped.
 fn hit_line(
     l: &str,
     victim: &str,
@@ -711,6 +712,15 @@ fn hit_line(
     if ["motion", "sync", "move", "teleport", "rot"]
         .iter()
         .any(|p| l.starts_with(&format!("{p} <e>")) || l.starts_with(&format!("{p} #")))
+    {
+        return None;
+    }
+    // The victim's own tracker movement after the knockback: whether a tracker pass falls
+    // inside the hit's action, and its `[+3t ...]` steps, follow the wall clock (spike X0), so
+    // only the knockback `motion` lines of the hit are compared.
+    if ["move E1 ", "sync E1 ", "rot E1 "]
+        .iter()
+        .any(|p| l.starts_with(p))
     {
         return None;
     }
@@ -745,6 +755,18 @@ fn hit_line(
     Some(l)
 }
 
+/// Kills the victims, then their drops, and empties Alpha's inventory: a dropped golden sword
+/// that rolled into Alpha's pickup box (or not, as its random motion decides) would otherwise
+/// be the weapon of the next hits (a chicken killed by the first hit on one server only).
+async fn clear_victims(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "kill @e[tag=m]",
+        "kill @e[type=minecraft:item]",
+        "clear Alpha",
+    ])
+    .await
+}
+
 async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     for kind in SPECIES {
@@ -757,7 +779,7 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.section(&format!("{kind}: first hit"), from, Style::FULL, &|l| {
             hit_line(l, &v, &seen)
         });
-        lab.cmd("kill @e[tag=m]").await?;
+        clear_victims(lab).await?;
         lab.steps("clear", 23).await?;
 
         // The killing hit and the death sequence.
@@ -775,7 +797,7 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
             Style::QUIET,
             &|l| hit_line(l, &v, &seen),
         );
-        lab.cmd("kill @e[tag=m]").await?;
+        clear_victims(lab).await?;
         lab.steps("clear", 2).await?;
     }
     Ok(())

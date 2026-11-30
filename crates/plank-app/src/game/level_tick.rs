@@ -75,10 +75,16 @@ impl ServerState {
             self.post_process_chunk(pos);
         }
         let distance = tick_distance(&self.settings);
-        let started = self
-            .world
-            .chunks
-            .update_ticking(distance, !transitions.is_empty());
+        let players = &self.players;
+        let started = self.world.chunks.update_ticking_for(
+            distance,
+            !transitions.is_empty(),
+            &|connection| {
+                players
+                    .get(&connection)
+                    .is_none_or(|player| !player.body_removed())
+            },
+        );
         let now = self.game_time();
         for pos in started {
             self.unpack_saved_ticks(pos, now);

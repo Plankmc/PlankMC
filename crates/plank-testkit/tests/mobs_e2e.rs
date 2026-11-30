@@ -48,7 +48,10 @@ fn find<'a>(saved: &'a [Compound], tag: &str) -> Result<&'a Compound> {
     saved
         .iter()
         .find(|e| entity_tags(e).split(',').any(|t| t == tag))
-        .with_context(|| format!("no saved entity tagged {tag}"))
+        .with_context(|| {
+            let tags: Vec<String> = saved.iter().map(entity_tags).collect();
+            format!("no saved entity tagged {tag} among {tags:?}")
+        })
 }
 
 fn pos(e: &Compound) -> Result<[f64; 3]> {
@@ -367,9 +370,11 @@ fn stroll(kind: &str, count: u32, time: &str) -> (u32, f64) {
                     )
                     .await?;
             }
+            // Strolling mobs wander: 900 ticks took some 30 blocks from the origin (out of the
+            // 4 x 4 chunks read before, so one went missing), hence 12 x 12 chunks.
             let mut wide = Vec::new();
-            for x in -2..=1 {
-                for z in -2..=1 {
+            for x in -6..=5 {
+                for z in -6..=5 {
                     wide.push(ChunkPos::new(x, z));
                 }
             }
@@ -384,6 +389,7 @@ fn stroll(kind: &str, count: u32, time: &str) -> (u32, f64) {
                 let tag = format!("m{i}");
                 let a = pos(find(&before, &tag)?)?;
                 let b = pos(find(&after, &tag)?)?;
+                println!("{kind} {tag}: {a:?} -> {b:?}");
                 let d = (b[0] - a[0]).hypot(b[2] - a[2]);
                 total += d;
                 if d > 1.0 {
