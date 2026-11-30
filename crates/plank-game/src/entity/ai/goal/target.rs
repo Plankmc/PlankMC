@@ -548,9 +548,11 @@ impl NearestAttackableTargetGoal {
         } else {
             let area = inflate(cx.mob.base().bounding_box(), follow, follow, follow);
             let class = self.class;
-            cx.mob.living_in(&area, &mut |facts| {
-                !facts.is_player && class.matches(facts.type_id)
-            })
+            cx.mob.living_in_of(
+                &area,
+                &|type_id, is_player| !is_player && class.matches(type_id),
+                &mut |_| true,
+            )
         };
         self.target = nearest(cx, &candidates, &conditions, from).map(|facts| facts.entity);
     }

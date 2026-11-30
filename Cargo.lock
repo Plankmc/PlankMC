@@ -1019,6 +1019,7 @@ dependencies = [
  "plank-nbt",
  "plank-types",
  "plank-world",
+ "rustc-hash",
  "serde_json",
  "sha2",
  "tracing",

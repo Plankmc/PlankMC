@@ -28,8 +28,10 @@
 //! M11a (design §2): [`MemoryWorld::add_mob`] creates and adds a mob, and
 //! [`MemoryWorld::seed_randoms`] seeds the level's three randoms.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
@@ -56,9 +58,9 @@ use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState, SourceEntit
 #[derive(Debug)]
 pub struct MemoryWorld {
     dimension: &'static DimensionType,
-    chunks: HashMap<ChunkPos, Chunk>,
-    unloaded: HashSet<ChunkPos>,
-    not_ticking: HashSet<ChunkPos>,
+    chunks: FxHashMap<ChunkPos, Chunk>,
+    unloaded: FxHashSet<ChunkPos>,
+    not_ticking: FxHashSet<ChunkPos>,
     changed: Vec<BlockPos>,
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
@@ -90,9 +92,9 @@ impl MemoryWorld {
         Self {
             dimension: dimension_type("minecraft:overworld")
                 .unwrap_or_else(|| panic!("generated data has no overworld")),
-            chunks: HashMap::new(),
-            unloaded: HashSet::new(),
-            not_ticking: HashSet::new(),
+            chunks: FxHashMap::default(),
+            unloaded: FxHashSet::default(),
+            not_ticking: FxHashSet::default(),
             changed: Vec::new(),
             obstacles: Vec::new(),
             viewers: Vec::new(),
@@ -781,7 +783,7 @@ impl LivingCtx for MemoryLivingCtx<'_> {
 /// The created chunks as the light engine's working set: the chunk being lit and the chunks
 /// lit before it.
 struct LitSource<'a> {
-    chunks: &'a mut HashMap<ChunkPos, Chunk>,
+    chunks: &'a mut FxHashMap<ChunkPos, Chunk>,
     lit: HashSet<ChunkPos>,
     current: Option<ChunkPos>,
 }

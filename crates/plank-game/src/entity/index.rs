@@ -27,7 +27,9 @@
 //! (the in-process [`crate::world::memory::MemoryWorld`] never pushes). Once a level has been
 //! pushed, unknown chunks are [`Visibility::Hidden`] (no loaded slices).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
 
 use plank_data::shapes::Aabb;
 use plank_types::{ChunkPos, Vec3};
@@ -116,8 +118,8 @@ pub struct Moved {
 /// The spatial index; see the module documentation.
 #[derive(Debug, Clone)]
 pub struct EntityIndex {
-    chunks: HashMap<ChunkPos, ChunkSlices>,
-    places: HashMap<IndexEntry, Place>,
+    chunks: FxHashMap<ChunkPos, ChunkSlices>,
+    places: FxHashMap<IndexEntry, Place>,
     /// Whether the application pushes chunk levels (see the module documentation).
     pushed: bool,
     min_section: i32,
@@ -127,8 +129,8 @@ pub struct EntityIndex {
 impl Default for EntityIndex {
     fn default() -> Self {
         Self {
-            chunks: HashMap::new(),
-            places: HashMap::new(),
+            chunks: FxHashMap::default(),
+            places: FxHashMap::default(),
             pushed: false,
             min_section: DEFAULT_MIN_SECTION,
             max_section: DEFAULT_MAX_SECTION,
@@ -296,6 +298,13 @@ impl EntityIndex {
     /// documentation), before the exact box test.
     pub fn candidates(&self, aabb: &Aabb) -> Vec<IndexEntry> {
         let mut out = Vec::new();
+        self.for_each_candidate(aabb, |entry| out.push(entry));
+        out
+    }
+
+    /// Visits the candidates of [`EntityIndex::candidates`] in the same order, without
+    /// collecting them.
+    pub fn for_each_candidate(&self, aabb: &Aabb, mut visit: impl FnMut(IndexEntry)) {
         let min_cx = (floor(aabb[0]) - 2) >> 4;
         let max_cx = (floor(aabb[3]) + 2) >> 4;
         let min_cz = (floor(aabb[2]) - 2) >> 4;
@@ -303,7 +312,7 @@ impl EntityIndex {
         let min_section = (floor(aabb[1] - 4.0) >> 4).max(self.min_section);
         let max_section = (floor(aabb[4]) >> 4).min(self.max_section);
         if min_cx > max_cx || min_cz > max_cz || min_section > max_section {
-            return out;
+            return;
         }
         let mask = (1 << REGION_SHIFT) - 1;
         let (min_rx, max_rx) = (min_cx >> REGION_SHIFT, max_cx >> REGION_SHIFT);
@@ -318,12 +327,11 @@ impl EntityIndex {
                     for x in lo_x..=hi_x {
                         let chunk =
                             ChunkPos::new((rx << REGION_SHIFT) | x, (rz << REGION_SHIFT) | z);
-                        self.chunk_candidates(chunk, min_section, max_section, &mut out);
+                        self.chunk_candidates(chunk, min_section, max_section, &mut visit);
                     }
                 }
             }
         }
-        out
     }
 
     /// The number of entries.
@@ -341,7 +349,7 @@ impl EntityIndex {
         chunk: ChunkPos,
         min_section: i32,
         max_section: i32,
-        out: &mut Vec<IndexEntry>,
+        visit: &mut impl FnMut(IndexEntry),
     ) {
         let Some(slices) = self.chunks.get(&chunk) else {
             return;
@@ -354,7 +362,9 @@ impl EntityIndex {
             .range(min_section..=max_section)
             .map(|(_, e)| e)
         {
-            out.extend_from_slice(entries);
+            for entry in entries {
+                visit(*entry);
+            }
         }
     }
 

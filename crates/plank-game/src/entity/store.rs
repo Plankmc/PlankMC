@@ -18,7 +18,9 @@
 //! Visibility changes of existing records (not adds and removals, which the outbox carries)
 //! are kept for the application's trackers ([`EntityStore::take_visibility_changes`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::FxHashMap;
 
 use plank_data::shapes::Aabb;
 use plank_types::{ChunkPos, Vec3};
@@ -43,7 +45,10 @@ pub struct VisibilityChange {
 /// The store; see the module documentation.
 #[derive(Debug, Default)]
 pub struct EntityStore {
-    entities: BTreeMap<i32, Entity>,
+    /// The records by id, boxed so a lookup touches a small table (M11a performance).
+    entities: FxHashMap<i32, Box<Entity>>,
+    /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
+    ids: BTreeSet<i32>,
     /// The tick list, in order (D7).
     tick_list: Vec<i32>,
     index: EntityIndex,
@@ -83,7 +88,8 @@ impl EntityStore {
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.add_navigating(id);
         }
-        self.entities.insert(id, entity);
+        self.entities.insert(id, Box::new(entity));
+        self.ids.insert(id);
         id
     }
 
@@ -106,19 +112,20 @@ impl EntityStore {
 
     /// The entity with id `id`.
     pub fn get(&self, id: i32) -> Option<&Entity> {
-        self.entities.get(&id)
+        self.entities.get(&id).map(|entity| &**entity)
     }
 
     /// The entity with id `id`, mutable. Call [`EntityStore::moved`] after changing its
     /// position.
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Entity> {
-        self.entities.get_mut(&id)
+        self.entities.get_mut(&id).map(|entity| &mut **entity)
     }
 
     /// Removes the entity with id `id` for `reason` (`Entity.setRemoved`): out of the index
     /// and the tick list (in place), its removal recorded on the returned record.
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
-        let mut entity = self.entities.remove(&id)?;
+        let mut entity = *self.entities.remove(&id)?;
+        self.ids.remove(&id);
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.remove_navigating(id);
         }
@@ -135,8 +142,7 @@ impl EntityStore {
     pub fn update_activation(&mut self, height: i32) {
         let players: Vec<Aabb> = self.player_boxes.values().copied().collect();
         let candidates: Vec<(i32, i32, Aabb)> = self
-            .entities
-            .values()
+            .iter()
             .filter(|e| self.visibility(e.id()).is_some_and(Visibility::is_loaded))
             .map(|e| (e.id(), e.base.type_id, e.bounding_box()))
             .collect();
@@ -197,7 +203,7 @@ impl EntityStore {
 
     /// Every record, by entity id.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
-        self.entities.values()
+        self.ids.iter().filter_map(|id| self.get(*id))
     }
 
     /// The number of records.
@@ -222,25 +228,43 @@ impl EntityStore {
         aabb: &Aabb,
         mut predicate: impl FnMut(IndexEntry) -> bool,
     ) -> Vec<IndexEntry> {
-        self.index
-            .candidates(aabb)
-            .into_iter()
-            .filter(|entry| {
-                let found = match entry {
-                    IndexEntry::Entity(id) => self.entities.get(id).map(Entity::bounding_box),
-                    IndexEntry::Player(id) => self.player_boxes.get(id).copied(),
-                };
-                found.is_some_and(|b| intersects(&b, aabb))
-            })
-            .filter(|entry| predicate(*entry))
-            .collect()
+        let mut out = Vec::new();
+        self.query_each(aabb, |entry, _| {
+            if predicate(entry) {
+                out.push(entry);
+            }
+        });
+        out
+    }
+
+    /// Visits what [`EntityStore::query`] finds (before any predicate), in the same order, with
+    /// the record of each entity entry (`None` for a player proxy), without collecting.
+    pub fn query_each(&self, aabb: &Aabb, mut visit: impl FnMut(IndexEntry, Option<&Entity>)) {
+        self.index.for_each_candidate(aabb, |entry| match entry {
+            IndexEntry::Entity(id) => {
+                if let Some(entity) = self.entities.get(&id)
+                    && intersects(&entity.bounding_box(), aabb)
+                {
+                    visit(entry, Some(entity));
+                }
+            }
+            IndexEntry::Player(id) => {
+                if self
+                    .player_boxes
+                    .get(&id)
+                    .is_some_and(|b| intersects(b, aabb))
+                {
+                    visit(entry, None);
+                }
+            }
+        });
     }
 
     /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
     /// by id, in query order (`getEntities(except, box, predicate)`).
     pub fn entities_in(&self, aabb: &Aabb, mut predicate: impl FnMut(&Entity) -> bool) -> Vec<i32> {
         self.query(aabb, |entry| match entry {
-            IndexEntry::Entity(id) => self.entities.get(&id).is_some_and(&mut predicate),
+            IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
             IndexEntry::Player(_) => false,
         })
         .into_iter()
