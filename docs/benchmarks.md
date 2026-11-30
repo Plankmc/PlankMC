@@ -335,3 +335,30 @@ every stage after `rm -rf target/debug`:
   waits in configuration until the chunks around the spawn exist, as vanilla's
   `PrepareSpawnTask` does (see [known differences](known-differences.md), "Spawn chunks before
   a join").
+
+## 2026-11-29 — M11a mobs (`plank-game/examples/mobs_bench.rs`)
+
+- Machine: a Linux QA node (6 cores), shared with other builds; rustc 1.100.0.
+- Command: `cargo run --release -p plank-game --example mobs_bench` (release: `lto = "thin"`).
+  One thread. Each scenario: a fresh `MemoryWorld` (200 × 200 stone floor, about 4 % of the
+  columns two-block pillars), 25 creative players on a 40-block grid so that every mob stays
+  active and within 32 blocks of a player (the worst case: no inactive ticks), seeded randoms;
+  100 warm-up ticks, then 400 timed whole ticks of `MemoryWorld::step`.
+- Wanderers cycle through the six species (cow, chicken, zombie, skeleton, husk, armadillo) and
+  run their own goals and brains. Pathers are 200 extra zombies sent to a random point 12 to 24
+  blocks away whenever their navigation is done (536 searches in 400 ticks, 1 failed); the
+  searches run inside the timed tick.
+
+| Scenario | Mean | Median | p90 | Max |
+|---|---|---|---|---|
+| `empty` (floor and players only) | 0.19 ms | 0.17 ms | 0.19 ms | 3.3 ms |
+| `wander_2000` | 127.1 ms | 131.7 ms | 160.0 ms | 197.9 ms |
+| `wander_2000_path_200` | 153.0 ms | 153.8 ms | 188.3 ms | 214.5 ms |
+
+**The plan's target (2,000 wanderers plus 200 pathers within 25 ms) is missed by about six
+times.** A fully active wandering mob costs about 63 µs per tick; the path searches themselves
+are cheap (0.29 ms per tick to issue them), so the cost is in the per-mob tick (goal and target
+selectors with their entity scans, look and stroll goals against 25 players, movement and
+collision, pushing). On a real server Paper's activation range makes most far mobs inactive, but
+a crowd near players pays this price. Profiling and optimising the mob tick is a follow-up
+before M11b adds natural spawning.
