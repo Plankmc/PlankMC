@@ -247,6 +247,7 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
             }
         }
         AiNote::BlockUpdated(pos) => recompute_for(&mut ai.navigation, cx, pos),
+        AiNote::Equipped(slot) => super::kinds::on_equip(Some(ai), cx, slot),
     }
 }
 
@@ -279,6 +280,10 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
+    // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS).
+    if let Some((_, mob)) = mob_mut(world, id) {
+        super::equipment::apply_attribute_changes(mob);
+    }
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }

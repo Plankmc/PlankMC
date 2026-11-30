@@ -14,7 +14,10 @@
 //! oracle gives each mob its own random while Plank's entity random is shared (Paper's): a
 //! case with a dummy target can only match while neither mob draws. The suites of the
 //! species (ZS, CC) extend the matched ranges as the goals, navigation and behaviors land;
-//! [`MATCHED`] lists what matches today with the generic tick alone.
+//! [`MATCHED`] lists what matches today. Like the oracle's single level, each case starts at
+//! the game time the oracle reached (its warm-up plus the earlier trace cases' ticks) and
+//! after the entity ids of the mobs it created before (the alternate goal ticks follow the
+//! id's parity).
 
 use std::collections::BTreeMap;
 
@@ -37,26 +40,29 @@ pub(crate) const DIGEST: &str = include_str!("../ai/testdata/trace.digest");
 /// The cases and tick ranges that match the oracle with the generic mob tick (before any
 /// goal, path or brain memory of the oracle starts): `(fixture, idx, last tick)`.
 pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
-    // A zombie with a target diverges once its goals run (ZS).
-    ("walk_flat_open", 0, 0),
-    // A zombie idles until its stroll starts at tick 15 (GL, NV).
-    ("walk_flat_open", 1, 14),
+    // A zombie with a target attacks from tick 9; the pitch then differs by one ulp (the
+    // oracle's look pitch reads the eye heights as exact decimals).
+    ("walk_flat_open", 0, 8),
+    // A zombie strolls; the yaw differs by one ulp at tick 64.
+    ("walk_flat_open", 1, 63),
     // A cow idles until its random look starts at tick 6 (GL).
     ("walk_flat_open", 2, 5),
-    // Tick 0 only, then the species' goals (ZS, CC).
+    // Tick 0 only, then the species' goals (CC).
     ("walk_flat_open", 3, 0),
-    ("walk_flat_open", 4, 21),
+    // A skeleton without a bow chases its target from tick 22; the pitch differs at 30.
+    ("walk_flat_open", 4, 29),
     // A husk never starts a goal in its 60 ticks.
     ("walk_flat_open", 5, 60),
     // An armadillo's brain writes memories from tick 1 (BH, CC).
     ("walk_flat_open", 6, 0),
     // A cow between fences idles until tick 104 (GL).
     ("walk_fence_gap", 0, 103),
-    // Idle prefixes of the path cases, up to the first goal start (ZS, CC).
+    // The path cases, up to the first draw the target's own random would have made
+    // (Plank's entity random is shared) or the pitch's ulp.
     ("walk_door_wood_closed", 0, 21),
     ("walk_lava_next_to_path", 0, 4),
-    ("walk_shallow_ford", 0, 10),
-    ("walk_wall_gap", 0, 21),
+    ("walk_shallow_ford", 0, 4),
+    ("walk_wall_gap", 0, 17),
 ];
 
 /// One mob of a case.
@@ -69,15 +75,55 @@ struct Placed {
 /// named `fx`. A `canuse` case or an unknown fixture gives none.
 pub fn run_case(fx: &str, idx: usize) -> Vec<String> {
     let mut bench = Bench::new();
+    let (mut elapsed, mut created) = (0, 0);
     for script in SCRIPTS {
         for fixture in fixture::parse(script) {
             bench.build(&fixture);
             if fixture.name == fx {
-                return run_in(std::mem::take(&mut bench.world), &fixture, idx);
+                let (ticks, entities) = before(&fixture, idx);
+                elapsed += ticks;
+                created += entities;
+                let mut world = std::mem::take(&mut bench.world);
+                world.set_game_time(ORACLE_START_TIME + elapsed);
+                // The oracle's entity ids follow every mob it created before: the parity of
+                // `tickCount + id` decides the alternate goal ticks.
+                for _ in 0..created {
+                    world.context_ref().entity_ids.next();
+                }
+                return run_in(world, &fixture, idx);
             }
+            let (ticks, entities) = before(&fixture, usize::MAX);
+            elapsed += ticks;
+            created += entities;
         }
     }
     Vec::new()
+}
+
+/// The oracle level's game time when its first trace case starts (its warm-up ticks; a fresh
+/// `MeleeAttackGoal`'s 20-tick `canUse` gate reads it).
+const ORACLE_START_TIME: i64 = 11;
+
+/// What the oracle did for the cases of `fixture` before case `idx` (counted over the
+/// `trace` and `canuse` cases) in its one shared level: the ticks of the `trace` cases (the
+/// game time carries over) and the entities created (each case's mob and its target).
+fn before(fixture: &Fixture, idx: usize) -> (i64, u32) {
+    let cases = fixture
+        .cases
+        .iter()
+        .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        .take(idx);
+    let (mut ticks, mut entities) = (0, 0);
+    for case in cases {
+        let options = fixture::options(case, 4);
+        if case[1] == "trace" {
+            ticks += options
+                .get("ticks")
+                .map_or(60, |t| t.parse::<i64>().unwrap());
+        }
+        entities += 1 + u32::from(options.contains_key("target"));
+    }
+    (ticks, entities)
 }
 
 fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
@@ -101,6 +147,8 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     let ticks: usize = options.get("ticks").map_or(60, |s| s.parse().unwrap());
     world.context().environment.difficulty = 2;
     world.context().environment.day_time = 18_000;
+    // Midnight: the sky is darkened by 11 (`isBrightOutside` is false).
+    world.context().environment.sky_darken = 11;
     let (x, y, z) = fixture::ints(&case[3]);
     let mob = place(&mut world, &case[2], (x, y, z), yaw, &options);
     let dummy = options.get("target").map(|target| {
@@ -159,16 +207,17 @@ fn place(
         mob.mob.body.old_body_yaw = yaw;
         mob.mob.persistence_required = true;
         mob.mob.no_ai = options.contains_key("noai");
-        if options.contains_key("baby") {
-            if let Some(zombie) = mob.species.zombie_mut() {
-                zombie.baby = true;
-            } else if let Some(ageable) = mob.mob.ageable.as_mut() {
-                ageable.age = -24_000;
-            }
+        if options.contains_key("baby")
+            && let Some(ageable) = mob.mob.ageable.as_mut()
+        {
+            ageable.age = -24_000;
         }
         if let Some(hp) = options.get("hp") {
             mob.living.health = hp.parse().unwrap();
         }
+    }
+    if options.contains_key("baby") {
+        super::kinds::zombie::set_baby(&mut entity, true);
     }
     spawn::sync_data(&mut entity);
     let id = crate::entity::add_fresh_entity(world, entity);
@@ -350,8 +399,9 @@ mod tests {
         assert!(expected.contains_key("walk_flat_open:0:80"));
     }
 
-    /// The first tick of each trace case that differs from the golden (a report for the
-    /// species owners; run with `--ignored --nocapture`).
+    /// The first tick of each trace case that differs from the golden, with both lines when
+    /// the oracle text is there (a report for the species owners; run with `--ignored
+    /// --nocapture`).
     #[test]
     #[ignore = "a report, not a check"]
     #[allow(clippy::print_stdout, reason = "the report")]
@@ -365,11 +415,19 @@ mod tests {
                 .or_default();
             *entry = (*entry).max(parts[2].parse().unwrap());
         }
+        let oracle = fixture::oracle_text("trace.txt")
+            .as_deref()
+            .map_or_else(BTreeMap::new, oracle_lines);
         for ((fx, idx), last) in cases {
             let first = keyed(&fx, idx, last)
                 .into_iter()
-                .find(|(k, line)| fixture::sha16(line) != expected[k])
-                .map_or_else(|| "none".to_owned(), |(k, _)| k);
+                .find(|(k, line)| fixture::sha16(line) != expected[k]);
+            if let Some((k, line)) = &first {
+                let wanted = oracle.get(k).cloned().unwrap_or_default();
+                println!("P {line}");
+                println!("O {wanted}");
+            }
+            let first = first.map_or_else(|| "none".to_owned(), |(k, _)| k);
             println!("{fx}:{idx} (ticks 0..={last}): first divergence {first}");
         }
     }
