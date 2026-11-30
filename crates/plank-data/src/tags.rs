@@ -3,6 +3,10 @@
 //! The same tables answer server-side questions that vanilla answers with a tag, for example
 //! which blocks count for the motion-blocking heightmaps (`minecraft:blocks_motion_in_heightmap`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
+
 /// A tag: a name and the network ids of its (fully resolved) entries.
 #[derive(Debug)]
 pub struct Tag {
@@ -37,10 +41,66 @@ pub use generated::NETWORK_TAGS;
 /// Looks up a tag of a registry, e.g. `registry_tag("minecraft:block", "minecraft:leaves")`.
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.
 pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
-    let tags = NETWORK_TAGS.iter().find(|r| r.registry == registry)?.tags;
-    tags.binary_search_by(|t| t.name.cmp(tag))
-        .ok()
-        .map(|index| &tags[index])
+    thread_local! {
+        /// The tags found so far, by registry and name: the rules ask for the same few tags
+        /// every tick, and the search costs a few dozen string comparisons.
+        static FOUND: RefCell<HashMap<(&'static str, &'static str), &'static Tag, BuildFx>> =
+            RefCell::default();
+    }
+    FOUND.with(|found| {
+        {
+            let map = found.borrow();
+            // The map is covariant in its keys: borrowed names look it up.
+            let map: &HashMap<(&str, &str), &'static Tag, BuildFx> = &map;
+            if let Some(hit) = map.get(&(registry, tag)) {
+                return Some(*hit);
+            }
+        }
+        let registry_tags = NETWORK_TAGS.iter().find(|r| r.registry == registry)?;
+        let tags = registry_tags.tags;
+        let hit = tags
+            .binary_search_by(|t| t.name.cmp(tag))
+            .ok()
+            .map(|index| &tags[index])?;
+        found
+            .borrow_mut()
+            .insert((registry_tags.registry, hit.name), hit);
+        Some(hit)
+    })
+}
+
+/// The hasher of [`registry_tag`]'s cache (rustc's `FxHasher` mix: fast on short strings).
+#[derive(Default, Clone, Copy)]
+struct BuildFx;
+
+impl BuildHasher for BuildFx {
+    type Hasher = Fx;
+
+    fn build_hasher(&self) -> Fx {
+        Fx(0)
+    }
+}
+
+/// See [`BuildFx`].
+struct Fx(u64);
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let mut word = [0; 8];
+            word.copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(SEED);
+        }
+        for &byte in chunks.remainder() {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 #[cfg(test)]

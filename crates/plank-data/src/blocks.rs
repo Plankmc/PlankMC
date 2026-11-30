@@ -9,6 +9,8 @@
 //! registry: the index of a block in [`BLOCKS`] ([`block_index`]) is its registry network id,
 //! the id block tags refer to.
 
+use std::sync::OnceLock;
+
 /// A block property, e.g. `facing` with values `north, south, west, east`.
 #[derive(Debug)]
 pub struct Property {
@@ -151,11 +153,31 @@ pub fn block(name: &str) -> Option<&'static Block> {
 /// The index in [`BLOCKS`] of the block owning `state`, which equals its `minecraft:block`
 /// registry id (block tags list these ids). `None` for ids past the last state.
 pub fn block_index(state: u16) -> Option<usize> {
-    let index = BLOCKS
-        .partition_point(|b| b.first_state <= state)
-        .checked_sub(1)?;
-    let block = &BLOCKS[index];
-    (usize::from(state - block.first_state) < block.state_count()).then_some(index)
+    let index = *state_table().get(usize::from(state))?;
+    (index != NO_BLOCK).then_some(usize::from(index))
+}
+
+/// The marker of a state id owned by no block in [`state_table`].
+const NO_BLOCK: u16 = u16::MAX;
+
+/// The block index of every state id (a dense table built once, so [`block_index`] is one
+/// load instead of a binary search; the hottest lookup of the block and entity rules).
+fn state_table() -> &'static [u16] {
+    static TABLE: OnceLock<Box<[u16]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let end = BLOCKS
+            .iter()
+            .map(|b| usize::from(b.first_state) + b.state_count())
+            .max()
+            .unwrap_or(0);
+        let mut table = vec![NO_BLOCK; end];
+        for (index, block) in BLOCKS.iter().enumerate() {
+            let first = usize::from(block.first_state);
+            let index = u16::try_from(index).unwrap_or(NO_BLOCK);
+            table[first..first + block.state_count()].fill(index);
+        }
+        table.into_boxed_slice()
+    })
 }
 
 /// The block owning state id `state`.
@@ -179,12 +201,13 @@ pub fn default_state(name: &str) -> Option<u16> {
 
 /// Whether a state is one of the air blocks (`air`, `cave_air`, `void_air`).
 pub fn is_air(state: u16) -> bool {
-    block_of_state(state).is_some_and(|b| {
-        matches!(
-            b.name,
-            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-        )
-    })
+    static AIR: OnceLock<[Option<usize>; 3]> = OnceLock::new();
+    let air = AIR.get_or_init(|| {
+        ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
+            .map(|name| block(name).and_then(|b| block_index(b.first_state)))
+    });
+    let index = block_index(state);
+    index.is_some() && air.contains(&index)
 }
 
 /// Whether a state's fluid state is not empty: water, lava, bubble columns, always-submerged
