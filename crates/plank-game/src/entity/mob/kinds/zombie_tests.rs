@@ -542,8 +542,9 @@ fn sounds_and_experience() {
     }
 }
 
-/// An armoured zombie's helmet reaches its attributes when it is added (before the pairing)
-/// and leaves them when it is taken off (`detectEquipmentUpdates` in the tick).
+/// An armoured zombie's helmet reaches its attributes with `detectEquipmentUpdates` (its
+/// first tick, after the pairing: adding it leaves them alone) and leaves them when it is
+/// taken off.
 #[test]
 fn worn_armour_reaches_the_attributes() {
     use crate::attribute::definitions::names;
@@ -559,6 +560,8 @@ fn worn_armour_reaches_the_attributes() {
         .equipment
         .set(EquipmentSlot::Head, helmet);
     spawn::on_added(&mut world, id);
+    assert_eq!(mob(&world, id).living.attributes.value(names::ARMOR), base);
+    crate::entity::mob::equipment::apply_attribute_changes(mob_mut(&mut world, id));
     let attributes = &mob(&world, id).living.attributes;
     assert_eq!(attributes.value(names::ARMOR), base + 2.0);
     assert!(attributes.has_attribute(names::ARMOR_TOUGHNESS));
