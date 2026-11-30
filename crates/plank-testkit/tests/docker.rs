@@ -29,6 +29,7 @@ mod differential_growth;
 mod differential_interop;
 mod differential_inventory;
 mod differential_living;
+mod differential_mobs;
 mod differential_multiplayer;
 mod differential_online;
 mod differential_projectiles;

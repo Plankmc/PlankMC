@@ -1,0 +1,1202 @@
+//! M11a SD: the first six mobs against a throwaway Paper 26.3 (M11 plan section 2, design D4):
+//! zombie, husk, skeleton, cow, chicken and armadillo.
+//!
+//! Every scenario is a script run on Paper and, beside it, on an in-process Plank; both produce
+//! the same kind of text (what Alpha received, normalised) and the texts must be equal. The
+//! comparison is structural: entities are named by spawn order, attributes compared as a set
+//! (Paper sends them in a per-start hash order), pitches, movement, head turns and ambient
+//! sounds are left out, and anything a random decides (health after a fist hit, orb counts,
+//! drop positions) is masked. The packet goldens of spike X0
+//! (`tests/fixtures/26.3/m11a/x0/`) describe the same sequences.
+//!
+//! * [`summons`]: the packets of a `/summon` of each mob, with NBT (values compared) and bare
+//!   (`finalizeSpawn`: shapes only).
+//! * [`hit_death`]: a fist hit and a killing hit on each mob: `damage_event`, hurt and death
+//!   sound, orbs before items, `entity_event 3`, then `entity_event 60` and the removal at the
+//!   20th tick.
+//! * [`breeding_cows`]: two fed cows until the baby: hearts, orb, baby, its speed.
+//! * [`activation_range`]: entity activation range 2 as active/inactive classes of chickens
+//!   (never tick counts: Paper's clock is the loop counter, X0 finding 1), read from saved data.
+//! * [`seeded_lockstep`]: a cow and a zombie on a Paper that has the seeded-random plugin
+//!   (spike X1), frozen and stepped, against plank-game's in-memory replay with the same seeds.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_mobs::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use plank_game::entity::EntityKind;
+use plank_game::world::BlockWorld;
+use plank_game::world::memory::MemoryWorld;
+use plank_nbt::Tag;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    Attack, Interact, InteractionHand, Punch, RotateHead, UpdateAttributes,
+};
+use plank_protocol::types::{LpVec3, VarInt};
+use plank_protocol::{Decode, decode_exact};
+use plank_testkit::fixtures::target_dir;
+use plank_testkit::inventory_cases::side_by_side;
+use plank_testkit::paper::RuntimeCache;
+use plank_testkit::tick_cases::{
+    EntityLabels, EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer,
+    TickSetup, entity_tags, render_full,
+};
+use plank_types::{BlockPos, ChunkPos, Vec3};
+
+const ALPHA: &str = "Alpha";
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn setup() -> TickSetup {
+    TickSetup::default().with_operators(&[ALPHA])
+}
+
+// =============================================================================================
+// Rendering
+// =============================================================================================
+
+/// How a record's packets are rendered.
+#[derive(Clone, Copy)]
+struct Style {
+    entities: EntityRender,
+    /// Hide movement, head turns and ambient sounds (what a mob's own wandering decides).
+    quiet: bool,
+    /// Show data values (metadata, attribute bases and modifiers); off for bare summons whose
+    /// `finalizeSpawn` draws random values.
+    values: bool,
+}
+
+impl Style {
+    /// Everything, motion included.
+    const FULL: Self = Self {
+        entities: EntityRender::PROJECTILES,
+        quiet: false,
+        values: true,
+    };
+    /// Everything deterministic: no motion values, no wandering.
+    const QUIET: Self = Self {
+        entities: EntityRender::PROJECTILES_NO_MOTION,
+        quiet: true,
+        values: true,
+    };
+    /// Packet kinds only.
+    const SHAPE: Self = Self {
+        entities: EntityRender {
+            entities: true,
+            motion: false,
+            data: false,
+            projectiles: true,
+        },
+        quiet: true,
+        values: false,
+    };
+}
+
+fn decode<T: Decode>(body: &[u8]) -> Option<T> {
+    decode_exact::<T>(body).ok()
+}
+
+fn attribute_name(id: i32) -> String {
+    u32::try_from(id)
+        .ok()
+        .and_then(|id| plank_items::registry::entry_of("minecraft:attribute", id))
+        .map_or_else(
+            || format!("#{id}"),
+            |n| n.trim_start_matches("minecraft:").to_owned(),
+        )
+}
+
+/// Packets that are never part of a mob trace.
+fn is_noise(name: &str) -> bool {
+    [
+        "chunk",
+        "light",
+        "keep_alive",
+        "set_time",
+        "ticking_state",
+        "ping",
+        "player_info",
+        "tab_list",
+        "set_border",
+        "initialize_border",
+        "set_default_spawn",
+        "update_tags",
+        "recipe",
+        "custom_payload",
+        "commands",
+        "system_chat",
+        "set_simulation_distance",
+        "set_cursor_item",
+        "set_player_inventory",
+        "container_set_content",
+        "player_abilities",
+        "set_held_slot",
+    ]
+    .iter()
+    .any(|n| name.contains(n))
+}
+
+/// One packet as a line (`None`: not shown).
+fn packet_line(
+    packet: &plank_testkit::client::Captured,
+    labels: &mut EntityLabels,
+    style: Style,
+) -> Option<String> {
+    use plank_protocol::State;
+    if packet.state != State::Play {
+        return None;
+    }
+    let body = packet.body.as_slice();
+    let own = match packet.id {
+        cb::TICKING_STEP => Some("~tick~".to_owned()),
+        cb::ROTATE_HEAD => {
+            if style.quiet {
+                return None;
+            }
+            decode::<RotateHead>(body).map(|r| {
+                format!(
+                    "head_rotation {} {}",
+                    labels.label(r.entity_id.0),
+                    r.head_yaw
+                )
+            })
+        }
+        cb::UPDATE_ATTRIBUTES => decode::<UpdateAttributes>(body).map(|u| {
+            let mut parts: Vec<String> = u
+                .attributes
+                .iter()
+                .map(|a| {
+                    let mods: Vec<String> = a
+                        .modifiers
+                        .iter()
+                        .map(|m| {
+                            if style.values {
+                                format!("{}:{}:{}", m.id, m.amount, m.operation.0)
+                            } else {
+                                format!("{}:op{}", m.id, m.operation.0)
+                            }
+                        })
+                        .collect();
+                    if style.values {
+                        format!(
+                            "{}={} [{}]",
+                            attribute_name(a.attribute.0),
+                            a.base,
+                            mods.join(", ")
+                        )
+                    } else {
+                        format!("{} [{}]", attribute_name(a.attribute.0), mods.join(", "))
+                    }
+                })
+                .collect();
+            // Paper's order follows a hash map and differs between starts: a set.
+            parts.sort();
+            format!(
+                "attributes {} [{}]",
+                labels.label(u.entity_id.0),
+                parts.join("; ")
+            )
+        }),
+        _ => None,
+    };
+    if own.is_some() {
+        return own;
+    }
+    if style.quiet
+        && matches!(
+            packet.id,
+            cb::MOVE_ENTITY_POS
+                | cb::MOVE_ENTITY_POS_ROT
+                | cb::MOVE_ENTITY_ROT
+                | cb::ENTITY_POSITION_SYNC
+                | cb::TELEPORT_ENTITY
+                | cb::SET_ENTITY_MOTION
+        )
+    {
+        return None;
+    }
+    let rendered = render_full(
+        std::slice::from_ref(packet),
+        RenderOptions {
+            pitch: false,
+            debug_events: false,
+        },
+        RenderExtras::default(),
+        style.entities,
+        labels,
+    );
+    if let Some(text) = rendered.into_iter().next() {
+        if style.quiet && text.contains(".ambient") {
+            return None;
+        }
+        return Some(text);
+    }
+    let name = packet.name();
+    if is_noise(name) {
+        None
+    } else {
+        Some(format!("other {name}"))
+    }
+}
+
+// =============================================================================================
+// The lab
+// =============================================================================================
+
+struct Lab<'a> {
+    s: TickScript<'a>,
+    /// The lines the scenario produced (what both servers must agree on).
+    out: Vec<String>,
+}
+
+impl<'a> Lab<'a> {
+    fn new(s: TickScript<'a>) -> Self {
+        Self {
+            s: s.with_entities(EntityRender::PROJECTILES),
+            out: Vec::new(),
+        }
+    }
+
+    async fn cmd(&mut self, command: &str) -> Result<String> {
+        self.s.command(command).await
+    }
+
+    async fn cmds(&mut self, commands: &[&str]) -> Result<()> {
+        for command in commands {
+            self.cmd(command).await?;
+        }
+        Ok(())
+    }
+
+    async fn summon(
+        &mut self,
+        label: &str,
+        entity: &str,
+        at: [f64; 3],
+        nbt: &str,
+    ) -> Result<String> {
+        self.s
+            .summon(label, entity, at, nbt)
+            .await?
+            .with_context(|| format!("{label}: Alpha saw no spawn"))
+    }
+
+    async fn steps(&mut self, label: &str, n: u32) -> Result<()> {
+        self.s.steps(label, n).await
+    }
+
+    fn entity_id(&self, label: &str) -> Result<i32> {
+        self.s
+            .labels()
+            .id_of(label)
+            .with_context(|| format!("no entity labelled {label}"))
+    }
+
+    /// Alpha attacks `target`, recorded as an action.
+    async fn attack(&mut self, label: &str, target: &str) -> Result<()> {
+        let id = self.entity_id(target)?;
+        let marks = self.s.begin();
+        let session = self.s.session(ALPHA)?;
+        session
+            .send(&Attack {
+                entity_id: VarInt(id),
+            })
+            .await?;
+        session.send(&Punch).await?;
+        self.s.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// Alpha uses its main hand on `target`, recorded as an action.
+    async fn interact(&mut self, label: &str, target: &str) -> Result<()> {
+        let id = self.entity_id(target)?;
+        let marks = self.s.begin();
+        self.s
+            .session(ALPHA)?
+            .send(&Interact {
+                entity_id: VarInt(id),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+                using_secondary_action: false,
+            })
+            .await?;
+        self.s.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// The lines of record `index` for Alpha in `style`.
+    fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
+        let record = &self.s.records()[index];
+        let Some(step) = record.players.iter().find(|p| p.name == ALPHA) else {
+            return Vec::new();
+        };
+        let Some(player) = self.s.players().iter().find(|p| p.name == ALPHA) else {
+            return Vec::new();
+        };
+        let mut labels = self.s.labels().clone();
+        player
+            .session
+            .trace()
+            .packets
+            .get(step.start..step.end)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| packet_line(p, &mut labels, style))
+            .collect()
+    }
+
+    /// Writes records `from..` under `title`: each record's lines (after `map`, which may drop
+    /// or rewrite them) under `[label]`; records with no lines but ticks are left out.
+    fn section(
+        &mut self,
+        title: &str,
+        from: usize,
+        style: Style,
+        map: &dyn Fn(&str) -> Option<String>,
+    ) {
+        self.out.push(format!("## {title}"));
+        for index in from..self.s.records().len() {
+            let label = self.s.records()[index].label.clone();
+            let lines: Vec<String> = self
+                .record_lines(index, style)
+                .iter()
+                .filter_map(|l| map(l))
+                .collect();
+            if lines.iter().all(|l| l == "~tick~") {
+                continue;
+            }
+            self.out.push(format!("[{label}]"));
+            self.out.extend(lines.into_iter().map(|l| format!("  {l}")));
+        }
+    }
+
+    /// Writes the lines of records `from..` as one sorted set under `title` (after `map`;
+    /// ticks and bundle delimiters left out): for what a server may send in the spawn action or
+    /// a tick later, in any order and any number of times.
+    fn window(
+        &mut self,
+        title: &str,
+        from: usize,
+        style: Style,
+        map: &dyn Fn(&str) -> Option<String>,
+    ) {
+        let mut lines: Vec<String> = (from..self.s.records().len())
+            .flat_map(|index| self.record_lines(index, style))
+            .filter(|l| l != "~tick~" && l != "bundle")
+            .filter_map(|l| map(&l))
+            .collect();
+        lines.sort();
+        lines.dedup();
+        self.out.push(format!("## {title}"));
+        self.out.extend(lines.into_iter().map(|l| format!("  {l}")));
+    }
+}
+
+type Body = for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
+
+/// Starts a server of `kind`, joins Alpha, runs `body` and returns its lines.
+fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<String> {
+    let server =
+        TickServer::start(kind, &setup()).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let result = runtime().block_on(async {
+        let script = TickScript::start(&server, &[ALPHA]).await?;
+        let mut lab = Lab::new(script);
+        let result = body(&mut lab).await;
+        let Lab { s, out } = lab;
+        let _ = s.finish().await;
+        result.map(|()| out)
+    });
+    let stopped = server.stop();
+    let out = result.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    out
+}
+
+/// Runs `body` on Paper and, beside it, on Plank, and fails with every differing line.
+fn differential(test: &str, body: Body) {
+    let (paper, plank) = side_by_side(
+        |started| run(Kind::Paper, body, Some(&|| started.now())),
+        || run(Kind::Plank, body, None),
+    );
+    let problems = diff(&paper, &plank);
+    println!(
+        "{test}: Paper {} lines, Plank {} lines, {} differences",
+        paper.len(),
+        plank.len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences (first 40)\n{}\n\n--- Paper ---\n{}\n\n--- Plank ---\n{}",
+        problems.len(),
+        problems
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        paper.join("\n"),
+        plank.join("\n"),
+    );
+}
+
+/// The lines that differ, by position, with the section they are in.
+fn diff(paper: &[String], plank: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut section = String::new();
+    for i in 0..paper.len().max(plank.len()) {
+        let (a, b) = (paper.get(i), plank.get(i));
+        if let Some(a) = a
+            && a.starts_with("##")
+        {
+            section.clone_from(a);
+        }
+        if a != b {
+            problems.push(format!(
+                "{section} line {i}: Paper `{}` / Plank `{}`",
+                a.map_or("(none)", String::as_str),
+                b.map_or("(none)", String::as_str)
+            ));
+        }
+    }
+    problems
+}
+
+// ---------------------------------------------------------------------------------------------
+// Line helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Every entity label but `victim` replaced by `<e>`; the victim becomes `E1` (labels are
+/// spawn order, which differs from scenario to scenario).
+fn norm_labels(l: &str, victim: &str) -> String {
+    let mut out = String::new();
+    let mut rest = l;
+    while let Some(i) = rest.find('E') {
+        let digits: String = rest[i + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let boundary = i == 0 || !rest[..i].ends_with(|c: char| c.is_ascii_alphanumeric());
+        out.push_str(&rest[..i]);
+        if boundary && !digits.is_empty() {
+            if format!("E{digits}") == victim {
+                out.push_str("E1");
+            } else {
+                out.push_str("<e>");
+            }
+        } else {
+            out.push('E');
+            out.push_str(&digits);
+        }
+        rest = &rest[i + 1 + digits.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Alpha picking up drops (timing follows the drops' random motion) and Alpha's own
+/// bookkeeping packets.
+fn is_pickup(l: &str) -> bool {
+    l.starts_with("take ")
+        || l.starts_with("set_experience")
+        || l.starts_with("entity_data @Alpha")
+        || l.starts_with("remove [")
+        || l.starts_with("attributes @Alpha")
+        || l == "other minecraft:container_set_slot"
+        || l == "other minecraft:update_advancements"
+}
+
+/// Replaces the text between the first `from` and the next `to` with `<mask>`.
+fn mask(l: &str, from: &str, to: &str) -> String {
+    match l.find(from) {
+        Some(i) => {
+            let start = i + from.len();
+            match l[start..].find(to) {
+                Some(j) => format!("{}<mask>{}", &l[..start], &l[start + j..]),
+                None => l.to_owned(),
+            }
+        }
+        None => l.to_owned(),
+    }
+}
+
+/// Gaps between the servers that are known and owned elsewhere; every line that matches is
+/// dropped from both sides (or rewritten), so a scenario keeps checking everything else. A pin
+/// that is closed by a later package shows as a difference of its own once removed.
+///
+/// * Paper's dying mob has its attributes resent in the kill action (`max_health`, the dirty
+///   snapshot of its last tick); Plank sends no attributes there (TK).
+/// * An entity-data flag that never left its default (`16=false`, the baby flag of an adult) is
+///   not sent by Paper; Plank resends it with the first tracker update (TK).
+/// * Attribute values that never left their default are not resent by Paper after the spawn
+///   (cow, chicken, armadillo, baby cow and chicken: labels E4 E5 E6 E8 E9 of the summon
+///   scenario); Plank sends them with the first tick (TK).
+fn pinned(l: &str) -> Option<String> {
+    if l.starts_with("attributes E") {
+        let label = l.split(' ').nth(1).unwrap_or("");
+        if ["E4", "E5", "E6", "E8", "E9"].contains(&label) {
+            return None;
+        }
+    }
+    Some(l.replace(", 16=false", ""))
+}
+
+/// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
+async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await
+}
+
+const SPECIES: [&str; 6] = ["zombie", "husk", "skeleton", "cow", "chicken", "armadillo"];
+
+// =============================================================================================
+// Summons
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn summons() {
+    differential("summons", |lab| Box::pin(summons_body(lab)));
+}
+
+/// Bare summons draw random parts (`finalizeSpawn`): keep the packet kinds.
+fn shape_only(l: &str) -> Option<String> {
+    match l.split(' ').next().unwrap_or("") {
+        "bundle" | "add_entity" | "~tick~" => Some(l.to_owned()),
+        "entity_data" | "attributes" | "equipment" => {
+            Some(l.split(" [").next().unwrap_or(l).to_owned())
+        }
+        _ => None,
+    }
+}
+
+async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    // With NBT the summon does not call `finalizeSpawn`: values are deterministic. Mobs
+    // without AI keep still.
+    let from = lab.s.records().len();
+    let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b";
+    let sword = ",equipment:{mainhand:{id:\"minecraft:iron_sword\",count:1},head:{id:\"minecraft:iron_helmet\",count:1}}";
+    let bow = ",equipment:{mainhand:{id:\"minecraft:bow\",count:1}}";
+    let cases: [(&str, &str, String); 9] = [
+        ("zombie", "zombie", format!("{nbt}{sword}}}")),
+        ("husk", "husk", format!("{nbt}{sword}}}")),
+        ("skeleton", "skeleton", format!("{nbt}{bow}}}")),
+        ("cow", "cow", format!("{nbt}}}")),
+        ("chicken", "chicken", format!("{nbt}}}")),
+        ("armadillo", "armadillo", format!("{nbt}}}")),
+        ("zombie baby", "zombie", format!("{nbt},IsBaby:1b}}")),
+        ("cow baby", "cow", format!("{nbt},Age:-24000}}")),
+        ("chicken baby", "chicken", format!("{nbt},Age:-24000}}")),
+    ];
+    for (i, (label, kind, tag)) in cases.iter().enumerate() {
+        let x = 3.5 + 2.0 * i as f64;
+        lab.summon(&format!("{label} nbt"), kind, [x, -60.0, 0.5], tag)
+            .await?;
+    }
+    lab.steps("nbt tick", 3).await?;
+    // The spawn action and the ticks after it as one set: Paper sends the equipment twice and
+    // the attributes in the action where Plank sends them a tick later, and a value that never
+    // left its default is not sent by Paper at all (see `PINS`).
+    lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| pinned(l));
+
+    // The same with AI: the packet kinds of the spawn only.
+    lab.cmd("kill @e[tag=m]").await?;
+    lab.steps("clear", 22).await?;
+    let from_bare = lab.s.records().len();
+    for (i, kind) in SPECIES.iter().enumerate() {
+        let x = 3.5 + 2.0 * i as f64;
+        lab.summon(&format!("{kind} bare"), kind, [x, -60.0, 3.5], "{}")
+            .await?;
+    }
+    lab.steps("bare tick", 3).await?;
+    lab.window("bare summons (shape only)", from_bare, Style::SHAPE, &|l| {
+        shape_only(l)
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// Hit and death
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hit_death() {
+    differential("hit_death", |lab| Box::pin(hit_death_body(lab)));
+}
+
+/// A victim in front of Alpha, without AI, with no loot but a guaranteed golden sword for the
+/// kinds that wear equipment.
+async fn victim(lab: &mut Lab<'_>, label: &str, kind: &str, health: &str) -> Result<String> {
+    let gear = if matches!(kind, "zombie" | "husk" | "skeleton") {
+        ",equipment:{mainhand:{id:\"minecraft:golden_sword\",count:1}},drop_chances:{mainhand:2.0f}"
+    } else {
+        ""
+    };
+    lab.summon(
+        label,
+        kind,
+        [0.5, -60.0, 2.0],
+        &format!(
+            "{{Tags:[\"m\"],Rotation:[180f,0f],PersistenceRequired:1b,NoAI:1b,DeathLootTable:\"minecraft:empty\"{health}{gear}}}"
+        ),
+    )
+    .await
+}
+
+/// A line of a hit or a death, normalised (see the module documentation): the victim is `E1`,
+/// other entities `<e>`, every experience orb one `<orb>` line, pickups, particles, the
+/// attack sound's variant, the drops' own movement and a repeated drop `entity_data` dropped.
+fn hit_line(
+    l: &str,
+    victim: &str,
+    seen: &std::cell::RefCell<std::collections::HashSet<String>>,
+) -> Option<String> {
+    if l == "bundle" || l == "other minecraft:level_particles" {
+        return None;
+    }
+    if is_pickup(l) && !l.contains(&format!("remove [{victim}]")) {
+        return None;
+    }
+    // Paper resends the dying mob's attributes in the kill action; Plank does not (see `pinned`).
+    if l.starts_with("attributes ") && l.contains("[max_health=") {
+        return None;
+    }
+    let mut l = norm_labels(l, victim);
+    // Other entities' own movement; entities never labelled (drops of an earlier kill that
+    // are still settling) show as `#id`.
+    if ["motion", "sync", "move", "teleport", "rot"]
+        .iter()
+        .any(|p| l.starts_with(&format!("{p} <e>")) || l.starts_with(&format!("{p} #")))
+    {
+        return None;
+    }
+    if l.starts_with("add_entity") && l.contains("experience_orb") {
+        return seen
+            .borrow_mut()
+            .insert("orb".to_owned())
+            .then(|| "add_entity <orb>".to_owned());
+    }
+    if l.starts_with("entity_data") && l.contains(" [8=") {
+        // An orb's value (`[8=3]`, no item name) is random.
+        let tail = l.rsplit("[8=").next().unwrap_or("");
+        if tail
+            .trim_end_matches(']')
+            .chars()
+            .all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        if !seen.borrow_mut().insert(l.clone()) {
+            return None;
+        }
+    }
+    // Weak, strong and sweeping attacks follow the strength scale, which follows wall time.
+    if let Some(i) = l.find("entity.player.attack.") {
+        let end = l[i..].find(' ').map_or(l.len(), |j| i + j);
+        l.replace_range(i..end, "entity.player.attack.<s>");
+    }
+    if l.starts_with("entity_data E1 [9=") && !l.starts_with("entity_data E1 [9=0f") {
+        return Some("entity_data E1 [9=<health>]".to_owned());
+    }
+    Some(l)
+}
+
+async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    for kind in SPECIES {
+        // The first hit (health masked: the strength scale follows wall time).
+        let v = victim(lab, &format!("{kind} a"), kind, "").await?;
+        lab.steps("settle", 2).await?;
+        let from = lab.s.records().len();
+        lab.attack(&format!("{kind} hit"), &v).await?;
+        let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+        lab.section(&format!("{kind}: first hit"), from, Style::FULL, &|l| {
+            hit_line(l, &v, &seen)
+        });
+        lab.cmd("kill @e[tag=m]").await?;
+        lab.steps("clear", 23).await?;
+
+        // The killing hit and the death sequence.
+        let v = victim(lab, &format!("{kind} b"), kind, ",Health:0.5f").await?;
+        lab.steps("settle", 2).await?;
+        let from = lab.s.records().len();
+        lab.attack(&format!("{kind} kill"), &v).await?;
+        for i in 1..=24 {
+            lab.steps(&format!("death {i}"), 1).await?;
+        }
+        let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+        lab.section(
+            &format!("{kind}: killing hit and death"),
+            from,
+            Style::QUIET,
+            &|l| hit_line(l, &v, &seen),
+        );
+        lab.cmd("kill @e[tag=m]").await?;
+        lab.steps("clear", 2).await?;
+    }
+    Ok(())
+}
+
+// =============================================================================================
+// Breeding
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn breeding_cows() {
+    differential("breeding_cows", |lab| Box::pin(breeding_body(lab)));
+}
+
+async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("give Alpha minecraft:wheat 2").await?;
+    let a = lab
+        .summon(
+            "cow a",
+            "cow",
+            [2.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b}",
+        )
+        .await?;
+    let b = lab
+        .summon(
+            "cow b",
+            "cow",
+            [4.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("feed a", &a).await?;
+    lab.interact("feed b", &b).await?;
+    let mut baby_tick = None;
+    for i in 1..=400 {
+        lab.steps(&format!("breed {i}"), 1).await?;
+        let index = lab.s.records().len() - 1;
+        if lab
+            .record_lines(index, Style::QUIET)
+            .iter()
+            .any(|l| l.starts_with("add_entity") && l.contains(" cow "))
+        {
+            baby_tick = Some(i);
+            break;
+        }
+    }
+    lab.steps("after", 5).await?;
+    lab.section(
+        "feeding two cows until the baby (positions, orb value and the tick masked)",
+        from,
+        Style::QUIET,
+        &|l| {
+            if is_pickup(l) {
+                return None;
+            }
+            // Which parent shows the hearts at the mating tick is a coin flip.
+            let l = if l.starts_with("add_entity") {
+                mask(l, " at (", ") data")
+            } else if l.contains("entity_data") && l.contains("[8=") {
+                mask(l, "[8=", "]")
+            } else if l.starts_with("entity_event") && l.ends_with(" 18") {
+                "entity_event <parent> 18".to_owned()
+            } else {
+                l.to_owned()
+            };
+            Some(l)
+        },
+    );
+    // The tick of the baby: Paper 59 after feeding; both within a few ticks of each other.
+    lab.out.push(format!(
+        "baby within 40..=120 ticks: {}",
+        baby_tick.is_some_and(|n| (40..=120).contains(&n))
+    ));
+    Ok(())
+}
+
+// =============================================================================================
+// Entity activation range 2
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn activation_range() {
+    differential("activation_range", |lab| Box::pin(ear_body(lab)));
+}
+
+/// Probes: name, offset east, offset south, platform height.
+const PROBES: [(&str, f64, f64, f64); 11] = [
+    ("near_20", 20.0, 0.0, 0.0),
+    ("corner_31_31", 31.0, 31.0, 0.0),
+    ("x_30", 30.0, 2.0, 0.0),
+    ("x_32", 32.0, 4.0, 0.0),
+    ("x_32_5", 32.5, 6.0, 0.0),
+    ("x_33", 33.0, 8.0, 0.0),
+    ("x_36", 36.0, 12.0, 0.0),
+    ("z_32_5", 2.0, 32.5, 0.0),
+    ("out_31_45", 31.0, 45.0, 0.0),
+    ("west_33_5", -33.5, -12.0, 0.0),
+    ("high_20", 20.0, 10.0, 120.0),
+];
+
+/// Each chicken's `EggLayTime` counter, which only moves in a tick that runs `aiStep` (read
+/// from saved data: Plank's `tellraw` resolves no NBT component).
+async fn egg_times(lab: &mut Lab<'_>) -> Result<BTreeMap<String, i64>> {
+    let mut chunks: Vec<ChunkPos> = PROBES
+        .iter()
+        .map(|&(_, dx, dz, _)| {
+            ChunkPos::new(
+                ((0.5 + dx) / 16.0).floor() as i32,
+                ((0.5 + dz) / 16.0).floor() as i32,
+            )
+        })
+        .collect();
+    chunks.sort_unstable();
+    chunks.dedup();
+    let mut out = BTreeMap::new();
+    for entity in lab.s.saved_entity_list(&chunks).await? {
+        let tags = entity_tags(&entity);
+        let Some(name) = tags.split(',').find(|t| PROBES.iter().any(|p| p.0 == *t)) else {
+            continue;
+        };
+        let value = entity
+            .get("EggLayTime")
+            .and_then(Tag::as_i64)
+            .unwrap_or(i64::MIN);
+        out.insert(name.to_owned(), value);
+    }
+    Ok(out)
+}
+
+/// `A` (ticked in nearly every one of `n` ticks), `I` (at most a few times: the inactive
+/// tick of the 20-tick check) or `?`.
+fn class(delta: i64, n: i64) -> char {
+    if delta >= n - 2 {
+        'A'
+    } else if delta <= n / 8 + 1 {
+        'I'
+    } else {
+        '?'
+    }
+}
+
+fn classes(
+    lab: &mut Lab<'_>,
+    title: &str,
+    before: &BTreeMap<String, i64>,
+    after: &BTreeMap<String, i64>,
+    n: i64,
+) {
+    lab.out
+        .push(format!("## {title} ({n} ticks): A active, I inactive"));
+    for (name, b) in before {
+        let a = after.get(name).copied().unwrap_or(i64::MIN);
+        lab.out.push(format!("{name} {}", class((b - a).abs(), n)));
+    }
+}
+
+async fn ear_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 17 -61 4 23 59 16 stone",
+        "fill 33 -61 14 39 59 26 stone",
+    ])
+    .await?;
+    for (name, dx, dz, height) in PROBES {
+        let (x, z, y) = (0.5 + dx, 0.5 + dz, -60.0 + height);
+        let command = format!(
+            "summon minecraft:chicken {x} {y} {z} {{Tags:[\"m\",\"{name}\"],NoAI:1b,OnGround:1b,Silent:1b,PersistenceRequired:1b,EggLayTime:100000}}"
+        );
+        let answer = lab.cmd(&command).await?;
+        ensure!(
+            answer.to_ascii_lowercase().contains("summoned"),
+            "`{command}` answered {answer:?}"
+        );
+    }
+    // Young entities are never throttled and an immunity follows: age them first.
+    lab.s.run_ticks("age 400", 400).await?;
+    let base = egg_times(lab).await?;
+    ensure!(
+        base.len() == PROBES.len(),
+        "saved {} of {} probes",
+        base.len(),
+        PROBES.len()
+    );
+    lab.s.run_ticks("measure 1", 40).await?;
+    let after = egg_times(lab).await?;
+    classes(lab, "Alpha at the origin", &base, &after, 40);
+    // Alpha 30 blocks east: what is inside the new box is active at once.
+    lab.cmd("tp Alpha 30.5 -60 0.5").await?;
+    lab.s.run_ticks("settle", 40).await?;
+    let base = egg_times(lab).await?;
+    lab.s.run_ticks("measure 2", 20).await?;
+    let after = egg_times(lab).await?;
+    classes(lab, "Alpha at x 30.5", &base, &after, 20);
+    Ok(())
+}
+
+// =============================================================================================
+// Seeded lockstep
+// =============================================================================================
+
+/// Builds the seeded-random plugin once per process and returns the jar (spike X1).
+fn plugin_jar() -> &'static [u8] {
+    static JAR: OnceLock<Vec<u8>> = OnceLock::new();
+    JAR.get_or_init(|| {
+        let cache = RuntimeCache::ensure().unwrap();
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/paper/seed-plugin/build.sh");
+        let out = target_dir().join("plank-seed-plugin");
+        let _ = std::fs::remove_dir_all(&out);
+        let status = Command::new("bash")
+            .arg(&script)
+            .arg(&cache.dir)
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "building the seed plugin failed");
+        std::fs::read(out.join("PlankSeed.jar")).unwrap()
+    })
+}
+
+const SEED: i64 = 1_137;
+const STEPS: usize = 190;
+const COW_AT: [f64; 3] = [3.5, -60.0, 3.5];
+const ZOMBIE_AT: [f64; 3] = [-3.5, -60.0, 3.5];
+
+/// What one mob looks like after a step: position, rotation, ground contact.
+#[derive(Debug, Clone, PartialEq)]
+struct Seen {
+    pos: [f64; 3],
+    rot: [f32; 2],
+    ground: bool,
+}
+
+/// `[1.5d, -60.0d]` and the like: the numbers.
+fn numbers(text: &str) -> Vec<f64> {
+    text.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .filter_map(|n| {
+            n.trim()
+                .trim_end_matches(['d', 'f', 'b'])
+                .parse::<f64>()
+                .ok()
+        })
+        .collect()
+}
+
+fn game_time(rcon: &mut plank_testkit::rcon::Rcon) -> Result<i64> {
+    let answer = rcon.command("time query gametime")?;
+    answer
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .find(|s| !s.is_empty())
+        .and_then(|s| s.parse().ok())
+        .with_context(|| format!("time query answered {answer:?}"))
+}
+
+fn paper_step(rcon: &mut plank_testkit::rcon::Rcon) -> Result<()> {
+    let before = game_time(rcon)?;
+    let answer = rcon.command("tick step 1")?;
+    let started = Instant::now();
+    while game_time(rcon)? <= before {
+        ensure!(
+            started.elapsed() < Duration::from_secs(10),
+            "the step never ran ({answer:?})"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+fn paper_seen(rcon: &mut plank_testkit::rcon::Rcon, tag: &str) -> Result<Seen> {
+    let mut get = |key: &str| -> Result<String> {
+        let answer = rcon.command(&format!("data get entity @e[tag={tag},limit=1] {key}"))?;
+        Ok(answer
+            .split_once("data: ")
+            .map_or(answer.clone(), |(_, v)| v.to_owned()))
+    };
+    let pos = numbers(&get("Pos")?);
+    let rot = numbers(&get("Rotation")?);
+    let ground = get("OnGround")?.trim().starts_with('1');
+    ensure!(pos.len() == 3 && rot.len() == 2, "no entity tagged {tag}");
+    Ok(Seen {
+        pos: [pos[0], pos[1], pos[2]],
+        rot: [rot[0] as f32, rot[1] as f32],
+        ground,
+    })
+}
+
+fn plank_seen(world: &MemoryWorld, id: i32) -> Seen {
+    let base = &world.context_ref().entities.get(id).unwrap().base;
+    Seen {
+        pos: [base.pos.x, base.pos.y, base.pos.z],
+        rot: [base.yaw, base.pitch],
+        ground: base.on_ground,
+    }
+}
+
+/// Plank's replay: a stone floor under y = -60, the shared randoms seeded like the plugin,
+/// the cow and then the zombie created at the same spots with yaw 0.
+fn plank_trace() -> Vec<(Seen, Seen)> {
+    let mut world = MemoryWorld::new();
+    let floor = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    for x in -16..16 {
+        for z in -16..16 {
+            world.put(BlockPos::new(x, -61, z), floor);
+        }
+    }
+    world.context().environment.difficulty = 2;
+    world.context().environment.day_time = 18_000;
+    world.seed_randoms(SEED, SEED, SEED);
+    let mut ids = Vec::new();
+    for (name, at) in [("minecraft:cow", COW_AT), ("minecraft:zombie", ZOMBIE_AT)] {
+        let id = world.add_mob(name, Vec3::new(at[0], at[1], at[2]));
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            entity.base.yaw = 0.0;
+            entity.base.old_yaw = 0.0;
+            if let EntityKind::Mob(mob) = &mut entity.kind {
+                mob.mob.body.head_yaw = 0.0;
+                mob.mob.body.old_head_yaw = 0.0;
+                mob.mob.body.body_yaw = 0.0;
+                mob.mob.body.old_body_yaw = 0.0;
+            }
+        }
+        plank_game::entity::mob::spawn::on_added(&mut world, id);
+        ids.push(id);
+    }
+    let mut out = vec![(plank_seen(&world, ids[0]), plank_seen(&world, ids[1]))];
+    for _ in 0..STEPS {
+        world.step(1);
+        out.push((plank_seen(&world, ids[0]), plank_seen(&world, ids[1])));
+    }
+    out
+}
+
+fn paper_trace() -> Result<Vec<(Seen, Seen)>> {
+    let setup = setup()
+        .with_paper_file("plugins/PlankSeed.jar", plugin_jar())
+        .with_paper_property("pause-when-empty-seconds", "-1");
+    let server = TickServer::start(Kind::Paper, &setup)?;
+    let mut rcon = server.connect()?;
+    for command in [
+        "gamerule advance_time false",
+        "time set midnight",
+        "difficulty normal",
+        "forceload add -16 -16 16 16",
+        "kill @e[type=!minecraft:player]",
+        "tick freeze",
+    ] {
+        println!("`{command}`: {}", rcon.command(command)?.trim());
+    }
+    // The killed animals play their 20-tick death.
+    for _ in 0..30 {
+        paper_step(&mut rcon)?;
+    }
+    let answer = rcon.command(&format!("plankseed {SEED} level"))?;
+    ensure!(
+        answer.contains("seeded"),
+        "the plugin did not load: {answer:?}"
+    );
+    let pos = |at: [f64; 3]| format!("{} {} {}", at[0], at[1], at[2]);
+    rcon.command(&format!(
+        "summon minecraft:cow {} {{Tags:[\"sdc\"],Rotation:[0f,0f]}}",
+        pos(COW_AT)
+    ))?;
+    rcon.command(&format!(
+        "summon minecraft:zombie {} {{Tags:[\"sdz\"],Rotation:[0f,0f]}}",
+        pos(ZOMBIE_AT)
+    ))?;
+    let mut out = vec![(paper_seen(&mut rcon, "sdc")?, paper_seen(&mut rcon, "sdz")?)];
+    for _ in 0..STEPS {
+        paper_step(&mut rcon)?;
+        out.push((paper_seen(&mut rcon, "sdc")?, paper_seen(&mut rcon, "sdz")?));
+    }
+    drop(rcon);
+    drop(server);
+    Ok(out)
+}
+
+/// The first record where a mob differs, as text (`None`: identical over every record).
+fn first_divergence(paper: &[(Seen, Seen)], plank: &[(Seen, Seen)]) -> Option<String> {
+    for (tick, (p, k)) in paper.iter().zip(plank).enumerate() {
+        if p.0 != k.0 {
+            return Some(format!(
+                "cow at tick {tick}: Paper {:?} / Plank {:?}",
+                p.0, k.0
+            ));
+        }
+        if p.1 != k.1 {
+            return Some(format!(
+                "zombie at tick {tick}: Paper {:?} / Plank {:?}",
+                p.1, k.1
+            ));
+        }
+    }
+    None
+}
+
+/// A cow and a zombie, frozen and stepped from the same seeds, are at the same position with
+/// the same rotation in every tick of the first 190 (no player: the activation immunity of a
+/// fresh entity covers them). Exact parity needs every draw of every goal in order; when a
+/// species stops being exact this test reports the first tick that differs (the notes of spike
+/// X1 list the callers to count with the plugin's counting mode).
+#[test]
+#[ignore = "Docker: seeded Paper (plugin from spike X1) against plank-game's in-memory replay"]
+fn seeded_lockstep() {
+    let plank = plank_trace();
+    let paper = paper_trace().unwrap();
+    assert_eq!(paper.len(), plank.len());
+    // The comparison must not be vacuous: something moved or turned.
+    let first = &paper[0];
+    let moved = paper
+        .iter()
+        .filter(|(c, z)| c != &first.0 || z != &first.1)
+        .count();
+    println!(
+        "Paper: {moved} of {} records differ from the first",
+        paper.len()
+    );
+    assert!(
+        moved > 20,
+        "the mobs hardly moved ({moved} records): the lockstep proves nothing"
+    );
+    if let Some(first) = first_divergence(&paper, &plank) {
+        panic!("seeded lockstep diverged: {first}");
+    }
+}
