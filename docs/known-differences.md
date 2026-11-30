@@ -284,6 +284,7 @@ are what M11a leaves out or does differently; the kinds themselves are in
 | Mob details not modelled | — | The attack swing animation of a mob's melee hit; the kill score and `killedEntity` credit of a mob's killer; game events (`entity_place`, `entity_die`) and the chicken's flap sound; leash behaviour (the leash compound round-trips; leashes act in M11d); riding; Paper's silent death after a non-full hit; enchantment tick and location effects of mob equipment; a mob's arrow-count decay and combat tracker | Later (M11d for leashes and riding) |
 | Mob pickup and death hooks | A plugin can force a pickup vanilla would refuse; a cancelled death keeps its equipment | `entity.pickup_item` is asked only when vanilla accepts, so a refused pickup cannot be forced; a cancelled `entity.death` leaves the dropped equipment slots cleared | Later |
 | Zombie spawn rules | `spawn_mobs` and `spawn_monsters` gate reinforcements | The rules are not in the domain's snapshot and are taken as on | M11b |
+| A dead player's chunks | 20 ticks after a player dies its body leaves the level (`remove(KILLED)`): its chunk tickets go, the chunks around it stop simulating (mobs, items, block ticks), and the dead client is sent `forget_level_chunk` for them until the respawn | The chunks stop simulating the same way (the removed body is no longer a ticking centre), but they stay loaded and sent to the dead client until the respawn | Later |
 
 ## Recipes
 
