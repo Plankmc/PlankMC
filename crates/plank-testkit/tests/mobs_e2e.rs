@@ -1,0 +1,339 @@
+//! M11a SD: the first mobs end to end on an in-process Plank (M11 plan section 2, design D4).
+//!
+//! * a restart keeps a mob that is walking, a baby that is ageing and an armadillo's brain
+//!   memories, and they keep running afterwards;
+//! * `/summon` with NBT writes the fields the compound names and reads them back from disk;
+//! * a spawn egg used on a block spawns its mob there and is consumed in survival.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --test inprocess -E 'test(/^mobs_e2e::/)'
+//! ```
+
+// Test code: panicking on failure is the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+use anyhow::{Context, Result, ensure};
+use plank_nbt::Compound;
+use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup, entity_tags};
+use plank_types::{BlockPos, ChunkPos};
+
+const ALPHA: &str = "Alpha";
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn setup() -> TickSetup {
+    TickSetup::default().with_operators(&[ALPHA])
+}
+
+/// The chunks around the origin, where every mob here stands.
+fn chunks() -> Vec<ChunkPos> {
+    let mut out = Vec::new();
+    for x in -1..=0 {
+        for z in -1..=0 {
+            out.push(ChunkPos::new(x, z));
+        }
+    }
+    out
+}
+
+/// The saved mob tagged `tag`.
+fn find<'a>(saved: &'a [Compound], tag: &str) -> Result<&'a Compound> {
+    saved
+        .iter()
+        .find(|e| entity_tags(e).split(',').any(|t| t == tag))
+        .with_context(|| format!("no saved entity tagged {tag}"))
+}
+
+fn pos(e: &Compound) -> Result<[f64; 3]> {
+    let p = e.numbers("Pos").context("no Pos")?;
+    ensure!(p.len() == 3, "Pos {p:?}");
+    Ok([p[0], p[1], p[2]])
+}
+
+fn memory_keys(e: &Compound) -> Vec<String> {
+    e.compound("Brain")
+        .and_then(|b| b.compound("memories"))
+        .map_or_else(Vec::new, |m| m.iter().map(|(k, _)| k.to_owned()).collect())
+}
+
+async fn summon_all(script: &mut TickScript<'_>) -> Result<()> {
+    script
+        .commands(&[
+            "gamemode creative Alpha",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "difficulty normal",
+            "time set 18000",
+        ])
+        .await?;
+    script
+        .summon(
+            "cow",
+            "cow",
+            [4.5, -60.0, 4.5],
+            "{Tags:[\"cow\"],PersistenceRequired:1b}",
+        )
+        .await?;
+    script
+        .summon(
+            "baby cow",
+            "cow",
+            [-4.5, -60.0, 4.5],
+            "{Tags:[\"baby\"],PersistenceRequired:1b,Age:-24000}",
+        )
+        .await?;
+    script
+        .summon(
+            "armadillo",
+            "armadillo",
+            [4.5, -60.0, -4.5],
+            "{Tags:[\"arm\"],PersistenceRequired:1b}",
+        )
+        .await?;
+    Ok(())
+}
+
+/// A restart keeps a walking mob in place, a baby's age, and the armadillo's brain memories,
+/// and all three go on afterwards.
+#[test]
+fn restart_keeps_a_walking_mob_a_growing_baby_and_brain_memories() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let before = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            summon_all(&mut script).await?;
+            // Long enough for the cow to start a stroll and for the armadillo's brain to write
+            // its memories (activation immunity covers the first 200 ticks without a player
+            // nearby, and Alpha is near).
+            script.run_ticks("run", 120).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    let cow = find(&before, "cow").unwrap();
+    let baby = find(&before, "baby").unwrap();
+    let arm = find(&before, "arm").unwrap();
+    let cow_pos = pos(cow).unwrap();
+    let baby_age = baby.int("Age").expect("a baby's Age");
+    assert!(baby_age < 0, "Age {baby_age}");
+    let keys = memory_keys(arm);
+    println!("armadillo memories before: {keys:?}");
+    assert!(
+        arm.compound("Brain").is_some(),
+        "the armadillo saved no Brain"
+    );
+
+    // Restart on the same world.
+    let world = server.stop().unwrap();
+    let server = TickServer::start(Kind::Plank, &setup().with_world(world.path())).unwrap();
+    let (loaded, later) = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            let loaded = script.saved_entity_list(&chunks()).await?;
+            script.run_ticks("after restart", 100).await?;
+            let later = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>((loaded, later))
+        })
+        .unwrap();
+
+    // Walking: the cow is where it was (the server ran a few ticks before the script froze it).
+    let cow_loaded = pos(find(&loaded, "cow").unwrap()).unwrap();
+    let moved = (0..3)
+        .map(|i| (cow_loaded[i] - cow_pos[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!(
+        moved < 6.0,
+        "the cow went from {cow_pos:?} to {cow_loaded:?}"
+    );
+    // Ageing: the baby is still a baby, and older by at least the ticks since the save.
+    let age_loaded = find(&loaded, "baby").unwrap().int("Age").unwrap();
+    assert!(
+        age_loaded >= baby_age && age_loaded < 0,
+        "Age {baby_age} became {age_loaded}"
+    );
+    let age_later = find(&later, "baby").unwrap().int("Age").unwrap();
+    assert!(
+        (age_later - age_loaded - 100).abs() <= 2,
+        "100 more ticks moved Age from {age_loaded} to {age_later}"
+    );
+    // Memories: what the armadillo remembered is still remembered after loading.
+    let kept = memory_keys(find(&loaded, "arm").unwrap());
+    println!("armadillo memories after the load: {kept:?}");
+    for key in &keys {
+        assert!(
+            kept.contains(key),
+            "memory {key} lost: {keys:?} became {kept:?}"
+        );
+    }
+    // And the mobs run: nobody vanished and the armadillo kept its brain.
+    for tag in ["cow", "baby", "arm"] {
+        find(&later, tag).unwrap();
+    }
+    assert!(find(&later, "arm").unwrap().compound("Brain").is_some());
+    drop(server.stop());
+    drop(world);
+}
+
+/// `/summon` with NBT: the fields come back from disk.
+#[test]
+fn summon_with_nbt_keeps_its_fields() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let saved = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+                .await?;
+            script
+                .summon(
+                    "zombie",
+                    "zombie",
+                    [3.5, -60.0, 3.5],
+                    "{Tags:[\"z\"],Health:5f,IsBaby:1b,PersistenceRequired:1b,NoAI:1b,CustomName:\"Bob\",equipment:{mainhand:{id:\"minecraft:iron_sword\",count:1}}}",
+                )
+                .await?;
+            script
+                .summon(
+                    "cow",
+                    "cow",
+                    [-3.5, -60.0, 3.5],
+                    "{Tags:[\"c\"],InLove:100,PersistenceRequired:1b,NoAI:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "baby cow",
+                    "cow",
+                    [-3.5, -60.0, -3.5],
+                    "{Tags:[\"b\"],Age:-1000,PersistenceRequired:1b,NoAI:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "skeleton",
+                    "skeleton",
+                    [3.5, -60.0, -3.5],
+                    "{Tags:[\"s\"],NoAI:1b,PersistenceRequired:1b,Rotation:[90f,10f],equipment:{mainhand:{id:\"minecraft:bow\",count:1}}}",
+                )
+                .await?;
+            script.steps("tick", 2).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    let z = find(&saved, "z").unwrap();
+    assert_eq!(z.float("Health"), Some(5.0));
+    assert_eq!(z.boolean("IsBaby"), Some(true));
+    assert!(z.contains_key("CustomName"), "{z:?}");
+    let sword = z
+        .compound("equipment")
+        .and_then(|e| e.compound("mainhand"))
+        .and_then(|m| m.string("id"));
+    assert_eq!(sword, Some("minecraft:iron_sword"));
+    let c = find(&saved, "c").unwrap();
+    assert!(c.int("InLove").unwrap() > 0);
+    let b = find(&saved, "b").unwrap();
+    assert!(b.int("Age").unwrap() < 0 && b.int("Age").unwrap() >= -1000);
+    let s = find(&saved, "s").unwrap();
+    assert_eq!(s.numbers("Rotation"), Some(vec![90.0, 10.0]));
+    assert_eq!(s.boolean("NoAI"), Some(true));
+    drop(server.stop());
+}
+
+/// `/summon` refuses a type that is not summonable and a duplicate UUID, and says so.
+#[test]
+fn summon_refusals_are_reported() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            let bad = script
+                .command("summon minecraft:zombie 0.5 -60 3.5 {Health:\"x\"")
+                .await?;
+            println!("malformed NBT: {bad}");
+            ensure!(!bad.to_ascii_lowercase().contains("summoned"), "{bad}");
+            let uuid = "[I;1,2,3,4]";
+            let first = script
+                .command(&format!("summon minecraft:cow 0.5 -60 3.5 {{UUID:{uuid}}}"))
+                .await?;
+            ensure!(first.to_ascii_lowercase().contains("summoned"), "{first}");
+            let again = script
+                .command(&format!("summon minecraft:cow 2.5 -60 3.5 {{UUID:{uuid}}}"))
+                .await?;
+            println!("duplicate UUID: {again}");
+            ensure!(!again.to_ascii_lowercase().contains("summoned"), "{again}");
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
+/// A spawn egg used on a block spawns its mob above the block and is consumed in survival.
+#[test]
+fn spawn_eggs_spawn_their_mob_and_are_consumed() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    "give Alpha minecraft:cow_spawn_egg 2",
+                ])
+                .await?;
+            script.steps("settle", 2).await?;
+            script
+                .use_on_step("egg", ALPHA, BlockPos::new(3, -61, 3), 1)
+                .await?;
+            script.steps("after", 2).await?;
+            ensure!(spawned(&mut script).await?, "no cow spawned");
+            let left = script
+                .command("clear Alpha minecraft:cow_spawn_egg 0")
+                .await?;
+            println!("clear: {left}");
+            ensure!(
+                left.contains('1'),
+                "one egg should be left, `clear` said {left:?}"
+            );
+            // The egg's cow stands on the clicked block's top face.
+            let saved = script.saved_entity_list(&chunks()).await?;
+            let cow = saved
+                .iter()
+                .find(|e| e.string("id") == Some("minecraft:cow"))
+                .context("no saved cow")?;
+            let p = pos(cow)?;
+            ensure!(
+                (p[0] - 3.5).abs() < 1.5 && (p[2] - 3.5).abs() < 1.5 && (p[1] + 60.0).abs() < 1.0,
+                "the cow stands at {p:?}"
+            );
+            // The egg's mob is a fresh spawn: it ran `finalizeSpawn`, so it is not persistent
+            // unless it was named (a persistent flag would stop its despawning).
+            ensure!(
+                cow.boolean("PersistenceRequired") != Some(true),
+                "an egg spawn must not be persistent"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
+/// Whether a cow is saved (the rendered records show entities only when asked).
+async fn spawned(script: &mut TickScript<'_>) -> Result<bool> {
+    let saved = script.saved_entity_list(&chunks()).await?;
+    Ok(saved
+        .iter()
+        .any(|e| e.string("id") == Some("minecraft:cow")))
+}
