@@ -42,6 +42,7 @@
 //!   food and effect timelines, scripted falls with ground flags, the death screen and the
 //!   `client_command` respawn, eating with `use_item` and its release) and timelines of the
 //!   living packets per player.
+//! * [`bench_bot`]: a lean scripted client for server benchmarks that records nothing.
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -50,6 +51,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod auth_server;
+pub mod bench_bot;
 pub mod blocks_cases;
 pub mod client;
 pub mod combat_cases;

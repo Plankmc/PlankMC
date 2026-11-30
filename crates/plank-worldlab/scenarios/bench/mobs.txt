@@ -1,0 +1,43 @@
+# M11a tick-time benchmark: 2,000 wandering mobs and 200 pathers kept active by 25 bots, on
+# Paper's noise terrain (`worldlab bench`, results in docs/benchmarks.md).
+#
+# The world is generated and populated once by Paper and copied for every run of both servers,
+# so both load the same chunks and the same mobs. Bots stand on a 5 x 5 grid 40 blocks apart
+# (every mob of a cell is within 20 blocks of its bot, well inside the 32-block activation range)
+# and pace an 8-block line at 2 blocks per second. Each bot holds wheat or wheat seeds, in turn,
+# and has eight cows or eight chickens 3 to 7 blocks from its line that follow it (temptation:
+# path searches all the time). The 80 wanderers of each cell start at least 12 blocks from the
+# line (outside the 10-block tempt range) and cycle through the six M11a species.
+#
+# Night with the clock stopped (no sunlight burns), clear weather, no natural spawning, no random
+# ticks (the benchmark measures mobs, not crops and grass), normal difficulty.
+
+name        mobs-2200
+seed        1234567890
+placement_seed 20261130
+center      -224 104
+radius      20
+
+grid        5 40
+walk        8 0.1
+wanderers   2000 cow chicken zombie skeleton husk armadillo
+wander_min  12
+pathers     8 cow=wheat chicken=wheat_seeds
+pather_ring 3 7
+
+view_distance       8
+simulation_distance 6
+memory      2G
+warmup      120
+windows     36
+max_window  300
+
+rule        spawn_mobs false
+rule        spawn_monsters false
+rule        advance_time false
+rule        advance_weather false
+rule        random_tick_speed 0
+rule        mob_griefing false
+time        18000
+weather     clear 1000000
+difficulty  normal

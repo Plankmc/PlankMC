@@ -422,6 +422,64 @@ second, `damage_floor` 4 health points. The report folder also holds `metrics.tx
 derived metrics of every run. With fewer than three runs the standard deviations are
 unreliable and only the floors judge.
 
+### `bench`: tick time of Plank and Paper with many mobs (M11a)
+
+```sh
+worldlab bench world --scenario crates/plank-worldlab/scenarios/bench/mobs.txt --out target/bench
+worldlab bench run --bench target/bench --server paper --machine my-box --out target/bench/results
+worldlab bench run --bench target/bench --server plank --machine my-box --out target/bench/results
+worldlab bench report target/bench/results
+```
+
+Run it from the workspace (the Paper runtime cache is looked up under the target folder) with
+release binaries: `bench run --server plank` starts the `plank` executable next to `worldlab`
+(`cargo build --release -p plank-worldlab -p plank-server`; `--plank-bin` overrides it). Linux
+only (`/proc` gives CPU time and RSS). Set `PLANK_PAPER_AOT=off` so Paper starts without the
+JDK AOT cache on every machine.
+
+`bench world` builds the world once, by Paper: it pregenerates the scenario's square of noise
+terrain, deletes the animals Paper's generation placed, plans the bots and mobs on the terrain
+(seeded; each bot's line moves up to 8 blocks from its grid point towards land; `--plan-only`
+prints a land map of the square and writes only the plan), summons every mob frozen with
+`PersistenceRequired` and the tags `bench`, `bench_<index>` (an NBT argument, so no random
+equipment, babies or jockeys), and saves `<out>/world` with `<out>/bench-plan.json`. Copy that
+folder to every machine: both servers load these chunks and these mobs from these files.
+
+`bench run` measures one server on a fresh copy: Paper in a throwaway container (the cached
+build, `MEMORY` from the scenario as `-Xms`/`-Xmx`, the image's default JVM flags) reached at the
+container's bridge address, or `plank` as a child process on loopback, with the same
+`server.properties` values (view and simulation distance, `max-players`, no spawn protection,
+flight allowed, compression threshold 256, no nether or end). It applies the scenario's game
+rules, time, weather and difficulty, joins the bots one by one (lean clients from
+`plank_testkit::bench_bot`: creative, teleported onto their stand, 64 of their tempt item),
+lets them pace their lines, waits `warmup` seconds and then takes `windows` samples of
+`/tick query` at 100-game-tick boundaries (the mean and P50, P95 and P99 of the last 100 tick
+durations, which both servers measure the same way); the window also ends after `max_window`
+seconds once it holds two samples. CPU time and RSS of the server process come from `/proc`.
+After the window it saves and reads the entity chunks back for the sanity checks. Each run
+writes `<out>/<server>-<machine>-<unix time>.json`; `bench report` prints one row per machine
+and server (means over runs) and the Plank/Paper ratios.
+
+| Key | Values | |
+|---|---|---|
+| `seed`, `placement_seed` | integer | world seed (required), seed of the planner |
+| `center`, `radius` | `x z`, chunks | grid centre (blocks); pregenerated square around its chunk |
+| `grid` | `n spacing` | `n` x `n` bots, `spacing` blocks apart |
+| `walk` | `length speed` | each bot paces `length` blocks along +x at `speed` blocks per tick |
+| `wanderers` | `count species...` | spread over the cells, species in turn, at least `wander_min` blocks from the bot's line |
+| `pathers` | `per-bot species=item...` | per bot, pairs in turn by bot; the bot holds the item |
+| `pather_ring` | `min max` | pathers' distance from the bot's line |
+| `view_distance`, `simulation_distance`, `memory` | | both servers; Paper's heap |
+| `warmup`, `windows`, `max_window` | seconds, samples, seconds | the measurement |
+| `rule`, `time`, `weather`, `difficulty` | as the commands | applied when the world is built and at every run |
+
+Sanity checks in each result: tagged mobs at the start and the end (`missing` counts despawned
+or dead ones), counts per species, entities that were not summoned (items by id), mean
+displacement of wanderers and pathers, the pathers' mean distance to their bot's line at the
+start and the end and the share within the tempt range, and the share of mobs within the
+32-block activation range of a bot. Paper also answers `execute if entity @e[tag=bench]` before
+and after the window (Plank has no `execute if` yet).
+
 ### `paper-cleanup`
 
 ```sh
