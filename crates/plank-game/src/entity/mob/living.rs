@@ -166,7 +166,7 @@ impl LivingCtx for StoredMobLiving<'_> {
             return Vec3::ZERO;
         };
         let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
-        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
+        super::eye_at(base.pos, eye)
     }
 }
 
@@ -227,8 +227,8 @@ pub fn with_living<R>(
 /// mob's part (design §3.2, research M2.5): `noActionTime = 0` (once past the invulnerability
 /// and death gates), the attacker memories (`lastHurtByMob` with its stamp, unless the source
 /// is `#no_anger`; `lastHurtByPlayer` for 100 ticks), the species' hurt sound with the
-/// ambient timer reset, [`super::kinds::on_hurt`], and on a death
-/// [`super::death::die`]. A missing or non-mob record refuses.
+/// ambient timer reset, [`super::kinds::on_hurt`], on a death [`super::death::die`], then
+/// [`super::kinds::after_hurt`]. A missing or non-mob record refuses.
 pub fn hurt_stored(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -271,6 +271,16 @@ pub fn hurt_stored(
     }
     if outcome.died {
         super::death::die(world, id, source);
+    }
+    // `Zombie.hurtServer` rolls its reinforcements after the living `hurtServer`, death
+    // included.
+    if world.context_ref().entities.get(id).is_some() {
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        super::kinds::after_hurt(&mut cx, source, &outcome);
     }
     outcome
 }

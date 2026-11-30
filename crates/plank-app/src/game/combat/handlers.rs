@@ -511,18 +511,53 @@ impl ServerState {
                 InteractionResult::Pass
             }
         } else {
-            let (mut world, mut players) = self.entity_phase_parts();
-            let mut cx = MobCtx {
-                world: &mut world,
-                players: &mut players,
-                id,
+            let before = self.hand_stack_of(connection, place_hand);
+            let age_locked = self.age_locked(id);
+            let mob_type = self.store_type(id);
+            let result = {
+                let (mut world, mut players) = self.entity_phase_parts();
+                let mut cx = MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id,
+                };
+                kinds::interact(&mut cx, player_id, place_hand)
             };
-            kinds::interact(&mut cx, player_id, place_hand)
+            // The game side only answers; the hand's stack changes here (TK).
+            if result.consumes_action()
+                && let Some(mob_type) = mob_type
+            {
+                let toggled = age_locked != self.age_locked(id);
+                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled);
+            }
+            result
         };
         self.drain_entity_events();
         if let InteractionResult::Success(SwingSource::Server) = result {
             self.swing_for_server(connection, hand);
         }
+    }
+
+    /// The stack in `hand` of the player on `connection`.
+    fn hand_stack_of(&self, connection: ConnectionId, hand: Hand) -> ItemStack {
+        self.players
+            .get(&connection)
+            .map_or_else(ItemStack::default, |player| match hand {
+                Hand::Main => player.main_hand_stack(),
+                Hand::Off => player.off_hand_stack(),
+            })
+    }
+
+    /// Whether the store's mob `id` is age locked.
+    fn age_locked(&self, id: i32) -> bool {
+        self.block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|e| match &e.kind {
+                EntityKind::Mob(mob) => mob.mob.ageable.is_some_and(|a| a.age_locked),
+                _ => false,
+            })
     }
 
     /// The type of the store's entity `id`.

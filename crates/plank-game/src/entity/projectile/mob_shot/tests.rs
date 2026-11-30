@@ -66,7 +66,7 @@ fn arrow_draws_damage_and_aim() {
         let uuid = insecure_uuid(&mut expected);
         let damage = 2.0 + expected.triangle(f64::from(difficulty) * 0.11, 0.57425);
         let eye = SKELETON_AT.y
-            + f64::from(
+            + crate::entity::mob::eye_offset(
                 crate::entity::types::info(
                     crate::entity::types::type_id("minecraft:skeleton").unwrap(),
                 )

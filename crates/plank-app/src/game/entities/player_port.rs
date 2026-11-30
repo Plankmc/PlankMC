@@ -612,7 +612,7 @@ impl GamePlayers<'_> {
                 }
             }
             EntityEvent::Removed { id, .. } => {
-                self.entities.store_tracked.remove(&id);
+                self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, self.players);
             }
             EntityEvent::MotionSync { id } => {

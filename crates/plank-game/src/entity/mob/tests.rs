@@ -477,7 +477,21 @@ fn six_round_trip() {
             let Decoded::Record(loaded) = decode_with(&first, &mut JavaRandom::new(0)) else {
                 panic!("{path} decodes into a record");
             };
-            let second = encode(&loaded).expect("encodes again");
+            let mut second = encode(&loaded).expect("encodes again");
+            // `Zombie.readAdditionalSaveData`'s `setBaby` creates the movement speed instance
+            // of an adult too, so the reloaded zombie saves it (vanilla does the same).
+            if matches!(path, "zombie" | "husk") {
+                let speed = |tag: &Tag| match tag {
+                    Tag::Compound(c) => c.string("id") == Some("minecraft:movement_speed"),
+                    _ => false,
+                };
+                let had = first
+                    .list("attributes")
+                    .is_some_and(|l| l.iter().any(speed));
+                if !had && let Some(Tag::List(list)) = second.get_mut("attributes") {
+                    list.retain(|tag| !speed(tag));
+                }
+            }
             assert_eq!(canon_compound(&first), canon_compound(&second), "{path}");
             assert!(first.contains_key("Bukkit.Aware"), "{path}");
             assert!(first.contains_key("Brain"), "{path}");
@@ -513,6 +527,44 @@ fn other_mobs_stay_static() {
     );
     if let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) {
         assert!(!matches!(entity.kind, EntityKind::Mob(_)));
+    }
+}
+
+/// `Zombie.readAdditionalSaveData` calls `setBaby`, which creates the movement speed instance
+/// of an adult zombie or husk too: Paper's pairing of an NBT summon sends it (SD's summons).
+#[test]
+fn zombie_nbt_load_creates_the_speed_instance() {
+    for (name, baby) in [
+        ("minecraft:zombie", false),
+        ("minecraft:husk", false),
+        ("minecraft:zombie", true),
+        ("minecraft:skeleton", false),
+    ] {
+        let stored = Compound::new().with("id", name).with("IsBaby", baby).with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+        );
+        let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) else {
+            panic!("{name} decodes to a record");
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("{name} is a mob");
+        };
+        let speed = mob
+            .living
+            .attributes
+            .syncable_instances()
+            .into_iter()
+            .find(|(attribute, _)| *attribute == "minecraft:movement_speed");
+        let zombie = name != "minecraft:skeleton";
+        assert_eq!(speed.is_some(), zombie, "{name} baby={baby}");
+        if let Some((_, instance)) = speed {
+            assert_eq!(
+                instance.modifiers.len(),
+                usize::from(baby),
+                "{name} baby={baby}"
+            );
+        }
     }
 }
 

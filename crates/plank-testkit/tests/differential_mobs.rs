@@ -559,7 +559,16 @@ fn mask(l: &str, from: &str, to: &str) -> String {
 /// * Attribute values that never left their default are not resent by Paper after the spawn
 ///   (cow, chicken, armadillo, baby cow and chicken: labels E4 E5 E6 E8 E9 of the summon
 ///   scenario); Plank sends them with the first tick (TK).
+/// * An NBT zombie's or husk's loaded movement speed (its `setBaby` creates the instance)
+///   goes out in its pairing on both servers; Paper sends it again with the armour's
+///   modifiers in the first update after the mob's first tick, where Plank's update after the
+///   pairing has already drained it (TK: the update timing after a pairing).
 fn pinned(l: &str) -> Option<String> {
+    if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
+        && l.ends_with("; movement_speed=0.23000000417232513 []]")
+    {
+        return Some(l.replace("; movement_speed=0.23000000417232513 []]", "]"));
+    }
     if l.starts_with("attributes E") {
         let label = l.split(' ').nth(1).unwrap_or("");
         if ["E4", "E5", "E6", "E8", "E9"].contains(&label) {

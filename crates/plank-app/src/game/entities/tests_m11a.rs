@@ -238,3 +238,75 @@ fn hit_on_a_cow() {
     let uuid = state.players[&1].uuid().as_u128();
     assert!(matches!(mob.mob.last_hurt_by_player, Some((u, 1.., _)) if u == uuid));
 }
+
+/// Paper's tracker order (Moonrise's `trackerEntities`): the tracker pass updates the store's
+/// entities in the order they were paired, not by id (a bred baby, paired after the orb whose
+/// id is higher, sends its data after the orb's).
+#[test]
+fn tracker_pass_follows_the_pairing_order() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let a = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 2.0, at.y, at.z),
+    );
+    let b = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    assert!(a < b);
+    // `a` leaves the tracker list and joins again at its end: `b` first now.
+    state.entities.store_tracked.swap_remove(&a);
+    state.entities.store_tracked.insert(a);
+    let slot = plank_game::entity::data::index(type_of("minecraft:cow"), "DATA_HEALTH_ID")
+        .expect("the health slot");
+    for id in [a, b] {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity
+            .base
+            .data
+            .set(slot, plank_game::entity::data::DataValue::Float(3.0));
+    }
+    clear(&recorder);
+    state.tick_entity_trackers();
+    let order: Vec<i32> = packets(&recorder)
+        .iter()
+        .filter(|(k, _)| *k == cb::SET_ENTITY_DATA)
+        .map(|(_, body)| decode::<SetEntityData>(body).entity_id.0)
+        .collect();
+    assert_eq!(order, [b, a]);
+}
+
+/// The hand item after a mob's use (TK): a survival player's bucket becomes a milk bucket on
+/// a cow, and the cow's food is used up when it falls in love.
+#[test]
+fn mob_use_changes_the_hand_item() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let cow = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    hold(&mut state, "minecraft:bucket", 1);
+    state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().item().name(),
+        "minecraft:milk_bucket"
+    );
+    hold(&mut state, "minecraft:wheat", 3);
+    state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}

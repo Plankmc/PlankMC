@@ -96,17 +96,24 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
 }
 
 /// The species part of `actuallyHurt` after a hurt: `Animal`'s love reset, then the
-/// armadillo's roll-up and the zombie's reinforcements.
+/// armadillo's roll-up. Both come before a killing hurt's death sequence.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     let which = Which::of(&cx.mob().species);
     if which.is_animal() {
         breeding::on_hurt(cx, source, outcome);
     }
-    match which {
+    if which == Which::Armadillo {
+        armadillo::on_hurt(cx, source, outcome);
+    }
+}
+
+/// The species part of `hurtServer` once the living `hurtServer` returned, so after a killing
+/// hurt's death sequence: the zombie's and husk's reinforcements.
+pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
+    match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::on_hurt(cx, source, outcome),
         Which::Husk => husk::on_hurt(cx, source, outcome),
-        Which::Armadillo => armadillo::on_hurt(cx, source, outcome),
-        Which::Generic | Which::Skeleton | Which::Cow | Which::Chicken => {}
+        _ => {}
     }
 }
 

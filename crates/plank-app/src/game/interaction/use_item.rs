@@ -177,7 +177,7 @@ impl ServerState {
     /// `ItemUtils.createFilledResult`'s inventory part: a creative player's stack is added
     /// unless an equal one is there (`Inventory.contains`; what does not fit is destroyed);
     /// otherwise what does not fit is thrown from the player (`drop(stack, false, PREDICTED)`).
-    fn give_after_use(&mut self, connection: ConnectionId, give: GiveItem) {
+    pub(super) fn give_after_use(&mut self, connection: ConnectionId, give: GiveItem) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

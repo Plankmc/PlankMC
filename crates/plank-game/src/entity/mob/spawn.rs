@@ -826,18 +826,15 @@ pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) 
 }
 
 /// What a mob needs once it is in the store (a spawned one through [`add_mob`], a loaded one
-/// from the application after `add_fresh_entity`): the equipment's attribute modifiers
-/// ([`super::equipment::apply_attribute_changes`]), the skeleton's `reassessWeaponGoal`
+/// from the application after `add_fresh_entity`): the skeleton's `reassessWeaponGoal`
 /// (through [`super::kinds::on_equip`] of the main hand), which `finalizeSpawn` and
 /// `readAdditionalSaveData` run, and a zombie's `setCanBreakDoors` goal and navigation part
 /// ([`super::kinds::zombie::sync_door_goal`]: `finalizeSpawn`, a conversion and
 /// `readAdditionalSaveData` set only the flag).
 pub fn on_added(world: &mut dyn BlockWorld, id: i32) {
-    // The equipment's attribute modifiers, before the first pairing (vanilla's first tick
-    // runs `detectEquipmentUpdates` before the tracker pairs the mob).
-    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
-        super::equipment::apply_attribute_changes(mob);
-    }
+    // The equipment's attribute modifiers wait for the first tick's `detectEquipmentUpdates`:
+    // `addFreshEntity` pairs the mob before it (SD's summons: Paper's pairing has no armour
+    // modifiers, its first update has them).
     let mut ai = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
         Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Skeleton(_)) => mob.ai.take(),
         Some(EntityKind::Mob(mob)) if mob.species.zombie().is_some() => {

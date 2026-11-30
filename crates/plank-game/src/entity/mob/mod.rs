@@ -120,6 +120,18 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     }
 }
 
+/// A mob's eye height above its feet as the level reads it: the oracle traces show the eye
+/// height as the double of its decimal (1.74 and 1.62, not the float's widening
+/// 1.7400000095367432), which the look pitch shows in its last bit.
+pub fn eye_offset(eye: f32) -> f64 {
+    eye.to_string().parse().unwrap_or(f64::from(eye))
+}
+
+/// The eye position of a mob at `pos` with eye height `eye` ([`eye_offset`]).
+pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
+    Vec3::new(pos.x, pos.y + eye_offset(eye), pos.z)
+}
+
 /// `Entity.remove(reason)` of the mob `id` with Paper's `EntityRemoveEvent` post-event
 /// ([`crate::hooks::Observed::EntityRemoved`], design §4): every removal of a mob goes through
 /// here. Returns the removed record.
@@ -147,7 +159,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
         entity: EntityRef::Stored(base.id),
         type_id: base.type_id,
         pos: base.pos,
-        eye_pos: Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z),
+        eye_pos: eye_at(base.pos, eye),
         bounding_box: base.bounding_box(),
         alive: base.is_alive() && mob.living.health > 0.0,
         spectator: false,
@@ -328,7 +340,7 @@ impl MobCtx<'_> {
         let mob = self.mob();
         let base = self.base();
         let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
-        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
+        eye_at(base.pos, eye)
     }
 
     /// The local difficulty at the mob (design D9).

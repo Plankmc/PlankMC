@@ -467,6 +467,21 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     if is_scared(mob) { 0.0 } else { 32.0 }
 }
 
+/// The armadillo's body rotation control (`createBodyControl`): it does nothing while scared.
+pub fn body_rotation_frozen(mob: &Mob) -> bool {
+    is_scared(mob)
+}
+
+/// `Armadillo.tick`'s tail while scared: `clampHeadRotationToBody` with the scared head limit
+/// 0, which puts the head back on the body's yaw (in float steps).
+pub fn clamp_head_rotation_to_body(mob: &mut Mob) {
+    if !is_scared(mob) {
+        return;
+    }
+    let limit = max_head_yaw(mob);
+    crate::entity::ai::control::clamp_head_rotation_to_body(&mut mob.mob.body, limit);
+}
+
 /// `isScaredBy` (the scare sensor's predicate): `entity`'s box within the armadillo's box
 /// inflated by 7, 2, 7, and an undead, the armadillo's last attacker, or a sprinting
 /// non-spectator player (riding is not tracked).

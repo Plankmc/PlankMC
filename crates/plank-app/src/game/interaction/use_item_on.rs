@@ -742,7 +742,7 @@ impl ServerState {
 const OFF_HAND_INDEX: usize = 40;
 
 /// `EntityEvent.OFFHAND_BREAK`: the off-hand item broke (sound and particles).
-const OFFHAND_BREAK_EVENT: i8 = 48;
+pub(super) const OFFHAND_BREAK_EVENT: i8 = 48;
 
 /// The container hook of block use (`useWithoutItem` of a block with a menu, or a
 /// spectator's `getMenuProvider`): the menu a click on `pos` (`state`) opens, `None` when the
