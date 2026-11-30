@@ -350,7 +350,11 @@ fn type_of(world: &dyn BlockWorld, id: i32) -> i32 {
 /// documentation). With `hurt`, the pipeline's generic hurt sound is the mob's own: its
 /// species sound and volume, a baby's pitch half a tone up, the ambient timer reset.
 fn dispatch(world: &mut dyn BlockWorld, id: i32, events: Vec<LivingEvent>, hurt: bool) {
-    let generic_hurt = sound_id("minecraft:entity.generic.hurt");
+    static GENERIC_HURT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    if events.is_empty() {
+        return;
+    }
+    let generic_hurt = *GENERIC_HURT.get_or_init(|| sound_id("minecraft:entity.generic.hurt"));
     for event in events {
         let Some(out) = apply_event(
             world,

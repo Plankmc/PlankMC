@@ -349,16 +349,41 @@ every stage after `rm -rf target/debug`:
   blocks away whenever their navigation is done (536 searches in 400 ticks, 1 failed); the
   searches run inside the timed tick.
 
+Before and after the M11a performance pass (same node, same command; the node was shared with
+other jobs during the second run, load average about 3 on 6 cores):
+
 | Scenario | Mean | Median | p90 | Max |
 |---|---|---|---|---|
-| `empty` (floor and players only) | 0.19 ms | 0.17 ms | 0.19 ms | 3.3 ms |
-| `wander_2000` | 127.1 ms | 131.7 ms | 160.0 ms | 197.9 ms |
-| `wander_2000_path_200` | 153.0 ms | 153.8 ms | 188.3 ms | 214.5 ms |
+| `empty`, before | 0.19 ms | 0.17 ms | 0.19 ms | 3.3 ms |
+| `wander_2000`, before | 127.1 ms | 131.7 ms | 160.0 ms | 197.9 ms |
+| `wander_2000_path_200`, before | 153.0 ms | 153.8 ms | 188.3 ms | 214.5 ms |
+| `empty`, after | 0.06 ms | 0.06 ms | 0.08 ms | 0.12 ms |
+| `wander_2000`, after | 29.6 ms | 29.1 ms | 33.8 ms | 38.4 ms |
+| `wander_2000_path_200`, after | 34.0 ms | 33.3 ms | 38.7 ms | 44.8 ms |
 
-**The plan's target (2,000 wanderers plus 200 pathers within 25 ms) is missed by about six
-times.** A fully active wandering mob costs about 63 µs per tick; the path searches themselves
-are cheap (0.29 ms per tick to issue them), so the cost is in the per-mob tick (goal and target
-selectors with their entity scans, look and stroll goals against 25 players, movement and
-collision, pushing). On a real server Paper's activation range makes most far mobs inactive, but
-a crowd near players pays this price. Profiling and optimising the mob tick is a follow-up
-before M11b adds natural spawning.
+The pass changes no behaviour (every trace digest, path golden and suite is unchanged, and so
+are the bench's own counts: 536 searches, 1 failed). What it removed, in order of gain:
+
+- entity lookups: the store keeps boxed records in an Fx hash map (an id set gives the
+  ascending iteration order), the spatial index, the activation range and the memory world
+  use Fx hash maps, and queries visit the index without building candidate lists;
+- string work on hot paths: the mob snapshot formatted its eye height as a string on every
+  call, sound and attribute ids came from linear searches by name, tags from string searches,
+  the player supplier and class tests from name lookups; all are now cached or tables;
+- typed entity scans: store slots keep the type id, and the index counts the entity kinds of
+  each chunk, so a nearest-target or avoid scan skips chunks and records of other types
+  (Moonrise's per-class lists);
+- block reads: a dense state-to-block table, `BlockWorld::for_each_state` (each chunk looked up
+  once per box, the section read directly) for collisions, the supporting block, the fluid
+  scan's first pass and the turtle-egg search, and shift-only bit storage reads;
+- per-tick copies and scans: no base clone per move, a hash set for the tick-list membership
+  test, and Paper's activation range walked per entity with a stop at the first activating
+  player.
+
+**The target (25 ms) is still missed, by about 35 %.** A fully active wandering mob now costs
+about 15 µs per tick. The profile is flat and memory bound: block reads for collisions and the
+supporting block (about 20 %, two scans of 50 to 80 blocks per mob and tick), pushing (about
+10 %: every record near the mob is read for its box), goal scans and sensors, and the living
+rules. The next steps are structural: keeping the entity boxes beside the index (every
+position change would have to notify the store), and a struct-of-arrays layout for the hot
+entity fields (ADR 0003).

@@ -193,6 +193,7 @@ impl Section {
     }
 
     /// Block state at local coordinates (each 0–15).
+    #[inline]
     pub fn block(&self, x: usize, y: usize, z: usize) -> u16 {
         let raw = self.blocks.get(ContainerKind::BlockStates.index(x, y, z));
         u16::try_from(raw).unwrap_or_default()
@@ -458,6 +459,12 @@ impl Chunk {
     /// The chunk position.
     pub fn pos(&self) -> ChunkPos {
         self.pos
+    }
+
+    /// Whether the chunk answers blocks from a debug level's layout
+    /// ([`Chunk::set_debug_blocks`]) instead of its sections.
+    pub fn has_debug_blocks(&self) -> bool {
+        self.debug_blocks.is_some()
     }
 
     /// The sections, bottom first.

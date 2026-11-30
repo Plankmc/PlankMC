@@ -3,7 +3,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
-use super::target::{EntityClass, dist_sqr, inflate, players};
+use super::target::{EntityClass, dist_sqr, inflate};
 use super::{Flags, GoalKind, LOOK, MOVE, adjusted_tick_delay, reduced_tick_delay};
 use crate::entity::ai::brain::memory::MemoryId;
 use crate::entity::ai::targeting::TargetingConditions;
@@ -369,8 +369,12 @@ impl TemptGoal {
         let conditions = TargetingConditions::non_combat()
             .ignore_line_of_sight()
             .range(range);
-        let candidates: Vec<LivingFacts> = players(cx.mob)
-            .into_iter()
+        let candidates: Vec<LivingFacts> = cx
+            .mob
+            .world
+            .players()
+            .iter()
+            .map(crate::entity::mob::player_facts)
             .filter(|facts| self.should_follow(facts))
             .collect();
         let from = cx.mob.base().pos;

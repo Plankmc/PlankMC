@@ -335,39 +335,37 @@ pub fn for_each_block_shape(
     if min[1] > max[1] {
         return;
     }
-    let behaviour = world.behaviour();
-    for y in min[1].max(min_y)..=max[1].min(top - 1) {
-        for z in min[2]..=max[2] {
-            for x in min[0]..=max[0] {
-                let edges = [(x, 0), (y, 1), (z, 2)]
-                    .iter()
-                    .filter(|(v, a)| *v == min[*a] || *v == max[*a])
-                    .count();
-                if edges == 3 {
-                    continue;
-                }
-                let pos = BlockPos::new(x, y, z);
-                let Some(state) = world.state_if_loaded(pos) else {
-                    continue;
-                };
-                if plank_data::blocks::is_air(state) {
-                    continue;
-                }
-                let counted = match edges {
-                    0 => true,
-                    1 => has_large_collision_shape(state),
-                    _ => is_moving_piston(state),
-                };
-                if !counted {
-                    continue;
-                }
-                let shape = behaviour.collision_shape_for(world, state, pos, context);
-                if !shape.is_empty() {
-                    visit(pos, state, &shape);
-                }
-            }
-        }
+    let (low_y, high_y) = (min[1].max(min_y), max[1].min(top - 1));
+    if low_y > high_y {
+        return;
     }
+    let behaviour = world.behaviour();
+    world.for_each_state(
+        BlockPos::new(min[0], low_y, min[2]),
+        BlockPos::new(max[0], high_y, max[2]),
+        &mut |pos, state| {
+            if plank_data::blocks::is_air(state) {
+                return;
+            }
+            let edges = [(pos.x, 0), (pos.y, 1), (pos.z, 2)]
+                .iter()
+                .filter(|(v, a)| *v == min[*a] || *v == max[*a])
+                .count();
+            let counted = match edges {
+                0 => true,
+                1 => has_large_collision_shape(state),
+                2 => is_moving_piston(state),
+                _ => false,
+            };
+            if !counted {
+                return;
+            }
+            let shape = behaviour.collision_shape_for(world, state, pos, context);
+            if !shape.is_empty() {
+                visit(pos, state, &shape);
+            }
+        },
+    );
 }
 
 /// `BlockState.hasLargeCollisionShape`: a dynamic shape, or a collision shape reaching outside

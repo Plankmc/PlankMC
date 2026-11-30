@@ -54,11 +54,10 @@
 //! the entity phase's entry points over a [`BlockWorld`]; a removed entity's state is
 //! forgotten by the store.
 
-use std::collections::HashMap;
-
 use plank_data::entities::{ActivationType, entity_type};
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
+use rustc_hash::FxHashMap;
 
 use super::EntityBase;
 use crate::world::BlockWorld;
@@ -186,35 +185,70 @@ const ALWAYS_ACTIVE_CLASSES: [&str; 10] = [
 /// wind charges), lightning bolts, primed TNT, falling blocks, minecarts, boats, end crystals,
 /// firework rockets and tridents.
 pub fn always_active(type_id: i32) -> bool {
-    type_info(type_id).is_some_and(|entity| {
-        ALWAYS_ACTIVE_PREFIXES
+    type_flags(type_id) & ALWAYS_ACTIVE != 0
+}
+
+/// [`type_flags`]: [`always_active`].
+const ALWAYS_ACTIVE: u8 = 1;
+/// [`type_flags`]: an `item.ItemEntity`.
+const ITEM: u8 = 2;
+/// [`type_flags`]: an `ExperienceOrb`.
+const ORB: u8 = 4;
+/// [`type_flags`]: a `projectile.FireworkRocketEntity`.
+const FIREWORK: u8 = 8;
+
+/// The class tests of the entity type `type_id` as bits, computed once per type (the
+/// activation range asks them for every entity and player every tick).
+fn type_flags(type_id: i32) -> u8 {
+    static FLAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let flags = FLAGS.get_or_init(|| {
+        plank_data::entities::ENTITY_TYPES
             .iter()
-            .any(|p| entity.class.starts_with(p))
-            || ALWAYS_ACTIVE_CLASSES.contains(&entity.class)
-    })
+            .map(|entity| {
+                let class = entity.class;
+                let always = ALWAYS_ACTIVE_PREFIXES.iter().any(|p| class.starts_with(p))
+                    || ALWAYS_ACTIVE_CLASSES.contains(&class);
+                let mut bits = 0;
+                if always {
+                    bits |= ALWAYS_ACTIVE;
+                }
+                if class == "item.ItemEntity" {
+                    bits |= ITEM;
+                }
+                if class == "ExperienceOrb" {
+                    bits |= ORB;
+                }
+                if class == "projectile.FireworkRocketEntity" {
+                    bits |= FIREWORK;
+                }
+                bits
+            })
+            .collect()
+    });
+    usize::try_from(type_id)
+        .ok()
+        .and_then(|id| flags.get(id))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn type_info(type_id: i32) -> Option<&'static plank_data::entities::EntityType> {
     u16::try_from(type_id).ok().and_then(entity_type)
 }
 
-fn class_is(type_id: i32, class: &str) -> bool {
-    type_info(type_id).is_some_and(|t| t.class == class)
-}
-
 /// Whether `type_id` is `minecraft:item` (`ItemEntity`, whose gravity needs the 4-tick rule).
 fn is_item(type_id: i32) -> bool {
-    class_is(type_id, "item.ItemEntity")
+    type_flags(type_id) & ITEM != 0
 }
 
 /// Whether `type_id` is `minecraft:experience_orb`.
 fn is_orb(type_id: i32) -> bool {
-    class_is(type_id, "ExperienceOrb")
+    type_flags(type_id) & ORB != 0
 }
 
 /// Whether `type_id` is `minecraft:firework_rocket` (never skipped).
 fn is_firework(type_id: i32) -> bool {
-    class_is(type_id, "projectile.FireworkRocketEntity")
+    type_flags(type_id) & FIREWORK != 0
 }
 
 /// Ghasts, happy ghasts and phantoms (`ActivationRange.ENTITIES_THAT_FLY`).
@@ -466,11 +500,11 @@ pub fn mob_immunity(
 pub struct ActivationState {
     server_tick: i64,
     simulation_distance: i32,
-    entities: HashMap<i32, EntityActivation>,
+    entities: FxHashMap<i32, EntityActivation>,
     /// `wakeupInactiveRemaining{Animals, Villagers, Monsters, Flying}` of the level.
     wakeups: [i32; 4],
     /// Paper's `numCollisions` per entity id (`pushEntities`' cap).
-    collisions: HashMap<i32, i32>,
+    collisions: FxHashMap<i32, i32>,
 }
 
 impl Default for ActivationState {
@@ -478,9 +512,9 @@ impl Default for ActivationState {
         Self {
             server_tick: 0,
             simulation_distance: DEFAULT_SIMULATION_DISTANCE,
-            entities: HashMap::new(),
+            entities: FxHashMap::default(),
             wakeups: [0; 4],
-            collisions: HashMap::new(),
+            collisions: FxHashMap::default(),
         }
     }
 }
@@ -576,23 +610,39 @@ impl ActivationState {
         }
         let height = f64::from(height);
         let server_tick = self.server_tick;
-        for player in players {
-            let max_box = inflate(player, f64::from(max_range), height);
-            for &(id, type_id, entity_box) in candidates {
-                if !intersects(&max_box, &entity_box) {
+        // Paper walks players, then entities; an entity's outcome depends only on the
+        // players in order (the first whose reach activates it wins, later ones skip it), so
+        // walking entities, then players, gives the same state with one map lookup per
+        // entity and a stop at the first activation.
+        let max_boxes: Vec<Aabb> = players
+            .iter()
+            .map(|player| inflate(player, f64::from(max_range), height))
+            .collect();
+        for &(id, type_id, entity_box) in candidates {
+            let Some(first) = max_boxes
+                .iter()
+                .position(|max_box| intersects(max_box, &entity_box))
+            else {
+                continue;
+            };
+            let entry = self.entities.entry(id).or_default();
+            let mut type_range: Option<f64> = None;
+            for (player, max_box) in players.iter().zip(&max_boxes).skip(first) {
+                if !intersects(max_box, &entity_box) {
                     continue;
                 }
-                let entry = self.entities.entry(id).or_default();
                 if server_tick <= entry.activated_tick {
-                    continue;
+                    break;
                 }
                 if always_active(type_id) {
                     entry.activated_tick = server_tick;
-                    continue;
+                    break;
                 }
-                let range = f64::from(range(activation_type(type_id)));
+                let range =
+                    *type_range.get_or_insert_with(|| f64::from(range(activation_type(type_id))));
                 if intersects(&inflate(player, range, height), &entity_box) {
                     entry.activated_tick = server_tick;
+                    break;
                 }
             }
         }

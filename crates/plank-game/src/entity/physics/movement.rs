@@ -386,7 +386,20 @@ pub fn move_with(
     mut delta: Vec3,
 ) -> MoveOutcome {
     let mut outcome = MoveOutcome::default();
-    let Some(start) = base(world, id).cloned() else {
+    // What the move reads of the base before it (not a clone: the base holds heap data).
+    let Some((start, aabb, context)) = base(world, id).map(|base| {
+        (
+            StartFacts {
+                pos: base.pos,
+                on_ground: base.on_ground,
+                fall_distance: base.fall_distance,
+                width: base.width,
+                height: base.height,
+            },
+            base.bounding_box(),
+            CollisionContext::of_entity(EntityRef::Stored(id), base, facts.falling_block),
+        )
+    }) else {
         return outcome;
     };
     if facts.no_physics {
@@ -423,8 +436,6 @@ pub fn move_with(
         }
     }
 
-    let context = CollisionContext::of_entity(EntityRef::Stored(id), &start, facts.falling_block);
-    let aabb = start.bounding_box();
     let movement = collide_entity(
         world.as_dyn(),
         &aabb,
@@ -464,7 +475,7 @@ pub fn move_with(
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
     let on_ground = below;
-    let moved_box = moved_box(&start, pos);
+    let moved_box = moved_box(start.width, start.height, pos);
     support::check_supporting_block(
         world.as_dyn(),
         &context,
@@ -893,10 +904,19 @@ pub fn move_towards_closest_space(world: &mut dyn BlockWorld, id: i32, at: Vec3)
     }
 }
 
+/// The fields of the base [`move_with`] reads as they were before the move.
+struct StartFacts {
+    pos: Vec3,
+    on_ground: bool,
+    fall_distance: f64,
+    width: f32,
+    height: f32,
+}
+
 /// The box of `base` moved to `pos`.
-fn moved_box(base: &EntityBase, pos: Vec3) -> Aabb {
-    let half = f64::from(base.width) / 2.0;
-    let height = f64::from(base.height);
+fn moved_box(width: f32, height: f32, pos: Vec3) -> Aabb {
+    let half = f64::from(width) / 2.0;
+    let height = f64::from(height);
     [
         pos.x - half,
         pos.y,

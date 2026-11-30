@@ -54,23 +54,42 @@ impl EntityClass {
 
     /// Whether an entity of type `type_id` is an instance of the class.
     pub fn matches(self, type_id: i32) -> bool {
-        let name = crate::entity::types::type_name(type_id).unwrap_or("");
-        match self {
-            Self::Player => name == "minecraft:player",
-            Self::AbstractVillager => {
-                matches!(name, "minecraft:villager" | "minecraft:wandering_trader")
+        /// The type ids of the named classes' members, looked up once (this test runs for
+        /// every candidate of a target scan).
+        struct Ids {
+            player: i32,
+            villagers: [i32; 2],
+            iron_golem: i32,
+            turtle: i32,
+            wolf: i32,
+            zombies: [i32; 5],
+        }
+        static IDS: std::sync::OnceLock<Ids> = std::sync::OnceLock::new();
+        let ids = IDS.get_or_init(|| {
+            let id = |name: &str| crate::entity::types::type_id(name).unwrap_or(i32::MIN);
+            Ids {
+                player: id("minecraft:player"),
+                villagers: ["minecraft:villager", "minecraft:wandering_trader"].map(id),
+                iron_golem: id("minecraft:iron_golem"),
+                turtle: id("minecraft:turtle"),
+                wolf: id("minecraft:wolf"),
+                zombies: [
+                    "minecraft:zombie",
+                    "minecraft:husk",
+                    "minecraft:drowned",
+                    "minecraft:zombie_villager",
+                    "minecraft:zombified_piglin",
+                ]
+                .map(id),
             }
-            Self::IronGolem => name == "minecraft:iron_golem",
-            Self::Turtle => name == "minecraft:turtle",
-            Self::Wolf => name == "minecraft:wolf",
-            Self::Zombie => matches!(
-                name,
-                "minecraft:zombie"
-                    | "minecraft:husk"
-                    | "minecraft:drowned"
-                    | "minecraft:zombie_villager"
-                    | "minecraft:zombified_piglin"
-            ),
+        });
+        match self {
+            Self::Player => type_id == ids.player,
+            Self::AbstractVillager => ids.villagers.contains(&type_id),
+            Self::IronGolem => type_id == ids.iron_golem,
+            Self::Turtle => type_id == ids.turtle,
+            Self::Wolf => type_id == ids.wolf,
+            Self::Zombie => ids.zombies.contains(&type_id),
             Self::Exact(id) => id == type_id,
         }
     }
@@ -548,9 +567,11 @@ impl NearestAttackableTargetGoal {
         } else {
             let area = inflate(cx.mob.base().bounding_box(), follow, follow, follow);
             let class = self.class;
-            cx.mob.living_in(&area, &mut |facts| {
-                !facts.is_player && class.matches(facts.type_id)
-            })
+            cx.mob.living_in_of(
+                &area,
+                &|type_id, is_player| !is_player && class.matches(type_id),
+                &mut |_| true,
+            )
         };
         self.target = nearest(cx, &candidates, &conditions, from).map(|facts| facts.entity);
     }

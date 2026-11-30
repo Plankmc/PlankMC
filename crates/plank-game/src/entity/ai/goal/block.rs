@@ -83,7 +83,10 @@ impl RemoveBlockGoal {
     }
 
     fn is_block(&self, state: u16) -> bool {
-        plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == self.block)
+        // Block names are unique: the block's own state range answers without a name
+        // comparison.
+        block_range(self.block)
+            .is_some_and(|(first, count)| state >= first && usize::from(state - first) < count)
     }
 
     /// `isValidTarget`: in a loaded chunk, the block with air in the two blocks above it.
@@ -102,6 +105,7 @@ impl RemoveBlockGoal {
     /// outward; the first valid target inside the home.
     fn find_nearest_block(&mut self, mob: &MobCtx<'_>) -> bool {
         let origin = mob.base().block_pos();
+        let states = self.prefetch(mob, origin);
         let mut y = self.vertical_search_start;
         while y <= self.vertical_search_range {
             for r in 0..self.search_range {
@@ -110,7 +114,17 @@ impl RemoveBlockGoal {
                     let mut z = if x < r && x > -r { r } else { 0 };
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
-                        if within_home(mob, pos) && self.is_valid_target(mob, pos) {
+                        // Both tests are pure: the cheaper block test goes first.
+                        let valid = match states.as_ref().and_then(|states| states.raw(pos)) {
+                            // Buffered: an unloaded position or another block fails at once.
+                            Some(raw) => {
+                                raw != UNLOADED
+                                    && u16::try_from(raw).is_ok_and(|state| self.is_block(state))
+                                    && self.is_valid_target(mob, pos)
+                            }
+                            None => self.is_valid_target(mob, pos),
+                        };
+                        if valid && within_home(mob, pos) {
                             self.block_pos = pos;
                             return true;
                         }
@@ -122,6 +136,39 @@ impl RemoveBlockGoal {
             y = if y > 0 { -y } else { 1 - y };
         }
         false
+    }
+
+    /// The loaded states of the whole search volume, read in one pass over the chunks (the
+    /// search visits every position of it when no block is found, the usual case); `None`
+    /// when the volume is too large to buffer.
+    fn prefetch(&self, mob: &MobCtx<'_>, origin: BlockPos) -> Option<SearchStates> {
+        let reach = self.search_range - 1;
+        let vertical = self
+            .vertical_search_range
+            .max(self.vertical_search_start.abs());
+        if reach < 0 || vertical < 0 {
+            return None;
+        }
+        let side = usize::try_from(2 * reach + 1).ok()?;
+        let layers = usize::try_from(2 * vertical + 1).ok()?;
+        let len = side.checked_mul(side)?.checked_mul(layers)?;
+        if len > SEARCH_BUFFER_LIMIT {
+            return None;
+        }
+        let min = BlockPos::new(origin.x - reach, origin.y - vertical - 1, origin.z - reach);
+        let mut states = SearchStates {
+            min,
+            side,
+            layers,
+            states: vec![UNLOADED; len],
+        };
+        let max = BlockPos::new(origin.x + reach, origin.y + vertical - 1, origin.z + reach);
+        mob.world.for_each_state(min, max, &mut |pos, state| {
+            if let Some(index) = states.index(pos) {
+                states.states[index] = u32::from(state);
+            }
+        });
+        Some(states)
     }
 
     /// `canUse`: `mob_griefing`; the start delay counts down; a found block waits
@@ -332,6 +379,56 @@ fn block_sound(
         pitch,
         except: None,
     });
+}
+
+/// The most positions [`RemoveBlockGoal::prefetch`] buffers.
+const SEARCH_BUFFER_LIMIT: usize = 1 << 20;
+/// A position of [`SearchStates`] in an unloaded chunk.
+const UNLOADED: u32 = u32::MAX;
+
+/// The states of a search volume (X, then Z, then Y), `UNLOADED` where not loaded.
+struct SearchStates {
+    min: BlockPos,
+    side: usize,
+    layers: usize,
+    states: Vec<u32>,
+}
+
+impl SearchStates {
+    fn index(&self, pos: BlockPos) -> Option<usize> {
+        let x = usize::try_from(pos.x - self.min.x).ok()?;
+        let y = usize::try_from(pos.y - self.min.y).ok()?;
+        let z = usize::try_from(pos.z - self.min.z).ok()?;
+        (x < self.side && z < self.side && y < self.layers)
+            .then(|| (y * self.side + z) * self.side + x)
+    }
+
+    /// The buffered state at `pos` (`UNLOADED` in an unloaded chunk); `None` outside the
+    /// volume.
+    fn raw(&self, pos: BlockPos) -> Option<u32> {
+        Some(self.states[self.index(pos)?])
+    }
+}
+
+/// The first state and the state count of the block named `name`, remembered for the last
+/// name asked (by address: a `'static` name never changes), as the search asks thousands of
+/// times for the same block.
+fn block_range(name: &'static str) -> Option<(u16, usize)> {
+    type Last = Option<((usize, usize), Option<(u16, usize)>)>;
+    thread_local! {
+        static LAST: std::cell::Cell<Last> = const { std::cell::Cell::new(None) };
+    }
+    let key = (name.as_ptr() as usize, name.len());
+    LAST.with(|last| {
+        if let Some((at, range)) = last.get()
+            && at == key
+        {
+            return range;
+        }
+        let range = plank_data::blocks::block(name).map(|b| (b.first_state, b.state_count()));
+        last.set(Some((key, range)));
+        range
+    })
 }
 
 #[cfg(test)]

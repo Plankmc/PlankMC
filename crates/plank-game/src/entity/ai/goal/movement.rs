@@ -529,10 +529,11 @@ impl AvoidEntityGoal {
         let max = f64::from(self.max_dist);
         let area = inflate(cx.mob.base().bounding_box(), max, 3.0, max);
         let class = self.class;
-        let candidates = cx.mob.living_in(&area, &mut |facts| {
-            class.matches(facts.type_id)
-                && !(facts.is_player && (facts.creative || facts.spectator))
-        });
+        let candidates =
+            cx.mob
+                .living_in_of(&area, &|type_id, _| class.matches(type_id), &mut |facts| {
+                    !(facts.is_player && (facts.creative || facts.spectator))
+                });
         let conditions = TargetingConditions::combat().range(max);
         let from = cx.mob.base().pos;
         let Some(avoid) = super::target::nearest(cx, &candidates, &conditions, from) else {

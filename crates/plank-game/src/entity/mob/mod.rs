@@ -124,7 +124,18 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
 /// height as the double of its decimal (1.74 and 1.62, not the float's widening
 /// 1.7400000095367432), which the look pitch shows in its last bit.
 pub fn eye_offset(eye: f32) -> f64 {
-    eye.to_string().parse().unwrap_or(f64::from(eye))
+    thread_local! {
+        /// The conversions made so far, by the float's bits (a handful of distinct heights):
+        /// the decimal round trip is far too slow for every AI query.
+        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<u32, f64>> =
+            std::cell::RefCell::default();
+    }
+    CACHE.with(|cache| {
+        *cache
+            .borrow_mut()
+            .entry(eye.to_bits())
+            .or_insert_with(|| eye.to_string().parse().unwrap_or(f64::from(eye)))
+    })
 }
 
 /// The eye position of a mob at `pos` with eye height `eye` ([`eye_offset`]).
@@ -146,6 +157,12 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
     Some(removed)
 }
 
+/// The `minecraft:invisibility` effect id (looked up once).
+fn invisibility_id() -> Option<u16> {
+    static ID: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| plank_data::effects::mob_effect_id("minecraft:invisibility"))
+}
+
 /// The AI's snapshot of the stored mob `entity` (design §3.1); `None` for another kind.
 pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -153,8 +170,8 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
     };
     let base = &entity.base;
     let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
-    let invisible = plank_data::effects::mob_effect_id("minecraft:invisibility")
-        .is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
+    let invisible =
+        invisibility_id().is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
     Some(LivingFacts {
         entity: EntityRef::Stored(base.id),
         type_id: base.type_id,
@@ -184,7 +201,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
 pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
     LivingFacts {
         entity: EntityRef::Player(player.entity_id),
-        type_id: crate::entity::types::type_id("minecraft:player").unwrap_or(-1),
+        type_id: crate::entity::store::player_type_id(),
         pos: player.feet,
         eye_pos: player.eyes,
         bounding_box: player.bounding_box,
@@ -399,15 +416,35 @@ impl MobCtx<'_> {
         aabb: &Aabb,
         pred: &mut dyn FnMut(&LivingFacts) -> bool,
     ) -> Vec<LivingFacts> {
-        let entries = self.world.context_ref().entities.query(aabb, |_| true);
-        entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                IndexEntry::Entity(id) => self.living(EntityRef::Stored(id)),
-                IndexEntry::Player(id) => self.living(EntityRef::Player(id)),
-            })
-            .filter(|facts| pred(facts))
-            .collect()
+        self.living_in_of(aabb, &|_, _| true, pred)
+    }
+
+    /// [`MobCtx::living_in`] with a cheap filter on the entity type id and whether it is a
+    /// player, applied before the snapshot is built: `pred` only sees the entities `of`
+    /// accepts. Same result as folding `of` into `pred`, without the snapshots of the others.
+    pub fn living_in_of(
+        &self,
+        aabb: &Aabb,
+        of: &dyn Fn(i32, bool) -> bool,
+        pred: &mut dyn FnMut(&LivingFacts) -> bool,
+    ) -> Vec<LivingFacts> {
+        let mut out = Vec::new();
+        self.world
+            .context_ref()
+            .entities
+            .query_each_of(aabb, of, |entry, record| {
+                let facts = match (entry, record) {
+                    (IndexEntry::Entity(_), Some(entity)) => mob_facts(entity),
+                    (IndexEntry::Player(id), _) => self.living(EntityRef::Player(id)),
+                    (IndexEntry::Entity(_), None) => None,
+                };
+                if let Some(facts) = facts
+                    && pred(&facts)
+                {
+                    out.push(facts);
+                }
+            });
+        out
     }
 
     /// `getNearestPlayer`: the nearest player within `max_dist` of `from` (any distance when

@@ -301,6 +301,7 @@ impl PalettedContainer {
     }
 
     /// The global id at `index` (see [`ContainerKind::index`]).
+    #[inline]
     pub fn get(&self, index: usize) -> u32 {
         match &self.palette {
             Palette::Single(value) => *value,

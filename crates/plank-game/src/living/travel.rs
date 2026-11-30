@@ -34,7 +34,7 @@
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
-use crate::blocks::families::state::{get, get_bool, in_tag, name};
+use crate::blocks::families::state::{get, get_bool, in_static_tag, name};
 use crate::entity::mob::state::MobBody;
 use crate::entity::physics::collide::{moved, no_collision};
 use crate::entity::physics::fluid::FluidHeights;
@@ -192,6 +192,9 @@ impl TravelInput {
         let attributes = &mob.living.attributes;
         let effects = &mob.living.effects;
         let effect = |name: &str| {
+            if effects.is_empty() {
+                return None;
+            }
             plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
         };
         input.gravity = if base.no_gravity {
@@ -210,7 +213,7 @@ impl TravelInput {
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
-        input.walks_on_powder_snow = feet.item().name() == "minecraft:leather_boots";
+        input.walks_on_powder_snow = leather_boots().is_some_and(|boots| feet.item() == boots);
         let baby = mob.mob.ageable.is_some_and(|a| a.age < 0);
         let eyes = u16::try_from(base.type_id)
             .ok()
@@ -222,6 +225,12 @@ impl TravelInput {
         }
         input
     }
+}
+
+/// The `minecraft:leather_boots` item (looked up once).
+fn leather_boots() -> Option<plank_items::ItemId> {
+    static ID: std::sync::OnceLock<Option<plank_items::ItemId>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| plank_items::ItemId::from_name("minecraft:leather_boots"))
 }
 
 /// The body [`travel`] moves: live for mobs, fixed for players.
@@ -616,7 +625,7 @@ fn block_containing(pos: Vec3) -> BlockPos {
 pub fn on_climbable(world: &dyn BlockWorld, pos: Vec3) -> bool {
     let feet = block_containing(pos);
     let state = world.state(feet);
-    if in_tag(state, "minecraft:climbable") {
+    if in_static_tag(state, "minecraft:climbable") {
         return true;
     }
     if !name(state).ends_with("_trapdoor") || !get_bool(state, "open") {
