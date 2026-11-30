@@ -46,7 +46,7 @@ pub struct VisibilityChange {
 #[derive(Debug, Default)]
 pub struct EntityStore {
     /// The records by id, boxed so a lookup touches a small table (M11a performance).
-    entities: FxHashMap<i32, Box<Entity>>,
+    entities: FxHashMap<i32, Slot>,
     /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
     ids: BTreeSet<i32>,
     /// The tick list, in order (D7).
@@ -88,7 +88,13 @@ impl EntityStore {
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.add_navigating(id);
         }
-        self.entities.insert(id, Box::new(entity));
+        self.entities.insert(
+            id,
+            Slot {
+                type_id: entity.base.type_id,
+                entity: Box::new(entity),
+            },
+        );
         self.ids.insert(id);
         id
     }
@@ -112,19 +118,19 @@ impl EntityStore {
 
     /// The entity with id `id`.
     pub fn get(&self, id: i32) -> Option<&Entity> {
-        self.entities.get(&id).map(|entity| &**entity)
+        self.entities.get(&id).map(|slot| &*slot.entity)
     }
 
     /// The entity with id `id`, mutable. Call [`EntityStore::moved`] after changing its
     /// position.
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Entity> {
-        self.entities.get_mut(&id).map(|entity| &mut **entity)
+        self.entities.get_mut(&id).map(|slot| &mut *slot.entity)
     }
 
     /// Removes the entity with id `id` for `reason` (`Entity.setRemoved`): out of the index
     /// and the tick list (in place), its removal recorded on the returned record.
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
-        let mut entity = *self.entities.remove(&id)?;
+        let mut entity = *self.entities.remove(&id)?.entity;
         self.ids.remove(&id);
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.remove_navigating(id);
@@ -154,7 +160,7 @@ impl EntityStore {
     /// `ActivationRange.checkIfActive` for the record `id` (after its `commonTick`); an
     /// unknown id is active.
     pub fn check_activation(&mut self, id: i32) -> Activity {
-        match self.entities.get(&id) {
+        match self.get(id) {
             Some(entity) => self.activation.check(&ActivationFacts::of(&entity.base)),
             None => Activity::Active,
         }
@@ -164,7 +170,7 @@ impl EntityStore {
     /// section's list when the section changed), and its visibility follows its new chunk's
     /// level (D7: moving into a chunk with no loaded slices hides it).
     pub fn moved(&mut self, id: i32) {
-        let Some(entity) = self.entities.get(&id) else {
+        let Some(entity) = self.get(id) else {
             return;
         };
         if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos)
@@ -239,20 +245,36 @@ impl EntityStore {
 
     /// Visits what [`EntityStore::query`] finds (before any predicate), in the same order, with
     /// the record of each entity entry (`None` for a player proxy), without collecting.
-    pub fn query_each(&self, aabb: &Aabb, mut visit: impl FnMut(IndexEntry, Option<&Entity>)) {
+    pub fn query_each(&self, aabb: &Aabb, visit: impl FnMut(IndexEntry, Option<&Entity>)) {
+        self.query_each_of(aabb, |_, _| true, visit);
+    }
+
+    /// [`EntityStore::query_each`] limited to the entries whose entity type id (and whether
+    /// they are a player proxy) `of` accepts, tested before the record is read or its box is
+    /// tested (Moonrise's per-class entity lists: a query for one class never touches the
+    /// others). Player proxies have the `minecraft:player` type id.
+    pub fn query_each_of(
+        &self,
+        aabb: &Aabb,
+        mut of: impl FnMut(i32, bool) -> bool,
+        mut visit: impl FnMut(IndexEntry, Option<&Entity>),
+    ) {
+        let player_type = player_type_id();
         self.index.for_each_candidate(aabb, |entry| match entry {
             IndexEntry::Entity(id) => {
-                if let Some(entity) = self.entities.get(&id)
-                    && intersects(&entity.bounding_box(), aabb)
+                if let Some(slot) = self.entities.get(&id)
+                    && of(slot.type_id, false)
+                    && intersects(&slot.entity.bounding_box(), aabb)
                 {
-                    visit(entry, Some(entity));
+                    visit(entry, Some(&slot.entity));
                 }
             }
             IndexEntry::Player(id) => {
-                if self
-                    .player_boxes
-                    .get(&id)
-                    .is_some_and(|b| intersects(b, aabb))
+                if of(player_type, true)
+                    && self
+                        .player_boxes
+                        .get(&id)
+                        .is_some_and(|b| intersects(b, aabb))
                 {
                     visit(entry, None);
                 }
@@ -441,6 +463,21 @@ impl EntityStore {
             self.tick_list.remove(i);
         }
     }
+}
+
+/// One record of the store, with its entity type id beside the box so type-filtered queries
+/// skip the others without reading them.
+#[derive(Debug)]
+struct Slot {
+    /// `entity.base.type_id` (an entity never changes type; a conversion is a new record).
+    type_id: i32,
+    entity: Box<Entity>,
+}
+
+/// The `minecraft:entity_type` id of players (looked up once).
+pub fn player_type_id() -> i32 {
+    static ID: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| super::types::type_id("minecraft:player").unwrap_or(-1))
 }
 
 /// The bottom centre of a box.

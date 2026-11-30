@@ -1,5 +1,12 @@
 //! Registries: ordered lists of identifiers whose index is the network id.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Registries up to this size are searched linearly by [`Registry::id_of`].
+const LINEAR_LOOKUP: usize = 32;
+
 /// A registry: a name and its entries in network id order.
 #[derive(Debug)]
 pub struct Registry {
@@ -12,10 +19,38 @@ pub struct Registry {
 impl Registry {
     /// The network id of `entry` (full identifier, e.g. `minecraft:plains`).
     pub fn id_of(&self, entry: &str) -> Option<u32> {
-        self.entries
-            .iter()
-            .position(|e| *e == entry)
-            .and_then(|i| u32::try_from(i).ok())
+        if self.entries.len() <= LINEAR_LOOKUP {
+            return self
+                .entries
+                .iter()
+                .position(|e| *e == entry)
+                .and_then(|i| u32::try_from(i).ok());
+        }
+        thread_local! {
+            /// Per entry list (by address: the lists are `'static`), its entries sorted by
+            /// name with their ids, built on first use (sound events alone are thousands).
+            static SORTED: RefCell<HashMap<(usize, usize), Rc<[(&'static str, u32)]>>> =
+                RefCell::default();
+        }
+        let key = (self.entries.as_ptr() as usize, self.entries.len());
+        let sorted = SORTED.with(|cache| {
+            Rc::clone(cache.borrow_mut().entry(key).or_insert_with(|| {
+                let mut sorted: Vec<(&'static str, u32)> = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| Some((*e, u32::try_from(i).ok()?)))
+                    .collect();
+                sorted.sort_unstable();
+                sorted.into()
+            }))
+        });
+        // The first of equal names: the lowest id, as the linear search finds.
+        let at = sorted.partition_point(|(name, _)| *name < entry);
+        sorted
+            .get(at)
+            .filter(|(name, _)| *name == entry)
+            .map(|(_, id)| *id)
     }
 
     /// The entry with network id `id`.

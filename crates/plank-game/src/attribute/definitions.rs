@@ -91,9 +91,12 @@ pub fn registry_id(name: &str) -> Option<u16> {
 
 /// The player's default supplier (`Player.createAttributes`): `(registry id, base)` pairs.
 pub fn player_supplier() -> &'static [(u16, f64)] {
-    plank_data::entities::entity_type_named("minecraft:player")
-        .and_then(|ty| ty.attributes)
-        .unwrap_or(&[])
+    static SUPPLIER: std::sync::OnceLock<&'static [(u16, f64)]> = std::sync::OnceLock::new();
+    SUPPLIER.get_or_init(|| {
+        plank_data::entities::entity_type_named("minecraft:player")
+            .and_then(|ty| ty.attributes)
+            .unwrap_or(&[])
+    })
 }
 
 /// The value an entity has for `name` with no instance or modifier: the player supplier's

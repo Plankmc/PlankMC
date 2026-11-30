@@ -34,7 +34,7 @@
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
-use crate::blocks::families::state::{get, get_bool, in_tag, name};
+use crate::blocks::families::state::{get, get_bool, in_static_tag, name};
 use crate::entity::mob::state::MobBody;
 use crate::entity::physics::collide::{moved, no_collision};
 use crate::entity::physics::fluid::FluidHeights;
@@ -210,7 +210,11 @@ impl TravelInput {
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
-        input.walks_on_powder_snow = feet.item().name() == "minecraft:leather_boots";
+        static LEATHER_BOOTS: std::sync::OnceLock<Option<plank_items::ItemId>> =
+            std::sync::OnceLock::new();
+        input.walks_on_powder_snow = LEATHER_BOOTS
+            .get_or_init(|| plank_items::ItemId::from_name("minecraft:leather_boots"))
+            .is_some_and(|boots| feet.item() == boots);
         let baby = mob.mob.ageable.is_some_and(|a| a.age < 0);
         let eyes = u16::try_from(base.type_id)
             .ok()
@@ -616,7 +620,7 @@ fn block_containing(pos: Vec3) -> BlockPos {
 pub fn on_climbable(world: &dyn BlockWorld, pos: Vec3) -> bool {
     let feet = block_containing(pos);
     let state = world.state(feet);
-    if in_tag(state, "minecraft:climbable") {
+    if in_static_tag(state, "minecraft:climbable") {
         return true;
     }
     if !name(state).ends_with("_trapdoor") || !get_bool(state, "open") {

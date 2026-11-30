@@ -193,17 +193,11 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
     })
 }
 
-/// The `minecraft:entity_type` id of players (looked up once).
-fn player_type_id() -> i32 {
-    static ID: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| crate::entity::types::type_id("minecraft:player").unwrap_or(-1))
-}
-
 /// The AI's snapshot of a player from its facts.
 pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
     LivingFacts {
         entity: EntityRef::Player(player.entity_id),
-        type_id: player_type_id(),
+        type_id: crate::entity::store::player_type_id(),
         pos: player.feet,
         eye_pos: player.eyes,
         bounding_box: player.bounding_box,
@@ -431,25 +425,13 @@ impl MobCtx<'_> {
         pred: &mut dyn FnMut(&LivingFacts) -> bool,
     ) -> Vec<LivingFacts> {
         let mut out = Vec::new();
-        self.world
-            .context_ref()
-            .entities
-            .query_each(aabb, |entry, record| {
+        self.world.context_ref().entities.query_each_of(
+            aabb,
+            |type_id, is_player| of(type_id, is_player),
+            |entry, record| {
                 let facts = match (entry, record) {
-                    (IndexEntry::Entity(_), Some(entity)) => {
-                        if !matches!(entity.kind, EntityKind::Mob(_))
-                            || !of(entity.base.type_id, false)
-                        {
-                            return;
-                        }
-                        mob_facts(entity)
-                    }
-                    (IndexEntry::Player(id), _) => {
-                        if !of(player_type_id(), true) {
-                            return;
-                        }
-                        self.living(EntityRef::Player(id))
-                    }
+                    (IndexEntry::Entity(_), Some(entity)) => mob_facts(entity),
+                    (IndexEntry::Player(id), _) => self.living(EntityRef::Player(id)),
                     (IndexEntry::Entity(_), None) => None,
                 };
                 if let Some(facts) = facts
@@ -457,7 +439,8 @@ impl MobCtx<'_> {
                 {
                     out.push(facts);
                 }
-            });
+            },
+        );
         out
     }
 

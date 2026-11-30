@@ -118,6 +118,15 @@ pub fn in_tag(state: u16, tag: &str) -> bool {
     plank_data::tags::registry_tag("minecraft:block", tag).is_some_and(|t| t.contains(index))
 }
 
+/// [`in_tag`] for a tag name fixed at compile time (cached by address: the hot checks of the
+/// entity physics).
+pub fn in_static_tag(state: u16, tag: &'static str) -> bool {
+    let Some(index) = block_index(state).and_then(|i| u32::try_from(i).ok()) else {
+        return false;
+    };
+    plank_data::tags::static_tag("minecraft:block", tag).is_some_and(|t| t.contains(index))
+}
+
 /// Whether the state is air (`isAir`).
 pub fn is_air(state: u16) -> bool {
     plank_data::blocks::is_air(state)

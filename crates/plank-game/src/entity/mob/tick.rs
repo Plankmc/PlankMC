@@ -79,9 +79,9 @@ pub const HEAD_BREAK_EVENT: i8 = 49;
 // =============================================================================================
 
 /// Whether the entity type `type_id` is in the entity type tag `tag`.
-pub fn type_tagged(type_id: i32, tag: &str) -> bool {
+pub fn type_tagged(type_id: i32, tag: &'static str) -> bool {
     let (Some(tag), Ok(id)) = (
-        plank_data::tags::registry_tag("minecraft:entity_type", tag),
+        plank_data::tags::static_tag("minecraft:entity_type", tag),
         u32::try_from(type_id),
     ) else {
         return false;
@@ -888,7 +888,7 @@ pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
 fn freeze_immune_wearer(mob: &super::Mob) -> bool {
     let Some(tag) =
-        plank_data::tags::registry_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+        plank_data::tags::static_tag("minecraft:item", "minecraft:freeze_immune_wearables")
     else {
         return false;
     };

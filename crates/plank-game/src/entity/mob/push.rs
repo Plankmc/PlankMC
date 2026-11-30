@@ -38,7 +38,11 @@ struct Pushable {
 
 /// `LivingEntity.isPushable` of the stored mob `id`: alive and not on a climbable block.
 fn mob_pushable(world: &dyn BlockWorld, id: i32) -> Option<Vec3> {
-    let entity = world.context_ref().entities.get(id)?;
+    record_pushable(world, world.context_ref().entities.get(id)?)
+}
+
+/// [`mob_pushable`] of a record already read.
+fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Option<Vec3> {
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
@@ -53,27 +57,31 @@ fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
         return Vec::new();
     };
     let aabb = entity.base.bounding_box();
-    let entries = world.context_ref().entities.query(&aabb, |_| true);
-    entries
-        .into_iter()
-        .filter_map(|entry| match entry {
-            IndexEntry::Entity(other) if other != id => {
-                mob_pushable(world, other).map(|pos| Pushable {
-                    entity: EntityRef::Stored(other),
-                    pos,
-                })
-            }
-            IndexEntry::Player(player) => world
-                .players()
-                .iter()
-                .find(|p| p.entity_id == player && p.alive && !p.spectator)
-                .map(|p| Pushable {
-                    entity: EntityRef::Player(player),
-                    pos: p.feet,
-                }),
-            IndexEntry::Entity(_) => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    world
+        .context_ref()
+        .entities
+        .query_each(&aabb, |entry, record| {
+            let found = match (entry, record) {
+                (IndexEntry::Entity(other), Some(record)) if other != id => {
+                    record_pushable(world, record).map(|pos| Pushable {
+                        entity: EntityRef::Stored(other),
+                        pos,
+                    })
+                }
+                (IndexEntry::Player(player), _) => world
+                    .players()
+                    .iter()
+                    .find(|p| p.entity_id == player && p.alive && !p.spectator)
+                    .map(|p| Pushable {
+                        entity: EntityRef::Player(player),
+                        pos: p.feet,
+                    }),
+                (IndexEntry::Entity(_), _) => None,
+            };
+            out.extend(found);
+        });
+    out
 }
 
 /// `Entity.push(x, 0, z)` of the stored entity `id`: the motion grows and the entity needs a

@@ -69,6 +69,31 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
     })
 }
 
+/// [`registry_tag`] for names fixed at compile time, cached by the names' addresses (a
+/// `'static` string never changes, so its address and length stand for its contents): no
+/// string is hashed or compared once a call site has asked. For the hottest tag checks of the
+/// entity rules.
+pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static Tag> {
+    thread_local! {
+        static BY_ADDRESS: RefCell<HashMap<[usize; 4], Option<&'static Tag>, BuildFx>> =
+            RefCell::default();
+    }
+    let key = [
+        registry.as_ptr() as usize,
+        registry.len(),
+        tag.as_ptr() as usize,
+        tag.len(),
+    ];
+    BY_ADDRESS.with(|cache| {
+        if let Some(found) = cache.borrow().get(&key) {
+            return *found;
+        }
+        let found = registry_tag(registry, tag);
+        cache.borrow_mut().insert(key, found);
+        found
+    })
+}
+
 /// The hasher of [`registry_tag`]'s cache (rustc's `FxHasher` mix: fast on short strings).
 #[derive(Default, Clone, Copy)]
 struct BuildFx;
@@ -96,6 +121,11 @@ impl Hasher for Fx {
         for &byte in chunks.remainder() {
             self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
         }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(SEED);
     }
 
     fn finish(&self) -> u64 {

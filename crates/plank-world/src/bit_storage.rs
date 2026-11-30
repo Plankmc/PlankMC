@@ -88,7 +88,28 @@ impl BitStorage {
     }
 
     fn locate(&self, index: usize) -> (usize, u32) {
-        let per_word = (64 / self.bits) as usize;
+        // Values per word by width (`64 / bits`), a load instead of a division: block reads
+        // are the hottest path of the entity physics.
+        const PER_WORD: [u32; 33] = {
+            let mut table = [1; 33];
+            let mut bits = 1u32;
+            while bits <= 32 {
+                table[bits as usize] = 64 / bits;
+                bits += 1;
+            }
+            table
+        };
+        let per_word = PER_WORD[self.bits as usize];
+        if per_word.is_power_of_two() {
+            // 1, 2, 4 and 8 bits, and 13 bits or more: shifts only.
+            let log = per_word.trailing_zeros();
+            let word = index >> log;
+            // The remainder is below `per_word`, so the shift is below 64.
+            #[allow(clippy::cast_possible_truncation)]
+            let shift = ((index & (per_word as usize - 1)) as u32) * self.bits;
+            return (word, shift);
+        }
+        let per_word = per_word as usize;
         let word = index / per_word;
         // `index % per_word < 64 / bits`, so the shift is below 64.
         #[allow(clippy::cast_possible_truncation)]
