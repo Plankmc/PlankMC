@@ -71,23 +71,28 @@ pub fn attribute(id: u16) -> Option<&'static Attribute> {
 
 /// The registry id of the attribute named `name` (e.g. `minecraft:armor`).
 pub fn attribute_id(name: &str) -> Option<u16> {
-    // The names sorted with their ids, built once: every attribute read asks by name.
-    static SORTED: std::sync::OnceLock<Vec<(&'static str, u16)>> = std::sync::OnceLock::new();
-    let sorted = SORTED.get_or_init(|| {
-        let mut sorted: Vec<(&'static str, u16)> = ATTRIBUTES
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((a.name, u16::try_from(i).ok()?)))
-            .collect();
-        // Equal names keep the lowest id first, as the linear search found.
-        sorted.sort_unstable();
-        sorted
-    });
-    let at = sorted.partition_point(|(entry, _)| *entry < name);
-    sorted
-        .get(at)
-        .filter(|(entry, _)| *entry == name)
-        .map(|(_, id)| *id)
+    // A hint per name address (the rules ask with the same constants every tick), checked
+    // against the name, so any string is safe; a miss searches and refills the slot.
+    thread_local! {
+        static HINTS: [std::cell::Cell<(usize, u16)>; 16] =
+            const { [const { std::cell::Cell::new((0, 0)) }; 16] };
+    }
+    let address = name.as_ptr() as usize;
+    let slot = (address >> 3) & 15;
+    let (hinted, id) = HINTS.with(|hints| hints[slot].get());
+    if hinted == address
+        && ATTRIBUTES
+            .get(usize::from(id))
+            .is_some_and(|a| a.name == name)
+    {
+        return Some(id);
+    }
+    let id = ATTRIBUTES
+        .iter()
+        .position(|a| a.name == name)
+        .and_then(|i| u16::try_from(i).ok())?;
+    HINTS.with(|hints| hints[slot].set((address, id)));
+    Some(id)
 }
 
 /// The attribute named `name`.

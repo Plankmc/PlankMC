@@ -192,6 +192,9 @@ impl TravelInput {
         let attributes = &mob.living.attributes;
         let effects = &mob.living.effects;
         let effect = |name: &str| {
+            if effects.is_empty() {
+                return None;
+            }
             plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
         };
         input.gravity = if base.no_gravity {

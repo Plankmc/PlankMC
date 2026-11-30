@@ -87,6 +87,7 @@ impl BitStorage {
         self.words
     }
 
+    #[inline]
     fn locate(&self, index: usize) -> (usize, u32) {
         // Values per word by width (`64 / bits`), a load instead of a division: block reads
         // are the hottest path of the entity physics.
@@ -117,11 +118,13 @@ impl BitStorage {
         (word, shift)
     }
 
+    #[inline]
     fn mask(&self) -> u64 {
         (1u64 << self.bits) - 1
     }
 
     /// Reads value `index`.
+    #[inline]
     pub fn get(&self, index: usize) -> u32 {
         assert!(index < self.size, "index {index} out of bounds");
         if self.bits == 0 {

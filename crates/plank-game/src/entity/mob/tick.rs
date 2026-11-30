@@ -91,11 +91,17 @@ pub fn type_tagged(type_id: i32, tag: &'static str) -> bool {
 
 /// Whether `state` has an effect named `name`.
 fn has_effect(living: &crate::living::LivingState, name: &str) -> bool {
-    plank_data::effects::mob_effect_id(name).is_some_and(|id| living.effects.has(u32::from(id)))
+    // No effect at all, the usual case, needs no lookup by name.
+    !living.effects.is_empty()
+        && plank_data::effects::mob_effect_id(name)
+            .is_some_and(|id| living.effects.has(u32::from(id)))
 }
 
 /// The amplifier of the effect `name`, if active.
 fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
+    if living.effects.is_empty() {
+        return None;
+    }
     plank_data::effects::mob_effect_id(name).and_then(|id| living.effects.amplifier(u32::from(id)))
 }
 

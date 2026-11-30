@@ -716,8 +716,18 @@ pub fn for_each_chunk_state<'c>(
                 };
                 // `& 15` keeps 0..=15.
                 #[allow(clippy::cast_sign_loss)]
+                let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
                 let state = chunk.map_or(0, |chunk| {
-                    chunk.block((x & 15) as usize, y, (z & 15) as usize)
+                    if chunk.has_debug_blocks() {
+                        return chunk.block(lx, y, lz);
+                    }
+                    // `Chunk::block` without its per-call checks: the section straight away.
+                    let offset = i64::from(y) - i64::from(chunk.min_y());
+                    let sections = chunk.sections();
+                    usize::try_from(offset)
+                        .ok()
+                        .and_then(|offset| Some((sections.get(offset >> 4)?, offset & 15)))
+                        .map_or(0, |(section, ly)| section.block(lx, ly, lz))
                 });
                 visit(pos, state);
             }

@@ -74,9 +74,10 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
 /// string is hashed or compared once a call site has asked. For the hottest tag checks of the
 /// entity rules.
 pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static Tag> {
+    type Slot = std::cell::Cell<Option<([usize; 4], Option<&'static Tag>)>>;
     thread_local! {
-        static BY_ADDRESS: RefCell<HashMap<[usize; 4], Option<&'static Tag>, BuildFx>> =
-            RefCell::default();
+        /// Direct-mapped by the tag name's address; a collision only costs a search.
+        static SLOTS: [Slot; 64] = const { [const { std::cell::Cell::new(None) }; 64] };
     }
     let key = [
         registry.as_ptr() as usize,
@@ -84,12 +85,15 @@ pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static 
         tag.as_ptr() as usize,
         tag.len(),
     ];
-    BY_ADDRESS.with(|cache| {
-        if let Some(found) = cache.borrow().get(&key) {
-            return *found;
+    let slot = ((key[2] >> 3) ^ (key[2] >> 9)) & 63;
+    SLOTS.with(|slots| {
+        if let Some((at, found)) = slots[slot].get()
+            && at == key
+        {
+            return found;
         }
         let found = registry_tag(registry, tag);
-        cache.borrow_mut().insert(key, found);
+        slots[slot].set(Some((key, found)));
         found
     })
 }
@@ -121,11 +125,6 @@ impl Hasher for Fx {
         for &byte in chunks.remainder() {
             self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(SEED);
         }
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(SEED);
     }
 
     fn finish(&self) -> u64 {
