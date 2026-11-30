@@ -375,7 +375,7 @@ impl Entity {
 /// chunk levels, pulls the levels of the occupied chunks from the world (not loaded: hidden;
 /// block ticking: ticking; else tracked). (d) walks the tick list as it stood when the pass
 /// started (entities appended during the pass tick next tick; entities removed or no longer
-/// ticking are skipped): `commonTick` (old position and rotation, `tickCount + 1`,
+/// ticking are skipped): for a mob `checkDespawn` ([`mob::despawn::check_despawn`]), `commonTick` (old position and rotation, `tickCount + 1`,
 /// `invulnerableTime − 1`), then, when [`activation::is_active`], the kind's tick, otherwise its
 /// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
 /// nothing. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
@@ -445,6 +445,15 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     if !entity.base.is_alive() {
         return;
     }
+    let is_mob = matches!(entity.kind, EntityKind::Mob(_));
+    // The level's `checkDespawn` before the entity's tick, throttled or not (M11a: a mob's
+    // `noActionTime` reset near a player).
+    if is_mob {
+        mob::despawn::check_despawn(world, id);
+    }
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
     common_tick(&mut entity.base);
     let kind = match entity.kind {
         EntityKind::Item(_) => Kind::Item,
