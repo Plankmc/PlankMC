@@ -604,6 +604,75 @@ cargo nextest run -p plank-testkit --features docker --test docker --ignore-defa
     --run-ignored only -E 'test(/^paper_m10b\w*::/)'
 ```
 
+## Mobs (M11a)
+
+M11a ([ADR 0023](adr/0023-mobs-ai-and-pathfinding.md)) adds two oracles to the M10 modes: the
+official 26.3 jar, run headless on a fixture terrain, for everything that is a pure function of
+blocks and seeds, and a seeded Paper for summoned mobs in frozen steps. Emergent behaviour is
+compared statistically in the world lab.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle digests (no Docker) | `plank-game` `entity::ai::testdata/` (`pathtype`, `path_walk`, `path_swim`, `path_fly`, `path_amph`, `mobdata`, `canuse`, `trace` digests and the `walk`, `swim`, `fly`, `amph` `.fx` scripts) | Path types per block and hazard context for every evaluator's probe mobs; the path of every fixture case (nodes, types, costs, `reached`, visited count); attributes of every mob type and `finalizeSpawn` of the six per difficulty and seed with draw fingerprints; the goals' `canUse` answers; single-mob traces tick by tick |
+| Domain (no Docker) | `plank-game` (`entity::mob`, `entity::ai`, `living::travel`, `loot`, `enchant`) | Selector flags, stale locks, insertion order and the alternate-tick rule; control math; memory expiry and sensor delays; every goal and behavior on a scripted navigator; navigation timers and the block-update recompute; constructor draw order; the ambient draw every tick; Paper's death order; cramming; every activation immunity and wake-up budget; drops and experience with seeded rolls; each species (reinforcement draws, door breaking, bow interval, conversions, egg interval at 5 sigma, roll-up timings, milking) |
+| App (no Docker) | `plank-app` `game::entities::tests_m11a`, `game::{tracking, combat, interaction}` | Pairing bundles against spike X0, `/summon` round trips, spawn eggs, hits on mobs and sweeps reaching them |
+| End to end (no Docker) | `mobs_e2e.rs` (in `tests/inprocess.rs`) | Restart continuity (a walking cow, an ageing baby, an armadillo's brain memories), `/summon` NBT read back from disk, summon refusals, spawn eggs consumed in survival, mobs near a player still strolling after 300 ticks |
+| Differential (Docker) | `differential_mobs.rs` | Below |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` `mobs` | [Entity scenarios](#entity-scenarios) |
+| Paper captures (Docker, one-off) | `paper_m11a_x0.rs`, `paper_m11a_x1.rs` (`#[ignore]`) | The spikes below |
+
+### Oracle goldens as digests
+
+The oracle's full outputs are megabytes, so the repository keeps one digest line per key (a
+block, a fixture case, a type, difficulty and seed, a trace case and tick): the key and the
+first 8 bytes of the SHA-256 of the canonical oracle line or lines. Plank prints the same lines
+from its own code, hashes them and compares. With `PLANK_M11_ORACLE_DIR` pointing at the oracle
+text (or an untracked `oracle-data/` folder at the workspace root) a mismatch turns into a line
+diff. The writers are `#[ignore]` tests run with `PLANK_M11_WRITE_DIGEST=1`.
+
+### The trace harness
+
+`entity::mob::trace` (test only) replays a `case trace` line of the fixtures on
+`MemoryWorld::step`: every fixture is built in the oracle's order in one work area, the mob is
+created with its constructor at the case's cell and yaw, the entity and level randoms are seeded
+as the case says, and one `T` line is printed per tick (running goals, target, activities,
+navigation target, position, motion and rotations as raw hex). Each case starts at the oracle's
+game time and entity-id parity, so the alternate goal ticks line up. The oracle gives each mob its
+own random while Plank's entity random is shared, so a case with a second mob matches only until
+that mob would draw, and a brain mob only until its first `RunOne` start; `trace::MATCHED` lists
+the ranges that match tick by tick (twelve cases, whole cow cases included).
+
+### Seeded lockstep and the differentials
+
+`differential_mobs` runs each script on a throwaway Paper and on an in-process Plank and compares
+the normalised packet texts structurally: `summons` (each mob with NBT, values compared, and
+bare, shapes only), `hit_death` (`damage_event`, hurt and death sounds, orbs before items, entity
+events 3 and 60, the removal at the 20th tick), `breeding_cows` (hearts, orb, baby, its speed)
+and `activation_range` (chickens classified active or inactive from saved data, never tick
+counts). Attributes are compared as a set; pitches, movement, head turns, ambient sounds and
+random values are masked. `seeded_lockstep` loads the seed plugin (`docker/paper/seed-plugin`,
+built with its `build.sh` in a JDK container and installed with `TickSetup::with_paper_file`),
+reseeds Paper's shared random, summons a cow and a zombie, steps a frozen Paper and reads each
+NBT key per step, and compares it with `plank-game`'s in-memory replay with the same seeds:
+exact over 190 ticks. Runs stay under 200 steps because no player is present (the activation
+range's young-entity immunity keeps the mobs active).
+
+### Spikes
+
+| Spike | Settled |
+|---|---|
+| X0 (`paper_m11a_x0`) | Spawn, hit, death and breeding packet sequences (goldens in `tests/fixtures/26.3/m11a/x0/`); the activation range with mobs (per-axis boxes, the loop-counter clock, wake-up budgets, the temporarily active tick); which brain hash orders are visible (none beyond attribute order) |
+| X1 (`paper_m11a_x1`) | The seeded Paper plugin works: two fresh servers with the same seed agree over 200 steps; what draws from the shared random (constructors, goals, sounds, the death event, drops); what breaks lockstep |
+
+```sh
+cargo nextest run -p plank-game -E 'test(/entity::(mob|ai)::|living::travel/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^mobs_e2e::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all \
+    -E 'test(/^differential_mobs::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
+    --run-ignored only -E 'test(/^paper_m11a\w*::/)'
+```
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

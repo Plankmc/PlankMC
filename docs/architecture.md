@@ -354,7 +354,7 @@ can query and change entities without a new seam:
   between `Entity.move` calls, the opaque passengers and unknown keys). `EntityKind` is `Item`,
   `ExperienceOrb`, `FallingBlock`, `PrimedTnt` or `Static` (frames, paintings, armor stands,
   vehicles, end crystals and leash knots, kept as their stored compound); `Projectile` (13 kinds: arrows, tridents, throwables, potions,
-  fireballs, wind charges, fireworks) and `AreaEffectCloud` since M10b; M11 adds mobs. Ids come from the application's allocator, shared with players, through a handle
+  fireballs, wind charges, fireworks) and `AreaEffectCloud` since M10b; `Mob` since M11a ([Mobs and AI](#mobs-and-ai)). Ids come from the application's allocator, shared with players, through a handle
   in the context. Per-type constants (size, eye height, tracking class, update interval, fire
   immunity, the synched-data layout per class) come from the data probe.
 - **Spatial index.** `EntityIndex` keeps, per chunk and per section, insertion-ordered lists
@@ -406,7 +406,7 @@ can query and change entities without a new seam:
   rules are pure domain over a `LivingCtx` port (the entity id, the level for rules, difficulty,
   the entity random and block reads, equipment, abilities) and write a `LivingEvents` outbox; the
   application implements the port for players and owns their `LivingState` (`game/player/
-  living.rs`), M11's mobs will keep theirs in the store. The player file's living keys (health,
+  living.rs`), and mobs keep theirs in their store record (M11a). The player file's living keys (health,
   attributes, effects, food, experience, fire, air, fall distance, respawn data) are owned by the
   state's codecs.
 - **Player requests.** A domain rule that hurts, pushes or ignites a player (an explosion, an
@@ -461,6 +461,57 @@ can query and change entities without a new seam:
   `Entity.move` over the pose's box, checks "moved wrongly" and new collisions, widens the speed
   check by the server-side velocity and runs the flying kick with real shapes; falls are counted
   from the moves (`game/player/fall.rs`).
+
+### Mobs and AI
+
+Since M11a ([ADR 0023](adr/0023-mobs-ai-and-pathfinding.md)) the six reference mobs (zombie,
+husk, skeleton, cow, chicken, armadillo) are simulated records; every other mob type stays an
+opaque stored compound until its kind lands.
+
+- **The record.** `EntityKind::Mob(Box<Mob>)` holds `LivingState`, `MobState` (target,
+  equipment and drop chances, persistence, `NoAI`, the body and its inputs, age and love,
+  `noActionTime`, the last attackers), a `Species` enum of per-kind data, and an optional
+  `Box<MobAi>` (goal and target selectors, brain, navigation, controls, sensing). Species code
+  lives in `entity/mob/kinds/<species>.rs` behind the dispatch in `kinds/mod.rs`.
+- **The detach pattern.** A mob's own tick takes its `MobAi` out of the record and runs it
+  against a `MobCtx` (the world, the player port, the id); everything other rules touch stays in
+  the record. Writes to a detached AI queue in `MobState::ai_inbox`; block updates for its
+  navigation queue in `WorldContext::mob_tick` and flush after the mob's own block writes; a rule
+  acting on another mob's AI uses `MobCtx::with_other_ai`. Stored mobs implement `LivingCtx`
+  (`mob::living::StoredMobLiving`), so the damage pipeline, effects and attributes are M10's.
+- **The tick.** In the entity phase's tick list: `checkDespawn`'s `noActionTime` reset near a
+  player, then the living base tick, `aiStep` (selectors with the alternate-tick rule,
+  navigation, the species step where brains tick, the controls, the jump, `living::travel`,
+  pushing), `Mob.aiStep` (sunburn, pickup, the species step, breeding) and body rotation. Paper's
+  activation range covers mobs with their own types, immunities, wake-up budgets and an inactive
+  tick. Death follows Paper's order (drops captured, experience, sound, `entity.death`, orbs
+  before items, event 3, removal 20 ticks later).
+- **Goals and brains.** `entity::ai::goal`: insertion-ordered selectors with a `u8` flag bitset
+  and an enum of goal structs. `entity::ai::brain`: memories in a fixed array by `MemoryId`,
+  sensors with scan rates, behavior trees of timed leaves, one-shots and gates, activities in a
+  fixed order. Goals and behaviors reach the navigation through the `Navigator` trait.
+- **Pathfinding.** `entity::ai::path` (A* over a reusable node arena, the walk, swim, fly and
+  amphibious evaluators, path types and maluses) and `entity::ai::navigation` (ground, water,
+  fly, amphibious and wall-climber navigations). The per-level `PathTypeCache` sits in
+  `WorldContext`; `world::set_block` with the clients flag invalidates it and asks every
+  navigating mob (a set in the store) whether to recompute its path.
+- **Randoms.** Each level has the entity random `E` (Paper's shared random: AI, constructors,
+  entity UUIDs since M11a), the level random `L` (`finalizeSpawn`, behavior durations) and the
+  brains' shuffle random `G`; entity loot rolls from per-table random sequences in
+  `WorldContext::loot_sequences`.
+- **The application.** `game/entities/mob_view.rs` pairs and updates mobs (data, attributes,
+  equipment, `rotate_head`); `game/combat` lets players hit mobs (the resolver accepts stored
+  living targets, sweeps reach mobs); the interact dispatch runs the `player.interact_entity`
+  hook, then the species' interaction or the breeding core; `/summon` and spawn eggs create the
+  six mobs (`game/entities/summon.rs`, `game/interaction/use_item_on.rs`); mobs obstruct block
+  placement.
+
+```
+ 6b entity phase ─▶ tick list ─▶ mob: detach MobAi ─▶ base tick ─▶ aiStep ─▶ Mob.aiStep ─▶ reattach
+                                        │                │  selectors, brain, navigation, controls
+                                        │                └─▶ living::travel (MobTravelBody)
+                                        └─ ai_inbox, mob_tick.pending ◀── other rules, set_block
+```
 
 ## Storage threads
 
