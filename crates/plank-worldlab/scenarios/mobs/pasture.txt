@@ -1,0 +1,41 @@
+# M11a world lab: cows and chickens in a fenced field (M11 plan section 2, statistical).
+#
+# A 20 x 20 field fenced with oak fence. Eight idle cows, four cows with love mode (they may
+# breed within the 30 seconds it lasts), and nine hens in three groups whose egg timers are set
+# so that the first eggs drop early, in the middle and late in the run. The observer stands
+# outside the fence in creative mode. Compared over ten runs per server (design section 2):
+#  * the position heat map of the idle cows and of the first hens (5 x 5 cells of 4 blocks,
+#    total variation distance);
+#  * displacement and walked distance of every mob (Kolmogorov-Smirnov, per-run means);
+#  * survivors, newborn cows (`census.minecraft:cow`), experience orbs from breeding and eggs
+#    (`census.item minecraft:egg`, in units: merged stacks do not matter).
+# Mobs stay inside the fence, so displacement is bounded by 28 blocks.
+
+name    pasture
+runs    10
+seconds 300
+snapshot 5
+time    6000
+difficulty normal
+
+stand   24 -60 40 creative
+
+fill    14 -60 14 34 -60 14 minecraft:oak_fence
+fill    14 -60 34 34 -60 34 minecraft:oak_fence
+fill    14 -60 15 14 -60 33 minecraft:oak_fence
+fill    34 -60 15 34 -60 33 minecraft:oak_fence
+
+mob     cows     minecraft:cow     8 24 -60 24 0 7
+mob     breeders minecraft:cow     4 24 -60 24 1 6 {InLove:600}
+mob     hens_a   minecraft:chicken 3 24 -60 24 2 7 {EggLayTime:200}
+mob     hens_b   minecraft:chicken 3 24 -60 24 2 7 {EggLayTime:1500}
+mob     hens_c   minecraft:chicken 3 24 -60 24 2 7 {EggLayTime:4000}
+
+heat    cows   14 14 20 20 4
+heat    hens_a 14 14 20 20 4
+mark    150
+
+# Wandering is slow and random: generous floors on the per-run means, KS on the pooled values.
+disp_floor   3
+travel_floor 12
+count_floor  2

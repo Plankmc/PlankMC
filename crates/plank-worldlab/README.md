@@ -383,6 +383,45 @@ Entity scenario files live in `scenarios/entities/` (M10: `drop`, `tnt-field`,
 Every build, site and the area must lie within `view distance - 1` chunks of the observer's
 chunk (`living`: of the first stand).
 
+### `mobs`: mob scenarios, compared statistically (M11a)
+
+```sh
+worldlab mobs --scenario crates/plank-worldlab/scenarios/mobs/pasture.txt          # ten runs of 300 s per server
+worldlab mobs --scenario crates/plank-worldlab/scenarios/mobs/siege.txt --runs 1 --seconds 30   # smoke
+```
+
+Mobs draw from randoms Paper and Plank do not share, so a mob scenario is compared only as
+distributions. It runs `--runs` times (the scenario's `runs`, ten) on a throwaway Paper and on
+Plank in-process, interleaved, each time on a fresh server, at real time with scripted clients
+standing in the area (mobs only act in chunks a player keeps ticking). Every `snapshot`
+seconds the run saves (`save-all flush`) and reads the entity chunks back, so the same
+snapshot of the tagged mobs (position, saved string keys) and a census of the untagged
+entities (newborns, items by id, orbs) exists for both servers. The format and every metric
+are described in the module documentation of `src/mobs.rs`. The comparison prints every
+number as a note; a run exits with 1 when a test fails:
+
+| Category | Test |
+|---|---|
+| `mobs.mean` | scalar metrics (survivors, per-run mean displacement, walked distance and time to target, arrived share, drops, newborns, hurt events and damage, a watched block broken): the means over the runs within 3 pooled standard deviations plus the metric's floor |
+| `mobs.distribution` | pooled per-mob distributions: Kolmogorov-Smirnov distance within `1.95 sqrt((n + m) / (n m)) + ks_floor` (at least 5 values per side); heat maps (shares per cell): total variation distance of the mean maps within `heat_tv` |
+| `mobs.tps` | Plank's game ticks per second may not be below Paper's by more than 3 pooled standard deviations plus `tps_floor` (one-sided) |
+
+Shipped scenarios (`scenarios/mobs/`), each ten runs per server, with their floors in the file:
+
+| Scenario | Setup | Compared |
+|---|---|---|
+| `pasture` (300 s) | cows, cows in love and hens (staggered egg timers) in a fenced 20 x 20 field, a creative observer outside | heat maps of cows and of a hen group, displacement and travel, survivors, newborn cows and orbs from breeding, egg units |
+| `siege` (180 s) | zombies, husks (can break doors) and bow skeletons around a plank room with a door holding a survival player, hard, night, `mob_griefing`; sunrise at 90 s | survivors at 90 s and at the end (burn deaths), door broken, hurt events and damage, drops, arrival at the door |
+| `maze` (120 s) | a generated 9 x 9 maze of closed fence gates (1.5 blocks tall: not jumpable, but the player is seen over them), eight zombies in one corner, an immune survival player in the centre | arrived share (one minus it is the stuck rate), time to target, displacement and travel, heat map |
+| `herd` (120 s) | 40 cows, 30 chickens and 20 armadillos near an immune survival player, 30 cows 70 blocks away (beyond the activation range); the player jumps into the armadillos at 20 s and out at 60 s | `perf.tps`, displacement and travel of near and far cows, armadillo `state` values (roll-up rate), survivors |
+
+Floors and limits (defaults; every scenario file may override them with the keys of the same
+name): `count_floor` 2 mobs or items, `disp_floor` 2 blocks, `travel_floor` 8 blocks,
+`time_floor` 5 s, `share_floor` 0.15, `ks_floor` 0.10, `heat_tv` 0.30, `tps_floor` 2 ticks per
+second, `damage_floor` 4 health points. The report folder also holds `metrics.txt`, the
+derived metrics of every run. With fewer than three runs the standard deviations are
+unreliable and only the floors judge.
+
 ### `paper-cleanup`
 
 ```sh

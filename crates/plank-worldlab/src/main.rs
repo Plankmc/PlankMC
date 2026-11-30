@@ -10,6 +10,7 @@
 //! worldlab edits [--view-distance V] [--no-write-trusted] [--compare-radius N] [--out DIR]
 //! worldlab ticks --scenario FILE [--view-distance V] [--steps N] [--out DIR]
 //! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
+//! worldlab mobs --scenario FILE [--view-distance V] [--runs N] [--seconds S] [--out DIR]
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -30,6 +31,7 @@ use clap::{Args, Parser, Subcommand};
 use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::entities::{self, EntitiesOptions, EntityScenario};
 use plank_worldlab::known::KnownDifferences;
+use plank_worldlab::mobs::{self, MobScenario, MobsOptions};
 use plank_worldlab::model::ChunkCoord;
 use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
 use plank_worldlab::report::{self, RunReport};
@@ -77,6 +79,8 @@ enum Command {
     /// Run an entity scenario (falling blocks, TNT craters, or players at real time) on Paper
     /// and Plank and compare the saved worlds, entity chunks included (M10).
     Entities(EntitiesArgs),
+    /// Run a mob scenario on both servers and compare it statistically (M11a).
+    Mobs(MobsArgs),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
 }
@@ -409,6 +413,27 @@ struct TicksArgs {
 }
 
 #[derive(Debug, Args)]
+struct MobsArgs {
+    /// The scenario file (format: the module documentation of `mobs.rs`).
+    #[arg(long)]
+    scenario: PathBuf,
+    /// View and simulation distance of both servers.
+    #[arg(long, default_value_t = 6)]
+    view_distance: u8,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Runs per server instead of the scenario's `runs`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(mobs::MAX_RUNS)))]
+    runs: Option<u32>,
+    /// Game seconds per run instead of the scenario's `seconds`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(mobs::MAX_SECONDS)))]
+    seconds: Option<u32>,
+    /// Output directory: the report and `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct EntitiesArgs {
     /// The scenario file (format: `crates/plank-worldlab/README.md`, "entities").
     #[arg(long)]
@@ -661,6 +686,21 @@ fn run_entities(args: EntitiesArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
+    let scenario = MobScenario::load(&args.scenario)?;
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = MobsOptions {
+        scenario,
+        view_distance: args.view_distance,
+        diff: args.diff.options(),
+        runs: args.runs,
+        seconds: args.seconds,
+        out_dir: out.clone(),
+    };
+    let report = mobs::run_mobs(&options, &args.diff.known())?;
+    finish(&report, &out)
+}
+
 fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
     let removed = paper::cleanup(args.force)?;
     if removed.is_empty() {
@@ -681,6 +721,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::Edits(args) => run_edits(args),
         Command::Ticks(args) => run_ticks(args),
         Command::Entities(args) => run_entities(args),
+        Command::Mobs(args) => run_mobs(args),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
 }

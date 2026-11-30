@@ -25,6 +25,9 @@
 //! * **Entities (M10):** [`entities`] runs an entity scenario (falling blocks, TNT craters, or
 //!   players at real time) on both servers and compares the saved worlds with their entity
 //!   chunks, crater statistics, or the players' health and food.
+//! * **Mobs (M11a):** [`mobs`] runs a mob scenario (`pasture`, `siege`, `maze`, `herd`) ten times
+//!   on both servers and compares displacement, time to target, survival, drops and heat maps
+//!   as distributions.
 //!
 //! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
 //! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
@@ -83,6 +86,7 @@ pub mod edits;
 pub mod entities;
 pub mod interrupt;
 pub mod known;
+pub mod mobs;
 pub mod model;
 pub mod net;
 pub mod paper;
