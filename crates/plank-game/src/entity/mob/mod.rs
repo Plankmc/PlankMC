@@ -157,6 +157,12 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
     Some(removed)
 }
 
+/// The `minecraft:invisibility` effect id (looked up once).
+fn invisibility_id() -> Option<u16> {
+    static ID: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| plank_data::effects::mob_effect_id("minecraft:invisibility"))
+}
+
 /// The AI's snapshot of the stored mob `entity` (design §3.1); `None` for another kind.
 pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -164,10 +170,8 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
     };
     let base = &entity.base;
     let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
-    static INVISIBILITY: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
-    let invisible = INVISIBILITY
-        .get_or_init(|| plank_data::effects::mob_effect_id("minecraft:invisibility"))
-        .is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
+    let invisible =
+        invisibility_id().is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
     Some(LivingFacts {
         entity: EntityRef::Stored(base.id),
         type_id: base.type_id,
@@ -425,10 +429,10 @@ impl MobCtx<'_> {
         pred: &mut dyn FnMut(&LivingFacts) -> bool,
     ) -> Vec<LivingFacts> {
         let mut out = Vec::new();
-        self.world.context_ref().entities.query_each_of(
-            aabb,
-            |type_id, is_player| of(type_id, is_player),
-            |entry, record| {
+        self.world
+            .context_ref()
+            .entities
+            .query_each_of(aabb, of, |entry, record| {
                 let facts = match (entry, record) {
                     (IndexEntry::Entity(_), Some(entity)) => mob_facts(entity),
                     (IndexEntry::Player(id), _) => self.living(EntityRef::Player(id)),
@@ -439,8 +443,7 @@ impl MobCtx<'_> {
                 {
                     out.push(facts);
                 }
-            },
-        );
+            });
         out
     }
 

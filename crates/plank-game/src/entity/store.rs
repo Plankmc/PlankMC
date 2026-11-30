@@ -89,10 +89,10 @@ impl EntityStore {
             entity.base.pos,
             (entity.base.type_id, false),
         );
-        if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
-            if self.ticking.insert(id) {
-                self.tick_list.push(id);
-            }
+        if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking)
+            && self.ticking.insert(id)
+        {
+            self.tick_list.push(id);
         }
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.add_navigating(id);

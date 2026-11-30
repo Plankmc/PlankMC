@@ -213,11 +213,7 @@ impl TravelInput {
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
-        static LEATHER_BOOTS: std::sync::OnceLock<Option<plank_items::ItemId>> =
-            std::sync::OnceLock::new();
-        input.walks_on_powder_snow = LEATHER_BOOTS
-            .get_or_init(|| plank_items::ItemId::from_name("minecraft:leather_boots"))
-            .is_some_and(|boots| feet.item() == boots);
+        input.walks_on_powder_snow = leather_boots().is_some_and(|boots| feet.item() == boots);
         let baby = mob.mob.ageable.is_some_and(|a| a.age < 0);
         let eyes = u16::try_from(base.type_id)
             .ok()
@@ -229,6 +225,12 @@ impl TravelInput {
         }
         input
     }
+}
+
+/// The `minecraft:leather_boots` item (looked up once).
+fn leather_boots() -> Option<plank_items::ItemId> {
+    static ID: std::sync::OnceLock<Option<plank_items::ItemId>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| plank_items::ItemId::from_name("minecraft:leather_boots"))
 }
 
 /// The body [`travel`] moves: live for mobs, fixed for players.

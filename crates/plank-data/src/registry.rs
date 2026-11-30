@@ -4,6 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// A registry's entries sorted by name, with their ids ([`Registry::id_of`]).
+type SortedEntries = [(&'static str, u32)];
+
 /// Registries up to this size are searched linearly by [`Registry::id_of`].
 const LINEAR_LOOKUP: usize = 32;
 
@@ -29,7 +32,7 @@ impl Registry {
         thread_local! {
             /// Per entry list (by address: the lists are `'static`), its entries sorted by
             /// name with their ids, built on first use (sound events alone are thousands).
-            static SORTED: RefCell<HashMap<(usize, usize), Rc<[(&'static str, u32)]>>> =
+            static SORTED: RefCell<HashMap<(usize, usize), Rc<SortedEntries>>> =
                 RefCell::default();
         }
         let key = (self.entries.as_ptr() as usize, self.entries.len());

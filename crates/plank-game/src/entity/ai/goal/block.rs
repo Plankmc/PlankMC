@@ -115,9 +115,11 @@ impl RemoveBlockGoal {
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
                         // Both tests are pure: the cheaper block test goes first.
-                        let valid = match states.as_ref().and_then(|states| states.at(pos)) {
-                            Some(state) => {
-                                state.is_some_and(|state| self.is_block(state))
+                        let valid = match states.as_ref().and_then(|states| states.raw(pos)) {
+                            // Buffered: an unloaded position or another block fails at once.
+                            Some(raw) => {
+                                raw != UNLOADED
+                                    && u16::try_from(raw).is_ok_and(|state| self.is_block(state))
                                     && self.is_valid_target(mob, pos)
                             }
                             None => self.is_valid_target(mob, pos),
@@ -401,14 +403,10 @@ impl SearchStates {
             .then(|| (y * self.side + z) * self.side + x)
     }
 
-    /// `state_if_loaded` at `pos`; `None` outside the volume.
-    fn at(&self, pos: BlockPos) -> Option<Option<u16>> {
-        let state = self.states[self.index(pos)?];
-        Some(if state == UNLOADED {
-            None
-        } else {
-            u16::try_from(state).ok()
-        })
+    /// The buffered state at `pos` (`UNLOADED` in an unloaded chunk); `None` outside the
+    /// volume.
+    fn raw(&self, pos: BlockPos) -> Option<u32> {
+        Some(self.states[self.index(pos)?])
     }
 }
 
