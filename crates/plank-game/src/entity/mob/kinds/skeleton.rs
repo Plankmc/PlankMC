@@ -21,7 +21,7 @@
 //! **The shot** ([`perform_ranged_attack`]): [`crate::entity::projectile::mob_shot`].
 //!
 //! The living flags' synched value (bit 0 using an item, bit 1 the off hand: the bow's draw
-//! pose) follows the use state at the end of the species step ([`sync_living_flags`]).
+//! pose) follows the use state at the end of the species step (`sync_living_flags`).
 
 use plank_items::ItemId;
 use plank_items::components::equippable::EquipmentSlot;

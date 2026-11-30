@@ -21,9 +21,10 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0014](0014-items-and-game-domain.md) | Items and the game domain | Accepted |
 | [0015](0015-block-interaction.md) | Block interaction | Accepted, amended by 0017, 0018 and 0022 |
 | [0016](0016-light-engine.md) | Light engine | Accepted |
-| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019, 0020 and 0022 |
+| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019, 0020, 0022 and 0023 |
 | [0018](0018-fluids-redstone-and-live-block-entities.md) | Fluids, redstone and live block entities | Accepted, amended by 0019 |
 | [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
-| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 |
+| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 and 0023 |
 | [0021](0021-projectiles-and-the-player-port.md) | Projectiles and the player port | Accepted |
 | [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted |
+| [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted |

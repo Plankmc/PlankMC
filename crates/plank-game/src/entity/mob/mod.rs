@@ -19,6 +19,7 @@ pub mod attack;
 pub mod breeding;
 pub mod convert;
 pub mod death;
+pub mod despawn;
 pub mod drops;
 pub mod equipment;
 pub mod kinds;

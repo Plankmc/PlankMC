@@ -25,7 +25,7 @@
 //! # The kinds
 //!
 //! * Snowballs and eggs (B20): entity event 3, then the discard. Before that an egg hatches
-//!   ([`egg_hatch`], M11a design §5 CC): it draws `nextInt(8)` (hatching on 0) and always
+//!   (`egg_hatch`, M11a design §5 CC): it draws `nextInt(8)` (hatching on 0) and always
 //!   `nextInt(32)` (four chicks on 0, else one; none when not hatching); a player's egg asks
 //!   Paper's `player.egg_throw` hook, which may change the hatching, the count and the type.
 //!   Each chick is created (its constructor draws), made a baby, placed at the egg with the

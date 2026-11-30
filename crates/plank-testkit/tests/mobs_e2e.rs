@@ -4,6 +4,8 @@
 //!   memories, and they keep running afterwards;
 //! * `/summon` with NBT writes the fields the compound names and reads them back from disk;
 //! * a spawn egg used on a block spawns its mob there and is consumed in survival.
+//! * summoned mobs near a player keep wandering past their first 300 ticks (`checkDespawn`'s
+//!   `noActionTime` reset).
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --test inprocess -E 'test(/^mobs_e2e::/)'
@@ -336,4 +338,79 @@ async fn spawned(script: &mut TickScript<'_>) -> Result<bool> {
     Ok(saved
         .iter()
         .any(|e| e.string("id") == Some("minecraft:cow")))
+}
+
+/// How many of `count` mobs of `kind` summoned around the origin, a dozen blocks from the
+/// player (inside every activation range), moved more than a block in 600 ticks at `time`
+/// after 300 ticks of settling, and their mean horizontal displacement.
+fn stroll(kind: &str, count: u32, time: &str) -> (u32, f64) {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let out = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode creative Alpha",
+                    "tp Alpha 0.5 -60 12.5 0 0",
+                    &format!("time set {time}"),
+                ])
+                .await?;
+            for i in 0..count {
+                let x = f64::from(i % 4) * 2.0 - 2.5;
+                let z = f64::from(i / 4) * 2.0 - 0.5;
+                script
+                    .summon(
+                        &format!("{kind} {i}"),
+                        kind,
+                        [x, -60.0, z],
+                        &format!("{{Tags:[\"m{i}\"],PersistenceRequired:1b}}"),
+                    )
+                    .await?;
+            }
+            let mut wide = Vec::new();
+            for x in -2..=1 {
+                for z in -2..=1 {
+                    wide.push(ChunkPos::new(x, z));
+                }
+            }
+            // Past the activation range's 200-tick first-tick immunity and 100 idle ticks.
+            script.run_ticks("settle", 300).await?;
+            let before = script.saved_entity_list(&wide).await?;
+            script.run_ticks("stroll", 600).await?;
+            let after = script.saved_entity_list(&wide).await?;
+            let mut moved = 0;
+            let mut total = 0.0;
+            for i in 0..count {
+                let tag = format!("m{i}");
+                let a = pos(find(&before, &tag)?)?;
+                let b = pos(find(&after, &tag)?)?;
+                let d = (b[0] - a[0]).hypot(b[2] - a[2]);
+                total += d;
+                if d > 1.0 {
+                    moved += 1;
+                }
+            }
+            let mean = total / f64::from(count);
+            println!("{kind}: {moved} of {count} moved more than a block, mean {mean:.2}");
+            script.finish().await?;
+            Ok::<_, anyhow::Error>((moved, mean))
+        })
+        .unwrap();
+    drop(server.stop());
+    out
+}
+
+/// Summoned mobs keep walking on the real server path, not only in plank-game's in-memory
+/// replay: zombies and husks summoned a dozen blocks from the player still stroll after their
+/// first 300 ticks, as on Paper. The world lab's mob scenarios saw them stop: with no
+/// `checkDespawn`, `noActionTime` passed 100 and the stroll goals never started again.
+#[test]
+fn summoned_mobs_keep_strolling() {
+    for kind in ["zombie", "husk"] {
+        let (moved, mean) = stroll(kind, 8, "18000");
+        assert!(
+            moved >= 3,
+            "only {moved} of 8 {kind}s moved more than a block in 600 ticks (mean {mean:.2})"
+        );
+    }
 }
