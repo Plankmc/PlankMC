@@ -177,7 +177,12 @@ pub fn sync_data(entity: &mut Entity) {
         let flags = u8::from(mob.mob.no_ai)
             | u8::from(mob.mob.left_handed) << 1
             | u8::from(mob.mob.aggressive) << 2;
-        data.set(slot, DataValue::Byte(flags));
+        // 0 is the definition's value: left unset, as vanilla sends only changed values.
+        if flags == 0 {
+            data.reset(slot);
+        } else {
+            data.set(slot, DataValue::Byte(flags));
+        }
     }
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
         data.set(slot, DataValue::Boolean(mob.is_baby()));
