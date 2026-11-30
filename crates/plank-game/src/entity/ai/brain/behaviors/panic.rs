@@ -83,8 +83,10 @@ impl AnimalPanic {
         hurt || memories.has(MemoryId::IsPanicking)
     }
 
-    /// `start`: sets `IS_PANICKING`, forgets the walk target and stops the navigation.
+    /// `start`: sets `IS_PANICKING`, forgets the walk target and stops the navigation. The
+    /// armadillo's `ArmadilloPanic` rolls out first.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        crate::entity::mob::kinds::armadillo::roll_out(cx.mob);
         memories.set(MemoryId::IsPanicking, MemoryValue::Bool(true));
         memories.erase(MemoryId::WalkTarget);
         cx.nav.stop();

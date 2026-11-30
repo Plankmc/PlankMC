@@ -395,8 +395,8 @@ fn the_mob(entity: &Entity) -> &Mob {
 }
 
 /// D5: the constructor draws from `E` in order: the UUID, the yaw (`nextFloat × 2π`, also the
-/// head yaw), then the species timer (chicken `eggTime`, armadillo `scuteTime`); nothing from
-/// `L`. A cow draws only the UUID and the yaw.
+/// head yaw), the armadillo's sensor delays, then the species timer (chicken `eggTime`,
+/// armadillo `scuteTime`); nothing from `L`. A cow draws only the UUID and the yaw.
 #[test]
 fn constructor_draw_order() {
     for (path, timer) in [("chicken", true), ("armadillo", true), ("cow", false)] {
@@ -409,6 +409,12 @@ fn constructor_draw_order() {
         assert_eq!(entity.base.yaw.to_bits(), yaw.to_bits(), "{path}");
         let mob = the_mob(&entity);
         assert_eq!(mob.mob.body.head_yaw.to_bits(), yaw.to_bits());
+        if path == "armadillo" {
+            // The brain's five sensor delays, in list order (design D5).
+            for rate in [20, 20, 20, 20, 5] {
+                mirror.next_int(rate);
+            }
+        }
         if timer {
             let time = mirror.next_int(6000) + 6000;
             let drawn = match &mob.species {

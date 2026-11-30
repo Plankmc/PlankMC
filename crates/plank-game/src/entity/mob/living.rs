@@ -248,6 +248,8 @@ pub fn hurt_stored(
     {
         mob.mob.body.no_action_time = 0;
     }
+    // `Armadillo.hurtServer`: a scared armadillo takes `(amount - 1) / 2`.
+    let amount = super::kinds::armadillo::scared_damage(mob, amount);
     let Some((outcome, events)) = run_living(world, id, |state, ctx| {
         crate::living::damage::hurt(state, ctx, source, amount)
     }) else {
@@ -443,6 +445,10 @@ fn sound_id(name: &str) -> Option<u32> {
 /// ([`super::kinds::sounds`]), else the type's probed sounds, else `LivingEntity`'s defaults
 /// (no ambient sound, the generic hurt and death sounds).
 pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
+    // A scared armadillo has no ambient sound (no fallback either).
+    if kind == SoundKind::Ambient && super::kinds::armadillo::mutes_ambient(mob) {
+        return None;
+    }
     let set = super::kinds::sounds(mob, type_id);
     let own = match kind {
         SoundKind::Ambient => set.ambient,

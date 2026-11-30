@@ -275,7 +275,7 @@ fn snowball_egg_event_3_then_remove() {
 }
 
 /// B20 (Paper): an egg's hit draws `nextInt(8)` and always `nextInt(32)` from the entity
-/// random, and spawns nothing.
+/// random; this seed does not hatch, so nothing spawns.
 #[test]
 fn egg_draws_both_rolls() {
     let mut world = new_world();
@@ -302,6 +302,97 @@ fn egg_draws_both_rolls() {
             .iter()
             .any(|e| matches!(e, EntityEvent::Spawned { .. }))
     );
+}
+
+/// M11a CC: a hatching egg (`nextInt(8) == 0`) asks the thrower's `player.egg_throw` hook,
+/// then adds one chick (four when `nextInt(32) == 0`): babies of the egg's variant at the
+/// egg, spawn reason `EGG`, all before entity event 3. A hook may stop the hatching.
+#[test]
+fn egg_hatches_chicks() {
+    use crate::entity::mob::species::Species;
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, Call as HookCall, RecordingHooks};
+
+    let seed_for = |four: bool| {
+        (0_i64..10_000_000)
+            .map(|k| k * 7919 + 13)
+            .find(|&seed| {
+                let mut r = JavaRandom::new(seed);
+                r.next_int(8) == 0 && (r.next_int(32) == 0) == four
+            })
+            .unwrap()
+    };
+    for (four, count, stopped) in [(false, 1, false), (true, 4, false), (false, 0, true)] {
+        let mut world = new_world();
+        floor(&mut world, 63);
+        add_player(&mut world, 5, v(3.5, 64.0, 3.5));
+        let hooks = Arc::new(RecordingHooks::new());
+        world.context().hooks = hooks.clone();
+        if stopped {
+            hooks.answer(
+                HookId::EggThrow,
+                Answer::Hatch(crate::hooks::HatchChange {
+                    hatching: false,
+                    count: 4,
+                    entity_type: "minecraft:chicken",
+                }),
+            );
+        }
+        let id = throw(
+            &mut world,
+            "minecraft:egg",
+            v(0.5, 64.5, 0.5),
+            v(0.0, -0.5, 0.0),
+            Some(5),
+        );
+        if let ProjectileKind::Egg(thrown) = &mut get_mut(&mut world, id).unwrap().kind {
+            thrown.stack = stack("minecraft:brown_egg");
+        }
+        world.context().entity_random = JavaRandom::new(seed_for(four));
+        let mut port = recording(&world);
+        let (events, _) = run_until_gone(&mut world, &mut port, id, 10);
+        let chicks: Vec<&Entity> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Mob(_)))
+            .collect();
+        assert_eq!(chicks.len(), count, "four: {four}, stopped: {stopped}");
+        for chick in &chicks {
+            let EntityKind::Mob(mob) = &chick.kind else {
+                unreachable!()
+            };
+            assert!(mob.is_baby());
+            assert!(matches!(&mob.species, Species::Chicken(c) if c.variant == "minecraft:warm"));
+            assert!(
+                (chick.base.pos.y - 64.0).abs() < 1e-3,
+                "{:?}",
+                chick.base.pos
+            );
+            assert_eq!(chick.base.width, 0.3);
+        }
+        let throws: Vec<_> = hooks
+            .calls_of(HookId::EggThrow)
+            .into_iter()
+            .filter_map(|call| match call {
+                HookCall::EggThrow(_, event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(throws.len(), 1);
+        assert!(throws[0].hatching);
+        assert_eq!(throws[0].count, if four { 4 } else { 1 });
+        assert_eq!(throws[0].player.entity_id, 5);
+        assert_eq!(hooks.calls_of(HookId::EntitySpawn).len(), count);
+        if count > 0 {
+            let spawned = index_of(&events, |e| matches!(e, EntityEvent::Spawned { .. }));
+            let broke = index_of(
+                &events,
+                |e| matches!(e, EntityEvent::EntityEvent { id: i, event: 3 } if *i == id),
+            );
+            assert!(spawned < broke);
+        }
+    }
 }
 
 // =============================================================================================

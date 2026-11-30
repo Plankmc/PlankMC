@@ -24,9 +24,15 @@
 //!
 //! # The kinds
 //!
-//! * Snowballs and eggs (B20): entity event 3, then the discard. An egg draws `nextInt(8)`
-//!   and always `nextInt(32)` (Paper's egg-throw event reads both) and hatches nothing
-//!   (chicks are M11).
+//! * Snowballs and eggs (B20): entity event 3, then the discard. Before that an egg hatches
+//!   ([`egg_hatch`], M11a design §5 CC): it draws `nextInt(8)` (hatching on 0) and always
+//!   `nextInt(32)` (four chicks on 0, else one; none when not hatching); a player's egg asks
+//!   Paper's `player.egg_throw` hook, which may change the hatching, the count and the type.
+//!   Each chick is created (its constructor draws), made a baby, placed at the egg with the
+//!   egg's yaw and pitch 0, given the egg's chicken variant (`egg` temperate, `brown_egg`
+//!   warm, `blue_egg` cold), moved out of blocks (`fudgePositionAfterSizeChange` from a zero
+//!   size: the first chick that does not fit ends the hatching) and added with spawn reason
+//!   `EGG` (the `entity.spawn` hook). Paper's `ThrownEggHatchEvent` has no hook.
 //! * Experience bottles (B23): `3 + nextInt(5) + nextInt(5)` experience, level event 2002
 //!   (data −13083194) and 1053 (unless silent), the discard, then the orbs
 //!   ([`crate::entity::orb::award_with_direction`]: along the hit face's normal, or against the
@@ -49,6 +55,7 @@ use crate::entity::events::EntityEvent;
 use crate::entity::physics::{fluid, inside};
 use crate::entity::players::{HitKnockback, PlayerHit, PlayerPort};
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::hooks::{EggThrow, PlayerRef, SpawnReason};
 use crate::interaction::clip::view_vector;
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
@@ -82,14 +89,135 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     match kind {
         Thrown::Snowball => break_and_discard(world, id),
         Thrown::Egg => {
-            // Paper draws both rolls; nothing hatches before M11.
-            let random = &mut world.context().entity_random;
-            let _hatching = random.next_int(8) == 0;
-            let _four = random.next_int(32) == 0;
+            egg_hatch(world, players, id);
             break_and_discard(world, id);
         }
         Thrown::Bottle => bottle_hit(world, id, &hit),
     }
+}
+
+/// `ThrownEgg.onHit`'s hatching for egg `id` (see the module documentation).
+fn egg_hatch(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let random = &mut world.context().entity_random;
+    let mut hatching = random.next_int(8) == 0;
+    let mut count = if random.next_int(32) == 0 { 4 } else { 1 };
+    if !hatching {
+        count = 0;
+    }
+    let Some(egg) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let (pos, yaw) = (egg.base.pos, egg.base.yaw);
+    let variant = match &egg.kind {
+        EntityKind::Projectile(projectile) => match &projectile.kind {
+            ProjectileKind::Egg(thrown) => {
+                crate::entity::mob::kinds::chicken::variant_of_egg(thrown.stack.item())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut entity_type = "minecraft:chicken";
+    if let Some(EntityRef::Player(player)) = owner(world.as_dyn(), players, id) {
+        let event = EggThrow {
+            player: PlayerRef {
+                entity_id: player,
+                uuid: players.living(player).map_or(0, |living| living.uuid),
+            },
+            egg: id,
+            hatching,
+            count,
+            entity_type,
+        };
+        let context = world.context_ref();
+        let decision = context
+            .hooks
+            .ask(|hooks| hooks.egg_throw(context.hook_scope(), &event));
+        if let Some(change) = decision.modification() {
+            hatching = change.hatching;
+            count = if hatching { change.count } else { 0 };
+            entity_type = change.entity_type;
+        }
+    }
+    let Some(type_id) = crate::entity::types::type_id(entity_type).filter(|&type_id| {
+        crate::entity::types::info(type_id)
+            .is_some_and(|info| info.category != plank_data::entities::MobCategory::Misc)
+    }) else {
+        return;
+    };
+    for _ in 0..count {
+        let mut chick = crate::entity::mob::spawn::create(world, type_id, pos);
+        if let EntityKind::Mob(mob) = &mut chick.kind
+            && let Some(zombie) = mob.species.zombie_mut()
+        {
+            zombie.baby = true;
+        }
+        crate::entity::mob::breeding::set_age_of(
+            &mut chick,
+            crate::entity::mob::breeding::BABY_START_AGE,
+        );
+        if let EntityKind::Mob(mob) = &mut chick.kind {
+            if let (Some(variant), crate::entity::mob::species::Species::Chicken(data)) =
+                (variant, &mut mob.species)
+            {
+                data.variant = variant;
+            }
+            let (width, height, _) =
+                crate::entity::mob::dimensions(type_id, &mob.species, mob.is_baby());
+            chick.base.width = width;
+            chick.base.height = height;
+        }
+        crate::entity::mob::spawn::sync_data(&mut chick);
+        chick.base.pos = pos;
+        chick.base.old_pos = pos;
+        chick.base.yaw = yaw;
+        chick.base.old_yaw = yaw;
+        chick.base.pitch = 0.0;
+        if !fudge_from_zero_size(world.as_dyn(), &mut chick) {
+            break;
+        }
+        crate::entity::mob::spawn::add_mob(world, chick, SpawnReason::Egg);
+    }
+}
+
+/// `fudgePositionAfterSizeChange(ZERO_SIZED_DIMENSIONS)`: moves `entity` to the free position
+/// nearest its feet within its own size; failing that (a box with width and height), the free
+/// position at its feet' height within its width with a flat box. Whether one was found.
+fn fudge_from_zero_size(world: &dyn BlockWorld, entity: &mut crate::entity::Entity) -> bool {
+    use crate::entity::physics::collide::find_free_position;
+    use crate::entity::physics::shapes::CollisionContext;
+    let base = &entity.base;
+    let (width, height) = (f64::from(base.width), f64::from(base.height));
+    let centre = base.pos;
+    let width_delta = f64::from(base.width.max(0.0)) + 1.0e-6;
+    let height_delta = f64::from(base.height.max(0.0)) + 1.0e-6;
+    let of_size = |dx: f64, dy: f64| {
+        [
+            centre.x - dx / 2.0,
+            centre.y - dy / 2.0,
+            centre.z - dx / 2.0,
+            centre.x + dx / 2.0,
+            centre.y + dy / 2.0,
+            centre.z + dx / 2.0,
+        ]
+    };
+    let context = CollisionContext::of_entity(EntityRef::Stored(base.id), base, false);
+    let allowed = of_size(width_delta, height_delta);
+    if let Some(free) =
+        find_free_position(world, &context, &allowed, centre, [width, height, width])
+    {
+        entity.base.pos = Vec3::new(free.x, free.y - height / 2.0, free.z);
+        return true;
+    }
+    if width > 0.0 && height > 0.0 {
+        let flat = of_size(width_delta, 1.0e-6);
+        if let Some(free) = find_free_position(world, &context, &flat, centre, [width, 0.0, width])
+        {
+            entity.base.pos = Vec3::new(free.x, free.y + 1.0e-6, free.z);
+            return true;
+        }
+    }
+    false
 }
 
 /// The kinds this module ticks.

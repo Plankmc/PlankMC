@@ -187,6 +187,16 @@ pub fn sync_data(entity: &mut Entity) {
     {
         data.set(slot, DataValue::Boolean(ageable.age_locked));
     }
+    // The species' synched values (CC): farm animal variants, the armadillo's state.
+    match &mob.species {
+        Species::Cow(_) | Species::Chicken(_) => {
+            super::kinds::cow::sync_variants(type_id, &mob.species, data);
+        }
+        Species::Armadillo(armadillo) => {
+            super::kinds::armadillo::sync_state(type_id, armadillo.state, data);
+        }
+        _ => {}
+    }
 }
 
 /// `finalizeSpawn` of `entity` for `reason` in `group` (every species' rolls, see the module
