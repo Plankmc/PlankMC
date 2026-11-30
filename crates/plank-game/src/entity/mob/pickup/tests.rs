@@ -1,0 +1,230 @@
+//! ZS's pickup suite (M2.3).
+
+use std::sync::Arc;
+
+use plank_items::{ItemId, ItemStack};
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::mob::Mob;
+use crate::entity::players::NoPlayers;
+use crate::hooks::HookId;
+use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
+
+const AT: Vec3 = Vec3::new(0.5, 64.0, 0.5);
+
+fn mob(world: &MemoryWorld, id: i32) -> &Mob {
+    match &world.context_ref().entities.get(id).expect("the mob").kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut Mob {
+    match &mut world.context().entities.get_mut(id).expect("the mob").kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+fn item(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
+}
+
+fn drop_item(world: &mut MemoryWorld, stack: ItemStack, at: Vec3) -> i32 {
+    let spec = SpawnSpec {
+        pos: [at.x, at.y, at.z],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let id = world.context().entity_ids.next();
+    crate::entity::add_fresh_entity(world, item::new_entity(id, 1, stack, &spec, 0.0))
+}
+
+fn looter(world: &mut MemoryWorld, name: &str) -> i32 {
+    let id = world.add_mob(name, AT);
+    mob_mut(world, id).mob.can_pick_up_loot = true;
+    id
+}
+
+fn run(world: &mut MemoryWorld, id: i32) {
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    tick(&mut cx);
+}
+
+/// A zombie picks up a sword next to it: the main hand, a guaranteed drop, persistence, the
+/// take animation, the item gone.
+#[test]
+fn zombie_picks_up_a_sword() {
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    let sword = drop_item(
+        &mut world,
+        item("minecraft:iron_sword", 1),
+        Vec3::new(1.2, 64.0, 0.5),
+    );
+    run(&mut world, zombie);
+    let record = mob(&world, zombie);
+    assert_eq!(
+        record
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .item()
+            .name(),
+        "minecraft:iron_sword"
+    );
+    assert!(record.mob.drop_chances.get(EquipmentSlot::Mainhand) > 1.0);
+    assert!(record.mob.persistence_required);
+    assert!(world.context_ref().entities.get(sword).is_none());
+    assert!(
+        world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .any(|e| matches!(
+                e,
+                EntityEvent::TakeItem { item, amount: 1, .. } if item == sword
+            ))
+    );
+}
+
+/// No pickup without `CanPickUpLoot`, without `mob_griefing`, or for an unwanted item.
+#[test]
+fn pickup_gates() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    let sword = drop_item(&mut world, item("minecraft:iron_sword", 1), AT);
+    run(&mut world, zombie);
+    assert!(world.context_ref().entities.get(sword).is_some());
+    mob_mut(&mut world, zombie).mob.can_pick_up_loot = true;
+    world.context().rules.mob_griefing = false;
+    run(&mut world, zombie);
+    assert!(world.context_ref().entities.get(sword).is_some());
+    world.context().rules.mob_griefing = true;
+    let ink = drop_item(&mut world, item("minecraft:glow_ink_sac", 1), AT);
+    run(&mut world, zombie);
+    assert!(world.context_ref().entities.get(ink).is_some());
+}
+
+/// Better armour replaces worn armour; worse armour falls back to an empty main hand.
+#[test]
+fn armour_replaces_by_defense() {
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    mob_mut(&mut world, zombie)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Head, item("minecraft:leather_helmet", 1));
+    drop_item(&mut world, item("minecraft:iron_helmet", 1), AT);
+    run(&mut world, zombie);
+    assert_eq!(
+        mob(&world, zombie)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Head)
+            .item()
+            .name(),
+        "minecraft:iron_helmet"
+    );
+    drop_item(&mut world, item("minecraft:leather_helmet", 1), AT);
+    run(&mut world, zombie);
+    let record = mob(&world, zombie);
+    assert_eq!(
+        record.mob.equipment.get(EquipmentSlot::Head).item().name(),
+        "minecraft:iron_helmet"
+    );
+    assert_eq!(
+        record
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .item()
+            .name(),
+        "minecraft:leather_helmet"
+    );
+}
+
+/// A skeleton keeps its bow (preferred weapons) and refuses spears.
+#[test]
+fn skeleton_keeps_its_bow() {
+    let mut world = MemoryWorld::new();
+    let skeleton = looter(&mut world, "minecraft:skeleton");
+    mob_mut(&mut world, skeleton)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, item("minecraft:bow", 1));
+    let sword = drop_item(&mut world, item("minecraft:diamond_sword", 1), AT);
+    let spear = drop_item(&mut world, item("minecraft:iron_spear", 1), AT);
+    run(&mut world, skeleton);
+    assert_eq!(
+        mob(&world, skeleton)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .item()
+            .name(),
+        "minecraft:bow"
+    );
+    assert!(world.context_ref().entities.get(sword).is_some());
+    assert!(world.context_ref().entities.get(spear).is_some());
+}
+
+/// Paper: a cancelled `entity.pickup_item` leaves the item; a stack in the main hand is taken
+/// whole.
+#[test]
+fn pickup_hook_and_stacks() {
+    let mut world = MemoryWorld::new();
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityPickupItem, Answer::Cancel);
+    world.context().hooks = hooks.clone();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    let bread = drop_item(&mut world, item("minecraft:bread", 7), AT);
+    run(&mut world, zombie);
+    assert_eq!(hooks.calls_of(HookId::EntityPickupItem).len(), 1);
+    assert!(world.context_ref().entities.get(bread).is_some());
+    hooks.allow(HookId::EntityPickupItem);
+    run(&mut world, zombie);
+    assert!(world.context_ref().entities.get(bread).is_none());
+    assert_eq!(
+        mob(&world, zombie)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .count(),
+        7
+    );
+}
+
+/// The swapped-out item drops when `max(E.nextFloat() − 0.1, 0)` is below its chance (a
+/// guaranteed drop always), through `entity.drop_item`.
+#[test]
+fn replaced_item_drops() {
+    let mut world = MemoryWorld::new();
+    let hooks = Arc::new(RecordingHooks::new());
+    world.context().hooks = hooks.clone();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    let record = mob_mut(&mut world, zombie);
+    record
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, item("minecraft:wooden_sword", 1));
+    record.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    drop_item(&mut world, item("minecraft:iron_sword", 1), AT);
+    run(&mut world, zombie);
+    assert_eq!(hooks.calls_of(HookId::EntityDropItem).len(), 1);
+    let dropped = world.context_ref().entities.iter().any(|e| {
+        matches!(&e.kind, EntityKind::Item(item) if item.stack().item().name() == "minecraft:wooden_sword")
+    });
+    assert!(dropped);
+}

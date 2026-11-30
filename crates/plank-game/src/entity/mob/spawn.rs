@@ -268,6 +268,25 @@ pub fn finalize_with(
     }
 }
 
+/// `Zombie.handleAttributes(specialMultiplier, reason)` of `entity` alone (a conversion's
+/// post step, M11a design D11): the draws from `E` with the special multiplier at its block;
+/// a leader is healed unless `reason` is a conversion.
+pub fn handle_attributes(world: &mut dyn BlockWorld, entity: &mut Entity, reason: SpawnReason) {
+    let difficulty = DifficultyInstance::at(&*world, entity.base.block_pos());
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    let mut fin = Finalize {
+        world,
+        mob,
+        difficulty,
+        hard: false,
+        reason,
+    };
+    fin.handle_attributes(difficulty.special_multiplier());
+    sync_data(entity);
+}
+
 /// The state of one `finalizeSpawn` call.
 struct Finalize<'a> {
     world: &'a mut dyn BlockWorld,
@@ -802,15 +821,29 @@ pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) 
 }
 
 /// What a mob needs once it is in the store (a spawned one through [`add_mob`], a loaded one
-/// from the application after `add_fresh_entity`): the skeleton's `reassessWeaponGoal`
+/// from the application after `add_fresh_entity`): the equipment's attribute modifiers
+/// ([`super::equipment::apply_attribute_changes`]), the skeleton's `reassessWeaponGoal`
 /// (through [`super::kinds::on_equip`] of the main hand), which `finalizeSpawn` and
-/// `readAdditionalSaveData` run.
+/// `readAdditionalSaveData` run, and a zombie's `setCanBreakDoors` goal and navigation part
+/// ([`super::kinds::zombie::sync_door_goal`]: `finalizeSpawn`, a conversion and
+/// `readAdditionalSaveData` set only the flag).
 pub fn on_added(world: &mut dyn BlockWorld, id: i32) {
-    let ai = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+    // The equipment's attribute modifiers, before the first pairing (vanilla's first tick
+    // runs `detectEquipmentUpdates` before the tracker pairs the mob).
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        super::equipment::apply_attribute_changes(mob);
+    }
+    let mut ai = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
         Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Skeleton(_)) => mob.ai.take(),
+        Some(EntityKind::Mob(mob)) if mob.species.zombie().is_some() => {
+            let mob = &mut **mob;
+            if let Some(ai) = mob.ai.as_deref_mut() {
+                super::kinds::zombie::sync_door_goal(ai, &mut mob.species);
+            }
+            return;
+        }
         _ => return,
     };
-    let mut ai = ai;
     let mut players = NoPlayers;
     let mut cx = MobCtx {
         world,

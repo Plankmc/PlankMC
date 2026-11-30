@@ -769,6 +769,18 @@ projectile counts per zone compared statistically).
 `tests/docker_entities.rs` runs one small case of each; the full runs happen once at milestone
 close with the rest of the world lab.
 
+`worldlab mobs --scenario <file>` (M11a, `crates/plank-worldlab/src/mobs.rs`, scenarios in
+`crates/plank-worldlab/scenarios/mobs/`) compares mob behaviour as distributions: ten runs per
+server of `pasture` (cows and chickens in a fence: heat maps, egg and newborn counts), `siege`
+(zombies, husks and skeletons against a survival player at night: survivors, door breaks, hurt
+counts, burn deaths at sunrise), `maze` (arrival time and stuck rate through a generated maze)
+and `herd` (tick rate, activation range and the armadillo roll-up). Per metric the means must
+agree within three pooled standard deviations plus a floor, distributions within a
+Kolmogorov-Smirnov limit, heat maps within a total variation limit, and Plank's tick rate may
+not be below Paper's by more than a floor; the thresholds are in each scenario file and in the
+README. It runs once at milestone close, sharded by scenario; a smoke version is
+`--runs 1 --seconds 30`.
+
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.
 

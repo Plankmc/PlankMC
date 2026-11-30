@@ -1,24 +1,422 @@
-//! Mob item pickup (M11a design §5 ZS, M2.3): `pickUpItem` with the `entity.pickup_item`
-//! and `entity.drop_item` hooks.
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    clippy::unused_self,
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unnecessary_wraps,
-    clippy::too_many_arguments,
-    clippy::return_self_not_must_use,
-    reason = "SK stub: ZS fills the bodies and drops this allow"
-)]
+//! Mob item pickup (M11a design §5 ZS, M2.3): `Mob.aiStep`'s looting part, `pickUpItem` and
+//! `equipItemIfPossible`, with Paper's `entity.pickup_item` and `entity.drop_item` hooks.
+//!
+//! **The scan** ([`tick`]): a mob that can pick up loot, alive, with `mob_griefing` on, looks at
+//! the items in its box inflated by (1, 0, 1), in query order: alive, not empty, without a
+//! pickup delay, and wanted (zombies refuse glow ink sacs, skeletons spears).
+//!
+//! **The equip** ([`equip_item_if_possible`]): the slot is the item's `equippable` slot (when
+//! the mob may wear it there), else the main hand. A worn slot is replaced by better armour
+//! (armour, then toughness), the main hand by a better weapon (a skeleton prefers
+//! `#skeleton_preferred_weapons`, then attack damage); ties go to more enchantments, then less
+//! damage, then a custom name. Armour that cannot replace falls back to an empty main hand.
+//! Paper asks `entity.pickup_item` when vanilla accepts (a cancel keeps the item on the
+//! ground; forcing a refused pickup is a known gap). The old item drops when
+//! `max(E.nextFloat() − 0.1, 0)` is below its drop chance (a new item at the mob, its draws from
+//! `E`, through `entity.drop_item`); the new one (armour one item, hands the whole stack) is
+//! equipped with a guaranteed drop and the mob becomes persistent. Equipping plays the item's
+//! equip sound (a seeded sound: one `E.nextLong()`) unless the mob is silent or the stack is
+//! the same, and runs the species' `onEquipItem` (the skeleton's weapon goal). The item sends
+//! the take animation, shrinks, and is discarded when empty.
+
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ItemStack};
+use plank_types::Vec3;
 
 use super::MobCtx;
+use crate::entity::events::EntityEvent;
+use crate::entity::index::IndexEntry;
+use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
+use crate::entity::{EntityKind, RemovalReason, remove_entity};
+use crate::hooks::{Decision, EntityDropItem, EntityPickupItem, ItemRef, Observed};
+use crate::menu::slot::equippable;
+use crate::util::uuid::insecure_uuid;
 
-/// The pickup part of `Mob.aiStep` for the mob in `cx`.
-pub fn tick(cx: &mut MobCtx<'_>) {}
+/// The armour slots (`EquipmentSlot.Type.HUMANOID_ARMOR`).
+const fn is_armor(slot: EquipmentSlot) -> bool {
+    matches!(
+        slot,
+        EquipmentSlot::Feet | EquipmentSlot::Legs | EquipmentSlot::Chest | EquipmentSlot::Head
+    )
+}
+
+/// `EquipmentSlot.limit`: one item for the armour, body and saddle slots, five in the off
+/// hand, the whole stack in the main hand.
+fn limit(slot: EquipmentSlot, stack: &mut ItemStack) -> ItemStack {
+    let count = match slot {
+        EquipmentSlot::Mainhand => return std::mem::replace(stack, ItemStack::EMPTY),
+        EquipmentSlot::Offhand => 5,
+        _ => 1,
+    };
+    stack.split(count)
+}
+
+/// Whether `stack` is in item tag `tag`.
+fn item_tagged(stack: &ItemStack, tag: &str) -> bool {
+    plank_data::tags::registry_tag("minecraft:item", tag)
+        .is_some_and(|t| t.contains(u32::from(stack.item().raw())))
+}
+
+/// `wantsToPickUp` (and `canHoldItem`) of a mob of type `type_id`.
+fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
+    match crate::entity::types::type_name(type_id) {
+        Some("minecraft:zombie" | "minecraft:husk") => {
+            stack.item().name() != "minecraft:glow_ink_sac"
+        }
+        Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
+        _ => true,
+    }
+}
+
+/// The pickup part of `Mob.aiStep` for the mob in `cx` (see the module documentation).
+pub fn tick(cx: &mut MobCtx<'_>) {
+    let Some(entity) = cx.entity() else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    if !mob.mob.can_pick_up_loot || !cx.is_alive() || mob.living.dead || !cx.rules().mob_griefing {
+        return;
+    }
+    let type_id = entity.base.type_id;
+    let mut aabb = entity.base.bounding_box();
+    aabb[0] -= 1.0;
+    aabb[2] -= 1.0;
+    aabb[3] += 1.0;
+    aabb[5] += 1.0;
+    let entities = &cx.world.context_ref().entities;
+    let candidates: Vec<i32> = entities
+        .query(&aabb, |_| true)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            IndexEntry::Entity(id) => Some(id),
+            IndexEntry::Player(_) => None,
+        })
+        .filter(|id| {
+            matches!(
+                entities.get(*id).map(|e| &e.kind),
+                Some(EntityKind::Item(_))
+            )
+        })
+        .collect();
+    for id in candidates {
+        let ready = match cx.world.context_ref().entities.get(id) {
+            Some(entity) => match &entity.kind {
+                EntityKind::Item(item) => {
+                    entity.base.is_alive()
+                        && !item.stack().is_empty()
+                        && item.pickup_delay == 0
+                        && wants_to_pick_up(type_id, item.stack())
+                }
+                _ => false,
+            },
+            None => false,
+        };
+        if ready {
+            pick_up_item(cx, id);
+        }
+        if !cx.is_alive() {
+            return;
+        }
+    }
+}
+
+/// `pickUpItem(item)`: equips what it can, then the take animation, the shrink and the
+/// discard of an emptied item.
+fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
+    let Some(stack) = item_stack(cx, item_entity) else {
+        return;
+    };
+    let taken = equip(cx, item_entity, stack.clone());
+    if taken.is_empty() {
+        return;
+    }
+    let collector = cx.id;
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::TakeItem {
+            item: item_entity,
+            collector,
+            amount: taken.count(),
+        });
+    cx.world
+        .context()
+        .observe(|| Observed::ItemPickedUpByEntity {
+            entity: collector,
+            item_entity,
+            item: ItemRef::of(&stack),
+        });
+    let emptied = match cx
+        .world
+        .context()
+        .entities
+        .get_mut(item_entity)
+        .map(|e| &mut e.kind)
+    {
+        Some(EntityKind::Item(item)) => {
+            item.stack_mut().shrink(taken.count());
+            item.stack().is_empty()
+        }
+        _ => false,
+    };
+    if emptied {
+        remove_entity(cx.world, item_entity, RemovalReason::Discarded);
+    }
+}
+
+/// The stack of the item entity `id`.
+fn item_stack(cx: &MobCtx<'_>, id: i32) -> Option<ItemStack> {
+    match &cx.world.context_ref().entities.get(id)?.kind {
+        EntityKind::Item(item) => Some(item.stack().clone()),
+        _ => None,
+    }
+}
 
 /// `equipItemIfPossible` of the item entity `item_entity`: whether the mob took it.
 pub fn equip_item_if_possible(cx: &mut MobCtx<'_>, item_entity: i32) -> bool {
-    false
+    item_stack(cx, item_entity).is_some_and(|stack| !equip(cx, item_entity, stack).is_empty())
 }
+
+/// `getEquipmentSlotForItem`: the `equippable` slot when the mob may use it, else the main
+/// hand (every slot is usable by the reference mobs).
+fn slot_for(stack: &ItemStack) -> EquipmentSlot {
+    equippable(stack).map_or(EquipmentSlot::Mainhand, |e| e.slot)
+}
+
+/// `isEquippableInSlot` for a mob of type `type_id`.
+fn equippable_in(type_id: i32, stack: &ItemStack, slot: EquipmentSlot) -> bool {
+    match equippable(stack) {
+        None => slot == EquipmentSlot::Mainhand,
+        Some(equippable) => {
+            equippable.slot == slot
+                && equippable.allowed_entities.as_ref().is_none_or(|set| {
+                    u32::try_from(type_id).is_ok_and(|id| match set {
+                        plank_items::registry::HolderSet::Direct(_) => set.contains_direct(id),
+                        plank_items::registry::HolderSet::Tag(tag) => {
+                            plank_data::tags::registry_tag("minecraft:entity_type", tag.as_str())
+                                .is_some_and(|t| t.contains(id))
+                        }
+                    })
+                })
+        }
+    }
+}
+
+/// `getApproximateAttributeWith(stack, attribute, slot)`: the mob's base value through the
+/// stack's `attribute_modifiers` for `slot` (`ItemAttributeModifiers.compute`).
+fn approximate(cx: &MobCtx<'_>, stack: &ItemStack, attribute: &str, slot: EquipmentSlot) -> f64 {
+    let attributes = &cx.mob().living.attributes;
+    let base = if attributes.has_attribute(attribute) {
+        attributes.base(attribute)
+    } else {
+        0.0
+    };
+    let mut value = base;
+    if let Some(plank_items::ComponentValue::AttributeModifiers(entries)) =
+        stack.get(ComponentType::ATTRIBUTE_MODIFIERS)
+    {
+        use plank_items::components::attribute::AttributeOperation as Op;
+        for entry in entries.iter() {
+            if entry.attribute.name() != attribute
+                || !crate::attribute::equipment::slot_group_matches(entry.slot, slot)
+            {
+                continue;
+            }
+            value += match entry.operation {
+                Op::AddValue => entry.amount,
+                Op::AddMultipliedBase => entry.amount * base,
+                Op::AddMultipliedTotal => entry.amount * value,
+            };
+        }
+    }
+    value
+}
+
+/// `canReplaceEqualItem`: more enchantments, then less damage, then a custom name.
+fn replaces_equal(new: &ItemStack, current: &ItemStack) -> bool {
+    let (new_count, old_count) = (
+        crate::enchant::item_enchantments(new).len(),
+        crate::enchant::item_enchantments(current).len(),
+    );
+    if new_count != old_count {
+        return new_count > old_count;
+    }
+    if new.damage() != current.damage() {
+        return new.damage() < current.damage();
+    }
+    new.has(ComponentType::CUSTOM_NAME) && !current.has(ComponentType::CUSTOM_NAME)
+}
+
+/// `canReplaceCurrentItem(new, current, slot)`.
+#[allow(clippy::float_cmp, reason = "vanilla compares the doubles exactly")]
+fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: EquipmentSlot) -> bool {
+    use crate::attribute::definitions::names;
+    if current.is_empty() {
+        return true;
+    }
+    if is_armor(slot) {
+        if crate::enchant::prevents_armor_change(current) {
+            return false;
+        }
+        let (new_armor, old_armor) = (
+            approximate(cx, new, names::ARMOR, slot),
+            approximate(cx, current, names::ARMOR, slot),
+        );
+        if new_armor != old_armor {
+            return new_armor > old_armor;
+        }
+        let (new_tough, old_tough) = (
+            approximate(cx, new, names::ARMOR_TOUGHNESS, slot),
+            approximate(cx, current, names::ARMOR_TOUGHNESS, slot),
+        );
+        if new_tough != old_tough {
+            return new_tough > old_tough;
+        }
+        return replaces_equal(new, current);
+    }
+    if slot != EquipmentSlot::Mainhand {
+        return false;
+    }
+    if crate::entity::types::type_name(cx.type_id()) == Some("minecraft:skeleton") {
+        let tag = "minecraft:skeleton_preferred_weapons";
+        match (item_tagged(current, tag), item_tagged(new, tag)) {
+            (true, false) => return false,
+            (false, true) => return true,
+            _ => {}
+        }
+    }
+    let (new_damage, old_damage) = (
+        approximate(cx, new, names::ATTACK_DAMAGE, slot),
+        approximate(cx, current, names::ATTACK_DAMAGE, slot),
+    );
+    if new_damage != old_damage {
+        return new_damage > old_damage;
+    }
+    replaces_equal(new, current)
+}
+
+/// `equipItemIfPossible(stack, item)` (see the module documentation): what was equipped,
+/// empty when nothing was.
+fn equip(cx: &mut MobCtx<'_>, item_entity: i32, mut stack: ItemStack) -> ItemStack {
+    let type_id = cx.type_id();
+    let mut slot = slot_for(&stack);
+    if !equippable_in(type_id, &stack, slot) {
+        return ItemStack::EMPTY;
+    }
+    let mut current = cx.mob().mob.equipment.get(slot).clone();
+    let mut replace = can_replace(cx, &stack, &current, slot);
+    if is_armor(slot) && !replace {
+        slot = EquipmentSlot::Mainhand;
+        current = cx.mob().mob.equipment.get(slot).clone();
+        replace = current.is_empty();
+    }
+    if !replace {
+        return ItemStack::EMPTY;
+    }
+    let me = cx.id;
+    let remaining = 0;
+    let event = EntityPickupItem {
+        entity: me,
+        item_entity,
+        item: ItemRef::of(&stack),
+        remaining,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
+        Decision::Cancel
+    ) {
+        return ItemStack::EMPTY;
+    }
+    let chance = cx.mob().mob.drop_chances.get(slot);
+    if !current.is_empty() && (cx.e().next_float() - 0.1).max(0.0) < chance {
+        drop_at_mob(cx, current.clone());
+    }
+    let equipped = limit(slot, &mut stack);
+    set_item_slot(cx, slot, &current, equipped.clone());
+    let mob = cx.mob_mut();
+    mob.mob.drop_chances.set(slot, 2.0);
+    mob.mob.persistence_required = true;
+    equipped
+}
+
+/// `setItemSlot(slot, stack)` from a pickup: the slot, then `onEquipItem` (the equip sound and
+/// the species' part).
+fn set_item_slot(cx: &mut MobCtx<'_>, slot: EquipmentSlot, old: &ItemStack, stack: ItemStack) {
+    let sound = (!old.is_same_item_same_components(&stack))
+        .then(|| equippable(&stack).filter(|e| e.slot == slot).cloned())
+        .flatten();
+    cx.mob_mut().mob.equipment.set(slot, stack);
+    if let Some(equippable) = sound
+        && !cx.base().silent
+    {
+        let _seed = cx.e().next_long();
+        if let Some(id) = sound_id(&equippable.equip_sound) {
+            cx.sound(id, 1.0, 1.0);
+        }
+    }
+    super::kinds::on_equip(None, cx, slot);
+}
+
+/// The `minecraft:sound_event` id of a sound holder.
+fn sound_id(holder: &plank_items::components::records::SoundHolder) -> Option<u32> {
+    match holder {
+        plank_items::registry::Holder::Reference(sound) => Some(sound.id()),
+        plank_items::registry::Holder::Direct(direct) => {
+            crate::interaction::consume::named_sound(&direct.sound_id.to_string())
+        }
+    }
+}
+
+/// `spawnAtLocation(stack)` outside a death: a new item at the mob (its id, then its UUID, yaw
+/// and motion from `E`) with the default pickup delay, through Paper's `entity.drop_item`
+/// hook (a cancel adds nothing; the draws stay made).
+fn drop_at_mob(cx: &mut MobCtx<'_>, stack: ItemStack) {
+    if stack.is_empty() {
+        return;
+    }
+    let pos: Vec3 = cx.base().pos;
+    let context = cx.world.context();
+    let id = context.entity_ids.next();
+    let random = &mut context.entity_random;
+    let uuid = insecure_uuid(random);
+    let yaw = random.next_float() * 360.0;
+    let motion = item::default_motion(random);
+    let spec = SpawnSpec {
+        pos: [pos.x, pos.y, pos.z],
+        motion,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+    };
+    let me = cx.id;
+    let event = EntityDropItem {
+        entity: me,
+        item_entity: id,
+        item: ItemRef::of(&stack),
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.entity_drop_item(scope, &event)),
+        Decision::Cancel
+    ) {
+        return;
+    }
+    let item = ItemRef::of(&stack);
+    let added =
+        crate::entity::add_fresh_entity(cx.world, item::new_entity(id, uuid, stack, &spec, yaw));
+    cx.world
+        .context()
+        .observe(|| Observed::ItemDroppedByEntity {
+            entity: me,
+            item_entity: added,
+            item,
+        });
+}
+
+#[cfg(test)]
+mod tests;

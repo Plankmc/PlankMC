@@ -1147,6 +1147,7 @@ dependencies = [
  "plank-app",
  "plank-config",
  "plank-data",
+ "plank-game",
  "plank-items",
  "plank-nbt",
  "plank-net",

@@ -20,6 +20,9 @@ pub struct MobState {
     pub equipment: Equipment,
     /// What `detectEquipmentUpdates` last sent (not saved).
     pub last_sent_equipment: Equipment,
+    /// The stacks whose attribute modifiers are applied (`lastArmorItemStacks` /
+    /// `lastHandItemStacks`; not saved: a loaded mob applies its equipment again).
+    pub applied_equipment: Equipment,
     /// The drop chances (0.085 default; above 1 preserved).
     pub drop_chances: DropChances,
     /// `CanPickUpLoot`.
@@ -60,6 +63,7 @@ impl Default for MobState {
             target: None,
             equipment: Equipment::default(),
             last_sent_equipment: Equipment::default(),
+            applied_equipment: Equipment::default(),
             drop_chances: DropChances::default(),
             can_pick_up_loot: false,
             persistence_required: false,
@@ -137,4 +141,7 @@ pub enum AiNote {
     EraseMemory(MemoryId),
     /// A block update the navigation hears.
     BlockUpdated(BlockPos),
+    /// An equipment slot changed (`onEquipItem`'s goal part: the skeleton's
+    /// `reassessWeaponGoal`, ZS).
+    Equipped(plank_items::components::equippable::EquipmentSlot),
 }

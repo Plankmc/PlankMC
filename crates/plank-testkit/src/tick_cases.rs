@@ -217,6 +217,12 @@ pub struct TickSetup {
     /// it starts (M9b design §3 W3, TG: precipitation and temperature need cold biomes).
     /// Ignored with [`TickSetup::world`].
     pub biome: Option<String>,
+    /// Files put into Paper's `/data` before its first start, as `(path, contents)` (a plugin
+    /// jar under `plugins/`, for example). Plank ignores them.
+    pub paper_files: Vec<(String, Vec<u8>)>,
+    /// Extra `server.properties` entries for Paper (for example `pause-when-empty-seconds`,
+    /// which a script without a player must switch off). Plank ignores them.
+    pub paper_properties: Vec<(String, String)>,
 }
 
 impl Default for TickSetup {
@@ -231,11 +237,29 @@ impl Default for TickSetup {
             world: None,
             max_block_ticks: None,
             biome: None,
+            paper_files: Vec::new(),
+            paper_properties: Vec::new(),
         }
     }
 }
 
 impl TickSetup {
+    /// The same setup with this `server.properties` entry for Paper (Plank ignores it).
+    #[must_use]
+    pub fn with_paper_property(mut self, key: &str, value: &str) -> Self {
+        self.paper_properties
+            .push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The same setup with a file written to Paper's `/data/<path>` before its first start
+    /// (Plank ignores it): the seeded-random plugin, for example.
+    #[must_use]
+    pub fn with_paper_file(mut self, path: &str, contents: impl Into<Vec<u8>>) -> Self {
+        self.paper_files.push((path.to_owned(), contents.into()));
+        self
+    }
+
     /// The same setup with these view and simulation distances.
     #[must_use]
     pub fn with_distances(mut self, view_distance: u8, simulation_distance: u8) -> Self {
@@ -390,7 +414,13 @@ impl TickServer {
                     props = props.with_env("GENERATOR_SETTINGS", &flat_generator_settings(biome));
                 }
                 props.simulation_distance = setup.simulation_distance;
+                for (key, value) in &setup.paper_properties {
+                    props = props.with(key, value);
+                }
                 let mut extras = ThrowawayExtras::default().file("ops.json", ops.as_bytes());
+                for (path, contents) in &setup.paper_files {
+                    extras = extras.file(path, contents.clone());
+                }
                 if let Some(cap) = setup.max_block_ticks {
                     extras = extras.file(
                         "config/paper-world-defaults.yml",
