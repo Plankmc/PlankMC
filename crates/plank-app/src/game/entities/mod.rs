@@ -204,6 +204,9 @@ pub(crate) struct ItemStore {
     record_disk: FxHashMap<ChunkPos, Vec<Compound>>,
     /// Chunks that unloaded since the last entity phase: their records leave the store.
     unloaded_chunks: Vec<ChunkPos>,
+    /// The store's records stamp at the last refresh, while `record_disk` is exactly its
+    /// refresh: a refresh with the same stamp would rebuild the same map, so it is skipped.
+    refreshed_at: Option<plank_game::entity::store::RecordsStamp>,
 }
 
 impl ItemStore {
@@ -232,12 +235,14 @@ impl ItemStore {
         self.record_arrivals
             .retain(|record| chunk_of(record) != pos);
         self.record_disk.remove(&pos);
+        self.refreshed_at = None;
         self.unloaded_chunks.push(pos);
     }
 
     /// A record joined the store: its disk form is added to its chunk's until the next refresh,
     /// so a save before it already writes the record.
     pub fn record_added(&mut self, entity: &Entity) {
+        self.refreshed_at = None;
         if let Some(compound) = disk_form(entity) {
             self.record_disk
                 .entry(chunk_of(entity))
@@ -248,7 +253,14 @@ impl ItemStore {
 
     /// Refreshes the disk form of the entity store's records by chunk (M10 D9): every record
     /// a codec can save, in entity id order.
+    /// Skipped while the store's records are unchanged since the last refresh (the
+    /// rebuild would be identical): the game loop refreshes after every player's tick.
     pub fn refresh_records(&mut self, store: &EntityStore) {
+        let stamp = store.records_stamp();
+        if self.refreshed_at == Some(stamp) {
+            return;
+        }
+        self.refreshed_at = Some(stamp);
         self.record_disk.clear();
         for entity in store.iter() {
             if let Some(compound) = disk_form(entity) {

@@ -68,6 +68,28 @@ pub struct EntityStore {
     /// The mobs with a navigation (`ServerLevel.navigatingMobs`, M11a design §2), in insertion
     /// order (vanilla's hash set order is harmless, P7).
     navigating: Vec<i32>,
+    /// Changes whenever a record may have changed ([`EntityStore::records_stamp`]).
+    stamp: RecordsStamp,
+}
+
+/// A value of [`EntityStore::records_stamp`]: equal stamps mean the same store with no record
+/// added, removed or borrowed mutably in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordsStamp {
+    /// Unique per store (from a process-wide counter).
+    store: u64,
+    /// Bumped by every record mutation.
+    changes: u64,
+}
+
+impl Default for RecordsStamp {
+    fn default() -> Self {
+        static NEXT_STORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            store: NEXT_STORE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            changes: 0,
+        }
+    }
 }
 
 impl EntityStore {
@@ -80,6 +102,7 @@ impl EntityStore {
     /// index and, when its chunk is entity ticking, to the tick list. Returns its id. A record
     /// with the same id is replaced (removed first, so it is appended again).
     pub fn add(&mut self, entity: Entity) -> i32 {
+        self.touch_records();
         let id = entity.id();
         if self.entities.contains_key(&id) {
             self.remove(id, RemovalReason::Discarded);
@@ -125,6 +148,18 @@ impl EntityStore {
         &self.navigating
     }
 
+    /// A stamp of the records' state: it changes with every [`EntityStore::add`],
+    /// [`EntityStore::get_mut`] and [`EntityStore::remove`] (conservatively: a mutable borrow
+    /// counts as a change), so a caller can skip recomputing something derived from the
+    /// records while it stays the same.
+    pub fn records_stamp(&self) -> RecordsStamp {
+        self.stamp
+    }
+
+    fn touch_records(&mut self) {
+        self.stamp.changes = self.stamp.changes.wrapping_add(1);
+    }
+
     /// The entity with id `id`.
     pub fn get(&self, id: i32) -> Option<&Entity> {
         self.entities.get(&id).map(|slot| &*slot.entity)
@@ -133,12 +168,14 @@ impl EntityStore {
     /// The entity with id `id`, mutable. Call [`EntityStore::moved`] after changing its
     /// position.
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Entity> {
+        self.touch_records();
         self.entities.get_mut(&id).map(|slot| &mut *slot.entity)
     }
 
     /// Removes the entity with id `id` for `reason` (`Entity.setRemoved`): out of the index
     /// and the tick list (in place), its removal recorded on the returned record.
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
+        self.touch_records();
         let mut entity = *self.entities.remove(&id)?.entity;
         self.ids.remove(&id);
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
