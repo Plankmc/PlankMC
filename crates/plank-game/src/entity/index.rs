@@ -87,6 +87,9 @@ struct ChunkSlices {
     all: Vec<IndexEntry>,
     /// Per section Y, in insertion order.
     sections: BTreeMap<i32, Vec<IndexEntry>>,
+    /// How many entries of each kind the chunk holds (a handful of kinds): a query that
+    /// accepts none of them skips the chunk (Moonrise's per-class lists).
+    kinds: Vec<(Kind, u32)>,
 }
 
 impl ChunkSlices {
@@ -95,11 +98,19 @@ impl ChunkSlices {
     }
 }
 
+/// The kind of an entry for chunk skipping: its entity type id and whether it is a player
+/// proxy ([`UNKNOWN_KIND`] when it was filed without one).
+pub type Kind = (i32, bool);
+
+/// The kind of an entry filed with [`EntityIndex::insert`]: every typed query visits it.
+pub const UNKNOWN_KIND: Kind = (i32::MIN, false);
+
 /// Where an entry is filed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
     chunk: ChunkPos,
     section: i32,
+    kind: Kind,
 }
 
 /// What a move did to an entry ([`EntityIndex::moved`]).
@@ -147,8 +158,14 @@ impl EntityIndex {
     /// Appends `entry` at `pos` (its section's list end). An entry already filed is removed
     /// first.
     pub fn insert(&mut self, entry: IndexEntry, pos: Vec3) {
+        self.insert_kind(entry, pos, UNKNOWN_KIND);
+    }
+
+    /// [`EntityIndex::insert`] with the entry's kind, which typed queries
+    /// ([`EntityIndex::for_each_candidate_in`]) use to skip chunks.
+    pub fn insert_kind(&mut self, entry: IndexEntry, pos: Vec3, kind: Kind) {
         self.remove(entry);
-        let place = self.place_of(pos);
+        let place = self.place_of(pos, kind);
         self.file(entry, place);
     }
 
@@ -163,7 +180,7 @@ impl EntityIndex {
     /// chunk's list) when the section changed. `None` when the entry is not filed.
     pub fn moved(&mut self, entry: IndexEntry, pos: Vec3) -> Option<Moved> {
         let old = *self.places.get(&entry)?;
-        let new = self.place_of(pos);
+        let new = self.place_of(pos, old.kind);
         let from = self.chunk_level(old.chunk);
         if old != new {
             self.places.remove(&entry);
@@ -304,7 +321,19 @@ impl EntityIndex {
 
     /// Visits the candidates of [`EntityIndex::candidates`] in the same order, without
     /// collecting them.
-    pub fn for_each_candidate(&self, aabb: &Aabb, mut visit: impl FnMut(IndexEntry)) {
+    pub fn for_each_candidate(&self, aabb: &Aabb, visit: impl FnMut(IndexEntry)) {
+        self.for_each_candidate_in(aabb, |_| true, visit);
+    }
+
+    /// [`EntityIndex::for_each_candidate`] skipping the chunks for which `accepts` answers
+    /// `false` given the kinds (with counts) of their entries. Skipping a chunk only leaves out
+    /// entries the caller would reject: the order of the others is unchanged.
+    pub fn for_each_candidate_in(
+        &self,
+        aabb: &Aabb,
+        mut accepts: impl FnMut(&[(Kind, u32)]) -> bool,
+        mut visit: impl FnMut(IndexEntry),
+    ) {
         let min_cx = (floor(aabb[0]) - 2) >> 4;
         let max_cx = (floor(aabb[3]) + 2) >> 4;
         let min_cz = (floor(aabb[2]) - 2) >> 4;
@@ -327,7 +356,13 @@ impl EntityIndex {
                     for x in lo_x..=hi_x {
                         let chunk =
                             ChunkPos::new((rx << REGION_SHIFT) | x, (rz << REGION_SHIFT) | z);
-                        self.chunk_candidates(chunk, min_section, max_section, &mut visit);
+                        self.chunk_candidates(
+                            chunk,
+                            min_section,
+                            max_section,
+                            &mut accepts,
+                            &mut visit,
+                        );
                     }
                 }
             }
@@ -349,12 +384,13 @@ impl EntityIndex {
         chunk: ChunkPos,
         min_section: i32,
         max_section: i32,
+        accepts: &mut impl FnMut(&[(Kind, u32)]) -> bool,
         visit: &mut impl FnMut(IndexEntry),
     ) {
         let Some(slices) = self.chunks.get(&chunk) else {
             return;
         };
-        if slices.is_empty() || !self.chunk_level(chunk).is_loaded() {
+        if slices.is_empty() || !self.chunk_level(chunk).is_loaded() || !accepts(&slices.kinds) {
             return;
         }
         for entries in slices
@@ -368,8 +404,9 @@ impl EntityIndex {
         }
     }
 
-    fn place_of(&self, pos: Vec3) -> Place {
+    fn place_of(&self, pos: Vec3, kind: Kind) -> Place {
         Place {
+            kind,
             chunk: ChunkPos::new(floor(pos.x) >> 4, floor(pos.z) >> 4),
             section: (floor(pos.y) >> 4).clamp(self.min_section, self.max_section),
         }
@@ -378,6 +415,14 @@ impl EntityIndex {
     fn file(&mut self, entry: IndexEntry, place: Place) {
         let slices = self.chunks.entry(place.chunk).or_default();
         slices.all.push(entry);
+        match slices
+            .kinds
+            .iter_mut()
+            .find(|(kind, _)| *kind == place.kind)
+        {
+            Some((_, count)) => *count += 1,
+            None => slices.kinds.push((place.kind, 1)),
+        }
         slices
             .sections
             .entry(place.section)
@@ -393,6 +438,16 @@ impl EntityIndex {
         };
         if let Some(i) = slices.all.iter().position(|e| *e == entry) {
             slices.all.remove(i);
+            if let Some(i) = slices
+                .kinds
+                .iter()
+                .position(|(kind, _)| *kind == place.kind)
+            {
+                slices.kinds[i].1 -= 1;
+                if slices.kinds[i].1 == 0 {
+                    slices.kinds.swap_remove(i);
+                }
+            }
         }
         if let Some(list) = slices.sections.get_mut(&place.section) {
             if let Some(i) = list.iter().position(|e| *e == entry) {

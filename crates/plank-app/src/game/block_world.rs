@@ -310,6 +310,15 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
     }
 
+    fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
+        plank_game::world::for_each_chunk_state(
+            min,
+            max,
+            |chunk| self.chunks.get(chunk).map(Some),
+            visit,
+        );
+    }
+
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {
         let (x, z) = local(pos);
         let write = self.chunk_mut(pos)?.set_block_state(x, pos.y, z, state)?;

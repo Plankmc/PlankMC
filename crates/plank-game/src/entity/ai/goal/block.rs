@@ -83,7 +83,10 @@ impl RemoveBlockGoal {
     }
 
     fn is_block(&self, state: u16) -> bool {
-        plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == self.block)
+        // Block names are unique: the block's own state range answers without a name
+        // comparison.
+        block_range(self.block)
+            .is_some_and(|(first, count)| state >= first && usize::from(state - first) < count)
     }
 
     /// `isValidTarget`: in a loaded chunk, the block with air in the two blocks above it.
@@ -110,7 +113,8 @@ impl RemoveBlockGoal {
                     let mut z = if x < r && x > -r { r } else { 0 };
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
-                        if within_home(mob, pos) && self.is_valid_target(mob, pos) {
+                        // Both tests are pure: the cheaper block test goes first.
+                        if self.is_valid_target(mob, pos) && within_home(mob, pos) {
                             self.block_pos = pos;
                             return true;
                         }
@@ -332,6 +336,27 @@ fn block_sound(
         pitch,
         except: None,
     });
+}
+
+/// The first state and the state count of the block named `name`, remembered for the last
+/// name asked (by address: a `'static` name never changes), as the search asks thousands of
+/// times for the same block.
+fn block_range(name: &'static str) -> Option<(u16, usize)> {
+    type Last = Option<((usize, usize), Option<(u16, usize)>)>;
+    thread_local! {
+        static LAST: std::cell::Cell<Last> = const { std::cell::Cell::new(None) };
+    }
+    let key = (name.as_ptr() as usize, name.len());
+    LAST.with(|last| {
+        if let Some((at, range)) = last.get()
+            && at == key
+        {
+            return range;
+        }
+        let range = plank_data::blocks::block(name).map(|b| (b.first_state, b.state_count()));
+        last.set(Some((key, range)));
+        range
+    })
 }
 
 #[cfg(test)]

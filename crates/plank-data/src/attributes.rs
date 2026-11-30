@@ -71,10 +71,23 @@ pub fn attribute(id: u16) -> Option<&'static Attribute> {
 
 /// The registry id of the attribute named `name` (e.g. `minecraft:armor`).
 pub fn attribute_id(name: &str) -> Option<u16> {
-    ATTRIBUTES
-        .iter()
-        .position(|a| a.name == name)
-        .and_then(|i| u16::try_from(i).ok())
+    // The names sorted with their ids, built once: every attribute read asks by name.
+    static SORTED: std::sync::OnceLock<Vec<(&'static str, u16)>> = std::sync::OnceLock::new();
+    let sorted = SORTED.get_or_init(|| {
+        let mut sorted: Vec<(&'static str, u16)> = ATTRIBUTES
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| Some((a.name, u16::try_from(i).ok()?)))
+            .collect();
+        // Equal names keep the lowest id first, as the linear search found.
+        sorted.sort_unstable();
+        sorted
+    });
+    let at = sorted.partition_point(|(entry, _)| *entry < name);
+    sorted
+        .get(at)
+        .filter(|(entry, _)| *entry == name)
+        .map(|(_, id)| *id)
 }
 
 /// The attribute named `name`.

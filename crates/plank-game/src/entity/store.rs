@@ -27,7 +27,7 @@ use plank_types::{ChunkPos, Vec3};
 
 use super::activation::{ActivationFacts, ActivationState, Activity};
 pub use super::index::Visibility;
-use super::index::{EntityIndex, IndexEntry};
+use super::index::{EntityIndex, IndexEntry, Kind, UNKNOWN_KIND};
 use super::{Entity, RemovalReason};
 
 /// A record's visibility changed (its chunk's level changed, or it moved into a chunk of
@@ -81,7 +81,11 @@ impl EntityStore {
         if self.entities.contains_key(&id) {
             self.remove(id, RemovalReason::Discarded);
         }
-        self.index.insert(IndexEntry::Entity(id), entity.base.pos);
+        self.index.insert_kind(
+            IndexEntry::Entity(id),
+            entity.base.pos,
+            (entity.base.type_id, false),
+        );
         if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
             self.tick_list.push(id);
         }
@@ -256,30 +260,38 @@ impl EntityStore {
     pub fn query_each_of(
         &self,
         aabb: &Aabb,
-        mut of: impl FnMut(i32, bool) -> bool,
+        of: impl FnMut(i32, bool) -> bool,
         mut visit: impl FnMut(IndexEntry, Option<&Entity>),
     ) {
         let player_type = player_type_id();
-        self.index.for_each_candidate(aabb, |entry| match entry {
-            IndexEntry::Entity(id) => {
-                if let Some(slot) = self.entities.get(&id)
-                    && of(slot.type_id, false)
-                    && intersects(&slot.entity.bounding_box(), aabb)
-                {
-                    visit(entry, Some(&slot.entity));
+        let of = std::cell::RefCell::new(of);
+        let accepts = |kinds: &[(Kind, u32)]| {
+            let mut of = of.borrow_mut();
+            kinds
+                .iter()
+                .any(|&(kind, _)| kind == UNKNOWN_KIND || of(kind.0, kind.1))
+        };
+        self.index
+            .for_each_candidate_in(aabb, accepts, |entry| match entry {
+                IndexEntry::Entity(id) => {
+                    if let Some(slot) = self.entities.get(&id)
+                        && (of.borrow_mut())(slot.type_id, false)
+                        && intersects(&slot.entity.bounding_box(), aabb)
+                    {
+                        visit(entry, Some(&slot.entity));
+                    }
                 }
-            }
-            IndexEntry::Player(id) => {
-                if of(player_type, true)
-                    && self
-                        .player_boxes
-                        .get(&id)
-                        .is_some_and(|b| intersects(b, aabb))
-                {
-                    visit(entry, None);
+                IndexEntry::Player(id) => {
+                    if (of.borrow_mut())(player_type, true)
+                        && self
+                            .player_boxes
+                            .get(&id)
+                            .is_some_and(|b| intersects(b, aabb))
+                    {
+                        visit(entry, None);
+                    }
                 }
-            }
-        });
+            });
     }
 
     /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
@@ -304,8 +316,11 @@ impl EntityStore {
 
     /// A player joined (or respawned) with `bounding_box`: their proxy is filed (D6).
     pub fn add_player(&mut self, id: i32, bounding_box: Aabb) {
-        self.index
-            .insert(IndexEntry::Player(id), feet(&bounding_box));
+        self.index.insert_kind(
+            IndexEntry::Player(id),
+            feet(&bounding_box),
+            (player_type_id(), true),
+        );
         self.player_boxes.insert(id, bounding_box);
     }
 
@@ -316,8 +331,11 @@ impl EntityStore {
             .moved(IndexEntry::Player(id), feet(&bounding_box))
             .is_none()
         {
-            self.index
-                .insert(IndexEntry::Player(id), feet(&bounding_box));
+            self.index.insert_kind(
+                IndexEntry::Player(id),
+                feet(&bounding_box),
+                (player_type_id(), true),
+            );
         }
         self.player_boxes.insert(id, bounding_box);
     }

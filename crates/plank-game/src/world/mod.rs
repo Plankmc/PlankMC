@@ -618,6 +618,23 @@ pub trait BlockWorld {
         self.is_loaded(pos).then(|| self.state(pos))
     }
 
+    /// Visits [`BlockWorld::state_if_loaded`] of every position from `min` to `max`
+    /// (inclusive), Y then Z then X ascending, skipping unloaded ones. Worlds backed by
+    /// chunks override it to look each chunk up once ([`for_each_chunk_state`]): the entity
+    /// physics reads its collision boxes this way.
+    fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
+        for y in min.y..=max.y {
+            for z in min.z..=max.z {
+                for x in min.x..=max.x {
+                    let pos = BlockPos::new(x, y, z);
+                    if let Some(state) = self.state_if_loaded(pos) {
+                        visit(pos, state);
+                    }
+                }
+            }
+        }
+    }
+
     /// `Level.setBlock(pos, state, flags, limit)`; see the module documentation. Returns
     /// whether the state was written (vanilla's result).
     fn set_block(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags, limit: i32) -> bool {
@@ -669,6 +686,43 @@ pub fn can_spread_fire_around(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         );
         !player.spectator && (dx * dx + dy * dy + dz * dz).sqrt() < f64::from(radius)
     })
+}
+
+/// [`BlockWorld::for_each_state`] over chunks: `chunk_of` answers `None` for an unloaded
+/// chunk and `Some(None)` for a loaded one with no data (air), and is asked once per chunk
+/// run instead of once per block.
+pub fn for_each_chunk_state<'c>(
+    min: BlockPos,
+    max: BlockPos,
+    mut chunk_of: impl FnMut(ChunkPos) -> Option<Option<&'c Chunk>>,
+    visit: &mut dyn FnMut(BlockPos, u16),
+) {
+    let mut cached: Option<(ChunkPos, Option<Option<&'c Chunk>>)> = None;
+    for y in min.y..=max.y {
+        for z in min.z..=max.z {
+            for x in min.x..=max.x {
+                let pos = BlockPos::new(x, y, z);
+                let chunk_pos = pos.chunk();
+                let chunk = match cached {
+                    Some((at, chunk)) if at == chunk_pos => chunk,
+                    _ => {
+                        let chunk = chunk_of(chunk_pos);
+                        cached = Some((chunk_pos, chunk));
+                        chunk
+                    }
+                };
+                let Some(chunk) = chunk else {
+                    continue;
+                };
+                // `& 15` keeps 0..=15.
+                #[allow(clippy::cast_sign_loss)]
+                let state = chunk.map_or(0, |chunk| {
+                    chunk.block((x & 15) as usize, y, (z & 15) as usize)
+                });
+                visit(pos, state);
+            }
+        }
+    }
 }
 
 /// `Level.setBlock`; see the module documentation.

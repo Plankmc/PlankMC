@@ -841,6 +841,15 @@ impl BlockWorld for MemoryWorld {
             .map_or(0, |c| c.block(local(pos.x), pos.y, local(pos.z)))
     }
 
+    fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
+        super::for_each_chunk_state(
+            min,
+            max,
+            |chunk| (!self.unloaded.contains(&chunk)).then(|| self.chunks.get(&chunk)),
+            visit,
+        );
+    }
+
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {
         self.chunk_mut(pos)?
             .set_block_state(local(pos.x), pos.y, local(pos.z), state)
