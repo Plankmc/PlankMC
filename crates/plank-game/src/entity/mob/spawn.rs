@@ -177,7 +177,12 @@ pub fn sync_data(entity: &mut Entity) {
         let flags = u8::from(mob.mob.no_ai)
             | u8::from(mob.mob.left_handed) << 1
             | u8::from(mob.mob.aggressive) << 2;
-        data.set(slot, DataValue::Byte(flags));
+        // 0 is the definition's value: left unset, as vanilla sends only changed values.
+        if flags == 0 {
+            data.reset(slot);
+        } else {
+            data.set(slot, DataValue::Byte(flags));
+        }
     }
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
         data.set(slot, DataValue::Boolean(mob.is_baby()));
@@ -186,6 +191,16 @@ pub fn sync_data(entity: &mut Entity) {
         && let Some(slot) = index(type_id, "DATA_AGE_LOCKED")
     {
         data.set(slot, DataValue::Boolean(ageable.age_locked));
+    }
+    // The species' synched values (CC): farm animal variants, the armadillo's state.
+    match &mob.species {
+        Species::Cow(_) | Species::Chicken(_) => {
+            super::kinds::cow::sync_variants(type_id, &mob.species, data);
+        }
+        Species::Armadillo(armadillo) => {
+            super::kinds::armadillo::sync_state(type_id, armadillo.state, data);
+        }
+        _ => {}
     }
 }
 

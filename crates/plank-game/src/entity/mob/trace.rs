@@ -10,6 +10,9 @@
 //! (default `seed ^ 0xC0FFEE`), and each `T` line is printed before the first step and after
 //! every step. The level is on normal difficulty at day time 18000 (night: no sunburn).
 //!
+//! A brain mob's sensor delays come from the oracle mob's unseeded random: the known ones
+//! are read off the golden ([`ORACLE_SENSOR_DELAYS`]).
+//!
 //! The golden's digest ([`DIGEST`], design D18) keys every line as `<fx>:<idx>:<tick>`. The
 //! oracle gives each mob its own random while Plank's entity random is shared (Paper's): a
 //! case with a dummy target can only match while neither mob draws. The suites of the
@@ -31,32 +34,34 @@ use crate::entity::ai::Navigator;
 use crate::entity::ai::path::fixture::{self, Bench, Fixture, ORIGIN, SCRIPTS, hx, hxd};
 use crate::entity::players::NoPlayers;
 use crate::loot::random::LegacyRandom;
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
 /// The committed digest of the trace golden (`T` lines).
 pub(crate) const DIGEST: &str = include_str!("../ai/testdata/trace.digest");
 
-/// The cases and tick ranges that match the oracle with the generic mob tick (before any
-/// goal, path or brain memory of the oracle starts): `(fixture, idx, last tick)`.
+/// The cases and tick ranges that match the oracle: `(fixture, idx, last tick)`.
 pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
     // A zombie with a target attacks from tick 9; the pitch then differs by one ulp (the
     // oracle's look pitch reads the eye heights as exact decimals).
     ("walk_flat_open", 0, 8),
     // A zombie strolls; the yaw differs by one ulp at tick 64.
     ("walk_flat_open", 1, 63),
-    // A cow idles until its random look starts at tick 6 (GL).
-    ("walk_flat_open", 2, 5),
-    // Tick 0 only, then the species' goals (CC).
-    ("walk_flat_open", 3, 0),
+    // A cow: its random look (ticks 6 to 37) and the rest of the case (CC).
+    ("walk_flat_open", 2, 120),
+    // A chicken: the flapping fall, then idle until its stroll starts at tick 49, whose first
+    // move yaw differs in the last bits (the move control's input, not the chicken's).
+    ("walk_flat_open", 3, 48),
     // A skeleton without a bow chases its target from tick 22; the pitch differs at 30.
     ("walk_flat_open", 4, 29),
     // A husk never starts a goal in its 60 ticks.
     ("walk_flat_open", 5, 60),
-    // An armadillo's brain writes memories from tick 1 (BH, CC).
-    ("walk_flat_open", 6, 0),
-    // A cow between fences idles until tick 104 (GL).
-    ("walk_fence_gap", 0, 103),
+    // An armadillo: its first brain tick (look around, a walk target). Tick 2 follows the
+    // idle `RunOne` choice, which the oracle draws from an unseeded random (design D14).
+    ("walk_flat_open", 6, 1),
+    // A cow between fences: the whole case, its stroll included (CC).
+    ("walk_fence_gap", 0, 150),
     // The path cases, up to the first draw the target's own random would have made
     // (Plank's entity random is shared) or the pitch's ulp.
     ("walk_door_wood_closed", 0, 21),
@@ -64,6 +69,35 @@ pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
     ("walk_shallow_ford", 0, 4),
     ("walk_wall_gap", 0, 17),
 ];
+
+/// The first sensor delays of the oracle's brain mobs that the golden shows: `(fixture, idx,
+/// delay of the first sensor)`. The oracle's mobs draw their sensor delays from their own
+/// unseeded random, so only the golden tells them: the armadillo's nearest-living sensor
+/// first writes `visible_mobs` at tick 7. Its other sensors write nothing visible there.
+const ORACLE_SENSOR_DELAYS: [(&str, usize, i32); 1] = [("walk_flat_open", 6, 7)];
+
+/// Gives mob `id` of case `(fx, idx)` the oracle's first sensor delay, when known: the delays
+/// are drawn again from a random whose first draw is that delay.
+fn oracle_sensor_delay(world: &mut MemoryWorld, id: i32, fx: &str, idx: usize) {
+    let Some(&(_, _, delay)) = ORACLE_SENSOR_DELAYS
+        .iter()
+        .find(|(f, i, _)| *f == fx && *i == idx)
+    else {
+        return;
+    };
+    let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
+    else {
+        return;
+    };
+    let Some(brain) = mob.ai.as_deref_mut().and_then(|ai| ai.brain.as_deref_mut()) else {
+        return;
+    };
+    let rate = brain.sensors()[0].kind.scan_rate();
+    let seed = (0_i64..1_000_000)
+        .find(|&seed| JavaRandom::new(seed).next_int(rate) == delay)
+        .unwrap_or(0);
+    brain.delay_sensors(&mut JavaRandom::new(seed));
+}
 
 /// One mob of a case.
 struct Placed {
@@ -151,6 +185,7 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     world.context().environment.sky_darken = 11;
     let (x, y, z) = fixture::ints(&case[3]);
     let mob = place(&mut world, &case[2], (x, y, z), yaw, &options);
+    oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
     let dummy = options.get("target").map(|target| {
         let (name, at) = target.split_once('@').unwrap();
         let mut dummy_options = BTreeMap::new();
