@@ -264,6 +264,11 @@ impl ContactBody {
                 EntityKind::Item(item) => crate::entity::item::fire_immune(base, item),
                 _ => facts.is_some_and(|t| t.fire_immune),
             },
+            // `canFreeze` of a mob (M11a): its type, its worn items and the skeleton.
+            can_freeze: match &entity.kind {
+                EntityKind::Mob(mob) => crate::entity::mob::tick::can_freeze(base.type_id, mob),
+                _ => true,
+            },
             silent: base.silent,
             tick_count: base.tick_count,
             ..Self::default()

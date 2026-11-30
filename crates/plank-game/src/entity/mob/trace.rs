@@ -43,9 +43,9 @@ pub(crate) const DIGEST: &str = include_str!("../ai/testdata/trace.digest");
 
 /// The cases and tick ranges that match the oracle: `(fixture, idx, last tick)`.
 pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
-    // A zombie with a target attacks from tick 9; the pitch then differs by one ulp (the
-    // oracle's look pitch reads the eye heights as exact decimals).
-    ("walk_flat_open", 0, 8),
+    // A zombie with a target attacks from tick 9. With the eye heights read as decimals the
+    // look pitch matches up to tick 18; the yaw then differs by one ulp.
+    ("walk_flat_open", 0, 18),
     // A zombie strolls; the yaw differs by one ulp at tick 64.
     ("walk_flat_open", 1, 63),
     // A cow: its random look (ticks 6 to 37) and the rest of the case (CC).
@@ -53,8 +53,11 @@ pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
     // A chicken: the flapping fall, then idle until its stroll starts at tick 49, whose first
     // move yaw differs in the last bits (the move control's input, not the chicken's).
     ("walk_flat_open", 3, 48),
-    // A skeleton without a bow chases its target from tick 22; the pitch differs at 30.
-    ("walk_flat_open", 4, 29),
+    // A skeleton without a bow chases its target from tick 22; the look pitch differs by one
+    // ulp at 25. The oracle's pitches over every chase fit neither the float nor the decimal
+    // eye heights exactly: a vertical offset of about -0.1200000015 fits them all, which no
+    // reading of 1.74 and 1.62 gives (the decimals fit the most ticks).
+    ("walk_flat_open", 4, 24),
     // A husk never starts a goal in its 60 ticks.
     ("walk_flat_open", 5, 60),
     // An armadillo: its first brain tick (look around, a walk target). Tick 2 follows the
@@ -64,7 +67,7 @@ pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
     ("walk_fence_gap", 0, 150),
     // The path cases, up to the first draw the target's own random would have made
     // (Plank's entity random is shared) or the pitch's ulp.
-    ("walk_door_wood_closed", 0, 21),
+    ("walk_door_wood_closed", 0, 24),
     ("walk_lava_next_to_path", 0, 4),
     ("walk_shallow_ford", 0, 4),
     ("walk_wall_gap", 0, 17),

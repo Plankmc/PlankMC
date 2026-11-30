@@ -358,3 +358,51 @@ fn scute_shedding() {
         _ => unreachable!(),
     }
 }
+
+/// A scared armadillo's body rotation control does nothing and `Armadillo.tick` puts the head
+/// back on the body's yaw; an idle one turns its body as usual.
+#[test]
+fn scared_body_and_head_rotation_freeze() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world.seed_randoms(5, 6, 7);
+    let id = world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, 0.5));
+    world.step(1);
+    // A hit rolls it up (`ROLLING`, scared for 11 ticks).
+    let source = DamageSource {
+        kind: "minecraft:player_attack".to_owned(),
+        direct: Some(EntityRef::Player(PLAYER)),
+        causing: Some(EntityRef::Player(PLAYER)),
+        position: None,
+    };
+    world.set_players(vec![PlayerFacts::standing(
+        PLAYER,
+        Vec3::new(3.5, 64.0, 0.5),
+    )]);
+    assert!(hurt_stored(&mut world, id, &source, 1.0).hurt);
+    assert_eq!(state_of(&mut world, id), ArmadilloState::Rolling);
+    {
+        let body = &mut mob_in(&mut world, id).mob.body;
+        body.body_yaw = 40.0;
+        body.head_yaw = 100.0;
+    }
+    world.step(1);
+    let body = mob_in(&mut world, id).mob.body;
+    assert_eq!(body.body_yaw, 40.0, "the body control does nothing");
+    assert_eq!(body.head_yaw, 40.0, "the head is clamped onto the body");
+    let mut idle = mob_in(&mut world, id).clone();
+    if let Species::Armadillo(data) = &mut idle.species {
+        data.state = ArmadilloState::Idle;
+    }
+    let before = idle.mob.body.head_yaw;
+    super::clamp_head_rotation_to_body(&mut idle);
+    assert_eq!(
+        idle.mob.body.head_yaw, before,
+        "an idle armadillo keeps its head"
+    );
+}

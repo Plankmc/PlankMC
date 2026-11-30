@@ -177,12 +177,19 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
     mob.species.load(stored);
-    if mob.species.zombie().is_some_and(|zombie| zombie.baby) {
-        mob.living.attributes.add_modifier(
-            "minecraft:movement_speed",
-            AttributeModifier::new("minecraft:baby", 0.5, Operation::AddMultipliedBase),
-            false,
-        );
+    // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
+    // up and removes the baby bonus before adding it back for a baby: an adult's speed instance
+    // exists too, so its pairing sends it.
+    if let Some(baby) = mob.species.zombie().map(|zombie| zombie.baby) {
+        let attributes = &mut mob.living.attributes;
+        attributes.remove_modifier("minecraft:movement_speed", "minecraft:baby");
+        if baby {
+            attributes.add_modifier(
+                "minecraft:movement_speed",
+                AttributeModifier::new("minecraft:baby", 0.5, Operation::AddMultipliedBase),
+                false,
+            );
+        }
     }
 }
 

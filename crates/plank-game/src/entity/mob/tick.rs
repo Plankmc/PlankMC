@@ -298,10 +298,15 @@ fn run(
         let yaw = base.yaw;
         let tick_count = base.tick_count;
         let mut body = mob.mob.body;
-        ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
+        // A scared armadillo's body control does nothing (CC).
+        if !super::kinds::armadillo::body_rotation_frozen(mob) {
+            ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
+        }
         if let Some((_, mob)) = mob_mut(world, id) {
             mob.mob.body.head_yaw = body.head_yaw;
             mob.mob.body.body_yaw = body.body_yaw;
+            // `Armadillo.tick` after the living tick: the head back on the body while scared.
+            super::kinds::armadillo::clamp_head_rotation_to_body(mob);
         }
         // `Mob.tick`'s tail: `updateControlFlags` (no controlling mob passenger, no boat).
         if tick_count % 5 == 0 {
@@ -814,8 +819,7 @@ fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let feet = base.block_pos();
     let in_powder_snow =
         crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
-    let can_freeze = !type_tagged(base.type_id, "minecraft:freeze_immune_entity_types")
-        && !freeze_immune_wearer(mob);
+    let can_freeze = can_freeze(base.type_id, mob);
     let tick_count = base.tick_count;
     let Some((base, _)) = mob_mut(world, id) else {
         return;
@@ -871,6 +875,15 @@ fn frost(world: &mut dyn BlockWorld, id: i32) {
 const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
 /// `SPEED_MODIFIER_POWDER_SNOW_ID`.
 const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
+
+/// `canFreeze` of a mob of type `type_id`: never for a skeleton (`Skeleton.canFreeze`, it
+/// turns into a stray instead), else not of `#freeze_immune_entity_types` and wearing nothing
+/// of `#freeze_immune_wearables`.
+pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
+    !matches!(mob.species, super::species::Species::Skeleton(_))
+        && !type_tagged(type_id, "minecraft:freeze_immune_entity_types")
+        && !freeze_immune_wearer(mob)
+}
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
 fn freeze_immune_wearer(mob: &super::Mob) -> bool {

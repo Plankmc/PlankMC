@@ -26,8 +26,7 @@
 //! caller's `reinforcement_caller_charge` drops by 0.05 and the callee gets −0.05.
 //!
 //! Known differences: the game rules `spawn_mobs` and `spawn_monsters` are not in the domain's
-//! rules (taken as on); the reinforcement roll runs before a killing hurt's death sequence,
-//! where vanilla runs it after; the placement rule knows the floors vanilla refuses or always
+//! rules (taken as on); the placement rule knows the floors vanilla refuses or always
 //! accepts by block name, the rest by a sturdy top face and light emission below 14.
 
 use plank_data::physics::SupportType;

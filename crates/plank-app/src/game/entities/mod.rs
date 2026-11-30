@@ -275,8 +275,10 @@ pub(crate) struct Entities {
     drop_rates: rustc_hash::FxHashMap<plank_ports::ConnectionId, DropRate>,
     /// Vanilla's creative drop throttle per player.
     creative_drops: rustc_hash::FxHashMap<plank_ports::ConnectionId, CreativeDropThrottle>,
-    /// The entity store's entities that have a tracker (M10 D8).
-    store_tracked: BTreeSet<i32>,
+    /// The entity store's entities that have a tracker (M10 D8), in Paper's tracker order:
+    /// each joins at the end when it is paired and leaves by a swap with the last one (Moonrise's
+    /// `trackerEntities` list), so the tracker pass updates them in that order.
+    store_tracked: indexmap::IndexSet<i32>,
     /// Store entities added with their owner at its join (a pearl): they pair after the
     /// players' tracker pass of the tick, so the observers see the owner first (Paper tracks
     /// in entity id order).
@@ -567,7 +569,8 @@ impl ServerState {
 
     /// Step 6a″ (D8): the tracker pass of the store's entities, every tick (frozen or not),
     /// right after the chunk broadcast and before the block events (vanilla's `ChunkMap.tick`),
-    /// in entity id order. The chunk levels are pushed to the store first. A loaded (TRACKED or
+    /// in Paper's tracker order (the order the entities were paired, then the newly loaded ones
+    /// by id; see `store_tracked`). The chunk levels are pushed to the store first. A loaded (TRACKED or
     /// TICKING) record seen for the first time is paired here; a tracked id no longer in the
     /// store, or HIDDEN, is unpaired (a picked-up item waits for [`ServerState::sync_items`]).
     ///
@@ -594,12 +597,21 @@ impl ServerState {
             .filter(|id| !store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
         for id in gone {
-            self.entities.store_tracked.remove(&id);
+            self.entities.store_tracked.swap_remove(&id);
             self.tracking.remove_entity(id, &mut self.players);
         }
-        let ids: Vec<i32> = store
+        // Paper's order: the tracked entities in tracker order, then the ones loaded since
+        // (they join the tracker list at the end, in id order).
+        let tracked_ids = &self.entities.store_tracked;
+        let ids: Vec<i32> = tracked_ids
             .iter()
-            .map(Entity::id)
+            .copied()
+            .chain(
+                store
+                    .iter()
+                    .map(Entity::id)
+                    .filter(|id| !tracked_ids.contains(id)),
+            )
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
         for id in ids {
@@ -725,7 +737,7 @@ impl ServerState {
             store.set_chunk_level(pos, Visibility::Hidden);
             for entity in gone {
                 let id = entity.id();
-                self.entities.store_tracked.remove(&id);
+                self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, &mut self.players);
             }
         }
@@ -925,7 +937,7 @@ impl ServerState {
                 self.pair_store_entity(*id);
             }
             EntityEvent::Removed { id, .. } => {
-                self.entities.store_tracked.remove(id);
+                self.entities.store_tracked.swap_remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);
             }
             EntityEvent::MotionSync { id } => {

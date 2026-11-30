@@ -273,6 +273,44 @@ fn reinforcement_spawns_on_a_dark_floor() {
     );
 }
 
+/// `Zombie.hurtServer` rolls its reinforcements once the living `hurtServer` returned: a
+/// killing hit's death (`EntityDied`) comes before the reinforcement's spawn.
+#[test]
+fn reinforcement_rolls_after_the_death_sequence() {
+    let mut world = hard_world();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -42..=42 {
+        for z in -42..=42 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world.fill_sky_light(0);
+    world.context().hooks = Arc::new(RecordingHooks::new());
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    let attacker = world.add_mob("minecraft:cow", Vec3::new(3.5, 64.0, 0.5));
+    let killed = mob_mut(&mut world, zombie);
+    killed.living.attributes.set_base(SPAWN_REINFORCEMENTS, 1.0);
+    killed.living.health = 1.0;
+    world.seed_randoms(1, 2, 3);
+    let mut source = DamageSource::of("minecraft:mob_attack");
+    source.causing = Some(EntityRef::Stored(attacker));
+    source.direct = Some(EntityRef::Stored(attacker));
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, zombie, &source, 5.0);
+    assert!(outcome.died);
+    let order: Vec<&str> = world
+        .context_ref()
+        .events
+        .observed
+        .iter()
+        .filter_map(|o| match o {
+            crate::hooks::Observed::EntityDied { entity, .. } if *entity == zombie => Some("died"),
+            crate::hooks::Observed::EntitySpawned { .. } => Some("spawned"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["died", "spawned"]);
+}
+
 fn world_type(name: &str) -> i32 {
     crate::entity::types::type_id(name).unwrap()
 }

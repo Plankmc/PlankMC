@@ -231,7 +231,7 @@ impl ServerState {
             if emptied {
                 // Out of the level at once; the tracker stays until `sync_items` unpairs it.
                 store.remove(id, RemovalReason::Discarded);
-                self.entities.store_tracked.remove(&id);
+                self.entities.store_tracked.swap_remove(&id);
                 self.entities.discarded.push(id);
             }
         }

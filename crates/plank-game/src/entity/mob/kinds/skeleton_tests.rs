@@ -198,6 +198,43 @@ fn stray_tracker_draws_and_keeps_the_skeleton() {
     assert_eq!(data.freezing.conversion_time, 300);
 }
 
+/// `Skeleton.canFreeze` is false: in powder snow a skeleton never builds frozen ticks (it
+/// converts instead), where a zombie does.
+#[test]
+fn skeleton_never_freezes_in_powder_snow() {
+    let mut world = MemoryWorld::new();
+    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in [0, 4] {
+        world.put(BlockPos::new(x, 63, 0), stone);
+        world.put(BlockPos::new(x, 64, 0), snow);
+    }
+    let skeleton = world.add_mob("minecraft:skeleton", AT);
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(4.5, 64.0, 0.5));
+    assert!(!crate::entity::mob::tick::can_freeze(
+        world
+            .context_ref()
+            .entities
+            .get(skeleton)
+            .unwrap()
+            .base
+            .type_id,
+        mob(&world, skeleton)
+    ));
+    world.step(20);
+    let frozen = |id: i32| {
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .ticks_frozen
+    };
+    assert_eq!(frozen(skeleton), 0);
+    assert!(frozen(zombie) > 0);
+}
+
 /// The bow's draw pose: the living flags follow the use state into the synched data.
 #[test]
 fn living_flags_follow_the_bow_draw() {

@@ -231,6 +231,89 @@ impl ServerState {
         }
     }
 
+    /// M11a: what a mob's use that consumed the action does to the player's `hand` stack
+    /// (`before`, as it was before the use) on a mob of type `mob_type`; the game side only
+    /// answers, the player port cannot change a hand:
+    ///
+    /// * a cow milked with a bucket: `ItemUtils.createFilledResult` with a milk bucket;
+    /// * an armadillo brushed: the brush takes 16 damage (`hurtAndBreak`, the hand's break
+    ///   event when it breaks);
+    /// * the mob's food (falling in love, a baby growing): `usePlayerItem`, one item used (none
+    ///   of the M11a foods has a `use_remainder`);
+    /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used.
+    ///
+    /// The changed stack reaches the player with the next menu broadcast.
+    pub(in crate::game) fn use_hand_on_mob(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        mob_type: i32,
+        before: &ItemStack,
+        age_lock_toggled: bool,
+    ) {
+        let item = before.item();
+        let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
+        let name = item.name();
+        if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+            let infinite_materials = self
+                .players
+                .get(&connection)
+                .is_some_and(|player| player.game_mode() == plank_types::GameMode::Creative);
+            let milk = plank_items::ItemId::from_name("minecraft:milk_bucket")
+                .map(|id| ItemStack::of(id, 1));
+            let Some(milk) = milk else {
+                return;
+            };
+            if infinite_materials {
+                self.give_after_use(
+                    connection,
+                    plank_game::interaction::use_on::GiveItem {
+                        stack: milk,
+                        unless_present: true,
+                    },
+                );
+                return;
+            }
+            let mut stack = before.clone();
+            stack.shrink(1);
+            if stack.is_empty() {
+                self.store_hand_stack(connection, hand, milk);
+            } else {
+                self.store_hand_stack(connection, hand, stack);
+                self.give_after_use(
+                    connection,
+                    plank_game::interaction::use_on::GiveItem {
+                        stack: milk,
+                        unless_present: false,
+                    },
+                );
+            }
+        } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
+            let Some(player) = self.players.get(&connection) else {
+                return;
+            };
+            let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
+            let mut stack = before.clone();
+            let random = &mut self.interaction.random.level;
+            let result = hurt_and_break(&mut stack, 16, infinite_materials, random);
+            if result == Durability::Unchanged {
+                return;
+            }
+            self.store_hand_stack(connection, hand, stack);
+            if result == Durability::Broke {
+                let event = match hand {
+                    Hand::Main => MAINHAND_BREAK_EVENT,
+                    Hand::Off => use_item_on::OFFHAND_BREAK_EVENT,
+                };
+                self.broadcast_entity_event_and_self(connection, event);
+            }
+        } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
+            || (age_lock_toggled && name == "minecraft:golden_dandelion")
+        {
+            self.consume_hand_item(connection, hand);
+        }
+    }
+
     /// `ServerLevel.broadcastEntityEvent` for a player: to the player and every player
     /// tracking them.
     fn broadcast_entity_event_and_self(&mut self, connection: ConnectionId, event: i8) {

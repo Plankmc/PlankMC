@@ -187,7 +187,7 @@ impl ServerState {
         };
         if emptied {
             store.remove(id, RemovalReason::Discarded);
-            self.entities.store_tracked.remove(&id);
+            self.entities.store_tracked.swap_remove(&id);
             self.tracking.remove_entity(id, &mut self.players);
             self.refresh_store_records();
         }
