@@ -15,6 +15,38 @@ pub const DEFAULT_DROP_CHANCE: f32 = 0.085;
 /// (`setGuaranteedDrop` sets 2.0).
 pub const PRESERVED_DROP_CHANCE: f32 = 1.0;
 
+/// `detectEquipmentUpdates`' attribute part for `mob` (ZS): every slot whose stack differs
+/// from the one applied last takes the old stack's item modifiers off and puts the new
+/// one's on (a broken stack gives none), so worn armour reaches the attributes (and their
+/// pairing and sync) like vanilla's first tick after an equip.
+pub fn apply_attribute_changes(mob: &mut super::Mob) {
+    for (index, current) in mob.mob.equipment.0.iter().enumerate() {
+        let applied = &mut mob.mob.applied_equipment.0[index];
+        if current == applied {
+            continue;
+        }
+        crate::attribute::equipment::apply_change(
+            &mut mob.living.attributes,
+            SLOT_ORDER[index],
+            applied,
+            current,
+        );
+        *applied = current.clone();
+    }
+}
+
+/// `EquipmentSlot` in declaration order (the index of [`Equipment`]).
+const SLOT_ORDER: [EquipmentSlot; 8] = [
+    EquipmentSlot::Mainhand,
+    EquipmentSlot::Offhand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+    EquipmentSlot::Body,
+    EquipmentSlot::Saddle,
+];
+
 /// The eight equipment slots of a mob, in `EquipmentSlot` declaration order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Equipment(pub [ItemStack; 8]);

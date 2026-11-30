@@ -8,8 +8,9 @@
 //! yaw; the mob's own motion slows to 0.6 laterally), the weapon's durability
 //! (`hurtEnemy`), the post-attack effects (Fire Aspect, Thorns) and, for a zombie or a husk
 //! with an empty hand that burns, the ignite roll (`entity.combust`). `setLastHurtMob` and
-//! the attack sound have no state or sound events in the domain and are skipped; a husk's
-//! Hunger belongs to its own species file.
+//! the attack sound have no state or sound events in the domain and are skipped (no M11a mob
+//! has an attack sound or reads `getLastHurtMob`); a husk then adds its Hunger
+//! ([`super::kinds::husk::after_hurt_target`]).
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -85,6 +86,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     hurt_weapon(cx, &weapon);
     post_attack(cx, target, &weapon, &source);
     ignite_if_burning_zombie(cx, target);
+    super::kinds::husk::after_hurt_target(cx, target);
     true
 }
 
