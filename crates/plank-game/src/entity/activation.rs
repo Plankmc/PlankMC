@@ -610,23 +610,39 @@ impl ActivationState {
         }
         let height = f64::from(height);
         let server_tick = self.server_tick;
-        for player in players {
-            let max_box = inflate(player, f64::from(max_range), height);
-            for &(id, type_id, entity_box) in candidates {
-                if !intersects(&max_box, &entity_box) {
+        // Paper walks players, then entities; an entity's outcome depends only on the
+        // players in order (the first whose reach activates it wins, later ones skip it), so
+        // walking entities, then players, gives the same state with one map lookup per
+        // entity and a stop at the first activation.
+        let max_boxes: Vec<Aabb> = players
+            .iter()
+            .map(|player| inflate(player, f64::from(max_range), height))
+            .collect();
+        for &(id, type_id, entity_box) in candidates {
+            let Some(first) = max_boxes
+                .iter()
+                .position(|max_box| intersects(max_box, &entity_box))
+            else {
+                continue;
+            };
+            let entry = self.entities.entry(id).or_default();
+            let mut type_range: Option<f64> = None;
+            for (player, max_box) in players.iter().zip(&max_boxes).skip(first) {
+                if !intersects(max_box, &entity_box) {
                     continue;
                 }
-                let entry = self.entities.entry(id).or_default();
                 if server_tick <= entry.activated_tick {
-                    continue;
+                    break;
                 }
                 if always_active(type_id) {
                     entry.activated_tick = server_tick;
-                    continue;
+                    break;
                 }
-                let range = f64::from(range(activation_type(type_id)));
+                let range =
+                    *type_range.get_or_insert_with(|| f64::from(range(activation_type(type_id))));
                 if intersects(&inflate(player, range, height), &entity_box) {
                     entry.activated_tick = server_tick;
+                    break;
                 }
             }
         }

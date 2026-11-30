@@ -105,6 +105,7 @@ impl RemoveBlockGoal {
     /// outward; the first valid target inside the home.
     fn find_nearest_block(&mut self, mob: &MobCtx<'_>) -> bool {
         let origin = mob.base().block_pos();
+        let states = self.prefetch(mob, origin);
         let mut y = self.vertical_search_start;
         while y <= self.vertical_search_range {
             for r in 0..self.search_range {
@@ -114,7 +115,14 @@ impl RemoveBlockGoal {
                     while z <= r {
                         let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
                         // Both tests are pure: the cheaper block test goes first.
-                        if self.is_valid_target(mob, pos) && within_home(mob, pos) {
+                        let valid = match states.as_ref().and_then(|states| states.at(pos)) {
+                            Some(state) => {
+                                state.is_some_and(|state| self.is_block(state))
+                                    && self.is_valid_target(mob, pos)
+                            }
+                            None => self.is_valid_target(mob, pos),
+                        };
+                        if valid && within_home(mob, pos) {
                             self.block_pos = pos;
                             return true;
                         }
@@ -126,6 +134,39 @@ impl RemoveBlockGoal {
             y = if y > 0 { -y } else { 1 - y };
         }
         false
+    }
+
+    /// The loaded states of the whole search volume, read in one pass over the chunks (the
+    /// search visits every position of it when no block is found, the usual case); `None`
+    /// when the volume is too large to buffer.
+    fn prefetch(&self, mob: &MobCtx<'_>, origin: BlockPos) -> Option<SearchStates> {
+        let reach = self.search_range - 1;
+        let vertical = self
+            .vertical_search_range
+            .max(self.vertical_search_start.abs());
+        if reach < 0 || vertical < 0 {
+            return None;
+        }
+        let side = usize::try_from(2 * reach + 1).ok()?;
+        let layers = usize::try_from(2 * vertical + 1).ok()?;
+        let len = side.checked_mul(side)?.checked_mul(layers)?;
+        if len > SEARCH_BUFFER_LIMIT {
+            return None;
+        }
+        let min = BlockPos::new(origin.x - reach, origin.y - vertical - 1, origin.z - reach);
+        let mut states = SearchStates {
+            min,
+            side,
+            layers,
+            states: vec![UNLOADED; len],
+        };
+        let max = BlockPos::new(origin.x + reach, origin.y + vertical - 1, origin.z + reach);
+        mob.world.for_each_state(min, max, &mut |pos, state| {
+            if let Some(index) = states.index(pos) {
+                states.states[index] = u32::from(state);
+            }
+        });
+        Some(states)
     }
 
     /// `canUse`: `mob_griefing`; the start delay counts down; a found block waits
@@ -336,6 +377,39 @@ fn block_sound(
         pitch,
         except: None,
     });
+}
+
+/// The most positions [`RemoveBlockGoal::prefetch`] buffers.
+const SEARCH_BUFFER_LIMIT: usize = 1 << 20;
+/// A position of [`SearchStates`] in an unloaded chunk.
+const UNLOADED: u32 = u32::MAX;
+
+/// The states of a search volume (X, then Z, then Y), `UNLOADED` where not loaded.
+struct SearchStates {
+    min: BlockPos,
+    side: usize,
+    layers: usize,
+    states: Vec<u32>,
+}
+
+impl SearchStates {
+    fn index(&self, pos: BlockPos) -> Option<usize> {
+        let x = usize::try_from(pos.x - self.min.x).ok()?;
+        let y = usize::try_from(pos.y - self.min.y).ok()?;
+        let z = usize::try_from(pos.z - self.min.z).ok()?;
+        (x < self.side && z < self.side && y < self.layers)
+            .then(|| (y * self.side + z) * self.side + x)
+    }
+
+    /// `state_if_loaded` at `pos`; `None` outside the volume.
+    fn at(&self, pos: BlockPos) -> Option<Option<u16>> {
+        let state = self.states[self.index(pos)?];
+        Some(if state == UNLOADED {
+            None
+        } else {
+            u16::try_from(state).ok()
+        })
+    }
 }
 
 /// The first state and the state count of the block named `name`, remembered for the last

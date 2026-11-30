@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use plank_data::shapes::Aabb;
 use plank_types::{ChunkPos, Vec3};
@@ -51,6 +51,9 @@ pub struct EntityStore {
     ids: BTreeSet<i32>,
     /// The tick list, in order (D7).
     tick_list: Vec<i32>,
+    /// The ids in the tick list (its membership test, which the entity phase asks for every
+    /// entity).
+    ticking: FxHashSet<i32>,
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
@@ -87,7 +90,9 @@ impl EntityStore {
             (entity.base.type_id, false),
         );
         if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
-            self.tick_list.push(id);
+            if self.ticking.insert(id) {
+                self.tick_list.push(id);
+            }
         }
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.add_navigating(id);
@@ -151,8 +156,11 @@ impl EntityStore {
     /// `height`.
     pub fn update_activation(&mut self, height: i32) {
         let players: Vec<Aabb> = self.player_boxes.values().copied().collect();
+        // Any order: each entity's outcome depends on the players only.
         let candidates: Vec<(i32, i32, Aabb)> = self
-            .iter()
+            .entities
+            .values()
+            .map(|slot| &*slot.entity)
             .filter(|e| self.visibility(e.id()).is_some_and(Visibility::is_loaded))
             .map(|e| (e.id(), e.base.type_id, e.bounding_box()))
             .collect();
@@ -191,7 +199,7 @@ impl EntityStore {
 
     /// Whether the entity `id` is in the tick list.
     pub fn is_ticking(&self, id: i32) -> bool {
-        self.tick_list.contains(&id)
+        self.ticking.contains(&id)
     }
 
     /// The visibility of the entity `id` (its chunk's level).
@@ -467,7 +475,7 @@ impl EntityStore {
             return;
         }
         if to == Visibility::Ticking {
-            if !self.tick_list.contains(&id) {
+            if self.ticking.insert(id) {
                 self.tick_list.push(id);
             }
         } else if from == Visibility::Ticking {
@@ -477,7 +485,9 @@ impl EntityStore {
     }
 
     fn leave_tick_list(&mut self, id: i32) {
-        if let Some(i) = self.tick_list.iter().position(|&ticking| ticking == id) {
+        if self.ticking.remove(&id)
+            && let Some(i) = self.tick_list.iter().position(|&ticking| ticking == id)
+        {
             self.tick_list.remove(i);
         }
     }
