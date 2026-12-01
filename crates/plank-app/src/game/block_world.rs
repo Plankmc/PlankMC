@@ -732,6 +732,7 @@ mod tests {
             storage: &storage,
             generator: &Empty,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(1, &ctx);
         let origin = ChunkPos::new(0, 0);

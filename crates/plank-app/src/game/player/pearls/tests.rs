@@ -262,7 +262,12 @@ fn pearls_removed_on_quit_before_player() {
 
     let left: Vec<i32> = pearls_in_store(&state).iter().map(|p| p.0).collect();
     assert_eq!(left, [theirs]);
-    let disk = state.world.chunks.items.encode_chunk(ChunkPos::new(0, 0));
+    let store = Some(&state.block_changes.context.entities);
+    let disk = state
+        .world
+        .chunks
+        .items
+        .encode_chunk(ChunkPos::new(0, 0), store);
     assert_eq!(disk.len(), 1, "only Bravo's pearl is saved with the chunk");
 }
 

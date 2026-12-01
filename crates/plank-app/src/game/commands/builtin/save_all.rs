@@ -70,11 +70,12 @@ fn save_everything(state: &mut ServerState) {
     // M12: every loaded level's dirty chunks, in vanilla's order.
     let storage = std::sync::Arc::clone(&state.storage);
     let game_time = state.game_time();
-    for world in state.worlds_mut() {
+    for (world, entities) in state.worlds_with_entities_mut() {
         let ctx = ChunkCtx {
             storage: storage.as_ref(),
             generator: world.generator.as_ref(),
             game_time,
+            entities: Some(entities),
         };
         world.chunks.save_dirty(&ctx);
     }

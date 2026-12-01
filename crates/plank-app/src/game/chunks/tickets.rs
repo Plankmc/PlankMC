@@ -626,6 +626,7 @@ mod tests {
                 storage: &self.storage,
                 generator: &EmptyGenerator,
                 game_time: i64::try_from(self.now).unwrap(),
+                entities: None,
             };
             self.chunks.tick(self.now, &ctx);
             self.storage.complete_all();

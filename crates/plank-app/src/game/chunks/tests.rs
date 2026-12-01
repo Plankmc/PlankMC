@@ -83,6 +83,7 @@ impl Harness {
             storage: &self.storage,
             generator: &self.generator,
             game_time: i64::try_from(self.now).unwrap(),
+            entities: None,
         };
         self.chunks.tick(self.now, &ctx)
     }
@@ -92,6 +93,7 @@ impl Harness {
             storage: &self.storage,
             generator: &self.generator,
             game_time: i64::try_from(self.now).unwrap(),
+            entities: None,
         };
         self.chunks.save_all(&ctx)
     }
@@ -945,6 +947,7 @@ impl Harness {
             storage: &self.storage,
             generator: &self.generator,
             game_time,
+            entities: None,
         };
         self.chunks.save_dirty(&ctx);
         self.saves().into_iter().map(|(pos, _)| pos).collect()

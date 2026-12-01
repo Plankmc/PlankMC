@@ -68,7 +68,7 @@ use plank_game::entity::data::DataValue;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::PickupTarget;
 use plank_game::entity::physics::movement::MoverType;
-use plank_game::entity::store::{EntityStore, Visibility};
+use plank_game::entity::store::{EntityStore, RecordsStamp, Visibility};
 use plank_game::entity::{Entity, EntityKind, nbt};
 use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::events::SoundSource;
@@ -194,19 +194,34 @@ pub(crate) fn pickup_target(player: &mut Player) -> PickupInventory<'_> {
 }
 
 /// The chunk manager's view of the entity store's records (M10 D9).
+///
+/// The game loop asks for a refresh after every phase that may change records (the entity
+/// phase, each player's living tick, pickups, commands). Encoding every record each time cost
+/// most of a busy tick, so a refresh only marks the map stale and the chunk manager builds it
+/// from the store when it next saves entities ([`ItemStore::encode_chunk`]), applying the
+/// unloads reported since. The game loop refreshes after every change of the records, so the
+/// map built at the save is the one the last refresh would have built; debug builds keep the
+/// eager map too and check that they agree at every save.
 #[derive(Debug, Default)]
 pub(crate) struct ItemStore {
     /// Records loaded with a chunk that became `Ready`, waiting for the entity store (their
     /// ids are given at the next entity phase), in load order.
     record_arrivals: Vec<Entity>,
     /// The disk form of the entity store's records by the chunk of their position, as of the
-    /// game loop's last refresh ([`ItemStore::refresh_records`]).
+    /// game loop's last refresh ([`ItemStore::refresh_records`]) once built.
     record_disk: FxHashMap<ChunkPos, Vec<Compound>>,
+    /// A refresh was asked for and `record_disk` is not built yet.
+    stale: bool,
+    /// Chunks unloaded since the stale refresh: left out when the map is built.
+    unloaded_since_refresh: Vec<ChunkPos>,
     /// Chunks that unloaded since the last entity phase: their records leave the store.
     unloaded_chunks: Vec<ChunkPos>,
-    /// The store's records stamp at the last refresh, while `record_disk` is exactly its
-    /// refresh: a refresh with the same stamp would rebuild the same map, so it is skipped.
-    refreshed_at: Option<plank_game::entity::store::RecordsStamp>,
+    /// The store's records stamp `record_disk` was built at, while it is exactly that build: a
+    /// refresh with the same stamp would build the same map, so it keeps it.
+    built_at: Option<RecordsStamp>,
+    /// Debug builds: the map built eagerly at every refresh (the reference for the lazy one).
+    #[cfg(debug_assertions)]
+    eager: FxHashMap<ChunkPos, Vec<Compound>>,
 }
 
 impl ItemStore {
@@ -217,8 +232,20 @@ impl ItemStore {
 
     /// The disk form of the entities in chunk `pos`: the entity store's records (by entity id,
     /// as of the last refresh), then record arrivals (M10 D9). A record that cannot be encoded
-    /// (an item whose stack does not encode) is left out.
-    pub fn encode_chunk(&self, pos: ChunkPos) -> Vec<Compound> {
+    /// (an item whose stack does not encode) is left out. `store` is the level's entity store,
+    /// from which a stale map is built first.
+    pub fn encode_chunk(&mut self, pos: ChunkPos, store: Option<&EntityStore>) -> Vec<Compound> {
+        if self.stale
+            && let Some(store) = store
+        {
+            self.build(store);
+        }
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            self.record_disk.get(&pos),
+            self.eager.get(&pos),
+            "the lazily built entity records of chunk {pos:?} differ from the eager ones"
+        );
         let mut out: Vec<Compound> = self.record_disk.get(&pos).cloned().unwrap_or_default();
         out.extend(
             self.record_arrivals
@@ -235,14 +262,29 @@ impl ItemStore {
         self.record_arrivals
             .retain(|record| chunk_of(record) != pos);
         self.record_disk.remove(&pos);
-        self.refreshed_at = None;
+        #[cfg(debug_assertions)]
+        self.eager.remove(&pos);
+        if self.stale {
+            self.unloaded_since_refresh.push(pos);
+        }
+        self.built_at = None;
         self.unloaded_chunks.push(pos);
     }
 
     /// A record joined the store: its disk form is added to its chunk's until the next refresh,
-    /// so a save before it already writes the record.
+    /// so a save before it already writes the record (a stale map gets it from the store).
     pub fn record_added(&mut self, entity: &Entity) {
-        self.refreshed_at = None;
+        self.built_at = None;
+        #[cfg(debug_assertions)]
+        if let Some(compound) = disk_form(entity) {
+            self.eager
+                .entry(chunk_of(entity))
+                .or_default()
+                .push(compound);
+        }
+        if self.stale {
+            return;
+        }
         if let Some(compound) = disk_form(entity) {
             self.record_disk
                 .entry(chunk_of(entity))
@@ -252,25 +294,43 @@ impl ItemStore {
     }
 
     /// Refreshes the disk form of the entity store's records by chunk (M10 D9): every record
-    /// a codec can save, in entity id order.
-    /// Skipped while the store's records are unchanged since the last refresh (the
-    /// rebuild would be identical): the game loop refreshes after every player's tick.
+    /// a codec can save, in entity id order. The map is built at the next save (see the type's
+    /// documentation), and kept while the store's records are unchanged since it was built.
     pub fn refresh_records(&mut self, store: &EntityStore) {
-        let stamp = store.records_stamp();
-        if self.refreshed_at == Some(stamp) {
-            return;
+        #[cfg(debug_assertions)]
+        {
+            self.eager = disk_map(store, &[]);
         }
-        self.refreshed_at = Some(stamp);
-        self.record_disk.clear();
-        for entity in store.iter() {
-            if let Some(compound) = disk_form(entity) {
-                self.record_disk
-                    .entry(chunk_of(entity))
-                    .or_default()
-                    .push(compound);
-            }
+        self.unloaded_since_refresh.clear();
+        self.stale = self.built_at != Some(store.records_stamp());
+    }
+
+    /// Builds the stale map from `store`.
+    fn build(&mut self, store: &EntityStore) {
+        self.record_disk = disk_map(store, &self.unloaded_since_refresh);
+        self.built_at = self
+            .unloaded_since_refresh
+            .is_empty()
+            .then(|| store.records_stamp());
+        self.unloaded_since_refresh.clear();
+        self.stale = false;
+    }
+}
+
+/// The disk form of `store`'s records by chunk, in entity id order, leaving out the chunks in
+/// `skip`.
+fn disk_map(store: &EntityStore, skip: &[ChunkPos]) -> FxHashMap<ChunkPos, Vec<Compound>> {
+    let mut map: FxHashMap<ChunkPos, Vec<Compound>> = FxHashMap::default();
+    for entity in store.iter() {
+        let chunk = chunk_of(entity);
+        if skip.contains(&chunk) {
+            continue;
+        }
+        if let Some(compound) = disk_form(entity) {
+            map.entry(chunk).or_default().push(compound);
         }
     }
+    map
 }
 
 /// The per-level entity state that is not stored with chunks.
