@@ -163,11 +163,17 @@ pub enum Category {
     LivingFood,
     /// M10: health or food that differ within the tolerance (real-time sampling).
     LivingTiming,
+    /// M11a: a mob scenario metric whose mean over the runs differs beyond the bound.
+    MobsMean,
+    /// M11a: a mob scenario distribution (displacement, time to target, heat map) that differs.
+    MobsDistribution,
+    /// M11a: Plank's tick rate under a mob scenario falls below Paper's beyond the bound.
+    MobsTps,
 }
 
 impl Category {
     /// Every category, in report order.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 37] = [
         Self::OnlyLeft,
         Self::OnlyRight,
         Self::ChunkSkipped,
@@ -202,11 +208,14 @@ impl Category {
         Self::LivingHealth,
         Self::LivingFood,
         Self::LivingTiming,
+        Self::MobsMean,
+        Self::MobsDistribution,
+        Self::MobsTps,
     ];
 
     /// The categories of the M10 entity scenarios (`worldlab entities`): never produced by the
     /// chunk differ, added to a report by [`add_category`] (which also lists them as compared).
-    pub const ADDED: [Self; 12] = [
+    pub const ADDED: [Self; 15] = [
         Self::AnvilDamage,
         Self::EntityCount,
         Self::EntityCountRandom,
@@ -219,6 +228,9 @@ impl Category {
         Self::LivingHealth,
         Self::LivingFood,
         Self::LivingTiming,
+        Self::MobsMean,
+        Self::MobsDistribution,
+        Self::MobsTps,
     ];
 
     /// The saved tick list categories (compared only when both sides store tick lists).
@@ -286,6 +298,9 @@ impl Category {
             Self::LivingHealth => "living.health",
             Self::LivingFood => "living.food",
             Self::LivingTiming => crate::known::LIVING_TIMING_CATEGORY,
+            Self::MobsMean => "mobs.mean",
+            Self::MobsDistribution => "mobs.distribution",
+            Self::MobsTps => "mobs.tps",
         }
     }
 
@@ -314,6 +329,7 @@ impl Category {
             | Self::AnvilItem => "entity",
             Self::CraterRing | Self::CraterRingRandom => "ring",
             Self::LivingHealth | Self::LivingFood | Self::LivingTiming => "player",
+            Self::MobsMean | Self::MobsDistribution | Self::MobsTps => "metric",
             Self::Biome => "cell",
             Self::NonAirCount | Self::FluidCount => "section",
             Self::Heightmap(_) => "column",

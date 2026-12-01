@@ -1,0 +1,1850 @@
+//! `worldlab mobs --scenario <file>`: the M11a mob scenarios and their statistical comparators.
+//!
+//! Mobs are driven by randoms that Paper and Plank do not share, so only emergent behaviour is
+//! compared, and only as distributions over many runs. A mob scenario runs `runs` times on a
+//! throwaway Paper and on Plank in-process (interleaved: run 1 on Paper, run 1 on Plank, run 2
+//! on Paper, ...), each time on a fresh server started as the entity scenarios start theirs
+//! ([`TickServer`]: classic flat, structures off, no mob spawning, Paper's default
+//! configuration), at real time (mobs only act while a player keeps their chunks ticking).
+//!
+//! # One run
+//!
+//! The scripted clients (`stand`) join, are teleported onto their stands and put in their game
+//! mode, the strict builds are placed, every `mob` line summons its mobs (deterministic spiral
+//! around the line's centre, each tagged `wl_<group>_<index>`, `PersistenceRequired`), and the
+//! `trigger`s are sent. Then, every `snapshot` seconds: `save-all flush`, the game time, and the
+//! saved entity chunks within `view distance - 1` chunks of the first stand are read (Plank's
+//! files in place, Paper's copied out of the container). A snapshot holds the position and
+//! health of every tagged mob still alive, and a census of every untagged entity (newborn
+//! animals, items by item id, experience orbs). `at` commands are sent after the first snapshot
+//! whose game time reached their second. The run ends at `seconds` of game time; the `watch`ed
+//! blocks are read from the saved chunks of the last snapshot. Time is game time, so a lagging
+//! server does not skew time to target; its tick rate is a metric of its own.
+//!
+//! # Metrics
+//!
+//! Per run, per group `L` (the `mob` label):
+//!
+//! * `L.survivors`, and `L.survivors@T` for every `mark T` (the first snapshot at or after T
+//!   seconds): mobs of the group still alive (deaths, burn deaths at sunrise).
+//! * distribution `L.displacement` (horizontal distance from the first snapshot to the last,
+//!   per survivor), `L.travel` (the horizontal distance walked, summed over snapshots) and
+//!   their per-run means `L.mean_displacement`, `L.mean_travel`.
+//! * with a `target`: `L.arrived` (the share of the group that came within the target's
+//!   radius, so `1 - arrived` is the stuck rate), the distribution `L.time_to_target` (game
+//!   seconds to the first snapshot within the radius, arrived mobs only) and its mean.
+//! * with a `heat`: the share of the group's mob-snapshots that fell in each cell of a grid,
+//!   averaged over the run.
+//! * `track L key value`: `L.key=value.max` and `L.key=value.end`, the most mobs of the group
+//!   (and the last count) whose saved string key had that value (an armadillo's `state`); the
+//!   value `*` tracks every value the key took. A tracked value a run never saw counts as 0.
+//! * `census.<what>`: the final count of every untagged entity group (`census.minecraft:cow`
+//!   are newborn cows, `census.item minecraft:egg` the eggs in units, `census.item
+//!   minecraft:rotten_flesh` the drops); a census key one side lacks counts as 0.
+//! * `player.<name>.hurt_events` and `.damage`: the `set_health` packets that lowered the
+//!   player's health, and the points lost; `player.dead`: players dead at the end.
+//! * `watch.<name>.broken` (1 or 0): the block's id differs from the one the builds placed
+//!   (a door broken by zombies).
+//! * `perf.tps`: game ticks per wall-clock second over the snapshot intervals.
+//!
+//! # Comparison
+//!
+//! Per metric the two servers' per-run values are samples. The **mean test** (`mobs.mean`): the
+//! means must agree within three pooled standard deviations plus a floor
+//! ([`crate::entities::means_agree`], design §4). The **distribution tests**
+//! (`mobs.distribution`): for each pooled distribution the Kolmogorov-Smirnov distance must not
+//! exceed `1.95 sqrt((n + m) / (n m)) + ks_floor` (1.95 is the 0.1 % critical value, a mob
+//! sample is not independent, hence the floor); for each heat map the total variation distance
+//! of the two mean maps (half the sum of the absolute differences of the cell shares) must stay
+//! within `heat_tv`. The **tick rate test** (`mobs.tps`) is one-sided: Plank may not be slower
+//! than Paper by more than three pooled standard deviations plus `tps_floor`. A distribution
+//! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note). Every
+//! number, passing or not, is a note of the comparison.
+//!
+//! # Scenario files
+//!
+//! Plain text, one key per line, `#` comments, in `crates/plank-worldlab/scenarios/mobs/`:
+//!
+//! | Key | Values | |
+//! |---|---|---|
+//! | `name` | free text | optional |
+//! | `runs` | 1..=50 | runs per server, default 10 |
+//! | `seconds` | 1..=3600 | game seconds per run, required |
+//! | `snapshot` | 1..=600 | seconds between snapshots, default 5 |
+//! | `stand` | `x y z [creative\|survival\|tough]` | a client; `tough` is survival with Resistance IV (immune); default creative, at least one, at most 8 |
+//! | `set`, `fill` | as the entity scenarios | strict builds, before any `mob` |
+//! | `mob` | `label type count x y z min max [snbt]` | `count` mobs spread over the ring `min..max` blocks around the centre block |
+//! | `target` | `label x y z radius` | arrival of a group at a block |
+//! | `heat` | `label x z width depth cell` | a heat map of a group |
+//! | `mark` | seconds | extra `survivors@T` metric |
+//! | `track` | `label key value` | see above |
+//! | `watch` | `name x y z` | a built block that may be broken |
+//! | `trigger` | command | at the start |
+//! | `at` | `seconds command` | during the run |
+//! | `rule`, `weather`, `time`, `difficulty` | as the entity scenarios | |
+//! | `count_floor`, `disp_floor`, `travel_floor`, `time_floor`, `share_floor`, `ks_floor`, `heat_tv`, `tps_floor`, `damage_floor` | number | tolerances ([`Tolerances`] has the defaults) |
+//!
+//! **Owner: M11a WL.**
+
+// Counts of mobs and samples are far below 2^52.
+#![allow(clippy::cast_precision_loss)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use plank_nbt::Tag;
+use plank_protocol::decode_exact;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::SetHealth;
+use plank_testkit::living_cases::{LivingCrew, LivingPlayer};
+use plank_testkit::tick_cases::{Kind, TickServer, saved_block_state, saved_entities};
+use plank_types::{BlockPos, ChunkPos};
+
+use crate::diff::{
+    AddedDifferences, Category, DiffReport, Example, Scope, add_category, empty_report,
+};
+use crate::entities::{
+    KILL, RULES, ints, mean_sd, means_agree, number, once, parse_build, refused, side_label,
+    start_server,
+};
+use crate::known::KnownDifferences;
+use crate::model::ChunkCoord;
+use crate::report::{NamedDiff, RunReport, StageInfo};
+use crate::settings::DiffOptions;
+use crate::ticks::{Build, Weather, parse_game_time};
+
+/// The most runs per server.
+pub const MAX_RUNS: u32 = 50;
+/// The most seconds of a run.
+pub const MAX_SECONDS: u32 = 3600;
+/// The most clients of a scenario.
+pub const MAX_STANDS: usize = 8;
+/// A distribution with fewer values than this on a side is not judged.
+pub const MIN_SAMPLES: usize = 5;
+/// The Kolmogorov-Smirnov critical coefficient at the 0.1 % level.
+pub const KS_COEFFICIENT: f64 = 1.95;
+/// Running time between the two kills of the flat world's own animals.
+const KILL_PAUSE: Duration = Duration::from_millis(1500);
+
+/// The scenarios shipped with the crate (`crates/plank-worldlab/scenarios/mobs/`).
+pub fn scenarios_dir() -> PathBuf {
+    crate::ticks::scenarios_dir().join("mobs")
+}
+
+// =============================================================================================
+// Scenario files
+// =============================================================================================
+
+/// How a stand's client is set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Creative: mobs ignore the player.
+    Creative,
+    /// Survival.
+    Survival,
+    /// Survival with Resistance IV, which makes the player immune to ordinary damage.
+    Tough,
+}
+
+/// A client of a scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stand {
+    /// Feet.
+    pub pos: [i32; 3],
+    /// Its game mode.
+    pub mode: Mode,
+}
+
+/// A line of mobs of one kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobGroup {
+    /// The group's name in the metrics.
+    pub label: String,
+    /// The entity type.
+    pub entity: String,
+    /// How many.
+    pub count: u32,
+    /// The centre block.
+    pub center: [i32; 3],
+    /// The inner radius of the ring, in blocks.
+    pub min: f64,
+    /// The outer radius of the ring, in blocks.
+    pub max: f64,
+    /// Extra NBT (the inside of an SNBT compound), possibly empty.
+    pub nbt: String,
+}
+
+/// An arrival check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    /// The group.
+    pub label: String,
+    /// The block.
+    pub pos: [i32; 3],
+    /// How close a mob must come (centre of the block to the mob's feet), in blocks.
+    pub radius: f64,
+}
+
+/// A heat map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heat {
+    /// The group.
+    pub label: String,
+    /// The least corner.
+    pub x: i32,
+    /// The least corner.
+    pub z: i32,
+    /// Blocks along x.
+    pub width: i32,
+    /// Blocks along z.
+    pub depth: i32,
+    /// Cell size.
+    pub cell: i32,
+}
+
+impl Heat {
+    /// Cells along x.
+    pub fn cols(&self) -> usize {
+        usize::try_from((self.width + self.cell - 1) / self.cell).unwrap_or(0)
+    }
+
+    /// Cells along z.
+    pub fn rows(&self) -> usize {
+        usize::try_from((self.depth + self.cell - 1) / self.cell).unwrap_or(0)
+    }
+
+    /// The cell index of a position, if inside the grid.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the offsets are non-negative and below the grid size"
+    )]
+    pub fn cell_of(&self, x: f64, z: f64) -> Option<usize> {
+        let (dx, dz) = (x - f64::from(self.x), z - f64::from(self.z));
+        if dx < 0.0 || dz < 0.0 || dx >= f64::from(self.width) || dz >= f64::from(self.depth) {
+            return None;
+        }
+        // Both are non-negative and below the grid size.
+        let (cx, cz) = (
+            (dx / f64::from(self.cell)) as usize,
+            (dz / f64::from(self.cell)) as usize,
+        );
+        Some(cz * self.cols() + cx)
+    }
+}
+
+/// A `track` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    /// The group.
+    pub label: String,
+    /// The saved string key.
+    pub key: String,
+    /// The value counted.
+    pub value: String,
+}
+
+/// A block whose breaking is a metric.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    /// Shown in the metric.
+    pub name: String,
+    /// The block.
+    pub pos: [i32; 3],
+}
+
+/// The tolerances of a scenario (the floors added to three pooled standard deviations).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    /// Counts of mobs, items and events.
+    pub count_floor: f64,
+    /// Mean displacement, in blocks.
+    pub disp_floor: f64,
+    /// Mean walked distance, in blocks.
+    pub travel_floor: f64,
+    /// Mean time to target, in seconds.
+    pub time_floor: f64,
+    /// Shares (the arrived share).
+    pub share_floor: f64,
+    /// Added to the Kolmogorov-Smirnov limit.
+    pub ks_floor: f64,
+    /// The total variation limit of a heat map.
+    pub heat_tv: f64,
+    /// Plank's tick rate may be this far below Paper's (beyond three pooled deviations).
+    pub tps_floor: f64,
+    /// Health points lost by a player.
+    pub damage_floor: f64,
+}
+
+impl Default for Tolerances {
+    fn default() -> Self {
+        Self {
+            count_floor: 2.0,
+            disp_floor: 2.0,
+            travel_floor: 8.0,
+            time_floor: 5.0,
+            share_floor: 0.15,
+            ks_floor: 0.10,
+            heat_tv: 0.30,
+            tps_floor: 2.0,
+            damage_floor: 4.0,
+        }
+    }
+}
+
+/// A parsed mob scenario (see the module documentation for the format).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobScenario {
+    /// Shown in the report.
+    pub name: String,
+    /// Runs per server.
+    pub runs: u32,
+    /// Game seconds per run.
+    pub seconds: u32,
+    /// Seconds between snapshots.
+    pub snapshot: u32,
+    /// The clients.
+    pub stands: Vec<Stand>,
+    /// The strict builds.
+    pub builds: Vec<Build>,
+    /// The mobs.
+    pub mobs: Vec<MobGroup>,
+    /// Arrival checks.
+    pub targets: Vec<Target>,
+    /// Heat maps.
+    pub heats: Vec<Heat>,
+    /// Extra survivor marks, in seconds.
+    pub marks: Vec<u32>,
+    /// Tracked string keys.
+    pub tracks: Vec<Track>,
+    /// Watched blocks.
+    pub watches: Vec<Watch>,
+    /// Commands at the start.
+    pub triggers: Vec<String>,
+    /// Commands during the run, `(seconds, command)`.
+    pub timed: Vec<(u32, String)>,
+    /// Game rules, in file order.
+    pub rules: Vec<(String, String)>,
+    /// The weather.
+    pub weather: Weather,
+    /// The time of day.
+    pub time: i64,
+    /// The difficulty keyword.
+    pub difficulty: String,
+    /// The tolerances.
+    pub tolerances: Tolerances,
+}
+
+fn count(rest: &str, what: &str, line: usize, range: std::ops::RangeInclusive<u32>) -> Result<u32> {
+    let value: u32 = rest
+        .parse()
+        .with_context(|| format!("line {line}: `{rest}` is not a number"))?;
+    ensure!(
+        range.contains(&value),
+        "line {line}: `{what}` must be {}..={}",
+        range.start(),
+        range.end()
+    );
+    Ok(value)
+}
+
+/// A finite number that is not negative.
+fn non_negative(rest: &str, key: &str, line: usize) -> Result<f64> {
+    let value: f64 = rest
+        .parse()
+        .with_context(|| format!("line {line}: `{rest}` is not a number"))?;
+    ensure!(
+        value.is_finite() && value >= 0.0,
+        "line {line}: `{key}` must not be negative"
+    );
+    Ok(value)
+}
+
+fn label(word: Option<&&str>, line: usize) -> Result<String> {
+    let word = word.with_context(|| format!("line {line}: a group label is missing"))?;
+    ensure!(
+        !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+        "line {line}: `{word}` is not a label (letters, digits and `_`)"
+    );
+    Ok((*word).to_owned())
+}
+
+impl MobScenario {
+    /// Reads and parses a scenario file; the name defaults to the file stem.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading the scenario {}", path.display()))?;
+        let stem = path
+            .file_stem()
+            .map_or_else(|| "scenario".into(), |s| s.to_string_lossy());
+        Self::parse(&text, &stem).with_context(|| format!("scenario {}", path.display()))
+    }
+
+    /// Parses a scenario; `default_name` names it when the file has no `name`.
+    #[allow(clippy::too_many_lines, reason = "one arm per key")]
+    pub fn parse(text: &str, default_name: &str) -> Result<Self> {
+        let mut name = None;
+        let mut runs = None;
+        let mut seconds = None;
+        let mut snapshot = None;
+        let mut scenario = Self {
+            name: String::new(),
+            runs: 10,
+            seconds: 0,
+            snapshot: 5,
+            stands: Vec::new(),
+            builds: Vec::new(),
+            mobs: Vec::new(),
+            targets: Vec::new(),
+            heats: Vec::new(),
+            marks: Vec::new(),
+            tracks: Vec::new(),
+            watches: Vec::new(),
+            triggers: Vec::new(),
+            timed: Vec::new(),
+            rules: Vec::new(),
+            weather: Weather::default(),
+            time: crate::ticks::DEFAULT_TIME,
+            difficulty: "normal".to_owned(),
+            tolerances: Tolerances::default(),
+        };
+        let (mut weather, mut time, mut difficulty) = (None, None, None);
+        for (index, raw) in text.lines().enumerate() {
+            let line = index + 1;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (key, rest) = trimmed
+                .split_once(char::is_whitespace)
+                .map_or((trimmed, ""), |(k, r)| (k, r.trim()));
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            match key {
+                "name" => {
+                    ensure!(!rest.is_empty(), "line {line}: empty `name`");
+                    once(&mut name, rest.to_owned(), key, line)?;
+                }
+                "runs" => once(&mut runs, count(rest, key, line, 1..=MAX_RUNS)?, key, line)?,
+                "seconds" => once(
+                    &mut seconds,
+                    count(rest, key, line, 1..=MAX_SECONDS)?,
+                    key,
+                    line,
+                )?,
+                "snapshot" => once(&mut snapshot, count(rest, key, line, 1..=600)?, key, line)?,
+                "stand" => {
+                    ensure!(
+                        scenario.stands.len() < MAX_STANDS,
+                        "line {line}: at most {MAX_STANDS} stands"
+                    );
+                    ensure!(
+                        words.len() == 3 || words.len() == 4,
+                        "line {line}: `stand` takes x y z and an optional mode"
+                    );
+                    let mode = match words.get(3).copied() {
+                        None | Some("creative") => Mode::Creative,
+                        Some("survival") => Mode::Survival,
+                        Some("tough") => Mode::Tough,
+                        Some(other) => bail!(
+                            "line {line}: the mode is creative, survival or tough, not `{other}`"
+                        ),
+                    };
+                    scenario.stands.push(Stand {
+                        pos: ints::<3>(&words[..3], key, line)?,
+                        mode,
+                    });
+                }
+                "set" | "fill" => {
+                    ensure!(
+                        scenario.mobs.is_empty(),
+                        "line {line}: `{key}` after a `mob` (builds come first)"
+                    );
+                    scenario.builds.push(parse_build(key, &words, line)?);
+                }
+                "mob" => {
+                    ensure!(
+                        words.len() >= 8,
+                        "line {line}: `mob` takes label type count x y z min max [snbt]"
+                    );
+                    let group = label(words.first(), line)?;
+                    ensure!(
+                        !scenario.mobs.iter().any(|m| m.label == group),
+                        "line {line}: group `{group}` given twice"
+                    );
+                    let entity = words[1];
+                    ensure!(
+                        entity.starts_with("minecraft:"),
+                        "line {line}: the type is `minecraft:<name>`, not `{entity}`"
+                    );
+                    let n = count(words[2], "count", line, 1..=500)?;
+                    let center = ints::<3>(&words[3..6], key, line)?;
+                    let (min, max) = (
+                        non_negative(words[6], key, line)?,
+                        non_negative(words[7], key, line)?,
+                    );
+                    ensure!(
+                        0.0 <= min && min <= max,
+                        "line {line}: the ring is `min max` with 0 <= min <= max"
+                    );
+                    let nbt = words[8..].join(" ");
+                    let nbt = if nbt.is_empty() {
+                        String::new()
+                    } else {
+                        nbt.strip_prefix('{')
+                            .and_then(|n| n.strip_suffix('}'))
+                            .with_context(|| format!("line {line}: the NBT is `{{...}}`"))?
+                            .to_owned()
+                    };
+                    scenario.mobs.push(MobGroup {
+                        label: group,
+                        entity: entity.to_owned(),
+                        count: n,
+                        center,
+                        min,
+                        max,
+                        nbt,
+                    });
+                }
+                "target" => {
+                    ensure!(
+                        words.len() == 5,
+                        "line {line}: `target` takes label x y z radius"
+                    );
+                    scenario.targets.push(Target {
+                        label: label(words.first(), line)?,
+                        pos: ints::<3>(&words[1..4], key, line)?,
+                        radius: number(words[4], key, line)?,
+                    });
+                }
+                "heat" => {
+                    ensure!(
+                        words.len() == 6,
+                        "line {line}: `heat` takes label x z width depth cell"
+                    );
+                    let v = ints::<5>(&words[1..], key, line)?;
+                    ensure!(
+                        v[2] > 0 && v[3] > 0 && v[4] > 0 && v[2] * v[3] / (v[4] * v[4]) <= 4096,
+                        "line {line}: a heat map needs a positive size and at most 4096 cells"
+                    );
+                    scenario.heats.push(Heat {
+                        label: label(words.first(), line)?,
+                        x: v[0],
+                        z: v[1],
+                        width: v[2],
+                        depth: v[3],
+                        cell: v[4],
+                    });
+                }
+                "mark" => scenario
+                    .marks
+                    .push(count(rest, key, line, 1..=MAX_SECONDS)?),
+                "track" => {
+                    ensure!(
+                        words.len() == 3,
+                        "line {line}: `track` takes label key value"
+                    );
+                    scenario.tracks.push(Track {
+                        label: label(words.first(), line)?,
+                        key: words[1].to_owned(),
+                        value: words[2].to_owned(),
+                    });
+                }
+                "watch" => {
+                    ensure!(words.len() == 4, "line {line}: `watch` takes name x y z");
+                    scenario.watches.push(Watch {
+                        name: label(words.first(), line)?,
+                        pos: ints::<3>(&words[1..], key, line)?,
+                    });
+                }
+                "trigger" => {
+                    let command = rest.strip_prefix('/').unwrap_or(rest).trim();
+                    ensure!(!command.is_empty(), "line {line}: empty `trigger`");
+                    scenario.triggers.push(command.to_owned());
+                }
+                "at" => {
+                    let (when, command) =
+                        rest.split_once(char::is_whitespace).with_context(|| {
+                            format!("line {line}: `at` takes seconds and a command")
+                        })?;
+                    let command = command.trim().trim_start_matches('/');
+                    ensure!(!command.is_empty(), "line {line}: empty `at` command");
+                    scenario.timed.push((
+                        count(when, "at", line, 0..=MAX_SECONDS)?,
+                        command.to_owned(),
+                    ));
+                }
+                "rule" => {
+                    let [rule, value] = words[..] else {
+                        bail!("line {line}: `rule` takes a game rule and a value");
+                    };
+                    scenario.rules.push((rule.to_owned(), value.to_owned()));
+                }
+                "weather" => {
+                    let value = match rest {
+                        "clear" => Weather::Clear,
+                        "rain" => Weather::Rain,
+                        "thunder" => Weather::Thunder,
+                        other => {
+                            bail!("line {line}: `weather` is clear, rain or thunder, not `{other}`")
+                        }
+                    };
+                    once(&mut weather, value, key, line)?;
+                }
+                "time" => {
+                    let value: i64 = rest
+                        .parse()
+                        .with_context(|| format!("line {line}: `{rest}` is not a time"))?;
+                    ensure!(
+                        (0..24_000).contains(&value),
+                        "line {line}: `time` must be 0..24000"
+                    );
+                    once(&mut time, value, key, line)?;
+                }
+                "difficulty" => {
+                    ensure!(
+                        ["peaceful", "easy", "normal", "hard"].contains(&rest),
+                        "line {line}: `difficulty` is peaceful, easy, normal or hard"
+                    );
+                    once(&mut difficulty, rest.to_owned(), key, line)?;
+                }
+                "count_floor" | "disp_floor" | "travel_floor" | "time_floor" | "share_floor"
+                | "ks_floor" | "heat_tv" | "tps_floor" | "damage_floor" => {
+                    let value = number(rest, key, line)?;
+                    let t = &mut scenario.tolerances;
+                    match key {
+                        "count_floor" => t.count_floor = value,
+                        "disp_floor" => t.disp_floor = value,
+                        "travel_floor" => t.travel_floor = value,
+                        "time_floor" => t.time_floor = value,
+                        "share_floor" => t.share_floor = value,
+                        "ks_floor" => t.ks_floor = value,
+                        "heat_tv" => t.heat_tv = value,
+                        "tps_floor" => t.tps_floor = value,
+                        _ => t.damage_floor = value,
+                    }
+                }
+                other => bail!("line {line}: unknown key `{other}`"),
+            }
+        }
+        ensure!(!scenario.stands.is_empty(), "no `stand` line");
+        ensure!(!scenario.mobs.is_empty(), "no `mob` line");
+        scenario.seconds = seconds.context("no `seconds` line")?;
+        scenario.name = name.unwrap_or_else(|| default_name.to_owned());
+        scenario.runs = runs.unwrap_or(10);
+        scenario.snapshot = snapshot.unwrap_or(5);
+        scenario.weather = weather.unwrap_or_default();
+        scenario.time = time.unwrap_or(crate::ticks::DEFAULT_TIME);
+        if let Some(difficulty) = difficulty {
+            scenario.difficulty = difficulty;
+        }
+        for (what, labels) in [
+            (
+                "target",
+                scenario
+                    .targets
+                    .iter()
+                    .map(|t| &t.label)
+                    .collect::<Vec<_>>(),
+            ),
+            ("heat", scenario.heats.iter().map(|h| &h.label).collect()),
+            ("track", scenario.tracks.iter().map(|t| &t.label).collect()),
+        ] {
+            for l in labels {
+                ensure!(
+                    scenario.mobs.iter().any(|m| &m.label == l),
+                    "`{what}` names the unknown group `{l}`"
+                );
+            }
+        }
+        ensure!(
+            scenario.timed.iter().all(|(t, _)| *t <= scenario.seconds)
+                && scenario.marks.iter().all(|t| *t <= scenario.seconds),
+            "an `at` or `mark` lies after the end of the run"
+        );
+        Ok(scenario)
+    }
+
+    /// The world settings sent before the build.
+    pub fn settings_commands(&self) -> Vec<String> {
+        let mut commands: Vec<String> = self
+            .rules
+            .iter()
+            .map(|(name, value)| format!("gamerule {name} {value}"))
+            .collect();
+        commands.push(format!("weather {} 1000000", self.weather.keyword()));
+        commands.push(format!("time set {}", self.time));
+        commands.push(format!("difficulty {}", self.difficulty));
+        commands
+    }
+
+    /// The chunk of the first stand: the run is centred there.
+    pub fn anchor_chunk(&self) -> ChunkCoord {
+        let [x, _, z] = self.stands.first().map_or([0; 3], |s| s.pos);
+        ChunkCoord::of_block(x, z)
+    }
+
+    /// Checks that every build, stand, mob ring and grid lies within `view_distance - 1`
+    /// chunks of the first stand's chunk.
+    pub fn check(&self, view_distance: u8) -> Result<()> {
+        ensure!(
+            view_distance >= crate::ticks::MIN_VIEW_DISTANCE,
+            "the mobs mode needs a view distance of at least {}",
+            crate::ticks::MIN_VIEW_DISTANCE
+        );
+        let reach = i64::from(view_distance) - 1;
+        let center = self.anchor_chunk();
+        let near = |x: i32, z: i32| {
+            let chunk = ChunkCoord::of_block(x, z);
+            (i64::from(chunk.x) - i64::from(center.x)).abs() <= reach
+                && (i64::from(chunk.z) - i64::from(center.z)).abs() <= reach
+        };
+        let mut points: Vec<(i32, i32)> = Vec::new();
+        for build in &self.builds {
+            points.extend(crate::entities::corners(build).iter().map(|c| (c[0], c[2])));
+        }
+        points.extend(self.stands.iter().map(|s| (s.pos[0], s.pos[2])));
+        points.extend(self.watches.iter().map(|w| (w.pos[0], w.pos[2])));
+        for m in &self.mobs {
+            // The ring's bounding box.
+            #[allow(clippy::cast_possible_truncation, reason = "a few dozen blocks")]
+            let r = m.max.ceil() as i32;
+            for (dx, dz) in [(-r, -r), (r, -r), (-r, r), (r, r)] {
+                points.push((m.center[0] + dx, m.center[2] + dz));
+            }
+        }
+        for h in &self.heats {
+            points.push((h.x, h.z));
+            points.push((h.x + h.width, h.z + h.depth));
+        }
+        for (x, z) in points {
+            ensure!(
+                near(x, z),
+                "({x}, {z}) is more than {reach} chunks from chunk {center}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The block a build placed at `pos` (the last build covering it), if any.
+    pub fn built_at(&self, pos: [i32; 3]) -> Option<&str> {
+        self.builds.iter().rev().find_map(|build| {
+            let [a, b] = crate::entities::corners(build);
+            (0..3)
+                .all(|i| a[i].min(b[i]) <= pos[i] && pos[i] <= a[i].max(b[i]))
+                .then(|| crate::entities::build_block(build))
+        })
+    }
+}
+
+impl MobGroup {
+    /// The position of the `index`th mob: a golden-angle spiral over the ring, so the layout
+    /// is the same on both servers and in every run.
+    pub fn spawn_point(&self, index: u32) -> [f64; 3] {
+        let fraction = (f64::from(index) + 0.5) / f64::from(self.count);
+        let radius =
+            (self.min * self.min + (self.max * self.max - self.min * self.min) * fraction).sqrt();
+        let angle = f64::from(index) * 2.399_963_229_728_653;
+        [
+            f64::from(self.center[0]) + 0.5 + radius * angle.cos(),
+            f64::from(self.center[1]),
+            f64::from(self.center[2]) + 0.5 + radius * angle.sin(),
+        ]
+    }
+
+    /// The tag of the `index`th mob of group number `group`.
+    pub fn tag(group: usize, index: u32) -> String {
+        format!("wl_{group}_{index}")
+    }
+
+    /// The `/summon` command of the `index`th mob of group number `group`.
+    pub fn summon(&self, group: usize, index: u32) -> String {
+        let [x, y, z] = self.spawn_point(index);
+        let extra = if self.nbt.is_empty() {
+            String::new()
+        } else {
+            format!(",{}", self.nbt)
+        };
+        format!(
+            "summon {} {x:.3} {y} {z:.3} {{Tags:[\"{}\"],PersistenceRequired:1b{extra}}}",
+            self.entity,
+            Self::tag(group, index)
+        )
+    }
+}
+
+// =============================================================================================
+// Running
+// =============================================================================================
+
+/// One tagged mob in a snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobSample {
+    /// The group's index in the scenario.
+    pub group: usize,
+    /// The mob's index in its group.
+    pub index: u32,
+    /// Its position.
+    pub pos: [f64; 3],
+    /// Its saved top-level string keys.
+    pub strings: BTreeMap<String, String>,
+}
+
+/// The saved entities at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// Game seconds since the run started.
+    pub t: f64,
+    /// Wall-clock seconds since the run started.
+    pub wall: f64,
+    /// The tagged mobs still there.
+    pub mobs: Vec<MobSample>,
+    /// Untagged entities by group (`item minecraft:egg` in units, `minecraft:cow` in entities).
+    pub census: BTreeMap<String, f64>,
+}
+
+/// What one run on one server gave.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunData {
+    /// The snapshots, first one right after the summons.
+    pub snapshots: Vec<Snapshot>,
+    /// Per stand: `(name, hurt events, damage, dead at the end)`.
+    pub players: Vec<(String, u32, f64, bool)>,
+    /// Per `watch`: `(name, broken)`.
+    pub watches: Vec<(String, bool)>,
+    /// Replies that were refused (builds, summons, settings).
+    pub failures: Vec<String>,
+}
+
+impl RunData {
+    /// For the stage line.
+    pub fn describe(&self) -> String {
+        let last = self.snapshots.last();
+        format!(
+            "{} snapshots, {} mobs and {} other entities at the end, {:.0} game seconds",
+            self.snapshots.len(),
+            last.map_or(0, |s| s.mobs.len()),
+            last.map_or(0.0, |s| s.census.values().sum::<f64>()),
+            last.map_or(0.0, |s| s.t)
+        )
+    }
+}
+
+/// `worldlab mobs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobsOptions {
+    /// The scenario.
+    pub scenario: MobScenario,
+    /// View and simulation distance of both servers.
+    pub view_distance: u8,
+    /// Differ options.
+    pub diff: DiffOptions,
+    /// Run this many runs per server instead of the scenario's.
+    pub runs: Option<u32>,
+    /// Run this many seconds instead of the scenario's.
+    pub seconds: Option<u32>,
+    /// Where the report and the raw metrics go.
+    pub out_dir: PathBuf,
+}
+
+/// `worldlab mobs` (see the module documentation).
+pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunReport> {
+    let scenario = &options.scenario;
+    scenario.check(options.view_distance)?;
+    let runs = options.runs.unwrap_or(scenario.runs);
+    let seconds = options.seconds.unwrap_or(scenario.seconds);
+    ensure!(
+        (1..=MAX_RUNS).contains(&runs),
+        "runs must be 1..={MAX_RUNS}"
+    );
+    ensure!(
+        (1..=MAX_SECONDS).contains(&seconds),
+        "seconds must be 1..={MAX_SECONDS}"
+    );
+    let out = std::path::absolute(&options.out_dir)?;
+    std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
+    let mut report = RunReport::new(format!("World lab: mobs ({})", scenario.name));
+    let runtime = crate::util::runtime()?;
+    let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
+    let mut raw = String::new();
+    for run in 1..=runs {
+        for (slot, kind) in [Kind::Paper, Kind::Plank].into_iter().enumerate() {
+            let label = side_label(kind);
+            println!(
+                "[mobs] {}: run {run}/{runs} on {label}, {seconds} s",
+                scenario.name
+            );
+            let started = Instant::now();
+            let data = run_side(kind, scenario, seconds, options.view_distance, &runtime)
+                .with_context(|| format!("run {run} on {label}"))?;
+            report.stages.push(StageInfo {
+                name: format!("{label} run {run}"),
+                seconds: started.elapsed().as_secs_f64(),
+                ok: true,
+                detail: Some(data.describe()),
+            });
+            report.errors.extend(
+                data.failures
+                    .iter()
+                    .map(|f| format!("{label} run {run}: {f}")),
+            );
+            let metrics = derive(scenario, &data);
+            let text = metrics.render(&format!("{label} run {run}"));
+            println!("{text}");
+            raw.push_str(&text);
+            sides[slot].push(metrics);
+        }
+        std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
+    }
+    let diff = compare_mobs(scenario, runs, (&sides[0], &sides[1]), &options.diff, known);
+    for note in &diff.notes {
+        println!("[mobs] {note}");
+    }
+    report.extra.push(NamedDiff {
+        name: "mobs".to_owned(),
+        diff,
+    });
+    Ok(report)
+}
+
+/// One server's run (see the module documentation).
+fn run_side(
+    kind: Kind,
+    scenario: &MobScenario,
+    seconds: u32,
+    view_distance: u8,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<RunData> {
+    let server = start_server(kind, view_distance)?;
+    let data = runtime.block_on(drive(&server, scenario, seconds, view_distance));
+    server.stop().map(drop).ok();
+    data
+}
+
+/// The name of the `index`th stand's client.
+pub fn stand_name(index: usize) -> String {
+    format!("Mob{}", index + 1)
+}
+
+/// The chunks a run reads: the square of `view_distance - 1` chunks around the first stand.
+fn read_chunks(scenario: &MobScenario, view_distance: u8) -> Vec<ChunkPos> {
+    let center = scenario.anchor_chunk();
+    let reach = i32::from(view_distance) - 1;
+    let mut chunks = Vec::new();
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            chunks.push(ChunkPos::new(center.x + dx, center.z + dz));
+        }
+    }
+    chunks
+}
+
+/// The block id of a state text without its namespace (`minecraft:oak_door[half=lower]` and
+/// `oak_door[half=lower]` are both `oak_door`).
+fn block_id(state: &str) -> &str {
+    state
+        .split(['[', '{'])
+        .next()
+        .unwrap_or(state)
+        .trim_start_matches("minecraft:")
+}
+
+/// A snapshot from the saved entity chunks.
+fn read_snapshot(
+    server: &TickServer,
+    chunks: &[ChunkPos],
+    scenario: &MobScenario,
+) -> Result<(Vec<MobSample>, BTreeMap<String, f64>)> {
+    let records = server.entity_records(chunks)?;
+    let mut mobs = Vec::new();
+    let mut census: BTreeMap<String, f64> = BTreeMap::new();
+    for record in records.values() {
+        for entity in saved_entities(record) {
+            let id = entity
+                .string("id")
+                .map_or_else(|| "<no id>".to_owned(), crate::anvil::full_identifier);
+            let tag = entity.list("Tags").and_then(|tags| {
+                tags.iter().find_map(|t| match t {
+                    Tag::String(s) => parse_tag(s),
+                    _ => None,
+                })
+            });
+            if let Some((group, index)) = tag
+                && group < scenario.mobs.len()
+            {
+                let pos = entity
+                    .numbers("Pos")
+                    .filter(|p| p.len() == 3)
+                    .map_or([f64::NAN; 3], |p| [p[0], p[1], p[2]]);
+                let strings = entity
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Tag::String(s) => Some((k.to_owned(), s.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                mobs.push(MobSample {
+                    group,
+                    index,
+                    pos,
+                    strings,
+                });
+                continue;
+            }
+            if id == "minecraft:item" {
+                let item = entity.compound("Item");
+                let name = item
+                    .and_then(|i| i.string("id"))
+                    .map_or_else(|| "?".to_owned(), crate::anvil::full_identifier);
+                let units = item
+                    .and_then(|i| i.int("count"))
+                    .map_or(1.0, |c| f64::from(c.max(0)));
+                *census.entry(format!("item {name}")).or_default() += units;
+            } else {
+                *census.entry(id).or_default() += 1.0;
+            }
+        }
+    }
+    Ok((mobs, census))
+}
+
+/// `wl_<group>_<index>`.
+fn parse_tag(tag: &str) -> Option<(usize, u32)> {
+    let rest = tag.strip_prefix("wl_")?;
+    let (group, index) = rest.split_once('_')?;
+    Some((group.parse().ok()?, index.parse().ok()?))
+}
+
+/// The hurt events and damage of a player since trace index `mark`.
+fn hurt_stats(player: &LivingPlayer, mark: usize) -> (u32, f64) {
+    let decode = |index: usize| -> Option<SetHealth> {
+        let packet = player.trace().packets.get(index)?;
+        (packet.state == plank_protocol::State::Play && packet.id == cb::SET_HEALTH)
+            .then(|| decode_exact::<SetHealth>(&packet.body).ok())
+            .flatten()
+    };
+    let mut last = (0..mark).rev().find_map(decode).map_or(20.0, |h| h.health);
+    let (mut events, mut damage) = (0, 0.0);
+    for index in mark..player.trace().packets.len() {
+        if let Some(h) = decode(index) {
+            if h.health < last - 1e-3 {
+                events += 1;
+                damage += f64::from(last - h.health);
+            }
+            last = h.health;
+        }
+    }
+    (events, damage)
+}
+
+#[allow(clippy::too_many_lines, reason = "the seven steps of a run")]
+async fn drive(
+    server: &TickServer,
+    scenario: &MobScenario,
+    seconds: u32,
+    view_distance: u8,
+) -> Result<RunData> {
+    let label = side_label(server.kind());
+    let names: Vec<String> = (0..scenario.stands.len()).map(stand_name).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut crew = LivingCrew::join(server, &refs).await?;
+    let mut data = RunData::default();
+    let settings: Vec<String> = RULES
+        .iter()
+        .map(|&r| r.to_owned())
+        .chain(scenario.settings_commands())
+        .collect();
+    for command in settings {
+        let reply = crew.rcon(&command).await?;
+        ensure!(
+            !refused(&reply),
+            "`{command}` on {label} answered `{}`",
+            reply.trim()
+        );
+    }
+    // Paper's flat world starts with animals.
+    for _ in 0..2 {
+        crew.rcon(KILL).await?;
+        crew.pump(KILL_PAUSE).await?;
+    }
+    for (name, stand) in names.iter().zip(&scenario.stands) {
+        let [x, y, z] = stand.pos;
+        crew.teleport(name, f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5)
+            .await?;
+        let mode = if stand.mode == Mode::Creative {
+            "creative"
+        } else {
+            "survival"
+        };
+        crew.rcon(&format!("gamemode {mode} {name}")).await?;
+        if stand.mode == Mode::Tough {
+            crew.rcon(&format!(
+                "effect give {name} minecraft:resistance 1000000 4 true"
+            ))
+            .await?;
+        }
+    }
+    for build in &scenario.builds {
+        let reply = crew.rcon(&build.command()).await?;
+        if !reply.contains("Changed the block") && !reply.contains("Successfully filled") {
+            data.failures.push(format!(
+                "a build failed: `{}` answered `{}`",
+                build.command(),
+                reply.trim()
+            ));
+        }
+    }
+    let marks: Vec<usize> = crew.players().iter().map(LivingPlayer::mark).collect();
+    for (g, group) in scenario.mobs.iter().enumerate() {
+        for index in 0..group.count {
+            let command = group.summon(g, index);
+            let reply = crew.rcon(&command).await?;
+            if refused(&reply) || !reply.to_ascii_lowercase().contains("summoned") {
+                data.failures
+                    .push(format!("`{command}` answered `{}`", reply.trim()));
+            }
+        }
+    }
+    for trigger in &scenario.triggers {
+        let reply = crew.rcon(trigger).await?;
+        if refused(&reply) {
+            data.failures
+                .push(format!("trigger `{trigger}` answered `{}`", reply.trim()));
+        }
+    }
+    let chunks = read_chunks(scenario, view_distance);
+    let game = |reply: String| -> Result<i64> {
+        parse_game_time(&reply).with_context(|| {
+            format!(
+                "`time query gametime` on {label} answered `{}`",
+                reply.trim()
+            )
+        })
+    };
+    let g0 = game(crew.rcon("time query gametime").await?)?;
+    let started = Instant::now();
+    let mut pending: Vec<(u32, &String)> = scenario.timed.iter().map(|(t, c)| (*t, c)).collect();
+    pending.sort_by_key(|(t, _)| *t);
+    let mut next_timed = 0;
+    loop {
+        crew.rcon("save-all flush").await?;
+        let now = game(crew.rcon("time query gametime").await?)?;
+        let (mobs, census) = read_snapshot(server, &chunks, scenario)?;
+        let t = (now - g0) as f64 / 20.0;
+        data.snapshots.push(Snapshot {
+            t,
+            wall: started.elapsed().as_secs_f64(),
+            mobs,
+            census,
+        });
+        if t >= f64::from(seconds) {
+            break;
+        }
+        while let Some((at, command)) = pending.get(next_timed)
+            && f64::from(*at) <= t
+        {
+            let reply = crew.rcon(command).await?;
+            if refused(&reply) {
+                data.failures
+                    .push(format!("`{command}` at {at} s answered `{}`", reply.trim()));
+            }
+            next_timed += 1;
+        }
+        crew.pump(Duration::from_secs(u64::from(scenario.snapshot)))
+            .await?;
+    }
+    for (player, &mark) in crew.players().iter().zip(&marks) {
+        let (events, damage) = hurt_stats(player, mark);
+        data.players
+            .push((player.name().to_owned(), events, damage, player.is_dead()));
+    }
+    if !scenario.watches.is_empty() {
+        let watched: Vec<ChunkPos> = scenario
+            .watches
+            .iter()
+            .map(|w| ChunkPos::new(w.pos[0] >> 4, w.pos[2] >> 4))
+            .collect();
+        let records = server.chunk_records(&watched)?;
+        for watch in &scenario.watches {
+            let [x, y, z] = watch.pos;
+            let state = saved_block_state(&records, BlockPos::new(x, y, z));
+            let built = scenario.built_at(watch.pos).map_or("air", block_id);
+            data.watches
+                .push((watch.name.clone(), block_id(&state) != built));
+        }
+    }
+    Ok(data)
+}
+
+// =============================================================================================
+// Metrics
+// =============================================================================================
+
+/// The metrics of one run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunMetrics {
+    /// Scalars by name.
+    pub scalars: BTreeMap<String, f64>,
+    /// Per-mob (or per-event) values, to be pooled over the runs.
+    pub dists: BTreeMap<String, Vec<f64>>,
+    /// Heat map shares by group, one per cell.
+    pub heats: BTreeMap<String, Vec<f64>>,
+}
+
+impl RunMetrics {
+    /// For `metrics.txt`.
+    pub fn render(&self, title: &str) -> String {
+        let mut out = format!("== {title}\n");
+        for (name, value) in &self.scalars {
+            let _ = writeln!(out, "{name} = {value:.3}");
+        }
+        for (name, values) in &self.dists {
+            let (mean, sd) = mean_sd(values);
+            let _ = writeln!(out, "{name}: n {} mean {mean:.3} sd {sd:.3}", values.len());
+        }
+        for (name, cells) in &self.heats {
+            let cells: Vec<String> = cells.iter().map(|c| format!("{c:.3}")).collect();
+            let _ = writeln!(out, "heat {name}: {}", cells.join(" "));
+        }
+        out
+    }
+}
+
+fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[2] - b[2])
+}
+
+fn mean(values: &[f64]) -> f64 {
+    mean_sd(values).0
+}
+
+fn find_mob(snapshot: &Snapshot, group: usize, index: u32) -> Option<&MobSample> {
+    snapshot
+        .mobs
+        .iter()
+        .find(|x| x.group == group && x.index == index)
+}
+
+/// The metrics of a run (see the module documentation).
+#[allow(clippy::too_many_lines, reason = "one block per metric family")]
+pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
+    let mut m = RunMetrics::default();
+    let (Some(first), Some(last)) = (data.snapshots.first(), data.snapshots.last()) else {
+        return m;
+    };
+    let find = find_mob;
+    for (g, group) in scenario.mobs.iter().enumerate() {
+        let l = &group.label;
+        let alive = |s: &Snapshot| s.mobs.iter().filter(|x| x.group == g).count() as f64;
+        m.scalars.insert(format!("{l}.survivors"), alive(last));
+        for &mark in &scenario.marks {
+            let at = data
+                .snapshots
+                .iter()
+                .find(|s| s.t >= f64::from(mark))
+                .unwrap_or(last);
+            m.scalars.insert(format!("{l}.survivors@{mark}"), alive(at));
+        }
+        let (mut displacement, mut travel) = (Vec::new(), Vec::new());
+        for i in 0..group.count {
+            let Some(end) = find(last, g, i) else {
+                continue;
+            };
+            if let Some(start) = find(first, g, i) {
+                displacement.push(horizontal(start.pos, end.pos));
+            }
+            let mut walked = 0.0;
+            let mut previous: Option<&MobSample> = None;
+            for s in &data.snapshots {
+                if let Some(now) = find(s, g, i) {
+                    if let Some(p) = previous {
+                        walked += horizontal(p.pos, now.pos);
+                    }
+                    previous = Some(now);
+                }
+            }
+            travel.push(walked);
+        }
+        if !displacement.is_empty() {
+            m.scalars
+                .insert(format!("{l}.mean_displacement"), mean(&displacement));
+            m.scalars.insert(format!("{l}.mean_travel"), mean(&travel));
+        }
+        m.dists.insert(format!("{l}.displacement"), displacement);
+        m.dists.insert(format!("{l}.travel"), travel);
+        for target in scenario.targets.iter().filter(|t| &t.label == l) {
+            let centre = [
+                f64::from(target.pos[0]) + 0.5,
+                f64::from(target.pos[1]),
+                f64::from(target.pos[2]) + 0.5,
+            ];
+            let mut times = Vec::new();
+            for i in 0..group.count {
+                let hit = data.snapshots.iter().find(|s| {
+                    find(s, g, i).is_some_and(|x| {
+                        let d = [
+                            x.pos[0] - centre[0],
+                            x.pos[1] - centre[1],
+                            x.pos[2] - centre[2],
+                        ];
+                        d[0].hypot(d[2]).hypot(d[1]) <= target.radius
+                    })
+                });
+                if let Some(s) = hit {
+                    times.push(s.t);
+                }
+            }
+            m.scalars.insert(
+                format!("{l}.arrived"),
+                times.len() as f64 / f64::from(group.count),
+            );
+            if !times.is_empty() {
+                m.scalars
+                    .insert(format!("{l}.mean_time_to_target"), mean(&times));
+            }
+            m.dists.insert(format!("{l}.time_to_target"), times);
+        }
+        for heat in scenario.heats.iter().filter(|h| &h.label == l) {
+            let mut cells = vec![0.0; heat.cols() * heat.rows()];
+            let mut total = 0.0;
+            for s in &data.snapshots {
+                for x in s.mobs.iter().filter(|x| x.group == g) {
+                    total += 1.0;
+                    if let Some(cell) = heat.cell_of(x.pos[0], x.pos[2]) {
+                        cells[cell] += 1.0;
+                    }
+                }
+            }
+            if total > 0.0 {
+                for c in &mut cells {
+                    *c /= total;
+                }
+            }
+            m.heats.insert(l.clone(), cells);
+        }
+        for track in scenario.tracks.iter().filter(|t| &t.label == l) {
+            let value_of = |x: &MobSample| -> Option<String> {
+                x.strings
+                    .get(&track.key)
+                    .map(|v| v.trim_start_matches("minecraft:").to_owned())
+            };
+            // `*` tracks every value the key took.
+            let values: BTreeSet<String> = if track.value == "*" {
+                data.snapshots
+                    .iter()
+                    .flat_map(|s| s.mobs.iter().filter(|x| x.group == g))
+                    .filter_map(value_of)
+                    .collect()
+            } else {
+                BTreeSet::from([track.value.clone()])
+            };
+            for value in values {
+                let count_in = |s: &Snapshot| {
+                    s.mobs
+                        .iter()
+                        .filter(|x| x.group == g && value_of(x).as_deref() == Some(value.as_str()))
+                        .count() as f64
+                };
+                let name = format!("{l}.{}={value}", track.key);
+                let max = data.snapshots.iter().map(count_in).fold(0.0, f64::max);
+                m.scalars.insert(format!("{name}.max"), max);
+                m.scalars.insert(format!("{name}.end"), count_in(last));
+            }
+        }
+    }
+    for (key, value) in &last.census {
+        m.scalars.insert(format!("census.{key}"), *value);
+    }
+    let mut dead = 0.0;
+    for (name, events, damage, is_dead) in &data.players {
+        m.scalars
+            .insert(format!("player.{name}.hurt_events"), f64::from(*events));
+        m.scalars.insert(format!("player.{name}.damage"), *damage);
+        dead += f64::from(u8::from(*is_dead));
+    }
+    if !data.players.is_empty() {
+        m.scalars.insert("player.dead".to_owned(), dead);
+    }
+    for (name, broken) in &data.watches {
+        m.scalars
+            .insert(format!("watch.{name}.broken"), f64::from(u8::from(*broken)));
+    }
+    let rates: Vec<f64> = data
+        .snapshots
+        .windows(2)
+        .filter(|w| w[1].wall - w[0].wall > 0.2)
+        .map(|w| (w[1].t - w[0].t) * 20.0 / (w[1].wall - w[0].wall))
+        .collect();
+    if !rates.is_empty() {
+        m.scalars.insert("perf.tps".to_owned(), mean(&rates));
+    }
+    m
+}
+
+// =============================================================================================
+// Comparison
+// =============================================================================================
+
+/// The Kolmogorov-Smirnov distance between two samples.
+pub fn ks_distance(first: &[f64], second: &[f64]) -> f64 {
+    let (mut left, mut right) = (first.to_vec(), second.to_vec());
+    left.sort_by(f64::total_cmp);
+    right.sort_by(f64::total_cmp);
+    let (n_left, n_right) = (left.len() as f64, right.len() as f64);
+    let (mut at_left, mut at_right, mut distance) = (0, 0, 0.0_f64);
+    while at_left < left.len() && at_right < right.len() {
+        let point = left[at_left].min(right[at_right]);
+        while at_left < left.len() && left[at_left] <= point {
+            at_left += 1;
+        }
+        while at_right < right.len() && right[at_right] <= point {
+            at_right += 1;
+        }
+        distance = distance.max((at_left as f64 / n_left - at_right as f64 / n_right).abs());
+    }
+    distance
+}
+
+/// The Kolmogorov-Smirnov limit for samples of `n` and `m` values.
+pub fn ks_limit(n: usize, m: usize, floor: f64) -> f64 {
+    KS_COEFFICIENT * ((n + m) as f64 / (n as f64 * m as f64)).sqrt() + floor
+}
+
+/// Half the sum of the absolute differences of two share vectors.
+pub fn total_variation(a: &[f64], b: &[f64]) -> f64 {
+    0.5 * a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>()
+}
+
+/// The floor of a scalar metric's mean test.
+fn floor_of(name: &str, t: &Tolerances) -> f64 {
+    if name.ends_with(".arrived") {
+        t.share_floor
+    } else if name.ends_with(".mean_displacement") {
+        t.disp_floor
+    } else if name.ends_with(".mean_travel") {
+        t.travel_floor
+    } else if name.ends_with(".mean_time_to_target") {
+        t.time_floor
+    } else if name.starts_with("player.") && name.ends_with(".damage") {
+        t.damage_floor
+    } else {
+        t.count_floor
+    }
+}
+
+/// Whether a scalar a run lacks counts as 0 (census entries and tracked values that never
+/// showed up).
+fn zero_when_absent(name: &str) -> bool {
+    name.starts_with("census.")
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, tail)| tail == "max" || tail == "end")
+}
+
+fn values(runs: &[RunMetrics], name: &str) -> Vec<f64> {
+    runs.iter()
+        .filter_map(|r| {
+            r.scalars
+                .get(name)
+                .copied()
+                .or_else(|| zero_when_absent(name).then_some(0.0))
+        })
+        .collect()
+}
+
+fn pooled(runs: &[RunMetrics], name: &str) -> Vec<f64> {
+    runs.iter()
+        .filter_map(|r| r.dists.get(name))
+        .flatten()
+        .copied()
+        .collect()
+}
+
+fn summary(values: &[f64]) -> String {
+    let (m, s) = mean_sd(values);
+    format!("mean {m:.2} sd {s:.2} n {}", values.len())
+}
+
+/// The mobs comparison (see the module documentation).
+#[allow(clippy::too_many_lines, reason = "one pass per test family")]
+pub fn compare_mobs(
+    scenario: &MobScenario,
+    runs: u32,
+    (paper, plank): (&[RunMetrics], &[RunMetrics]),
+    options: &DiffOptions,
+    known: &KnownDifferences,
+) -> DiffReport {
+    let t = &scenario.tolerances;
+    let names: BTreeSet<&String> = paper
+        .iter()
+        .chain(plank)
+        .flat_map(|r| r.scalars.keys())
+        .collect();
+    let dist_names: BTreeSet<&String> = paper
+        .iter()
+        .chain(plank)
+        .flat_map(|r| r.dists.keys())
+        .collect();
+    let heat_names: BTreeSet<&String> = paper
+        .iter()
+        .chain(plank)
+        .flat_map(|r| r.heats.keys())
+        .collect();
+    let mut report = empty_report(
+        Scope::Net,
+        &format!("Mobs after `{}`: Paper vs Plank", scenario.name),
+        ("paper", "plank"),
+        names.len() + dist_names.len() + heat_names.len(),
+    );
+    let (mut means, mut dists, mut tps) = (
+        AddedDifferences::default(),
+        AddedDifferences::default(),
+        AddedDifferences::default(),
+    );
+    let anywhere = ChunkCoord::new(0, 0);
+    let example = |left: String, right: String, note: String| Example {
+        chunk: anywhere,
+        block: None,
+        section: None,
+        left,
+        right,
+        note: Some(note),
+    };
+    for name in names {
+        let (a, b) = (values(paper, name), values(plank, name));
+        if name == "perf.tps" {
+            let ((ma, sa), (mb, sb)) = (mean_sd(&a), mean_sd(&b));
+            let pooled_sd = f64::midpoint(sa * sa, sb * sb).sqrt();
+            let allowed = 3.0 * pooled_sd + t.tps_floor;
+            let slow = !a.is_empty() && !b.is_empty() && mb < ma - allowed;
+            report.notes.push(format!(
+                "perf.tps: Paper {}; Plank {}; Plank may be {allowed:.2} below Paper{}",
+                summary(&a),
+                summary(&b),
+                if slow { " (TOO SLOW)" } else { "" }
+            ));
+            if slow {
+                tps.push(example(
+                    format!("{ma:.2}"),
+                    format!("{mb:.2}"),
+                    format!("ticks per second, allowed gap {allowed:.2}"),
+                ));
+            }
+            continue;
+        }
+        let floor = floor_of(name, t);
+        let agree = if a.is_empty() || b.is_empty() {
+            false
+        } else {
+            means_agree(&a, &b, floor)
+        };
+        report.notes.push(format!(
+            "{name}: Paper {}; Plank {}; floor {floor}{}",
+            summary(&a),
+            summary(&b),
+            if agree { "" } else { " (DIFFERENT)" }
+        ));
+        if !agree {
+            means.push(example(
+                summary(&a),
+                summary(&b),
+                format!("{name} (three pooled standard deviations plus {floor})"),
+            ));
+        }
+    }
+    for name in dist_names {
+        let (a, b) = (pooled(paper, name), pooled(plank, name));
+        if a.len() < MIN_SAMPLES || b.len() < MIN_SAMPLES {
+            report.notes.push(format!(
+                "{name}: not judged, {} values on Paper and {} on Plank (fewer than {MIN_SAMPLES})",
+                a.len(),
+                b.len()
+            ));
+            continue;
+        }
+        let (d, limit) = (ks_distance(&a, &b), ks_limit(a.len(), b.len(), t.ks_floor));
+        let fail = d > limit;
+        report.notes.push(format!(
+            "{name}: KS {d:.3} of limit {limit:.3}; Paper {}; Plank {}{}",
+            summary(&a),
+            summary(&b),
+            if fail { " (DIFFERENT)" } else { "" }
+        ));
+        if fail {
+            dists.push(example(
+                summary(&a),
+                summary(&b),
+                format!("{name}: KS distance {d:.3} above {limit:.3}"),
+            ));
+        }
+    }
+    for name in heat_names {
+        let mean_map = |runs: &[RunMetrics]| -> Vec<f64> {
+            let maps: Vec<&Vec<f64>> = runs.iter().filter_map(|r| r.heats.get(name)).collect();
+            let cells = maps.iter().map(|m| m.len()).max().unwrap_or(0);
+            (0..cells)
+                .map(|c| {
+                    mean(
+                        &maps
+                            .iter()
+                            .filter_map(|m| m.get(c).copied())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect()
+        };
+        let (a, b) = (mean_map(paper), mean_map(plank));
+        let tv = total_variation(&a, &b);
+        let fail = tv > t.heat_tv;
+        let worst = a
+            .iter()
+            .zip(&b)
+            .enumerate()
+            .max_by(|p, q| (p.1.0 - p.1.1).abs().total_cmp(&(q.1.0 - q.1.1).abs()))
+            .map_or_else(String::new, |(cell, (x, y))| {
+                format!("cell {cell}: Paper {x:.3}, Plank {y:.3}")
+            });
+        let row = |m: &[f64]| {
+            m.iter()
+                .map(|v| format!("{v:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        report.notes.push(format!(
+            "heat {name}: total variation {tv:.3} of limit {}{}; largest gap {worst}; Paper [{}]; Plank [{}]",
+            t.heat_tv,
+            if fail { " (DIFFERENT)" } else { "" },
+            row(&a),
+            row(&b)
+        ));
+        if fail {
+            dists.push(example(
+                format!("heat map of {name}"),
+                format!("total variation {tv:.3}"),
+                format!("{name}: above {}; {worst}", t.heat_tv),
+            ));
+        }
+    }
+    for (category, found) in [
+        (Category::MobsMean, means),
+        (Category::MobsDistribution, dists),
+        (Category::MobsTps, tps),
+    ] {
+        add_category(&mut report, category, found, options, known);
+    }
+    report.notes.push(format!(
+        "{runs} runs per server of {} s; floors: count {}, displacement {}, travel {}, time {}, \
+         share {}, ks {}, heat tv {}, tps {}, damage {}",
+        scenario.seconds,
+        t.count_floor,
+        t.disp_floor,
+        t.travel_floor,
+        t.time_floor,
+        t.share_floor,
+        t.ks_floor,
+        t.heat_tv,
+        t.tps_floor,
+        t.damage_floor
+    ));
+    if runs < 3 {
+        report.notes.push(
+            "fewer than three runs: the standard deviations are unreliable, only the floors judge"
+                .to_owned(),
+        );
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCENARIO: &str = "\
+name test
+runs 3
+seconds 60
+snapshot 5
+stand 24 -60 24 tough
+fill 14 -60 14 34 -60 14 minecraft:oak_fence
+mob cows minecraft:cow 4 24 -60 24 0 6 {InLove:600}
+mob zombies minecraft:zombie 2 20 -60 20 2 3
+target zombies 24 -60 24 2
+heat cows 14 14 20 20 4
+mark 30
+track cows InLove x
+watch gate 14 -60 14
+at 30 time set 1000
+trigger effect give @a minecraft:speed 100 1
+difficulty hard
+ks_floor 0.2
+";
+
+    #[test]
+    fn parses_and_defaults() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        assert_eq!((s.name.as_str(), s.runs, s.seconds), ("test", 3, 60));
+        assert_eq!(s.stands[0].mode, Mode::Tough);
+        assert_eq!(s.mobs.len(), 2);
+        assert_eq!(s.mobs[0].nbt, "InLove:600");
+        assert_eq!(s.heats[0].cols() * s.heats[0].rows(), 25);
+        assert_eq!(s.timed, [(30, "time set 1000".to_owned())]);
+        assert!((s.tolerances.ks_floor - 0.2).abs() < 1e-9);
+        assert!((s.tolerances.heat_tv - 0.30).abs() < 1e-9);
+        s.check(6).unwrap();
+        assert!(s.check(2).is_err());
+        assert_eq!(s.built_at([20, -60, 14]), Some("minecraft:oak_fence"));
+        assert_eq!(s.settings_commands().last().unwrap(), "difficulty hard");
+    }
+
+    #[test]
+    fn malformed_scenarios_are_refused() {
+        let error = |text: &str| format!("{:#}", MobScenario::parse(text, "x").unwrap_err());
+        assert!(error(&SCENARIO.replace("seconds 60\n", "")).contains("no `seconds`"));
+        assert!(error(&SCENARIO.replace("stand 24 -60 24 tough\n", "")).contains("no `stand`"));
+        assert!(
+            error(&SCENARIO.replace("target zombies", "target ghosts")).contains("unknown group")
+        );
+        assert!(error(&SCENARIO.replace("at 30", "at 90")).contains("after the end"));
+        assert!(error(&format!("{SCENARIO}bogus 1\n")).contains("unknown key"));
+        assert!(
+            error(&format!("{SCENARIO}fill 1 -60 1 2 -60 2 minecraft:stone\n"))
+                .contains("builds come first")
+        );
+        assert!(error(&SCENARIO.replace("{InLove:600}", "InLove:600")).contains("NBT"));
+    }
+
+    #[test]
+    fn summons_are_deterministic_and_inside_the_ring() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let zombies = &s.mobs[1];
+        for i in 0..zombies.count {
+            let [x, _, z] = zombies.spawn_point(i);
+            let r = (x - 20.5).hypot(z - 20.5);
+            assert!((2.0..=3.0).contains(&r), "{r}");
+        }
+        assert_eq!(s.mobs[0].summon(0, 1), s.mobs[0].summon(0, 1),);
+        assert!(
+            s.mobs[0]
+                .summon(0, 1)
+                .contains("Tags:[\"wl_0_1\"],PersistenceRequired:1b,InLove:600")
+        );
+        assert_eq!(parse_tag("wl_3_17"), Some((3, 17)));
+        assert_eq!(parse_tag("other"), None);
+    }
+
+    #[test]
+    fn shipped_scenarios_parse() {
+        let dir = scenarios_dir();
+        let mut found = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "txt") {
+                let s = MobScenario::load(&path).unwrap();
+                s.check(6).unwrap();
+                found += 1;
+            }
+        }
+        assert_eq!(found, 4, "pasture, siege, maze and herd");
+    }
+
+    #[test]
+    fn ks_and_variation() {
+        let a = [1.0, 2.0, 3.0, 4.0, 5.0];
+        assert!(ks_distance(&a, &a).abs() < 1e-12);
+        assert!((ks_distance(&a, &[10.0, 11.0, 12.0]) - 1.0).abs() < 1e-12);
+        let shifted = [3.0, 4.0, 5.0, 6.0, 7.0];
+        assert!((ks_distance(&a, &shifted) - 0.4).abs() < 1e-12);
+        assert!(ks_limit(10, 10, 0.1) > 0.1 + 0.8);
+        assert!((total_variation(&[0.5, 0.5], &[1.0, 0.0]) - 0.5).abs() < 1e-12);
+    }
+
+    fn snapshot(t: f64, mobs: &[(usize, u32, f64, f64)]) -> Snapshot {
+        Snapshot {
+            t,
+            wall: t,
+            mobs: mobs
+                .iter()
+                .map(|&(group, index, x, z)| MobSample {
+                    group,
+                    index,
+                    pos: [x, -60.0, z],
+                    strings: BTreeMap::new(),
+                })
+                .collect(),
+            census: BTreeMap::from([("item minecraft:egg".to_owned(), 2.0)]),
+        }
+    }
+
+    #[test]
+    fn derives_the_metric_families() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let data = RunData {
+            snapshots: vec![
+                snapshot(
+                    0.0,
+                    &[(0, 0, 15.0, 15.0), (1, 0, 20.5, 20.5), (1, 1, 20.5, 21.5)],
+                ),
+                snapshot(
+                    30.0,
+                    &[(0, 0, 19.0, 15.0), (1, 0, 24.5, 24.5), (1, 1, 22.0, 22.0)],
+                ),
+                snapshot(60.0, &[(0, 0, 19.0, 19.0), (1, 0, 24.5, 24.5)]),
+            ],
+            players: vec![("Mob1".to_owned(), 2, 4.0, false)],
+            watches: vec![("gate".to_owned(), true)],
+            failures: Vec::new(),
+        };
+        let m = derive(&s, &data);
+        assert_eq!(m.scalars["cows.survivors"], 1.0);
+        assert_eq!(m.scalars["zombies.survivors"], 1.0);
+        assert_eq!(m.scalars["zombies.survivors@30"], 2.0);
+        assert!((m.scalars["cows.mean_displacement"] - 4.0_f64.hypot(4.0)).abs() < 1e-9);
+        assert!((m.scalars["cows.mean_travel"] - 8.0).abs() < 1e-9);
+        assert_eq!(m.scalars["zombies.arrived"], 0.5);
+        assert_eq!(m.dists["zombies.time_to_target"], [30.0]);
+        assert_eq!(m.scalars["census.item minecraft:egg"], 2.0);
+        assert_eq!(m.scalars["player.Mob1.damage"], 4.0);
+        assert_eq!(m.scalars["watch.gate.broken"], 1.0);
+        assert!((m.scalars["perf.tps"] - 20.0).abs() < 1e-9);
+        let heat = &m.heats["cows"];
+        assert_eq!(heat.len(), 25);
+        assert!((heat.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+    }
+
+    fn runs(shift: f64, n: usize) -> Vec<RunMetrics> {
+        (0..n)
+            .map(|i| {
+                let jitter = (i % 3) as f64 * 0.1;
+                RunMetrics {
+                    scalars: BTreeMap::from([
+                        ("cows.survivors".to_owned(), 8.0 + shift + jitter),
+                        ("perf.tps".to_owned(), 20.0 - shift),
+                    ]),
+                    dists: BTreeMap::from([(
+                        "cows.displacement".to_owned(),
+                        (0..10).map(|k| f64::from(k) + shift * 3.0).collect(),
+                    )]),
+                    heats: BTreeMap::from([(
+                        "cows".to_owned(),
+                        vec![0.5 + shift / 10.0, 0.5 - shift / 10.0],
+                    )]),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn comparison_passes_equal_runs_and_flags_shifted_ones() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let (options, known) = (DiffOptions::default(), KnownDifferences::default());
+        let same = compare_mobs(&s, 6, (&runs(0.0, 6), &runs(0.0, 6)), &options, &known);
+        assert!(same.categories.is_empty(), "{:?}", same.categories);
+        let far = compare_mobs(&s, 6, (&runs(0.0, 6), &runs(5.0, 6)), &options, &known);
+        let tokens: Vec<&str> = far.categories.iter().map(|c| c.category.token()).collect();
+        assert!(tokens.contains(&"mobs.mean"), "{tokens:?}");
+        assert!(tokens.contains(&"mobs.distribution"), "{tokens:?}");
+        assert!(tokens.contains(&"mobs.tps"), "{tokens:?}");
+    }
+}

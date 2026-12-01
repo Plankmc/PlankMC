@@ -1,0 +1,183 @@
+//! Entity loot tables (M11a design D6, package DR): the 109 entity tables of
+//! `loot_entities.json`, the gift tables (`gameplay/chicken_lay`, `gameplay/armadillo_shed`,
+//! `brush/armadillo`) and the roll through the level's random sequences.
+//!
+//! Every entity table names a `random_sequence`: the roll draws from
+//! [`crate::world::WorldContext::loot_sequences`] under that id, so successive rolls of one
+//! table continue one sequence like vanilla's `RandomSequences`. A non-zero
+//! `DeathLootTableSeed` rolls with a fresh [`LegacyRandom`] seeded with it instead. A table
+//! without a sequence draws from the level random.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use plank_items::ItemStack;
+use plank_types::BlockPos;
+
+use super::eval::{EntityRoll, LootContext, generate_entity};
+use super::random::{LegacyRandom, RandomSequences};
+use super::table::{LootTable, decode_entity_table};
+use crate::world::BlockWorld;
+
+/// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
+/// are `minecraft:gift` tables of one pool and one item each).
+const GIFT_TABLES: [(&str, &str); 3] = [
+    (
+        "minecraft:gameplay/chicken_lay",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/armadillo_shed",
+        r#""#,
+    ),
+    (
+        "minecraft:brush/armadillo",
+        r#""#,
+    ),
+];
+
+/// The decoded entity and gift tables, by table id, and the decoding failures.
+#[derive(Debug, Default)]
+pub struct EntityTables {
+    by_id: HashMap<String, LootTable>,
+    errors: Vec<String>,
+}
+
+impl EntityTables {
+    /// The table `id` (`minecraft:entities/zombie`).
+    pub fn get(&self, id: &str) -> Option<&LootTable> {
+        self.by_id.get(id)
+    }
+
+    /// Number of decoded tables.
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    /// Whether no table decoded.
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// Tables that failed to decode (`id: reason`); empty for the shipped data.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+}
+
+/// Every entity and gift table, decoded on first use.
+pub fn entity_tables() -> &'static EntityTables {
+    static TABLES: OnceLock<EntityTables> = OnceLock::new();
+    TABLES.get_or_init(|| decode_entity_tables(crate::embedded::LOOT_ENTITIES_JSON))
+}
+
+/// The entity or gift table `id`.
+pub fn entity_table(id: &str) -> Option<&'static LootTable> {
+    entity_tables().get(id)
+}
+
+/// Decodes a `loot_entities.json` document, then the gift tables.
+pub fn decode_entity_tables(json: &str) -> EntityTables {
+    let mut out = EntityTables::default();
+    let document: serde_json::Value = match serde_json::from_str(json) {
+        Ok(document) => document,
+        Err(e) => {
+            out.errors.push(format!("loot_entities.json: {e}"));
+            return out;
+        }
+    };
+    let empty = serde_json::Map::new();
+    let predicates = document
+        .get("predicates")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(&empty);
+    let Some(tables) = document
+        .get("tables")
+        .and_then(serde_json::Value::as_object)
+    else {
+        out.errors.push("loot_entities.json: no tables".to_owned());
+        return out;
+    };
+    for (id, value) in tables {
+        match decode_entity_table(value, predicates) {
+            Ok(table) => {
+                out.by_id.insert(id.clone(), table);
+            }
+            Err(e) => out.errors.push(format!("{id}: {e}")),
+        }
+    }
+    for (id, json) in GIFT_TABLES {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        match decode_entity_table(&value, predicates) {
+            Ok(table) => {
+                out.by_id.insert(id.to_owned(), table);
+            }
+            Err(e) => out.errors.push(format!("{id}: {e}")),
+        }
+    }
+    out
+}
+
+/// The default table of an entity type (`getDefaultLootTable`): `minecraft:entities/<name>`.
+pub fn default_table_id(type_name: &str) -> String {
+    format!(
+        "minecraft:entities/{}",
+        type_name.strip_prefix("minecraft:").unwrap_or(type_name)
+    )
+}
+
+/// Rolls the table `table_id` for `params` at `origin` with `luck`
+/// (`LootTable.getRandomItems(params, seed)`): a non-zero `seed` draws from a fresh
+/// [`LegacyRandom`], otherwise the table's own sequence of the level's
+/// [`crate::world::WorldContext::loot_sequences`] (the level random for a table without one).
+/// An unknown table gives nothing.
+pub fn roll(
+    world: &mut dyn BlockWorld,
+    table_id: &str,
+    seed: i64,
+    params: &EntityRoll<'_>,
+    origin: BlockPos,
+    luck: f32,
+) -> Vec<ItemStack> {
+    let Some(table) = entity_table(table_id) else {
+        return Vec::new();
+    };
+    if seed != 0 {
+        let mut random = LegacyRandom::new(seed);
+        return generate(&*world, table, params, origin, luck, &mut random);
+    }
+    if let Some(sequence) = &table.random_sequence {
+        let mut sequences =
+            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
+        let mut random = sequences.get(sequence).clone();
+        let items = generate(&*world, table, params, origin, luck, &mut random);
+        *sequences.get(sequence) = random;
+        world.context().loot_sequences = sequences;
+        items
+    } else {
+        let mut random = world.context().random.clone();
+        let items = generate(&*world, table, params, origin, luck, &mut random);
+        world.context().random = random;
+        items
+    }
+}
+
+fn generate(
+    world: &dyn BlockWorld,
+    table: &LootTable,
+    params: &EntityRoll<'_>,
+    origin: BlockPos,
+    luck: f32,
+    random: &mut dyn super::random::RandomSource,
+) -> Vec<ItemStack> {
+    let ctx = LootContext {
+        world,
+        pos: origin,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: true,
+        luck,
+    };
+    generate_entity(table, &ctx, params, random)
+}

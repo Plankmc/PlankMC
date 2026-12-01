@@ -868,9 +868,11 @@ pub(super) fn do_knockback(
     victim: EntityRef,
     source: &DamageSource,
 ) {
-    let EntityRef::Player(player) = victim else {
+    if let EntityRef::Stored(record) = victim
+        && !is_living_mob(world.as_dyn(), record)
+    {
         return;
-    };
+    }
     let Some((base, _, arrow)) = parts(world.as_dyn(), id) else {
         return;
     };
@@ -890,15 +892,67 @@ pub(super) fn do_knockback(
     if knockback <= 0.0 {
         return;
     }
-    let resistance = 1.0_f64;
+    // `max(0, 1 − knockback_resistance)`: a record's own; the port does not report a
+    // player's.
+    let resistance = match victim {
+        EntityRef::Stored(record) => {
+            world
+                .context_ref()
+                .entities
+                .get(record)
+                .map_or(1.0, |e| match &e.kind {
+                    EntityKind::Mob(mob) => (1.0
+                        - mob
+                            .living
+                            .attributes
+                            .value(crate::attribute::definitions::names::KNOCKBACK_RESISTANCE))
+                    .max(0.0),
+                    _ => 1.0,
+                })
+        }
+        EntityRef::Player(_) => 1.0,
+    };
     let lateral = super::motion::normalize(Vec3::new(motion.x, 0.0, motion.z));
     let push = scale(lateral, knockback * 0.6 * resistance);
     if length_squared(push) > 0.0 {
-        players.apply(
-            world,
-            player,
-            PlayerChange::Push(Vec3::new(push.x, 0.1, push.z)),
-        );
+        let push = Vec3::new(push.x, 0.1, push.z);
+        match victim {
+            EntityRef::Player(player) => players.apply(world, player, PlayerChange::Push(push)),
+            EntityRef::Stored(record) => {
+                if let Some(entity) = world.context().entities.get_mut(record) {
+                    let m = entity.base.motion;
+                    entity.base.motion = Vec3::new(m.x + push.x, m.y + push.y, m.z + push.z);
+                }
+            }
+        }
+    }
+}
+
+/// Whether record `id` is a stored mob (a living victim with a living state).
+pub(super) fn is_living_mob(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|e| matches!(e.kind, EntityKind::Mob(_)))
+}
+
+/// `setArrowCount(count + 1)` of the stored mob `id` and its synched value (living data
+/// index 12).
+fn add_arrow(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    mob.living.arrow_count += 1;
+    let count = mob.living.arrow_count;
+    if let Some(slot) = crate::entity::data::index(entity.base.type_id, "DATA_ARROW_COUNT_ID") {
+        entity
+            .base
+            .data
+            .set(slot, crate::entity::data::DataValue::Int(count));
     }
 }
 
@@ -980,13 +1034,23 @@ fn on_hit_entity(
     #[allow(clippy::cast_precision_loss, reason = "vanilla's (float) damage")]
     let hurt = hurt_target(world, players, id, target, source.clone(), amount as f32);
     if hurt {
+        if let EntityRef::Stored(record) = target
+            && is_living_mob(world.as_dyn(), record)
+        {
+            if pierce <= 0 {
+                add_arrow(world, record);
+            }
+            do_knockback(world, players, id, target, &source);
+            post_attack_effects(world, players, weapon.as_ref(), target, &source);
+            post_hurt_effects(world, players, id, target, spectral);
+        }
         if let EntityRef::Player(victim) = target {
             if pierce <= 0 {
                 players.apply(world, victim, PlayerChange::AddArrow);
             }
             do_knockback(world, players, id, target, &source);
             post_attack_effects(world, players, weapon.as_ref(), target, &source);
-            post_hurt_effects(world, players, id, victim, spectral);
+            post_hurt_effects(world, players, id, target, spectral);
             if let Some(EntityRef::Player(owner)) = resolved
                 && !silent
                 && owner != victim
@@ -1049,7 +1113,7 @@ fn post_hurt_effects(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     id: i32,
-    victim: i32,
+    victim: EntityRef,
     spectral: bool,
 ) {
     let Some((_, _, arrow)) = parts(world.as_dyn(), id) else {
@@ -1069,7 +1133,17 @@ fn post_hurt_effects(
     }
     let source = Some(owner(world.as_dyn(), &*players, id).unwrap_or(EntityRef::Stored(id)));
     for effect in effects {
-        players.apply(world, victim, PlayerChange::AddEffect { effect, source });
+        match victim {
+            EntityRef::Player(player) => {
+                players.apply(world, player, PlayerChange::AddEffect { effect, source });
+            }
+            EntityRef::Stored(record) => {
+                let _ = source;
+                crate::entity::mob::living::with_living(world, record, |state, ctx| {
+                    crate::living::effects::add_effect(state, ctx, effect);
+                });
+            }
+        }
     }
 }
 

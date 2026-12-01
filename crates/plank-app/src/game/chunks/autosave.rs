@@ -80,9 +80,9 @@ impl ChunkManager {
             // M7 D27: the chunk's entities when they may have changed (not counted).
             save_holder_entities(
                 holder,
-                &self.items,
+                &mut self.items,
                 plank_ports::ChunkKey::new(key_level, entry.pos),
-                ctx.storage,
+                ctx,
             );
             self.schedule_autosave(entry.pos, now);
         }

@@ -1,0 +1,23 @@
+## feeding two cows until the baby (positions, orb value and the tick masked)
+[feed a]
+  entity_event E1 18
+  other minecraft:swing_animation
+[feed b]
+  entity_event E2 18
+  other minecraft:swing_animation
+[breed <n>]
+  ~tick~
+  entity_event E1 18
+  bundle
+  add_entity E3 experience_orb at (<mask>) data 0
+  entity_data E3 [8=<mask>]
+  bundle
+  bundle
+  add_entity E4 cow at (<mask>) data 0
+  entity_data E4 [9=10f, 16=true]
+  bundle
+  entity_data E3 [8=<mask>]
+  entity_data E4 [9=10f, 16=true]
+[after 1/5]
+  ~tick~
+  attributes E4 [movement_speed=0.20000000298023224 []]

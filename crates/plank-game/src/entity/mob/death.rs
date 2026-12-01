@@ -1,0 +1,239 @@
+//! Mob death (M11a design D7, LT): Paper's death order with the `entity.death` hook, and
+//! `tickDeath`.
+//!
+//! [`die`] runs Paper's `LivingEntity.die` for a stored mob (research M2.6), in this order:
+//!
+//! 1. the drops are captured, not spawned: the loot table's, then the equipment's
+//!    (`super::drops::capture_death_drops`; their draws happen here);
+//! 2. the experience draws (`super::drops::experience`, 0 when none is awarded);
+//! 3. the death sound's pitch (`getVoicePitch`, two `nextFloat` of the entity random, drawn
+//!    even when nothing plays);
+//! 4. the `entity.death` hook ([`crate::hooks::GameHooks::entity_death`]): a cancel revives the
+//!    mob (`dead` false, health back to the maximum, nothing queued); a change sets the
+//!    experience, which captured drops stay, and whether the sound plays;
+//! 5. the death sound (not for a silent mob), the killing blow (`dead`), the `EntityDied`
+//!    post-event;
+//! 6. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
+//!    item entity at the mob's feet with its constructor draws and the default pickup delay);
+//! 7. entity event 3 and pose `DYING`.
+//!
+//! [`tick_death`] (`tickDeath`, from the base tick while dying) counts `deathTime` up; at 20 the
+//! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
+//!
+//! Left to other owners: the kill score and `killedEntity` of the killer (TK, M11e), the
+//! `entity_die` game event (no listener in M11a), the wither rose (no wither), Paper's
+//! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
+//! reach here; the sound always plays).
+
+use plank_items::ItemStack;
+
+use super::spawn::SoundKind;
+use super::{MobCtx, remove_mob};
+use crate::entity::data::DataValue;
+use crate::entity::events::EntityEvent;
+use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
+use crate::entity::players::NoPlayers;
+use crate::entity::{EntityKind, RemovalReason};
+use crate::hooks::{Decision, EntityDeath, ItemRef, Observed};
+use crate::living::damage::DamageSource;
+use crate::util::uuid::insecure_uuid;
+use crate::world::BlockWorld;
+
+/// Entity event 3 (`EntityEvent.DEATH`).
+pub const DEATH_EVENT: i8 = 3;
+/// Entity event 60 (`EntityEvent.POOF`): the death smoke at removal.
+pub const POOF_EVENT: i8 = 60;
+/// The ticks a dying mob stays before it is removed.
+pub const DEATH_TICKS: i32 = 20;
+/// `Pose.DYING`'s ordinal.
+pub const POSE_DYING: i32 = 7;
+
+/// What the death keeps between its steps.
+struct Facts {
+    type_id: i32,
+    baby: bool,
+}
+
+fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    (entity.base.is_alive() && !mob.living.dead).then(|| Facts {
+        type_id: entity.base.type_id,
+        baby: mob.is_baby(),
+    })
+}
+
+/// `LivingEntity.die` of the stored mob `id`, killed by `source` (design D7); see the module
+/// documentation. A removed mob, or one already dead, is left alone.
+pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let Some(facts) = facts(world.as_dyn(), id) else {
+        return;
+    };
+    // (1) and (2): the drops and the experience, captured.
+    let weapon = killer_weapon(world.as_dyn(), source);
+    let captured = super::drops::capture(world, id, source, weapon.as_ref());
+    super::drops::clear_slots(world, id, &captured.cleared);
+    let drops = captured.items;
+    let mut experience = super::drops::experience(world, id);
+    // (3) The death sound's pitch, drawn whether it plays or not.
+    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby);
+    // (4) The hook.
+    let entity_type = crate::entity::types::type_name(facts.type_id).unwrap_or("");
+    let decision = {
+        let context = world.context_ref();
+        context.hooks.ask(|hooks| {
+            let event = EntityDeath {
+                entity: id,
+                entity_type,
+                cause: source.kind.clone(),
+                experience,
+                drops: drops.iter().map(ItemRef::of).collect(),
+            };
+            hooks.entity_death(context.hook_scope(), &event)
+        })
+    };
+    let mut keep = vec![true; drops.len()];
+    let mut play_sound = true;
+    match decision {
+        Decision::Cancel => {
+            revive(world, id);
+            return;
+        }
+        Decision::Modify(change) => {
+            experience = change.experience;
+            play_sound = change.play_sound;
+            for (slot, kept) in keep.iter_mut().zip(change.keep) {
+                *slot = kept;
+            }
+        }
+        Decision::Allow => {}
+    }
+    // (5) The sound, the killing blow, the post-event.
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut players,
+        id,
+    };
+    if play_sound
+        && let Some(sound) = super::sounds::sound_of(cx.mob(), facts.type_id, SoundKind::Death)
+    {
+        cx.sound(sound, super::living::sound_volume(facts.type_id), pitch);
+    }
+    cx.mob_mut().living.dead = true;
+    let pos = cx.base().pos;
+    world.context().observe(|| Observed::EntityDied {
+        entity: id,
+        entity_type,
+        cause: source.kind.clone(),
+    });
+    // (6) The queue: the orbs, then the items.
+    if experience > 0 {
+        crate::entity::orb::award(world, pos, experience);
+    }
+    for (stack, kept) in drops.into_iter().zip(keep) {
+        if kept {
+            spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+        }
+    }
+    // (7) Entity event 3 and the dying pose.
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::EntityEvent {
+            id,
+            event: DEATH_EVENT,
+        });
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let Some(slot) = crate::entity::data::index(entity.base.type_id, "DATA_POSE")
+    {
+        entity.base.data.set(slot, DataValue::Int(POSE_DYING));
+    }
+}
+
+/// The main-hand stack of the player behind `source` when the application said which one
+/// hit ([`super::MobTickScratch::killer_weapon`]).
+fn killer_weapon(world: &dyn BlockWorld, source: &DamageSource) -> Option<ItemStack> {
+    let (player, stack) = world.context_ref().mob_tick.killer_weapon.as_ref()?;
+    (source.causing == Some(crate::entity::EntityRef::Player(*player))).then(|| stack.clone())
+}
+
+/// A cancelled death: alive again with full health, nothing queued.
+fn revive(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let type_id = entity.base.type_id;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    mob.living.dead = false;
+    mob.living.health = mob.living.max_health();
+    let health = mob.living.health;
+    if let Some(slot) = crate::entity::data::index(type_id, "DATA_HEALTH_ID") {
+        entity.base.data.set(slot, DataValue::Float(health));
+    }
+}
+
+/// `spawnAtLocation(stack)`: a new item entity at `pos` (its id, then its constructor draws
+/// from the entity random: UUID, yaw, the default motion) with the default pickup delay,
+/// paired at once. An empty stack spawns nothing.
+pub fn spawn_at_location(
+    world: &mut dyn BlockWorld,
+    pos: [f64; 3],
+    stack: ItemStack,
+) -> Option<i32> {
+    if stack.is_empty() {
+        return None;
+    }
+    let context = world.context();
+    let item_id = context.entity_ids.next();
+    let random = &mut context.entity_random;
+    let uuid = insecure_uuid(random);
+    let yaw = random.next_float() * 360.0;
+    let motion = item::default_motion(random);
+    let spec = SpawnSpec {
+        pos,
+        motion,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+    };
+    Some(crate::entity::add_fresh_entity(
+        world,
+        item::new_entity(item_id, uuid, stack, &spec, yaw),
+    ))
+}
+
+/// `tickDeath` of the stored mob `id`: `deathTime` up to 20, then entity event 60 and the
+/// removal. Returns whether the mob was removed.
+pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    if !entity.base.is_alive() {
+        return false;
+    }
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return false;
+    };
+    mob.living.death_time += 1;
+    if mob.living.death_time < DEATH_TICKS {
+        return false;
+    }
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::EntityEvent {
+            id,
+            event: POOF_EVENT,
+        });
+    remove_mob(world, id, RemovalReason::Killed);
+    true
+}
+
+#[cfg(test)]
+mod tests;

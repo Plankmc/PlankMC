@@ -1,0 +1,169 @@
+//! Mob pushing and cramming (M11a design §5 LT, M2.9): `pushEntities` with Paper's
+//! `numCollisions` cap and the cramming roll.
+//!
+//! [`push_entities`] follows Paper's `LivingEntity.pushEntities`:
+//!
+//! 1. nothing when the mob is not pushable (dead, or on a climbable block), or when both
+//!    `max_entity_cramming` and Paper's `max-entity-collisions` (8) are 0;
+//! 2. the pushable entities whose box meets the mob's (live mobs not on a climbable block,
+//!    players that are not spectators), in index order;
+//! 3. the cramming roll: with more than `max_entity_cramming − 1` of them, one `nextInt(4)`
+//!    of the entity random; on 0 the non-passengers (all of them: no record rides) are
+//!    counted again and above `max − 1` the mob takes 6 `cramming` damage (design D8: no
+//!    draw below the threshold);
+//! 4. the pushes, capped by Paper's per-entity counter: the mob's counter first decays by the
+//!    cap, then each push (while it is below the cap) counts one on both entities, and
+//!    `other.push(mob)` moves both apart (`Entity.push`).
+//!
+//! A player pushed by a mob is left alone: the client owns its motion and a push sets no
+//! `hurtMarked` (only the mob's own share applies).
+
+use plank_types::Vec3;
+
+use super::MobCtx;
+use crate::entity::activation::MAX_ENTITY_COLLISIONS;
+use crate::entity::index::IndexEntry;
+use crate::entity::{EntityKind, EntityRef};
+use crate::living::damage::DamageSource;
+use crate::living::tick::push_share;
+use crate::living::travel::on_climbable;
+use crate::world::BlockWorld;
+
+/// One pushable entity next to the mob.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pushable {
+    entity: EntityRef,
+    pos: Vec3,
+}
+
+/// `LivingEntity.isPushable` of the stored mob `id`: alive and not on a climbable block.
+fn mob_pushable(world: &dyn BlockWorld, id: i32) -> Option<Vec3> {
+    record_pushable(world, world.context_ref().entities.get(id)?)
+}
+
+/// [`mob_pushable`] of a record already read.
+fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Option<Vec3> {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let alive = entity.base.is_alive() && mob.living.health > 0.0;
+    (alive && !on_climbable(world, entity.base.pos)).then_some(entity.base.pos)
+}
+
+/// `level.getPushableEntities(mob, box)`: the pushable entities other than the mob whose box
+/// meets the mob's, in index order.
+fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return Vec::new();
+    };
+    let aabb = entity.base.bounding_box();
+    let mut out = Vec::new();
+    world
+        .context_ref()
+        .entities
+        .query_each(&aabb, |entry, record| {
+            let found = match (entry, record) {
+                (IndexEntry::Entity(other), Some(record)) if other != id => {
+                    record_pushable(world, record).map(|pos| Pushable {
+                        entity: EntityRef::Stored(other),
+                        pos,
+                    })
+                }
+                (IndexEntry::Player(player), _) => world
+                    .players()
+                    .iter()
+                    .find(|p| p.entity_id == player && p.alive && !p.spectator)
+                    .map(|p| Pushable {
+                        entity: EntityRef::Player(player),
+                        pos: p.feet,
+                    }),
+                (IndexEntry::Entity(_), _) => None,
+            };
+            out.extend(found);
+        });
+    out
+}
+
+/// `Entity.push(x, 0, z)` of the stored entity `id`: the motion grows and the entity needs a
+/// motion sync.
+fn add_push(world: &mut dyn BlockWorld, id: i32, push: Vec3) {
+    if !(push.x.is_finite() && push.z.is_finite()) {
+        return;
+    }
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let base = &mut entity.base;
+        base.motion = Vec3::new(
+            base.motion.x + push.x,
+            base.motion.y,
+            base.motion.z + push.z,
+        );
+        base.needs_sync = true;
+    }
+}
+
+/// `pushEntities` of the mob in `cx`; see the module documentation.
+pub fn push_entities(cx: &mut MobCtx<'_>) {
+    let id = cx.id;
+    if mob_pushable(cx.world.as_dyn(), id).is_none() {
+        return;
+    }
+    let max_cramming = cx.rules().max_entity_cramming;
+    if max_cramming <= 0 && MAX_ENTITY_COLLISIONS <= 0 {
+        return;
+    }
+    let others = pushable_entities(cx.world.as_dyn(), id);
+    if others.is_empty() {
+        return;
+    }
+    let count = i32::try_from(others.len()).unwrap_or(i32::MAX);
+    // On the roll, vanilla counts the non-passengers again; no record rides another, so that
+    // count is the same and passes the same threshold.
+    if max_cramming > 0 && count > max_cramming - 1 && cx.e().next_int(4) == 0 {
+        cx.hurt(
+            EntityRef::Stored(id),
+            &DamageSource::of("minecraft:cramming"),
+            6.0,
+        );
+    }
+    let activation = &mut cx.world.context().entities.activation;
+    let mut own = (activation.collisions(id) - MAX_ENTITY_COLLISIONS).max(0);
+    let mut pushed = Vec::new();
+    for other in others {
+        if own >= MAX_ENTITY_COLLISIONS {
+            break;
+        }
+        if let EntityRef::Stored(other_id) = other.entity {
+            let theirs = activation.collisions(other_id);
+            activation.set_collisions(other_id, theirs + 1);
+        }
+        own += 1;
+        pushed.push(other);
+    }
+    activation.set_collisions(id, own);
+    for other in pushed {
+        do_push(cx, other);
+    }
+}
+
+/// `doPush(other)` = `other.push(mob)`: the mob moves away from `other` (when it is still
+/// pushable), and a stored `other` away from the mob.
+fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
+    let id = cx.id;
+    let Some(pos) = cx.entity().map(|entity| entity.base.pos) else {
+        return;
+    };
+    let Some(share) = push_share(other.pos, pos) else {
+        return;
+    };
+    if let EntityRef::Stored(other_id) = other.entity
+        && mob_pushable(cx.world.as_dyn(), other_id).is_some()
+    {
+        add_push(cx.world, other_id, Vec3::new(-share.x, 0.0, -share.z));
+    }
+    if mob_pushable(cx.world.as_dyn(), id).is_some() {
+        add_push(cx.world, id, share);
+    }
+}
+
+#[cfg(test)]
+mod tests;

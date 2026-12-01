@@ -1,0 +1,732 @@
+//! Combat goals (M11a design §5 GL, A5): `MeleeAttackGoal` (with the zombie's and the
+//! skeleton's variants), `RangedBowAttackGoal` and `SpearUseGoal`.
+//!
+//! Hits go through DR's [`crate::entity::mob::attack::do_hurt_target`], arrows through
+//! [`crate::entity::mob::kinds::perform_ranged_attack`]. The swing animation has no outbox
+//! event yet (a known gap).
+
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::{ItemId, ItemStack};
+use plank_types::Vec3;
+
+use super::target::dist_sqr;
+use super::{Flags, LOOK, MOVE, adjusted_tick_delay, reduced_tick_delay};
+use crate::entity::ai::AiCx;
+use crate::entity::ai::control::rotate_towards;
+use crate::entity::mob::MobCtx;
+use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::TargetReason;
+use crate::interaction::place_context::Hand;
+
+/// `Mob.setAggressive(flag)`: the mob flag bit 4, synched.
+pub(crate) fn set_aggressive(mob: &mut MobCtx<'_>, aggressive: bool) {
+    let id = mob.id;
+    if let Some(entity) = mob.world.context().entities.get_mut(id)
+        && let EntityKind::Mob(record) = &mut entity.kind
+    {
+        record.mob.aggressive = aggressive;
+        crate::entity::mob::spawn::sync_data(entity);
+    }
+}
+
+/// `Mob.lookAt(entity, yMax, xMax)`: the body yaw and pitch turned toward the entity's eyes
+/// by at most the given steps (the head is left alone).
+pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, target: EntityRef, y_max: f32, x_max: f32) {
+    let Some(facts) = mob.living(target) else {
+        return;
+    };
+    let pos = mob.base().pos;
+    let eye = mob.eye_pos().y;
+    let (dx, dz) = (facts.pos.x - pos.x, facts.pos.z - pos.z);
+    let dy = facts.eye_pos.y - eye;
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    let to_degrees = 180.0 / f64::from(std::f32::consts::PI);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
+    let (yaw, pitch) = (
+        (crate::util::mth::atan2(dz, dx) * to_degrees) as f32 - 90.0,
+        (-(crate::util::mth::atan2(dy, horizontal) * to_degrees)) as f32,
+    );
+    let base = mob.base_mut();
+    base.pitch = rotate_towards(base.pitch, pitch, x_max);
+    base.yaw = rotate_towards(base.yaw, yaw, y_max);
+}
+
+/// `Mob.isWithinMeleeAttackRange(target)`: the mob's box grown sideways by the active item's
+/// attack range (default `√2.04 − 0.6`) meets the target's box, and not the box grown by the
+/// minimum range when there is one.
+pub(crate) fn within_melee_range(mob: &MobCtx<'_>, target: EntityRef) -> bool {
+    let Some(facts) = mob.living(target) else {
+        return false;
+    };
+    let record = mob.mob();
+    let active = if record.living.use_state.is_using() {
+        record.living.use_state.item.clone()
+    } else {
+        record.mob.equipment.get(EquipmentSlot::Mainhand).clone()
+    };
+    let (max, min) = match active.get(ComponentType::ATTACK_RANGE) {
+        Some(ComponentValue::AttackRange(range)) => (
+            f64::from(range.max_reach * range.mob_factor),
+            f64::from(range.min_reach * range.mob_factor),
+        ),
+        _ => (f64::from(2.04_f32).sqrt() - f64::from(0.6_f32), 0.0),
+    };
+    let own = mob.base().bounding_box();
+    let grown = |by: f64| super::target::inflate(own, by, 0.0, by);
+    let hit = facts.bounding_box;
+    intersects(&grown(max), &hit) && (min <= 0.0 || !intersects(&grown(min), &hit))
+}
+
+/// `AABB.intersects`: open on every side.
+fn intersects(a: &[f64; 6], b: &[f64; 6]) -> bool {
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+/// Which `MeleeAttackGoal` it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MeleeKind {
+    /// `MeleeAttackGoal` itself.
+    #[default]
+    Plain,
+    /// `ZombieAttackGoal`: raises the arms (the aggressive flag) while about to hit.
+    Zombie,
+    /// The skeleton's anonymous subclass: aggressive while it runs.
+    Skeleton,
+}
+
+/// `MeleeAttackGoal`: chases the target and hits it in reach.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeleeAttackGoal {
+    /// The variant.
+    pub kind: MeleeKind,
+    /// `speedModifier`.
+    pub speed: f64,
+    /// `followingTargetEvenIfNotSeen`.
+    pub follow_unseen: bool,
+    /// `path`.
+    pub path: Option<crate::entity::ai::path::path::Path>,
+    /// `pathedTargetX`, `pathedTargetY`, `pathedTargetZ`.
+    pub pathed_target: Vec3,
+    /// `ticksUntilNextPathRecalculation`.
+    pub ticks_until_repath: i32,
+    /// `ticksUntilNextAttack`.
+    pub ticks_until_attack: i32,
+    /// `lastCanUseCheck` (game time).
+    pub last_can_use_check: i64,
+    /// `ZombieAttackGoal.raiseArmTicks`.
+    pub raise_arm_ticks: i32,
+}
+
+impl MeleeAttackGoal {
+    /// `new MeleeAttackGoal(mob, speed, followingTargetEvenIfNotSeen)` of the given variant.
+    pub fn new(kind: MeleeKind, speed: f64, follow_unseen: bool) -> Self {
+        Self {
+            kind,
+            speed,
+            follow_unseen,
+            ..Self::default()
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE | LOOK
+    }
+
+    /// The Java class name (trace lines; the skeleton's subclass is anonymous).
+    pub fn java_name(&self) -> &'static str {
+        match self.kind {
+            MeleeKind::Plain => "MeleeAttackGoal",
+            MeleeKind::Zombie => "ZombieAttackGoal",
+            MeleeKind::Skeleton => "",
+        }
+    }
+
+    /// `canUse`: at most once per 20 game ticks (no draw); a live target; a path to it (reach
+    /// 0) or already in melee range.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let time = cx.mob.game_time();
+        if time - self.last_can_use_check < 20 {
+            return false;
+        }
+        self.last_can_use_check = time;
+        let Some(target) = cx.mob.target() else {
+            return false;
+        };
+        if !cx.mob.living(target).is_some_and(|facts| facts.alive) {
+            return false;
+        }
+        self.path = cx.nav.create_path_to_entity(cx.mob, target, 0);
+        self.path.is_some() || within_melee_range(cx.mob, target)
+    }
+
+    /// `canContinueToUse`: a live target; unless following unseen targets, the navigation
+    /// not done; else the target inside the home and not a creative or spectator player.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(facts) = cx.mob.target().and_then(|target| cx.mob.living(target)) else {
+            return false;
+        };
+        if !facts.alive {
+            return false;
+        }
+        if !self.follow_unseen {
+            return !cx.nav.is_done();
+        }
+        if !super::target::within_home(cx.mob, super::target::block_of(facts.pos)) {
+            return false;
+        }
+        !(facts.is_player && (facts.spectator || facts.creative))
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: follows the path, aggressive, both timers 0.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.nav.move_to_path(cx.mob, self.path.clone(), self.speed);
+        set_aggressive(cx.mob, true);
+        self.ticks_until_repath = 0;
+        self.ticks_until_attack = 0;
+        match self.kind {
+            MeleeKind::Zombie => self.raise_arm_ticks = 0,
+            MeleeKind::Skeleton => set_aggressive(cx.mob, true),
+            MeleeKind::Plain => {}
+        }
+    }
+
+    /// `stop`: a target that is a creative or spectator player would be dropped, but the
+    /// test reads `getTarget()`, which already filters such players out (vanilla's dead
+    /// branch, kept); not aggressive; the navigation stops.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        let target = cx.mob.target();
+        let creative_or_spectator = target
+            .and_then(|target| cx.mob.living(target))
+            .is_some_and(|facts| facts.is_player && (facts.creative || facts.spectator));
+        if creative_or_spectator {
+            cx.mob.set_target(None, TargetReason::Unknown);
+        }
+        set_aggressive(cx.mob, false);
+        cx.nav.stop();
+        if self.kind != MeleeKind::Plain {
+            set_aggressive(cx.mob, false);
+        }
+    }
+
+    /// `tick`: looks at the target (30, 30); repaths when the delay ran out and the target
+    /// moved a block, or never pathed, or `E.nextFloat() < 0.05` (the draw only when the
+    /// earlier tests fail); the new delay `4 + E.nextInt(7)` (+10 beyond 32 blocks, +5 beyond
+    /// 16, +15 when the path fails), adjusted; then the attack.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        if let Some(target) = cx.mob.target() {
+            self.tick_target(cx, target);
+        }
+        if self.kind == MeleeKind::Zombie {
+            self.raise_arm_ticks += 1;
+            let interval = adjusted_tick_delay(true, 20);
+            let raise = self.raise_arm_ticks >= 5 && self.ticks_until_attack < interval / 2;
+            set_aggressive(cx.mob, raise);
+        }
+    }
+
+    fn tick_target(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        self.ticks_until_repath = (self.ticks_until_repath - 1).max(0);
+        let sees = self.follow_unseen || cx.sensing.has_line_of_sight(cx.mob, target);
+        if sees && self.ticks_until_repath <= 0 {
+            let never = self.pathed_target == Vec3::ZERO;
+            let moved = dist_sqr(facts.pos, self.pathed_target) >= 1.0;
+            if never || moved || cx.mob.e().next_float() < 0.05 {
+                self.pathed_target = facts.pos;
+                self.ticks_until_repath = 4 + cx.mob.e().next_int(7);
+                let dist = dist_sqr(cx.mob.base().pos, facts.pos);
+                if dist > 1024.0 {
+                    self.ticks_until_repath += 10;
+                } else if dist > 256.0 {
+                    self.ticks_until_repath += 5;
+                }
+                if !cx.nav.move_to_entity_reach(cx.mob, target, 0, self.speed) {
+                    self.ticks_until_repath += 15;
+                }
+                self.ticks_until_repath = adjusted_tick_delay(true, self.ticks_until_repath);
+            }
+        }
+        self.ticks_until_attack = (self.ticks_until_attack - 1).max(0);
+        self.check_and_perform_attack(cx, target);
+    }
+
+    /// `checkAndPerformAttack`: when the cooldown is over, the target in melee range and in
+    /// sight, the cooldown restarts and the mob hits.
+    fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        if self.ticks_until_attack <= 0
+            && within_melee_range(cx.mob, target)
+            && cx.sensing.has_line_of_sight(cx.mob, target)
+        {
+            self.ticks_until_attack = adjusted_tick_delay(true, 20);
+            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+}
+
+/// Whether the mob holds `item` in either hand (`isHolding`).
+fn holding(mob: &MobCtx<'_>, item: ItemId) -> bool {
+    let record = mob.mob();
+    record.item_id(EquipmentSlot::Mainhand) == item
+        || record.item_id(EquipmentSlot::Offhand) == item
+}
+
+fn bow() -> ItemId {
+    ItemId::from_name("minecraft:bow").unwrap_or(ItemId::AIR)
+}
+
+/// `startUsingItem(hand)` on the mob: its use duration, nothing for an empty stack or when
+/// already using.
+fn start_using(mob: &mut MobCtx<'_>, hand: Hand) {
+    let slot = match hand {
+        Hand::Main => EquipmentSlot::Mainhand,
+        Hand::Off => EquipmentSlot::Offhand,
+    };
+    let record = mob.mob_mut();
+    let stack: ItemStack = record.mob.equipment.get(slot).clone();
+    let duration = crate::interaction::item_use::use_duration(&stack).unwrap_or(0);
+    record.living.use_state.start(hand, stack, duration);
+}
+
+/// `stopUsingItem` on the mob.
+fn stop_using(mob: &mut MobCtx<'_>) {
+    mob.mob_mut().living.use_state.stop();
+}
+
+/// `getTicksUsingItem`: the use duration minus the remaining ticks, 0 when not using.
+fn ticks_using(mob: &MobCtx<'_>) -> i32 {
+    let state = &mob.mob().living.use_state;
+    if !state.is_using() {
+        return 0;
+    }
+    crate::interaction::item_use::use_duration(&state.item).unwrap_or(0) - state.remaining
+}
+
+/// `RangedBowAttackGoal`: strafes around the target and shoots fully drawn arrows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangedBowAttackGoal {
+    /// `speedModifier`.
+    pub speed: f64,
+    /// `attackIntervalMin`.
+    pub attack_interval_min: i32,
+    /// `attackRadiusSqr`.
+    pub attack_radius_sqr: f32,
+    /// `attackTime`.
+    pub attack_time: i32,
+    /// `seeTime`.
+    pub see_time: i32,
+    /// `strafingClockwise`.
+    pub strafing_clockwise: bool,
+    /// `strafingBackwards`.
+    pub strafing_backwards: bool,
+    /// `strafingTime`.
+    pub strafing_time: i32,
+}
+
+impl Default for RangedBowAttackGoal {
+    fn default() -> Self {
+        Self::new(1.0, 20, 15.0)
+    }
+}
+
+impl RangedBowAttackGoal {
+    /// `new RangedBowAttackGoal(mob, speed, attackIntervalMin, attackRadius)`.
+    pub fn new(speed: f64, attack_interval_min: i32, attack_radius: f32) -> Self {
+        Self {
+            speed,
+            attack_interval_min,
+            attack_radius_sqr: attack_radius * attack_radius,
+            attack_time: -1,
+            see_time: 0,
+            strafing_clockwise: false,
+            strafing_backwards: false,
+            strafing_time: -1,
+        }
+    }
+
+    /// `setMinAttackInterval`.
+    pub fn set_min_attack_interval(&mut self, ticks: i32) {
+        self.attack_interval_min = ticks;
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE | LOOK
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "RangedBowAttackGoal"
+    }
+
+    /// `canUse`: a target and a bow in hand.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        cx.mob.target().is_some() && holding(cx.mob, bow())
+    }
+
+    /// `canContinueToUse`: (`canUse` or the navigation still going) and a bow in hand.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        (self.can_use(cx) || !cx.nav.is_done()) && holding(cx.mob, bow())
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: aggressive.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        set_aggressive(cx.mob, true);
+    }
+
+    /// `stop`: not aggressive, the timers reset, the bow lowered.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        set_aggressive(cx.mob, false);
+        self.see_time = 0;
+        self.attack_time = -1;
+        stop_using(cx.mob);
+    }
+
+    /// `tick`: the sight counter, approach or strafe (two `E.nextFloat() < 0.3` flips every
+    /// 20 strafing ticks), the look, then drawing and shooting.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(target) = cx.mob.target() else {
+            return;
+        };
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
+        let sees = cx.sensing.has_line_of_sight(cx.mob, target);
+        let saw = self.see_time > 0;
+        if sees != saw {
+            self.see_time = 0;
+        }
+        if sees {
+            self.see_time += 1;
+        } else {
+            self.see_time -= 1;
+        }
+        let radius = f64::from(self.attack_radius_sqr);
+        if dist <= radius && self.see_time >= 20 {
+            cx.nav.stop();
+            self.strafing_time += 1;
+        } else {
+            cx.nav.move_to_entity(cx.mob, target, self.speed);
+            self.strafing_time = -1;
+        }
+        if self.strafing_time >= 20 {
+            if cx.mob.e().next_float() < 0.3 {
+                self.strafing_clockwise = !self.strafing_clockwise;
+            }
+            if cx.mob.e().next_float() < 0.3 {
+                self.strafing_backwards = !self.strafing_backwards;
+            }
+            self.strafing_time = 0;
+        }
+        if self.strafing_time > -1 {
+            if dist > f64::from(self.attack_radius_sqr * 0.75) {
+                self.strafing_backwards = false;
+            } else if dist < f64::from(self.attack_radius_sqr * 0.25) {
+                self.strafing_backwards = true;
+            }
+            let forward = if self.strafing_backwards { -0.5 } else { 0.5 };
+            let right = if self.strafing_clockwise { 0.5 } else { -0.5 };
+            cx.moves.strafe(forward, right);
+            mob_look_at(cx.mob, target, 30.0, 30.0);
+        } else {
+            cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        }
+        if cx.mob.mob().living.use_state.is_using() {
+            if !sees && self.see_time < -60 {
+                stop_using(cx.mob);
+            } else if sees {
+                let pull = ticks_using(cx.mob);
+                if pull >= 20 {
+                    stop_using(cx.mob);
+                    let power = crate::interaction::shoot::power_for_time(pull);
+                    crate::entity::mob::kinds::perform_ranged_attack(cx, target, power);
+                    self.attack_time = self.attack_interval_min;
+                }
+            }
+        } else {
+            self.attack_time -= 1;
+            if self.attack_time <= 0 && self.see_time >= -60 {
+                let hand = if cx.mob.mob().item_id(EquipmentSlot::Mainhand) == bow() {
+                    Hand::Main
+                } else {
+                    Hand::Off
+                };
+                start_using(cx.mob, hand);
+            }
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+}
+
+/// `SpearUseGoal.MAX_FLEEING_TIME`: `reducedTickDelay(100)`.
+fn max_fleeing_time() -> i32 {
+    reduced_tick_delay(100)
+}
+
+/// `LandRandomPos.getPosAway(mob, min, max, vertical, away)`.
+fn land_pos_away(
+    cx: &mut AiCx<'_, '_>,
+    min: f64,
+    max: f64,
+    vertical: i32,
+    away: Vec3,
+) -> Option<Vec3> {
+    crate::entity::ai::random_pos::land_pos_away(cx.mob, &*cx.nav, (min, max), vertical, away)
+}
+
+/// `SpearUseGoal.SpearUseState`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpearUseState {
+    /// `engageTime`.
+    pub engage_time: i32,
+    /// `fleeingTime`.
+    pub fleeing_time: i32,
+    /// `awayPos`.
+    pub away_pos: Option<Vec3>,
+    /// `done`.
+    pub done: bool,
+}
+
+impl Default for SpearUseState {
+    fn default() -> Self {
+        Self {
+            engage_time: -1,
+            fleeing_time: -1,
+            away_pos: None,
+            done: false,
+        }
+    }
+}
+
+impl SpearUseState {
+    fn tick_and_check_engagement(&mut self) -> bool {
+        if self.engage_time > 0 {
+            self.engage_time -= 1;
+            if self.engage_time == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn tick_and_check_fleeing(&mut self) -> bool {
+        if self.fleeing_time > 0 {
+            self.fleeing_time += 1;
+            if self.fleeing_time > max_fleeing_time() {
+                self.done = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// `SpearUseGoal`: charges the target with a kinetic weapon, then backs off.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpearUseGoal {
+    /// `speedModifierWhenCharging`.
+    pub charging_speed: f64,
+    /// `speedModifierWhenRepositioning`.
+    pub repositioning_speed: f64,
+    /// `approachDistanceSq`.
+    pub approach_distance_sqr: f32,
+    /// `targetInRangeRadiusSq`.
+    pub target_in_range_sqr: f32,
+    /// `state`.
+    pub state: Option<SpearUseState>,
+}
+
+impl SpearUseGoal {
+    /// `new SpearUseGoal(mob, charging, repositioning, approachDistance, targetInRangeRadius)`.
+    pub fn new(
+        charging_speed: f64,
+        repositioning_speed: f64,
+        approach_distance: f32,
+        target_in_range_radius: f32,
+    ) -> Self {
+        Self {
+            charging_speed,
+            repositioning_speed,
+            approach_distance_sqr: approach_distance * approach_distance,
+            target_in_range_sqr: target_in_range_radius * target_in_range_radius,
+            state: None,
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE | LOOK
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "SpearUseGoal"
+    }
+
+    /// `ableToAttack`: a target and a main-hand item with `minecraft:kinetic_weapon`.
+    fn able_to_attack(cx: &AiCx<'_, '_>) -> bool {
+        cx.mob.target().is_some()
+            && cx
+                .mob
+                .mob()
+                .mob
+                .equipment
+                .get(EquipmentSlot::Mainhand)
+                .has(ComponentType::KINETIC_WEAPON)
+    }
+
+    /// `getKineticWeaponUseDuration`: `reducedTickDelay(delay + damage condition duration)`.
+    fn use_duration(cx: &AiCx<'_, '_>) -> i32 {
+        let stack = cx.mob.mob().mob.equipment.get(EquipmentSlot::Mainhand);
+        let ticks = match stack.get(ComponentType::KINETIC_WEAPON) {
+            Some(ComponentValue::KineticWeapon(weapon)) => {
+                weapon.delay_ticks
+                    + weapon
+                        .damage_conditions
+                        .as_ref()
+                        .map_or(0, |condition| condition.max_duration_ticks)
+            }
+            _ => 0,
+        };
+        reduced_tick_delay(ticks)
+    }
+
+    /// `canUse`: able to attack and not using an item.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        Self::able_to_attack(cx) && !cx.mob.mob().living.use_state.is_using()
+    }
+
+    /// `canContinueToUse`: a state not done, still able to attack.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.state.as_ref().is_some_and(|state| !state.done) && Self::able_to_attack(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: aggressive, a fresh state.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        set_aggressive(cx.mob, true);
+        self.state = Some(SpearUseState::default());
+    }
+
+    /// `stop`: the navigation stops, not aggressive, no state, the item lowered.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.nav.stop();
+        set_aggressive(cx.mob, false);
+        self.state = None;
+        stop_using(cx.mob);
+    }
+
+    /// `tick`: approach until within the approach distance, then lower the spear for its
+    /// use duration, then back off and charge again.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(mut state) = self.state.take() else {
+            return;
+        };
+        self.tick_state(cx, &mut state);
+        self.state = Some(state);
+    }
+
+    fn tick_state(&self, cx: &mut AiCx<'_, '_>, state: &mut SpearUseState) {
+        let Some(target) = cx.mob.target() else {
+            return;
+        };
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
+        let speed = 1.0;
+        let mount_distance = 0.0;
+        mob_look_at(cx.mob, target, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        if state.engage_time < 0 {
+            if dist > f64::from(self.approach_distance_sqr) {
+                cx.nav
+                    .move_to_entity(cx.mob, target, speed * self.repositioning_speed);
+                return;
+            }
+            state.engage_time = Self::use_duration(cx);
+            start_using(cx.mob, Hand::Main);
+        }
+        if state.tick_and_check_engagement() {
+            stop_using(cx.mob);
+            let distance = dist.sqrt();
+            state.away_pos = land_pos_away(
+                cx,
+                (9.0 + mount_distance - distance).max(0.0),
+                (11.0 + mount_distance - distance).max(1.0),
+                7,
+                facts.pos,
+            );
+            state.fleeing_time = 1;
+        }
+        if state.tick_and_check_fleeing() {
+            return;
+        }
+        if let Some(away) = state.away_pos {
+            cx.nav.move_to_pos(
+                cx.mob,
+                away.x,
+                away.y,
+                away.z,
+                speed * self.repositioning_speed,
+            );
+            if cx.nav.is_done() {
+                if state.fleeing_time > 0 {
+                    state.done = true;
+                    return;
+                }
+                state.away_pos = None;
+            }
+        } else {
+            cx.nav
+                .move_to_entity(cx.mob, target, speed * self.charging_speed);
+            if dist < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
+                let distance = dist.sqrt();
+                state.away_pos = land_pos_away(
+                    cx,
+                    6.0 + mount_distance - distance,
+                    7.0 + mount_distance - distance,
+                    7,
+                    facts.pos,
+                );
+            }
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+#[path = "combat_tests.rs"]
+mod tests;

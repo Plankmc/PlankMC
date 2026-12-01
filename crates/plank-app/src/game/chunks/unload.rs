@@ -83,7 +83,8 @@ impl ChunkManager {
         }
         // M7 D27: the entities first (they read the holder's state), then the chunk; the
         // chunk's items leave the store.
-        save_holder_entities(&mut holder, &self.items, self.key(pos), ctx.storage);
+        let key = self.key(pos);
+        save_holder_entities(&mut holder, &mut self.items, key, ctx);
         self.items.unload_chunk(pos);
         if needs_save(&holder.state, ctx.game_time) {
             stats.saved_on_unload += 1;

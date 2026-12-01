@@ -147,6 +147,7 @@ pub(super) fn save_dirty(state: &mut ServerState) {
         storage: state.storage.as_ref(),
         generator: state.world.generator.as_ref(),
         game_time: 0,
+        entities: Some(&state.block_changes.context.entities),
     };
     state.world.chunks.save_dirty(&ctx);
 }
@@ -416,6 +417,8 @@ fn a_slot_left_empty_is_cleared_once() {
         .spawn_item(stone(1), &floating([0.5, -50.0, 0.5]))
         .unwrap();
     state.item_mut(id).unwrap().0.no_gravity = true;
+    // The game loop refreshes the records after every change; this test changes one directly.
+    state.refresh_store_records();
     // Chunks without items save no entities.
     storage.clear_requests();
     save_dirty(&mut state);

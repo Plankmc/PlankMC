@@ -15,8 +15,8 @@
 //!
 //! Not here: the deflect of redirectable projectiles (the application's, M10b B48);
 //! statistics (`damage_dealt`, D4); teams (allies are never skipped). Static targets (D38) and
-//! every target that is not a player yield nothing: the application adds the armor stand's
-//! wobble (CI).
+//! every target that is not living yield nothing: the application adds the armor stand's
+//! wobble (CI). M11a: a living stored target (a mob) is resolved like a player.
 //!
 //! M10b (design B43–B47): the mace's item bonus and source (`mace_smash`), its `hurtEnemy`
 //! ([`AttackEffect::Smash`], resolved by [`super::mace::hurt_enemy`] at apply time) and
@@ -100,10 +100,13 @@ pub struct TargetSnapshot {
     pub target: EntityRef,
     /// Its box.
     pub bounding_box: Aabb,
-    /// A living target (players in M10).
+    /// A living target (players; M11a: stored mobs).
     pub living: bool,
     /// Attackable (static entities are, and nothing happens: D38).
     pub attackable: bool,
+    /// What the enchantment requirements read of the target (M11a: a mob's type and
+    /// equipment, for Smite and Bane of Arthropods); `None` reads only its reference.
+    pub facts: Option<crate::enchant::condition::EntityFacts>,
 }
 
 /// One ordered effect of an attack.
@@ -498,8 +501,9 @@ pub fn attack(
     random: &mut JavaRandom,
 ) -> Vec<AttackEffect> {
     let mut out = Vec::new();
-    // D38: static targets accept the attack and nothing happens; M10 simulates players only.
-    if !target.attackable || !target.living || !target.target.is_player() {
+    // D38: static targets accept the attack and nothing happens; M11a: living stored targets
+    // (mobs) are hurt like players.
+    if !target.attackable || !target.living {
         return out;
     }
     let victim = target.target;
@@ -507,7 +511,12 @@ pub fn attack(
     let source = damage_source(attacker);
     let mut base = attacker.attack_damage as f32;
     let strength = attacker.strength;
-    let enchanted = enchant::modify_damage(weapon, Some(victim), &source, base, random);
+    let enchanted = match &target.facts {
+        Some(facts) => {
+            enchant::modify_damage_filtered("damage", weapon, Some(facts), &source, base, random)
+        }
+        None => enchant::modify_damage(weapon, Some(victim), &source, base, random),
+    };
     let magic = (enchanted - base) * strength;
     base *= 0.2 + strength * strength * 0.8;
     if !(base > 0.0 || magic > 0.0) {

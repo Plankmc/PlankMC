@@ -71,7 +71,9 @@ use crate::blocks::families::state::{self, in_tag};
 use crate::fluids::state::fluid_state;
 use crate::interaction::clip::{ClipFluid, clip};
 use crate::living::damage::DamageSource;
+#[cfg(test)]
 use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative};
 
@@ -176,13 +178,6 @@ pub fn new_entity(id: i32, uuid: u128, state: u16, pos: BlockPos) -> Entity {
         base,
         kind: EntityKind::FallingBlock(FallingBlockEntity::new(state, pos)),
     }
-}
-
-/// `Mth.createInsecureUUID(random)`: a version 4 UUID from two longs of `random`.
-fn insecure_uuid(random: &mut JavaRandom) -> u128 {
-    let most = random.next_long().cast_unsigned() & !0xF000 | 0x4000;
-    let least = random.next_long().cast_unsigned() & !(0xC000 << 48) | (0x8000 << 48);
-    (u128::from(most) << 64) | u128::from(least)
 }
 
 /// `FallingBlockEntity.fall(level, pos, state)`: the fluid's legacy block is written with

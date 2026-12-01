@@ -1,0 +1,530 @@
+//! Goals (M11a design §3.3 GS, D13): the flags, the goal kinds with their dispatch (SK) and
+//! the tick delays. The goal structs live in the goal library's files (GL): [`movement`],
+//! [`look`], [`animal`], [`combat`], [`target`], [`door`], [`block`]; the selector in
+//! [`selector`] (GS).
+
+pub mod animal;
+pub mod block;
+pub mod combat;
+pub mod door;
+pub mod look;
+pub mod movement;
+pub mod selector;
+pub mod target;
+
+use super::{AiCx, LivingFacts};
+use crate::entity::EntityRef;
+use crate::entity::mob::MobCtx;
+use crate::hooks::{Decision, EntityTarget, Observed, TargetReason};
+
+/// A goal's flag set.
+pub type Flags = u8;
+/// `Goal.Flag.MOVE`.
+pub const MOVE: Flags = 1;
+/// `Goal.Flag.LOOK`.
+pub const LOOK: Flags = 2;
+/// `Goal.Flag.JUMP`.
+pub const JUMP: Flags = 4;
+/// `Goal.Flag.TARGET`.
+pub const TARGET: Flags = 8;
+
+/// One goal: a variant per goal struct (design §3.3).
+#[derive(Debug, Clone, PartialEq)]
+pub enum GoalKind {
+    /// `FloatGoal`.
+    Float(movement::FloatGoal),
+    /// `PanicGoal`.
+    Panic(animal::PanicGoal),
+    /// `BreedGoal`.
+    Breed(animal::BreedGoal),
+    /// `TemptGoal`.
+    Tempt(animal::TemptGoal),
+    /// `FollowParentGoal`.
+    FollowParent(animal::FollowParentGoal),
+    /// `RandomStrollGoal`.
+    RandomStroll(movement::RandomStrollGoal),
+    /// `LookAtPlayerGoal`.
+    LookAtPlayer(look::LookAtPlayerGoal),
+    /// `RandomLookAroundGoal`.
+    RandomLookAround(look::RandomLookAroundGoal),
+    /// `RestrictSunGoal`.
+    RestrictSun(movement::RestrictSunGoal),
+    /// `FleeSunGoal`.
+    FleeSun(movement::FleeSunGoal),
+    /// `AvoidEntityGoal`.
+    AvoidEntity(movement::AvoidEntityGoal),
+    /// `MeleeAttackGoal`.
+    MeleeAttack(combat::MeleeAttackGoal),
+    /// `RangedBowAttackGoal`.
+    RangedBowAttack(combat::RangedBowAttackGoal),
+    /// `SpearUseGoal`.
+    SpearUse(combat::SpearUseGoal),
+    /// `MoveThroughVillageGoal`.
+    MoveThroughVillage(movement::MoveThroughVillageGoal),
+    /// `BreakDoorGoal`.
+    BreakDoor(door::BreakDoorGoal),
+    /// `RemoveBlockGoal`.
+    RemoveBlock(block::RemoveBlockGoal),
+    /// `HurtByTargetGoal`.
+    HurtByTarget(target::HurtByTargetGoal),
+    /// `NearestAttackableTargetGoal`.
+    NearestAttackableTarget(target::NearestAttackableTargetGoal),
+    /// A scripted goal for the selector's tests.
+    #[cfg(test)]
+    Scripted(ScriptedGoal),
+}
+
+impl GoalKind {
+    /// The goal's flags (iterated lowest bit first).
+    pub fn flags(&self) -> Flags {
+        match self {
+            Self::Float(goal) => goal.flags(),
+            Self::Panic(goal) => goal.flags(),
+            Self::Breed(goal) => goal.flags(),
+            Self::Tempt(goal) => goal.flags(),
+            Self::FollowParent(goal) => goal.flags(),
+            Self::RandomStroll(goal) => goal.flags(),
+            Self::LookAtPlayer(goal) => goal.flags(),
+            Self::RandomLookAround(goal) => goal.flags(),
+            Self::RestrictSun(goal) => goal.flags(),
+            Self::FleeSun(goal) => goal.flags(),
+            Self::AvoidEntity(goal) => goal.flags(),
+            Self::MeleeAttack(goal) => goal.flags(),
+            Self::RangedBowAttack(goal) => goal.flags(),
+            Self::SpearUse(goal) => goal.flags(),
+            Self::MoveThroughVillage(goal) => goal.flags(),
+            Self::BreakDoor(goal) => goal.flags(),
+            Self::RemoveBlock(goal) => goal.flags(),
+            Self::HurtByTarget(goal) => goal.flags(),
+            Self::NearestAttackableTarget(goal) => goal.flags(),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.flags(),
+        }
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        match self {
+            Self::Float(goal) => goal.java_name(),
+            Self::Panic(goal) => goal.java_name(),
+            Self::Breed(goal) => goal.java_name(),
+            Self::Tempt(goal) => goal.java_name(),
+            Self::FollowParent(goal) => goal.java_name(),
+            Self::RandomStroll(goal) => goal.java_name(),
+            Self::LookAtPlayer(goal) => goal.java_name(),
+            Self::RandomLookAround(goal) => goal.java_name(),
+            Self::RestrictSun(goal) => goal.java_name(),
+            Self::FleeSun(goal) => goal.java_name(),
+            Self::AvoidEntity(goal) => goal.java_name(),
+            Self::MeleeAttack(goal) => goal.java_name(),
+            Self::RangedBowAttack(goal) => goal.java_name(),
+            Self::SpearUse(goal) => goal.java_name(),
+            Self::MoveThroughVillage(goal) => goal.java_name(),
+            Self::BreakDoor(goal) => goal.java_name(),
+            Self::RemoveBlock(goal) => goal.java_name(),
+            Self::HurtByTarget(goal) => goal.java_name(),
+            Self::NearestAttackableTarget(goal) => goal.java_name(),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.java_name(),
+        }
+    }
+
+    /// `canUse`.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        match self {
+            Self::Float(goal) => goal.can_use(cx),
+            Self::Panic(goal) => goal.can_use(cx),
+            Self::Breed(goal) => goal.can_use(cx),
+            Self::Tempt(goal) => goal.can_use(cx),
+            Self::FollowParent(goal) => goal.can_use(cx),
+            Self::RandomStroll(goal) => goal.can_use(cx),
+            Self::LookAtPlayer(goal) => goal.can_use(cx),
+            Self::RandomLookAround(goal) => goal.can_use(cx),
+            Self::RestrictSun(goal) => goal.can_use(cx),
+            Self::FleeSun(goal) => goal.can_use(cx),
+            Self::AvoidEntity(goal) => goal.can_use(cx),
+            Self::MeleeAttack(goal) => goal.can_use(cx),
+            Self::RangedBowAttack(goal) => goal.can_use(cx),
+            Self::SpearUse(goal) => goal.can_use(cx),
+            Self::MoveThroughVillage(goal) => goal.can_use(cx),
+            Self::BreakDoor(goal) => goal.can_use(cx),
+            Self::RemoveBlock(goal) => goal.can_use(cx),
+            Self::HurtByTarget(goal) => goal.can_use(cx),
+            Self::NearestAttackableTarget(goal) => goal.can_use(cx),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.can_use(cx),
+        }
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        match self {
+            Self::Float(goal) => goal.can_continue(cx),
+            Self::Panic(goal) => goal.can_continue(cx),
+            Self::Breed(goal) => goal.can_continue(cx),
+            Self::Tempt(goal) => goal.can_continue(cx),
+            Self::FollowParent(goal) => goal.can_continue(cx),
+            Self::RandomStroll(goal) => goal.can_continue(cx),
+            Self::LookAtPlayer(goal) => goal.can_continue(cx),
+            Self::RandomLookAround(goal) => goal.can_continue(cx),
+            Self::RestrictSun(goal) => goal.can_continue(cx),
+            Self::FleeSun(goal) => goal.can_continue(cx),
+            Self::AvoidEntity(goal) => goal.can_continue(cx),
+            Self::MeleeAttack(goal) => goal.can_continue(cx),
+            Self::RangedBowAttack(goal) => goal.can_continue(cx),
+            Self::SpearUse(goal) => goal.can_continue(cx),
+            Self::MoveThroughVillage(goal) => goal.can_continue(cx),
+            Self::BreakDoor(goal) => goal.can_continue(cx),
+            Self::RemoveBlock(goal) => goal.can_continue(cx),
+            Self::HurtByTarget(goal) => goal.can_continue(cx),
+            Self::NearestAttackableTarget(goal) => goal.can_continue(cx),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.can_continue(cx),
+        }
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        match self {
+            Self::Float(goal) => goal.is_interruptable(),
+            Self::Panic(goal) => goal.is_interruptable(),
+            Self::Breed(goal) => goal.is_interruptable(),
+            Self::Tempt(goal) => goal.is_interruptable(),
+            Self::FollowParent(goal) => goal.is_interruptable(),
+            Self::RandomStroll(goal) => goal.is_interruptable(),
+            Self::LookAtPlayer(goal) => goal.is_interruptable(),
+            Self::RandomLookAround(goal) => goal.is_interruptable(),
+            Self::RestrictSun(goal) => goal.is_interruptable(),
+            Self::FleeSun(goal) => goal.is_interruptable(),
+            Self::AvoidEntity(goal) => goal.is_interruptable(),
+            Self::MeleeAttack(goal) => goal.is_interruptable(),
+            Self::RangedBowAttack(goal) => goal.is_interruptable(),
+            Self::SpearUse(goal) => goal.is_interruptable(),
+            Self::MoveThroughVillage(goal) => goal.is_interruptable(),
+            Self::BreakDoor(goal) => goal.is_interruptable(),
+            Self::RemoveBlock(goal) => goal.is_interruptable(),
+            Self::HurtByTarget(goal) => goal.is_interruptable(),
+            Self::NearestAttackableTarget(goal) => goal.is_interruptable(),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.is_interruptable(),
+        }
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Float(goal) => goal.start(cx),
+            Self::Panic(goal) => goal.start(cx),
+            Self::Breed(goal) => goal.start(cx),
+            Self::Tempt(goal) => goal.start(cx),
+            Self::FollowParent(goal) => goal.start(cx),
+            Self::RandomStroll(goal) => goal.start(cx),
+            Self::LookAtPlayer(goal) => goal.start(cx),
+            Self::RandomLookAround(goal) => goal.start(cx),
+            Self::RestrictSun(goal) => goal.start(cx),
+            Self::FleeSun(goal) => goal.start(cx),
+            Self::AvoidEntity(goal) => goal.start(cx),
+            Self::MeleeAttack(goal) => goal.start(cx),
+            Self::RangedBowAttack(goal) => goal.start(cx),
+            Self::SpearUse(goal) => goal.start(cx),
+            Self::MoveThroughVillage(goal) => goal.start(cx),
+            Self::BreakDoor(goal) => goal.start(cx),
+            Self::RemoveBlock(goal) => goal.start(cx),
+            Self::HurtByTarget(goal) => goal.start(cx),
+            Self::NearestAttackableTarget(goal) => goal.start(cx),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.start(cx),
+        }
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Float(goal) => goal.stop(cx),
+            Self::Panic(goal) => goal.stop(cx),
+            Self::Breed(goal) => goal.stop(cx),
+            Self::Tempt(goal) => goal.stop(cx),
+            Self::FollowParent(goal) => goal.stop(cx),
+            Self::RandomStroll(goal) => goal.stop(cx),
+            Self::LookAtPlayer(goal) => goal.stop(cx),
+            Self::RandomLookAround(goal) => goal.stop(cx),
+            Self::RestrictSun(goal) => goal.stop(cx),
+            Self::FleeSun(goal) => goal.stop(cx),
+            Self::AvoidEntity(goal) => goal.stop(cx),
+            Self::MeleeAttack(goal) => goal.stop(cx),
+            Self::RangedBowAttack(goal) => goal.stop(cx),
+            Self::SpearUse(goal) => goal.stop(cx),
+            Self::MoveThroughVillage(goal) => goal.stop(cx),
+            Self::BreakDoor(goal) => goal.stop(cx),
+            Self::RemoveBlock(goal) => goal.stop(cx),
+            Self::HurtByTarget(goal) => goal.stop(cx),
+            Self::NearestAttackableTarget(goal) => goal.stop(cx),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.stop(cx),
+        }
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Float(goal) => goal.tick(cx),
+            Self::Panic(goal) => goal.tick(cx),
+            Self::Breed(goal) => goal.tick(cx),
+            Self::Tempt(goal) => goal.tick(cx),
+            Self::FollowParent(goal) => goal.tick(cx),
+            Self::RandomStroll(goal) => goal.tick(cx),
+            Self::LookAtPlayer(goal) => goal.tick(cx),
+            Self::RandomLookAround(goal) => goal.tick(cx),
+            Self::RestrictSun(goal) => goal.tick(cx),
+            Self::FleeSun(goal) => goal.tick(cx),
+            Self::AvoidEntity(goal) => goal.tick(cx),
+            Self::MeleeAttack(goal) => goal.tick(cx),
+            Self::RangedBowAttack(goal) => goal.tick(cx),
+            Self::SpearUse(goal) => goal.tick(cx),
+            Self::MoveThroughVillage(goal) => goal.tick(cx),
+            Self::BreakDoor(goal) => goal.tick(cx),
+            Self::RemoveBlock(goal) => goal.tick(cx),
+            Self::HurtByTarget(goal) => goal.tick(cx),
+            Self::NearestAttackableTarget(goal) => goal.tick(cx),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.tick(cx),
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        match self {
+            Self::Float(goal) => goal.requires_update_every_tick(),
+            Self::Panic(goal) => goal.requires_update_every_tick(),
+            Self::Breed(goal) => goal.requires_update_every_tick(),
+            Self::Tempt(goal) => goal.requires_update_every_tick(),
+            Self::FollowParent(goal) => goal.requires_update_every_tick(),
+            Self::RandomStroll(goal) => goal.requires_update_every_tick(),
+            Self::LookAtPlayer(goal) => goal.requires_update_every_tick(),
+            Self::RandomLookAround(goal) => goal.requires_update_every_tick(),
+            Self::RestrictSun(goal) => goal.requires_update_every_tick(),
+            Self::FleeSun(goal) => goal.requires_update_every_tick(),
+            Self::AvoidEntity(goal) => goal.requires_update_every_tick(),
+            Self::MeleeAttack(goal) => goal.requires_update_every_tick(),
+            Self::RangedBowAttack(goal) => goal.requires_update_every_tick(),
+            Self::SpearUse(goal) => goal.requires_update_every_tick(),
+            Self::MoveThroughVillage(goal) => goal.requires_update_every_tick(),
+            Self::BreakDoor(goal) => goal.requires_update_every_tick(),
+            Self::RemoveBlock(goal) => goal.requires_update_every_tick(),
+            Self::HurtByTarget(goal) => goal.requires_update_every_tick(),
+            Self::NearestAttackableTarget(goal) => goal.requires_update_every_tick(),
+            #[cfg(test)]
+            Self::Scripted(goal) => goal.requires_update_every_tick(),
+        }
+    }
+}
+
+/// `Goal.adjustedTickDelay(t)`: `t` when the goal updates every tick, else
+/// [`reduced_tick_delay`].
+pub fn adjusted_tick_delay(every_tick: bool, t: i32) -> i32 {
+    if every_tick { t } else { reduced_tick_delay(t) }
+}
+
+/// `Goal.reducedTickDelay(t)`: half of `t`, rounded up (`Mth.positiveCeilDiv(t, 2)`).
+pub fn reduced_tick_delay(t: i32) -> i32 {
+    -(-t).div_euclid(2)
+}
+
+/// The flags of `flags`, lowest bit first (enum order: MOVE, LOOK, JUMP, TARGET), as lock
+/// indices.
+pub fn flag_indices(flags: Flags) -> impl Iterator<Item = usize> {
+    (0..4).filter(move |bit| flags & (1 << bit) != 0)
+}
+
+/// How the target rules find a living entity's facts (`MobCtx::living`; tests script it).
+type Living = dyn Fn(&MobCtx<'_>, EntityRef) -> Option<LivingFacts>;
+
+/// `Mob.asValidTarget(target)`: a creative or spectator player, or a target the mob cannot
+/// attack ([`crate::entity::ai::targeting::can_attack`]), becomes `None`; so does an entity
+/// the level no longer knows. `MobCtx::target` (`getTarget`) is this over the raw target.
+pub fn as_valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>) -> Option<EntityRef> {
+    valid_target(mob, target, &|mob, entity| mob.living(entity))
+}
+
+/// [`as_valid_target`] with the facts lookup given.
+fn valid_target(mob: &MobCtx<'_>, target: Option<EntityRef>, living: &Living) -> Option<EntityRef> {
+    let entity = target?;
+    let facts = living(mob, entity)?;
+    if facts.is_player && (facts.creative || facts.spectator) {
+        return None;
+    }
+    super::targeting::can_attack(mob, &facts).then_some(entity)
+}
+
+/// `Mob.setTarget(target, reason)` as Paper has it, with the `entity.target` hook (GS;
+/// `MobCtx::set_target` delegates here): whether the target changed.
+///
+/// Nothing happens (false, no event) when `target` is the raw current target. The target goes
+/// through [`as_valid_target`]; a pruned target turns the reason into `TargetDied` or
+/// `TargetInvalid`, and a `None` target with `ForgotTarget` or `Unknown` into the most
+/// fitting of `TargetDied`, `TargetInvalid` and `ForgotTarget` (Paper's
+/// `getForgotTargetReason`, from the previous target). The hook may cancel (false, target
+/// unchanged) or substitute a target, which is validated again when it differs from the
+/// validated one. The `TargetChanged` post-event follows the assignment.
+pub fn set_target(cx: &mut MobCtx<'_>, target: Option<EntityRef>, reason: TargetReason) -> bool {
+    set_target_with(cx, target, reason, &|mob, entity| mob.living(entity))
+}
+
+/// [`set_target`] with the facts lookup given.
+fn set_target_with(
+    cx: &mut MobCtx<'_>,
+    target: Option<EntityRef>,
+    reason: TargetReason,
+    living: &Living,
+) -> bool {
+    let current = cx.mob().mob.target;
+    if current == target {
+        return false;
+    }
+    let validated = valid_target(cx, target, living);
+    let current_facts = current.and_then(|entity| living(cx, entity));
+    let reason = if validated != target {
+        forgot_reason(cx, current, current_facts.as_ref(), true)
+    } else if reason == TargetReason::ForgotTarget
+        || (reason == TargetReason::Unknown && validated.is_none())
+    {
+        forgot_reason(cx, current, current_facts.as_ref(), false)
+    } else {
+        reason
+    };
+    let entity = cx.id;
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    let decision = hooks.ask(|hooks| {
+        hooks.entity_target(
+            scope,
+            &EntityTarget {
+                entity,
+                target: validated,
+                reason,
+            },
+        )
+    });
+    let target = match decision {
+        Decision::Allow => validated,
+        Decision::Cancel => return false,
+        Decision::Modify(Some(other)) if Some(other) != validated => {
+            valid_target(cx, Some(other), living)
+        }
+        Decision::Modify(other) => other,
+    };
+    cx.mob_mut().mob.target = target;
+    cx.world.context().observe(|| Observed::TargetChanged {
+        entity,
+        target,
+        reason,
+    });
+    true
+}
+
+/// Paper's `getForgotTargetReason(mob, previous, wasInvalid)`.
+fn forgot_reason(
+    cx: &MobCtx<'_>,
+    previous: Option<EntityRef>,
+    facts: Option<&LivingFacts>,
+    was_invalid: bool,
+) -> TargetReason {
+    match (previous, facts) {
+        // A previous target the level no longer knows is not alive.
+        (Some(_), None) => TargetReason::TargetDied,
+        (Some(_), Some(facts)) if !facts.alive => TargetReason::TargetDied,
+        _ if was_invalid => TargetReason::TargetInvalid,
+        (Some(_), Some(facts)) if !super::targeting::can_attack(cx, facts) => {
+            TargetReason::TargetInvalid
+        }
+        _ => TargetReason::ForgotTarget,
+    }
+}
+
+/// What a [`ScriptedGoal`] logged: `(goal id, call)`.
+#[cfg(test)]
+pub type ScriptLog = std::sync::Arc<std::sync::Mutex<Vec<(u8, &'static str)>>>;
+
+/// A goal whose answers a test scripts (the selector's tests).
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent scripted answers"
+)]
+pub struct ScriptedGoal {
+    /// The id in the log.
+    pub id: u8,
+    /// The flags.
+    pub flags: Flags,
+    /// What `canUse` answers.
+    pub can_use: bool,
+    /// What `canContinueToUse` answers.
+    pub can_continue: bool,
+    /// `isInterruptable` answers false.
+    pub uninterruptable: bool,
+    /// `requiresUpdateEveryTick`.
+    pub every_tick: bool,
+    /// Where the calls go.
+    pub log: Option<ScriptLog>,
+}
+
+#[cfg(test)]
+impl PartialEq for ScriptedGoal {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.flags == other.flags
+    }
+}
+
+#[cfg(test)]
+impl ScriptedGoal {
+    fn note(&self, call: &'static str) {
+        if let Some(log) = &self.log {
+            log.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((self.id, call));
+        }
+    }
+
+    fn flags(&self) -> Flags {
+        self.flags
+    }
+
+    #[allow(clippy::unused_self, reason = "the goal method shape")]
+    fn java_name(&self) -> &'static str {
+        "ScriptedGoal"
+    }
+
+    fn can_use(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+        self.note("can_use");
+        self.can_use
+    }
+
+    fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+        self.note("can_continue");
+        self.can_continue
+    }
+
+    fn is_interruptable(&self) -> bool {
+        !self.uninterruptable
+    }
+
+    fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("start");
+    }
+
+    fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("stop");
+    }
+
+    fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.note("tick");
+    }
+
+    fn requires_update_every_tick(&self) -> bool {
+        self.every_tick
+    }
+}
+
+#[cfg(test)]
+mod tests;

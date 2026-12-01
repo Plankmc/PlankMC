@@ -32,7 +32,7 @@
 use std::cell::OnceCell;
 
 use plank_data::shapes::Aabb;
-use plank_game::blocks::families::state::{get, get_bool, in_tag, name};
+use plank_game::blocks::families::state::in_tag;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::collide::{
@@ -42,12 +42,18 @@ use plank_game::entity::physics::fluid::{self, FluidHeights};
 use plank_game::entity::physics::movement::{MoveFacts, block_speed_factor};
 use plank_game::entity::physics::shapes::{CollisionContext, FULL_BLOCK};
 use plank_game::entity::physics::support;
-use plank_game::fluids::state::fluid_state;
+use plank_game::living::travel::{self, TravelBody, TravelMoveFacts, below_probe};
 use plank_game::world::{BlockWorld, ContainerViewer, PlayerFacts, WorldContext};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 
 use super::super::super::chunks::ChunkManager;
+
+// The travel's types and pieces now live in the domain (M11a TR); the move handler keeps
+// reaching them here.
+#[cfg(test)]
+pub(super) use plank_game::living::travel::fall_flying_motion;
+pub(super) use plank_game::living::travel::{MoveResult, TravelState, block_jump_factor};
 
 /// A player's standing width and height (`Player.STANDING_DIMENSIONS`).
 pub(super) const STANDING: (f32, f32) = (0.6, 1.8);
@@ -114,8 +120,6 @@ impl Pose {
 }
 /// Moonrise's collision epsilon.
 const EPSILON: f64 = 1.0e-7;
-/// `getFluidJumpThreshold` of a player (eyes above 0.4).
-const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 
 thread_local! {
     /// The rules' state the read-only view answers with: no live block entity, so a moving
@@ -301,14 +305,6 @@ fn mth_equal(a: f64, b: f64) -> bool {
     (b - a).abs() < f64::from(1.0e-5_f32)
 }
 
-/// `computeModifiedFriction(friction, modifier)`: `clamp(1 − (1 − friction) × modifier, 0,
-/// 1)` in floats.
-fn modified_friction(friction: f32, modifier: f64) -> f32 {
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    let modifier = modifier as f32;
-    (1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0)
-}
-
 fn length_sqr(v: Vec3) -> f64 {
     v.x * v.x + v.y * v.y + v.z * v.z
 }
@@ -425,25 +421,6 @@ pub(super) struct MoveInput {
     pub movement_efficiency: f64,
 }
 
-/// What one `Entity.move` of the player did.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct MoveResult {
-    /// The clipped movement.
-    pub movement: Vec3,
-    /// `horizontalCollision`.
-    pub horizontal: bool,
-    /// The vertical flags (`verticalCollision`, `verticalCollisionBelow`) when the move had a
-    /// vertical part (else they keep their values); both false for `noPhysics`.
-    pub vertical: Option<(bool, bool)>,
-}
-
-impl MoveResult {
-    /// `verticalCollisionBelow` after the move, given its value before.
-    pub fn below(&self, before: bool) -> bool {
-        self.vertical.map_or(before, |(_, below)| below)
-    }
-}
-
 /// `Entity.move(mover, delta)` of a player whose box is `aabb`: the stuck multiplier (which
 /// zeroes the motion), [`collide_entity`] with the step-up rule (`on_ground`: the player was
 /// on the ground), the collision flags, the bounce off the colliding axes and the block speed
@@ -525,18 +502,6 @@ pub(super) fn entity_move(
     }
 }
 
-/// The thin slab under a box that finds the block it stands on.
-fn below_probe(aabb: &Aabb) -> Aabb {
-    [
-        aabb[0],
-        aabb[1] - 1.0e-6,
-        aabb[2],
-        aabb[3],
-        aabb[1],
-        aabb[5],
-    ]
-}
-
 /// `Mth.lerp(float)` with a double weight cast to float.
 fn lerp_f32(weight: f64, start: f32, end: f32) -> f32 {
     #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
@@ -604,40 +569,6 @@ fn restitute(
     after
 }
 
-/// `onClimbable` of a player that is neither a spectator nor flying: the block at its feet is
-/// `#climbable`, or an open trapdoor above a ladder facing the same way.
-pub(super) fn on_climbable(world: &dyn BlockWorld, pos: Vec3) -> bool {
-    let feet = block_containing(pos);
-    let state = world.state(feet);
-    if in_tag(state, "minecraft:climbable") {
-        return true;
-    }
-    if !name(state).ends_with("_trapdoor") || !get_bool(state, "open") {
-        return false;
-    }
-    let below = world.state(BlockPos::new(feet.x, feet.y - 1, feet.z));
-    name(below) == "minecraft:ladder" && get(below, "facing") == get(state, "facing")
-}
-
-/// `getBlockJumpFactor` of a player at `pos` with box `aabb`: the block at the feet, else
-/// (when that one is neutral) the block below that affects the movement.
-pub(super) fn block_jump_factor(world: &dyn BlockWorld, pos: Vec3, aabb: &Aabb) -> f32 {
-    let here = support::jump_factor(world.state(block_containing(pos)));
-    if here != 1.0 {
-        return here;
-    }
-    let supporting = support::supporting_block(world, &below_probe(aabb));
-    let below = support::on_pos(world, pos, supporting, support::BELOW_OFFSET);
-    support::jump_factor(world.state(below))
-}
-
-/// `BlockPos.containing`.
-fn block_containing(pos: Vec3) -> BlockPos {
-    #[allow(clippy::cast_possible_truncation, reason = "clamped coordinates")]
-    let floor = |v: f64| v.floor() as i32;
-    BlockPos::new(floor(pos.x), floor(pos.y), floor(pos.z))
-}
-
 /// What the server-side travel reads about the player for one tick.
 #[derive(Debug, Clone, Copy)]
 #[allow(
@@ -687,316 +618,112 @@ pub(super) struct TravelInput {
     pub pitch: f32,
 }
 
-/// What the travel changes and remembers between ticks.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct TravelState {
-    /// `deltaMovement`.
-    pub motion: Vec3,
-    /// `stuckSpeedMultiplier`.
-    pub stuck: Vec3,
-    /// `onGround` as the travel's own moves leave it.
-    pub on_ground: bool,
-    /// `verticalCollisionBelow`.
-    pub below: bool,
-    /// The `fly_into_wall` damage this travel dealt (`handleFallFlyingCollisions`, M10b B31).
-    pub wall_damage: Option<f32>,
-    /// The glide stopped on a climbable block (`stopFallFlying`, M10b B31).
-    pub stop_fall_flying: bool,
-    /// What the travel's moves actually moved (the clipped movements added up, M10b FX2).
-    pub moved: Vec3,
-    /// `deltaMovement` right after the last move (collisions applied, before the travel's
-    /// drag): what a swim sound's volume reads (M10b FX4).
-    pub emission_motion: Vec3,
+/// The player as the domain travel's body (M11a TR): the position and the box stay where the
+/// tick started (vanilla moves the player and puts it back), and the move is the player's
+/// [`entity_move`] (no fall distance, no block reactions).
+struct PlayerBody<'a> {
+    world: &'a dyn BlockWorld,
+    pos: Vec3,
+    aabb: Aabb,
+    context: CollisionContext,
+    move_input: MoveInput,
 }
 
-impl TravelInput {
-    /// `getEffectiveGravity` with the current motion: slow falling caps a fall at 0.01.
-    fn effective_gravity(&self, motion: Vec3) -> f64 {
-        if motion.y <= 0.0 && self.slow_falling {
-            self.gravity.min(0.01)
-        } else {
-            self.gravity
-        }
+impl TravelBody for PlayerBody<'_> {
+    fn world(&self) -> &dyn BlockWorld {
+        self.world
     }
 
-    fn move_input(&self, motion: Vec3) -> MoveInput {
-        MoveInput {
-            gravity: self.effective_gravity(motion),
+    fn pos(&self) -> Vec3 {
+        self.pos
+    }
+
+    fn aabb(&self) -> Aabb {
+        self.aabb
+    }
+
+    fn context(&self) -> CollisionContext {
+        self.context
+    }
+
+    fn move_self(
+        &mut self,
+        delta: Vec3,
+        facts: &TravelMoveFacts,
+        state: &mut TravelState,
+    ) -> MoveResult {
+        let move_input = MoveInput {
+            gravity: facts.gravity,
             ..self.move_input
-        }
-    }
-}
-
-/// One tick of `Player.travel` with no input on the server: `travelInFluid` in water or lava
-/// (not while flying), else `travelFallFlying` while gliding (M10b), else `travelInAir`;
-/// flying keeps 60 % of the vertical motion.
-pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
-    let original_y = state.motion.y;
-    let in_liquid = input.fluids.in_water || input.fluids.in_lava;
-    if in_liquid && !input.flying {
-        travel_in_fluid(world, input, state);
-    } else if input.fall_flying {
-        travel_fall_flying(world, input, state);
-    } else {
-        travel_in_air(world, input, state);
-    }
-    if input.flying {
-        state.motion.y = original_y * f64::from(0.6_f32);
-    }
-}
-
-/// The travel's own `move(SELF, motion)`: the collision flags and the ground state follow.
-fn travel_move(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) -> MoveResult {
-    let move_input = input.move_input(state.motion);
-    let delta = state.motion;
-    let result = entity_move(
-        world,
-        &input.context,
-        &input.aabb,
-        delta,
-        &move_input,
-        state.on_ground,
-        &mut state.motion,
-        &mut state.stuck,
-    );
-    if !move_input.no_physics
-        && let Some((_, below)) = result.vertical
-    {
-        state.on_ground = below;
-    }
-    state.below = result.below(state.below);
-    state.emission_motion = state.motion;
-    state.moved = Vec3::new(
-        state.moved.x + result.movement.x,
-        state.moved.y + result.movement.y,
-        state.moved.z + result.movement.z,
-    );
-    result
-}
-
-/// `travelInAir` (with `handleRelativeFrictionAndCalculateMovement` and `handleOnClimbable`).
-fn travel_in_air(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
-    let climbing = !input.move_input.no_physics && !input.flying && on_climbable(world, input.pos);
-    let block_friction = if state.on_ground {
-        let supporting = support::supporting_block(world, &below_probe(&input.aabb));
-        let below = support::on_pos(world, input.pos, supporting, support::BELOW_OFFSET);
-        modified_friction(
-            support::friction(world.state(below)),
-            input.friction_modifier,
+        };
+        entity_move(
+            self.world,
+            &self.context,
+            &self.aabb,
+            delta,
+            &move_input,
+            state.on_ground,
+            &mut state.motion,
+            &mut state.stuck,
         )
-    } else {
-        1.0
-    };
-    if climbing {
-        state.motion = on_climbable_motion(world, input, state.motion);
     }
-    let result = travel_move(world, input, state);
-    let mut movement = state.motion;
-    if result.horizontal && (climbing || (input.was_in_powder_snow && input.walks_on_powder_snow)) {
-        movement.y = 0.2;
-    }
-    let mut y = movement.y;
-    if let Some(amplifier) = input.levitation {
-        y += (0.05 * f64::from(amplifier + 1) - movement.y) * 0.2;
-    } else {
-        y -= input.effective_gravity(movement);
-    }
-    let air_drag = modified_friction(0.91, input.air_drag_modifier);
-    let friction = f64::from(block_friction * air_drag);
-    let vertical = f64::from(modified_friction(0.98, input.air_drag_modifier));
-    state.motion = Vec3::new(movement.x * friction, y * vertical, movement.z * friction);
-}
 
-/// `travelFallFlying` (M10b B31): on a climbable block, `travelInAir` and the glide stops;
-/// otherwise the glide's motion ([`fall_flying_motion`]), the move, and the `fly_into_wall`
-/// damage `(old lateral speed − new lateral speed) × 10 − 3` when the move collided sideways
-/// and that is positive (`handleFallFlyingCollisions`, server side).
-fn travel_fall_flying(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
-    if !input.move_input.no_physics && on_climbable(world, input.pos) {
-        travel_in_air(world, input, state);
-        state.stop_fall_flying = true;
-        return;
-    }
-    let last_speed = lateral_length(state.motion);
-    let gravity = input.effective_gravity(state.motion);
-    state.motion = fall_flying_motion(state.motion, input.pitch, input.yaw, gravity);
-    let result = travel_move(world, input, state);
-    if result.horizontal {
-        let new_speed = lateral_length(state.motion);
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        let damage = ((last_speed - new_speed) * 10.0 - 3.0) as f32;
-        if damage > 0.0 {
-            state.wall_damage = Some(damage);
-        }
-    }
-}
-
-/// The lateral length of `v` (`Vec3`'s distance in x and z).
-fn lateral_length(v: Vec3) -> f64 {
-    (v.x * v.x + v.z * v.z).sqrt()
-}
-
-/// `LivingEntity.updateFallFlyingMovement`: gravity eased by the lift `cos²(pitch)`, the
-/// fall turned into forward speed, a climb paid with speed when looking up, the lateral
-/// motion steered 10 % towards the look, then the drag `(0.99f, 0.98f, 0.99f)`.
-pub(super) fn fall_flying_motion(movement: Vec3, pitch: f32, yaw: f32, gravity: f64) -> Vec3 {
-    let look = plank_game::interaction::clip::view_vector(pitch, yaw);
-    let lean = pitch * (std::f32::consts::PI / 180.0);
-    let look_lateral = (look.x * look.x + look.z * look.z).sqrt();
-    let move_lateral = lateral_length(movement);
-    let lift = f64::from(lean).cos().powi(2);
-    let mut m = Vec3::new(
-        movement.x,
-        movement.y + gravity * (-1.0 + lift * 0.75),
-        movement.z,
-    );
-    if m.y < 0.0 && look_lateral > 0.0 {
-        let convert = m.y * -0.1 * lift;
-        m = Vec3::new(
-            m.x + look.x * convert / look_lateral,
-            m.y + convert,
-            m.z + look.z * convert / look_lateral,
-        );
-    }
-    if lean < 0.0 && look_lateral > 0.0 {
-        let sin = -plank_game::interaction::place_context::mth_sin(f64::from(lean));
-        let convert = move_lateral * f64::from(sin) * 0.04;
-        m = Vec3::new(
-            m.x - look.x * convert / look_lateral,
-            m.y + convert * 3.2,
-            m.z - look.z * convert / look_lateral,
-        );
-    }
-    if look_lateral > 0.0 {
-        m = Vec3::new(
-            m.x + (look.x / look_lateral * move_lateral - m.x) * 0.1,
-            m.y,
-            m.z + (look.z / look_lateral * move_lateral - m.z) * 0.1,
-        );
-    }
-    Vec3::new(
-        m.x * f64::from(0.99_f32),
-        m.y * f64::from(0.98_f32),
-        m.z * f64::from(0.99_f32),
-    )
-}
-
-/// `handleOnClimbable`: lateral motion within ±0.15, falling at most 0.15, and none at all
-/// while sneaking (except in scaffolding).
-fn on_climbable_motion(world: &dyn BlockWorld, input: &TravelInput, motion: Vec3) -> Vec3 {
-    let limit = f64::from(0.15_f32);
-    let mut y = motion.y.max(-limit);
-    let in_scaffolding = name(world.state(block_containing(input.pos))) == "minecraft:scaffolding";
-    if y < 0.0 && !in_scaffolding && input.shift_key_down {
-        y = 0.0;
-    }
-    Vec3::new(
-        motion.x.clamp(-limit, limit),
-        y,
-        motion.z.clamp(-limit, limit),
-    )
-}
-
-/// `travelInFluid`: water (`travelInWater`) or lava (`travelInLava`), then `jumpOutOfFluid`.
-fn travel_in_fluid(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
-    let falling = state.motion.y <= 0.0;
-    let gravity = input.effective_gravity(state.motion);
-    let result = if input.fluids.in_water {
-        let mut slow_down = if input.sprinting { 0.9_f32 } else { 0.8 };
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-        let mut efficiency = input.water_movement_efficiency as f32;
-        if !state.on_ground {
-            efficiency *= 0.5;
-        }
-        if efficiency > 0.0 {
-            slow_down += (0.546_000_06 - slow_down) * efficiency;
-        }
-        if input.dolphins_grace {
-            slow_down = 0.96;
-        }
-        let result = travel_move(world, input, state);
-        let mut movement = state.motion;
-        if result.horizontal && !input.flying && on_climbable(world, input.pos) {
-            movement.y = 0.2;
-        }
-        let slow_down = f64::from(slow_down);
-        movement = Vec3::new(
-            movement.x * slow_down,
-            movement.y * f64::from(0.8_f32),
-            movement.z * slow_down,
-        );
-        state.motion = fluid_falling(input, gravity, falling, movement);
-        result
-    } else {
-        let result = travel_move(world, input, state);
-        if input.fluids.lava <= FLUID_JUMP_THRESHOLD {
-            let m = state.motion;
-            let slowed = Vec3::new(m.x * 0.5, m.y * f64::from(0.8_f32), m.z * 0.5);
-            state.motion = fluid_falling(input, gravity, falling, slowed);
-        } else {
-            let m = state.motion;
-            state.motion = Vec3::new(m.x * 0.5, m.y * 0.5, m.z * 0.5);
-        }
-        if gravity != 0.0 {
-            state.motion.y += -gravity / 4.0;
-        }
-        result
-    };
-    // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out.
-    let m = state.motion;
-    if result.horizontal {
+    /// The fixed box moved by the clipped movement, then by the motion and 0.6 up less the
+    /// movement's height.
+    fn out_of_fluid_probe(
+        &self,
+        _start_pos: Vec3,
+        start_box: &Aabb,
+        result: &MoveResult,
+        motion: Vec3,
+    ) -> Aabb {
         let moved_box = moved(
-            &input.aabb,
+            start_box,
             [result.movement.x, result.movement.y, result.movement.z],
         );
-        let probe = moved(
+        moved(
             &moved_box,
-            [m.x, m.y + f64::from(0.6_f32) - result.movement.y, m.z],
-        );
-        if no_collision(world, &probe, &input.context) && !contains_any_liquid(world, &probe) {
-            state.motion.y = f64::from(0.3_f32);
-        }
+            [
+                motion.x,
+                motion.y + f64::from(0.6_f32) - result.movement.y,
+                motion.z,
+            ],
+        )
     }
 }
 
-/// `getFluidFallingAdjustedMovement`.
-fn fluid_falling(input: &TravelInput, gravity: f64, falling: bool, movement: Vec3) -> Vec3 {
-    if gravity == 0.0 || input.sprinting {
-        return movement;
-    }
-    let y = if falling
-        && (movement.y - 0.005).abs() >= 0.003
-        && (movement.y - gravity / 16.0).abs() < 0.003
-    {
-        -0.003
-    } else {
-        movement.y - gravity / 16.0
+/// One tick of `Player.travel` with no input on the server: the domain's
+/// [`travel::travel`] with the player's fixed body and no drive.
+pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
+    let mut body = PlayerBody {
+        world,
+        pos: input.pos,
+        aabb: input.aabb,
+        context: input.context,
+        move_input: input.move_input,
     };
-    Vec3::new(movement.x, y, movement.z)
-}
-
-/// `Level.containsAnyLiquid(box)`.
-fn contains_any_liquid(world: &dyn BlockWorld, aabb: &Aabb) -> bool {
-    let floor = |v: f64| {
-        #[allow(clippy::cast_possible_truncation, reason = "clamped coordinates")]
-        let f = v.floor() as i32;
-        f
+    let domain = travel::TravelInput {
+        gravity: input.gravity,
+        no_physics: input.move_input.no_physics,
+        slow_falling: input.slow_falling,
+        levitation: input.levitation,
+        dolphins_grace: input.dolphins_grace,
+        flying: input.flying,
+        sprinting: input.sprinting,
+        shift_key_down: input.shift_key_down,
+        walks_on_powder_snow: input.walks_on_powder_snow,
+        was_in_powder_snow: input.was_in_powder_snow,
+        friction_modifier: input.friction_modifier,
+        air_drag_modifier: input.air_drag_modifier,
+        water_movement_efficiency: input.water_movement_efficiency,
+        fluids: input.fluids,
+        fluid_jump_threshold: travel::FLUID_JUMP_THRESHOLD,
+        fall_flying: input.fall_flying,
+        yaw: input.yaw,
+        pitch: input.pitch,
+        drive: None,
     };
-    let ceil = |v: f64| {
-        #[allow(clippy::cast_possible_truncation, reason = "clamped coordinates")]
-        let c = v.ceil() as i32;
-        c
-    };
-    for x in floor(aabb[0])..ceil(aabb[3]) {
-        for y in floor(aabb[1])..ceil(aabb[4]) {
-            for z in floor(aabb[2])..ceil(aabb[5]) {
-                if !fluid_state(world.state(BlockPos::new(x, y, z))).is_empty() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    travel::travel(&mut body, &domain, state);
 }
 
 /// The fluids the player at `facts` is in (`updateInWaterStateAndDoFluidPushing`'s heights,

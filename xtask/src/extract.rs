@@ -895,9 +895,12 @@ fn worldgen(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<(
         let biome = biome
             .as_object()
             .with_context(|| format!("biome {id} must be an object"))?;
-        let carvers = biome
-            .get("carvers")
-            .with_context(|| format!("biome {id} has no carvers"))?;
+        // A single carver may be written as a plain string (the nether biomes do).
+        let carvers = match biome.get("carvers") {
+            Some(Value::String(carver)) => Value::Array(vec![Value::String(carver.clone())]),
+            Some(list) => list.clone(),
+            None => bail!("biome {id} has no carvers"),
+        };
         ensure!(carvers.is_array(), "biome {id} carvers must be an array");
         let features = biome
             .get("features")

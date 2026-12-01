@@ -285,6 +285,22 @@ fn float_provider(provider: &FloatProvider, random: &mut dyn EffectRandom) -> f3
     }
 }
 
+/// `DamageSourcePredicate.matches` with the entities handed in (the loot context of an entity
+/// table, M11a): `attacker` is the source's causing entity, `direct` its direct one.
+pub fn damage_source_matches_with(
+    predicate: &DamageSourcePredicate,
+    source: &DamageSource,
+    attacker: Option<&EntityFacts>,
+    direct: Option<&EntityFacts>,
+    world: Option<&dyn BlockWorld>,
+) -> bool {
+    let ctx = EffectContext {
+        world,
+        ..EffectContext::damage(0, None, source, attacker, direct)
+    };
+    damage_source_matches(predicate, source, &ctx)
+}
+
 /// `DamageSourcePredicate.matches`.
 fn damage_source_matches(
     predicate: &DamageSourcePredicate,
@@ -323,6 +339,9 @@ pub fn entity_matches(
     entity: &EntityFacts,
     world: Option<&dyn BlockWorld>,
 ) -> bool {
+    if predicate.unsupported {
+        return false;
+    }
     if let Some(types) = &predicate.entity_type
         && !entity.type_id.is_some_and(|id| types.contains(id))
     {

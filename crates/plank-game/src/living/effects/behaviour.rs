@@ -209,18 +209,56 @@ pub fn apply_tick(
     ctx: &mut dyn LivingCtx,
     instance: &MobEffectInstance,
 ) -> bool {
-    let action = tick_action(
-        state,
-        ctx.abilities().invulnerable,
-        instance.effect,
-        instance.amplifier,
-    );
+    let inverted = is_inverted_heal_and_harm(&*ctx);
+    let action = match (inverted, effect_name(instance.effect)) {
+        // `isInvertedHealAndHarm`: undead take harm from healing and heal from harm.
+        (true, names_of::INSTANT_HEALTH) => TickAction::Hurt {
+            kind: "minecraft:magic",
+            amount: instant_amount(6, instance.amplifier),
+        },
+        (true, names_of::INSTANT_DAMAGE) => {
+            TickAction::Heal(instant_amount(4, instance.amplifier).max(0.0))
+        }
+        _ => tick_action(
+            state,
+            ctx.abilities().invulnerable,
+            instance.effect,
+            instance.amplifier,
+        ),
+    };
     run(state, ctx, action)
+}
+
+/// `LivingEntity.isInvertedHealAndHarm`: the entity type is in
+/// `#minecraft:inverted_healing_and_harm` (the undead).
+pub fn is_inverted_heal_and_harm(ctx: &dyn LivingCtx) -> bool {
+    let (Some(tag), Some(id)) = (
+        plank_data::tags::registry_tag(
+            "minecraft:entity_type",
+            "minecraft:inverted_healing_and_harm",
+        ),
+        plank_items::registry::id_of("minecraft:entity_type", ctx.entity_type()),
+    ) else {
+        return false;
+    };
+    tag.contains(id)
+}
+
+/// `(int) (multiplier × (base << amplifier) + 0.5)` as a float.
+#[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+fn scaled_amount(base: i32, amp: u32, multiplier: f64) -> f32 {
+    java_int(multiplier * f64::from(base.wrapping_shl(amp)) + 0.5) as f32
+}
+
+/// `base << amplifier` as a float (the shift distance masked to 5 bits).
+#[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+fn instant_amount(base: i32, amplifier: i32) -> f32 {
+    base.wrapping_shl((amplifier & 31).cast_unsigned()) as f32
 }
 
 /// `MobEffect.applyInstantenousEffect` (instant health and damage from a splash or lingering
 /// potion, M10b): `(int) (health_multiplier × (4 << amplifier) + 0.5)` healed, or
-/// `(int) (health_multiplier × (6 << amplifier) + 0.5)` of `magic` (undead inversion is M11).
+/// `(int) (health_multiplier × (6 << amplifier) + 0.5)` of `magic` (undead take the inverse: [`is_inverted_heal_and_harm`]).
 pub fn apply_instant(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -229,16 +267,17 @@ pub fn apply_instant(
     health_multiplier: f64,
 ) {
     let amp = (amplifier & 31).cast_unsigned();
+    let inverted = is_inverted_heal_and_harm(&*ctx);
+    let heal = |base: i32| TickAction::Heal(scaled_amount(base, amp, health_multiplier));
+    let harm = |base: i32| TickAction::Hurt {
+        kind: "minecraft:magic",
+        amount: scaled_amount(base, amp, health_multiplier),
+    };
     let action = match effect_name(effect) {
-        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
-        names_of::INSTANT_HEALTH => TickAction::Heal(java_int(
-            health_multiplier * f64::from(4i32.wrapping_shl(amp)) + 0.5,
-        ) as f32),
-        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
-        names_of::INSTANT_DAMAGE => TickAction::Hurt {
-            kind: "minecraft:magic",
-            amount: java_int(health_multiplier * f64::from(6i32.wrapping_shl(amp)) + 0.5) as f32,
-        },
+        names_of::INSTANT_HEALTH if inverted => harm(6),
+        names_of::INSTANT_DAMAGE if inverted => heal(4),
+        names_of::INSTANT_HEALTH => heal(4),
+        names_of::INSTANT_DAMAGE => harm(6),
         _ => {
             let instance = MobEffectInstance::new(effect, 1, amplifier);
             apply_tick(state, ctx, &instance);

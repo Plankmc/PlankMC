@@ -39,6 +39,7 @@ use super::item::{ItemEntity, uuid_tag};
 use super::orb::ExperienceOrb;
 use super::tnt::{DEFAULT_EXPLOSION_POWER, DEFAULT_FUSE, PrimedTnt};
 use super::{Entity, EntityBase, EntityKind, static_entity, types};
+use crate::util::java_random::JavaRandom;
 
 /// What a stored entity compound decodes into.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,13 +96,27 @@ const MAX_LOADED_MOTION: f64 = 10.0;
 /// Simulated kinds (items, orbs, falling blocks, primed TNT) become records; static types
 /// become records when [`static_entity::decode`] accepts them; everything else, and any
 /// simulated compound Plank cannot read (no valid `Pos`, an item with no stack), stays opaque.
+///
+/// A mob's constructor draws come from a scratch random here; a level loading entities uses
+/// [`decode_with`] and its entity random.
 pub fn decode(stored: &Compound) -> Decoded {
-    decode_record(stored).map_or_else(|| Decoded::Opaque(stored.clone()), Decoded::Record)
+    decode_with(stored, &mut JavaRandom::new(0))
 }
 
-fn decode_record(stored: &Compound) -> Option<Box<Entity>> {
+/// [`decode`] with the constructor draws of a mob (M11a design D5: UUID, yaw, species fields)
+/// made from `e`, the level's entity random, before its keys are read. Other kinds draw
+/// nothing here.
+pub fn decode_with(stored: &Compound, e: &mut JavaRandom) -> Decoded {
+    decode_record(stored, e).map_or_else(|| Decoded::Opaque(stored.clone()), Decoded::Record)
+}
+
+fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
     let name = stored.string("id")?;
     let type_id = types::type_id(name)?;
+    // M11a: the simulated mobs (MB); anything else falls through as before.
+    if let Some(mob) = super::mob::nbt::decode(stored, name, type_id, e) {
+        return Some(mob);
+    }
     let (kind, kind_keys): (EntityKind, &[&str]) = match name {
         "minecraft:item" => (
             EntityKind::Item(Box::new(ItemEntity::from_nbt(stored)?)),
@@ -188,6 +203,7 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
             super::projectile::nbt::encode(&mut out, projectile);
         }
         EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
+        EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Static(_) => {}
     }
     if !base.passengers.is_empty() {

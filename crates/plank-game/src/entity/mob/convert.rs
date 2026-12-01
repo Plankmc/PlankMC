@@ -1,0 +1,304 @@
+//! Mob conversions (M11a design D11, ZS): `convertTo` with the `entity.transform` hook, and
+//! `ConversionTracker.tick` (the zombie's and husk's drowning, the skeleton's freezing).
+//!
+//! **`convertTo`** ([`convert_to`], research M3.1–M3.3, `ConversionType.SINGLE`): the new mob
+//! is created first (its constructor draws from `E`), then it takes over the old one's
+//! position, rotation, motion, equipment with its drop chances, fall distance, gliding flag,
+//! hurt time, body yaw, ground flag, absorption, baby flag,
+//! `CanPickUpLoot`, handedness, `NoAI`, persistence, custom name, invulnerability, silence,
+//! gravity, portal cooldown, tags and a zombie's door breaking. The conversion's own step
+//! follows: a zombie target runs `handleAttributes` (from `E`, as a conversion: no heal), then
+//! the conversion's level event (1040 zombie to drowned, 1041 husk to zombie, 1048 skeleton to
+//! stray) unless the new mob is silent. Then Paper's `entity.transform` hook (a cancel keeps
+//! the old mob; its draws stay made), the add (`entity.spawn` with reason `DROWNED` or
+//! `FROZEN`), the old mob's effects copied onto the new one, and the old mob's removal
+//! (discarded).
+//!
+//! **Draw-only conversions** (design D11): a target type Plank does not simulate yet (the
+//! drowned, the stray) makes the constructor's draws and the `handleAttributes` draws of a
+//! zombie kind, then spawns nothing and keeps the old mob (a known difference): the tracker
+//! treats it like a cancel.
+//!
+//! **The tracker** ([`tick_tracker`]): alive and not `NoAI`; while afflicted it counts the
+//! affliction time up to its total, then converts after the conversion time (counting down
+//! below 0); not afflicted resets the affliction time to −1 and stops converting. A
+//! conversion that returns nothing resets the conversion time to its total (Paper).
+
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+
+use super::species::{ConversionTracker, Species};
+use super::{MobCtx, spawn};
+use crate::entity::data::{DataValue, index};
+use crate::entity::{Entity, EntityKind, RemovalReason};
+use crate::hooks::{Decision, EntityTransform, Observed, SpawnReason, TransformReason};
+use crate::world::events::WorldEvent;
+
+/// The equipment slots in `EquipmentSlot.VALUES` order.
+const SLOTS: [EquipmentSlot; 8] = [
+    EquipmentSlot::Mainhand,
+    EquipmentSlot::Offhand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+    EquipmentSlot::Body,
+    EquipmentSlot::Saddle,
+];
+
+/// The level event a conversion from `from` to `to` plays (entity type names).
+fn conversion_event(from: &str, to: &str) -> Option<i32> {
+    match (from, to) {
+        ("minecraft:zombie", "minecraft:drowned") => Some(1040),
+        ("minecraft:husk", "minecraft:zombie") => Some(1041),
+        ("minecraft:skeleton", "minecraft:stray") => Some(1048),
+        _ => None,
+    }
+}
+
+/// Whether type `name` is a `Zombie` subclass (its conversions run `handleAttributes`).
+fn is_zombie_kind(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:zombie"
+            | "minecraft:husk"
+            | "minecraft:drowned"
+            | "minecraft:zombie_villager"
+            | "minecraft:zombified_piglin"
+    )
+}
+
+/// Paper's spawn reason of a conversion's add.
+const fn spawn_reason(reason: TransformReason) -> SpawnReason {
+    match reason {
+        TransformReason::Drowned => SpawnReason::Drowned,
+        TransformReason::Frozen => SpawnReason::Frozen,
+        _ => SpawnReason::Default,
+    }
+}
+
+/// `convertTo(type)` of the mob in `cx`: the new mob's entity id, `None` when nothing
+/// converted (the hook cancelled it, the target type is not simulated, or the mob is gone).
+/// On success the mob in `cx` has left the store.
+pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) -> Option<i32> {
+    if cx.entity().is_none_or(|e| e.base.removal.is_some()) {
+        return None;
+    }
+    let from_name = crate::entity::types::type_name(cx.type_id()).unwrap_or("");
+    let to_name = crate::entity::types::type_name(to_type)?;
+    let pos = cx.base().pos;
+    let mut converted = spawn::create(cx.world, to_type, pos);
+    let simulated = !matches!(Species::for_type(to_type), Species::Generic);
+    if !simulated {
+        // Design D11: the draws, nothing spawned.
+        if is_zombie_kind(to_name) {
+            spawn::handle_attributes(cx.world, &mut converted, SpawnReason::Drowned);
+        }
+        return None;
+    }
+    copy_over(cx, &mut converted);
+    if is_zombie_kind(to_name) {
+        spawn::handle_attributes(cx.world, &mut converted, spawn_reason(reason));
+    }
+    if !converted.base.silent
+        && let Some(event) = conversion_event(from_name, to_name)
+    {
+        let at = converted.base.block_pos();
+        cx.world.context().events.push(WorldEvent::LevelEvent {
+            event,
+            pos: at,
+            data: 0,
+            global: false,
+            except: None,
+        });
+    }
+    let from = cx.id;
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    let event = EntityTransform {
+        from,
+        to_type: to_name,
+        reason,
+    };
+    if matches!(
+        hooks.ask(|hooks| hooks.entity_transform(scope, &event)),
+        Decision::Cancel
+    ) {
+        return None;
+    }
+    let effects: Vec<_> = cx.mob().living.effects.iter().cloned().collect();
+    let added = spawn::add_mob(cx.world, converted, spawn_reason(reason));
+    if let Some(id) = added {
+        super::living::with_living(cx.world, id, |state, ctx| {
+            for effect in effects {
+                crate::living::effects::add_effect(state, ctx, effect);
+            }
+        });
+        cx.world.context().observe(|| Observed::Transformed {
+            from,
+            to: id,
+            reason,
+        });
+    }
+    super::remove_mob(cx.world, from, RemovalReason::Discarded);
+    added
+}
+
+/// `ConversionType.SINGLE.convert` and `convertCommon`: what the new mob takes over from the
+/// mob in `cx` (the old mob's equipment is cleared).
+fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
+    let old = cx.base().clone();
+    let base = &mut converted.base;
+    base.pos = old.pos;
+    base.old_pos = old.pos;
+    base.yaw = old.yaw;
+    base.old_yaw = old.yaw;
+    base.pitch = old.pitch;
+    base.old_pitch = old.pitch;
+    base.motion = old.motion;
+    base.fall_distance = old.fall_distance;
+    base.on_ground = old.on_ground;
+    base.custom_name = old.custom_name;
+    base.custom_name_visible = old.custom_name_visible;
+    base.invulnerable = old.invulnerable;
+    base.invulnerable_time = old.invulnerable_time;
+    base.no_gravity = old.no_gravity;
+    base.portal_cooldown = old.portal_cooldown;
+    base.silent = old.silent;
+    base.tags = old.tags;
+    base.custom_data = old.custom_data;
+    let type_id = base.type_id;
+    for (name, value) in [
+        ("DATA_SILENT", base.silent),
+        ("DATA_NO_GRAVITY", base.no_gravity),
+        ("DATA_CUSTOM_NAME_VISIBLE", base.custom_name_visible),
+    ] {
+        if value && let Some(slot) = index(type_id, name) {
+            base.data.set(slot, DataValue::Boolean(true));
+        }
+    }
+    let mut equipment = Vec::new();
+    {
+        let mob = cx.mob_mut();
+        for slot in SLOTS {
+            let stack = mob.mob.equipment.set(slot, ItemStack::EMPTY);
+            if !stack.is_empty() {
+                equipment.push((slot, stack, mob.mob.drop_chances.get(slot)));
+            }
+        }
+    }
+    let old_mob = cx.mob();
+    let baby = old_mob.is_baby();
+    let doors = old_mob.species.zombie().is_some_and(|z| z.can_break_doors);
+    let EntityKind::Mob(mob) = &mut converted.kind else {
+        return;
+    };
+    for (slot, stack, chance) in equipment {
+        mob.mob.equipment.set(slot, stack);
+        mob.mob.drop_chances.set(slot, chance);
+    }
+    mob.living.fall_flying = old_mob.living.fall_flying;
+    mob.living.hurt_time = old_mob.living.hurt_time;
+    mob.living.absorption = old_mob.living.absorption;
+    mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
+    mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
+    mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
+    mob.mob.left_handed = old_mob.mob.left_handed;
+    mob.mob.no_ai = old_mob.mob.no_ai;
+    if old_mob.mob.persistence_required {
+        mob.mob.persistence_required = true;
+    }
+    if let Some(ageable) = (mob.mob.ageable.as_mut()).zip(old_mob.mob.ageable) {
+        ageable.0.age = ageable.1.age;
+        ageable.0.forced_age = ageable.1.forced_age;
+        ageable.0.forced_age_timer = ageable.1.forced_age_timer;
+    }
+    if doors && let Some(zombie) = mob.species.zombie_mut() {
+        zombie.can_break_doors = true;
+    }
+    if baby {
+        super::kinds::zombie::set_baby(converted, true);
+    }
+    spawn::sync_data(converted);
+}
+
+/// Which tracker of a species [`tick_tracker`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackerSpec {
+    /// The synched flag (`DATA_DROWNED_CONVERSION_ID`, `DATA_STRAY_CONVERSION_ID`).
+    pub data_slot: &'static str,
+    /// The affliction ticks before the conversion starts (600 in water, 140 in powder snow).
+    pub total_affliction: i32,
+    /// The conversion ticks (300).
+    pub total_conversion: i32,
+    /// The type it converts to.
+    pub to_type: &'static str,
+    /// The transform reason.
+    pub reason: TransformReason,
+}
+
+/// The tracker of `species`, if it has the one `spec` names.
+fn tracker_mut<'a>(
+    species: &'a mut Species,
+    spec: &TrackerSpec,
+) -> Option<&'a mut ConversionTracker> {
+    match species {
+        Species::Zombie(data) | Species::Husk(data)
+            if spec.data_slot == "DATA_DROWNED_CONVERSION_ID" =>
+        {
+            Some(&mut data.drowning)
+        }
+        Species::Skeleton(data) if spec.data_slot == "DATA_STRAY_CONVERSION_ID" => {
+            Some(&mut data.freezing)
+        }
+        _ => None,
+    }
+}
+
+/// Sets the tracker's converting flag and its synched value.
+fn set_converting(cx: &mut MobCtx<'_>, spec: &TrackerSpec, converting: bool) {
+    if let Some(tracker) = tracker_mut(&mut cx.mob_mut().species, spec) {
+        tracker.converting = converting;
+    }
+    let type_id = cx.type_id();
+    if let Some(slot) = index(type_id, spec.data_slot) {
+        cx.base_mut().data.set(slot, DataValue::Boolean(converting));
+    }
+}
+
+/// `ConversionTracker.tick` of the mob in `cx` with `afflicted` (see the module
+/// documentation). The mob may have left the store afterwards (it converted).
+pub fn tick_tracker(cx: &mut MobCtx<'_>, spec: &TrackerSpec, afflicted: bool) {
+    if !cx.is_alive() || cx.mob().mob.no_ai {
+        return;
+    }
+    let Some(tracker) = tracker_mut(&mut cx.mob_mut().species, spec) else {
+        return;
+    };
+    tracker.afflicted = afflicted;
+    if !afflicted {
+        tracker.affliction_time = -1;
+        set_converting(cx, spec, false);
+        return;
+    }
+    if tracker.converting {
+        tracker.conversion_time -= 1;
+        if tracker.conversion_time < 0 {
+            let Some(to_type) = crate::entity::types::type_id(spec.to_type) else {
+                return;
+            };
+            if convert_to(cx, to_type, spec.reason).is_none()
+                && cx.entity().is_some()
+                && let Some(tracker) = tracker_mut(&mut cx.mob_mut().species, spec)
+            {
+                tracker.conversion_time = spec.total_conversion;
+            }
+        }
+    } else {
+        tracker.affliction_time += 1;
+        if tracker.affliction_time >= spec.total_affliction {
+            tracker.conversion_time = spec.total_conversion;
+            set_converting(cx, spec, true);
+        }
+    }
+}

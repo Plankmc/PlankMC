@@ -28,7 +28,18 @@
 //!    move of exactly its motion is then cancelled, [`ActivationState::cancels_self_move`]).
 //!
 //! An inactive entity runs its kind's inactive tick instead (items: pickup delay, age,
-//! despawn); that is the kind's code. Because the server tick also counts frozen ticks, the
+//! despawn; mobs: `crate::entity::mob::tick::inactive_tick`); that is the kind's code.
+//!
+//! # Mobs (M11a design D12)
+//!
+//! A mob is checked with [`ActivationState::check_mob`] on its [`MobActivationFacts`]: a mob
+//! leashed to a player is always active, and its immunities ([`mob_immunity`]) follow Paper's
+//! chain for mobs, starting with the per-level wake-up budgets
+//! ([`ActivationState::wakeups`], refilled by one per stepped tick in
+//! [`ActivationState::activate`]).
+//!
+//! The state also keeps Paper's per-entity collision counter (`numCollisions`, the cap of
+//! `pushEntities`; [`ActivationState::collisions`]), so it is forgotten with the entity. Because the server tick also counts frozen ticks, the
 //! 20-tick immunity check only fires on a stepped tick that falls on it: in a frozen stepped
 //! scenario an old orb far from every player never moves (S4), while an old item still does one
 //! full tick every 4 steps (its `tick_count` only counts entity ticks).
@@ -43,11 +54,10 @@
 //! the entity phase's entry points over a [`BlockWorld`]; a removed entity's state is
 //! forgotten by the store.
 
-use std::collections::HashMap;
-
 use plank_data::entities::{ActivationType, entity_type};
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
+use rustc_hash::FxHashMap;
 
 use super::EntityBase;
 use crate::world::BlockWorld;
@@ -72,6 +82,56 @@ pub const FIRST_TICK_IMMUNITY: i32 = 200;
 pub const PISTON_KEEP_ALIVE: i32 = 20;
 /// Server ticks between two immunity checks of an inactive entity.
 pub const IMMUNITY_CHECK_PERIOD: i64 = 20;
+/// `wake-up-inactive.animals-max`, `-every` and `-for`.
+pub const WAKE_ANIMALS: Wakeup = Wakeup {
+    max: 4,
+    every: 1200,
+    ticks: 100,
+};
+/// `wake-up-inactive.villagers-max`, `-every` and `-for`.
+pub const WAKE_VILLAGERS: Wakeup = Wakeup {
+    max: 4,
+    every: 600,
+    ticks: 100,
+};
+/// `wake-up-inactive.monsters-max`, `-every` and `-for` (raiders share them).
+pub const WAKE_MONSTERS: Wakeup = Wakeup {
+    max: 8,
+    every: 400,
+    ticks: 100,
+};
+/// `wake-up-inactive.flying-monsters-max`, `-every` and `-for`.
+pub const WAKE_FLYING: Wakeup = Wakeup {
+    max: 8,
+    every: 200,
+    ticks: 100,
+};
+/// Paper's `collisions.max-entity-collisions` default.
+pub const MAX_ENTITY_COLLISIONS: i32 = 8;
+
+/// One of Spigot's inactive wake-up settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wakeup {
+    /// The budget's maximum (refilled by one per tick).
+    pub max: i32,
+    /// The inactive ticks after which an entity may wake up.
+    pub every: i64,
+    /// The ticks a wake-up keeps it active.
+    pub ticks: i64,
+}
+
+/// The wake-up budget of `activation` (index into [`ActivationState::wakeups`]) and its
+/// settings: animals, villagers, monsters (and raiders), flying monsters; none for the others.
+pub const fn wakeup_of(activation: ActivationType) -> Option<(usize, Wakeup)> {
+    match activation {
+        ActivationType::Animal => Some((0, WAKE_ANIMALS)),
+        ActivationType::Villager => Some((1, WAKE_VILLAGERS)),
+        ActivationType::Monster | ActivationType::Raider => Some((2, WAKE_MONSTERS)),
+        ActivationType::FlyingMonster => Some((3, WAKE_FLYING)),
+        _ => None,
+    }
+}
+
 /// Spigot's `simulation-distance` default when the level does not say otherwise (it caps the
 /// largest activation range at `(distance << 4) − 8`).
 pub const DEFAULT_SIMULATION_DISTANCE: i32 = 10;
@@ -125,35 +185,70 @@ const ALWAYS_ACTIVE_CLASSES: [&str; 10] = [
 /// wind charges), lightning bolts, primed TNT, falling blocks, minecarts, boats, end crystals,
 /// firework rockets and tridents.
 pub fn always_active(type_id: i32) -> bool {
-    type_info(type_id).is_some_and(|entity| {
-        ALWAYS_ACTIVE_PREFIXES
+    type_flags(type_id) & ALWAYS_ACTIVE != 0
+}
+
+/// [`type_flags`]: [`always_active`].
+const ALWAYS_ACTIVE: u8 = 1;
+/// [`type_flags`]: an `item.ItemEntity`.
+const ITEM: u8 = 2;
+/// [`type_flags`]: an `ExperienceOrb`.
+const ORB: u8 = 4;
+/// [`type_flags`]: a `projectile.FireworkRocketEntity`.
+const FIREWORK: u8 = 8;
+
+/// The class tests of the entity type `type_id` as bits, computed once per type (the
+/// activation range asks them for every entity and player every tick).
+fn type_flags(type_id: i32) -> u8 {
+    static FLAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let flags = FLAGS.get_or_init(|| {
+        plank_data::entities::ENTITY_TYPES
             .iter()
-            .any(|p| entity.class.starts_with(p))
-            || ALWAYS_ACTIVE_CLASSES.contains(&entity.class)
-    })
+            .map(|entity| {
+                let class = entity.class;
+                let always = ALWAYS_ACTIVE_PREFIXES.iter().any(|p| class.starts_with(p))
+                    || ALWAYS_ACTIVE_CLASSES.contains(&class);
+                let mut bits = 0;
+                if always {
+                    bits |= ALWAYS_ACTIVE;
+                }
+                if class == "item.ItemEntity" {
+                    bits |= ITEM;
+                }
+                if class == "ExperienceOrb" {
+                    bits |= ORB;
+                }
+                if class == "projectile.FireworkRocketEntity" {
+                    bits |= FIREWORK;
+                }
+                bits
+            })
+            .collect()
+    });
+    usize::try_from(type_id)
+        .ok()
+        .and_then(|id| flags.get(id))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn type_info(type_id: i32) -> Option<&'static plank_data::entities::EntityType> {
     u16::try_from(type_id).ok().and_then(entity_type)
 }
 
-fn class_is(type_id: i32, class: &str) -> bool {
-    type_info(type_id).is_some_and(|t| t.class == class)
-}
-
 /// Whether `type_id` is `minecraft:item` (`ItemEntity`, whose gravity needs the 4-tick rule).
 fn is_item(type_id: i32) -> bool {
-    class_is(type_id, "item.ItemEntity")
+    type_flags(type_id) & ITEM != 0
 }
 
 /// Whether `type_id` is `minecraft:experience_orb`.
 fn is_orb(type_id: i32) -> bool {
-    class_is(type_id, "ExperienceOrb")
+    type_flags(type_id) & ORB != 0
 }
 
 /// Whether `type_id` is `minecraft:firework_rocket` (never skipped).
 fn is_firework(type_id: i32) -> bool {
-    class_is(type_id, "projectile.FireworkRocketEntity")
+    type_flags(type_id) & FIREWORK != 0
 }
 
 /// Ghasts, happy ghasts and phantoms (`ActivationRange.ENTITIES_THAT_FLY`).
@@ -276,12 +371,140 @@ pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick:
     -1
 }
 
+/// What the activation check reads from a mob at its tick (design D12), on top of the
+/// common [`ActivationFacts`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the mob"
+)]
+pub struct MobActivationFacts {
+    /// The common facts.
+    pub base: ActivationFacts,
+    /// Leashed to a player (always active). The leash behaviour lands in M11d, so this is
+    /// false until then.
+    pub leashed_to_player: bool,
+    /// At its last climbable position (`blockPosition().equals(lastClimbablePos)`).
+    pub at_last_climbable: bool,
+    /// `isJumping`.
+    pub jumping: bool,
+    /// `hurtTime > 0`.
+    pub hurt: bool,
+    /// Any active effect.
+    pub has_effects: bool,
+    /// `isFreezing`: frozen ticks above 0.
+    pub freezing: bool,
+    /// `getTarget() != null` (the raw target).
+    pub has_target: bool,
+    /// An `Animal` that is a baby or in love.
+    pub animal_baby_or_in_love: bool,
+    /// The target selector has a running goal (`targetSelector.hasTasks()`).
+    pub target_goal_running: bool,
+}
+
+impl MobActivationFacts {
+    /// The facts of the stored mob `entity` (after its `commonTick`); `None` for another
+    /// kind.
+    pub fn of(entity: &super::Entity) -> Option<Self> {
+        let super::EntityKind::Mob(mob) = &entity.kind else {
+            return None;
+        };
+        let base = &entity.base;
+        let living = &mob.living;
+        let in_love = mob.mob.ageable.is_some_and(|a| a.in_love > 0);
+        Some(Self {
+            base: ActivationFacts {
+                alive: base.is_alive() && living.health > 0.0,
+                ..ActivationFacts::of(base)
+            },
+            leashed_to_player: false,
+            at_last_climbable: living.last_climbable_pos == Some(base.block_pos()),
+            jumping: mob.mob.body.jumping,
+            hurt: living.hurt_time > 0,
+            has_effects: !living.effects.is_empty(),
+            freezing: base.ticks_frozen > 0,
+            has_target: mob.mob.target.is_some(),
+            animal_baby_or_in_love: mob.species.is_ageable() && (mob.is_baby() || in_love),
+            target_goal_running: mob.ai.as_ref().is_some_and(|ai| ai.targets.has_running()),
+        })
+    }
+}
+
+/// `checkInactiveWakeup`: the wake-up ticks when the mob's type has a budget left and it has
+/// been inactive longer than the type's period (one budget unit is spent), else −1.
+fn inactive_wakeup(
+    type_id: i32,
+    entity: &EntityActivation,
+    server_tick: i64,
+    wakeups: &mut [i32; 4],
+) -> i64 {
+    let Some((index, wakeup)) = wakeup_of(activation_type(type_id)) else {
+        return -1;
+    };
+    let inactive_for = server_tick - entity.activated_tick;
+    if inactive_for > wakeup.every && wakeups[index] > 0 {
+        wakeups[index] -= 1;
+        return wakeup.ticks;
+    }
+    -1
+}
+
+/// `checkEntityImmunities` for a mob (design D12), in Paper's order: the wake-up budget, fire
+/// 2, the piston keep-alive 1, in water 100 (not for water types), airborne or moving 100,
+/// climbing / jumping / hurt / any effect / freezing 1, a target 20, an animal that is a baby
+/// or in love 5, a running target goal 0; else −1. `wakeups` are the level's budgets.
+pub fn mob_immunity(
+    facts: &MobActivationFacts,
+    entity: &EntityActivation,
+    server_tick: i64,
+    wakeups: &mut [i32; 4],
+) -> i64 {
+    let base = &facts.base;
+    let wakeup = inactive_wakeup(base.type_id, entity, server_tick, wakeups);
+    if wakeup > -1 {
+        return wakeup;
+    }
+    if base.remaining_fire_ticks > 0 {
+        return 2;
+    }
+    if entity.immunity_tick >= server_tick {
+        return 1;
+    }
+    if activation_type(base.type_id) != ActivationType::Water && base.in_water {
+        return 100;
+    }
+    let lateral = base.motion.x * base.motion.x + base.motion.z * base.motion.z;
+    if !base.on_ground || lateral > MOVING_SPEED_SQR {
+        return 100;
+    }
+    // Paper's `!onGround` and not a flier rule (10) cannot apply after the one above.
+    if facts.at_last_climbable || facts.jumping || facts.hurt || facts.has_effects || facts.freezing
+    {
+        return 1;
+    }
+    if facts.has_target {
+        return 20;
+    }
+    // Bees, villagers, llamas, sheared sheep and ignited creepers have no species in M11a.
+    if facts.animal_baby_or_in_love {
+        return 5;
+    }
+    if facts.target_goal_running {
+        return 0;
+    }
+    -1
+}
+
 /// The level's activation state; see the module documentation.
 #[derive(Debug, Clone)]
 pub struct ActivationState {
     server_tick: i64,
     simulation_distance: i32,
-    entities: HashMap<i32, EntityActivation>,
+    entities: FxHashMap<i32, EntityActivation>,
+    /// `wakeupInactiveRemaining{Animals, Villagers, Monsters, Flying}` of the level.
+    wakeups: [i32; 4],
+    /// Paper's `numCollisions` per entity id (`pushEntities`' cap).
+    collisions: FxHashMap<i32, i32>,
 }
 
 impl Default for ActivationState {
@@ -289,7 +512,9 @@ impl Default for ActivationState {
         Self {
             server_tick: 0,
             simulation_distance: DEFAULT_SIMULATION_DISTANCE,
-            entities: HashMap::new(),
+            entities: FxHashMap::default(),
+            wakeups: [0; 4],
+            collisions: FxHashMap::default(),
         }
     }
 }
@@ -328,6 +553,27 @@ impl ActivationState {
     /// The entity `id` left the level: its state goes.
     pub fn forget(&mut self, id: i32) {
         self.entities.remove(&id);
+        self.collisions.remove(&id);
+    }
+
+    /// The level's wake-up budgets left this tick: animals, villagers, monsters (with
+    /// raiders), flying monsters.
+    pub const fn wakeups(&self) -> [i32; 4] {
+        self.wakeups
+    }
+
+    /// Paper's `numCollisions` of the entity `id` (0 for one never pushed).
+    pub fn collisions(&self, id: i32) -> i32 {
+        self.collisions.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Sets Paper's `numCollisions` of the entity `id`.
+    pub fn set_collisions(&mut self, id: i32, count: i32) {
+        if count == 0 {
+            self.collisions.remove(&id);
+        } else {
+            self.collisions.insert(id, count);
+        }
     }
 
     /// `ActivationRange.activateEntities` for one stepped tick: `players` are the players'
@@ -354,25 +600,49 @@ impl ActivationState {
         .max()
         .unwrap_or(MISC_RANGE)
         .min((simulation_distance << 4) - 8);
+        // Paper refills the wake-up budgets by one per level per tick, up to their maximums.
+        for (budget, wakeup) in
+            self.wakeups
+                .iter_mut()
+                .zip([WAKE_ANIMALS, WAKE_VILLAGERS, WAKE_MONSTERS, WAKE_FLYING])
+        {
+            *budget = (*budget + 1).min(wakeup.max);
+        }
         let height = f64::from(height);
         let server_tick = self.server_tick;
-        for player in players {
-            let max_box = inflate(player, f64::from(max_range), height);
-            for &(id, type_id, entity_box) in candidates {
-                if !intersects(&max_box, &entity_box) {
+        // Paper walks players, then entities; an entity's outcome depends only on the
+        // players in order (the first whose reach activates it wins, later ones skip it), so
+        // walking entities, then players, gives the same state with one map lookup per
+        // entity and a stop at the first activation.
+        let max_boxes: Vec<Aabb> = players
+            .iter()
+            .map(|player| inflate(player, f64::from(max_range), height))
+            .collect();
+        for &(id, type_id, entity_box) in candidates {
+            let Some(first) = max_boxes
+                .iter()
+                .position(|max_box| intersects(max_box, &entity_box))
+            else {
+                continue;
+            };
+            let entry = self.entities.entry(id).or_default();
+            let mut type_range: Option<f64> = None;
+            for (player, max_box) in players.iter().zip(&max_boxes).skip(first) {
+                if !intersects(max_box, &entity_box) {
                     continue;
                 }
-                let entry = self.entities.entry(id).or_default();
                 if server_tick <= entry.activated_tick {
-                    continue;
+                    break;
                 }
                 if always_active(type_id) {
                     entry.activated_tick = server_tick;
-                    continue;
+                    break;
                 }
-                let range = f64::from(range(activation_type(type_id)));
+                let range =
+                    *type_range.get_or_insert_with(|| f64::from(range(activation_type(type_id))));
                 if intersects(&inflate(player, range, height), &entity_box) {
                     entry.activated_tick = server_tick;
+                    break;
                 }
             }
         }
@@ -409,6 +679,44 @@ impl ActivationState {
         if !active {
             Activity::Inactive
         } else if entry.temporarily_active {
+            Activity::TemporarilyActive
+        } else {
+            Activity::Active
+        }
+    }
+
+    /// `ActivationRange.checkIfActive` for the mob described by `facts` (design D12): the
+    /// same rules as [`ActivationState::check`] plus the leash rule, with the mob immunity
+    /// chain ([`mob_immunity`]).
+    pub fn check_mob(&mut self, facts: &MobActivationFacts) -> Activity {
+        let base = &facts.base;
+        if always_active(base.type_id)
+            || base.tick_count < FIRST_TICK_IMMUNITY
+            || !base.alive
+            || base.portal_cooldown > 0
+            || facts.leashed_to_player
+        {
+            return Activity::Active;
+        }
+        let server_tick = self.server_tick;
+        let mut wakeups = self.wakeups;
+        let entry = self.entities.entry(base.id).or_default();
+        let mut active = entry.activated_tick >= server_tick;
+        entry.temporarily_active = false;
+        if !active && (server_tick - entry.activated_tick - 1) % IMMUNITY_CHECK_PERIOD == 0 {
+            let granted = mob_immunity(facts, entry, server_tick, &mut wakeups);
+            if granted >= 0 {
+                entry.activated_tick = server_tick + granted;
+            } else {
+                entry.temporarily_active = true;
+            }
+            active = true;
+        }
+        let temporarily = entry.temporarily_active;
+        self.wakeups = wakeups;
+        if !active {
+            Activity::Inactive
+        } else if temporarily {
             Activity::TemporarilyActive
         } else {
             Activity::Active
@@ -461,13 +769,14 @@ pub fn update_activation(world: &mut dyn BlockWorld) {
 }
 
 /// Whether the entity `id` gets its full tick this tick (`ActivationRange.checkIfActive`,
-/// [`ActivationState::check`] on the record's [`ActivationFacts`]); an unknown id is active.
+/// [`ActivationState::check`] on the record's [`ActivationFacts`], or
+/// [`ActivationState::check_mob`] on a mob's [`MobActivationFacts`]); an unknown id is active.
 pub fn is_active(world: &mut dyn BlockWorld, id: i32) -> bool {
-    world
-        .context()
-        .entities
-        .check_activation(id)
-        .runs_full_tick()
+    let store = &mut world.context().entities;
+    if let Some(facts) = store.get(id).and_then(MobActivationFacts::of) {
+        return store.activation.check_mob(&facts).runs_full_tick();
+    }
+    store.check_activation(id).runs_full_tick()
 }
 
 #[cfg(test)]

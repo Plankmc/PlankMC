@@ -1,0 +1,295 @@
+//! Sensors (M11a design §3.4 BR, A6.3): nearest living entities, hurt by, food
+//! temptations, nearest adult and the mob-specific sensors.
+//!
+//! A sensor draws its first delay `E.nextInt(scanRate)` when the brain is built (sensor list
+//! order). Every brain tick it counts down first and fires when the count is 0 or less, then
+//! waits `scanRate` again: a delay of 0 or 1 fires on the first brain tick, a delay `d >= 1`
+//! on brain tick `d`. The counters move per brain tick, so EAR-inactive ticks and `NoAI`
+//! freeze them.
+
+use super::memory::{FOLLOW_RANGE, Memories, MemoryId, MemoryValue, NearestVisible};
+use crate::entity::EntityRef;
+use crate::entity::ai::AiCx;
+use crate::entity::ai::targeting::TargetingConditions;
+use crate::entity::mob::kinds;
+use crate::util::java_random::JavaRandom;
+
+/// The tempt range attribute (`TemptingSensor`).
+pub const TEMPT_RANGE: &str = "minecraft:tempt_range";
+
+/// `LivingEntity.getLastDamageSource`'s window in ticks.
+pub const DAMAGE_SOURCE_TIMEOUT: i64 = 40;
+
+/// A sensor type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorKind {
+    /// `NearestLivingEntitySensor`.
+    NearestLivingEntities,
+    /// `HurtBySensor`.
+    HurtBy,
+    /// `TemptingSensor.forAnimal` (the food temptations).
+    FoodTemptations,
+    /// `AdultSensor`.
+    NearestAdult,
+    /// A mob's own `MobSensor`.
+    Mob(MobSensorKind),
+}
+
+impl SensorKind {
+    /// The sensor's scan rate in ticks (Paper's `tick-rates.sensor` defaults change none of
+    /// these).
+    pub const fn scan_rate(self) -> i32 {
+        match self {
+            Self::Mob(kind) => kind.scan_rate(),
+            _ => 20,
+        }
+    }
+
+    /// `requires()`: the memories the sensor registers.
+    pub const fn requires(self) -> &'static [MemoryId] {
+        match self {
+            Self::NearestLivingEntities => &[
+                MemoryId::NearestLivingEntities,
+                MemoryId::NearestVisibleLivingEntities,
+            ],
+            Self::HurtBy => &[MemoryId::HurtBy, MemoryId::HurtByEntity],
+            Self::FoodTemptations => &[MemoryId::TemptingPlayer],
+            Self::NearestAdult => &[
+                MemoryId::NearestVisibleAdult,
+                MemoryId::NearestVisibleLivingEntities,
+            ],
+            Self::Mob(_) => &[MemoryId::NearestLivingEntities],
+        }
+    }
+}
+
+/// A mob's own sensor (`MobSensor`): its predicates come from the species.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobSensorKind {
+    /// The armadillo's scare detection: scan rate 5, sets `danger_detected_recently` for 80
+    /// ticks.
+    ArmadilloScareDetected,
+}
+
+impl MobSensorKind {
+    /// The scan rate.
+    pub const fn scan_rate(self) -> i32 {
+        match self {
+            Self::ArmadilloScareDetected => 5,
+        }
+    }
+
+    /// The memory set when a mob is detected, and its time to live.
+    pub const fn sets(self) -> (MemoryId, i64) {
+        match self {
+            Self::ArmadilloScareDetected => (MemoryId::DangerDetectedRecently, 80),
+        }
+    }
+
+    /// `readyTest`. The armadillo's `canStayRolledUp`: not panicking, not in water, carrying
+    /// no passenger. Lava and riding are not tracked yet and count as false.
+    pub fn ready(self, cx: &mut AiCx<'_, '_>, memories: &Memories) -> bool {
+        match self {
+            Self::ArmadilloScareDetected => {
+                let base = cx.mob.base();
+                !memories.has(MemoryId::IsPanicking)
+                    && !base.physics.in_water
+                    && base.passengers.is_empty()
+            }
+        }
+    }
+
+    /// `mobTest` for one nearby entity.
+    pub fn detects(self, cx: &mut AiCx<'_, '_>, entity: EntityRef) -> bool {
+        match self {
+            Self::ArmadilloScareDetected => cx
+                .mob
+                .living(entity)
+                .is_some_and(|facts| kinds::armadillo::is_scary(cx.mob, &facts)),
+        }
+    }
+}
+
+/// One sensor of a brain with its countdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sensor {
+    /// The sensor type.
+    pub kind: SensorKind,
+    /// `timeToTick`.
+    pub time_to_tick: i64,
+}
+
+impl Sensor {
+    /// A sensor with its first delay drawn from `e` (`randomlyDelayStart`).
+    pub fn new(kind: SensorKind, e: &mut JavaRandom) -> Self {
+        Self {
+            kind,
+            time_to_tick: i64::from(e.next_int(kind.scan_rate())),
+        }
+    }
+
+    /// Counts down one brain tick; whether the sensor fires (it then waits a full scan rate).
+    pub fn advance(&mut self) -> bool {
+        self.time_to_tick -= 1;
+        if self.time_to_tick <= 0 {
+            self.time_to_tick = i64::from(self.kind.scan_rate());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `Sensor.tick`: counts down and scans when due.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+        if self.advance() {
+            scan(self.kind, cx, memories);
+        }
+    }
+}
+
+/// `doTick` of a sensor of type `kind`.
+pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    match kind {
+        SensorKind::NearestLivingEntities => nearest_living(cx, memories),
+        SensorKind::HurtBy => hurt_by(cx, memories),
+        SensorKind::FoodTemptations => food_temptations(cx, memories),
+        SensorKind::NearestAdult => nearest_adult(cx, memories),
+        SensorKind::Mob(kind) => mob_sensor(kind, cx, memories),
+    }
+}
+
+/// `NearestLivingEntitySensor`: the alive living entities other than the mob in its box
+/// inflated by the follow range, stable-sorted by squared distance.
+fn nearest_living(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let range = cx.mob.attribute(FOLLOW_RANGE);
+    let base = cx.mob.base();
+    let pos = base.pos;
+    let b = base.bounding_box();
+    let aabb = [
+        b[0] - range,
+        b[1] - range,
+        b[2] - range,
+        b[3] + range,
+        b[4] + range,
+        b[5] + range,
+    ];
+    let me = EntityRef::Stored(cx.mob.id);
+    let mut found = cx
+        .mob
+        .living_in(&aabb, &mut |facts| facts.entity != me && facts.alive);
+    found.sort_by(|a, b| distance_sqr(pos, a.pos).total_cmp(&distance_sqr(pos, b.pos)));
+    let entities: Vec<EntityRef> = found.iter().map(|facts| facts.entity).collect();
+    memories.set(
+        MemoryId::NearestVisibleLivingEntities,
+        MemoryValue::Visible(NearestVisible::new(entities.clone())),
+    );
+    memories.set(
+        MemoryId::NearestLivingEntities,
+        MemoryValue::Entities(entities),
+    );
+}
+
+/// `HurtBySensor`.
+fn hurt_by(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let now = cx.mob.game_time();
+    let source = cx
+        .mob
+        .mob()
+        .living
+        .last_damage
+        .as_ref()
+        .filter(|(_, stamp)| now - stamp <= DAMAGE_SOURCE_TIMEOUT)
+        .map(|(source, _)| source.clone());
+    if let Some(source) = source {
+        let causing = source.causing;
+        memories.set(MemoryId::HurtBy, MemoryValue::Damage(source));
+        if let Some(entity) = causing.filter(|&entity| cx.mob.living(entity).is_some()) {
+            memories.set(MemoryId::HurtByEntity, MemoryValue::Entity(entity));
+        }
+    } else {
+        memories.erase(MemoryId::HurtBy);
+    }
+    if let Some(entity) = memories.entity(MemoryId::HurtByEntity)
+        && !cx.mob.living(entity).is_some_and(|facts| facts.alive)
+    {
+        memories.erase(MemoryId::HurtByEntity);
+    }
+}
+
+/// `TemptingSensor.forAnimal`: the nearest non-spectator player within the tempt range (no
+/// line of sight needed) holding the mob's food in either hand.
+fn food_temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla casts the range to float"
+    )]
+    let range = f64::from(cx.mob.attribute(TEMPT_RANGE) as f32);
+    let conditions = TargetingConditions::non_combat()
+        .ignore_line_of_sight()
+        .range(range);
+    let type_id = cx.mob.type_id();
+    let base = cx.mob.base();
+    let pos = base.pos;
+    let b = base.bounding_box();
+    // `max(range * visibility, 2)` bounds every candidate's distance; visibility is at most 1.
+    let reach = range.max(2.0) + 1.0;
+    let aabb = [
+        b[0] - reach,
+        b[1] - reach,
+        b[2] - reach,
+        b[3] + reach,
+        b[4] + reach,
+        b[5] + reach,
+    ];
+    let mut players = cx.mob.living_in(&aabb, &mut |facts| {
+        facts.is_player
+            && !facts.spectator
+            && facts
+                .hands
+                .iter()
+                .any(|&item| kinds::is_food(type_id, item))
+    });
+    players.retain(|facts| conditions.test(cx.mob, None, facts));
+    players.sort_by(|a, b| distance_sqr(pos, a.pos).total_cmp(&distance_sqr(pos, b.pos)));
+    memories.set_optional(
+        MemoryId::TemptingPlayer,
+        players
+            .first()
+            .map(|facts| MemoryValue::Entity(facts.entity)),
+    );
+}
+
+/// `AdultSensor`: the nearest visible adult of the mob's own type.
+fn nearest_adult(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    if !memories.has(MemoryId::NearestVisibleLivingEntities) {
+        return;
+    }
+    let type_id = cx.mob.type_id();
+    let adult = memories.find_visible(cx, &mut |facts| facts.type_id == type_id && !facts.baby);
+    memories.set_optional(
+        MemoryId::NearestVisibleAdult,
+        adult.map(|facts| MemoryValue::Entity(facts.entity)),
+    );
+}
+
+/// `MobSensor`: clears its memory when not ready, else sets it (with its time to live) when
+/// any nearby living entity passes the test (list order, first match wins).
+fn mob_sensor(kind: MobSensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let (memory, ttl) = kind.sets();
+    if !kind.ready(cx, memories) {
+        memories.erase(memory);
+        return;
+    }
+    let Some(MemoryValue::Entities(nearby)) = memories.get(MemoryId::NearestLivingEntities) else {
+        return;
+    };
+    let nearby = nearby.clone();
+    if nearby.into_iter().any(|entity| kind.detects(cx, entity)) {
+        memories.set_with_expiry(memory, MemoryValue::Bool(true), ttl);
+    }
+}
+
+fn distance_sqr(a: plank_types::Vec3, b: plank_types::Vec3) -> f64 {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    dx * dx + dy * dy + dz * dz
+}

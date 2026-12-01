@@ -59,7 +59,7 @@ mod unload;
 use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
-use plank_game::entity::store::Visibility;
+use plank_game::entity::store::{EntityStore, Visibility};
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
     EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
@@ -95,6 +95,9 @@ pub(crate) struct ChunkCtx<'a> {
     pub generator: &'a dyn ChunkGenerator,
     /// The game time written as `LastUpdate` of saved chunks.
     pub game_time: i64,
+    /// The level's entity store, from which the disk form of its records is built when
+    /// entities are saved (see [`ItemStore`]); `None` where no store exists (unit tests).
+    pub entities: Option<&'a EntityStore>,
 }
 
 /// What one [`ChunkManager::tick`] did (for tests and diagnostics).
@@ -457,10 +460,10 @@ impl ChunkManager {
 
     /// Saves the entities of the holder at `pos` if they may have changed (see the module
     /// documentation). Returns whether a save was handed to storage.
-    fn save_entities(&mut self, pos: ChunkPos, storage: &dyn WorldStorage) -> bool {
+    fn save_entities(&mut self, pos: ChunkPos, ctx: &ChunkCtx<'_>) -> bool {
         let key = self.key(pos);
         match self.holders.get_mut(&pos) {
-            Some(holder) => save_holder_entities(holder, &self.items, key, storage),
+            Some(holder) => save_holder_entities(holder, &mut self.items, key, ctx),
             None => false,
         }
     }
@@ -644,7 +647,7 @@ impl ChunkManager {
         let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
         all.sort_unstable();
         for pos in all {
-            self.save_entities(pos, ctx.storage);
+            self.save_entities(pos, ctx);
         }
         let level = self.level;
         let mut dirty: Vec<ChunkPos> = self
@@ -680,7 +683,7 @@ impl ChunkManager {
         let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
         all.sort_unstable();
         for pos in all {
-            self.save_entities(pos, ctx.storage);
+            self.save_entities(pos, ctx);
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
             }
@@ -814,10 +817,11 @@ impl ChunkManager {
 /// again until something is stored. Returns whether a save was handed to storage.
 pub(super) fn save_holder_entities(
     holder: &mut ChunkHolder,
-    items: &ItemStore,
+    items: &mut ItemStore,
     key: ChunkKey,
-    storage: &dyn WorldStorage,
+    ctx: &ChunkCtx<'_>,
 ) -> bool {
+    let storage = ctx.storage;
     let persistent = matches!(
         holder.state,
         HolderState::Ready {
@@ -831,7 +835,7 @@ pub(super) fn save_holder_entities(
     if !persistent || !slot.writable {
         return false;
     }
-    let simulated = items.encode_chunk(key.pos);
+    let simulated = items.encode_chunk(key.pos, ctx.entities);
     if simulated.is_empty() && !slot.stored_simulated && !slot.generated_unsaved {
         return false;
     }

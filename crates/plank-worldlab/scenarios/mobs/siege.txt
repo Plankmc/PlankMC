@@ -1,0 +1,48 @@
+# M11a world lab: zombies, husks and skeletons besiege a survival player at night, then the
+# sun rises (M11 plan section 2, statistical).
+#
+# A 5 x 5 oak plank room with a wooden door on its south side and a roof; the survival player
+# stands inside. Six zombies and three husks (able to break doors, difficulty hard,
+# `mob_griefing` on) and four skeletons with bows come from a ring 8 to 14 blocks around the
+# room at time 18000. After 90 seconds the clock is set to 1000: zombies and skeletons in the
+# open burn (husks do not). Compared over ten runs per server:
+#  * the survivors of each group at 90 s and at the end (burn deaths at sunrise);
+#  * the door (`watch.door.broken`, a door broken by the zombies and the husks);
+#  * the player's hurt events and damage (hurt counts) and deaths;
+#  * the drops (`census.item minecraft:rotten_flesh`, `bone`, `arrow`, `iron_ingot`, ...) and
+#    experience orbs;
+#  * displacement, walked distance and the time of the first arrival at the room (time to the
+#    door, a distribution).
+# Zombies burn only if they are in the open and not wearing a helmet, so the burn deaths are a
+# fraction of the zombies; the floors absorb the spread of when each one is lit.
+
+name    siege
+runs    10
+seconds 180
+snapshot 3
+time    18000
+difficulty hard
+rule    mob_griefing true
+
+stand   26 -60 26 survival
+
+fill    24 -60 24 28 -58 28 minecraft:oak_planks
+fill    25 -60 25 27 -59 27 minecraft:air
+set     26 -60 28 minecraft:oak_door[facing=south,half=lower,hinge=left,open=false]
+set     26 -59 28 minecraft:oak_door[facing=south,half=upper,hinge=left,open=false]
+
+mob     zombies   minecraft:zombie   6 26 -60 26 8 14 {CanBreakDoors:1b}
+mob     husks     minecraft:husk     3 26 -60 26 8 14 {CanBreakDoors:1b}
+mob     skeletons minecraft:skeleton 4 26 -60 26 8 14 {equipment:{mainhand:{id:"minecraft:bow",count:1}}}
+
+target  zombies 26 -60 28 3
+mark    90
+watch   door 26 -60 28
+at      90 time set 1000
+
+count_floor   2
+damage_floor  6
+disp_floor    4
+travel_floor  15
+time_floor    10
+share_floor   0.25

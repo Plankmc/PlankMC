@@ -72,6 +72,24 @@ pub(super) fn take_sync(map: &mut AttributeMap) -> Vec<AttributeSnapshot> {
         .collect()
 }
 
+/// M11a: a mob's pairing snapshot ([`pairing`]) for the entity code.
+pub(in crate::game) fn attribute_snapshots(map: &AttributeMap) -> Vec<AttributeSnapshot> {
+    pairing(map)
+}
+
+/// M11a: a mob's attributes to sync, drained: their names (to mark them again when no update
+/// runs) and their snapshots, in registry order.
+pub(in crate::game) fn dirty_attribute_names(
+    map: &mut AttributeMap,
+) -> (Vec<String>, Vec<AttributeSnapshot>) {
+    let names = map.take_dirty();
+    let snapshots = names
+        .iter()
+        .filter_map(|name| map.instance(name).map(|instance| snapshot(name, instance)))
+        .collect();
+    (names, snapshots)
+}
+
 /// `LivingEntity.setSprinting`'s modifier (dirty when added, or when removed while there).
 pub(super) fn set_sprinting(player: &mut Player, sprinting: bool) {
     plank_game::attribute::player::set_sprinting(&mut player.living_mut().attributes, sprinting);

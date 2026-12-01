@@ -4,11 +4,13 @@
 //! `doSweepAttack` takes the living entities intersecting the inflated box (spectators never
 //! match) and skips the attacker, the target, allies, marker armor stands and every entity
 //! whose squared distance from the attacker (feet to feet) is 9 or more: a player inside the
-//! box but farther than 3 blocks is spared (S16). M10 simulates players only, so the victims
-//! are players; the armor stands and mobs of the box are M11's (teams too: nobody is an ally).
+//! box but farther than 3 blocks is spared (S16). M11a: stored mobs are victims too (feet to
+//! feet, like players); the armor stands of the box are not simulated as living victims yet
+//! (teams neither: nobody is an ally).
 
 use plank_data::shapes::Aabb;
 
+use crate::entity::EntityKind;
 use crate::entity::index::IndexEntry;
 use crate::world::BlockWorld;
 
@@ -63,7 +65,10 @@ pub fn victims(
                     && !p.spectator
                     && p.feet.distance_squared(from) < MAX_DISTANCE_SQR
             }),
-            IndexEntry::Entity(_) => false,
+            IndexEntry::Entity(id) => world.context_ref().entities.get(id).is_some_and(|e| {
+                matches!(e.kind, EntityKind::Mob(_))
+                    && e.base.pos.distance_squared(from) < MAX_DISTANCE_SQR
+            }),
         }
     };
     let mut found = world.context_ref().entities.query(&area, &accepted);

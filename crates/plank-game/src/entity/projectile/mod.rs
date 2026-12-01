@@ -31,6 +31,7 @@ pub mod deflect;
 pub mod firework;
 pub mod hit;
 pub mod hurting;
+pub mod mob_shot;
 pub mod motion;
 pub mod nbt;
 pub mod pearl;
@@ -456,7 +457,7 @@ pub fn entity_box(world: &dyn BlockWorld, entity: EntityRef) -> Option<Aabb> {
 }
 
 /// `Entity.isPickable` of `entity` (B10): players that are not spectators (the port's
-/// facts), primed TNT, falling blocks that are still in the level and redirectable
+/// facts), mobs (M11a), primed TNT, falling blocks that are still in the level and redirectable
 /// projectiles (`#redirectable_projectile`); never items, orbs, other projectiles, clouds or
 /// static entities (the stored, unsimulated kinds are not hit in M10b).
 pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: EntityRef) -> bool {
@@ -468,7 +469,7 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
                 .entities
                 .get(id)
                 .is_some_and(|entity| match &entity.kind {
-                    EntityKind::PrimedTnt(_) | EntityKind::FallingBlock(_) => {
+                    EntityKind::PrimedTnt(_) | EntityKind::FallingBlock(_) | EntityKind::Mob(_) => {
                         entity.base.is_alive()
                     }
                     EntityKind::Projectile(projectile) => projectile.kind.is_redirectable(),

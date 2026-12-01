@@ -269,6 +269,7 @@ fn rules(rules: &GameRules) -> Rules {
         max_entity_cramming: int("max_entity_cramming", defaults.max_entity_cramming),
         mob_drops: rules.get_bool("mob_drops"),
         ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
+        universal_anger: rules.get_bool("universal_anger"),
     }
 }
 
@@ -307,6 +308,15 @@ impl BlockWorld for LevelBlocks<'_> {
     fn state(&self, pos: BlockPos) -> u16 {
         let (x, z) = local(pos);
         self.chunk(pos).map_or(0, |chunk| chunk.block(x, pos.y, z))
+    }
+
+    fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
+        plank_game::world::for_each_chunk_state(
+            min,
+            max,
+            |chunk| self.chunks.get(chunk).map(Some),
+            visit,
+        );
     }
 
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {
@@ -507,6 +517,7 @@ fn player_snapshot(
                 (PLAYER_HEIGHT, STANDING_EYE_HEIGHT)
             };
             let game_mode = player.game_mode();
+            let equipment = super::inventory::equipment::current_equipment(player);
             PlayerFacts {
                 entity_id: player.entity_id(),
                 feet,
@@ -526,6 +537,16 @@ fn player_snapshot(
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.on_ground(),
+                // M11a: what the mobs' AI reads of a player.
+                sprinting: tracking.is_sprinting(connection),
+                invisible: player
+                    .living()
+                    .effects
+                    .has(plank_game::living::effects::effect_id(
+                        "minecraft:invisibility",
+                    )),
+                hands: [equipment[0].item(), equipment[1].item()],
+                head: equipment[5].item(),
             }
         })
         .collect()
@@ -711,6 +732,7 @@ mod tests {
             storage: &storage,
             generator: &Empty,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(1, &ctx);
         let origin = ChunkPos::new(0, 0);

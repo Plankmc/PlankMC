@@ -38,6 +38,7 @@
 //! players' ticking chunks). The ticket centres are part of the update's inputs, so a ticket
 //! that appears or expires recomputes the levels.
 
+use plank_ports::ConnectionId;
 use plank_types::ChunkPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -287,12 +288,32 @@ impl ChunkManager {
     /// distance `distance` and the `ender_pearl` tickets' centres (B22) when anything they depend on changed (`changed`: lifecycle
     /// transitions were taken). Returns the chunks that are block ticking for the first time
     /// since they became `Ready`, in ascending packed-key order.
+    #[cfg(test)]
     pub(in crate::game) fn update_ticking(
         &mut self,
         distance: i32,
         changed: bool,
     ) -> Vec<ChunkPos> {
-        let centers = self.players.values().map(|p| p.center).collect();
+        self.update_ticking_for(distance, changed, &|_| true)
+    }
+
+    /// [`Self::update_ticking`] counting only the players for which `simulates` holds: a dead
+    /// player whose body was removed is out of the level in vanilla (`remove(KILLED)` 20 ticks
+    /// after the death, `ChunkMap.removeEntity`), so its tickets stop simulating the chunks
+    /// around it until the respawn. Its load tickets stay (Plank keeps the dead client's
+    /// chunks loaded and sent; Paper drops them, a known difference).
+    pub(in crate::game) fn update_ticking_for(
+        &mut self,
+        distance: i32,
+        changed: bool,
+        simulates: &dyn Fn(ConnectionId) -> bool,
+    ) -> Vec<ChunkPos> {
+        let centers = self
+            .players
+            .iter()
+            .filter(|(connection, _)| simulates(**connection))
+            .map(|(_, p)| p.center)
+            .collect();
         let tickets = (self.pearl_ticket_centres(), self.portal_ticket_centres());
         let holders = &self.holders;
         self.ticking
@@ -480,6 +501,7 @@ mod tests {
             storage: &storage,
             generator: &EmptyGenerator,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(1, &ctx);
         (chunks, storage)
@@ -556,6 +578,25 @@ mod tests {
         assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
     }
 
+    /// A player whose dead body was removed simulates nothing until the respawn; its chunks
+    /// stay loaded.
+    #[test]
+    fn a_removed_dead_body_stops_simulating() {
+        let (mut chunks, _storage) = manager();
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking_for(2, true, &|_| true);
+        assert_eq!(chunks.ticking.entity_ticking().len(), 25);
+        chunks.update_ticking_for(2, false, &|connection| connection != 1);
+        assert!(chunks.ticking.entity_ticking().is_empty());
+        assert!(!chunks.is_block_ticking(ChunkPos::new(0, 0)));
+        assert!(chunks.holders.contains_key(&ChunkPos::new(0, 0)));
+        chunks.update_ticking_for(2, false, &|_| true);
+        assert_eq!(chunks.ticking.entity_ticking().len(), 25);
+    }
+
     /// An `ender_pearl` ticket far from the players simulates its centre (M10b B22): the centre
     /// is entity ticking once its 5×5 square is Ready and lit, its ring block ticking, nothing
     /// further; it stays out of the random-tick list; when the ticket expires it stops.
@@ -568,6 +609,7 @@ mod tests {
             storage: &storage,
             generator: &EmptyGenerator,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(2, &ctx);
         let held = ChunkPos::new(22, 2);

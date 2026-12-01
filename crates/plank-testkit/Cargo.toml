@@ -57,6 +57,8 @@ plank-ports.workspace = true
 plank-worldgen.workspace = true
 
 [dev-dependencies]
+# The seeded lockstep of `tests/differential_mobs.rs` replays a mob in plank-game's in-memory world.
+plank-game.workspace = true
 # Packet-level GP1/GP6 in `tests/golden_codec.rs` (M3 W1).
 plank-world.workspace = true
 # `tests/world_e2e.rs` captures the logs of the servers it starts.

@@ -160,6 +160,7 @@ mod player;
 mod swing;
 
 use attributes::Attributes;
+pub(in crate::game) use attributes::{attribute_snapshots, dirty_attribute_names};
 use generic::EntityTracker;
 pub(super) use generic::{EntityExtras, EntityView, Pairing};
 pub(in crate::game) use player::LivingData;

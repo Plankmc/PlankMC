@@ -1,0 +1,619 @@
+//! Target goals (M11a design §5 GL, A2.3, A5): `TargetGoal`'s shared rules,
+//! `HurtByTargetGoal` and `NearestAttackableTargetGoal`, plus the entity classes the goal
+//! library searches for ([`EntityClass`]).
+//!
+//! Paper's reasons for the `entity.target` hook: `CLOSEST_PLAYER` / `CLOSEST_ENTITY` when a
+//! nearest target is taken, `TARGET_ATTACKED_ENTITY` for the hurt-by target,
+//! `TARGET_ATTACKED_NEARBY_ENTITY` for the alerted mobs, `FORGOT_TARGET` on stop and
+//! `CLOSEST_ENTITY` for the re-assertion in `canContinueToUse` (no event when unchanged).
+
+use plank_data::shapes::Aabb;
+use plank_types::Vec3;
+
+use super::{Flags, TARGET, reduced_tick_delay};
+use crate::entity::EntityRef;
+use crate::entity::ai::targeting::{TargetingConditions, can_attack};
+use crate::entity::ai::{AiCx, LivingFacts};
+use crate::entity::mob::{MobCtx, player_facts};
+use crate::hooks::TargetReason;
+
+/// `Attributes.FOLLOW_RANGE`.
+pub const FOLLOW_RANGE: &str = "minecraft:follow_range";
+
+/// A Java class the goal library searches for (`getEntitiesOfClass`, `canMate`'s class
+/// test): which entity types belong to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EntityClass {
+    /// `Player`.
+    #[default]
+    Player,
+    /// `AbstractVillager`: villagers and wandering traders.
+    AbstractVillager,
+    /// `IronGolem`.
+    IronGolem,
+    /// `Turtle`.
+    Turtle,
+    /// `Wolf`.
+    Wolf,
+    /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
+    Zombie,
+    /// A class without subclasses: exactly this entity type.
+    Exact(i32),
+}
+
+impl EntityClass {
+    /// The class of a mob of type `type_id` (`mob.getClass()`): the zombie family for a
+    /// zombie, else the exact type.
+    pub fn of_type(type_id: i32) -> Self {
+        if crate::entity::types::type_name(type_id) == Some("minecraft:zombie") {
+            Self::Zombie
+        } else {
+            Self::Exact(type_id)
+        }
+    }
+
+    /// Whether an entity of type `type_id` is an instance of the class.
+    pub fn matches(self, type_id: i32) -> bool {
+        /// The type ids of the named classes' members, looked up once (this test runs for
+        /// every candidate of a target scan).
+        struct Ids {
+            player: i32,
+            villagers: [i32; 2],
+            iron_golem: i32,
+            turtle: i32,
+            wolf: i32,
+            zombies: [i32; 5],
+        }
+        static IDS: std::sync::OnceLock<Ids> = std::sync::OnceLock::new();
+        let ids = IDS.get_or_init(|| {
+            let id = |name: &str| crate::entity::types::type_id(name).unwrap_or(i32::MIN);
+            Ids {
+                player: id("minecraft:player"),
+                villagers: ["minecraft:villager", "minecraft:wandering_trader"].map(id),
+                iron_golem: id("minecraft:iron_golem"),
+                turtle: id("minecraft:turtle"),
+                wolf: id("minecraft:wolf"),
+                zombies: [
+                    "minecraft:zombie",
+                    "minecraft:husk",
+                    "minecraft:drowned",
+                    "minecraft:zombie_villager",
+                    "minecraft:zombified_piglin",
+                ]
+                .map(id),
+            }
+        });
+        match self {
+            Self::Player => type_id == ids.player,
+            Self::AbstractVillager => ids.villagers.contains(&type_id),
+            Self::IronGolem => type_id == ids.iron_golem,
+            Self::Turtle => type_id == ids.turtle,
+            Self::Wolf => type_id == ids.wolf,
+            Self::Zombie => ids.zombies.contains(&type_id),
+            Self::Exact(id) => id == type_id,
+        }
+    }
+}
+
+/// A target selector of a `NearestAttackableTargetGoal`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TargetSelector {
+    /// None.
+    #[default]
+    None,
+    /// `Turtle.BABY_ON_LAND_SELECTOR`: a baby (the "not in water" half needs a fact the AI
+    /// snapshot does not carry; turtles are not simulated yet).
+    TurtleBabyOnLand,
+}
+
+impl TargetSelector {
+    fn function(self) -> Option<fn(&LivingFacts) -> bool> {
+        match self {
+            Self::None => None,
+            Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
+        }
+    }
+}
+
+/// The squared distance between two points.
+pub(crate) fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// `aabb.inflate(x, y, z)`.
+pub(crate) fn inflate(aabb: Aabb, x: f64, y: f64, z: f64) -> Aabb {
+    [
+        aabb[0] - x,
+        aabb[1] - y,
+        aabb[2] - z,
+        aabb[3] + x,
+        aabb[4] + y,
+        aabb[5] + z,
+    ]
+}
+
+/// The facts of every player of the level, in join order.
+pub(crate) fn players(mob: &MobCtx<'_>) -> Vec<LivingFacts> {
+    mob.world.players().iter().map(player_facts).collect()
+}
+
+/// `getNearestEntity(candidates, conditions, mob, from)`: every candidate is tested in order
+/// (so line of sight is cast for each), and the nearest passing one to `from` wins; a tie
+/// keeps the earlier one. A creative player fails a combat test before any raycast
+/// (`Player.canBeSeenAsEnemy` in [`crate::entity::ai::targeting::can_attack`]).
+pub(crate) fn nearest(
+    cx: &mut AiCx<'_, '_>,
+    candidates: &[LivingFacts],
+    conditions: &TargetingConditions,
+    from: Vec3,
+) -> Option<LivingFacts> {
+    let mut best: Option<(f64, LivingFacts)> = None;
+    for facts in candidates {
+        if !conditions.test(cx.mob, Some(&mut *cx.sensing), facts) {
+            continue;
+        }
+        let dist = dist_sqr(facts.pos, from);
+        if best.as_ref().is_none_or(|(nearest, _)| dist < *nearest) {
+            best = Some((dist, *facts));
+        }
+    }
+    best.map(|(_, facts)| facts)
+}
+
+/// `Mob.isWithinHome(pos)` for a block position.
+pub(crate) fn within_home(mob: &MobCtx<'_>, pos: plank_types::BlockPos) -> bool {
+    let Some((home, radius)) = mob.mob().mob.home else {
+        return true;
+    };
+    if radius == -1 {
+        return true;
+    }
+    let (dx, dy, dz) = (
+        f64::from(pos.x - home.x),
+        f64::from(pos.y - home.y),
+        f64::from(pos.z - home.z),
+    );
+    dx * dx + dy * dy + dz * dz < f64::from(radius) * f64::from(radius)
+}
+
+/// The block position holding `pos`.
+pub(crate) fn block_of(pos: Vec3) -> plank_types::BlockPos {
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a coordinate")]
+    plank_types::BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// `TargetGoal`'s state and shared rules.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetBase {
+    /// `mustSee`.
+    pub must_see: bool,
+    /// `mustReach`.
+    pub must_reach: bool,
+    /// `reachCache`: 0 empty, 1 can reach, 2 cannot.
+    pub reach_cache: u8,
+    /// `reachCacheTime`.
+    pub reach_cache_time: i32,
+    /// `unseenTicks`.
+    pub unseen_ticks: i32,
+    /// `targetMob`.
+    pub target_mob: Option<EntityRef>,
+    /// `unseenMemoryTicks` (60).
+    pub unseen_memory_ticks: i32,
+}
+
+impl Default for TargetBase {
+    fn default() -> Self {
+        Self::new(false, false)
+    }
+}
+
+impl TargetBase {
+    /// `new TargetGoal(mob, mustSee, mustReach)`.
+    pub const fn new(must_see: bool, must_reach: bool) -> Self {
+        Self {
+            must_see,
+            must_reach,
+            reach_cache: 0,
+            reach_cache_time: 0,
+            unseen_ticks: 0,
+            target_mob: None,
+            unseen_memory_ticks: 60,
+        }
+    }
+
+    /// `canContinueToUse`: the target (or the remembered one) still attackable, within the
+    /// follow range, seen recently enough when `mustSee`; the target is set again.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(target) = cx.mob.target().or(self.target_mob) else {
+            return false;
+        };
+        let Some(facts) = cx.mob.living(target) else {
+            return false;
+        };
+        if !can_attack(cx.mob, &facts) {
+            return false;
+        }
+        let within = cx.mob.attribute(FOLLOW_RANGE);
+        if dist_sqr(cx.mob.base().pos, facts.pos) > within * within {
+            return false;
+        }
+        if self.must_see {
+            if cx.sensing.has_line_of_sight(cx.mob, target) {
+                self.unseen_ticks = 0;
+            } else {
+                self.unseen_ticks += 1;
+                if self.unseen_ticks > reduced_tick_delay(self.unseen_memory_ticks) {
+                    return false;
+                }
+            }
+        }
+        cx.mob.set_target(Some(target), TargetReason::ClosestEntity);
+        true
+    }
+
+    /// `start`.
+    pub fn start(&mut self) {
+        self.reach_cache = 0;
+        self.reach_cache_time = 0;
+        self.unseen_ticks = 0;
+    }
+
+    /// `stop`: the target forgotten.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.mob.set_target(None, TargetReason::ForgotTarget);
+        self.target_mob = None;
+    }
+
+    /// `canAttack(target, conditions)`: the conditions, the home restriction and the reach
+    /// cache when `mustReach`.
+    pub fn can_attack(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        facts: &LivingFacts,
+        conditions: &TargetingConditions,
+    ) -> bool {
+        if !conditions.test(cx.mob, Some(&mut *cx.sensing), facts) {
+            return false;
+        }
+        if !within_home(cx.mob, block_of(facts.pos)) {
+            return false;
+        }
+        if self.must_reach {
+            self.reach_cache_time -= 1;
+            if self.reach_cache_time <= 0 {
+                self.reach_cache = 0;
+            }
+            if self.reach_cache == 0 {
+                self.reach_cache = if self.can_reach(cx, facts) { 1 } else { 2 };
+            }
+            if self.reach_cache == 2 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `canReach(target)`: a fresh reach cache time (one draw), then a path to the target
+    /// whose end node is within 1.5 blocks of the target block horizontally.
+    fn can_reach(&mut self, cx: &mut AiCx<'_, '_>, facts: &LivingFacts) -> bool {
+        self.reach_cache_time = reduced_tick_delay(10 + cx.mob.e().next_int(5));
+        let Some(path) = cx.nav.create_path_to_entity(cx.mob, facts.entity, 0) else {
+            return false;
+        };
+        let Some(last) = path.end_node() else {
+            return false;
+        };
+        let target = block_of(facts.pos);
+        let (dx, dz) = (last.x - target.x, last.z - target.z);
+        f64::from(dx * dx + dz * dz) <= 2.25
+    }
+}
+
+/// `HurtByTargetGoal`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HurtByTargetGoal {
+    /// The shared target rules (`mustSee`).
+    pub base: TargetBase,
+    /// The classes whose damage is ignored.
+    pub ignore_damage: Vec<EntityClass>,
+    /// `alertSameType`.
+    pub alert_same_type: bool,
+    /// `toIgnoreAlert`: classes (exact types) never alerted.
+    pub ignore_alert: Vec<i32>,
+    /// `timestamp`: the last hurt-by timestamp acted on.
+    pub timestamp: i32,
+}
+
+impl HurtByTargetGoal {
+    /// `new HurtByTargetGoal(mob, ignoreDamageFromTheseTypes...)`.
+    pub fn new(ignore_damage: Vec<EntityClass>) -> Self {
+        Self {
+            base: TargetBase::new(true, false),
+            ignore_damage,
+            ..Self::default()
+        }
+    }
+
+    /// `setAlertOthers(exceptTheseTypes...)`: the exact entity types never alerted.
+    #[must_use]
+    pub fn alert_others(mut self, except: Vec<i32>) -> Self {
+        self.alert_same_type = true;
+        self.ignore_alert = except;
+        self
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "HurtByTargetGoal"
+    }
+
+    fn conditions() -> TargetingConditions {
+        TargetingConditions::combat()
+            .ignore_line_of_sight()
+            .ignore_invisibility_testing()
+    }
+
+    /// `canUse`: a new hurt-by timestamp with an attacker (not a player under
+    /// `universal_anger`, not of an ignored class) that the mob can attack.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let state = &cx.mob.mob().mob;
+        let timestamp = state.last_hurt_by_mob_stamp;
+        let Some(attacker) = state.last_hurt_by_mob.map(|(entity, _)| entity) else {
+            return false;
+        };
+        if timestamp == self.timestamp {
+            return false;
+        }
+        let Some(facts) = cx.mob.living(attacker) else {
+            return false;
+        };
+        if facts.is_player && cx.mob.rules().universal_anger {
+            return false;
+        }
+        if self
+            .ignore_damage
+            .iter()
+            .any(|class| class.matches(facts.type_id))
+        {
+            return false;
+        }
+        self.base.can_attack(cx, &facts, &Self::conditions())
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.base.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the attacker becomes the target (`TARGET_ATTACKED_ENTITY`), remembered with
+    /// the timestamp; unseen memory 300; the others alerted when configured.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        let attacker = cx.mob.mob().mob.last_hurt_by_mob.map(|(entity, _)| entity);
+        cx.mob
+            .set_target(attacker, TargetReason::TargetAttackedEntity);
+        self.base.target_mob = cx.mob.target();
+        self.timestamp = cx.mob.mob().mob.last_hurt_by_mob_stamp;
+        self.base.unseen_memory_ticks = 300;
+        if self.alert_same_type {
+            self.alert(cx, attacker);
+        }
+        self.base.start();
+    }
+
+    /// `alertOthers`: every mob of the same class in the follow range box (±10 vertically)
+    /// around the unit cube at the mob, not a spectator, without a target, not of an ignored
+    /// type, gets the attacker as target (`TARGET_ATTACKED_NEARBY_ENTITY`). Scoreboard teams
+    /// are not modelled (no mob is allied to the attacker).
+    fn alert(&self, cx: &mut AiCx<'_, '_>, attacker: Option<EntityRef>) {
+        let within = cx.mob.attribute(FOLLOW_RANGE);
+        let pos = cx.mob.base().pos;
+        let cube = [pos.x, pos.y, pos.z, pos.x + 1.0, pos.y + 1.0, pos.z + 1.0];
+        let area = inflate(cube, within, 10.0, within);
+        let class = EntityClass::of_type(cx.mob.type_id());
+        let me = EntityRef::Stored(cx.mob.id);
+        let nearby = cx.mob.living_in(&area, &mut |facts| {
+            !facts.is_player && class.matches(facts.type_id)
+        });
+        for other in nearby {
+            let EntityRef::Stored(id) = other.entity else {
+                continue;
+            };
+            if other.entity == me || other.spectator {
+                continue;
+            }
+            if self.ignore_alert.contains(&other.type_id) {
+                continue;
+            }
+            let has_target = alerted_target(cx.mob, id).is_some();
+            if has_target {
+                continue;
+            }
+            let mut ctx = MobCtx {
+                world: &mut *cx.mob.world,
+                players: &mut *cx.mob.players,
+                id,
+            };
+            ctx.set_target(attacker, TargetReason::TargetAttackedNearbyEntity);
+        }
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.base.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `other.getTarget()` of the stored mob `id`.
+fn alerted_target(mob: &MobCtx<'_>, id: i32) -> Option<EntityRef> {
+    let other = MobCtxView { mob, id };
+    other.target()
+}
+
+/// A read-only look at another mob through the caller's context.
+struct MobCtxView<'a, 'w> {
+    mob: &'a MobCtx<'w>,
+    id: i32,
+}
+
+impl MobCtxView<'_, '_> {
+    fn target(&self) -> Option<EntityRef> {
+        let entity = self.mob.world.context_ref().entities.get(self.id)?;
+        let crate::entity::EntityKind::Mob(other) = &entity.kind else {
+            return None;
+        };
+        let target = other.mob.target?;
+        let facts = self.mob.living(target)?;
+        if facts.is_player
+            && (facts.creative || facts.spectator || self.mob.environment().difficulty == 0)
+        {
+            return None;
+        }
+        (!facts.invulnerable && !facts.spectator && facts.alive).then_some(target)
+    }
+}
+
+/// `NearestAttackableTargetGoal`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NearestAttackableTargetGoal {
+    /// The shared target rules.
+    pub base: TargetBase,
+    /// `targetType`.
+    pub class: EntityClass,
+    /// `randomInterval`, already reduced (10 → 5).
+    pub random_interval: i32,
+    /// The selector.
+    pub selector: TargetSelector,
+    /// `target`: the one found by `canUse`.
+    pub target: Option<EntityRef>,
+}
+
+impl NearestAttackableTargetGoal {
+    /// `new NearestAttackableTargetGoal(mob, type, randomInterval, mustSee, mustReach,
+    /// selector)`.
+    pub fn new(
+        class: EntityClass,
+        random_interval: i32,
+        must_see: bool,
+        must_reach: bool,
+        selector: TargetSelector,
+    ) -> Self {
+        Self {
+            base: TargetBase::new(must_see, must_reach),
+            class,
+            random_interval: reduced_tick_delay(random_interval),
+            selector,
+            target: None,
+        }
+    }
+
+    /// `new NearestAttackableTargetGoal(mob, type, mustSee)`: interval 10, no reach test,
+    /// no selector.
+    pub fn simple(class: EntityClass, must_see: bool) -> Self {
+        Self::new(class, 10, must_see, false, TargetSelector::None)
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "NearestAttackableTargetGoal"
+    }
+
+    /// `canUse`: `E.nextInt(randomInterval) != 0` fails first, then the search.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.random_interval > 0 && cx.mob.e().next_int(self.random_interval) != 0 {
+            return false;
+        }
+        self.find_target(cx);
+        self.target.is_some()
+    }
+
+    /// `findTarget`: the nearest player (join order) or entity of the class in the follow
+    /// range box (index order), measured from the mob's (x, eye y, z).
+    fn find_target(&mut self, cx: &mut AiCx<'_, '_>) {
+        let follow = cx.mob.attribute(FOLLOW_RANGE);
+        let mut conditions = TargetingConditions::combat().range(follow);
+        conditions.selector = self.selector.function();
+        let pos = cx.mob.base().pos;
+        let from = Vec3::new(pos.x, cx.mob.eye_pos().y, pos.z);
+        let candidates = if self.class == EntityClass::Player {
+            players(cx.mob)
+        } else {
+            let area = inflate(cx.mob.base().bounding_box(), follow, follow, follow);
+            let class = self.class;
+            cx.mob.living_in_of(
+                &area,
+                &|type_id, is_player| !is_player && class.matches(type_id),
+                &mut |_| true,
+            )
+        };
+        self.target = nearest(cx, &candidates, &conditions, from).map(|facts| facts.entity);
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.base.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the found target is set (`CLOSEST_PLAYER` or `CLOSEST_ENTITY`).
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        let reason = match self.target {
+            Some(EntityRef::Player(_)) => TargetReason::ClosestPlayer,
+            _ => TargetReason::ClosestEntity,
+        };
+        cx.mob.set_target(self.target, reason);
+        self.base.start();
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.base.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+#[path = "gl_test_support.rs"]
+pub(crate) mod gl_test_support;
+
+#[cfg(test)]
+#[path = "target_tests.rs"]
+mod tests;

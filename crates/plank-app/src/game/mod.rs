@@ -1346,6 +1346,7 @@ impl ServerState {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
             game_time: self.game_time(),
+            entities: Some(&self.block_changes.context.entities),
         };
         self.world.chunks.tick(self.tick_count, &ctx);
 
@@ -1554,7 +1555,7 @@ impl ServerState {
         let storage = Arc::clone(&self.storage);
         let game_time = self.game_time();
         let mut saved = 0;
-        for world in self.worlds_mut() {
+        for (world, entities) in self.worlds_with_entities_mut() {
             info!(
                 "Saving chunks for level 'ServerLevel[{}]'/{}",
                 world.level_name(),
@@ -1569,6 +1570,7 @@ impl ServerState {
                 storage: storage.as_ref(),
                 generator: world.generator.as_ref(),
                 game_time,
+                entities: Some(entities),
             };
             saved += world.chunks.save_all(&ctx);
         }

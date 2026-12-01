@@ -383,6 +383,103 @@ Entity scenario files live in `scenarios/entities/` (M10: `drop`, `tnt-field`,
 Every build, site and the area must lie within `view distance - 1` chunks of the observer's
 chunk (`living`: of the first stand).
 
+### `mobs`: mob scenarios, compared statistically (M11a)
+
+```sh
+worldlab mobs --scenario crates/plank-worldlab/scenarios/mobs/pasture.txt          # ten runs of 300 s per server
+worldlab mobs --scenario crates/plank-worldlab/scenarios/mobs/siege.txt --runs 1 --seconds 30   # smoke
+```
+
+Mobs draw from randoms Paper and Plank do not share, so a mob scenario is compared only as
+distributions. It runs `--runs` times (the scenario's `runs`, ten) on a throwaway Paper and on
+Plank in-process, interleaved, each time on a fresh server, at real time with scripted clients
+standing in the area (mobs only act in chunks a player keeps ticking). Every `snapshot`
+seconds the run saves (`save-all flush`) and reads the entity chunks back, so the same
+snapshot of the tagged mobs (position, saved string keys) and a census of the untagged
+entities (newborns, items by id, orbs) exists for both servers. The format and every metric
+are described in the module documentation of `src/mobs.rs`. The comparison prints every
+number as a note; a run exits with 1 when a test fails:
+
+| Category | Test |
+|---|---|
+| `mobs.mean` | scalar metrics (survivors, per-run mean displacement, walked distance and time to target, arrived share, drops, newborns, hurt events and damage, a watched block broken): the means over the runs within 3 pooled standard deviations plus the metric's floor |
+| `mobs.distribution` | pooled per-mob distributions: Kolmogorov-Smirnov distance within `1.95 sqrt((n + m) / (n m)) + ks_floor` (at least 5 values per side); heat maps (shares per cell): total variation distance of the mean maps within `heat_tv` |
+| `mobs.tps` | Plank's game ticks per second may not be below Paper's by more than 3 pooled standard deviations plus `tps_floor` (one-sided) |
+
+Shipped scenarios (`scenarios/mobs/`), each ten runs per server, with their floors in the file:
+
+| Scenario | Setup | Compared |
+|---|---|---|
+| `pasture` (300 s) | cows, cows in love and hens (staggered egg timers) in a fenced 20 x 20 field, a creative observer outside | heat maps of cows and of a hen group, displacement and travel, survivors, newborn cows and orbs from breeding, egg units |
+| `siege` (180 s) | zombies, husks (can break doors) and bow skeletons around a plank room with a door holding a survival player, hard, night, `mob_griefing`; sunrise at 90 s | survivors at 90 s and at the end (burn deaths), door broken, hurt events and damage, drops, arrival at the door |
+| `maze` (120 s) | a generated 9 x 9 maze of closed fence gates (1.5 blocks tall: not jumpable, but the player is seen over them), eight zombies in one corner, an immune survival player in the centre | arrived share (one minus it is the stuck rate), time to target, displacement and travel, heat map |
+| `herd` (120 s) | 40 cows, 30 chickens and 20 armadillos near an immune survival player, 30 cows 70 blocks away (beyond the activation range); the player jumps into the armadillos at 20 s and out at 60 s | `perf.tps`, displacement and travel of near and far cows, armadillo `state` values (roll-up rate), survivors |
+
+Floors and limits (defaults; every scenario file may override them with the keys of the same
+name): `count_floor` 2 mobs or items, `disp_floor` 2 blocks, `travel_floor` 8 blocks,
+`time_floor` 5 s, `share_floor` 0.15, `ks_floor` 0.10, `heat_tv` 0.30, `tps_floor` 2 ticks per
+second, `damage_floor` 4 health points. The report folder also holds `metrics.txt`, the
+derived metrics of every run. With fewer than three runs the standard deviations are
+unreliable and only the floors judge.
+
+### `bench`: tick time of Plank and Paper with many mobs (M11a)
+
+```sh
+worldlab bench world --scenario crates/plank-worldlab/scenarios/bench/mobs.txt --out target/bench
+worldlab bench run --bench target/bench --server paper --machine my-box --out target/bench/results
+worldlab bench run --bench target/bench --server plank --machine my-box --out target/bench/results
+worldlab bench report target/bench/results
+```
+
+Run it from the workspace (the Paper runtime cache is looked up under the target folder) with
+release binaries: `bench run --server plank` starts the `plank` executable next to `worldlab`
+(`cargo build --release -p plank-worldlab -p plank-server`; `--plank-bin` overrides it). Linux
+only (`/proc` gives CPU time and RSS). Set `PLANK_PAPER_AOT=off` so Paper starts without the
+JDK AOT cache on every machine.
+
+`bench world` builds the world once, by Paper: it pregenerates the scenario's square of noise
+terrain, deletes the animals Paper's generation placed, plans the bots and mobs on the terrain
+(seeded; each bot's line moves up to 8 blocks from its grid point towards land; `--plan-only`
+prints a land map of the square and writes only the plan), summons every mob frozen with
+`PersistenceRequired` and the tags `bench`, `bench_<index>` (an NBT argument, so no random
+equipment, babies or jockeys), and saves `<out>/world` with `<out>/bench-plan.json`. Copy that
+folder to every machine: both servers load these chunks and these mobs from these files.
+
+`bench run` measures one server on a fresh copy: Paper in a throwaway container (the cached
+build, `MEMORY` from the scenario as `-Xms`/`-Xmx`, the image's default JVM flags) reached at the
+container's bridge address, or `plank` as a child process on loopback, with the same
+`server.properties` values (view and simulation distance, `max-players`, no spawn protection,
+flight allowed, compression threshold 256, no nether or end). It applies the scenario's game
+rules, time, weather and difficulty, joins the bots one by one (lean clients from
+`plank_testkit::bench_bot`: creative, teleported onto their stand, 64 of their tempt item),
+lets them pace their lines, waits `warmup` seconds and then takes `windows` samples of
+`/tick query` at 100-game-tick boundaries (the mean and P50, P95 and P99 of the last 100 tick
+durations, which both servers measure the same way); the window also ends after `max_window`
+seconds once it holds two samples. CPU time and RSS of the server process come from `/proc`.
+After the window it saves and reads the entity chunks back for the sanity checks. Each run
+writes `<out>/<server>-<machine>-<unix time>.json`; `bench report` prints one row per machine
+and server (means over runs) and the Plank/Paper ratios.
+
+| Key | Values | |
+|---|---|---|
+| `seed`, `placement_seed` | integer | world seed (required), seed of the planner |
+| `center`, `radius` | `x z`, chunks | grid centre (blocks); pregenerated square around its chunk |
+| `grid` | `n spacing` | `n` x `n` bots, `spacing` blocks apart |
+| `walk` | `length speed` | each bot paces `length` blocks along +x at `speed` blocks per tick |
+| `wanderers` | `count species...` | spread over the cells, species in turn, at least `wander_min` blocks from the bot's line |
+| `pathers` | `per-bot species=item...` | per bot, pairs in turn by bot; the bot holds the item |
+| `pather_ring` | `min max` | pathers' distance from the bot's line |
+| `view_distance`, `simulation_distance`, `memory` | | both servers; Paper's heap |
+| `warmup`, `windows`, `max_window` | seconds, samples, seconds | the measurement |
+| `rule`, `time`, `weather`, `difficulty` | as the commands | applied when the world is built and at every run |
+
+Sanity checks in each result: tagged mobs at the start and the end (`missing` counts despawned
+or dead ones), counts per species, entities that were not summoned (items by id), mean
+displacement of wanderers and pathers, the pathers' mean distance to their bot's line at the
+start and the end and the share within the tempt range, and the share of mobs within the
+32-block activation range of a bot. Paper also answers `execute if entity @e[tag=bench]` before
+and after the window (Plank has no `execute if` yet).
+
 ### `paper-cleanup`
 
 ```sh

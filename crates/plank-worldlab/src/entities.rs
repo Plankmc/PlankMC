@@ -277,7 +277,7 @@ const BUILD_HEIGHT: std::ops::RangeInclusive<i32> = -64..=319;
 const REFUSED: [&str; 5] = ["unknown", "incorrect", "invalid", "expected", "not loaded"];
 
 /// Whether a reply reads as a refusal.
-fn refused(reply: &str) -> bool {
+pub(crate) fn refused(reply: &str) -> bool {
     let lower = reply.to_ascii_lowercase();
     REFUSED.iter().any(|word| lower.contains(word))
 }
@@ -391,7 +391,7 @@ pub struct EntityScenario {
 }
 
 /// Exactly `N` integers.
-fn ints<const N: usize>(words: &[&str], key: &str, line: usize) -> Result<[i32; N]> {
+pub(crate) fn ints<const N: usize>(words: &[&str], key: &str, line: usize) -> Result<[i32; N]> {
     ensure!(
         words.len() == N,
         "line {line}: `{key}` takes {N} integers, got `{}`",
@@ -407,14 +407,14 @@ fn ints<const N: usize>(words: &[&str], key: &str, line: usize) -> Result<[i32; 
 }
 
 /// A key's value, set at most once.
-fn once<T>(slot: &mut Option<T>, value: T, key: &str, line: usize) -> Result<()> {
+pub(crate) fn once<T>(slot: &mut Option<T>, value: T, key: &str, line: usize) -> Result<()> {
     ensure!(slot.is_none(), "line {line}: `{key}` given twice");
     *slot = Some(value);
     Ok(())
 }
 
 /// A positive number.
-fn number(rest: &str, key: &str, line: usize) -> Result<f64> {
+pub(crate) fn number(rest: &str, key: &str, line: usize) -> Result<f64> {
     let value: f64 = rest
         .parse()
         .with_context(|| format!("line {line}: `{rest}` is not a number"))?;
@@ -426,7 +426,7 @@ fn number(rest: &str, key: &str, line: usize) -> Result<f64> {
 }
 
 /// A `set` or `fill` line.
-fn parse_build(key: &str, words: &[&str], line: usize) -> Result<Build> {
+pub(crate) fn parse_build(key: &str, words: &[&str], line: usize) -> Result<Build> {
     let n = if key == "set" { 3 } else { 6 };
     ensure!(
         words.len() == n + 1,
@@ -465,7 +465,7 @@ fn parse_build(key: &str, words: &[&str], line: usize) -> Result<Build> {
 }
 
 /// The corners of a build's box.
-fn corners(build: &Build) -> [[i32; 3]; 2] {
+pub(crate) fn corners(build: &Build) -> [[i32; 3]; 2] {
     match build {
         Build::Set { pos, .. } => [*pos, *pos],
         Build::Fill { from, to, .. } => [*from, *to],
@@ -473,7 +473,7 @@ fn corners(build: &Build) -> [[i32; 3]; 2] {
 }
 
 /// The block state a build places (block entity data dropped).
-fn build_block(build: &Build) -> &str {
+pub(crate) fn build_block(build: &Build) -> &str {
     let block = match build {
         Build::Set { block, .. } | Build::Fill { block, .. } => block.as_str(),
     };
@@ -1064,7 +1064,7 @@ pub fn run_entities(options: &EntitiesOptions, known: &KnownDifferences) -> Resu
 }
 
 /// `paper` or `plank`.
-const fn side_label(kind: Kind) -> &'static str {
+pub(crate) const fn side_label(kind: Kind) -> &'static str {
     match kind {
         Kind::Paper => "paper",
         Kind::Plank => "plank",
@@ -1073,7 +1073,7 @@ const fn side_label(kind: Kind) -> &'static str {
 
 /// A server of a run: view and simulation distance `view_distance`, no operators (everything
 /// goes through RCON).
-fn start_server(kind: Kind, view_distance: u8) -> Result<TickServer> {
+pub(crate) fn start_server(kind: Kind, view_distance: u8) -> Result<TickServer> {
     let setup = TickSetup::default()
         .with_distances(view_distance, view_distance)
         .with_operators(&[]);
@@ -1265,7 +1265,7 @@ fn run_steps(
 }
 
 /// Copies the files of `from` (if it exists) into `to`.
-fn copy_files(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_files(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     if !from.is_dir() {
         return Ok(());

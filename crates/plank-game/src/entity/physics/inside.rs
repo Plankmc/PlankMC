@@ -264,6 +264,11 @@ impl ContactBody {
                 EntityKind::Item(item) => crate::entity::item::fire_immune(base, item),
                 _ => facts.is_some_and(|t| t.fire_immune),
             },
+            // `canFreeze` of a mob (M11a): its type, its worn items and the skeleton.
+            can_freeze: match &entity.kind {
+                EntityKind::Mob(mob) => crate::entity::mob::tick::can_freeze(base.type_id, mob),
+                _ => true,
+            },
             silent: base.silent,
             tick_count: base.tick_count,
             ..Self::default()
@@ -565,7 +570,9 @@ const FIRE_DAMAGE: [&str; 5] = [
 /// blocks, TNT and static entities never take damage.
 ///
 /// IT (D13) owns the item's full rules (`damage_resistant`, mob sources without
-/// `mob_griefing`, spilling containers); this is the part the contact pass needs.
+/// `mob_griefing`, spilling containers); this is the part the contact pass needs. A mob takes
+/// the living pipeline instead (`crate::entity::mob::living::hurt_stored`; M11a): the answer
+/// is whether the hurt went through.
 pub fn hurt_stored(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -578,6 +585,13 @@ pub fn hurt_stored(
         Some(EntityKind::Item(_))
     ) {
         return crate::entity::item::hurt(world, id, source, amount);
+    }
+    // M11a: mobs take the living damage pipeline (MB, design §3.2).
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Mob(_))
+    ) {
+        return crate::entity::mob::living::hurt_stored(world, id, source, amount).hurt;
     }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;

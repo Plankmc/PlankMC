@@ -1,0 +1,573 @@
+//! Mobs (M11a design §3.1): the mob record ([`Mob`]) of [`crate::entity::EntityKind::Mob`],
+//! its context during its own tick ([`MobCtx`]) and the parts every mob rule shares.
+//!
+//! The record keeps what other rules read and write while this mob's AI is out (health and
+//! damage, the target, equipment, the body, age and love, `noActionTime`); only the
+//! [`crate::entity::ai::MobAi`] leaves it during the mob's own tick (the detach pattern,
+//! design D16). Code outside the tick that must write to a detached AI pushes an
+//! [`state::AiNote`] to [`state::MobState::ai_inbox`].
+//!
+//! Every removal of a mob goes through [`remove_mob`], which emits Paper's `EntityRemoveEvent`
+//! post-event.
+//!
+//! Modules and owners (design §5): [`state`], [`species`], [`nbt`], [`living`], [`spawn`],
+//! [`equipment`] (MB); [`tick`], [`death`], [`sounds`], [`push`] (LT); [`breeding`] (GL);
+//! [`drops`], [`attack`] (DR); [`pickup`], [`convert`] (ZS); [`kinds`] (SK dispatch, one file
+//! per species).
+
+pub mod attack;
+pub mod breeding;
+pub mod convert;
+pub mod death;
+pub mod despawn;
+pub mod drops;
+pub mod equipment;
+pub mod kinds;
+pub mod living;
+pub mod nbt;
+pub mod pickup;
+pub mod push;
+pub mod sounds;
+pub mod spawn;
+pub mod species;
+pub mod state;
+#[cfg(test)]
+mod tests;
+pub mod tick;
+#[cfg(test)]
+pub(crate) mod trace;
+
+use std::sync::Arc;
+
+use plank_data::shapes::Aabb;
+use plank_items::ItemId;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::{BlockPos, GameMode, Vec3};
+
+use crate::entity::ai::path::node::NodeArena;
+use crate::entity::ai::{LivingFacts, MobAi};
+use crate::entity::events::EntityEvent;
+use crate::entity::index::IndexEntry;
+use crate::entity::players::{HitKnockback, PlayerHit, PlayerPort};
+use crate::entity::{Entity, EntityBase, EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::hooks::{GameHooks, TargetReason};
+use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::loot::random::LegacyRandom;
+use crate::util::java_random::JavaRandom;
+use crate::world::difficulty::DifficultyInstance;
+use crate::world::events::SoundSource;
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::{BlockWorld, Environment, PlayerFacts, Rules};
+use species::Species;
+use state::MobState;
+
+/// One mob (`Mob` and its subclasses' fields): the record of
+/// [`crate::entity::EntityKind::Mob`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mob {
+    /// `LivingEntity`'s state; stays in the record, always.
+    pub living: crate::living::LivingState,
+    /// `Mob`'s own state; stays in the record, always.
+    pub mob: MobState,
+    /// The species and its own fields; stays in the record, always.
+    pub species: Species,
+    /// The AI: `None` only while this mob's own tick runs (detached).
+    pub ai: Option<Box<MobAi>>,
+}
+
+impl Mob {
+    /// `isBaby`: a zombie's baby flag, or an ageable mob's negative age.
+    pub fn is_baby(&self) -> bool {
+        match &self.species {
+            Species::Zombie(data) | Species::Husk(data) => data.baby,
+            _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
+        }
+    }
+
+    /// `getSoundSource`: hostile for monsters, neutral for every other mob.
+    pub const fn sound_source(&self) -> SoundSource {
+        if self.species.is_monster() {
+            SoundSource::Hostile
+        } else {
+            SoundSource::Neutral
+        }
+    }
+
+    /// The item id in `slot`.
+    pub fn item_id(&self, slot: EquipmentSlot) -> ItemId {
+        self.mob.equipment.get(slot).item()
+    }
+}
+
+/// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
+/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
+/// chicken 0.3 × 0.4, armadillo the adult's × 0.6; other ageable types the adult's × 0.5).
+pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
+    let (width, height, eye) = crate::entity::types::info(type_id)
+        .map_or((0.0, 0.0, 0.0), |info| {
+            (info.width, info.height, info.eye_height)
+        });
+    if !baby {
+        return (width, height, eye);
+    }
+    match species {
+        Species::Zombie(_) => (0.49, 0.98, 0.775),
+        Species::Husk(_) => (0.49, 0.98, 0.825),
+        Species::Cow(_) => (0.45, 0.7, 0.69),
+        Species::Chicken(_) => (0.3, 0.4, 0.281_25),
+        Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
+        _ => (width * 0.5, height * 0.5, eye * 0.5),
+    }
+}
+
+/// A mob's eye height above its feet as the level reads it: the oracle traces show the eye
+/// height as the double of its decimal (1.74 and 1.62, not the float's widening
+/// 1.7400000095367432), which the look pitch shows in its last bit.
+pub fn eye_offset(eye: f32) -> f64 {
+    thread_local! {
+        /// The conversions made so far, by the float's bits (a handful of distinct heights):
+        /// the decimal round trip is far too slow for every AI query.
+        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<u32, f64>> =
+            std::cell::RefCell::default();
+    }
+    CACHE.with(|cache| {
+        *cache
+            .borrow_mut()
+            .entry(eye.to_bits())
+            .or_insert_with(|| eye.to_string().parse().unwrap_or(f64::from(eye)))
+    })
+}
+
+/// The eye position of a mob at `pos` with eye height `eye` ([`eye_offset`]).
+pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
+    Vec3::new(pos.x, pos.y + eye_offset(eye), pos.z)
+}
+
+/// `Entity.remove(reason)` of the mob `id` with Paper's `EntityRemoveEvent` post-event
+/// ([`crate::hooks::Observed::EntityRemoved`], design §4): every removal of a mob goes through
+/// here. Returns the removed record.
+pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    let removed = remove_entity(world, id, reason)?;
+    world
+        .context()
+        .observe(|| crate::hooks::Observed::EntityRemoved {
+            entity: id,
+            cause: reason,
+        });
+    Some(removed)
+}
+
+/// The `minecraft:invisibility` effect id (looked up once).
+fn invisibility_id() -> Option<u16> {
+    static ID: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| plank_data::effects::mob_effect_id("minecraft:invisibility"))
+}
+
+/// The AI's snapshot of the stored mob `entity` (design §3.1); `None` for another kind.
+pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let base = &entity.base;
+    let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+    let invisible =
+        invisibility_id().is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
+    Some(LivingFacts {
+        entity: EntityRef::Stored(base.id),
+        type_id: base.type_id,
+        pos: base.pos,
+        eye_pos: eye_at(base.pos, eye),
+        bounding_box: base.bounding_box(),
+        alive: base.is_alive() && mob.living.health > 0.0,
+        spectator: false,
+        creative: false,
+        invulnerable: base.invulnerable,
+        is_player: false,
+        baby: mob.is_baby(),
+        sprinting: false,
+        invisible,
+        sneaking: false,
+        head: mob.item_id(EquipmentSlot::Head),
+        hands: [
+            mob.item_id(EquipmentSlot::Mainhand),
+            mob.item_id(EquipmentSlot::Offhand),
+        ],
+        in_love: mob.mob.ageable.is_some_and(|ageable| ageable.in_love > 0),
+        last_hurt_by: mob.mob.last_hurt_by_mob.map(|(by, _)| by),
+    })
+}
+
+/// The AI's snapshot of a player from its facts.
+pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
+    LivingFacts {
+        entity: EntityRef::Player(player.entity_id),
+        type_id: crate::entity::store::player_type_id(),
+        pos: player.feet,
+        eye_pos: player.eyes,
+        bounding_box: player.bounding_box,
+        alive: player.alive,
+        spectator: player.spectator,
+        creative: player.game_mode == GameMode::Creative,
+        invulnerable: false,
+        is_player: true,
+        baby: false,
+        sprinting: player.sprinting,
+        invisible: player.invisible,
+        sneaking: player.sneaking,
+        head: player.head,
+        hands: player.hands,
+        in_love: false,
+        last_hurt_by: None,
+    }
+}
+
+/// What the tick of one mob keeps aside in [`crate::world::WorldContext::mob_tick`] (design
+/// §3.1): the detached mob, the block updates it must hear when its AI is back, and the path
+/// node arena every search reuses.
+#[derive(Debug, Default)]
+pub struct MobTickScratch {
+    /// The mob whose AI is detached, if any.
+    pub detached: Option<i32>,
+    /// Block updates the detached mob's navigation hears when its AI is back (rule 3).
+    pub pending: Vec<BlockPos>,
+    /// The node arena of the pathfinder (taken out for a search, put back after).
+    pub arena: NodeArena,
+    /// The main-hand stack of the player (entity id) whose melee hit is being applied to a
+    /// mob: the world facts hold only item ids, so the application sets it around the hurt
+    /// and a death in that hurt reads it as the killer's weapon (Looting, `smelts_loot`).
+    pub killer_weapon: Option<(i32, plank_items::ItemStack)>,
+}
+
+/// The context of a mob during its own tick (design §3.1): the world, the players and the
+/// mob's id.
+pub struct MobCtx<'w> {
+    /// The level.
+    pub world: &'w mut dyn BlockWorld,
+    /// The players of the level.
+    pub players: &'w mut dyn PlayerPort,
+    /// The mob's entity id.
+    pub id: i32,
+}
+
+impl MobCtx<'_> {
+    /// The mob's record, `None` once it left the store.
+    pub fn entity(&self) -> Option<&Entity> {
+        self.world.context_ref().entities.get(self.id)
+    }
+
+    /// The mob's common fields (panics only on a removed self).
+    pub fn base(&self) -> &EntityBase {
+        &self
+            .entity()
+            .unwrap_or_else(|| panic!("mob {} left the store during its tick", self.id))
+            .base
+    }
+
+    /// The mob's common fields, mutable (panics only on a removed self).
+    pub fn base_mut(&mut self) -> &mut EntityBase {
+        let id = self.id;
+        &mut self
+            .world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("mob {id} left the store during its tick"))
+            .base
+    }
+
+    /// The mob's record (panics only on a removed self or a record of another kind).
+    pub fn mob(&self) -> &Mob {
+        match self.entity().map(|entity| &entity.kind) {
+            Some(EntityKind::Mob(mob)) => mob,
+            _ => panic!("entity {} is not a mob in the store", self.id),
+        }
+    }
+
+    /// The mob's record, mutable (panics only on a removed self or a record of another kind).
+    pub fn mob_mut(&mut self) -> &mut Mob {
+        let id = self.id;
+        match self
+            .world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|entity| &mut entity.kind)
+        {
+            Some(EntityKind::Mob(mob)) => mob,
+            _ => panic!("entity {id} is not a mob in the store"),
+        }
+    }
+
+    /// Whether the mob is still in the store and alive (`isAlive`: not removed, health above
+    /// 0).
+    pub fn is_alive(&self) -> bool {
+        self.entity().is_some_and(|entity| {
+            entity.base.is_alive()
+                && matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health > 0.0)
+        })
+    }
+
+    /// The entity random (`E`, design D5).
+    pub fn e(&mut self) -> &mut JavaRandom {
+        &mut self.world.context().entity_random
+    }
+
+    /// The level random (`L`, design D5).
+    pub fn l(&mut self) -> &mut LegacyRandom {
+        &mut self.world.context().random
+    }
+
+    /// The brains' shuffle random (`G`, design D14).
+    pub fn g(&mut self) -> &mut JavaRandom {
+        &mut self.world.context().shuffle_random
+    }
+
+    /// The level's game time.
+    pub fn game_time(&self) -> i64 {
+        self.world.game_time()
+    }
+
+    /// The game rules.
+    pub fn rules(&self) -> Rules {
+        self.world.context_ref().rules
+    }
+
+    /// The level's environment.
+    pub fn environment(&self) -> Environment {
+        self.world.context_ref().environment
+    }
+
+    /// The plugin hooks.
+    pub fn hooks(&self) -> Arc<dyn GameHooks> {
+        Arc::clone(&self.world.context_ref().hooks)
+    }
+
+    /// The mob's `minecraft:entity_type` id.
+    pub fn type_id(&self) -> i32 {
+        self.base().type_id
+    }
+
+    /// The value of the mob's attribute `name` (`getAttributeValue`).
+    pub fn attribute(&self, name: &str) -> f64 {
+        self.mob().living.attributes.value(name)
+    }
+
+    /// The mob's eye position (`getEyePosition`).
+    pub fn eye_pos(&self) -> Vec3 {
+        let mob = self.mob();
+        let base = self.base();
+        let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+        eye_at(base.pos, eye)
+    }
+
+    /// The local difficulty at the mob (design D9).
+    pub fn difficulty(&self) -> DifficultyInstance {
+        DifficultyInstance::at(&*self.world, self.base().block_pos())
+    }
+
+    /// `getTarget`: the raw target through `asValidTarget` (a creative or spectator player, a
+    /// player in peaceful, an invulnerable, dead or missing entity is no target).
+    pub fn target(&self) -> Option<EntityRef> {
+        let target = self.mob().mob.target?;
+        self.valid_target(target).then_some(target)
+    }
+
+    /// `asValidTarget` (with `canAttack`) of `target`.
+    pub fn valid_target(&self, target: EntityRef) -> bool {
+        let Some(facts) = self.living(target) else {
+            return false;
+        };
+        if facts.is_player
+            && (facts.creative || facts.spectator || self.environment().difficulty == 0)
+        {
+            return false;
+        }
+        !facts.invulnerable && !facts.spectator && facts.alive
+    }
+
+    /// `setTarget` with the `entity.target` hook (GS's `goal::set_target`); whether the
+    /// target changed.
+    pub fn set_target(&mut self, target: Option<EntityRef>, reason: TargetReason) -> bool {
+        crate::entity::ai::goal::set_target(self, target, reason)
+    }
+
+    /// The AI's snapshot of the living entity `entity` (players and stored mobs).
+    pub fn living(&self, entity: EntityRef) -> Option<LivingFacts> {
+        match entity {
+            EntityRef::Player(id) => self
+                .world
+                .players()
+                .iter()
+                .find(|player| player.entity_id == id)
+                .map(player_facts),
+            EntityRef::Stored(id) => self
+                .world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(mob_facts),
+        }
+    }
+
+    /// The living entities whose box intersects `aabb` and that pass `pred`, in index order
+    /// (players included; the mob itself too unless `pred` leaves it out).
+    pub fn living_in(
+        &self,
+        aabb: &Aabb,
+        pred: &mut dyn FnMut(&LivingFacts) -> bool,
+    ) -> Vec<LivingFacts> {
+        self.living_in_of(aabb, &|_, _| true, pred)
+    }
+
+    /// [`MobCtx::living_in`] with a cheap filter on the entity type id and whether it is a
+    /// player, applied before the snapshot is built: `pred` only sees the entities `of`
+    /// accepts. Same result as folding `of` into `pred`, without the snapshots of the others.
+    pub fn living_in_of(
+        &self,
+        aabb: &Aabb,
+        of: &dyn Fn(i32, bool) -> bool,
+        pred: &mut dyn FnMut(&LivingFacts) -> bool,
+    ) -> Vec<LivingFacts> {
+        let mut out = Vec::new();
+        self.world
+            .context_ref()
+            .entities
+            .query_each_of(aabb, of, |entry, record| {
+                let facts = match (entry, record) {
+                    (IndexEntry::Entity(_), Some(entity)) => mob_facts(entity),
+                    (IndexEntry::Player(id), _) => self.living(EntityRef::Player(id)),
+                    (IndexEntry::Entity(_), None) => None,
+                };
+                if let Some(facts) = facts
+                    && pred(&facts)
+                {
+                    out.push(facts);
+                }
+            });
+        out
+    }
+
+    /// `getNearestPlayer`: the nearest player within `max_dist` of `from` (any distance when
+    /// negative) that passes `pred`; the first in level join order wins a tie.
+    pub fn nearest_player(
+        &self,
+        from: Vec3,
+        max_dist: f64,
+        pred: &mut dyn FnMut(&LivingFacts) -> bool,
+    ) -> Option<LivingFacts> {
+        let mut best: Option<(f64, LivingFacts)> = None;
+        for player in self.world.players() {
+            let facts = player_facts(player);
+            if !pred(&facts) {
+                continue;
+            }
+            let (dx, dy, dz) = (
+                player.feet.x - from.x,
+                player.feet.y - from.y,
+                player.feet.z - from.z,
+            );
+            let dist = dx * dx + dy * dy + dz * dz;
+            if (max_dist < 0.0 || dist < max_dist * max_dist)
+                && best.as_ref().is_none_or(|(nearest, _)| dist < *nearest)
+            {
+                best = Some((dist, facts));
+            }
+        }
+        best.map(|(_, facts)| facts)
+    }
+
+    /// `level.setBlock` from the mob's tick. The block updates the detached mob's own
+    /// navigation must hear stay in [`MobTickScratch::pending`]; the holder of its AI flushes
+    /// them right after this call (design §3.1 rule 3: the context has no AI to flush into).
+    pub fn set_block(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags) -> bool {
+        crate::world::set_block(self.world, pos, state, flags, UPDATE_LIMIT)
+    }
+
+    /// Hurts `victim`: a player through the port (default knockback from the source), a
+    /// stored mob through [`living::hurt_stored`], any other record through the entity
+    /// damage rules (`hurt` is then whether it took the damage).
+    pub fn hurt(&mut self, victim: EntityRef, source: &DamageSource, amount: f32) -> HurtOutcome {
+        match victim {
+            EntityRef::Player(player) => {
+                let hit = PlayerHit {
+                    source: source.clone(),
+                    amount,
+                    knockback: HitKnockback::FromSource,
+                };
+                self.players.hurt(self.world, player, &hit)
+            }
+            EntityRef::Stored(id) => {
+                let is_mob = matches!(
+                    self.world.context_ref().entities.get(id).map(|e| &e.kind),
+                    Some(EntityKind::Mob(_))
+                );
+                if is_mob {
+                    living::hurt_stored(self.world, id, source, amount)
+                } else {
+                    let hurt =
+                        crate::entity::physics::inside::hurt_stored(self.world, id, source, amount);
+                    HurtOutcome {
+                        hurt,
+                        dealt: if hurt { amount } else { 0.0 },
+                        ..HurtOutcome::default()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on the attached AI of the mob `id` (rule 4); `None` when it is not a mob or
+    /// its AI is detached.
+    pub fn with_other_ai<R>(
+        &mut self,
+        id: i32,
+        f: impl FnOnce(&mut MobAi, &mut Mob) -> R,
+    ) -> Option<R> {
+        let entity = self.world.context().entities.get_mut(id)?;
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return None;
+        };
+        let mut ai = mob.ai.take()?;
+        let result = f(&mut ai, mob);
+        mob.ai = Some(ai);
+        Some(result)
+    }
+
+    /// `playSound(sound, volume, pitch)` at the mob in its sound category, heard by every
+    /// player in range; a silent mob plays nothing (the pitch is the caller's draw).
+    pub fn sound(&mut self, sound: u32, volume: f32, pitch: f32) {
+        let Some(entity) = self.entity() else {
+            return;
+        };
+        if entity.base.silent {
+            return;
+        }
+        let source = match &entity.kind {
+            EntityKind::Mob(mob) => mob.sound_source(),
+            _ => SoundSource::Neutral,
+        };
+        let pos = entity.base.pos;
+        self.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+    }
+
+    /// Queues entity event `event` (`level.broadcastEntityEvent`).
+    pub fn entity_event(&mut self, event: i8) {
+        let id = self.id;
+        self.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::EntityEvent { id, event });
+    }
+}

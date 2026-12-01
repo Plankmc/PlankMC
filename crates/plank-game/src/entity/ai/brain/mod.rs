@@ -1,0 +1,263 @@
+//! Brains (M11a design §3.4 BR, A6): memories, sensors, behaviors, activities and their
+//! codec. The concrete behaviors live in [`behaviors`] (BH) and the armadillo's in
+//! `entity::mob::kinds::armadillo` (CC); the behavior dispatch in [`behavior`] is SK's.
+//!
+//! How a brain mob uses it: its kind builds a [`BrainSpec`] (sensors in order, one
+//! [`ActivitySpec`] per activity), [`Brain::new`] builds the brain (drawing the sensor delays
+//! from `E`), and the mob's `customServerAiStep` calls [`Brain::tick`] and then its own
+//! activity update ([`Brain::set_active_activity_to_first_valid`]). Behaviors get the
+//! brain's [`Memories`], never the brain (design, SK deviations).
+
+pub mod activity;
+pub mod behavior;
+pub mod behaviors;
+pub mod memory;
+pub mod nbt;
+pub mod sensor;
+
+use activity::{Activity, ActivitySpec};
+use behavior::{BehaviorNode, BehaviorStatus};
+use memory::{Memories, MemoryId, MemoryStatus};
+use sensor::{Sensor, SensorKind};
+
+use super::AiCx;
+use crate::util::java_random::JavaRandom;
+
+/// What a brain mob's brain is made of (`Brain.provider` and the `makeBrain` wiring).
+#[derive(Debug, Clone)]
+pub struct BrainSpec {
+    /// The sensors, in list order (their delays are drawn in this order).
+    pub sensors: &'static [SensorKind],
+    /// The activities with their behaviors, requirements and memories erased on stop.
+    pub activities: Vec<ActivitySpec>,
+    /// The core activity (`setCoreActivities`).
+    pub core: Activity,
+    /// The default activity (`setDefaultActivity`).
+    pub default: Activity,
+}
+
+/// One behavior of a brain with where it runs.
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    priority: i32,
+    activity: Activity,
+    node: BehaviorNode,
+}
+
+/// A brain (`Brain`): memories, sensors, behaviors by priority and activity, the active
+/// activities. `Brain::default()` is vanilla's empty `new Brain()` (a goal mob's): nothing
+/// registered, core = {CORE}, active = {CORE, IDLE}.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brain {
+    /// The memories.
+    pub memories: Memories,
+    /// The sensors in list order.
+    sensors: Vec<Sensor>,
+    /// The behaviors ordered by priority, then activity (design D15), then insertion.
+    behaviors: Vec<Entry>,
+    /// The requirements of each activity added (indexed by activity; `None`: never added,
+    /// so never valid).
+    requirements: Vec<Option<Vec<(MemoryId, MemoryStatus)>>>,
+    /// The memories erased when each activity stops (indexed by activity).
+    erase_on_stop: Vec<Vec<MemoryId>>,
+    /// The core activities (a bit set).
+    core: u32,
+    /// The default activity.
+    default: Activity,
+    /// The active activities (a bit set).
+    active: u32,
+}
+
+impl Default for Brain {
+    fn default() -> Self {
+        Self {
+            memories: Memories::default(),
+            sensors: Vec::new(),
+            behaviors: Vec::new(),
+            requirements: vec![None; Activity::COUNT],
+            erase_on_stop: vec![Vec::new(); Activity::COUNT],
+            core: Activity::Core.bit(),
+            default: Activity::Idle,
+            active: Activity::Core.bit() | Activity::Idle.bit(),
+        }
+    }
+}
+
+impl Brain {
+    /// A brain built from `spec` (vanilla's constructor order): the sensors with their delays
+    /// drawn from `e` in list order and their memories registered, then the activities (each
+    /// behavior's memories registered), then core = {`spec.core`} and the default activity.
+    pub fn new(spec: &BrainSpec, e: &mut JavaRandom) -> Self {
+        let mut brain = Self {
+            default: spec.default,
+            active: 0,
+            ..Self::default()
+        };
+        for &kind in spec.sensors {
+            brain.sensors.push(Sensor::new(kind, e));
+            for &memory in kind.requires() {
+                brain.memories.register(memory);
+            }
+        }
+        for activity in &spec.activities {
+            brain.add_activity(activity);
+        }
+        brain.core = spec.core.bit();
+        brain.set_active_activity(spec.default);
+        brain
+    }
+
+    /// `addActivity`: records the requirements and erased memories, registers each
+    /// behavior's memories and files the behaviors.
+    fn add_activity(&mut self, spec: &ActivitySpec) {
+        let index = spec.activity as usize;
+        self.requirements[index] = Some(spec.requirements.clone());
+        if !spec.erase_on_stop.is_empty() {
+            self.erase_on_stop[index].clone_from(&spec.erase_on_stop);
+        }
+        for (priority, node) in &spec.behaviors {
+            let memories = &mut self.memories;
+            node.required_memories(&mut |memory| memories.register(memory));
+            let entry = Entry {
+                priority: *priority,
+                activity: spec.activity,
+                node: node.clone(),
+            };
+            // After every entry that runs before or with it: insertion order within one
+            // priority and activity.
+            let at = self
+                .behaviors
+                .partition_point(|e| (e.priority, e.activity) <= (entry.priority, entry.activity));
+            self.behaviors.insert(at, entry);
+        }
+    }
+
+    /// `tick`: forget outdated memories, tick the sensors in order, the start pass (stopped
+    /// behaviors of active activities try to start) and the tick pass (every running
+    /// behavior of any activity, collected first, ticks or stops) A6.6.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let time = cx.mob.game_time();
+        self.memories.forget_outdated();
+        for sensor in &mut self.sensors {
+            sensor.tick(cx, &mut self.memories);
+        }
+        for entry in &mut self.behaviors {
+            if self.active & entry.activity.bit() != 0
+                && entry.node.status() == BehaviorStatus::Stopped
+            {
+                entry.node.try_start(cx, &mut self.memories, time);
+            }
+        }
+        for index in self.running_indices() {
+            self.behaviors[index]
+                .node
+                .tick_or_stop(cx, &mut self.memories, time);
+        }
+    }
+
+    fn running_indices(&self) -> Vec<usize> {
+        self.behaviors
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.node.status() == BehaviorStatus::Running)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// `stopAll`: stops every running behavior.
+    pub fn stop_all(&mut self, cx: &mut AiCx<'_, '_>) {
+        let time = cx.mob.game_time();
+        for index in self.running_indices() {
+            self.behaviors[index]
+                .node
+                .do_stop(cx, &mut self.memories, time);
+        }
+    }
+
+    /// Whether `activity` was added and all its requirements hold
+    /// (`activityRequirementsAreMet`).
+    pub fn requirements_met(&self, activity: Activity) -> bool {
+        self.requirements[activity as usize]
+            .as_ref()
+            .is_some_and(|requirements| self.memories.check_all(requirements))
+    }
+
+    /// `setActiveActivity`: unless already active, erases the stop memories of the other
+    /// active activities, then active = core + `activity`. Running behaviors keep running.
+    fn set_active_activity(&mut self, activity: Activity) {
+        if self.is_active(activity) {
+            return;
+        }
+        for &old in Activity::ALL {
+            if old != activity && self.active & old.bit() != 0 {
+                for &memory in &self.erase_on_stop[old as usize] {
+                    self.memories.erase(memory);
+                }
+            }
+        }
+        self.active = self.core | activity.bit();
+    }
+
+    /// `setActiveActivityToFirstValid(list)`: the first activity whose requirements hold;
+    /// nothing when none does.
+    pub fn set_active_activity_to_first_valid(&mut self, list: &[Activity]) {
+        if let Some(&activity) = list.iter().find(|&&a| self.requirements_met(a)) {
+            self.set_active_activity(activity);
+        }
+    }
+
+    /// `setActiveActivityIfPossible`: `activity` if valid, else the default.
+    pub fn set_active_activity_if_possible(&mut self, activity: Activity) {
+        if self.requirements_met(activity) {
+            self.set_active_activity(activity);
+        } else {
+            self.use_default_activity();
+        }
+    }
+
+    /// `useDefaultActivity`.
+    pub fn use_default_activity(&mut self) {
+        self.set_active_activity(self.default);
+    }
+
+    /// `isActive`.
+    pub fn is_active(&self, activity: Activity) -> bool {
+        self.active & activity.bit() != 0
+    }
+
+    /// The active activities in run order (trace `act=`).
+    pub fn active(&self) -> impl Iterator<Item = Activity> {
+        let active = self.active;
+        Activity::ALL
+            .iter()
+            .copied()
+            .filter(move |a| active & a.bit() != 0)
+    }
+
+    /// `getActiveNonCoreActivity` (the first in run order).
+    pub fn active_non_core(&self) -> Option<Activity> {
+        self.active().find(|a| self.core & a.bit() == 0)
+    }
+
+    /// The running behaviors with their priority and activity, in run order
+    /// (`getRunningBehaviors`; one-shots never show, see [`behavior`]).
+    pub fn running(&self) -> impl Iterator<Item = (i32, Activity, &BehaviorNode)> {
+        self.behaviors
+            .iter()
+            .filter(|entry| entry.node.status() == BehaviorStatus::Running)
+            .map(|entry| (entry.priority, entry.activity, &entry.node))
+    }
+
+    /// The sensors in list order (their countdowns).
+    pub fn sensors(&self) -> &[Sensor] {
+        &self.sensors
+    }
+
+    /// `isBrainDead`: no memories, sensors or behaviors (a goal mob's brain).
+    pub fn is_dead(&self) -> bool {
+        self.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;

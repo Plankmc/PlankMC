@@ -10,6 +10,10 @@
 //! worldlab edits [--view-distance V] [--no-write-trusted] [--compare-radius N] [--out DIR]
 //! worldlab ticks --scenario FILE [--view-distance V] [--steps N] [--out DIR]
 //! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
+//! worldlab mobs --scenario FILE [--view-distance V] [--runs N] [--seconds S] [--out DIR]
+//! worldlab bench world --scenario FILE --out DIR
+//! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
+//! worldlab bench report PATH...
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -30,6 +34,7 @@ use clap::{Args, Parser, Subcommand};
 use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::entities::{self, EntitiesOptions, EntityScenario};
 use plank_worldlab::known::KnownDifferences;
+use plank_worldlab::mobs::{self, MobScenario, MobsOptions};
 use plank_worldlab::model::ChunkCoord;
 use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
 use plank_worldlab::report::{self, RunReport};
@@ -40,7 +45,7 @@ use plank_worldlab::settings::{
 };
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
-use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run, stats};
+use plank_worldlab::{bench, disk, dump, interrupt, net, paper, plank_source, run, stats};
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
 #[derive(Debug, Parser)]
@@ -77,8 +82,71 @@ enum Command {
     /// Run an entity scenario (falling blocks, TNT craters, or players at real time) on Paper
     /// and Plank and compare the saved worlds, entity chunks included (M10).
     Entities(EntitiesArgs),
+    /// Run a mob scenario on both servers and compare it statistically (M11a).
+    Mobs(MobsArgs),
+    /// Tick-time benchmark of Plank and Paper with many mobs on the same world.
+    #[command(subcommand)]
+    Bench(BenchCommand),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum BenchCommand {
+    /// Build the bench world once with Paper: pregenerate, plan, summon, save.
+    World(BenchWorldArgs),
+    /// Measure one server on a copy of the bench world.
+    Run(BenchRunArgs),
+    /// Aggregate result files per machine and server.
+    Report(BenchReportArgs),
+}
+
+#[derive(Debug, Args)]
+struct BenchWorldArgs {
+    /// Scenario file (`crates/plank-worldlab/scenarios/bench/`).
+    #[arg(long)]
+    scenario: PathBuf,
+    /// Output folder (receives `world/`, `bench-plan.json` and `gen/`).
+    #[arg(long)]
+    out: PathBuf,
+    /// Only plan on an existing `<out>/gen/world` (check the terrain), summon nothing.
+    #[arg(long)]
+    plan_only: bool,
+}
+
+#[derive(Debug, Args)]
+struct BenchRunArgs {
+    /// The bench folder written by `bench world`.
+    #[arg(long)]
+    bench: PathBuf,
+    /// The server to measure.
+    #[arg(long, value_enum)]
+    server: bench::Server,
+    /// A label for the machine, kept in the results.
+    #[arg(long)]
+    machine: String,
+    /// Where the result files go.
+    #[arg(long)]
+    out: PathBuf,
+    /// Runs in a row.
+    #[arg(long, default_value_t = 1)]
+    runs: u32,
+    /// The `plank` binary (default: next to this executable).
+    #[arg(long)]
+    plank_bin: Option<PathBuf>,
+    /// Warm-up seconds instead of the scenario's.
+    #[arg(long)]
+    warmup: Option<u32>,
+    /// 100-tick samples instead of the scenario's.
+    #[arg(long)]
+    windows: Option<u32>,
+}
+
+#[derive(Debug, Args)]
+struct BenchReportArgs {
+    /// Result files or folders.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -409,6 +477,27 @@ struct TicksArgs {
 }
 
 #[derive(Debug, Args)]
+struct MobsArgs {
+    /// The scenario file (format: the module documentation of `mobs.rs`).
+    #[arg(long)]
+    scenario: PathBuf,
+    /// View and simulation distance of both servers.
+    #[arg(long, default_value_t = 6)]
+    view_distance: u8,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Runs per server instead of the scenario's `runs`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(mobs::MAX_RUNS)))]
+    runs: Option<u32>,
+    /// Game seconds per run instead of the scenario's `seconds`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(mobs::MAX_SECONDS)))]
+    seconds: Option<u32>,
+    /// Output directory: the report and `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct EntitiesArgs {
     /// The scenario file (format: `crates/plank-worldlab/README.md`, "entities").
     #[arg(long)]
@@ -661,6 +750,21 @@ fn run_entities(args: EntitiesArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
+    let scenario = MobScenario::load(&args.scenario)?;
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = MobsOptions {
+        scenario,
+        view_distance: args.view_distance,
+        diff: args.diff.options(),
+        runs: args.runs,
+        seconds: args.seconds,
+        out_dir: out.clone(),
+    };
+    let report = mobs::run_mobs(&options, &args.diff.known())?;
+    finish(&report, &out)
+}
+
 fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
     let removed = paper::cleanup(args.force)?;
     if removed.is_empty() {
@@ -681,8 +785,37 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::Edits(args) => run_edits(args),
         Command::Ticks(args) => run_ticks(args),
         Command::Entities(args) => run_entities(args),
+        Command::Mobs(args) => run_mobs(args),
+        Command::Bench(command) => run_bench(command),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
+}
+
+fn run_bench(command: BenchCommand) -> Result<ExitCode> {
+    match command {
+        BenchCommand::World(args) => {
+            let scenario = bench::BenchScenario::load(&args.scenario)?;
+            bench::build_world(&bench::WorldOptions {
+                scenario,
+                out: args.out,
+                plan_only: args.plan_only,
+            })?;
+        }
+        BenchCommand::Run(args) => {
+            bench::run(&bench::RunOptions {
+                bench: args.bench,
+                server: args.server,
+                runs: args.runs,
+                machine: args.machine,
+                out: args.out,
+                plank_bin: args.plank_bin,
+                warmup: args.warmup,
+                windows: args.windows,
+            })?;
+        }
+        BenchCommand::Report(args) => println!("{}", bench::report(&args.paths)?),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {

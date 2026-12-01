@@ -1,0 +1,589 @@
+//! Mob melee (M11a design §5 DR, M3.1): `doHurtTarget` with enchantment damage, extra
+//! knockback, post-attack effects and the burning zombie's ignite.
+//!
+//! In vanilla's order: the attack damage attribute through the main-hand weapon's `damage`
+//! effects (Sharpness, Smite and Bane of Arthropods read the victim's type), the hurt with
+//! `mob_attack` (direct and causing entity the mob), and on a hit the extra knockback
+//! (`attack_knockback` through the weapon's `knockback` effects, halved, along the mob's
+//! yaw; the mob's own motion slows to 0.6 laterally), the weapon's durability
+//! (`hurtEnemy`), the post-attack effects (Fire Aspect, Thorns) and, for a zombie or a husk
+//! with an empty hand that burns, the ignite roll (`entity.combust`). `setLastHurtMob` and
+//! the attack sound have no state or sound events in the domain and are skipped (no M11a mob
+//! has an attack sound or reads `getLastHurtMob`); a husk then adds its Hunger
+//! ([`super::kinds::husk::after_hurt_target`]).
+
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+
+use super::species::Species;
+use super::{MobCtx, living};
+use crate::attribute::definitions::names;
+use crate::combat::attack::{weapon_damage, yaw_direction};
+use crate::enchant::condition::EntityFacts;
+use crate::enchant::effects::{PostAttackEffect, PostAttackTarget};
+use crate::enchant::location::facts_from_world;
+use crate::enchant::{EQUIPMENT_ORDER, modify_damage_with, post_attack_with};
+use crate::entity::players::PlayerChange;
+use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::{Decision, EntityCombust};
+use crate::inventory::durability::hurt_and_break;
+use crate::living::damage::DamageSource;
+use crate::living::knockback::apply_knockback;
+use crate::util::java_random::JavaRandom;
+
+/// `Mob.doHurtTarget(target)`: whether the hit went through.
+pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
+    let me = EntityRef::Stored(cx.id);
+    let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
+    let mut source = DamageSource::of("minecraft:mob_attack");
+    source.direct = Some(me);
+    source.causing = Some(me);
+
+    // The damage, through the weapon's enchantments.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's (float) attribute"
+    )]
+    let base = cx.attribute(names::ATTACK_DAMAGE) as f32;
+    let attacker = facts_from_world(cx.world.as_dyn(), me);
+    let victim = facts_from_world(cx.world.as_dyn(), target);
+    let damage = modify(
+        cx,
+        "damage",
+        &weapon,
+        victim.as_ref(),
+        attacker.as_ref(),
+        &source,
+        base,
+    );
+
+    let hurt = cx.hurt(target, &source, damage).hurt;
+    if !hurt {
+        return false;
+    }
+    // The extra knockback.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's (float) attribute"
+    )]
+    let base_knockback = cx.attribute(names::ATTACK_KNOCKBACK) as f32;
+    let knockback = modify(
+        cx,
+        "knockback",
+        &weapon,
+        victim.as_ref(),
+        attacker.as_ref(),
+        &source,
+        base_knockback,
+    );
+    if knockback > 0.0 {
+        let yaw = cx.base().yaw;
+        let (x, z) = yaw_direction(yaw);
+        knock_back(cx, target, f64::from(knockback * 0.5), x, z);
+        let motion = cx.base().motion;
+        cx.base_mut().motion = plank_types::Vec3::new(motion.x * 0.6, motion.y, motion.z * 0.6);
+    }
+    hurt_weapon(cx, &weapon);
+    post_attack(cx, target, &weapon, &source);
+    ignite_if_burning_zombie(cx, target);
+    super::kinds::husk::after_hurt_target(cx, target);
+    true
+}
+
+/// A value of the `component` effects of `weapon`, with the entity random taken out of the
+/// level while the requirements read it.
+fn modify(
+    cx: &mut MobCtx<'_>,
+    component: &str,
+    weapon: &ItemStack,
+    victim: Option<&EntityFacts>,
+    attacker: Option<&EntityFacts>,
+    source: &DamageSource,
+    value: f32,
+) -> f32 {
+    if weapon.is_empty() {
+        return value;
+    }
+    let mut random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    let out = modify_damage_with(
+        component,
+        weapon,
+        victim,
+        attacker,
+        attacker,
+        source,
+        value,
+        &mut random,
+        Some(cx.world.as_dyn()),
+    );
+    cx.world.context().entity_random = random;
+    out
+}
+
+/// `LivingEntity.knockback(strength, x, z)` of `target`.
+fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, x: f64, z: f64) {
+    match target {
+        EntityRef::Player(player) => {
+            cx.players.apply(
+                &mut *cx.world,
+                player,
+                PlayerChange::Knockback { strength, x, z },
+            );
+        }
+        EntityRef::Stored(id) => {
+            living::with_living(&mut *cx.world, id, |state, ctx| {
+                apply_knockback(state, ctx, strength, x, z)
+            });
+        }
+    }
+}
+
+/// `hurtEnemy`: the weapon loses the durability of one attack (through Unbreaking, from the
+/// level random); a broken weapon leaves the hand.
+fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
+    let Some(amount) = weapon_damage(weapon) else {
+        return;
+    };
+    let mut worn = weapon.clone();
+    let outcome = hurt_and_break(&mut worn, amount, false, &mut cx.world.context().random);
+    if outcome != crate::inventory::durability::Durability::Unchanged
+        && let Some(EntityKind::Mob(mob)) = cx
+            .world
+            .context()
+            .entities
+            .get_mut(cx.id)
+            .map(|e| &mut e.kind)
+    {
+        mob.mob.equipment.set(EquipmentSlot::Mainhand, worn);
+    }
+}
+
+/// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by
+/// the attacker (Fire Aspect) and the victim's equipment's (Thorns), applied to whom they
+/// name. Wind Burst's explosion and item damage are not applied to mob attackers.
+fn post_attack(cx: &mut MobCtx<'_>, target: EntityRef, weapon: &ItemStack, source: &DamageSource) {
+    let me = EntityRef::Stored(cx.id);
+    let attacker = facts_from_world(cx.world.as_dyn(), me);
+    let victim = facts_from_world(cx.world.as_dyn(), target);
+    let victim_equipment: Vec<ItemStack> = EQUIPMENT_ORDER
+        .iter()
+        .map(|slot| {
+            victim
+                .as_ref()
+                .and_then(|v| v.equipment.iter().find(|(s, _)| s == slot))
+                .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
+        })
+        .collect();
+    let mut random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    let effects = post_attack_with(
+        weapon,
+        &victim_equipment,
+        victim.as_ref(),
+        attacker.as_ref(),
+        source,
+        &mut random,
+    );
+    cx.world.context().entity_random = random;
+    let resolve = |who: PostAttackTarget| match who {
+        PostAttackTarget::Victim => target,
+        PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,
+    };
+    for effect in effects {
+        match effect {
+            PostAttackEffect::Ignite {
+                target: who,
+                seconds,
+            } => {
+                ignite(cx, resolve(who), seconds);
+            }
+            PostAttackEffect::DamageEntity {
+                target: who,
+                kind,
+                amount,
+                owner,
+            } => {
+                let owner = resolve(owner);
+                let mut thorns = DamageSource::of(&kind);
+                thorns.direct = Some(owner);
+                thorns.causing = Some(owner);
+                cx.hurt(resolve(who), &thorns, amount);
+            }
+            PostAttackEffect::ChangeItemDamage { .. } | PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `Zombie.doHurtTarget`'s tail (a husk inherits it): with an empty main hand, on fire and
+/// `nextFloat < effective difficulty × 0.3`, the target burns for `2 × (int) effective`
+/// seconds (the `entity.combust` hook).
+fn ignite_if_burning_zombie(cx: &mut MobCtx<'_>, target: EntityRef) {
+    let mob = cx.mob();
+    if !matches!(mob.species, Species::Zombie(_) | Species::Husk(_))
+        || !mob.mob.equipment.get(EquipmentSlot::Mainhand).is_empty()
+        || cx.base().remaining_fire_ticks <= 0
+    {
+        return;
+    }
+    let effective = cx.difficulty().effective_difficulty();
+    if cx.e().next_float() >= effective * 0.3 {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
+    #[allow(clippy::cast_precision_loss, reason = "a few seconds")]
+    let mut seconds = (2 * (effective as i32)) as f32;
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    let event = EntityCombust {
+        entity: target,
+        combuster: Some(EntityRef::Stored(cx.id)),
+        seconds,
+    };
+    match hooks.ask(|hooks| hooks.entity_combust(scope, &event)) {
+        Decision::Cancel => return,
+        Decision::Modify(changed) => seconds = changed,
+        Decision::Allow => {}
+    }
+    ignite(cx, target, seconds);
+}
+
+/// `igniteForSeconds(seconds)` of `target`: a player through the port, a record raises its
+/// fire ticks to `⌊seconds × 20⌋` at least.
+fn ignite(cx: &mut MobCtx<'_>, target: EntityRef, seconds: f32) {
+    match target {
+        EntityRef::Player(player) => {
+            cx.players
+                .apply(&mut *cx.world, player, PlayerChange::Ignite { seconds });
+        }
+        EntityRef::Stored(id) => {
+            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+            let ticks = (seconds * 20.0).floor() as i32;
+            if let Some(entity) = cx.world.context().entities.get_mut(id)
+                && entity.base.remaining_fire_ticks < ticks
+            {
+                entity.base.remaining_fire_ticks = ticks;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use plank_items::{ItemId, ItemStack};
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+    use crate::loot::tests::tool;
+    use crate::util::java_random::JavaRandom;
+    use crate::world::BlockWorld;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryWorld;
+
+    const ATTACKER_AT: Vec3 = Vec3::new(64.5, 64.0, 64.5);
+    const VICTIM_AT: Vec3 = Vec3::new(65.5, 64.0, 64.5);
+
+    fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut super::super::Mob {
+        match &mut world.context().entities.get_mut(id).unwrap().kind {
+            EntityKind::Mob(mob) => mob,
+            _ => panic!("not a mob"),
+        }
+    }
+
+    fn health(world: &mut MemoryWorld, id: i32) -> f32 {
+        mob_mut(world, id).living.health
+    }
+
+    fn arena(attacker: &str, victim: &str) -> (MemoryWorld, i32, i32) {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 3;
+        world.context().environment.day_time = 18000;
+        let a = world.add_mob(attacker, ATTACKER_AT);
+        let v = world.add_mob(victim, VICTIM_AT);
+        (world, a, v)
+    }
+
+    fn hit(world: &mut MemoryWorld, attacker: i32, target: EntityRef) -> bool {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world,
+            players: &mut players,
+            id: attacker,
+        };
+        do_hurt_target(&mut cx, target)
+    }
+
+    fn armed(world: &mut MemoryWorld, id: i32, stack: ItemStack) {
+        mob_mut(world, id)
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, stack);
+    }
+
+    /// The health a hit takes off a victim of type `victim` from an attacker holding `weapon`.
+    fn lost(victim: &str, weapon: Option<ItemStack>) -> f32 {
+        let (mut world, a, v) = arena("minecraft:zombie", victim);
+        if let Some(weapon) = weapon {
+            armed(&mut world, a, weapon);
+        }
+        let before = health(&mut world, v);
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        before - health(&mut world, v)
+    }
+
+    /// A zombie hits for its attack damage (3), less armour.
+    #[test]
+    fn plain_hit_takes_the_attack_damage() {
+        assert!((lost("minecraft:cow", None) - 3.0).abs() < 1e-6);
+        assert!(lost("minecraft:zombie", None) < 3.0);
+    }
+
+    /// Smite adds 2.5 per level against the undead (`#sensitive_to_smite`) and nothing against
+    /// a cow; Bane of Arthropods does nothing against either.
+    #[test]
+    fn smite_hits_undead_only() {
+        let smite = tool("minecraft:diamond_sword", &[("smite", 5)]);
+        assert!((lost("minecraft:cow", Some(smite.clone())) - 3.0).abs() < 1e-6);
+        let plain = lost("minecraft:zombie", None);
+        let smitten = lost("minecraft:zombie", Some(smite));
+        assert!(smitten > plain + 5.0, "{smitten} vs {plain}");
+        let bane = tool("minecraft:diamond_sword", &[("bane_of_arthropods", 5)]);
+        assert!((lost("minecraft:zombie", Some(bane)) - plain).abs() < 1e-6);
+    }
+
+    /// Smite at level 5 gives exactly `3 + 12.5` before armour (the value effect).
+    #[test]
+    fn smite_value_is_exact() {
+        let (world, a, v) = arena("minecraft:zombie", "minecraft:husk");
+        let smite = tool("minecraft:diamond_sword", &[("smite", 5)]);
+        let victim = facts_from_world(world.as_dyn(), EntityRef::Stored(v));
+        let mut source = DamageSource::of("minecraft:mob_attack");
+        source.direct = Some(EntityRef::Stored(a));
+        source.causing = Some(EntityRef::Stored(a));
+        let mut random = JavaRandom::new(0);
+        let value = modify_damage_with(
+            "damage",
+            &smite,
+            victim.as_ref(),
+            None,
+            None,
+            &source,
+            3.0,
+            &mut random,
+            None,
+        );
+        assert!((value - 15.5).abs() < 1e-6, "{value}");
+    }
+
+    /// `attack_knockback` halves into an extra knockback along the mob's yaw, and the mob's
+    /// own lateral motion slows to 0.6.
+    #[test]
+    fn extra_knockback_and_self_slowdown() {
+        let run = |attack_knockback: f64| {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            mob_mut(&mut world, a)
+                .living
+                .attributes
+                .set_base(names::ATTACK_KNOCKBACK, attack_knockback);
+            world.context().entities.get_mut(a).unwrap().base.motion = Vec3::new(1.0, 0.0, 1.0);
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            let own = world.context().entities.get(a).unwrap().base.motion;
+            let victim = world.context().entities.get(v).unwrap().base.motion;
+            (own, victim)
+        };
+        let (own0, victim0) = run(0.0);
+        assert_eq!(own0, Vec3::new(1.0, 0.0, 1.0));
+        let (own1, victim1) = run(1.0);
+        assert!((own1.x - 0.6).abs() < 1e-12 && (own1.z - 0.6).abs() < 1e-12);
+        // Yaw 0 looks along +z: the extra push goes that way.
+        assert!(victim1.z > victim0.z + 0.2, "{victim1:?} vs {victim0:?}");
+    }
+
+    /// Fire Aspect on the weapon sets a mob victim on fire, and the weapon wears by one.
+    #[test]
+    fn fire_aspect_ignites_and_the_weapon_wears() {
+        let (mut world, a, v) = arena("minecraft:skeleton", "minecraft:cow");
+        armed(
+            &mut world,
+            a,
+            tool("minecraft:iron_sword", &[("fire_aspect", 2)]),
+        );
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        assert_eq!(
+            world
+                .context()
+                .entities
+                .get(v)
+                .unwrap()
+                .base
+                .remaining_fire_ticks,
+            160
+        );
+        let worn = mob_mut(&mut world, a)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .clone();
+        assert_eq!(worn.damage(), 1);
+    }
+
+    /// A hit inside the victim's invulnerability window is refused: no knockback or fire.
+    #[test]
+    fn refused_hit_does_nothing_more() {
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        let before = health(&mut world, v);
+        assert!(!hit(&mut world, a, EntityRef::Stored(v)));
+        assert_eq!(health(&mut world, v), before);
+    }
+
+    /// The burning zombie with an empty hand ignites its victim when
+    /// `nextFloat < effective × 0.3`, for `2 × (int) effective` seconds, through
+    /// `entity.combust`; a cancel stops it and a modify changes the seconds.
+    #[test]
+    fn burning_zombie_ignites_through_the_hook() {
+        let mut seen = [false; 2];
+        for seed in 0..40 {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            let effective = {
+                let cx = MobCtx {
+                    world: &mut world,
+                    players: &mut NoPlayers,
+                    id: a,
+                };
+                cx.difficulty().effective_difficulty()
+            };
+            assert!(effective > 1.0);
+            world
+                .context()
+                .entities
+                .get_mut(a)
+                .unwrap()
+                .base
+                .remaining_fire_ticks = 100;
+            world.seed_randoms(seed, 0, 0);
+            let hooks = Arc::new(RecordingHooks::new());
+            world.context().hooks = hooks.clone();
+            hooks.allow(HookId::EntityCombust);
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            // The roll comes after the hit's own draws (the victim's voice pitch): a twin
+            // world whose attacker does not burn shows the random's state it meets.
+            let burns = {
+                let (mut twin, a, v) = arena("minecraft:zombie", "minecraft:cow");
+                twin.seed_randoms(seed, 0, 0);
+                assert!(hit(&mut twin, a, EntityRef::Stored(v)));
+                twin.context().entity_random.next_float() < effective * 0.3
+            };
+            let fire = world
+                .context()
+                .entities
+                .get(v)
+                .unwrap()
+                .base
+                .remaining_fire_ticks;
+            #[allow(clippy::cast_possible_truncation)]
+            let expected = 20 * 2 * (effective as i32);
+            assert_eq!(fire, if burns { expected } else { 0 }, "seed {seed}");
+            assert_eq!(
+                hooks.calls_of(HookId::EntityCombust).len(),
+                usize::from(burns)
+            );
+            seen[usize::from(burns)] = true;
+        }
+        assert_eq!(seen, [true, true]);
+
+        // A cancel sets no fire.
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+        world
+            .context()
+            .entities
+            .get_mut(a)
+            .unwrap()
+            .base
+            .remaining_fire_ticks = 100;
+        world.context().entity_random = JavaRandom::new(0);
+        let hooks = Arc::new(RecordingHooks::new());
+        world.context().hooks = hooks.clone();
+        hooks.answer(HookId::EntityCombust, Answer::Cancel);
+        // Seed 0 draws a value below the chance in some seeds only; force it with a loop.
+        for seed in 0..40 {
+            world.seed_randoms(seed, 0, 0);
+            world
+                .context()
+                .entities
+                .get_mut(v)
+                .unwrap()
+                .base
+                .invulnerable_time = 0;
+            mob_mut(&mut world, v).living.health = 10.0;
+            hit(&mut world, a, EntityRef::Stored(v));
+        }
+        assert_eq!(
+            world
+                .context()
+                .entities
+                .get(v)
+                .unwrap()
+                .base
+                .remaining_fire_ticks,
+            0
+        );
+        assert!(!hooks.calls_of(HookId::EntityCombust).is_empty());
+    }
+
+    /// A zombie with an item in hand never ignites its victim.
+    #[test]
+    fn armed_zombie_does_not_ignite() {
+        for seed in 0..20 {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            world
+                .context()
+                .entities
+                .get_mut(a)
+                .unwrap()
+                .base
+                .remaining_fire_ticks = 100;
+            armed(
+                &mut world,
+                a,
+                ItemStack::of(ItemId::from_name("minecraft:iron_shovel").unwrap(), 1),
+            );
+            world.seed_randoms(seed, 0, 0);
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            assert_eq!(
+                world
+                    .context()
+                    .entities
+                    .get(v)
+                    .unwrap()
+                    .base
+                    .remaining_fire_ticks,
+                0
+            );
+        }
+    }
+
+    /// A mob hitting a player goes through the port: the player loses the damage.
+    #[test]
+    fn mob_hits_a_player_through_the_port() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        world.add_player(PlayerFacts::standing(1, VICTIM_AT));
+        let zombie = world.add_mob("minecraft:zombie", ATTACKER_AT);
+        let mut players = std::mem::take(world.memory_players_mut());
+        let hurt = {
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: zombie,
+            };
+            do_hurt_target(&mut cx, EntityRef::Player(1))
+        };
+        *world.memory_players_mut() = players;
+        assert!(hurt);
+        assert!(world.living(1).unwrap().health < 20.0);
+    }
+}

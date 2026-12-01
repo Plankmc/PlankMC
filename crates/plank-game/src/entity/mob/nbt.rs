@@ -1,0 +1,270 @@
+//! The mob disk codec (M11a design §5 MB, research M2.1): vanilla's key order with Paper's
+//! keys kept, the `AgeableMob`, `Animal` and species keys, and `Brain` through the brain
+//! codec.
+//!
+//! After the common keys: `LivingEntity` (`Health`, `HurtTime`, `DeathTime`,
+//! `AbsorptionAmount`, the impulse context, `attributes`, `active_effects` when any,
+//! `FallFlying`, `Brain` always, `last_hurt_by_player` with its memory time, `equipment` when
+//! any), `Mob` (`CanPickUpLoot`, `PersistenceRequired`, `drop_chances` unless default,
+//! `leash`, `home_radius` and `home_pos`, `LeftHanded`, `DeathLootTable` and
+//! `DeathLootTableSeed` when set, `NoAI` when true, Paper's `Bukkit.Aware`), `AgeableMob`
+//! (`Age`, `ForcedAge`, `AgeLocked`), `Animal` (`InLove`, `LoveCause`), then the species keys
+//! ([`super::species`]). Other keys (Paper's `Paper.FrictionState` and
+//! `Paper.DespawnInPeacefulOverride`, `sleeping_pos`, `last_hurt_by_mob`, ...) stay unknown
+//! keys of the base and are written back unchanged.
+//!
+//! Only the six reference species decode into records; every other mob type stays a static
+//! entity, as before M11a.
+
+use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
+
+use super::Mob;
+use super::equipment::{DropChances, Equipment};
+use super::species::{SPECIES_KEYS, Species};
+use crate::attribute::{AttributeModifier, Operation};
+use crate::entity::item::uuid_tag;
+use crate::entity::{Entity, EntityBase, EntityKind};
+use crate::living::effects::Effects;
+use crate::living::impulse::ImpulseContext;
+use crate::util::java_random::JavaRandom;
+
+/// The `LivingEntity`, `Mob`, `AgeableMob` and `Animal` keys the codec owns.
+const MOB_KEYS: &[&str] = &[
+    "Health",
+    "HurtTime",
+    "DeathTime",
+    "AbsorptionAmount",
+    "current_impulse_context_reset_grace_time",
+    "current_explosion_impact_pos",
+    "attributes",
+    "active_effects",
+    "FallFlying",
+    "Brain",
+    "last_hurt_by_player",
+    "last_hurt_by_player_memory_time",
+    "equipment",
+    "CanPickUpLoot",
+    "PersistenceRequired",
+    "drop_chances",
+    "leash",
+    "home_radius",
+    "home_pos",
+    "LeftHanded",
+    "DeathLootTable",
+    "DeathLootTableSeed",
+    "NoAI",
+    "Bukkit.Aware",
+    "Age",
+    "ForcedAge",
+    "AgeLocked",
+    "InLove",
+    "LoveCause",
+];
+
+/// Decodes the stored mob `stored` of type `name` (`type_id`) into a record, `None` when it
+/// is not a simulated mob (it then stays a static entity, as before M11a) or has no valid
+/// `Pos`. The constructor's draws come from `e` first (design D5: they happen even though the
+/// keys replace what they drew; a compound without `UUID` or `Rotation` keeps the drawn
+/// ones). Its id is 0: the caller assigns one.
+pub fn decode(
+    stored: &Compound,
+    name: &str,
+    type_id: i32,
+    e: &mut JavaRandom,
+) -> Option<Box<Entity>> {
+    let _ = name;
+    if matches!(Species::for_type(type_id), Species::Generic) {
+        return None;
+    }
+    let owned: Vec<&str> = MOB_KEYS.iter().chain(SPECIES_KEYS).copied().collect();
+    let mut base = crate::entity::nbt::decode_common(stored, type_id, &owned)?;
+    let mut entity = super::spawn::construct(0, type_id, base.pos, e);
+    if !stored.contains_key("UUID") {
+        base.uuid = entity.base.uuid;
+    }
+    if !stored.contains_key("Rotation") {
+        base.yaw = entity.base.yaw;
+    }
+    base.width = entity.base.width;
+    base.height = entity.base.height;
+    entity.base = base;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        load(mob, stored, type_id, e);
+    }
+    super::spawn::sync_data(&mut entity);
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    if mob.is_baby() {
+        let (width, height, _) = super::dimensions(type_id, &mob.species, true);
+        entity.base.width = width;
+        entity.base.height = height;
+    }
+    Some(Box::new(entity))
+}
+
+/// `readAdditionalSaveData` of the living, mob, ageable, animal and species keys. A `Brain`
+/// key rebuilds the brain from scratch (new behaviors, new sensor delays drawn from `e`, design
+/// D5 and research A6.1) before its memories are restored.
+fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
+    let living = &mut mob.living;
+    living.absorption = stored
+        .float("AbsorptionAmount")
+        .filter(|a| !a.is_nan())
+        .unwrap_or(0.0)
+        .max(0.0);
+    living.attributes.load(stored);
+    living.effects = Effects::from_nbt(stored);
+    let max = living.max_health();
+    let health = stored.float("Health").unwrap_or(max);
+    living.health = if health.is_nan() {
+        max
+    } else {
+        health.clamp(0.0, max)
+    };
+    living.hurt_time = i32::from(stored.short("HurtTime").unwrap_or(0));
+    living.death_time = i32::from(stored.short("DeathTime").unwrap_or(0));
+    living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
+    living.impulse = ImpulseContext::from_nbt(stored);
+    if let (Some(brain), Some(ai)) = (stored.compound("Brain"), mob.ai.as_deref_mut())
+        && ai.brain.is_some()
+    {
+        let mut fresh = crate::entity::ai::MobAi::default();
+        super::kinds::register_goals(&mob.species, &mut fresh, type_id);
+        ai.brain = fresh.brain;
+        if let Some(state) = ai.brain.as_deref_mut() {
+            state.delay_sensors(e);
+            crate::entity::ai::brain::nbt::decode(brain, state);
+        }
+    }
+    let state = &mut mob.mob;
+    state.last_hurt_by_player = read_uuid(stored, "last_hurt_by_player").map(|uuid| {
+        (
+            uuid,
+            -1,
+            stored.int("last_hurt_by_player_memory_time").unwrap_or(0),
+        )
+    });
+    state.equipment = Equipment::from_nbt(stored);
+    state.last_sent_equipment = Equipment::default();
+    state.can_pick_up_loot = stored.boolean("CanPickUpLoot").unwrap_or(false);
+    state.persistence_required = stored.boolean("PersistenceRequired").unwrap_or(false);
+    state.drop_chances = DropChances::from_nbt(stored);
+    state.leash = stored.get("leash").cloned();
+    let radius = stored.int("home_radius").unwrap_or(-1);
+    state.home = (radius >= 0).then(|| {
+        let pos = match stored.int_array("home_pos") {
+            Some([x, y, z]) => BlockPos::new(*x, *y, *z),
+            _ => BlockPos::new(0, 0, 0),
+        };
+        (pos, radius)
+    });
+    state.left_handed = stored.boolean("LeftHanded").unwrap_or(false);
+    state.death_loot_table = stored.string("DeathLootTable").map(|table| {
+        (
+            table.to_owned(),
+            stored.long("DeathLootTableSeed").unwrap_or(0),
+        )
+    });
+    state.no_ai = stored.boolean("NoAI").unwrap_or(false);
+    state.aware = stored.boolean("Bukkit.Aware").unwrap_or(true);
+    if let Some(ageable) = &mut state.ageable {
+        ageable.age = stored.int("Age").unwrap_or(0);
+        ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
+        ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
+        ageable.in_love = stored.int("InLove").unwrap_or(0);
+        ageable.love_cause = read_uuid(stored, "LoveCause");
+    }
+    mob.species.load(stored);
+    // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
+    // up and removes the baby bonus before adding it back for a baby: an adult's speed instance
+    // exists too, so its pairing sends it.
+    if let Some(baby) = mob.species.zombie().map(|zombie| zombie.baby) {
+        let attributes = &mut mob.living.attributes;
+        attributes.remove_modifier("minecraft:movement_speed", "minecraft:baby");
+        if baby {
+            attributes.add_modifier(
+                "minecraft:movement_speed",
+                AttributeModifier::new("minecraft:baby", 0.5, Operation::AddMultipliedBase),
+                false,
+            );
+        }
+    }
+}
+
+/// Writes the mob's keys (`addAdditionalSaveData`) after the common keys of `base`.
+pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
+    let _ = base;
+    let living = &mob.living;
+    out.insert("Health", Tag::Float(living.health));
+    out.insert("HurtTime", Tag::Short(short(living.hurt_time)));
+    out.insert("DeathTime", Tag::Short(short(living.death_time)));
+    out.insert("AbsorptionAmount", Tag::Float(living.absorption));
+    living.impulse.write_nbt(out);
+    living.attributes.write_nbt(out);
+    living.effects.write_nbt(out);
+    out.insert("FallFlying", living.fall_flying);
+    let mut brain =
+        crate::entity::ai::brain::nbt::encode(mob.ai.as_deref().and_then(|ai| ai.brain.as_deref()));
+    if !brain.contains_key("memories") {
+        brain.insert("memories", Compound::new());
+    }
+    out.insert("Brain", brain);
+    let state = &mob.mob;
+    if let Some((uuid, _, memory)) = state.last_hurt_by_player
+        && uuid != 0
+    {
+        out.insert("last_hurt_by_player", uuid_tag(uuid));
+        out.insert("last_hurt_by_player_memory_time", memory);
+    }
+    state.equipment.write_nbt(out);
+    out.insert("CanPickUpLoot", state.can_pick_up_loot);
+    out.insert("PersistenceRequired", state.persistence_required);
+    state.drop_chances.write_nbt(out);
+    if let Some(leash) = &state.leash {
+        out.insert("leash", leash.clone());
+    }
+    if let Some((pos, radius)) = state.home {
+        out.insert("home_radius", radius);
+        out.insert("home_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+    }
+    out.insert("LeftHanded", state.left_handed);
+    if let Some((table, seed)) = &state.death_loot_table {
+        out.insert("DeathLootTable", table.as_str());
+        if *seed != 0 {
+            out.insert("DeathLootTableSeed", *seed);
+        }
+    }
+    if state.no_ai {
+        out.insert("NoAI", true);
+    }
+    out.insert("Bukkit.Aware", state.aware);
+    if let Some(ageable) = &state.ageable {
+        out.insert("Age", ageable.age);
+        out.insert("ForcedAge", ageable.forced_age);
+        out.insert("AgeLocked", ageable.age_locked);
+        out.insert("InLove", ageable.in_love);
+        if let Some(cause) = ageable.love_cause {
+            out.insert("LoveCause", uuid_tag(cause));
+        }
+    }
+    mob.species.save(out);
+}
+
+/// A counter saved as a short, as vanilla narrows it.
+fn short(value: i32) -> i16 {
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (short) cast")]
+    let narrowed = value as i16;
+    narrowed
+}
+
+/// A UUID stored as an int array of four.
+fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
+    match stored.int_array(key)? {
+        parts @ [_, _, _, _] => Some(parts.iter().fold(0u128, |acc, part| {
+            (acc << 32) | u128::from(part.cast_unsigned())
+        })),
+        _ => None,
+    }
+}

@@ -24,9 +24,14 @@
 //! no block light ([`super::light`]); [`MemoryWorld::light_all`] lights every chunk with M8's
 //! engine, and the setters write single levels. The environment, the biome of new chunks and
 //! the sea level are set by the test too.
+//!
+//! M11a (design §2): [`MemoryWorld::add_mob`] creates and adds a mob, and
+//! [`MemoryWorld::seed_randoms`] seeds the level's three randoms.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
@@ -53,9 +58,9 @@ use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState, SourceEntit
 #[derive(Debug)]
 pub struct MemoryWorld {
     dimension: &'static DimensionType,
-    chunks: HashMap<ChunkPos, Chunk>,
-    unloaded: HashSet<ChunkPos>,
-    not_ticking: HashSet<ChunkPos>,
+    chunks: FxHashMap<ChunkPos, Chunk>,
+    unloaded: FxHashSet<ChunkPos>,
+    not_ticking: FxHashSet<ChunkPos>,
     changed: Vec<BlockPos>,
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
@@ -87,9 +92,9 @@ impl MemoryWorld {
         Self {
             dimension: dimension_type("minecraft:overworld")
                 .unwrap_or_else(|| panic!("generated data has no overworld")),
-            chunks: HashMap::new(),
-            unloaded: HashSet::new(),
-            not_ticking: HashSet::new(),
+            chunks: FxHashMap::default(),
+            unloaded: FxHashSet::default(),
+            not_ticking: FxHashSet::default(),
             changed: Vec::new(),
             obstacles: Vec::new(),
             viewers: Vec::new(),
@@ -218,6 +223,24 @@ impl MemoryWorld {
         self.ports
             .get_mut(id)
             .map_or_else(Vec::new, |player| player.events.take())
+    }
+
+    /// Creates a mob of type `type_name` (e.g. `minecraft:zombie`) at `pos` with its
+    /// constructor (M11a design §2: `mob::spawn::create`) and adds it
+    /// (`add_fresh_entity`); returns its entity id. Panics on an unknown type.
+    pub fn add_mob(&mut self, type_name: &str, pos: Vec3) -> i32 {
+        let type_id = crate::entity::types::type_id(type_name)
+            .unwrap_or_else(|| panic!("unknown entity type {type_name}"));
+        let entity = crate::entity::mob::spawn::create(self, type_id, pos);
+        crate::entity::add_fresh_entity(self, entity)
+    }
+
+    /// Seeds the level's three randoms (M11a design D5): the entity random `E`, the level
+    /// random `L` and the brains' shuffle random `G`.
+    pub fn seed_randoms(&mut self, entity: i64, level: i64, shuffle: i64) {
+        self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
+        self.context.random = crate::loot::random::LegacyRandom::new(level);
+        self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
     }
 
     /// The players of the port (M10b B9).
@@ -760,7 +783,7 @@ impl LivingCtx for MemoryLivingCtx<'_> {
 /// The created chunks as the light engine's working set: the chunk being lit and the chunks
 /// lit before it.
 struct LitSource<'a> {
-    chunks: &'a mut HashMap<ChunkPos, Chunk>,
+    chunks: &'a mut FxHashMap<ChunkPos, Chunk>,
     lit: HashSet<ChunkPos>,
     current: Option<ChunkPos>,
 }
@@ -816,6 +839,15 @@ impl BlockWorld for MemoryWorld {
         self.chunks
             .get(&pos.chunk())
             .map_or(0, |c| c.block(local(pos.x), pos.y, local(pos.z)))
+    }
+
+    fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
+        super::for_each_chunk_state(
+            min,
+            max,
+            |chunk| (!self.unloaded.contains(&chunk)).then(|| self.chunks.get(&chunk)),
+            visit,
+        );
     }
 
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {

@@ -151,6 +151,31 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
     let (x0, x1) = (floor(area[0]), ceil(area[3]));
     let (y0, y1) = (floor(area[1]), ceil(area[4]));
     let (z0, z1) = (floor(area[2]), ceil(area[5]));
+    // A first pass over the chunks (cheap reads, any order): a box in no fluid of the kind,
+    // the usual case, ends here; otherwise the exact X, Y, Z walk below sums the flows.
+    if x0 < x1 && y0 < y1 && z0 < z1 {
+        let expected = i64::from(x1 - x0) * i64::from(y1 - y0) * i64::from(z1 - z0);
+        let mut visited = 0_i64;
+        let mut any = false;
+        world.for_each_state(
+            BlockPos::new(x0, y0, z0),
+            BlockPos::new(x1 - 1, y1 - 1, z1 - 1),
+            &mut |_, state| {
+                visited += 1;
+                if !any {
+                    let fluid = fluid_state(state);
+                    any = if water {
+                        fluid.is_water()
+                    } else {
+                        fluid.is_lava()
+                    };
+                }
+            },
+        );
+        if visited == expected && !any {
+            return None;
+        }
+    }
     let mut height = 0.0_f64;
     let mut touching = false;
     let mut flow = Vec3::ZERO;

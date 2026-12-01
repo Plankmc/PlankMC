@@ -157,6 +157,10 @@ public class Holder {
     let dir = tempfile::tempdir().unwrap();
     let world = dir.path().join("world");
     fs::create_dir_all(&world).unwrap();
+    // The lock file exists before Java opens it, owned by this user: created by the container
+    // it would belong to the container's root, and where the tests run as another user
+    // Plank's read-write open would fail with EACCES instead of meeting the lock.
+    fs::write(world.join("session.lock"), b"").unwrap();
     fs::write(dir.path().join("Holder.java"), HOLDER).unwrap();
     let mount_world = format!("{}:/world", world.display());
     let mount_src = format!("{}:/src", dir.path().display());
@@ -190,11 +194,10 @@ public class Holder {
     });
     // The first start may pull the image and compile the source.
     let said = rx.recv_timeout(Duration::from_secs(240));
-    let refused = matches!(said.as_ref().map(|line| line.trim()), Ok("HOLDING"))
-        && matches!(
-            SessionLock::acquire(&world),
-            Err(LockError::AlreadyLocked(_))
-        );
+    let holding = matches!(said.as_ref().map(|line| line.trim()), Ok("HOLDING"));
+    let acquired = holding.then(|| SessionLock::acquire(&world));
+    let refused = matches!(acquired, Some(Err(LockError::AlreadyLocked(_))));
+    let acquired = format!("{acquired:?}");
     // Killing the `docker run` client leaves the container (and its lock) alive: remove it.
     let _ = Command::new("docker")
         .args(["rm", "-f"])
@@ -203,7 +206,7 @@ public class Holder {
     holder.wait().ok();
     assert!(
         refused,
-        "Plank acquired a lock Java was holding (Java said {said:?})"
+        "Plank was not refused the lock Java was holding (Java said {said:?}, Plank's acquire gave {acquired})"
     );
 
     // Plank holds the lock: Java's tryLock must return null.

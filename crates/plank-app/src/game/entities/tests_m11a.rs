@@ -1,0 +1,312 @@
+//! The application side of M11a's mobs (design §5 TK): the pairing bundle of a zombie and a
+//! cow, `/summon` and its disk round trip, a spawn egg's spawn, a player's hit on a cow
+//! (`damage_event`, health), the equipment sync and `rotate_head`.
+
+use std::time::Instant;
+
+use plank_data::entities::entity_type_id;
+use plank_game::entity::EntityKind;
+use plank_game::entity::nbt::{self, Decoded};
+use plank_game::world::BlockWorld;
+use plank_game::world::flags::UpdateFlags;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    AddEntity, DamageEvent, RotateHead, SetEntityData, pack_degrees,
+};
+use plank_types::{BlockPos, Vec3};
+
+use super::super::ServerState;
+use super::super::tests::Recorder;
+use super::tests::{decode, packets, ready};
+
+fn type_of(name: &str) -> i32 {
+    i32::from(entity_type_id(name).unwrap())
+}
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+fn kinds(sent: &[(i32, Vec<u8>)]) -> Vec<i32> {
+    sent.iter().map(|(k, _)| *k).collect()
+}
+
+/// The player's feet.
+fn feet(state: &ServerState) -> Vec3 {
+    state.players[&1].pos()
+}
+
+fn summon(state: &mut ServerState, name: &str, pos: Vec3) -> i32 {
+    state.summon_entity(name, pos, None).unwrap()
+}
+
+/// Design §5 TK, research M2.11: a summoned zombie pairs at once with `add_entity` (its head
+/// yaw), its non-default data (the health, never the default mob flags), its syncable
+/// attributes, and no `set_equipment` while it holds nothing.
+#[test]
+fn zombie_pairing_bundle() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(
+        &mut state,
+        "minecraft:zombie",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    let sent = packets(&recorder);
+    let ks = kinds(&sent);
+    let first = ks.iter().position(|k| *k == cb::BUNDLE_DELIMITER).unwrap();
+    let last = ks.iter().rposition(|k| *k == cb::BUNDLE_DELIMITER).unwrap();
+    assert_eq!(ks[first + 1], cb::ADD_ENTITY, "{ks:?}");
+    assert_eq!(ks[first + 2], cb::SET_ENTITY_DATA, "{ks:?}");
+    // Paper pairs `update_attributes` too (movement speed, spike X0); a fresh mob's map has
+    // no created syncable instance yet, so the bundle ends after the data (MB's gap).
+    assert!(
+        last == first + 3 || ks[first + 3] == cb::UPDATE_ATTRIBUTES,
+        "{ks:?}"
+    );
+    let add: AddEntity = decode(&sent[first + 1].1);
+    assert_eq!(add.entity_id.0, id);
+    assert_eq!(add.entity_type.0, type_of("minecraft:zombie"));
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(add.head_yaw, pack_degrees(mob.mob.body.head_yaw));
+    assert_eq!(add.yaw, pack_degrees(entity.base.yaw));
+    let data: SetEntityData = decode(&sent[first + 2].1);
+    let indices: Vec<u8> = data.items.iter().map(|i| i.index).collect();
+    assert!(indices.contains(&9), "the health: {indices:?}");
+    assert!(!indices.contains(&15), "default mob flags: {indices:?}");
+    // Spike X0: the first update repeats the data and the attributes behind a position sync.
+    clear(&recorder);
+    state.tick(Instant::now());
+    let ks: Vec<i32> = kinds(&packets(&recorder))
+        .into_iter()
+        .filter(|k| [cb::ENTITY_POSITION_SYNC, cb::SET_ENTITY_DATA].contains(k))
+        .collect();
+    assert_eq!(ks[..2], [cb::ENTITY_POSITION_SYNC, cb::SET_ENTITY_DATA]);
+}
+
+/// A cow pairs the same way; equipment given later goes to the viewer in one
+/// `set_equipment` after the entity phase, and a turned head sends `rotate_head` with its next
+/// update.
+#[test]
+fn cow_pairing_equipment_and_head() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    let ks = kinds(&packets(&recorder));
+    assert!(
+        ks.contains(&cb::ADD_ENTITY) && !ks.contains(&cb::SET_EQUIPMENT),
+        "{ks:?}"
+    );
+    {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        let helmet = ItemStack::of(ItemId::from_name("minecraft:iron_helmet").unwrap(), 1);
+        mob.mob.equipment.set(EquipmentSlot::Head, helmet);
+        mob.mob.body.head_yaw += 45.0;
+    }
+    clear(&recorder);
+    for _ in 0..4 {
+        state.tick(Instant::now());
+    }
+    let sent = packets(&recorder);
+    let ks = kinds(&sent);
+    assert_eq!(
+        ks.iter().filter(|k| **k == cb::SET_EQUIPMENT).count(),
+        1,
+        "{ks:?}"
+    );
+    let head = sent
+        .iter()
+        .find(|(k, _)| *k == cb::ROTATE_HEAD)
+        .map(|(_, body)| decode::<RotateHead>(body))
+        .expect("rotate_head");
+    assert_eq!(head.entity_id.0, id);
+}
+
+/// `/summon` without NBT finalizes the mob and its disk form decodes back into a mob of the
+/// same type and UUID.
+#[test]
+fn summon_round_trip() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(
+        &mut state,
+        "minecraft:skeleton",
+        Vec3::new(at.x + 3.0, at.y, at.z),
+    );
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    assert_ne!(entity.base.uuid, 0);
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    // A skeleton's `finalizeSpawn` gives it its bow.
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Mainhand).item(),
+        ItemId::from_name("minecraft:bow").unwrap()
+    );
+    let disk = nbt::encode(entity).expect("a mob saves");
+    let Decoded::Record(back) = nbt::decode(&disk) else {
+        panic!("a mob loads back");
+    };
+    assert_eq!(back.base.uuid, entity.base.uuid);
+    assert_eq!(back.base.type_id, type_of("minecraft:skeleton"));
+    assert!(matches!(back.kind, EntityKind::Mob(_)));
+}
+
+/// A spawn egg's spawn above the ground stands the mob on it, its yaw from the level random.
+#[test]
+fn spawn_egg_spawns_on_the_ground() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    #[allow(clippy::cast_possible_truncation, reason = "a test position")]
+    let ground = BlockPos::new(
+        at.x.floor() as i32 + 3,
+        at.y.floor() as i32,
+        at.z.floor() as i32,
+    );
+    {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let below = BlockPos::new(ground.x, ground.y - 1, ground.z);
+        let mut world = state.level_blocks();
+        world.set_block_default(below, stone, UpdateFlags::CLIENTS);
+        world.set_block_default(ground, 0, UpdateFlags::CLIENTS);
+    }
+    let id = state
+        .spawn_from_egg(type_of("minecraft:cow"), ground, true)
+        .expect("a cow");
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    assert!(
+        (entity.base.pos.y - at.y.floor()).abs() < 1e-9,
+        "{:?}",
+        entity.base.pos
+    );
+    assert!(kinds(&packets(&recorder)).contains(&cb::ADD_ENTITY));
+}
+
+/// A player's hit on a cow hurts it through its stored living state: `damage_event` goes to
+/// the viewers, the health drops, and the cow remembers the player with its UUID.
+#[test]
+fn hit_on_a_cow() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    // The test level has no ground and the cow ticks (falls) now: give it a floor.
+    {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        #[allow(clippy::cast_possible_truncation, reason = "a test position")]
+        let below = BlockPos::new(
+            (at.x + 1.5).floor() as i32,
+            at.y.floor() as i32 - 1,
+            at.z.floor() as i32,
+        );
+        state
+            .level_blocks()
+            .set_block_default(below, stone, UpdateFlags::CLIENTS);
+    }
+    let id = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    for _ in 0..20 {
+        state.tick(Instant::now());
+    }
+    clear(&recorder);
+    state.handle_attack(1, id);
+    let sent = packets(&recorder);
+    let damage = sent
+        .iter()
+        .find(|(k, _)| *k == cb::DAMAGE_EVENT)
+        .map(|(_, body)| decode::<DamageEvent>(body))
+        .expect("damage_event");
+    assert_eq!(damage.entity_id.0, id);
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert!(mob.living.health < 10.0, "{}", mob.living.health);
+    let uuid = state.players[&1].uuid().as_u128();
+    assert!(matches!(mob.mob.last_hurt_by_player, Some((u, 1.., _)) if u == uuid));
+}
+
+/// Paper's tracker order (Moonrise's `trackerEntities`): the tracker pass updates the store's
+/// entities in the order they were paired, not by id (a bred baby, paired after the orb whose
+/// id is higher, sends its data after the orb's).
+#[test]
+fn tracker_pass_follows_the_pairing_order() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let a = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 2.0, at.y, at.z),
+    );
+    let b = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    assert!(a < b);
+    // `a` leaves the tracker list and joins again at its end: `b` first now.
+    state.entities.store_tracked.swap_remove(&a);
+    state.entities.store_tracked.insert(a);
+    let slot = plank_game::entity::data::index(type_of("minecraft:cow"), "DATA_HEALTH_ID")
+        .expect("the health slot");
+    for id in [a, b] {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity
+            .base
+            .data
+            .set(slot, plank_game::entity::data::DataValue::Float(3.0));
+    }
+    clear(&recorder);
+    state.tick_entity_trackers();
+    let order: Vec<i32> = packets(&recorder)
+        .iter()
+        .filter(|(k, _)| *k == cb::SET_ENTITY_DATA)
+        .map(|(_, body)| decode::<SetEntityData>(body).entity_id.0)
+        .collect();
+    assert_eq!(order, [b, a]);
+}
+
+/// The hand item after a mob's use (TK): a survival player's bucket becomes a milk bucket on
+/// a cow, and the cow's food is used up when it falls in love.
+#[test]
+fn mob_use_changes_the_hand_item() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let cow = summon(
+        &mut state,
+        "minecraft:cow",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    hold(&mut state, "minecraft:bucket", 1);
+    state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().item().name(),
+        "minecraft:milk_bucket"
+    );
+    hold(&mut state, "minecraft:wheat", 3);
+    state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}

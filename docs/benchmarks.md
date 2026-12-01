@@ -335,3 +335,90 @@ every stage after `rm -rf target/debug`:
   waits in configuration until the chunks around the spawn exist, as vanilla's
   `PrepareSpawnTask` does (see [known differences](known-differences.md), "Spawn chunks before
   a join").
+
+## 2026-11-29 — M11a mobs (`plank-game/examples/mobs_bench.rs`)
+
+- Machine: a Linux QA node (6 cores), shared with other builds; rustc 1.100.0.
+- Command: `cargo run --release -p plank-game --example mobs_bench` (release: `lto = "thin"`).
+  One thread. Each scenario: a fresh `MemoryWorld` (200 × 200 stone floor, about 4 % of the
+  columns two-block pillars), 25 creative players on a 40-block grid so that every mob stays
+  active and within 32 blocks of a player (the worst case: no inactive ticks), seeded randoms;
+  100 warm-up ticks, then 400 timed whole ticks of `MemoryWorld::step`.
+- Wanderers cycle through the six species (cow, chicken, zombie, skeleton, husk, armadillo) and
+  run their own goals and brains. Pathers are 200 extra zombies sent to a random point 12 to 24
+  blocks away whenever their navigation is done (536 searches in 400 ticks, 1 failed); the
+  searches run inside the timed tick.
+
+Before and after the M11a performance pass (same node, same command; the node was shared with
+other jobs during the second run, load average about 3 on 6 cores):
+
+| Scenario | Mean | Median | p90 | Max |
+|---|---|---|---|---|
+| `empty`, before | 0.19 ms | 0.17 ms | 0.19 ms | 3.3 ms |
+| `wander_2000`, before | 127.1 ms | 131.7 ms | 160.0 ms | 197.9 ms |
+| `wander_2000_path_200`, before | 153.0 ms | 153.8 ms | 188.3 ms | 214.5 ms |
+| `empty`, after | 0.06 ms | 0.06 ms | 0.08 ms | 0.12 ms |
+| `wander_2000`, after | 29.6 ms | 29.1 ms | 33.8 ms | 38.4 ms |
+| `wander_2000_path_200`, after | 34.0 ms | 33.3 ms | 38.7 ms | 44.8 ms |
+
+The pass changes no behaviour (every trace digest, path golden and suite is unchanged, and so
+are the bench's own counts: 536 searches, 1 failed). What it removed, in order of gain:
+
+- entity lookups: the store keeps boxed records in an Fx hash map (an id set gives the
+  ascending iteration order), the spatial index, the activation range and the memory world
+  use Fx hash maps, and queries visit the index without building candidate lists;
+- string work on hot paths: the mob snapshot formatted its eye height as a string on every
+  call, sound and attribute ids came from linear searches by name, tags from string searches,
+  the player supplier and class tests from name lookups; all are now cached or tables;
+- typed entity scans: store slots keep the type id, and the index counts the entity kinds of
+  each chunk, so a nearest-target or avoid scan skips chunks and records of other types
+  (Moonrise's per-class lists);
+- block reads: a dense state-to-block table, `BlockWorld::for_each_state` (each chunk looked up
+  once per box, the section read directly) for collisions, the supporting block, the fluid
+  scan's first pass and the turtle-egg search, and shift-only bit storage reads;
+- per-tick copies and scans: no base clone per move, a hash set for the tick-list membership
+  test, and Paper's activation range walked per entity with a stop at the first activating
+  player.
+
+**The target (25 ms) is still missed, by about 35 %.** A fully active wandering mob now costs
+about 15 µs per tick. The profile is flat and memory bound: block reads for collisions and the
+supporting block (about 20 %, two scans of 50 to 80 blocks per mob and tick), pushing (about
+10 %: every record near the mob is read for its box), goal scans and sensors, and the living
+rules. The next steps are structural: keeping the entity boxes beside the index (every
+position change would have to notify the store), and a struct-of-arrays layout for the hot
+entity fields (ADR 0003).
+
+## 2026-12-01 — M11a server benchmark (`worldlab bench`, scenario `mobs-2200`)
+
+- Scenario `crates/plank-worldlab/scenarios/bench/mobs.txt`: one noise-terrain world generated and
+  populated once by Paper (2,000 wanderers of the six M11a species, 200 tempted cows and
+  chickens), copied fresh for every run of both servers; 25 scripted bots walking on a 5 × 5
+  grid; view distance 8, simulation distance 6; 120 s warm-up, then 36 samples of vanilla's
+  100-tick MSPT (`/tick query`). Paper 26.3 runs in a throwaway container; Plank is the release
+  `plank` binary (`lto = "thin"`).
+- Machines: a 12-thread laptop and a 6-vCPU virtual server, both Linux. Crossed schedule: each
+  round runs Plank on one machine and Paper on the other at the same time, then swaps; three
+  rounds of each, so every server ran three times on each machine.
+
+First measurements found Plank at about 1 TPS (981 ms on the laptop, 1,396 ms on the server)
+while the in-memory example does the same mob work in about 34 ms. A profile of the server
+under the benchmark showed 82 % of the tick in rebuilding the disk form (NBT) of every stored
+entity: the game loop refreshed it after the entity phase and after each player's living tick,
+26 full encodes of 2,200 records per tick. Mob AI was about 3 % of the tick. Two changes
+removed it without changing behaviour: the refresh is skipped while the entity store's records
+are unchanged (a stamp bumped by every add, mutable borrow and removal), and the map is built
+only when the chunk manager next saves entities (debug builds keep the eager map and assert
+that both agree at every save). One server run: 1,464 ms, then 179 ms, then 70 ms.
+
+After both changes (MSPT in ms, mean of the three runs of each server on each machine):
+
+| Machine | Paper mean | Paper p95 | Plank mean | Plank p95 | Plank / Paper (mean, p95) |
+|---|---|---|---|---|---|
+| 12-thread laptop | 37.1 | 47.7 | 40.2 | 50.0 | 1.08, 1.05 |
+| 6-vCPU server | 75.5 | 94.8 | 75.7 | 95.5 | 1.00, 1.01 |
+
+On the laptop both servers hold 20 TPS; on the server both run at about 12.5 to 13 TPS. Plank
+used 114 to 128 % CPU and about 450 MiB RSS; Paper 159 to 181 % CPU and about 2.5 GiB. Every
+run kept all 2,200 mobs and no bot was corrected. Plank's tick is now mostly the mob tick
+(about half: travel and collisions, goal selection, pathfinding), then entity tracking; the
+next gains are the ones listed for the in-memory benchmark above.

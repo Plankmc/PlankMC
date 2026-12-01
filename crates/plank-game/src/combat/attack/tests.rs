@@ -58,6 +58,7 @@ fn victim() -> TargetSnapshot {
         bounding_box: player_box(Vec3::new(2.5, -60.0, 0.5)),
         living: true,
         attackable: true,
+        facts: None,
     }
 }
 
@@ -147,7 +148,18 @@ fn damage_formula_cases() {
     // D38: static and non-living targets do nothing.
     let mut target = victim();
     target.target = EntityRef::Stored(9);
+    target.living = false;
     assert!(attack(&attacker(), &target, &mut JavaRandom::new(1)).is_empty());
+    // M11a: a living stored target (a mob) is hurt like a player.
+    target.living = true;
+    let effects = attack(&attacker(), &target, &mut JavaRandom::new(1));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        AttackEffect::Hurt {
+            target: EntityRef::Stored(9),
+            ..
+        }
+    )));
     let mut target = victim();
     target.attackable = false;
     assert!(attack(&attacker(), &target, &mut JavaRandom::new(1)).is_empty());
@@ -264,6 +276,26 @@ fn sweep_predicate_and_victims() {
     assert!(sweep::victims(&world, 1, IndexEntry::Player(2), &target_box).is_empty());
 }
 
+/// M11a: a mob inside the inflated box within 3 blocks of the attacker is a sweep victim; one
+/// farther away is spared, like a player.
+#[test]
+fn sweep_reaches_mobs() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(1, Vec3::new(0.5, -60.0, 0.5)));
+    world.add_player(PlayerFacts::standing(2, Vec3::new(2.5, -60.0, 0.5)));
+    let zombie = i32::from(plank_data::entities::entity_type_id("minecraft:zombie").unwrap());
+    let mut random = JavaRandom::new(3);
+    let near =
+        crate::entity::mob::spawn::construct(100, zombie, Vec3::new(2.5, -60.0, 1.9), &mut random);
+    let far =
+        crate::entity::mob::spawn::construct(101, zombie, Vec3::new(3.5, -60.0, -0.9), &mut random);
+    let near = world.context().entities.add(near);
+    let _far = world.context().entities.add(far);
+    let target_box = victim().bounding_box;
+    let found = sweep::victims(&world, 1, IndexEntry::Player(2), &target_box);
+    assert_eq!(found, [IndexEntry::Entity(near)]);
+}
+
 /// S16: a sprinting full-strength hit plays `attack.knockback` before the hurt, knocks back
 /// by an extra 0.5 along the yaw, never sweeps and ends with `attack.strong`.
 #[test]
@@ -370,4 +402,26 @@ fn animate_crit_and_magic() {
     assert_eq!(strength_sound(0.9), sound_id(sounds::WEAK));
     // An axe's weapon component costs 2.
     assert_eq!(weapon_damage(&item("minecraft:diamond_axe")), Some(2));
+}
+
+/// M11a: a mob target's facts reach the damage enchantments: Smite V adds 12.5 against a
+/// zombie and nothing against a cow (or when only the reference is known).
+#[test]
+fn smite_reads_the_mob_target_type() {
+    let mut attacker = attacker();
+    attacker.weapon = tool("minecraft:diamond_sword", &[("smite", 5)]);
+    let against = |type_name: Option<&str>| {
+        let mut target = victim();
+        target.target = EntityRef::Stored(9);
+        target.facts = type_name.map(|name| {
+            let mut facts = crate::enchant::condition::EntityFacts::of_ref(target.target);
+            facts.type_id =
+                crate::entity::types::type_id(name).and_then(|id| u32::try_from(id).ok());
+            facts
+        });
+        hurt_amount(&attack(&attacker, &target, &mut JavaRandom::new(1))).unwrap()
+    };
+    let plain = against(None);
+    assert_eq!(against(Some("minecraft:cow")), plain);
+    assert_eq!(against(Some("minecraft:zombie")), plain + 12.5);
 }

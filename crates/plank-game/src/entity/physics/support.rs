@@ -19,7 +19,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::collide::{Voxels, for_each_block_shape, voxel_intersect};
 use super::shapes::CollisionContext;
-use crate::blocks::families::state::in_tag;
+use crate::blocks::families::state::in_static_tag;
 use crate::world::BlockWorld;
 
 /// `BlockBehaviour.Properties` default friction.
@@ -170,8 +170,8 @@ pub fn on_pos(
             return block;
         }
         let state = world.state(block);
-        let keeps = (offset <= 0.5 && in_tag(state, "minecraft:fences"))
-            || in_tag(state, "minecraft:walls")
+        let keeps = (offset <= 0.5 && in_static_tag(state, "minecraft:fences"))
+            || in_static_tag(state, "minecraft:walls")
             || plank_data::physics::block_of_state(state)
                 .is_some_and(|b| b.class == "FenceGateBlock");
         return if keeps {

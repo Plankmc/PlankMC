@@ -1,0 +1,128 @@
+//! `BreakDoorGoal`.
+
+use std::sync::Arc;
+
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::ai::goal::target::gl_test_support::*;
+use crate::entity::ai::path::path::{Path, PathNode};
+use crate::entity::ai::test_support::Harness;
+use crate::hooks::HookId;
+use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::world::BlockWorld;
+
+const LOWER: BlockPos = BlockPos::new(1, 64, 0);
+const UPPER: BlockPos = BlockPos::new(1, 65, 0);
+
+fn door(name: &str, half: &str) -> u16 {
+    plank_data::blocks::block(&format!("minecraft:{name}"))
+        .and_then(|b| b.state_with(&[("half", half), ("open", "false")]))
+        .expect("door state")
+}
+
+/// A zombie bumping into an oak door one block east, on hard.
+fn setup(name: &str) -> Harness {
+    let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+    h.world.context().environment.difficulty = 3;
+    h.world.put(LOWER, door(name, "lower"));
+    h.world.put(UPPER, door(name, "upper"));
+    let node = PathNode {
+        x: 1,
+        y: 64,
+        z: 0,
+        ..PathNode::default()
+    };
+    h.nav.path = Some(Path::new(vec![node], LOWER, true));
+    h.mob(|mob| mob.base_mut().horizontal_collision = true);
+    h
+}
+
+#[test]
+fn wooden_doors_only() {
+    assert!(is_wooden_door(door("oak_door", "upper")));
+    assert!(is_wooden_door(door("copper_door", "lower")));
+    assert!(!is_wooden_door(door("iron_door", "lower")));
+    assert!(!is_wooden_door(0));
+}
+
+#[test]
+fn can_use_needs_a_collision_a_door_ahead_griefing_and_hard() {
+    let mut h = setup("oak_door");
+    let mut goal = BreakDoorGoal::default();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.door_pos, UPPER);
+    h.world.context().environment.difficulty = 2;
+    assert!(!h.run(|cx| goal.can_use(cx)), "normal difficulty");
+    h.world.context().environment.difficulty = 3;
+    h.world.context().rules.mob_griefing = false;
+    assert!(!h.run(|cx| goal.can_use(cx)), "no griefing");
+    h.world.context().rules.mob_griefing = true;
+    h.mob(|mob| mob.base_mut().horizontal_collision = false);
+    assert!(!h.run(|cx| goal.can_use(cx)), "no collision");
+    let mut h = setup("iron_door");
+    assert!(!h.run(|cx| goal.can_use(cx)), "an iron door");
+}
+
+#[test]
+fn breaks_the_door_after_240_ticks() {
+    let mut h = setup("oak_door");
+    let mut goal = BreakDoorGoal::default();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    seed_e(&mut h, 8);
+    for tick in 1..=240 {
+        assert!(h.run(|cx| goal.can_continue(cx)), "tick {tick}");
+        h.run(|cx| goal.tick(cx));
+    }
+    assert_eq!(h.world.state(UPPER), 0, "the door is gone");
+    let events: Vec<_> = h.world.context().events.drain().collect();
+    let level = |id: i32| {
+        events
+            .iter()
+            .filter(|e| matches!(e, WorldEvent::LevelEvent { event, .. } if *event == id))
+            .count()
+    };
+    let mut reference = crate::util::java_random::JavaRandom::new(8);
+    let knocks = (0..240).filter(|_| reference.next_int(20) == 0).count();
+    assert_eq!(level(1019), knocks);
+    assert_eq!(level(1021), 1);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        WorldEvent::LevelEvent { event: 2001, data, .. } if *data == i32::from(door("oak_door", "upper"))
+    )));
+    // The crack stages 0 to 10.
+    let stages = events
+        .iter()
+        .filter(|e| matches!(e, WorldEvent::BlockDestruction { .. }))
+        .count();
+    assert_eq!(stages, 11);
+    // Vanilla keeps going one more tick (240 is not past the break time).
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    h.run(|cx| goal.tick(cx));
+    assert!(!h.run(|cx| goal.can_continue(cx)), "past the break time");
+    h.run(|cx| goal.stop(cx));
+    assert!(
+        h.world
+            .context()
+            .events
+            .drain()
+            .any(|e| matches!(e, WorldEvent::BlockDestruction { progress: -1, .. }))
+    );
+}
+
+#[test]
+fn a_cancelled_break_restarts_the_goal() {
+    let mut h = setup("oak_door");
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityBreakDoor, Answer::Cancel);
+    h.world.context().hooks = hooks.clone();
+    let mut goal = BreakDoorGoal::default();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    goal.break_time = 239;
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(goal.break_time, 0);
+    assert_ne!(h.world.state(UPPER), 0, "the door stays");
+    assert_eq!(hooks.calls_of(HookId::EntityBreakDoor).len(), 1);
+}

@@ -10,3 +10,33 @@ pub const RECIPE_UNLOCKS_JSON: &str = include_str!("generated/recipe_unlocks.jso
 
 /// Block loot tables and the predicates they reference by id (`loot_blocks.json`).
 pub const LOOT_BLOCKS_JSON: &str = include_str!("generated/loot_blocks.json");
+
+/// Entity loot tables (`loot_table/entities/`, ids `minecraft:entities/...`) and the predicates
+/// they reference by id (`loot_entities.json`), in the shape of [`LOOT_BLOCKS_JSON`].
+pub const LOOT_ENTITIES_JSON: &str = include_str!("generated/loot_entities.json");
+
+#[cfg(test)]
+mod tests {
+    use super::LOOT_ENTITIES_JSON;
+
+    #[test]
+    fn entity_loot_tables_are_well_formed() {
+        let document: serde_json::Value = serde_json::from_str(LOOT_ENTITIES_JSON).unwrap();
+        let tables = document["tables"].as_object().unwrap();
+        assert!(document["predicates"].is_object());
+        for (id, table) in tables {
+            assert!(id.starts_with("minecraft:entities/"), "{id}");
+            assert_eq!(table["type"], "minecraft:entity", "{id}");
+            assert_eq!(table["random_sequence"], id.as_str(), "{id}");
+        }
+        for id in [
+            "minecraft:entities/zombie",
+            "minecraft:entities/skeleton",
+            "minecraft:entities/creeper",
+            "minecraft:entities/cow",
+            "minecraft:entities/sheep/white",
+        ] {
+            assert!(tables.contains_key(id), "{id}");
+        }
+    }
+}

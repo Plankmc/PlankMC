@@ -52,6 +52,7 @@ fn victim() -> TargetSnapshot {
         bounding_box: PlayerFacts::standing(2, Vec3::new(2.5, Y, 0.5)).bounding_box,
         living: true,
         attackable: true,
+        facts: None,
     }
 }
 

@@ -367,6 +367,7 @@ fn save_load_each_kind() {
             EntityKind::Item(_) => "item",
             EntityKind::Projectile(_) => "projectile",
             EntityKind::AreaEffectCloud(_) => "cloud",
+            EntityKind::Mob(_) => "mob",
         })
         .collect();
     assert_eq!(kinds, ["orb", "falling", "tnt", "static"]);
@@ -404,9 +405,10 @@ fn hidden_entity_saved_with_chunk() {
             .iter()
             .any(|(k, _)| *k == cb::REMOVE_ENTITIES)
     );
-    let items = &state.world.chunks.items;
-    assert!(items.encode_chunk(ChunkPos::new(0, 0)).is_empty());
-    let saved = items.encode_chunk(ChunkPos::new(62, 0));
+    let items = &mut state.world.chunks.items;
+    let store = Some(&state.block_changes.context.entities);
+    assert!(items.encode_chunk(ChunkPos::new(0, 0), store).is_empty());
+    let saved = items.encode_chunk(ChunkPos::new(62, 0), store);
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].string("id"), Some("minecraft:falling_block"));
     // Back in a loaded chunk, it is tracked again.
@@ -451,8 +453,9 @@ fn summon_with_nbt_motion() {
         state.summon_entity("minecraft:player", at, None),
         Err(SummonError::Failed)
     );
+    // M11a: the six reference mobs decode into mob records; other mobs are still refused.
     assert_eq!(
-        state.summon_entity("minecraft:zombie", at, None),
+        state.summon_entity("minecraft:pig", at, None),
         Err(SummonError::Failed)
     );
     assert_eq!(

@@ -18,14 +18,16 @@
 //! Visibility changes of existing records (not adds and removals, which the outbox carries)
 //! are kept for the application's trackers ([`EntityStore::take_visibility_changes`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use plank_data::shapes::Aabb;
 use plank_types::{ChunkPos, Vec3};
 
 use super::activation::{ActivationFacts, ActivationState, Activity};
 pub use super::index::Visibility;
-use super::index::{EntityIndex, IndexEntry};
+use super::index::{EntityIndex, IndexEntry, Kind, UNKNOWN_KIND};
 use super::{Entity, RemovalReason};
 
 /// A record's visibility changed (its chunk's level changed, or it moved into a chunk of
@@ -43,9 +45,15 @@ pub struct VisibilityChange {
 /// The store; see the module documentation.
 #[derive(Debug, Default)]
 pub struct EntityStore {
-    entities: BTreeMap<i32, Entity>,
+    /// The records by id, boxed so a lookup touches a small table (M11a performance).
+    entities: FxHashMap<i32, Slot>,
+    /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
+    ids: BTreeSet<i32>,
     /// The tick list, in order (D7).
     tick_list: Vec<i32>,
+    /// The ids in the tick list (its membership test, which the entity phase asks for every
+    /// entity).
+    ticking: FxHashSet<i32>,
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
@@ -57,6 +65,31 @@ pub struct EntityStore {
     /// Paper's activation range for the level (D7, EA): the server tick, set by the
     /// application every tick, and what is kept per entity.
     pub activation: ActivationState,
+    /// The mobs with a navigation (`ServerLevel.navigatingMobs`, M11a design §2), in insertion
+    /// order (vanilla's hash set order is harmless, P7).
+    navigating: Vec<i32>,
+    /// Changes whenever a record may have changed ([`EntityStore::records_stamp`]).
+    stamp: RecordsStamp,
+}
+
+/// A value of [`EntityStore::records_stamp`]: equal stamps mean the same store with no record
+/// added, removed or borrowed mutably in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordsStamp {
+    /// Unique per store (from a process-wide counter).
+    store: u64,
+    /// Bumped by every record mutation.
+    changes: u64,
+}
+
+impl Default for RecordsStamp {
+    fn default() -> Self {
+        static NEXT_STORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            store: NEXT_STORE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            changes: 0,
+        }
+    }
 }
 
 impl EntityStore {
@@ -69,33 +102,85 @@ impl EntityStore {
     /// index and, when its chunk is entity ticking, to the tick list. Returns its id. A record
     /// with the same id is replaced (removed first, so it is appended again).
     pub fn add(&mut self, entity: Entity) -> i32 {
+        self.touch_records();
         let id = entity.id();
         if self.entities.contains_key(&id) {
             self.remove(id, RemovalReason::Discarded);
         }
-        self.index.insert(IndexEntry::Entity(id), entity.base.pos);
-        if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
+        self.index.insert_kind(
+            IndexEntry::Entity(id),
+            entity.base.pos,
+            (entity.base.type_id, false),
+        );
+        if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking)
+            && self.ticking.insert(id)
+        {
             self.tick_list.push(id);
         }
-        self.entities.insert(id, entity);
+        if matches!(entity.kind, super::EntityKind::Mob(_)) {
+            self.add_navigating(id);
+        }
+        self.entities.insert(
+            id,
+            Slot {
+                type_id: entity.base.type_id,
+                entity: Box::new(entity),
+            },
+        );
+        self.ids.insert(id);
         id
+    }
+
+    /// Files the mob `id` as navigating (once).
+    pub fn add_navigating(&mut self, id: i32) {
+        if !self.navigating.contains(&id) {
+            self.navigating.push(id);
+        }
+    }
+
+    /// Takes the mob `id` off the navigating list (in place).
+    pub fn remove_navigating(&mut self, id: i32) {
+        self.navigating.retain(|&other| other != id);
+    }
+
+    /// The navigating mobs, in insertion order.
+    pub fn navigating(&self) -> &[i32] {
+        &self.navigating
+    }
+
+    /// A stamp of the records' state: it changes with every [`EntityStore::add`],
+    /// [`EntityStore::get_mut`] and [`EntityStore::remove`] (conservatively: a mutable borrow
+    /// counts as a change), so a caller can skip recomputing something derived from the
+    /// records while it stays the same.
+    pub fn records_stamp(&self) -> RecordsStamp {
+        self.stamp
+    }
+
+    fn touch_records(&mut self) {
+        self.stamp.changes = self.stamp.changes.wrapping_add(1);
     }
 
     /// The entity with id `id`.
     pub fn get(&self, id: i32) -> Option<&Entity> {
-        self.entities.get(&id)
+        self.entities.get(&id).map(|slot| &*slot.entity)
     }
 
     /// The entity with id `id`, mutable. Call [`EntityStore::moved`] after changing its
     /// position.
     pub fn get_mut(&mut self, id: i32) -> Option<&mut Entity> {
-        self.entities.get_mut(&id)
+        self.touch_records();
+        self.entities.get_mut(&id).map(|slot| &mut *slot.entity)
     }
 
     /// Removes the entity with id `id` for `reason` (`Entity.setRemoved`): out of the index
     /// and the tick list (in place), its removal recorded on the returned record.
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
-        let mut entity = self.entities.remove(&id)?;
+        self.touch_records();
+        let mut entity = *self.entities.remove(&id)?.entity;
+        self.ids.remove(&id);
+        if matches!(entity.kind, super::EntityKind::Mob(_)) {
+            self.remove_navigating(id);
+        }
         entity.base.removal = Some(reason);
         self.index.remove(IndexEntry::Entity(id));
         self.leave_tick_list(id);
@@ -108,9 +193,11 @@ impl EntityStore {
     /// `height`.
     pub fn update_activation(&mut self, height: i32) {
         let players: Vec<Aabb> = self.player_boxes.values().copied().collect();
+        // Any order: each entity's outcome depends on the players only.
         let candidates: Vec<(i32, i32, Aabb)> = self
             .entities
             .values()
+            .map(|slot| &*slot.entity)
             .filter(|e| self.visibility(e.id()).is_some_and(Visibility::is_loaded))
             .map(|e| (e.id(), e.base.type_id, e.bounding_box()))
             .collect();
@@ -122,7 +209,7 @@ impl EntityStore {
     /// `ActivationRange.checkIfActive` for the record `id` (after its `commonTick`); an
     /// unknown id is active.
     pub fn check_activation(&mut self, id: i32) -> Activity {
-        match self.entities.get(&id) {
+        match self.get(id) {
             Some(entity) => self.activation.check(&ActivationFacts::of(&entity.base)),
             None => Activity::Active,
         }
@@ -132,7 +219,7 @@ impl EntityStore {
     /// section's list when the section changed), and its visibility follows its new chunk's
     /// level (D7: moving into a chunk with no loaded slices hides it).
     pub fn moved(&mut self, id: i32) {
-        let Some(entity) = self.entities.get(&id) else {
+        let Some(entity) = self.get(id) else {
             return;
         };
         if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos)
@@ -149,7 +236,7 @@ impl EntityStore {
 
     /// Whether the entity `id` is in the tick list.
     pub fn is_ticking(&self, id: i32) -> bool {
-        self.tick_list.contains(&id)
+        self.ticking.contains(&id)
     }
 
     /// The visibility of the entity `id` (its chunk's level).
@@ -171,7 +258,7 @@ impl EntityStore {
 
     /// Every record, by entity id.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
-        self.entities.values()
+        self.ids.iter().filter_map(|id| self.get(*id))
     }
 
     /// The number of records.
@@ -196,25 +283,67 @@ impl EntityStore {
         aabb: &Aabb,
         mut predicate: impl FnMut(IndexEntry) -> bool,
     ) -> Vec<IndexEntry> {
+        let mut out = Vec::new();
+        self.query_each(aabb, |entry, _| {
+            if predicate(entry) {
+                out.push(entry);
+            }
+        });
+        out
+    }
+
+    /// Visits what [`EntityStore::query`] finds (before any predicate), in the same order, with
+    /// the record of each entity entry (`None` for a player proxy), without collecting.
+    pub fn query_each(&self, aabb: &Aabb, visit: impl FnMut(IndexEntry, Option<&Entity>)) {
+        self.query_each_of(aabb, |_, _| true, visit);
+    }
+
+    /// [`EntityStore::query_each`] limited to the entries whose entity type id (and whether
+    /// they are a player proxy) `of` accepts, tested before the record is read or its box is
+    /// tested (Moonrise's per-class entity lists: a query for one class never touches the
+    /// others). Player proxies have the `minecraft:player` type id.
+    pub fn query_each_of(
+        &self,
+        aabb: &Aabb,
+        of: impl FnMut(i32, bool) -> bool,
+        mut visit: impl FnMut(IndexEntry, Option<&Entity>),
+    ) {
+        let player_type = player_type_id();
+        let of = std::cell::RefCell::new(of);
+        let accepts = |kinds: &[(Kind, u32)]| {
+            let mut of = of.borrow_mut();
+            kinds
+                .iter()
+                .any(|&(kind, _)| kind == UNKNOWN_KIND || of(kind.0, kind.1))
+        };
         self.index
-            .candidates(aabb)
-            .into_iter()
-            .filter(|entry| {
-                let found = match entry {
-                    IndexEntry::Entity(id) => self.entities.get(id).map(Entity::bounding_box),
-                    IndexEntry::Player(id) => self.player_boxes.get(id).copied(),
-                };
-                found.is_some_and(|b| intersects(&b, aabb))
-            })
-            .filter(|entry| predicate(*entry))
-            .collect()
+            .for_each_candidate_in(aabb, accepts, |entry| match entry {
+                IndexEntry::Entity(id) => {
+                    if let Some(slot) = self.entities.get(&id)
+                        && (of.borrow_mut())(slot.type_id, false)
+                        && intersects(&slot.entity.bounding_box(), aabb)
+                    {
+                        visit(entry, Some(&slot.entity));
+                    }
+                }
+                IndexEntry::Player(id) => {
+                    if (of.borrow_mut())(player_type, true)
+                        && self
+                            .player_boxes
+                            .get(&id)
+                            .is_some_and(|b| intersects(b, aabb))
+                    {
+                        visit(entry, None);
+                    }
+                }
+            });
     }
 
     /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
     /// by id, in query order (`getEntities(except, box, predicate)`).
     pub fn entities_in(&self, aabb: &Aabb, mut predicate: impl FnMut(&Entity) -> bool) -> Vec<i32> {
         self.query(aabb, |entry| match entry {
-            IndexEntry::Entity(id) => self.entities.get(&id).is_some_and(&mut predicate),
+            IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
             IndexEntry::Player(_) => false,
         })
         .into_iter()
@@ -232,8 +361,11 @@ impl EntityStore {
 
     /// A player joined (or respawned) with `bounding_box`: their proxy is filed (D6).
     pub fn add_player(&mut self, id: i32, bounding_box: Aabb) {
-        self.index
-            .insert(IndexEntry::Player(id), feet(&bounding_box));
+        self.index.insert_kind(
+            IndexEntry::Player(id),
+            feet(&bounding_box),
+            (player_type_id(), true),
+        );
         self.player_boxes.insert(id, bounding_box);
     }
 
@@ -244,8 +376,11 @@ impl EntityStore {
             .moved(IndexEntry::Player(id), feet(&bounding_box))
             .is_none()
         {
-            self.index
-                .insert(IndexEntry::Player(id), feet(&bounding_box));
+            self.index.insert_kind(
+                IndexEntry::Player(id),
+                feet(&bounding_box),
+                (player_type_id(), true),
+            );
         }
         self.player_boxes.insert(id, bounding_box);
     }
@@ -377,7 +512,7 @@ impl EntityStore {
             return;
         }
         if to == Visibility::Ticking {
-            if !self.tick_list.contains(&id) {
+            if self.ticking.insert(id) {
                 self.tick_list.push(id);
             }
         } else if from == Visibility::Ticking {
@@ -387,10 +522,27 @@ impl EntityStore {
     }
 
     fn leave_tick_list(&mut self, id: i32) {
-        if let Some(i) = self.tick_list.iter().position(|&ticking| ticking == id) {
+        if self.ticking.remove(&id)
+            && let Some(i) = self.tick_list.iter().position(|&ticking| ticking == id)
+        {
             self.tick_list.remove(i);
         }
     }
+}
+
+/// One record of the store, with its entity type id beside the box so type-filtered queries
+/// skip the others without reading them.
+#[derive(Debug)]
+struct Slot {
+    /// `entity.base.type_id` (an entity never changes type; a conversion is a new record).
+    type_id: i32,
+    entity: Box<Entity>,
+}
+
+/// The `minecraft:entity_type` id of players (looked up once).
+pub fn player_type_id() -> i32 {
+    static ID: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| super::types::type_id("minecraft:player").unwrap_or(-1))
 }
 
 /// The bottom centre of a box.

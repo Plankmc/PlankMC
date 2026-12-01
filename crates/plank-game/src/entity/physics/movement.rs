@@ -254,6 +254,8 @@ impl MoveFacts {
             EntityKind::ExperienceOrb(_) => MotionKind::ExperienceOrb,
             EntityKind::FallingBlock(_) => MotionKind::FallingBlock,
             EntityKind::PrimedTnt(_) => MotionKind::PrimedTnt,
+            // M11a: mobs move with the living facts (TR).
+            EntityKind::Mob(_) => return Self::for_living(entity),
             // Projectiles move by their own rules (M10b B2); clouds do not move.
             EntityKind::Static(_) | EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
                 return Self {
@@ -265,6 +267,46 @@ impl MoveFacts {
             }
         };
         Self::for_kind(kind, entity.base.no_gravity)
+    }
+
+    /// The facts of a living stored entity (M11a design §5 TR): `getGravity` (the
+    /// `minecraft:gravity` attribute, 0 with `NoGravity`), `getAirDrag` (0.98 through the
+    /// `minecraft:air_drag_modifier`), `maxUpStep` (the `minecraft:step_height` attribute),
+    /// the full block restitution of a living entity, and no bounce suppression. An entity
+    /// without a living state gets the static facts.
+    pub fn for_living(entity: &Entity) -> Self {
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return Self {
+                gravity: 0.0,
+                below_offset: support::BELOW_OFFSET,
+                falling_block: false,
+                ..Self::for_kind(MotionKind::PrimedTnt, true)
+            };
+        };
+        let attributes = &mob.living.attributes;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's step height is a float"
+        )]
+        let max_up_step = attributes.value("minecraft:step_height") as f32;
+        Self {
+            gravity: if entity.base.no_gravity {
+                0.0
+            } else {
+                attributes.value("minecraft:gravity")
+            },
+            air_drag: crate::living::travel::modified_friction(
+                0.98,
+                attributes.value("minecraft:air_drag_modifier"),
+            ),
+            below_offset: support::BELOW_OFFSET,
+            living: true,
+            max_up_step,
+            suppresses_bounce: false,
+            no_physics: false,
+            falling_block: false,
+            bounciness: 0.0,
+        }
     }
 }
 
@@ -344,7 +386,20 @@ pub fn move_with(
     mut delta: Vec3,
 ) -> MoveOutcome {
     let mut outcome = MoveOutcome::default();
-    let Some(start) = base(world, id).cloned() else {
+    // What the move reads of the base before it (not a clone: the base holds heap data).
+    let Some((start, aabb, context)) = base(world, id).map(|base| {
+        (
+            StartFacts {
+                pos: base.pos,
+                on_ground: base.on_ground,
+                fall_distance: base.fall_distance,
+                width: base.width,
+                height: base.height,
+            },
+            base.bounding_box(),
+            CollisionContext::of_entity(EntityRef::Stored(id), base, facts.falling_block),
+        )
+    }) else {
         return outcome;
     };
     if facts.no_physics {
@@ -381,8 +436,6 @@ pub fn move_with(
         }
     }
 
-    let context = CollisionContext::of_entity(EntityRef::Stored(id), &start, facts.falling_block);
-    let aabb = start.bounding_box();
     let movement = collide_entity(
         world.as_dyn(),
         &aabb,
@@ -422,7 +475,7 @@ pub fn move_with(
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
     let on_ground = below;
-    let moved_box = moved_box(&start, pos);
+    let moved_box = moved_box(start.width, start.height, pos);
     support::check_supporting_block(
         world.as_dyn(),
         &context,
@@ -851,10 +904,19 @@ pub fn move_towards_closest_space(world: &mut dyn BlockWorld, id: i32, at: Vec3)
     }
 }
 
+/// The fields of the base [`move_with`] reads as they were before the move.
+struct StartFacts {
+    pos: Vec3,
+    on_ground: bool,
+    fall_distance: f64,
+    width: f32,
+    height: f32,
+}
+
 /// The box of `base` moved to `pos`.
-fn moved_box(base: &EntityBase, pos: Vec3) -> Aabb {
-    let half = f64::from(base.width) / 2.0;
-    let height = f64::from(base.height);
+fn moved_box(width: f32, height: f32, pos: Vec3) -> Aabb {
+    let half = f64::from(width) / 2.0;
+    let height = f64::from(height);
     [
         pos.x - half,
         pos.y,

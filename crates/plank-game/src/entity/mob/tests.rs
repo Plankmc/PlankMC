@@ -1,0 +1,732 @@
+//! MB's suite (M11a design §5): the mobdata golden digest (`A` lines for every mob type, `S`
+//! lines for the six reference mobs × easy, normal, hard × seeds 0–5 with the `lr`/`mr` draw
+//! fingerprints), the NBT round trip of the six, the constructor draw order, the `entity.spawn`
+//! hook and `hurt_stored` on a cow.
+//!
+//! The digest (design D18) holds one line per golden line, `<key> <first 8 bytes of SHA-256 of
+//! the normalised line>`. Normalising masks `EggLayTime` and `scute_time`: the oracle draws
+//! them in the constructor before it seeds the mob random, so they are not reproducible.
+//! Plank's side also leaves out what vanilla's `saveWithoutId` has no key for (`id`, `UUID`
+//! as the oracle removes it, Paper's `Bukkit.*` and `Paper.*` keys). With
+//! `PLANK_M11_ORACLE_DIR` set to a folder holding `mobdata.txt`, a mismatch prints both full
+//! lines; `PLANK_M11_WRITE_DIGEST=1` with the ignored writer prints and writes the digest from
+//! that text.
+
+use std::f32::consts::TAU;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+use sha2::{Digest, Sha256};
+
+use super::spawn::{self, SpawnGroupData};
+use super::{Mob, living};
+use crate::entity::events::EntityEvent;
+use crate::entity::nbt::{Decoded, decode_with, encode};
+use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
+use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::hooks::{HookId, Observed, SpawnReason};
+use crate::living::damage::DamageSource;
+use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::util::java_random::JavaRandom;
+use crate::util::uuid::insecure_uuid;
+use crate::world::BlockWorld;
+use crate::world::difficulty::DifficultyInstance;
+use crate::world::memory::MemoryWorld;
+
+/// The committed digest of the mobdata golden.
+const DIGEST: &str = include_str!("../ai/testdata/mobdata.digest");
+
+/// The six reference mobs.
+const SIX: [&str; 6] = ["armadillo", "chicken", "cow", "husk", "skeleton", "zombie"];
+const DIFFICULTIES: [(&str, i32); 3] = [("easy", 1), ("normal", 2), ("hard", 3)];
+
+// =============================================================================================
+// Canonical text
+// =============================================================================================
+
+/// Java's `Tag.toString` with compound keys sorted (the oracle's `MobSupport.canon`).
+fn canon(tag: &Tag) -> String {
+    use plank_items::ops::{java_double_string, java_float_string};
+    match tag {
+        Tag::Compound(compound) => canon_compound(compound),
+        Tag::List(list) => format!("[{}]", list.iter().map(canon).collect::<Vec<_>>().join(",")),
+        Tag::Byte(v) => format!("{v}b"),
+        Tag::Short(v) => format!("{v}s"),
+        Tag::Int(v) => format!("{v}"),
+        Tag::Long(v) => format!("{v}L"),
+        Tag::Float(v) => format!("{}f", java_float_string(*v)),
+        Tag::Double(v) => format!("{}d", java_double_string(*v)),
+        Tag::String(s) => quote(s),
+        Tag::ByteArray(values) => format!(
+            "[B;{}]",
+            values
+                .iter()
+                .map(|v| format!("{v}B"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Tag::IntArray(values) => format!(
+            "[I;{}]",
+            values
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Tag::LongArray(values) => format!(
+            "[L;{}]",
+            values
+                .iter()
+                .map(|v| format!("{v}L"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+fn canon_compound(compound: &Compound) -> String {
+    let mut keys: Vec<&str> = compound.iter().map(|(k, _)| k).collect();
+    keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    let parts: Vec<String> = keys
+        .iter()
+        .filter_map(|k| compound.get(k).map(|v| format!("{k}:{}", canon(v))))
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
+
+/// `StringTag.quoteAndEscape`: double quotes unless the text holds one (then single quotes),
+/// backslashes and the chosen quote escaped.
+fn quote(text: &str) -> String {
+    let q = if text.contains('"') && !text.contains('\'') {
+        '\''
+    } else {
+        '"'
+    };
+    let mut out = String::from(q);
+    for c in text.chars() {
+        if c == '\\' || c == q {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push(q);
+    out
+}
+
+/// Masks the values drawn before the oracle seeds the mob random.
+fn normalise(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = ["EggLayTime:", "scute_time:"]
+        .iter()
+        .filter_map(|key| rest.find(key).map(|i| (i, key.len())))
+        .min()
+    {
+        let (i, len) = at;
+        out.push_str(&rest[..i + len]);
+        out.push('*');
+        rest = rest[i + len..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The digest of one golden line.
+fn digest(line: &str) -> String {
+    let hash = Sha256::digest(normalise(line).as_bytes());
+    hash[..8].iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// The key of a golden line: `A <type>` or `S <type> <difficulty> <seed>`.
+fn key(line: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split(' ').collect();
+    match parts.first() {
+        Some(&"A") => Some(parts.get(..2)?.join(" ")),
+        Some(&"S") if SIX.contains(parts.get(1)?) => Some(parts.get(..4)?.join(" ")),
+        _ => None,
+    }
+}
+
+fn hex_f32(v: f32) -> String {
+    format!("{:x}", v.to_bits())
+}
+
+fn hex_f64(v: f64) -> String {
+    format!("{:x}", v.to_bits())
+}
+
+// =============================================================================================
+// Plank's lines
+// =============================================================================================
+
+fn type_id(path: &str) -> i32 {
+    crate::entity::types::type_id(&format!("minecraft:{path}"))
+        .unwrap_or_else(|| panic!("unknown type {path}"))
+}
+
+fn category_name(category: plank_data::entities::MobCategory) -> &'static str {
+    use plank_data::entities::MobCategory as C;
+    match category {
+        C::Monster => "monster",
+        C::Creature => "creature",
+        C::Ambient => "ambient",
+        C::Axolotls => "axolotls",
+        C::UndergroundWaterCreature => "underground_water_creature",
+        C::WaterCreature => "water_creature",
+        C::WaterAmbient => "water_ambient",
+        C::Misc => "misc",
+        C::Unset => "unset",
+    }
+}
+
+/// The `A` line of mob type `path` (`MobDataGolden.attrs`).
+fn a_line(path: &str) -> String {
+    let id = type_id(path);
+    let info = crate::entity::types::info(id).unwrap_or_else(|| panic!("no info for {path}"));
+    let state = crate::living::LivingState::new_mob(id);
+    let mut line = format!(
+        "A {path} cat={} w={} h={} eye={}",
+        category_name(info.category),
+        hex_f32(info.width),
+        hex_f32(info.height),
+        hex_f32(info.eye_height)
+    );
+    for attribute in plank_data::attributes::ATTRIBUTES {
+        if state.attributes.has_attribute(attribute.name) {
+            let short = attribute
+                .name
+                .strip_prefix("minecraft:")
+                .unwrap_or(attribute.name);
+            let _ = write!(
+                line,
+                " {short}={}",
+                hex_f64(state.attributes.value(attribute.name))
+            );
+        }
+    }
+    line
+}
+
+/// A world like the oracle's: plains, time 18000, the difficulty, the origin chunk loaded.
+fn oracle_world(difficulty: i32) -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap_or(0);
+    world.fill_biome(plains);
+    // The biome zoom may read the neighbouring chunks' cells.
+    for x in [48, 64, 80] {
+        for z in [48, 64, 80] {
+            world.put(BlockPos::new(x, 0, z), 0);
+        }
+    }
+    let context = world.context();
+    context.environment.difficulty = difficulty;
+    context.environment.day_time = 18000;
+    world
+}
+
+/// The mob of type `path` as the oracle makes it: created at (64.5, 64, 64.5) with yaw 0.
+fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
+    let mut entity = spawn::create(world, type_id(path), Vec3::new(64.5, 64.0, 64.5));
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = 0.0;
+        mob.mob.body.body_yaw = 0.0;
+    }
+    entity
+}
+
+/// The saved compound as `saveWithoutId` writes it, without the oracle's removed `UUID` and
+/// without Paper's keys.
+fn vanilla_save(entity: &Entity) -> Compound {
+    let mut nbt = encode(entity).unwrap_or_default();
+    nbt.remove("id");
+    nbt.remove("UUID");
+    nbt.retain(|k, _| !k.starts_with("Paper.") && !k.starts_with("Bukkit."));
+    nbt
+}
+
+/// The `S` line of `path` at `difficulty` and `seed` (`MobDataGolden.spawn`).
+fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
+    let mut world = oracle_world(difficulty.1);
+    let mut entity = oracle_mob(&mut world, path);
+    world.context().random = LegacyRandom::new(seed);
+    world.context().entity_random = JavaRandom::new(seed + 1000);
+    let local = DifficultyInstance::at(&world, BlockPos::new(64, 64, 64));
+    spawn::finalize_with(
+        &mut world,
+        &mut entity,
+        SpawnReason::Natural,
+        &mut SpawnGroupData::default(),
+        local,
+    );
+    let lr = world.context().random.next_long();
+    let mr = world.context().entity_random.next_long();
+    format!(
+        "S {path} {} {seed} eff={} lr={:x} mr={:x} nbt={}",
+        difficulty.0,
+        hex_f32(local.effective_difficulty()),
+        lr,
+        mr,
+        canon_compound(&vanilla_save(&entity))
+    )
+}
+
+/// The oracle text's lines by key, when `PLANK_M11_ORACLE_DIR` is set.
+fn oracle_lines() -> Option<std::collections::HashMap<String, String>> {
+    let dir = std::env::var("PLANK_M11_ORACLE_DIR").ok()?;
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("mobdata.txt")).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|line| key(line).map(|k| (k, line.to_owned())))
+            .collect(),
+    )
+}
+
+/// Every Plank line of the digest's keys.
+fn plank_line(key: &str) -> String {
+    let parts: Vec<&str> = key.split(' ').collect();
+    match parts.as_slice() {
+        ["A", path] => a_line(path),
+        ["S", path, difficulty, seed] => {
+            let level = DIFFICULTIES
+                .iter()
+                .find(|(name, _)| name == difficulty)
+                .map_or(2, |(_, level)| *level);
+            s_line(path, (difficulty, level), seed.parse().unwrap_or(0))
+        }
+        _ => String::new(),
+    }
+}
+
+/// `A` lines that differ for reasons outside MB: the pufferfish's box is its puff state's
+/// (0.5 × the type's at state 0), a class rule of a type M11a does not simulate.
+const KNOWN_A_DIFFERENCES: [(&str, &str); 1] = [("pufferfish", "w")];
+
+/// Whether `key`'s line is a known difference (its oracle digest is not checked; the line
+/// must still be produced).
+fn known_difference(key: &str) -> bool {
+    key.strip_prefix("A ")
+        .is_some_and(|path| KNOWN_A_DIFFERENCES.iter().any(|(t, _)| *t == path))
+}
+
+/// D18: Plank's `A` and `S` lines hash to the committed digest of the oracle's.
+#[test]
+fn mobdata_digest_matches() {
+    let oracle = oracle_lines();
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for entry in DIGEST.lines().filter(|l| !l.trim().is_empty()) {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        count += 1;
+        let line = plank_line(key);
+        if digest(&line) != expected && !known_difference(key) {
+            let mut report = format!("{key}\n  plank:  {line}");
+            if let Some(full) = oracle.as_ref().and_then(|o| o.get(key)) {
+                let _ = write!(report, "\n  oracle: {full}");
+            }
+            failures.push(report);
+        }
+    }
+    assert!(count >= 90 + 108, "digest too short: {count} lines");
+    assert!(
+        failures.is_empty(),
+        "{} of {count} lines differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Writes (and prints) the digest from the oracle text (`PLANK_M11_ORACLE_DIR`), with
+/// `PLANK_M11_WRITE_DIGEST=1`.
+#[test]
+#[ignore = "writes the committed digest from the oracle text"]
+#[allow(
+    clippy::print_stdout,
+    reason = "the digest is shown to whoever runs the writer"
+)]
+fn write_mobdata_digest() {
+    if std::env::var("PLANK_M11_WRITE_DIGEST").as_deref() != Ok("1") {
+        return;
+    }
+    let dir = std::env::var("PLANK_M11_ORACLE_DIR").expect("PLANK_M11_ORACLE_DIR");
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("mobdata.txt"))
+        .expect("mobdata.txt");
+    let mut out = String::new();
+    for line in text.lines() {
+        if let Some(key) = key(line) {
+            let _ = writeln!(out, "{key} {}", digest(line));
+        }
+    }
+    println!("{out}");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/entity/ai/testdata/mobdata.digest"
+    );
+    std::fs::write(path, out).expect("write the digest");
+}
+
+/// The normalisation masks only the constructor-drawn timers.
+#[test]
+fn normalise_masks_constructor_timers() {
+    assert_eq!(
+        normalise("x EggLayTime:9360,a:1,scute_time:10003,b:2"),
+        "x EggLayTime:*,a:1,scute_time:*,b:2"
+    );
+    assert_eq!(normalise("S cow"), "S cow");
+}
+
+// =============================================================================================
+// Constructor, codec, hooks, hurt
+// =============================================================================================
+
+fn the_mob(entity: &Entity) -> &Mob {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// D5: the constructor draws from `E` in order: the UUID, the yaw (`nextFloat × 2π`, also the
+/// head yaw), the armadillo's sensor delays, then the species timer (chicken `eggTime`,
+/// armadillo `scuteTime`); nothing from `L`. A cow draws only the UUID and the yaw.
+#[test]
+fn constructor_draw_order() {
+    for (path, timer) in [("chicken", true), ("armadillo", true), ("cow", false)] {
+        let mut world = oracle_world(2);
+        world.seed_randoms(77, 5, 9);
+        let entity = spawn::create(&mut world, type_id(path), Vec3::new(1.0, 2.0, 3.0));
+        let mut mirror = JavaRandom::new(77);
+        assert_eq!(entity.base.uuid, insecure_uuid(&mut mirror), "{path}");
+        let yaw = mirror.next_float() * TAU;
+        assert_eq!(entity.base.yaw.to_bits(), yaw.to_bits(), "{path}");
+        let mob = the_mob(&entity);
+        assert_eq!(mob.mob.body.head_yaw.to_bits(), yaw.to_bits());
+        if path == "armadillo" {
+            // The brain's five sensor delays, in list order (design D5).
+            for rate in [20, 20, 20, 20, 5] {
+                mirror.next_int(rate);
+            }
+        }
+        if timer {
+            let time = mirror.next_int(6000) + 6000;
+            let drawn = match &mob.species {
+                super::species::Species::Chicken(c) => c.egg_time,
+                super::species::Species::Armadillo(a) => a.scute_time,
+                _ => unreachable!(),
+            };
+            assert_eq!(drawn, time, "{path}");
+        }
+        assert_eq!(
+            world.context().entity_random.next_long(),
+            mirror.next_long(),
+            "{path}: E after the constructor"
+        );
+        assert_eq!(
+            world.context().random.next_long(),
+            LegacyRandom::new(5).next_long(),
+            "{path}: L untouched"
+        );
+    }
+}
+
+/// D1/D5: a loaded mob makes the same constructor draws from the given random; the stored
+/// `UUID`, `Rotation` and timers win.
+#[test]
+fn decode_with_draws_then_reads() {
+    let mut world = oracle_world(2);
+    let mut chicken = oracle_mob(&mut world, "chicken");
+    chicken.base.uuid = 0x1234_5678;
+    let stored = encode(&chicken).expect("encodes");
+    let mut e = JavaRandom::new(3);
+    let Decoded::Record(loaded) = decode_with(&stored, &mut e) else {
+        panic!("a chicken decodes into a record");
+    };
+    let mut mirror = JavaRandom::new(3);
+    insecure_uuid(&mut mirror);
+    mirror.next_float();
+    mirror.next_int(6000);
+    assert_eq!(e.next_long(), mirror.next_long());
+    assert_eq!(loaded.base.uuid, 0x1234_5678);
+    assert_eq!(the_mob(&loaded).species, the_mob(&chicken).species);
+}
+
+/// The six round-trip: a finalized mob encodes, decodes and encodes to the same compound,
+/// and its keys are those of vanilla's save plus Paper's.
+#[test]
+fn six_round_trip() {
+    for path in SIX {
+        for (difficulty, seed) in [(("hard", 3), 1), (("normal", 2), 4)] {
+            let mut world = oracle_world(difficulty.1);
+            let mut entity = oracle_mob(&mut world, path);
+            world.seed_randoms(seed + 1000, seed, 0);
+            spawn::finalize_spawn(
+                &mut world,
+                &mut entity,
+                SpawnReason::Natural,
+                &mut SpawnGroupData::default(),
+            );
+            let first = encode(&entity).expect("encodes");
+            let Decoded::Record(loaded) = decode_with(&first, &mut JavaRandom::new(0)) else {
+                panic!("{path} decodes into a record");
+            };
+            let mut second = encode(&loaded).expect("encodes again");
+            // `Zombie.readAdditionalSaveData`'s `setBaby` creates the movement speed instance
+            // of an adult too, so the reloaded zombie saves it (vanilla does the same).
+            if matches!(path, "zombie" | "husk") {
+                let speed = |tag: &Tag| match tag {
+                    Tag::Compound(c) => c.string("id") == Some("minecraft:movement_speed"),
+                    _ => false,
+                };
+                let had = first
+                    .list("attributes")
+                    .is_some_and(|l| l.iter().any(speed));
+                if !had && let Some(Tag::List(list)) = second.get_mut("attributes") {
+                    list.retain(|tag| !speed(tag));
+                }
+            }
+            assert_eq!(canon_compound(&first), canon_compound(&second), "{path}");
+            assert!(first.contains_key("Bukkit.Aware"), "{path}");
+            assert!(first.contains_key("Brain"), "{path}");
+        }
+    }
+}
+
+/// An unknown key of a loaded mob is written back unchanged.
+#[test]
+fn unknown_keys_round_trip() {
+    let mut world = oracle_world(2);
+    let cow = oracle_mob(&mut world, "cow");
+    let mut stored = encode(&cow).expect("encodes");
+    stored.insert("Paper.FrictionState", "TRUE");
+    stored.insert("last_hurt_by_mob", Tag::IntArray(vec![1, 2, 3, 4]));
+    let Decoded::Record(loaded) = decode_with(&stored, &mut JavaRandom::new(0)) else {
+        panic!("decodes");
+    };
+    let again = encode(&loaded).expect("encodes");
+    assert_eq!(again.string("Paper.FrictionState"), Some("TRUE"));
+    assert_eq!(
+        again.get("last_hurt_by_mob"),
+        Some(&Tag::IntArray(vec![1, 2, 3, 4]))
+    );
+}
+
+/// Other mob types stay static entities.
+#[test]
+fn other_mobs_stay_static() {
+    let stored = Compound::new().with("id", "minecraft:pig").with(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+    );
+    if let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) {
+        assert!(!matches!(entity.kind, EntityKind::Mob(_)));
+    }
+}
+
+/// `Zombie.readAdditionalSaveData` calls `setBaby`, which creates the movement speed instance
+/// of an adult zombie or husk too: Paper's pairing of an NBT summon sends it (SD's summons).
+#[test]
+fn zombie_nbt_load_creates_the_speed_instance() {
+    for (name, baby) in [
+        ("minecraft:zombie", false),
+        ("minecraft:husk", false),
+        ("minecraft:zombie", true),
+        ("minecraft:skeleton", false),
+    ] {
+        let stored = Compound::new().with("id", name).with("IsBaby", baby).with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+        );
+        let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) else {
+            panic!("{name} decodes to a record");
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("{name} is a mob");
+        };
+        let speed = mob
+            .living
+            .attributes
+            .syncable_instances()
+            .into_iter()
+            .find(|(attribute, _)| *attribute == "minecraft:movement_speed");
+        let zombie = name != "minecraft:skeleton";
+        assert_eq!(speed.is_some(), zombie, "{name} baby={baby}");
+        if let Some((_, instance)) = speed {
+            assert_eq!(
+                instance.modifiers.len(),
+                usize::from(baby),
+                "{name} baby={baby}"
+            );
+        }
+    }
+}
+
+fn hooked_world() -> (MemoryWorld, Arc<RecordingHooks>) {
+    let mut world = oracle_world(2);
+    let hooks = Arc::new(RecordingHooks::new());
+    world.context().hooks = hooks.clone();
+    (world, hooks)
+}
+
+/// Design §4: `entity.spawn` is asked after `finalizeSpawn`; a cancel adds nothing, an allow
+/// adds the mob and emits `EntitySpawned`.
+#[test]
+fn spawn_hook_cancels_and_observes() {
+    let (mut world, hooks) = hooked_world();
+    hooks.answer(HookId::EntitySpawn, Answer::Cancel);
+    let cow = type_id("cow");
+    assert_eq!(
+        spawn::spawn(
+            &mut world,
+            cow,
+            BlockPos::new(64, 64, 64),
+            SpawnReason::Command
+        ),
+        None
+    );
+    assert!(world.context_ref().entities.is_empty());
+    assert_eq!(hooks.calls_of(HookId::EntitySpawn).len(), 1);
+    hooks.allow(HookId::EntitySpawn);
+    let id = spawn::spawn(
+        &mut world,
+        cow,
+        BlockPos::new(64, 64, 64),
+        SpawnReason::Command,
+    )
+    .expect("allowed");
+    assert!(world.context_ref().entities.get(id).is_some());
+    assert!(world.context_ref().events.observed.iter().any(|o| matches!(
+        o,
+        Observed::EntitySpawned { entity, reason: SpawnReason::Command, .. } if *entity == id
+    )));
+    super::remove_mob(&mut world, id, RemovalReason::Killed);
+    assert!(world.context_ref().events.observed.iter().any(|o| matches!(
+        o,
+        Observed::EntityRemoved { entity, cause: RemovalReason::Killed } if *entity == id
+    )));
+}
+
+/// `EntityType.spawn`: the yaw from `L` after the constructor's `E` draws, copied to head and
+/// body.
+#[test]
+fn spawn_yaw_from_level_random() {
+    let mut world = oracle_world(2);
+    world.seed_randoms(1, 2, 3);
+    let id = spawn::spawn(
+        &mut world,
+        type_id("skeleton"),
+        BlockPos::new(64, 64, 64),
+        SpawnReason::SpawnerEgg,
+    )
+    .expect("added");
+    let entity = world.context_ref().entities.get(id).expect("stored");
+    let mut level = LegacyRandom::new(2);
+    let mut yaw = level.next_float() * 360.0;
+    if yaw >= 180.0 {
+        yaw -= 360.0;
+    }
+    assert_eq!(entity.base.yaw.to_bits(), yaw.to_bits());
+    assert_eq!(the_mob(entity).mob.body.body_yaw.to_bits(), yaw.to_bits());
+    assert_eq!(entity.base.pos, Vec3::new(64.5, 64.0, 64.5));
+}
+
+/// §3.2: a cow hurt through `hurt_stored` loses health, resets `noActionTime`, remembers a
+/// mob attacker, syncs its health and plays its own hurt sound (volume 0.4) with the
+/// ambient timer reset (the sound itself is the cow's once CC fills its sound set).
+#[test]
+fn hurt_stored_on_a_cow() {
+    let mut world = oracle_world(2);
+    let cow = world.add_mob("minecraft:cow", Vec3::new(64.5, 64.0, 64.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(66.5, 64.0, 64.5));
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(cow).map(|e| &mut e.kind) {
+        mob.mob.body.no_action_time = 50;
+    }
+    world.context().events.entities.take();
+    let source = DamageSource {
+        kind: "minecraft:mob_attack".to_owned(),
+        direct: Some(EntityRef::Stored(zombie)),
+        causing: Some(EntityRef::Stored(zombie)),
+        position: None,
+    };
+    let outcome = living::hurt_stored(&mut world, cow, &source, 3.0);
+    assert!(outcome.hurt);
+    assert!(!outcome.died);
+    let entity = world.context_ref().entities.get(cow).expect("alive");
+    let mob = the_mob(entity);
+    assert!((mob.living.health - 7.0).abs() < 1e-6);
+    assert_eq!(mob.mob.body.no_action_time, 0);
+    assert_eq!(mob.mob.body.ambient_sound_time, -120);
+    assert_eq!(
+        mob.mob.last_hurt_by_mob.map(|(by, _)| by),
+        Some(EntityRef::Stored(zombie))
+    );
+    assert!(entity.base.sync_velocity);
+    let health_slot =
+        crate::entity::data::index(entity.base.type_id, "DATA_HEALTH_ID").expect("slot");
+    assert_eq!(
+        entity.base.data.get(health_slot),
+        Some(&crate::entity::data::DataValue::Float(7.0))
+    );
+    let events = world.context().events.entities.take();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            EntityEvent::Sound { volume, .. } if (*volume - 0.4).abs() < 1e-6
+        )),
+        "{events:?}"
+    );
+    // Inside the damage cooldown a smaller hit is refused.
+    let refused = living::hurt_stored(&mut world, cow, &source, 1.0);
+    assert!(!refused.hurt);
+}
+
+/// Rule 5: the base's fire ticks reach the pipeline and come back.
+#[test]
+fn living_mirrors_the_base() {
+    let mut world = oracle_world(2);
+    let cow = world.add_mob("minecraft:cow", Vec3::new(64.5, 64.0, 64.5));
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .expect("cow")
+        .base
+        .remaining_fire_ticks = 40;
+    let seen = living::with_living(&mut world, cow, |state, _| {
+        let seen = state.fire_ticks;
+        state.fire_ticks = 12;
+        seen
+    });
+    assert_eq!(seen, Some(40));
+    let base = &world.context_ref().entities.get(cow).expect("cow").base;
+    assert_eq!(base.remaining_fire_ticks, 12);
+}
+
+/// A zombie hit by a hard-difficulty natural spawn gets its attributes from `E`
+/// (`handleAttributes`), the rest from `L`.
+#[test]
+fn zombie_handle_attributes_use_the_entity_random() {
+    let mut world = oracle_world(3);
+    let mut entity = oracle_mob(&mut world, "zombie");
+    world.seed_randoms(1000, 0, 0);
+    spawn::finalize_spawn(
+        &mut world,
+        &mut entity,
+        SpawnReason::Natural,
+        &mut SpawnGroupData::default(),
+    );
+    let mut e = JavaRandom::new(1000);
+    let reinforcement = e.next_double() * f64::from(0.1_f32);
+    let base = the_mob(&entity)
+        .living
+        .attributes
+        .base("minecraft:spawn_reinforcements");
+    assert_eq!(base.to_bits(), reinforcement.to_bits());
+}
