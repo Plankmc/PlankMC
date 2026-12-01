@@ -37,6 +37,8 @@ use crate::world::memory::MemoryWorld;
 
 /// The committed digest of the mobdata golden.
 const DIGEST: &str = include_str!("../ai/testdata/mobdata.digest");
+/// The committed digest of the M11b placement and single-position spawn golden.
+const SPAWN_DIGEST: &str = include_str!("../ai/testdata/spawn.digest");
 
 /// The six reference mobs.
 const SIX: [&str; 6] = ["armadillo", "chicken", "cow", "husk", "skeleton", "zombie"];
@@ -381,6 +383,33 @@ fn normalise_masks_constructor_timers() {
         "x EggLayTime:*,a:1,scute_time:*,b:2"
     );
     assert_eq!(normalise("S cow"), "S cow");
+}
+
+/// M11b OR: every canonical spawn-oracle line has one unique, well-formed digest entry.
+#[test]
+fn spawn_oracle_digest_is_canonical() {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut count = 0;
+    for entry in SPAWN_DIGEST
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        let (key, hash) = entry
+            .rsplit_once(' ')
+            .unwrap_or_else(|| panic!("missing hash: {entry}"));
+        assert_eq!(hash.len(), 16, "hash width: {entry}");
+        assert!(
+            hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "non-hex hash: {entry}"
+        );
+        assert!(keys.insert(key), "duplicate key: {key}");
+        assert!(
+            key.starts_with("R ") || key.starts_with("C "),
+            "unknown record: {entry}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 74, "spawn oracle digest is incomplete");
 }
 
 // =============================================================================================
