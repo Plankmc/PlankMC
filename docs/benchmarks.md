@@ -387,3 +387,38 @@ supporting block (about 20 %, two scans of 50 to 80 blocks per mob and tick), pu
 rules. The next steps are structural: keeping the entity boxes beside the index (every
 position change would have to notify the store), and a struct-of-arrays layout for the hot
 entity fields (ADR 0003).
+
+## 2026-12-01 — M11a server benchmark (`worldlab bench`, scenario `mobs-2200`)
+
+- Scenario `crates/plank-worldlab/scenarios/bench/mobs.txt`: one noise-terrain world generated and
+  populated once by Paper (2,000 wanderers of the six M11a species, 200 tempted cows and
+  chickens), copied fresh for every run of both servers; 25 scripted bots walking on a 5 × 5
+  grid; view distance 8, simulation distance 6; 120 s warm-up, then 36 samples of vanilla's
+  100-tick MSPT (`/tick query`). Paper 26.3 runs in a throwaway container; Plank is the release
+  `plank` binary (`lto = "thin"`).
+- Machines: a 12-thread laptop and a 6-vCPU virtual server, both Linux. Crossed schedule: each
+  round runs Plank on one machine and Paper on the other at the same time, then swaps; three
+  rounds of each, so every server ran three times on each machine.
+
+First measurements found Plank at about 1 TPS (981 ms on the laptop, 1,396 ms on the server)
+while the in-memory example does the same mob work in about 34 ms. A profile of the server
+under the benchmark showed 82 % of the tick in rebuilding the disk form (NBT) of every stored
+entity: the game loop refreshed it after the entity phase and after each player's living tick,
+26 full encodes of 2,200 records per tick. Mob AI was about 3 % of the tick. Two changes
+removed it without changing behaviour: the refresh is skipped while the entity store's records
+are unchanged (a stamp bumped by every add, mutable borrow and removal), and the map is built
+only when the chunk manager next saves entities (debug builds keep the eager map and assert
+that both agree at every save). One server run: 1,464 ms, then 179 ms, then 70 ms.
+
+After both changes (MSPT in ms, mean of the three runs of each server on each machine):
+
+| Machine | Paper mean | Paper p95 | Plank mean | Plank p95 | Plank / Paper (mean, p95) |
+|---|---|---|---|---|---|
+| 12-thread laptop | 37.1 | 47.7 | 40.2 | 50.0 | 1.08, 1.05 |
+| 6-vCPU server | 75.5 | 94.8 | 75.7 | 95.5 | 1.00, 1.01 |
+
+On the laptop both servers hold 20 TPS; on the server both run at about 12.5 to 13 TPS. Plank
+used 114 to 128 % CPU and about 450 MiB RSS; Paper 159 to 181 % CPU and about 2.5 GiB. Every
+run kept all 2,200 mobs and no bot was corrected. Plank's tick is now mostly the mob tick
+(about half: travel and collisions, goal selection, pathfinding), then entity tracking; the
+next gains are the ones listed for the in-memory benchmark above.
