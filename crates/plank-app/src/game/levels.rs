@@ -143,6 +143,22 @@ impl ServerState {
         worlds
     }
 
+    /// Every loaded level in vanilla's order, worked on or not, with its entity store (for
+    /// saving its chunks' entities).
+    pub(crate) fn worlds_with_entities_mut(
+        &mut self,
+    ) -> Vec<(&mut World, &plank_game::entity::store::EntityStore)> {
+        let mut worlds: Vec<(&mut World, &plank_game::entity::store::EntityStore)> = self
+            .levels
+            .parked
+            .values_mut()
+            .map(|parked| (&mut parked.world, &parked.changes.context.entities))
+            .collect();
+        worlds.push((&mut self.world, &self.block_changes.context.entities));
+        worlds.sort_unstable_by_key(|(world, _)| world.level);
+        worlds
+    }
+
     /// Every loaded level's block-change state, worked on or not.
     pub(crate) fn all_block_changes_mut(&mut self) -> Vec<&mut BlockChanges> {
         let mut all: Vec<&mut BlockChanges> = self

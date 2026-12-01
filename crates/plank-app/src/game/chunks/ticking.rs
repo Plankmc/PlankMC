@@ -501,6 +501,7 @@ mod tests {
             storage: &storage,
             generator: &EmptyGenerator,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(1, &ctx);
         (chunks, storage)
@@ -608,6 +609,7 @@ mod tests {
             storage: &storage,
             generator: &EmptyGenerator,
             game_time: 0,
+            entities: None,
         };
         chunks.tick(2, &ctx);
         let held = ChunkPos::new(22, 2);

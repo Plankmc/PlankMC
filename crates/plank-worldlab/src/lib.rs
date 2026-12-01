@@ -29,6 +29,9 @@
 //!   on both servers and compares displacement, time to target, survival, drops and heat maps
 //!   as distributions.
 //!
+//! * **Bench (M11a):** [`bench`] builds one world with many mobs in Paper and measures the tick
+//!   time of each server on copies of it, with the same bots, settings and window.
+//!
 //! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
 //! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
 //! (`src/main.rs`) is the command-line front end; [`run`] chains every step.
@@ -79,6 +82,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod anvil;
+pub mod bench;
 pub mod diff;
 pub mod disk;
 pub mod dump;
