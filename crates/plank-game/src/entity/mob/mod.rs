@@ -31,6 +31,7 @@ pub mod placement;
 pub mod push;
 pub mod sounds;
 pub mod spawn;
+pub mod spawn_data;
 pub mod species;
 pub mod state;
 #[cfg(test)]

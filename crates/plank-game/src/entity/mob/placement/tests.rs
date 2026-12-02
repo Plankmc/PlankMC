@@ -1,0 +1,302 @@
+//! M11b placement and registry-backed spawn data.
+
+use plank_data::entities::MobCategory;
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::mob::spawn;
+use crate::entity::mob::spawn_data::{
+    PotentialCalculator, SpawnCost, biome_spawn_cost, biome_spawns, creature_spawn_probability,
+    structure_override,
+};
+use crate::entity::types::type_id;
+use crate::loot::random::LegacyRandom;
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+
+fn ty(name: &str) -> i32 {
+    type_id(&format!("minecraft:{name}")).unwrap()
+}
+
+fn state(name: &str) -> u16 {
+    plank_data::blocks::default_state(&format!("minecraft:{name}")).unwrap()
+}
+
+fn floor_world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            world.put(BlockPos::new(x, -1, z), state("stone"));
+        }
+    }
+    world
+}
+
+#[test]
+fn m11b_placement_types_and_fixture_columns_match_the_oracle() {
+    let ground = [
+        "zombie",
+        "husk",
+        "skeleton",
+        "cow",
+        "chicken",
+        "armadillo",
+        "creeper",
+        "spider",
+        "cave_spider",
+        "enderman",
+        "slime",
+        "witch",
+        "pig",
+        "sheep",
+        "bat",
+    ];
+    let water = [
+        "squid",
+        "glow_squid",
+        "cod",
+        "salmon",
+        "pufferfish",
+        "tropical_fish",
+    ];
+    for name in ground {
+        assert_eq!(placement_for(ty(name)), Placement::OnGround, "{name}");
+    }
+    for name in water {
+        assert_eq!(placement_for(ty(name)), Placement::InWater, "{name}");
+    }
+
+    let mut world = floor_world();
+    let at = BlockPos::new(8, 0, 8);
+    assert!(check_position(
+        &world,
+        ty("zombie"),
+        Placement::OnGround,
+        at
+    ));
+    assert!(!check_position(&world, ty("cod"), Placement::InWater, at));
+    assert!(check_position(
+        &world,
+        ty("zombie"),
+        Placement::NoRestrictions,
+        at
+    ));
+
+    for x in 4..=12 {
+        for y in 0..=3 {
+            for z in 4..=12 {
+                world.put(BlockPos::new(x, y, z), state("water"));
+            }
+        }
+    }
+    let water_at = BlockPos::new(8, 1, 8);
+    assert!(check_position(
+        &world,
+        ty("cod"),
+        Placement::InWater,
+        water_at
+    ));
+    assert!(!check_position(
+        &world,
+        ty("zombie"),
+        Placement::OnGround,
+        water_at
+    ));
+
+    world.put(BlockPos::new(6, 1, 6), state("lava"));
+    assert!(check_position(
+        &world,
+        ty("zombie"),
+        Placement::InLava,
+        BlockPos::new(6, 1, 6)
+    ));
+    world.put(BlockPos::new(12, 0, 12), state("stone"));
+    assert!(!check_position(
+        &world,
+        ty("zombie"),
+        Placement::OnGround,
+        BlockPos::new(12, 0, 12)
+    ));
+}
+
+#[test]
+fn m11b_placement_rejects_dangerous_signal_solid_and_fluid_blocks() {
+    let at = BlockPos::new(8, 0, 8);
+    for bad in ["magma_block", "wither_rose", "stone", "water", "lever"] {
+        let mut world = floor_world();
+        world.put(at, state(bad));
+        assert!(
+            !check_position(&world, ty("zombie"), Placement::OnGround, at),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn m11b_placement_top_uses_motion_blocking_no_leaves() {
+    let mut world = floor_world();
+    world.put(BlockPos::new(3, 4, 5), state("stone"));
+    world.put(BlockPos::new(3, 6, 5), state("oak_leaves"));
+    assert_eq!(
+        top_position(&world, ty("zombie"), Placement::OnGround, 3, 5),
+        BlockPos::new(3, 5, 5)
+    );
+}
+
+#[test]
+fn m11b_placement_seeded_rules_cover_every_m11b_type_from_the_oracle() {
+    let mut world = floor_world();
+    let mut environment = world.context_ref().environment;
+    environment.difficulty = 2;
+    environment.day_time = 18_000;
+    environment.sky_darken = 11;
+    world.set_environment(environment);
+    let at = BlockPos::new(8, 0, 8);
+    let rules = [
+        ("zombie", [true, false]),
+        ("husk", [true, false]),
+        ("skeleton", [true, false]),
+        ("cow", [false, false]),
+        ("chicken", [false, false]),
+        ("armadillo", [false, false]),
+        ("creeper", [true, false]),
+        ("spider", [true, false]),
+        ("cave_spider", [true, false]),
+        ("enderman", [true, false]),
+        ("slime", [false, false]),
+        ("witch", [true, false]),
+        ("pig", [false, false]),
+        ("sheep", [false, false]),
+        ("squid", [false, false]),
+        ("glow_squid", [false, false]),
+        ("cod", [false, false]),
+        ("salmon", [false, false]),
+        ("pufferfish", [false, false]),
+        ("tropical_fish", [false, false]),
+        ("bat", [false, false]),
+    ];
+    for (name, expected) in rules {
+        let mut seed0 = LegacyRandom::new(0);
+        let mut seed1 = LegacyRandom::new(1);
+        assert_eq!(
+            check_type_rule(&world, ty(name), SpawnReason::Natural, at, &mut seed0),
+            expected[0],
+            "{name}, seed 0",
+        );
+        assert_eq!(
+            check_type_rule(&world, ty(name), SpawnReason::Natural, at, &mut seed1),
+            expected[1],
+            "{name}, seed 1",
+        );
+    }
+}
+
+#[test]
+fn m11b_placement_mob_rule_and_obstruction_match_fixture_columns() {
+    let world = floor_world();
+    let at = Vec3::new(8.5, 0.0, 8.5);
+    let mut e = JavaRandom::new(1000);
+    let zombie = spawn::construct(1, ty("zombie"), at, &mut e);
+    let mut random = LegacyRandom::new(1000);
+    assert!(check_mob_rule(
+        &world,
+        &zombie,
+        SpawnReason::Natural,
+        &mut random
+    ));
+    assert!(check_obstruction(&world, &zombie));
+
+    let mut e = JavaRandom::new(1000);
+    let cow = spawn::construct(2, ty("cow"), at, &mut e);
+    let mut random = LegacyRandom::new(1000);
+    assert!(!check_mob_rule(
+        &world,
+        &cow,
+        SpawnReason::Natural,
+        &mut random
+    ));
+    assert!(check_obstruction(&world, &cow));
+
+    let mut water = floor_world();
+    for x in 4..=12 {
+        for y in 0..=3 {
+            for z in 4..=12 {
+                water.put(BlockPos::new(x, y, z), state("water"));
+            }
+        }
+    }
+    let mut e = JavaRandom::new(1000);
+    let fish = spawn::construct(3, ty("cod"), Vec3::new(8.5, 1.0, 8.5), &mut e);
+    assert!(check_obstruction(&water, &fish));
+    let mut e = JavaRandom::new(1000);
+    let wet_zombie = spawn::construct(4, ty("zombie"), Vec3::new(8.5, 1.0, 8.5), &mut e);
+    assert!(!check_obstruction(&water, &wet_zombie));
+}
+
+#[test]
+fn m11b_spawn_data_decodes_registry_entries_costs_and_overrides() {
+    let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of("minecraft:plains")
+        .unwrap();
+    let creatures = biome_spawns(plains, MobCategory::Creature);
+    assert_eq!(
+        creatures
+            .iter()
+            .take(4)
+            .map(|entry| (
+                entry.type_id,
+                entry.weight,
+                entry.min_count,
+                entry.max_count
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (ty("sheep"), 12, 4, 4),
+            (ty("pig"), 10, 4, 4),
+            (ty("chicken"), 10, 4, 4),
+            (ty("cow"), 8, 4, 4),
+        ]
+    );
+    assert_eq!(creature_spawn_probability(plains), 0.1);
+
+    let soul_sand_valley = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of("minecraft:soul_sand_valley")
+        .unwrap();
+    assert_eq!(
+        biome_spawn_cost(soul_sand_valley, ty("skeleton")),
+        Some(SpawnCost {
+            energy_budget: 0.15,
+            charge: 0.7,
+        })
+    );
+
+    let hut = structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap();
+    assert!(hut.spawns.iter().any(|entry| entry.type_id == ty("witch")));
+    let ancient = structure_override("minecraft:ancient_city", MobCategory::Monster).unwrap();
+    assert!(ancient.spawns.is_empty());
+}
+
+#[test]
+fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
+    let mut potential = PotentialCalculator::default();
+    let origin = BlockPos::new(0, 0, 0);
+    let cost = SpawnCost {
+        energy_budget: 1.0,
+        charge: 2.0,
+    };
+    assert_eq!(potential.potential_at(origin, 0.0), 0.0);
+    potential.add(origin, 1.0);
+    assert!(potential.potential_at(origin, 1.0).is_infinite());
+    potential.add(BlockPos::new(0, 0, 16), 1.0);
+    assert_eq!(potential.potential_at(BlockPos::new(0, 0, 8), 2.0), 0.5);
+    assert!(potential.within_budget(BlockPos::new(0, 0, 8), cost));
+    assert!(!potential.within_budget(
+        BlockPos::new(0, 0, 8),
+        SpawnCost {
+            energy_budget: 0.5 - f64::EPSILON,
+            ..cost
+        }
+    ));
+}

@@ -2,12 +2,18 @@
 //!
 //! The functions are neutral seams until package PL supplies the registry-backed rules.
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, ChunkPos};
+use plank_world::HeightmapKind;
 
-use super::super::Entity;
+use super::super::{Entity, EntityKind};
+use super::species::Species;
+use crate::entity::index::IndexEntry;
+use crate::entity::physics::collide::no_collision;
+use crate::entity::physics::shapes::CollisionContext;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
-use crate::world::BlockWorld;
+use crate::world::light;
+use crate::world::{BlockWorld, WORLD_BORDER_LIMIT};
 
 /// Vanilla's four spawn placement types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,49 +29,237 @@ pub enum Placement {
     OnGround,
 }
 
+/// The registered placement type of `type_id`.
+pub fn placement_for(type_id: i32) -> Placement {
+    match crate::entity::types::type_name(type_id) {
+        Some(
+            "minecraft:squid"
+            | "minecraft:glow_squid"
+            | "minecraft:cod"
+            | "minecraft:salmon"
+            | "minecraft:pufferfish"
+            | "minecraft:tropical_fish",
+        ) => Placement::InWater,
+        _ => Placement::OnGround,
+    }
+}
+
 /// The placement-type position gate.
 pub fn check_position(
-    _world: &dyn BlockWorld,
-    _type_id: i32,
-    _placement: Placement,
-    _pos: BlockPos,
+    world: &dyn BlockWorld,
+    type_id: i32,
+    placement: Placement,
+    pos: BlockPos,
 ) -> bool {
-    false
+    match placement {
+        Placement::NoRestrictions => true,
+        Placement::InWater => {
+            let fluid = crate::fluids::state::fluid_state(world.state(pos));
+            let above_pos = BlockPos::new(pos.x, pos.y + 1, pos.z);
+            let above = world.state(above_pos);
+            fluid.is_water() && !crate::redstone::signal::is_conductor(world, above, above_pos)
+        }
+        Placement::InLava => crate::fluids::state::fluid_state(world.state(pos)).is_lava(),
+        Placement::OnGround => super::kinds::zombie::spawn_position_ok(world, type_id, pos),
+    }
 }
 
 /// The registered type-specific spawn rule. `l` is the level random.
 pub fn check_type_rule(
-    _world: &dyn BlockWorld,
-    _type_id: i32,
+    world: &dyn BlockWorld,
+    type_id: i32,
     _reason: SpawnReason,
-    _pos: BlockPos,
-    _l: &mut dyn RandomSource,
+    pos: BlockPos,
+    l: &mut dyn RandomSource,
 ) -> bool {
-    false
+    let species = Species::for_type(type_id);
+    match species {
+        Species::Zombie(_)
+        | Species::Husk(_)
+        | Species::Skeleton(_)
+        | Species::Creeper(_)
+        | Species::Spider(_)
+        | Species::CaveSpider(_)
+        | Species::Enderman(_)
+        | Species::Witch(_) => monster_rule(world, type_id, pos, l),
+        Species::Slime(_) | Species::Generic => false,
+        Species::Cow(_)
+        | Species::Chicken(_)
+        | Species::Armadillo(_)
+        | Species::Pig(_)
+        | Species::Sheep(_) => animal_rule(world, pos),
+        Species::Bat(_) => bat_rule(world, pos, l),
+        Species::GlowSquid(_) => glow_squid_rule(world, pos),
+        Species::Squid(_)
+        | Species::Cod(_)
+        | Species::Salmon(_)
+        | Species::Pufferfish(_)
+        | Species::TropicalFish(_) => surface_water_rule(world, pos),
+    }
 }
 
 /// The constructed mob's spawn rule. `l` is the level random.
 pub fn check_mob_rule(
-    _world: &dyn BlockWorld,
-    _mob: &Entity,
-    _reason: SpawnReason,
-    _l: &mut dyn RandomSource,
+    world: &dyn BlockWorld,
+    mob: &Entity,
+    reason: SpawnReason,
+    l: &mut dyn RandomSource,
 ) -> bool {
-    false
+    let EntityKind::Mob(mob_state) = &mob.kind else {
+        return false;
+    };
+    match &mob_state.species {
+        Species::Cow(_)
+        | Species::Chicken(_)
+        | Species::Armadillo(_)
+        | Species::Pig(_)
+        | Species::Sheep(_) => animal_rule(world, mob.base.block_pos()),
+        Species::Generic => false,
+        _ => {
+            let _ = (reason, l);
+            true
+        }
+    }
 }
 
 /// The constructed mob's collision/obstruction gate.
-pub fn check_obstruction(_world: &dyn BlockWorld, _mob: &Entity) -> bool {
-    false
+pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let aabb = mob.base.bounding_box();
+    if !no_collision(world, &aabb, &CollisionContext::empty()) {
+        return false;
+    }
+    let entities = &world.context_ref().entities;
+    if entities
+        .query(&aabb, |_| true)
+        .into_iter()
+        .any(|entry| match entry {
+            IndexEntry::Player(_) => true,
+            IndexEntry::Entity(id) => entities.get(id).is_some_and(|entity| {
+                entity.base.is_alive()
+                    && matches!(
+                        entity.kind,
+                        EntityKind::Mob(_) | EntityKind::FallingBlock(_) | EntityKind::PrimedTnt(_)
+                    )
+            }),
+        })
+    {
+        return false;
+    }
+    if placement_for(mob.base.type_id) == Placement::OnGround && contains_liquid(world, &aabb) {
+        return false;
+    }
+    true
 }
 
 /// The placement-adjusted top candidate for a column.
 pub fn top_position(
-    _world: &dyn BlockWorld,
+    world: &dyn BlockWorld,
     _type_id: i32,
     _placement: Placement,
     x: i32,
     z: i32,
 ) -> BlockPos {
-    BlockPos::new(x, 0, z)
+    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&x)
+        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&z);
+    if !inside {
+        return BlockPos::new(x, world.context_ref().environment.sea_level + 1, z);
+    }
+    let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {
+        return BlockPos::new(x, world.min_y(), z);
+    };
+    #[allow(clippy::cast_sign_loss)]
+    let index = ((x & 15) | ((z & 15) << 4)) as usize;
+    let stored = match chunk
+        .heightmaps()
+        .get(HeightmapKind::MotionBlockingNoLeaves)
+    {
+        Some(map) if !chunk.heightmaps_stale() => map.get(index),
+        _ => chunk
+            .primed_heightmap(HeightmapKind::MotionBlockingNoLeaves)
+            .get(index),
+    };
+    BlockPos::new(x, chunk.min_y() + i32::try_from(stored).unwrap_or(0), z)
 }
+
+fn monster_rule(
+    world: &dyn BlockWorld,
+    type_id: i32,
+    pos: BlockPos,
+    l: &mut dyn RandomSource,
+) -> bool {
+    if world.context_ref().environment.difficulty == 0 {
+        return false;
+    }
+    let sky = light::sky_light(world, pos);
+    if sky > l.next_int_bounded(32) {
+        return false;
+    }
+    let environment = world.context_ref().environment;
+    let (block_limit, fixed_level) = match environment.dimension {
+        "minecraft:the_nether" => (15, Some(7)),
+        "minecraft:the_end" => (0, Some(15)),
+        _ => (0, None),
+    };
+    if block_limit < 15 && light::block_light(world, pos) > block_limit {
+        return false;
+    }
+    let brightness = if environment.thundering {
+        light::raw_brightness(world, pos, 10)
+    } else {
+        light::max_local_raw_brightness(world, pos)
+    };
+    let test = fixed_level.unwrap_or_else(|| l.next_int_bounded(8));
+    if brightness > test {
+        return false;
+    }
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    if !super::kinds::zombie::valid_spawn_floor(world.state(below)) {
+        return false;
+    }
+    crate::entity::types::type_name(type_id) != Some("minecraft:husk")
+        || light::sky_light(world, pos) >= 15
+}
+
+fn animal_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
+        && light::max_local_raw_brightness(world, pos) > 8
+}
+
+fn surface_water_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let sea = world.context_ref().environment.sea_level;
+    pos.y >= sea - 13
+        && pos.y <= sea
+        && crate::fluids::state::fluid_state(world.state(pos)).is_water()
+        && crate::fluids::state::fluid_state(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
+            .is_water()
+}
+
+fn glow_squid_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    pos.y <= world.context_ref().environment.sea_level - 33
+        && light::max_local_raw_brightness(world, pos) == 0
+}
+
+fn bat_rule(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
+    pos.y < world.context_ref().environment.sea_level
+        && light::max_local_raw_brightness(world, pos) <= l.next_int_bounded(4)
+}
+
+#[allow(clippy::cast_possible_truncation, reason = "Mth.floor and Mth.ceil")]
+fn contains_liquid(world: &dyn BlockWorld, aabb: &plank_data::shapes::Aabb) -> bool {
+    for x in aabb[0].floor() as i32..aabb[3].ceil() as i32 {
+        for y in aabb[1].floor() as i32..aabb[4].ceil() as i32 {
+            for z in aabb[2].floor() as i32..aabb[5].ceil() as i32 {
+                if !crate::fluids::state::fluid_state(world.state(BlockPos::new(x, y, z)))
+                    .is_empty()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;
