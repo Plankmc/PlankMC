@@ -37,6 +37,7 @@ mod portal;
 mod recipes;
 mod secure_chat;
 mod spawn_prep;
+mod spawning;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,

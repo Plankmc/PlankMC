@@ -412,6 +412,106 @@ fn spawn_oracle_digest_is_canonical() {
     assert_eq!(count, 74, "spawn oracle digest is incomplete");
 }
 
+/// M11b SK: every shared domain seam exists, maps the 21 simulated species and starts neutral.
+#[test]
+fn m11b_seam_domain_types_defaults_and_mappings() {
+    use crate::block_entity::{spawner::Spawner, trial_spawner::TrialSpawner};
+    use crate::entity::mob::natural::{SpawnEntry, SpawnOutcome, SpawnState};
+    use crate::entity::mob::placement::Placement;
+    use crate::entity::mob::species::{
+        ArmadilloData, BatData, CaveSpiderData, ChickenData, CodData, CowData, CreeperData,
+        EndermanData, GlowSquidData, PigData, PufferfishData, SalmonData, SheepData, SkeletonData,
+        SlimeData, Species, SpiderData, SquidData, TropicalFishData, WitchData, ZombieData,
+    };
+    use crate::hooks::{GameHooks, NoHooks, PreEntitySpawn, PreSpawnDecision, Scope, SpawnReason};
+    use crate::world::{DespawnRanges, DespawnShape, Rules};
+
+    let _ = SpawnState::default();
+    let _ = SpawnEntry::default();
+    assert_eq!(SpawnOutcome::default(), SpawnOutcome::default());
+    let _ = [
+        Placement::NoRestrictions,
+        Placement::InWater,
+        Placement::InLava,
+        Placement::OnGround,
+    ];
+    let _ = Spawner::default();
+    let _ = TrialSpawner::default();
+    let _ = (
+        CreeperData,
+        SpiderData,
+        CaveSpiderData,
+        EndermanData,
+        SlimeData,
+        WitchData,
+        PigData,
+        SheepData,
+        SquidData,
+        GlowSquidData,
+        CodData,
+        SalmonData,
+        PufferfishData,
+        TropicalFishData,
+        BatData,
+    );
+
+    let rules = Rules::default();
+    assert!(rules.spawn_mobs);
+    assert!(rules.spawn_monsters);
+    assert!(rules.spawner_blocks_work);
+    let ranges = DespawnRanges::default();
+    assert_eq!(ranges.soft, [32; 8]);
+    assert_eq!(ranges.hard, [128; 8]);
+    assert_eq!(ranges.shape, DespawnShape::Sphere);
+
+    let event = PreEntitySpawn {
+        entity_type: "minecraft:zombie",
+        pos: Vec3::new(1.0, 2.0, 3.0),
+        reason: SpawnReason::Natural,
+    };
+    assert_eq!(
+        NoHooks.pre_entity_spawn(Scope::level("minecraft:overworld"), &event),
+        PreSpawnDecision::Allow
+    );
+    let _ = [
+        SpawnReason::TrialSpawner,
+        SpawnReason::SlimeSplit,
+        SpawnReason::Explosion,
+    ];
+
+    let expected = [
+        ("zombie", Species::Zombie(ZombieData::default())),
+        ("husk", Species::Husk(ZombieData::default())),
+        ("skeleton", Species::Skeleton(SkeletonData::default())),
+        ("cow", Species::Cow(CowData::default())),
+        ("chicken", Species::Chicken(ChickenData::default())),
+        ("armadillo", Species::Armadillo(ArmadilloData::default())),
+        ("creeper", Species::Creeper(CreeperData)),
+        ("spider", Species::Spider(SpiderData)),
+        ("cave_spider", Species::CaveSpider(CaveSpiderData)),
+        ("enderman", Species::Enderman(EndermanData)),
+        ("slime", Species::Slime(SlimeData)),
+        ("witch", Species::Witch(WitchData)),
+        ("pig", Species::Pig(PigData)),
+        ("sheep", Species::Sheep(SheepData)),
+        ("squid", Species::Squid(SquidData)),
+        ("glow_squid", Species::GlowSquid(GlowSquidData)),
+        ("cod", Species::Cod(CodData)),
+        ("salmon", Species::Salmon(SalmonData)),
+        ("pufferfish", Species::Pufferfish(PufferfishData)),
+        ("tropical_fish", Species::TropicalFish(TropicalFishData)),
+        ("bat", Species::Bat(BatData)),
+    ];
+    for (name, expected) in expected {
+        let actual = Species::for_type(type_id(name));
+        assert_eq!(
+            std::mem::discriminant(&actual),
+            std::mem::discriminant(&expected),
+            "{name}"
+        );
+    }
+}
+
 // =============================================================================================
 // Constructor, codec, hooks, hurt
 // =============================================================================================

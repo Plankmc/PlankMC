@@ -35,6 +35,36 @@ pub enum Species {
     Chicken(ChickenData),
     /// `minecraft:armadillo`.
     Armadillo(ArmadilloData),
+    /// `minecraft:creeper`.
+    Creeper(CreeperData),
+    /// `minecraft:spider`.
+    Spider(SpiderData),
+    /// `minecraft:cave_spider`.
+    CaveSpider(CaveSpiderData),
+    /// `minecraft:enderman`.
+    Enderman(EndermanData),
+    /// `minecraft:slime`.
+    Slime(SlimeData),
+    /// `minecraft:witch`.
+    Witch(WitchData),
+    /// `minecraft:pig`.
+    Pig(PigData),
+    /// `minecraft:sheep`.
+    Sheep(SheepData),
+    /// `minecraft:squid`.
+    Squid(SquidData),
+    /// `minecraft:glow_squid`.
+    GlowSquid(GlowSquidData),
+    /// `minecraft:cod`.
+    Cod(CodData),
+    /// `minecraft:salmon`.
+    Salmon(SalmonData),
+    /// `minecraft:pufferfish`.
+    Pufferfish(PufferfishData),
+    /// `minecraft:tropical_fish`.
+    TropicalFish(TropicalFishData),
+    /// `minecraft:bat`.
+    Bat(BatData),
 }
 
 impl Species {
@@ -48,18 +78,61 @@ impl Species {
             Some("minecraft:cow") => Self::Cow(CowData::default()),
             Some("minecraft:chicken") => Self::Chicken(ChickenData::default()),
             Some("minecraft:armadillo") => Self::Armadillo(ArmadilloData::default()),
+            Some("minecraft:creeper") => Self::Creeper(CreeperData),
+            Some("minecraft:spider") => Self::Spider(SpiderData),
+            Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData),
+            Some("minecraft:enderman") => Self::Enderman(EndermanData),
+            Some("minecraft:slime") => Self::Slime(SlimeData),
+            Some("minecraft:witch") => Self::Witch(WitchData),
+            Some("minecraft:pig") => Self::Pig(PigData),
+            Some("minecraft:sheep") => Self::Sheep(SheepData),
+            Some("minecraft:squid") => Self::Squid(SquidData),
+            Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData),
+            Some("minecraft:cod") => Self::Cod(CodData),
+            Some("minecraft:salmon") => Self::Salmon(SalmonData),
+            Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData),
+            Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData),
+            Some("minecraft:bat") => Self::Bat(BatData),
             _ => Self::Generic,
         }
     }
 
+    /// Whether this species' runtime codec is implemented. The fifteen M11b variants stay
+    /// typed but opaque on disk until their owner packages supply their fields and behavior.
+    pub const fn has_runtime_codec(&self) -> bool {
+        matches!(
+            self,
+            Self::Zombie(_)
+                | Self::Husk(_)
+                | Self::Skeleton(_)
+                | Self::Cow(_)
+                | Self::Chicken(_)
+                | Self::Armadillo(_)
+        )
+    }
+
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
     pub const fn is_ageable(&self) -> bool {
-        matches!(self, Self::Cow(_) | Self::Chicken(_) | Self::Armadillo(_))
+        matches!(
+            self,
+            Self::Cow(_) | Self::Chicken(_) | Self::Armadillo(_) | Self::Pig(_) | Self::Sheep(_)
+        )
     }
 
     /// Whether the species is a `Monster`.
     pub const fn is_monster(&self) -> bool {
-        matches!(self, Self::Zombie(_) | Self::Husk(_) | Self::Skeleton(_))
+        matches!(
+            self,
+            Self::Zombie(_)
+                | Self::Husk(_)
+                | Self::Skeleton(_)
+                | Self::Creeper(_)
+                | Self::Spider(_)
+                | Self::CaveSpider(_)
+                | Self::Enderman(_)
+                | Self::Slime(_)
+                | Self::Witch(_)
+        )
     }
 
     /// The zombie fields of a zombie or a husk.
@@ -81,7 +154,22 @@ impl Species {
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
     pub fn load(&mut self, nbt: &Compound) {
         match self {
-            Self::Generic => {}
+            Self::Generic
+            | Self::Creeper(_)
+            | Self::Spider(_)
+            | Self::CaveSpider(_)
+            | Self::Enderman(_)
+            | Self::Slime(_)
+            | Self::Witch(_)
+            | Self::Pig(_)
+            | Self::Sheep(_)
+            | Self::Squid(_)
+            | Self::GlowSquid(_)
+            | Self::Cod(_)
+            | Self::Salmon(_)
+            | Self::Pufferfish(_)
+            | Self::TropicalFish(_)
+            | Self::Bat(_) => {}
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -133,7 +221,22 @@ impl Species {
     /// writes them).
     pub fn save(&self, out: &mut Compound) {
         match self {
-            Self::Generic => {}
+            Self::Generic
+            | Self::Creeper(_)
+            | Self::Spider(_)
+            | Self::CaveSpider(_)
+            | Self::Enderman(_)
+            | Self::Slime(_)
+            | Self::Witch(_)
+            | Self::Pig(_)
+            | Self::Sheep(_)
+            | Self::Squid(_)
+            | Self::GlowSquid(_)
+            | Self::Cod(_)
+            | Self::Salmon(_)
+            | Self::Pufferfish(_)
+            | Self::TropicalFish(_)
+            | Self::Bat(_) => {}
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -180,6 +283,34 @@ pub const SPECIES_KEYS: &[&str] = &[
     "state",
     "scute_time",
 ];
+
+macro_rules! neutral_species_data {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            #[doc = concat!("Neutral seam state for `", stringify!($name), "`.")]
+            #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+            pub struct $name;
+        )+
+    };
+}
+
+neutral_species_data!(
+    CreeperData,
+    SpiderData,
+    CaveSpiderData,
+    EndermanData,
+    SlimeData,
+    WitchData,
+    PigData,
+    SheepData,
+    SquidData,
+    GlowSquidData,
+    CodData,
+    SalmonData,
+    PufferfishData,
+    TropicalFishData,
+    BatData,
+);
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];

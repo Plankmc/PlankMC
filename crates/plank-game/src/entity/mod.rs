@@ -38,6 +38,7 @@ pub mod falling_block;
 pub mod index;
 pub mod item;
 pub mod mob;
+pub mod mount;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
@@ -93,6 +94,8 @@ pub enum RemovalReason {
     Killed,
     /// Discarded (`DISCARDED`): not saved.
     Discarded,
+    /// Despawned (`DESPAWN`): not saved.
+    Despawn,
     /// Its chunk unloaded (`UNLOADED_TO_CHUNK`): saved with the chunk.
     UnloadedToChunk,
     /// Left with a player (`UNLOADED_WITH_PLAYER`, ender pearls in M10b).
@@ -104,7 +107,7 @@ pub enum RemovalReason {
 impl RemovalReason {
     /// `shouldDestroy`: the entity is gone for good.
     pub const fn should_destroy(self) -> bool {
-        matches!(self, Self::Killed | Self::Discarded)
+        matches!(self, Self::Killed | Self::Discarded | Self::Despawn)
     }
 
     /// `shouldSave`: the entity is written with its chunk.

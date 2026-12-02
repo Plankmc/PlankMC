@@ -88,7 +88,7 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
     let to_name = crate::entity::types::type_name(to_type)?;
     let pos = cx.base().pos;
     let mut converted = spawn::create(cx.world, to_type, pos);
-    let simulated = !matches!(Species::for_type(to_type), Species::Generic);
+    let simulated = Species::for_type(to_type).has_runtime_codec();
     if !simulated {
         // Design D11: the draws, nothing spawned.
         if is_zombie_kind(to_name) {

@@ -843,9 +843,15 @@ impl Chunk {
         self
     }
 
-    /// `InhabitedTime`, in ticks (kept as loaded; Plank does not advance it yet).
+    /// `InhabitedTime`, in ticks.
     pub fn inhabited_time(&self) -> i64 {
         self.inhabited_time
+    }
+
+    /// Advances `InhabitedTime` by one tick without wrapping.
+    pub fn increment_inhabited_time(&mut self) {
+        self.inhabited_time = self.inhabited_time.saturating_add(1);
+        self.unsaved = true;
     }
 
     /// NBT kept verbatim for the next save.
@@ -920,6 +926,17 @@ mod tests {
         assert!(!chunk.is_unsaved());
         // A clone taken before keeps its own list.
         assert_eq!(copy.generated_entities(), [villager]);
+    }
+
+    #[test]
+    fn m11b_seam_inhabited_time_increment_saturates() {
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        assert_eq!(chunk.inhabited_time(), 0);
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), 1);
+        chunk.inhabited_time = i64::MAX;
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
     }
 
     /// Classic flat terrain (bedrock, 2 dirt, grass block) built block by block, then primed

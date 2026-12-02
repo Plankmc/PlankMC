@@ -104,6 +104,10 @@ pub enum TickingKind {
     EndGateway,
     /// `minecraft:shulker_box` (D35).
     ShulkerBox,
+    /// `minecraft:mob_spawner`.
+    Spawner,
+    /// `minecraft:trial_spawner`.
+    TrialSpawner,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -126,6 +130,8 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:jukebox", T::Jukebox),
                 ("minecraft:end_gateway", T::EndGateway),
                 ("minecraft:shulker_box", T::ShulkerBox),
+                ("minecraft:mob_spawner", T::Spawner),
+                ("minecraft:trial_spawner", T::TrialSpawner),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -411,6 +417,8 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::Jukebox) => jukebox::ticker(world, pos),
         Some(TickingKind::EndGateway) => gateway::ticker(world, pos),
         Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
+        Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
+        Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
         None => {}
     }
 }

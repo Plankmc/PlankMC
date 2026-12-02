@@ -270,6 +270,9 @@ fn rules(rules: &GameRules) -> Rules {
         mob_drops: rules.get_bool("mob_drops"),
         ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
         universal_anger: rules.get_bool("universal_anger"),
+        spawn_mobs: rules.get_bool("spawn_mobs"),
+        spawn_monsters: rules.get_bool("spawn_monsters"),
+        spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
     }
 }
 

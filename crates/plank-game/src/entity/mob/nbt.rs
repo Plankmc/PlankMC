@@ -74,7 +74,7 @@ pub fn decode(
     e: &mut JavaRandom,
 ) -> Option<Box<Entity>> {
     let _ = name;
-    if matches!(Species::for_type(type_id), Species::Generic) {
+    if !Species::for_type(type_id).has_runtime_codec() {
         return None;
     }
     let owned: Vec<&str> = MOB_KEYS.iter().chain(SPECIES_KEYS).copied().collect();

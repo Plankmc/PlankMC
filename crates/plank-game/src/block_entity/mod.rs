@@ -71,6 +71,8 @@ pub mod hopper;
 pub mod jukebox;
 pub mod lectern;
 pub mod shulker;
+pub mod spawner;
+pub mod trial_spawner;
 
 use std::collections::HashMap;
 

@@ -135,6 +135,8 @@ pub enum HookId {
     // M11a (design §4).
     /// `entity.spawn`: `CreatureSpawnEvent`.
     EntitySpawn,
+    /// `entity.pre_spawn`: Paper's pre-spawn event.
+    PreEntitySpawn,
     /// `entity.target`: `EntityTargetLivingEntityEvent`.
     EntityTarget,
     /// `entity.death`: `EntityDeathEvent` (non-player).
@@ -190,6 +192,7 @@ impl HookId {
             Self::DropItem => "player.drop_item",
             Self::PickupItem => "player.pickup_item",
             Self::EntitySpawn => "entity.spawn",
+            Self::PreEntitySpawn => "entity.pre_spawn",
             Self::EntityTarget => "entity.target",
             Self::EntityDeath => "entity.death",
             Self::EntityBreed => "entity.breed",
@@ -415,6 +418,35 @@ pub enum SpawnReason {
     Command,
     /// `DEFAULT`.
     Default,
+    /// `TRIAL_SPAWNER`.
+    TrialSpawner,
+    /// `SLIME_SPLIT`.
+    SlimeSplit,
+    /// `EXPLOSION`.
+    Explosion,
+}
+
+/// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreEntitySpawn {
+    /// The candidate type, e.g. `minecraft:zombie`.
+    pub entity_type: &'static str,
+    /// The candidate position.
+    pub pos: Vec3,
+    /// Why it would spawn.
+    pub reason: SpawnReason,
+}
+
+/// The outcome of a pre-construction spawn hook.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PreSpawnDecision {
+    /// Continue with construction.
+    #[default]
+    Allow,
+    /// Cancel this candidate and continue the group.
+    Cancel,
+    /// Abort the rest of this group.
+    Abort,
 }
 
 /// Why a mob's target changes (Paper's `EntityTargetEvent.TargetReason`, the reasons M11a
@@ -978,6 +1010,13 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     }
 
     // M11a (design §4): mobs. The owner package of each hook wires its call.
+
+    /// `entity.pre_spawn`: [`PreSpawnDecision::Cancel`] skips one candidate and
+    /// [`PreSpawnDecision::Abort`] stops the current pack.
+    fn pre_entity_spawn(&self, scope: Scope, event: &PreEntitySpawn) -> PreSpawnDecision {
+        let _ = (scope, event);
+        PreSpawnDecision::Allow
+    }
 
     /// `entity.spawn` (cancellable): [`Decision::Cancel`] discards the entity and its
     /// passengers before they are added. [`Decision::Modify`] is ignored.

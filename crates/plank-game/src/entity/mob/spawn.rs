@@ -254,7 +254,22 @@ pub fn finalize_with(
             fin.husk(group, block);
         }
         Species::Skeleton(_) => fin.skeleton(),
-        Species::Generic => {
+        Species::Generic
+        | Species::Creeper(_)
+        | Species::Spider(_)
+        | Species::CaveSpider(_)
+        | Species::Enderman(_)
+        | Species::Slime(_)
+        | Species::Witch(_)
+        | Species::Pig(_)
+        | Species::Sheep(_)
+        | Species::Squid(_)
+        | Species::GlowSquid(_)
+        | Species::Cod(_)
+        | Species::Salmon(_)
+        | Species::Pufferfish(_)
+        | Species::TropicalFish(_)
+        | Species::Bat(_) => {
             if fin.mob.species.is_ageable() || fin.mob.mob.ageable.is_some() {
                 fin.ageable(group);
             }

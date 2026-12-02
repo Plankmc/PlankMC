@@ -37,6 +37,21 @@ enum Which {
     Cow,
     Chicken,
     Armadillo,
+    Creeper,
+    Spider,
+    CaveSpider,
+    Enderman,
+    Slime,
+    Witch,
+    Pig,
+    Sheep,
+    Squid,
+    GlowSquid,
+    Cod,
+    Salmon,
+    Pufferfish,
+    TropicalFish,
+    Bat,
 }
 
 impl Which {
@@ -49,25 +64,58 @@ impl Which {
             Species::Cow(_) => Self::Cow,
             Species::Chicken(_) => Self::Chicken,
             Species::Armadillo(_) => Self::Armadillo,
+            Species::Creeper(_) => Self::Creeper,
+            Species::Spider(_) => Self::Spider,
+            Species::CaveSpider(_) => Self::CaveSpider,
+            Species::Enderman(_) => Self::Enderman,
+            Species::Slime(_) => Self::Slime,
+            Species::Witch(_) => Self::Witch,
+            Species::Pig(_) => Self::Pig,
+            Species::Sheep(_) => Self::Sheep,
+            Species::Squid(_) => Self::Squid,
+            Species::GlowSquid(_) => Self::GlowSquid,
+            Species::Cod(_) => Self::Cod,
+            Species::Salmon(_) => Self::Salmon,
+            Species::Pufferfish(_) => Self::Pufferfish,
+            Species::TropicalFish(_) => Self::TropicalFish,
+            Species::Bat(_) => Self::Bat,
         }
     }
 
     /// An `Animal` (the breeding core applies).
     const fn is_animal(self) -> bool {
-        matches!(self, Self::Cow | Self::Chicken | Self::Armadillo)
+        matches!(
+            self,
+            Self::Cow | Self::Chicken | Self::Armadillo | Self::Pig | Self::Sheep
+        )
     }
 }
 
 /// `registerGoals` (and the brain of a brain mob) of a fresh mob of `species`.
 pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
     match Which::of(species) {
-        Which::Generic => {}
         Which::Zombie => zombie::register_goals(ai, type_id),
         Which::Husk => husk::register_goals(ai, type_id),
         Which::Skeleton => skeleton::register_goals(ai, type_id),
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Generic
+        | Which::Creeper
+        | Which::Spider
+        | Which::CaveSpider
+        | Which::Enderman
+        | Which::Slime
+        | Which::Witch
+        | Which::Pig
+        | Which::Sheep
+        | Which::Squid
+        | Which::GlowSquid
+        | Which::Cod
+        | Which::Salmon
+        | Which::Pufferfish
+        | Which::TropicalFish
+        | Which::Bat => {}
     }
 }
 
@@ -91,7 +139,24 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         Which::Husk => husk::ai_step(cx),
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
-        Which::Generic | Which::Cow | Which::Armadillo => {}
+        Which::Generic
+        | Which::Cow
+        | Which::Armadillo
+        | Which::Creeper
+        | Which::Spider
+        | Which::CaveSpider
+        | Which::Enderman
+        | Which::Slime
+        | Which::Witch
+        | Which::Pig
+        | Which::Sheep
+        | Which::Squid
+        | Which::GlowSquid
+        | Which::Cod
+        | Which::Salmon
+        | Which::Pufferfish
+        | Which::TropicalFish
+        | Which::Bat => {}
     }
 }
 
@@ -131,7 +196,25 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Cow => cow::interact(cx, player, hand),
         Which::Chicken => chicken::interact(cx, player, hand),
         Which::Armadillo => armadillo::interact(cx, player, hand),
-        Which::Generic | Which::Zombie | Which::Husk | Which::Skeleton => InteractionResult::Pass,
+        Which::Generic
+        | Which::Zombie
+        | Which::Husk
+        | Which::Skeleton
+        | Which::Creeper
+        | Which::Spider
+        | Which::CaveSpider
+        | Which::Enderman
+        | Which::Slime
+        | Which::Witch
+        | Which::Pig
+        | Which::Sheep
+        | Which::Squid
+        | Which::GlowSquid
+        | Which::Cod
+        | Which::Salmon
+        | Which::Pufferfish
+        | Which::TropicalFish
+        | Which::Bat => InteractionResult::Pass,
     };
     if result == InteractionResult::Pass && which.is_animal() {
         return breeding::interact(cx, player, hand);
@@ -142,13 +225,28 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events (variants, babies, the scared armadillo).
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     match Which::of(&mob.species) {
-        Which::Generic => MobSoundSet::default(),
         Which::Zombie => zombie::sounds(mob, type_id),
         Which::Husk => husk::sounds(mob, type_id),
         Which::Skeleton => skeleton::sounds(mob, type_id),
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Generic
+        | Which::Creeper
+        | Which::Spider
+        | Which::CaveSpider
+        | Which::Enderman
+        | Which::Slime
+        | Which::Witch
+        | Which::Pig
+        | Which::Sheep
+        | Which::Squid
+        | Which::GlowSquid
+        | Which::Cod
+        | Which::Salmon
+        | Which::Pufferfish
+        | Which::TropicalFish
+        | Which::Bat => MobSoundSet::default(),
     }
 }
 
@@ -165,13 +263,28 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
 /// `getBaseExperienceReward`: Monster, Animal, the baby zombie, the chicken jockey.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     match Which::of(&cx.mob().species) {
-        Which::Generic => 0,
         Which::Zombie => zombie::experience_reward(cx),
         Which::Husk => husk::experience_reward(cx),
         Which::Skeleton => skeleton::experience_reward(cx),
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Generic
+        | Which::Creeper
+        | Which::Spider
+        | Which::CaveSpider
+        | Which::Enderman
+        | Which::Slime
+        | Which::Witch
+        | Which::Pig
+        | Which::Sheep
+        | Which::Squid
+        | Which::GlowSquid
+        | Which::Cod
+        | Which::Salmon
+        | Which::Pufferfish
+        | Which::TropicalFish
+        | Which::Bat => 0,
     }
 }
 
