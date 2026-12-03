@@ -324,7 +324,7 @@ fn run(
 /// The living base tick of the stored mob `id` (see the module documentation). Returns the
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
-    mob_of(world.as_dyn(), id)?;
+    let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
     // `Entity.baseTick`.
     let fluids = fluid::update_fluid_state(world, EntityRef::Stored(id));
     let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
@@ -379,6 +379,8 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     body.old_body_yaw = body.body_yaw;
     // `Mob.baseTick`.
     super::sounds::tick_ambient(world, id);
+    // `AgeableWaterCreature.baseTick`'s air supply (AQ).
+    super::kinds::after_base_tick(world, id, pre_tick_air, fluids.in_water);
     mob_of(world.as_dyn(), id)?;
     Some(fluids)
 }
@@ -756,6 +758,7 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
         return;
     };
     let body = mob.mob.body;
+    let own_travel = super::kinds::overrides_travel(mob);
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
     let drive = Drive {
@@ -772,10 +775,16 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;
     }
-    let Some(outcome) = travel::travel_stored(world, id, &input) else {
-        return;
+    // The squids' own `travel` (AQ): a move by the motion alone.
+    let landing = if own_travel {
+        super::kinds::travel(world, id)
+    } else {
+        let Some(outcome) = travel::travel_stored(world, id, &input) else {
+            return;
+        };
+        outcome.landing
     };
-    if let Some(landing) = outcome.landing {
+    if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
     }
 }

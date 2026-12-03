@@ -271,6 +271,9 @@ impl ContactBody {
             },
             silent: base.silent,
             tick_count: base.tick_count,
+            // `isPushedByFluid`: water creatures are not (M11b AQ).
+            pushed_by_fluid: !matches!(&entity.kind,
+                EntityKind::Mob(mob) if mob.species.is_water_creature()),
             ..Self::default()
         })
     }

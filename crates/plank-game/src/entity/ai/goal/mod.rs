@@ -69,6 +69,8 @@ pub enum GoalKind {
     HurtByTarget(target::HurtByTargetGoal),
     /// `NearestAttackableTargetGoal`.
     NearestAttackableTarget(target::NearestAttackableTargetGoal),
+    /// The squid's `SquidRandomMovementGoal` and `SquidFleeGoal` (M11b AQ).
+    Squid(crate::entity::mob::kinds::squid::SquidGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -97,6 +99,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.flags(),
             Self::HurtByTarget(goal) => goal.flags(),
             Self::NearestAttackableTarget(goal) => goal.flags(),
+            Self::Squid(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -124,6 +127,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.java_name(),
             Self::HurtByTarget(goal) => goal.java_name(),
             Self::NearestAttackableTarget(goal) => goal.java_name(),
+            Self::Squid(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -151,6 +155,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_use(cx),
             Self::HurtByTarget(goal) => goal.can_use(cx),
             Self::NearestAttackableTarget(goal) => goal.can_use(cx),
+            Self::Squid(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -178,6 +183,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_continue(cx),
             Self::HurtByTarget(goal) => goal.can_continue(cx),
             Self::NearestAttackableTarget(goal) => goal.can_continue(cx),
+            Self::Squid(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -205,6 +211,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.is_interruptable(),
             Self::HurtByTarget(goal) => goal.is_interruptable(),
             Self::NearestAttackableTarget(goal) => goal.is_interruptable(),
+            Self::Squid(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -232,6 +239,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.start(cx),
             Self::HurtByTarget(goal) => goal.start(cx),
             Self::NearestAttackableTarget(goal) => goal.start(cx),
+            Self::Squid(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -259,6 +267,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.stop(cx),
             Self::HurtByTarget(goal) => goal.stop(cx),
             Self::NearestAttackableTarget(goal) => goal.stop(cx),
+            Self::Squid(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -286,6 +295,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.tick(cx),
             Self::HurtByTarget(goal) => goal.tick(cx),
             Self::NearestAttackableTarget(goal) => goal.tick(cx),
+            Self::Squid(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -313,6 +323,7 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.requires_update_every_tick(),
             Self::HurtByTarget(goal) => goal.requires_update_every_tick(),
             Self::NearestAttackableTarget(goal) => goal.requires_update_every_tick(),
+            Self::Squid(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

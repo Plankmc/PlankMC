@@ -205,6 +205,8 @@ pub enum Particle {
         /// Its duration in ticks.
         duration: i32,
     },
+    /// An option-less particle (its `minecraft:particle_type` id): a squid's ink (M11b AQ).
+    Simple(u32),
 }
 
 /// Work for the light engine, in the order vanilla's chunk queued it.

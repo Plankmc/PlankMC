@@ -1,13 +1,16 @@
 //! Species wiring (M11a design §3.6): dispatches each species hook to its kind file (ZS:
-//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]), with the
+//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]; M11b AQ:
+//! [`squid`], [`glow_squid`]), with the
 //! generic `Mob` and `Animal` parts (the breeding core) around them. This file is SK's; the
 //! kind files are their owners'.
 
 pub mod armadillo;
 pub mod chicken;
 pub mod cow;
+pub mod glow_squid;
 pub mod husk;
 pub mod skeleton;
+pub mod squid;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -100,6 +103,7 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Squid | Which::GlowSquid => squid::register_goals(ai),
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -109,8 +113,6 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         | Which::Witch
         | Which::Pig
         | Which::Sheep
-        | Which::Squid
-        | Which::GlowSquid
         | Which::Cod
         | Which::Salmon
         | Which::Pufferfish
@@ -139,6 +141,8 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         Which::Husk => husk::ai_step(cx),
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
+        Which::Squid => squid::ai_step(cx),
+        Which::GlowSquid => glow_squid::ai_step(cx),
         Which::Generic
         | Which::Cow
         | Which::Armadillo
@@ -150,8 +154,6 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::Witch
         | Which::Pig
         | Which::Sheep
-        | Which::Squid
-        | Which::GlowSquid
         | Which::Cod
         | Which::Salmon
         | Which::Pufferfish
@@ -173,11 +175,14 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
 }
 
 /// The species part of `hurtServer` once the living `hurtServer` returned, so after a killing
-/// hurt's death sequence: the zombie's and husk's reinforcements.
+/// hurt's death sequence: the zombie's and husk's reinforcements, the squids' ink and the glow
+/// squid's darkness.
 pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::on_hurt(cx, source, outcome),
         Which::Husk => husk::on_hurt(cx, source, outcome),
+        Which::Squid => squid::after_hurt(cx, source, outcome),
+        Which::GlowSquid => glow_squid::after_hurt(cx, source, outcome),
         _ => {}
     }
 }
@@ -269,6 +274,7 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Squid | Which::GlowSquid => squid::experience_reward(cx),
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -278,8 +284,6 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         | Which::Witch
         | Which::Pig
         | Which::Sheep
-        | Which::Squid
-        | Which::GlowSquid
         | Which::Cod
         | Which::Salmon
         | Which::Pufferfish
@@ -305,5 +309,36 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
     if Which::of(&cx.mob.mob().species) == Which::Skeleton {
         skeleton::perform_ranged_attack(cx, target, power);
+    }
+}
+
+/// Whether the species overrides `travel` ([`travel`]).
+pub fn overrides_travel(mob: &Mob) -> bool {
+    matches!(Which::of(&mob.species), Which::Squid | Which::GlowSquid)
+}
+
+/// The species' own `travel` of the stored mob `id` (the squids': [`squid::travel`]); the
+/// landing with a fall it made.
+pub fn travel(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+) -> Option<crate::entity::physics::movement::Landing> {
+    squid::travel(world, id)
+}
+
+/// The species part of `baseTick` after the living one (`AgeableWaterCreature`'s air supply);
+/// `pre_tick_air` is the air before the base tick, `in_water` its `wasTouchingWater`.
+pub fn after_base_tick(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    pre_tick_air: i32,
+    in_water: bool,
+) {
+    let squid = world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, crate::entity::EntityKind::Mob(mob)
+            if mob.species.is_ageable_water_creature())
+    });
+    if squid {
+        squid::handle_air_supply(world, id, pre_tick_air, in_water);
     }
 }

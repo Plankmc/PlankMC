@@ -226,18 +226,28 @@ fn animal_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && light::max_local_raw_brightness(world, pos) > 8
 }
 
+/// `checkSurfaceWaterAnimalSpawnRules` (and the ageable one): from 13 below the sea level up
+/// to it, water fluid below and a plain water block above.
 fn surface_water_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let sea = world.context_ref().environment.sea_level;
     pos.y >= sea - 13
         && pos.y <= sea
-        && crate::fluids::state::fluid_state(world.state(pos)).is_water()
         && crate::fluids::state::fluid_state(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
             .is_water()
+        && is_water_block(world.state(BlockPos::new(pos.x, pos.y + 1, pos.z)))
 }
 
+/// `GlowSquid.checkGlowSquidSpawnRules`: 33 or more below the sea level, a raw brightness of
+/// 0 without the sky darkening, and a plain water block.
 fn glow_squid_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     pos.y <= world.context_ref().environment.sea_level - 33
-        && light::max_local_raw_brightness(world, pos) == 0
+        && light::raw_brightness(world, pos, 0) == 0
+        && is_water_block(world.state(pos))
+}
+
+/// `BlockState.is(Blocks.WATER)`.
+fn is_water_block(state: u16) -> bool {
+    crate::blocks::families::state::name(state) == "minecraft:water"
 }
 
 fn bat_rule(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {

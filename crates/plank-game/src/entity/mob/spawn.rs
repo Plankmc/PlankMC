@@ -48,7 +48,8 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::species::{
-    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, Species,
+    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, GlowSquidData,
+    Species,
 };
 use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
@@ -122,7 +123,7 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     base.yaw = yaw;
     let mut mob = MobState::default();
     mob.body.head_yaw = yaw;
-    if species.is_ageable() {
+    if species.is_ageable() || species.is_ageable_water_creature() {
         mob.ageable = Some(AgeableState::default());
     }
     // The type's navigation first (`Mob`'s constructor), so the goals' flags land on it.
@@ -144,6 +145,9 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     match &mut record.species {
         Species::Chicken(chicken) => chicken.egg_time = e.next_int(6000) + 6000,
         Species::Armadillo(armadillo) => armadillo.scute_time = e.next_int(6000) + 6000,
+        Species::Squid(squid) | Species::GlowSquid(GlowSquidData { squid, .. }) => {
+            squid.tentacle_speed = super::kinds::squid::tentacle_speed(e);
+        }
         _ => {}
     }
     let mut entity = Entity {
@@ -199,6 +203,9 @@ pub fn sync_data(entity: &mut Entity) {
         }
         Species::Armadillo(armadillo) => {
             super::kinds::armadillo::sync_state(type_id, armadillo.state, data);
+        }
+        Species::GlowSquid(glow) => {
+            super::kinds::glow_squid::sync_dark_ticks(type_id, glow.dark_ticks, data);
         }
         _ => {}
     }

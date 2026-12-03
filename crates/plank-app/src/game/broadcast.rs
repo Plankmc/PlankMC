@@ -205,6 +205,7 @@ fn particle_options(particle: &Particle) -> ParticleOptions {
             color,
             duration: VarInt(duration),
         }),
+        Particle::Simple(id) => ParticleOptions::Simple(i32::try_from(id).unwrap_or(0)),
     }
 }
 

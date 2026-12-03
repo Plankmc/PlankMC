@@ -136,7 +136,7 @@ fn normalise(line: &str) -> String {
 }
 
 /// The digest of one golden line.
-fn digest(line: &str) -> String {
+pub(super) fn digest(line: &str) -> String {
     let hash = Sha256::digest(normalise(line).as_bytes());
     hash[..8].iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -254,7 +254,7 @@ fn vanilla_save(entity: &Entity) -> Compound {
 }
 
 /// The `S` line of `path` at `difficulty` and `seed` (`MobDataGolden.spawn`).
-fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
+pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
     let mut world = oracle_world(difficulty.1);
     let mut entity = oracle_mob(&mut world, path);
     world.context().random = LegacyRandom::new(seed);
@@ -446,8 +446,8 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         WitchData,
         PigData,
         SheepData,
-        SquidData,
-        GlowSquidData,
+        SquidData::default(),
+        GlowSquidData::default(),
         CodData,
         SalmonData,
         PufferfishData,
@@ -494,8 +494,8 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         ("witch", Species::Witch(WitchData)),
         ("pig", Species::Pig(PigData)),
         ("sheep", Species::Sheep(SheepData)),
-        ("squid", Species::Squid(SquidData)),
-        ("glow_squid", Species::GlowSquid(GlowSquidData)),
+        ("squid", Species::Squid(SquidData::default())),
+        ("glow_squid", Species::GlowSquid(GlowSquidData::default())),
         ("cod", Species::Cod(CodData)),
         ("salmon", Species::Salmon(SalmonData)),
         ("pufferfish", Species::Pufferfish(PufferfishData)),
