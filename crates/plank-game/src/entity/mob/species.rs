@@ -15,7 +15,9 @@
 //!   Paper's ignite event);
 //! * bat: `BatFlags`;
 //! * fish (FI): `FromBucket`, then salmon `type`, pufferfish `PuffState`, tropical fish
-//!   `Variant`.
+//!   `Variant`;
+
+//! * squid: nothing of its own; glow squid: `DarkTicksRemaining`.
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -91,8 +93,8 @@ impl Species {
             Some("minecraft:witch") => Self::Witch(WitchData),
             Some("minecraft:pig") => Self::Pig(PigData),
             Some("minecraft:sheep") => Self::Sheep(SheepData),
-            Some("minecraft:squid") => Self::Squid(SquidData),
-            Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData),
+            Some("minecraft:squid") => Self::Squid(SquidData::default()),
+            Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData::default()),
             Some("minecraft:cod") => Self::Cod(CodData::default()),
             Some("minecraft:salmon") => Self::Salmon(SalmonData::default()),
             Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData::default()),
@@ -119,6 +121,28 @@ impl Species {
                 | Self::Spider(_)
                 | Self::CaveSpider(_)
                 | Self::Bat(_)
+                | Self::Squid(_)
+                | Self::GlowSquid(_)
+                | Self::Cod(_)
+                | Self::Salmon(_)
+                | Self::Pufferfish(_)
+                | Self::TropicalFish(_)
+        )
+    }
+
+    /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
+    /// [`super::state::AgeableState`] that is not an `Animal`.
+    pub const fn is_ageable_water_creature(&self) -> bool {
+        matches!(self, Self::Squid(_) | Self::GlowSquid(_))
+    }
+
+    /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
+    /// push it and its ambient sound interval is 120.
+    pub const fn is_water_creature(&self) -> bool {
+        matches!(
+            self,
+            Self::Squid(_)
+                | Self::GlowSquid(_)
                 | Self::Cod(_)
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
@@ -227,8 +251,10 @@ impl Species {
             | Self::Witch(_)
             | Self::Pig(_)
             | Self::Sheep(_)
-            | Self::Squid(_)
-            | Self::GlowSquid(_) => {}
+            | Self::Squid(_) => {}
+            Self::GlowSquid(data) => {
+                data.dark_ticks = nbt.int("DarkTicksRemaining").unwrap_or(0);
+            }
             Self::Enderman(data) => data.load(nbt),
             Self::Slime(data) => data.load(nbt),
             Self::Bat(data) => {
@@ -317,8 +343,10 @@ impl Species {
             | Self::Witch(_)
             | Self::Pig(_)
             | Self::Sheep(_)
-            | Self::Squid(_)
-            | Self::GlowSquid(_) => {}
+            | Self::Squid(_) => {}
+            Self::GlowSquid(data) => {
+                out.insert("DarkTicksRemaining", data.dark_ticks);
+            }
             Self::Enderman(data) => data.save(out),
             Self::Slime(data) => data.save(out),
             Self::Bat(data) => {
@@ -411,6 +439,8 @@ pub const SPECIES_KEYS: &[&str] = &[
     "type",
     "PuffState",
     "Variant",
+    // M11b AQ: the glow squid.
+    "DarkTicksRemaining",
 ];
 
 macro_rules! neutral_species_data {
@@ -423,7 +453,7 @@ macro_rules! neutral_species_data {
     };
 }
 
-neutral_species_data!(WitchData, PigData, SheepData, SquidData, GlowSquidData,);
+neutral_species_data!(WitchData, PigData, SheepData,);
 
 pub use super::kinds::enderman::EndermanData;
 pub use super::kinds::slime::SlimeData;
@@ -505,6 +535,42 @@ impl SpiderData {
 
 /// `CaveSpider`'s fields: the spider's.
 pub type CaveSpiderData = SpiderData;
+
+/// `Squid`'s fields (none saved; the body angles are the client's, kept for the ink).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SquidData {
+    /// `xBodyRot`: the body pitch.
+    pub x_body_rot: f32,
+    /// `xBodyRotO`.
+    pub x_body_rot_o: f32,
+    /// `zBodyRot`: the body roll.
+    pub z_body_rot: f32,
+    /// `zBodyRotO`.
+    pub z_body_rot_o: f32,
+    /// `tentacleMovement`: the stroke's phase, 0 to 2π.
+    pub tentacle_movement: f32,
+    /// `oldTentacleMovement`.
+    pub old_tentacle_movement: f32,
+    /// `tentacleAngle`.
+    pub tentacle_angle: f32,
+    /// `oldTentacleAngle`.
+    pub old_tentacle_angle: f32,
+    /// `tentacleSpeed` (drawn by the constructor).
+    pub tentacle_speed: f32,
+    /// `rotateSpeed`.
+    pub rotate_speed: f32,
+    /// `movementVector`: the motion a stroke sets.
+    pub movement_vector: plank_types::Vec3,
+}
+
+/// `GlowSquid`'s fields.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlowSquidData {
+    /// The squid's fields.
+    pub squid: SquidData,
+    /// `DarkTicksRemaining` (synched `DATA_DARK_TICKS_REMAINING`).
+    pub dark_ticks: i32,
+}
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];

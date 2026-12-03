@@ -29,12 +29,13 @@ pub struct MobSoundSet {
     pub step: Option<u32>,
 }
 
-/// `getAmbientSoundInterval`: 80 for a mob, 120 for an `Animal` or a `WaterAnimal` (FI).
-pub fn ambient_interval(mob: &Mob) -> i32 {
-    if let Some(interval) = super::kinds::ambient_interval(&mob.species) {
-        return interval;
+/// `getAmbientSoundInterval`: 80 for a mob, 120 for an `Animal` or a water creature.
+pub const fn ambient_interval(mob: &Mob) -> i32 {
+    if mob.species.is_ageable() || mob.species.is_water_creature() {
+        120
+    } else {
+        80
     }
-    if mob.species.is_ageable() { 120 } else { 80 }
 }
 
 /// `getVoicePitch` (drawn for silent mobs too, design D8): two `nextFloat` of the entity

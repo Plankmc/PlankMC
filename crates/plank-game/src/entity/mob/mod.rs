@@ -104,7 +104,8 @@ impl Mob {
 
 /// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
 /// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
-/// chicken 0.3 × 0.4, armadillo the adult's × 0.6; other ageable types the adult's × 0.5).
+/// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5; other ageable types the
+/// adult's × 0.5).
 pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
     let (width, height, eye) = crate::entity::types::info(type_id)
         .map_or((0.0, 0.0, 0.0), |info| {
@@ -128,6 +129,7 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Cow(_) => (0.45, 0.7, 0.69),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
+        Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

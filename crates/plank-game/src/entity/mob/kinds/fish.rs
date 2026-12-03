@@ -76,8 +76,6 @@ use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
-/// `WaterAnimal.AMBIENT_SOUND_INTERVAL`.
-pub const AMBIENT_SOUND_INTERVAL: i32 = 120;
 /// `AbstractFish.getMaxSpawnClusterSize`.
 pub const MAX_SPAWN_CLUSTER: i32 = 8;
 /// `FollowFlockLeaderGoal`'s range to the leader, squared.

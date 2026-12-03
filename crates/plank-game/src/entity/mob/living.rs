@@ -425,8 +425,7 @@ fn apply_event(
             pitch,
             ..
         } if hurt && Some(sound) == generic_hurt => {
-            let interval = if mob.species.is_ageable() { 120 } else { 80 };
-            mob.mob.body.ambient_sound_time = -interval;
+            mob.mob.body.ambient_sound_time = -super::sounds::ambient_interval(mob);
             let own = species_sound(mob, type_id, SoundKind::Hurt)?;
             let _ = volume;
             let pitch = if mob.is_baby() { pitch + 0.5 } else { pitch };
@@ -497,10 +496,10 @@ pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
     })
 }
 
-/// `getSoundVolume`: 0.4 for the cow, 1 otherwise.
+/// `getSoundVolume`: 0.4 for the cow and the squids, 1 otherwise.
 pub fn sound_volume(type_id: i32) -> f32 {
     match crate::entity::types::type_name(type_id) {
-        Some("minecraft:cow") => 0.4,
+        Some("minecraft:cow" | "minecraft:squid" | "minecraft:glow_squid") => 0.4,
         Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
         _ => 1.0,
     }

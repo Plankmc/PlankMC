@@ -246,20 +246,19 @@ fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bo
         && (ignores_light(reason) || light::max_local_raw_brightness(world, pos) > 8)
 }
 
-/// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`: from 13 below the sea level up to it,
-/// water below and a water block above (FI: the fluid below and the block above, not the
+/// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules` (and `AgeableWaterCreature`'s): from 13
+/// below the sea level up to it, water fluid below and a plain water block above (not the
 /// candidate itself).
 fn surface_water_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let sea = world.context_ref().environment.sea_level;
     pos.y >= sea - 13 && pos.y <= sea && water_below_and_above(world, pos)
 }
 
-/// Water (the fluid) below `pos` and a water block above it.
+/// Water (the fluid) below `pos` and a plain water block above it.
 fn water_below_and_above(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     crate::fluids::state::fluid_state(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
         .is_water()
-        && crate::blocks::families::state::name(world.state(BlockPos::new(pos.x, pos.y + 1, pos.z)))
-            == "minecraft:water"
+        && is_water_block(world.state(BlockPos::new(pos.x, pos.y + 1, pos.z)))
 }
 
 /// `TropicalFish.checkTropicalFishSpawnRules`: water below and above, and either a biome of
@@ -277,9 +276,17 @@ fn tropical_fish_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     any_height || surface_water_rule(world, pos)
 }
 
+/// `GlowSquid.checkGlowSquidSpawnRules`: 33 or more below the sea level, a raw brightness of
+/// 0 without the sky darkening, and a plain water block.
 fn glow_squid_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     pos.y <= world.context_ref().environment.sea_level - 33
-        && light::max_local_raw_brightness(world, pos) == 0
+        && light::raw_brightness(world, pos, 0) == 0
+        && is_water_block(world.state(pos))
+}
+
+/// `BlockState.is(Blocks.WATER)`.
+fn is_water_block(state: u16) -> bool {
+    crate::blocks::families::state::name(state) == "minecraft:water"
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "Mth.floor and Mth.ceil")]
