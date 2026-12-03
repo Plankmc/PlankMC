@@ -394,7 +394,23 @@ fn resting_mob(id: i32, name: &str) -> MobActivationFacts {
         has_target: false,
         animal_baby_or_in_love: false,
         target_goal_running: false,
+        ignited_creeper: false,
     }
+}
+
+/// M11b CS: an ignited creeper is immune for 20 ticks, after a baby or loving animal and
+/// before a running target goal.
+#[test]
+fn ignited_creeper_immunity() {
+    let never = EntityActivation::default();
+    let mut creeper = resting_mob(1, "minecraft:creeper");
+    assert_eq!(mob_immunity(&creeper, &never, 5_000, &mut [0; 4]), -1);
+    creeper.ignited_creeper = true;
+    assert_eq!(mob_immunity(&creeper, &never, 5_000, &mut [0; 4]), 20);
+    creeper.target_goal_running = true;
+    assert_eq!(mob_immunity(&creeper, &never, 5_000, &mut [0; 4]), 20);
+    creeper.animal_baby_or_in_love = true;
+    assert_eq!(mob_immunity(&creeper, &never, 5_000, &mut [0; 4]), 5);
 }
 
 /// Every immunity of Paper's mob chain, each shadowing the ones after it.

@@ -159,6 +159,9 @@ pub struct TravelInput {
     pub pitch: f32,
     /// The mob's drive, `None` for players.
     pub drive: Option<Drive>,
+    /// `onClimbable` decided by the entity itself instead of the block at its feet (M11b CS:
+    /// a spider's climbing flag), `None` for the block test.
+    pub climbable: Option<bool>,
 }
 
 impl TravelInput {
@@ -189,6 +192,7 @@ impl TravelInput {
         let EntityKind::Mob(mob) = &entity.kind else {
             return input;
         };
+        input.climbable = crate::entity::mob::kinds::spider::climbable_override(mob);
         let attributes = &mob.living.attributes;
         let effects = &mob.living.effects;
         let effect = |name: &str| {
@@ -331,7 +335,14 @@ fn travel_move(
 
 /// `onClimbable` of an entity that is neither a spectator nor flying.
 fn climbing(body: &dyn TravelBody, input: &TravelInput) -> bool {
-    !input.no_physics && !input.flying && on_climbable(body.world(), body.pos())
+    !input.no_physics && !input.flying && climbable(body, input)
+}
+
+/// `onClimbable` without the spectator test: the entity's own answer, else the block's.
+fn climbable(body: &dyn TravelBody, input: &TravelInput) -> bool {
+    input
+        .climbable
+        .unwrap_or_else(|| on_climbable(body.world(), body.pos()))
 }
 
 /// `moveRelative(speed, input)` of the drive, if any.
@@ -396,7 +407,7 @@ fn travel_in_air(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Tra
 /// `(old lateral speed − new lateral speed) × 10 − 3` when the move collided sideways and
 /// that is positive (`handleFallFlyingCollisions`, server side).
 fn travel_fall_flying(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
-    if !input.no_physics && on_climbable(body.world(), body.pos()) {
+    if !input.no_physics && climbable(body, input) {
         travel_in_air(body, input, state);
         state.stop_fall_flying = true;
         return;
@@ -512,7 +523,7 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         state.motion = drive_relative(input, state.motion, |_| speed);
         let result = travel_move(body, input, state);
         let mut movement = state.motion;
-        if result.horizontal && !input.flying && on_climbable(body.world(), body.pos()) {
+        if result.horizontal && !input.flying && climbable(body, input) {
             movement.y = 0.2;
         }
         let slow_down = f64::from(slow_down);

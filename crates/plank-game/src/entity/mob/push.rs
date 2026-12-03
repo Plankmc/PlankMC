@@ -47,7 +47,12 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
         return None;
     };
     let alive = entity.base.is_alive() && mob.living.health > 0.0;
-    (alive && !on_climbable(world, entity.base.pos)).then_some(entity.base.pos)
+    // A spider's own climbing flag replaces the block test (M11b CS).
+    let climbing = || {
+        crate::entity::mob::kinds::spider::climbable_override(mob)
+            .unwrap_or_else(|| on_climbable(world, entity.base.pos))
+    };
+    (alive && !climbing()).then_some(entity.base.pos)
 }
 
 /// `level.getPushableEntities(mob, box)`: the pushable entities other than the mob whose box

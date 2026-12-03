@@ -1,5 +1,6 @@
-//! Combat goals (M11a design §5 GL, A5): `MeleeAttackGoal` (with the zombie's and the
-//! skeleton's variants), `RangedBowAttackGoal` and `SpearUseGoal`.
+//! Combat goals (M11a design §5 GL, A5): `MeleeAttackGoal` (with the zombie's, the
+//! skeleton's and, since M11b, the spider's variants), `RangedBowAttackGoal`, `SpearUseGoal`
+//! and `LeapAtTargetGoal` (M11b CS).
 //!
 //! Hits go through DR's [`crate::entity::mob::attack::do_hurt_target`], arrows through
 //! [`crate::entity::mob::kinds::perform_ranged_attack`]. The swing animation has no outbox
@@ -11,7 +12,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::Vec3;
 
 use super::target::dist_sqr;
-use super::{Flags, LOOK, MOVE, adjusted_tick_delay, reduced_tick_delay};
+use super::{Flags, JUMP, LOOK, MOVE, adjusted_tick_delay, reduced_tick_delay};
 use crate::entity::ai::AiCx;
 use crate::entity::ai::control::rotate_towards;
 use crate::entity::mob::MobCtx;
@@ -93,6 +94,9 @@ pub enum MeleeKind {
     Zombie,
     /// The skeleton's anonymous subclass: aggressive while it runs.
     Skeleton,
+    /// `Spider.SpiderAttackGoal` (M11b CS): not while carrying a passenger, and in the light
+    /// the target may be forgotten (see [`MeleeAttackGoal::can_continue`]).
+    Spider,
 }
 
 /// `MeleeAttackGoal`: chases the target and hits it in reach.
@@ -140,6 +144,7 @@ impl MeleeAttackGoal {
             MeleeKind::Plain => "MeleeAttackGoal",
             MeleeKind::Zombie => "ZombieAttackGoal",
             MeleeKind::Skeleton => "",
+            MeleeKind::Spider => "SpiderAttackGoal",
         }
     }
 
@@ -158,12 +163,23 @@ impl MeleeAttackGoal {
             return false;
         }
         self.path = cx.nav.create_path_to_entity(cx.mob, target, 0);
-        self.path.is_some() || within_melee_range(cx.mob, target)
+        let usable = self.path.is_some() || within_melee_range(cx.mob, target);
+        // `SpiderAttackGoal`: and the spider carries no passenger (`isVehicle`).
+        usable && (self.kind != MeleeKind::Spider || !is_vehicle(cx.mob))
     }
 
     /// `canContinueToUse`: a live target; unless following unseen targets, the navigation
     /// not done; else the target inside the home and not a creative or spectator player.
+    /// The spider's variant first: at a light magic value of 0.5 or more, `E.nextInt(100) == 0`
+    /// forgets the target and stops.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.kind == MeleeKind::Spider
+            && crate::entity::mob::kinds::spider::light_magic_value(cx.mob) >= 0.5
+            && cx.mob.e().next_int(100) == 0
+        {
+            cx.mob.set_target(None, TargetReason::Unknown);
+            return false;
+        }
         let Some(facts) = cx.mob.target().and_then(|target| cx.mob.living(target)) else {
             return false;
         };
@@ -193,7 +209,7 @@ impl MeleeAttackGoal {
         match self.kind {
             MeleeKind::Zombie => self.raise_arm_ticks = 0,
             MeleeKind::Skeleton => set_aggressive(cx.mob, true),
-            MeleeKind::Plain => {}
+            MeleeKind::Plain | MeleeKind::Spider => {}
         }
     }
 
@@ -210,7 +226,7 @@ impl MeleeAttackGoal {
         }
         set_aggressive(cx.mob, false);
         cx.nav.stop();
-        if self.kind != MeleeKind::Plain {
+        if matches!(self.kind, MeleeKind::Zombie | MeleeKind::Skeleton) {
             set_aggressive(cx.mob, false);
         }
     }
@@ -275,6 +291,98 @@ impl MeleeAttackGoal {
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         true
+    }
+}
+
+/// `isVehicle`: the mob carries a passenger ([`crate::entity::mount`]).
+fn is_vehicle(mob: &MobCtx<'_>) -> bool {
+    mob.entity()
+        .is_some_and(|entity| !crate::entity::mount::passengers(entity).is_empty())
+}
+
+/// `LeapAtTargetGoal` (M11b CS): from the ground, a target 2 to 4 blocks away is leapt at.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeapAtTargetGoal {
+    /// `yd`: the leap's vertical motion.
+    pub yd: f32,
+    /// `target`: the one `canUse` found.
+    pub target: Option<EntityRef>,
+}
+
+impl LeapAtTargetGoal {
+    /// `new LeapAtTargetGoal(mob, yd)`.
+    pub fn new(yd: f32) -> Self {
+        Self { yd, target: None }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        JUMP | MOVE
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "LeapAtTargetGoal"
+    }
+
+    /// `canUse`: no controlling passenger; a target at a squared distance in [4, 16]; on the
+    /// ground; then `E.nextInt(reducedTickDelay(5)) == 0` (the only draw, last).
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if is_vehicle(cx.mob) {
+            return false;
+        }
+        self.target = cx.mob.target();
+        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+            return false;
+        };
+        let d = dist_sqr(cx.mob.base().pos, facts.pos);
+        if !(4.0..=16.0).contains(&d) || !cx.mob.base().on_ground {
+            return false;
+        }
+        cx.mob.e().next_int(reduced_tick_delay(5)) == 0
+    }
+
+    /// `canContinueToUse`: while airborne.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        !cx.mob.base().on_ground
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the lateral direction to the target, normalized and scaled by 0.4 plus a fifth
+    /// of the current motion (unless the target is straight above or below), and `yd` up.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+            return;
+        };
+        let base = cx.mob.base_mut();
+        let movement = base.motion;
+        let mut delta = Vec3::new(facts.pos.x - base.pos.x, 0.0, facts.pos.z - base.pos.z);
+        let length_sqr = delta.x * delta.x + delta.z * delta.z;
+        if length_sqr > 1.0e-7 {
+            let length = length_sqr.sqrt();
+            let (x, z) = if length < 1.0e-5 {
+                (0.0, 0.0)
+            } else {
+                (delta.x / length, delta.z / length)
+            };
+            delta = Vec3::new(x * 0.4 + movement.x * 0.2, 0.0, z * 0.4 + movement.z * 0.2);
+        }
+        base.motion = Vec3::new(delta.x, f64::from(self.yd), delta.z);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
     }
 }
 

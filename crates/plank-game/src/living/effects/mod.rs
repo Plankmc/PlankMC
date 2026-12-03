@@ -457,6 +457,10 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
+    // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
+    if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
+        return false;
+    }
     let changed = state.effects.add(instance);
     apply_pending(state, ctx);
     changed

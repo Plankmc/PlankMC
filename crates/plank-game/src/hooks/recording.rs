@@ -7,12 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
-    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
-    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
-    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
-    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
-    ProjectileLaunch, Quit, Scope, ToggleAgeLock,
+    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, CreeperIgnite, Damage, Death,
+    DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed,
+    EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump,
+    EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform,
+    ExplosionPrime, GameHooks, HatchChange, HookId, Interact, InteractEntity, Join, Observed,
+    PickupItem, PreLogin, ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
 use super::{
     EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
@@ -99,6 +99,11 @@ pub enum Call {
     SlimeSplit(Scope, SlimeSplit),
     /// `entity.slime_pathfind`.
     SlimePathfind(Scope, SlimePathfind),
+    // M11b CS.
+    /// `entity.explosion_prime`.
+    ExplosionPrime(Scope, ExplosionPrime),
+    /// `entity.creeper_ignite`.
+    CreeperIgnite(Scope, CreeperIgnite),
 }
 
 impl Call {
@@ -142,6 +147,8 @@ impl Call {
             Self::EndermanAttackPlayer(..) => HookId::EndermanAttackPlayer,
             Self::SlimeSplit(..) => HookId::SlimeSplit,
             Self::SlimePathfind(..) => HookId::SlimePathfind,
+            Self::ExplosionPrime(..) => HookId::ExplosionPrime,
+            Self::CreeperIgnite(..) => HookId::CreeperIgnite,
         }
     }
 }
@@ -172,11 +179,13 @@ pub enum Answer {
     EntityDeath(EntityDeathChange),
     /// `Modify` of an egg's hatching (`player.egg_throw`).
     Hatch(HatchChange),
-    // M11b ES.
+    // M11b ES and CS.
     /// `Modify` with a position (`entity.teleport`).
     Pos(plank_types::Vec3),
-    /// `Modify` with a flag (`entity.enderman_attack_player`).
+    /// `Modify` with a flag (`entity.enderman_attack_player`, `entity.creeper_ignite`).
     Bool(bool),
+    /// `Modify` of an explosion's radius and fire flag (`entity.explosion_prime`).
+    Explosion(f32, bool),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -460,6 +469,20 @@ impl GameHooks for RecordingHooks {
     fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
         self.record(Call::SlimePathfind(scope, *event), |answer| match answer {
             Answer::Amount(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn explosion_prime(&self, scope: Scope, event: &ExplosionPrime) -> Decision<(f32, bool)> {
+        self.record(Call::ExplosionPrime(scope, *event), |answer| match answer {
+            Answer::Explosion(radius, fire) => Some((radius, fire)),
+            _ => None,
+        })
+    }
+
+    fn creeper_ignite(&self, scope: Scope, event: &CreeperIgnite) -> Decision<bool> {
+        self.record(Call::CreeperIgnite(scope, *event), |answer| match answer {
+            Answer::Bool(value) => Some(value),
             _ => None,
         })
     }

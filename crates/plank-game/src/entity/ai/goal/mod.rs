@@ -73,6 +73,10 @@ pub enum GoalKind {
     Enderman(crate::entity::mob::kinds::enderman::EndermanGoal),
     /// ES: `AbstractCubeMob`'s goals (the slime).
     Cube(crate::entity::mob::kinds::slime::CubeGoal),
+    /// `LeapAtTargetGoal` (M11b CS).
+    LeapAtTarget(combat::LeapAtTargetGoal),
+    /// `SwellGoal` (M11b CS, the creeper's).
+    Swell(crate::entity::mob::kinds::creeper::SwellGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -103,6 +107,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.flags(),
             Self::Enderman(goal) => goal.flags(),
             Self::Cube(goal) => goal.flags(),
+            Self::LeapAtTarget(goal) => goal.flags(),
+            Self::Swell(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -132,6 +138,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.java_name(),
             Self::Enderman(goal) => goal.java_name(),
             Self::Cube(goal) => goal.java_name(),
+            Self::LeapAtTarget(goal) => goal.java_name(),
+            Self::Swell(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -161,6 +169,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.can_use(cx),
             Self::Enderman(goal) => goal.can_use(cx),
             Self::Cube(goal) => goal.can_use(cx),
+            Self::LeapAtTarget(goal) => goal.can_use(cx),
+            Self::Swell(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -190,6 +200,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.can_continue(cx),
             Self::Enderman(goal) => goal.can_continue(cx),
             Self::Cube(goal) => goal.can_continue(cx),
+            Self::LeapAtTarget(goal) => goal.can_continue(cx),
+            Self::Swell(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -219,6 +231,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.is_interruptable(),
             Self::Enderman(goal) => goal.is_interruptable(),
             Self::Cube(goal) => goal.is_interruptable(),
+            Self::LeapAtTarget(goal) => goal.is_interruptable(),
+            Self::Swell(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -248,6 +262,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.start(cx),
             Self::Enderman(goal) => goal.start(cx),
             Self::Cube(goal) => goal.start(cx),
+            Self::LeapAtTarget(goal) => goal.start(cx),
+            Self::Swell(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -277,6 +293,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.stop(cx),
             Self::Enderman(goal) => goal.stop(cx),
             Self::Cube(goal) => goal.stop(cx),
+            Self::LeapAtTarget(goal) => goal.stop(cx),
+            Self::Swell(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -306,6 +324,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.tick(cx),
             Self::Enderman(goal) => goal.tick(cx),
             Self::Cube(goal) => goal.tick(cx),
+            Self::LeapAtTarget(goal) => goal.tick(cx),
+            Self::Swell(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -335,6 +355,8 @@ impl GoalKind {
             Self::NearestAttackableTarget(goal) => goal.requires_update_every_tick(),
             Self::Enderman(goal) => goal.requires_update_every_tick(),
             Self::Cube(goal) => goal.requires_update_every_tick(),
+            Self::LeapAtTarget(goal) => goal.requires_update_every_tick(),
+            Self::Swell(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

@@ -10,7 +10,9 @@
 //!   `Paper.ShouldBurnInDay`;
 //! * cow: `variant`, `sound_variant`;
 //! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
-//! * armadillo: `state`, `scute_time`.
+//! * armadillo: `state`, `scute_time`;
+//! * creeper: `powered`, `Fuse` (a short), `ExplosionRadius` (a byte), `ignited` (read without
+//!   Paper's ignite event).
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -78,9 +80,9 @@ impl Species {
             Some("minecraft:cow") => Self::Cow(CowData::default()),
             Some("minecraft:chicken") => Self::Chicken(ChickenData::default()),
             Some("minecraft:armadillo") => Self::Armadillo(ArmadilloData::default()),
-            Some("minecraft:creeper") => Self::Creeper(CreeperData),
-            Some("minecraft:spider") => Self::Spider(SpiderData),
-            Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData),
+            Some("minecraft:creeper") => Self::Creeper(CreeperData::default()),
+            Some("minecraft:spider") => Self::Spider(SpiderData::default()),
+            Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData::default()),
             Some("minecraft:enderman") => Self::Enderman(EndermanData::default()),
             Some("minecraft:slime") => Self::Slime(SlimeData::default()),
             Some("minecraft:witch") => Self::Witch(WitchData),
@@ -110,6 +112,9 @@ impl Species {
                 | Self::Armadillo(_)
                 | Self::Enderman(_)
                 | Self::Slime(_)
+                | Self::Creeper(_)
+                | Self::Spider(_)
+                | Self::CaveSpider(_)
         )
     }
 
@@ -158,11 +163,26 @@ impl Species {
         }
     }
 
+    /// The spider fields of a spider or a cave spider.
+    pub const fn spider(&self) -> Option<&SpiderData> {
+        match self {
+            Self::Spider(data) | Self::CaveSpider(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The spider fields of a spider or a cave spider, mutable.
+    pub const fn spider_mut(&mut self) -> Option<&mut SpiderData> {
+        match self {
+            Self::Spider(data) | Self::CaveSpider(data) => Some(data),
+            _ => None,
+        }
+    }
+
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
     pub fn load(&mut self, nbt: &Compound) {
         match self {
             Self::Generic
-            | Self::Creeper(_)
             | Self::Spider(_)
             | Self::CaveSpider(_)
             | Self::Witch(_)
@@ -211,6 +231,16 @@ impl Species {
                     &mut data.sound_variant,
                 );
             }
+            Self::Creeper(data) => {
+                data.powered = nbt.boolean("powered").unwrap_or(false);
+                data.max_swell = nbt.short("Fuse").unwrap_or(DEFAULT_MAX_SWELL);
+                data.explosion_radius = nbt
+                    .byte("ExplosionRadius")
+                    .unwrap_or(DEFAULT_EXPLOSION_RADIUS);
+                if nbt.boolean("ignited").unwrap_or(false) {
+                    data.ignited = true;
+                }
+            }
             Self::Armadillo(data) => {
                 data.state = nbt
                     .string("state")
@@ -229,7 +259,6 @@ impl Species {
     pub fn save(&self, out: &mut Compound) {
         match self {
             Self::Generic
-            | Self::Creeper(_)
             | Self::Spider(_)
             | Self::CaveSpider(_)
             | Self::Witch(_)
@@ -270,6 +299,12 @@ impl Species {
                 out.insert("state", Tag::String(data.state.name().to_owned()));
                 out.insert("scute_time", data.scute_time);
             }
+            Self::Creeper(data) => {
+                out.insert("powered", data.powered);
+                out.insert("Fuse", data.max_swell);
+                out.insert("ExplosionRadius", data.explosion_radius);
+                out.insert("ignited", data.ignited);
+            }
         }
     }
 }
@@ -298,6 +333,11 @@ pub const SPECIES_KEYS: &[&str] = &[
     "Size",
     "wasOnGround",
     "Paper.canWander",
+    // M11b CS: the creeper.
+    "powered",
+    "Fuse",
+    "ExplosionRadius",
+    "ignited",
 ];
 
 macro_rules! neutral_species_data {
@@ -311,9 +351,6 @@ macro_rules! neutral_species_data {
 }
 
 neutral_species_data!(
-    CreeperData,
-    SpiderData,
-    CaveSpiderData,
     WitchData,
     PigData,
     SheepData,
@@ -328,6 +365,64 @@ neutral_species_data!(
 
 pub use super::kinds::enderman::EndermanData;
 pub use super::kinds::slime::SlimeData;
+
+/// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
+pub const DEFAULT_MAX_SWELL: i16 = 30;
+/// `Creeper.DEFAULT_EXPLOSION_RADIUS`.
+pub const DEFAULT_EXPLOSION_RADIUS: i8 = 3;
+
+/// `Creeper`'s fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreeperData {
+    /// `swell`: ticks of the fuse so far (not saved).
+    pub swell: i32,
+    /// `oldSwell` (not saved).
+    pub old_swell: i32,
+    /// `maxSwell` (`Fuse`).
+    pub max_swell: i16,
+    /// `explosionRadius` (`ExplosionRadius`).
+    pub explosion_radius: i8,
+    /// The swell direction (synched `DATA_SWELL_DIR`, −1 or 1; not saved).
+    pub swell_dir: i32,
+    /// `powered` (synched `DATA_IS_POWERED`).
+    pub powered: bool,
+    /// `ignited` (synched `DATA_IS_IGNITED`).
+    pub ignited: bool,
+    /// `droppedSkulls` (not saved).
+    pub dropped_skulls: bool,
+}
+
+impl Default for CreeperData {
+    fn default() -> Self {
+        Self {
+            swell: 0,
+            old_swell: 0,
+            max_swell: DEFAULT_MAX_SWELL,
+            explosion_radius: DEFAULT_EXPLOSION_RADIUS,
+            swell_dir: -1,
+            powered: false,
+            ignited: false,
+            dropped_skulls: false,
+        }
+    }
+}
+
+/// `Spider`'s fields (also the cave spider's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpiderData {
+    /// The synched flags (`DATA_FLAGS_ID`; bit 0 climbing; not saved).
+    pub flags: u8,
+}
+
+impl SpiderData {
+    /// `isClimbing`.
+    pub const fn climbing(self) -> bool {
+        self.flags & 1 != 0
+    }
+}
+
+/// `CaveSpider`'s fields: the spider's.
+pub type CaveSpiderData = SpiderData;
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];

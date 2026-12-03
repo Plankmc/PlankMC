@@ -29,7 +29,12 @@
 //!   husk roll (`< 0.1`: an iron spear; the camel husk and its rider are M11c kinds and are
 //!   neither drawn for nor spawned);
 //! * skeleton: the armour, a bow in the main hand, the enchantment rolls, then
-//!   `CanPickUpLoot`.
+//!   `CanPickUpLoot`;
+//! * spider (M11b CS): `Mob`'s part, the skeleton jockey roll `nextInt(100) == 0` (a skeleton
+//!   is created and finalized with the spider's reason for its draws; mounting it is the mount
+//!   seam's, BJ), then a group without data rolls on hard `nextFloat() < 0.1 × special
+//!   multiplier` and `nextInt(5)` for an endless effect every spider of the group gets
+//!   ([`super::kinds::spider`]); a cave spider draws nothing.
 //!
 //! The armour by difficulty: `nextFloat < 0.15 × multiplier`, a tier `nextInt(3)` plus three
 //! `< 0.1087` upgrades (leather, copper, gold, chainmail, iron, diamond), then head, chest,
@@ -109,6 +114,15 @@ pub struct SpawnGroupData {
     pub ageable: Option<AgeableGroup>,
     /// A zombie's group.
     pub zombie: Option<ZombieGroup>,
+    /// A spider's group (`SpiderEffectsGroupData`): the effect its spiders get, if any.
+    pub spider: Option<Option<&'static str>>,
+}
+
+impl SpawnGroupData {
+    /// Whether the group holds no data yet (vanilla's `null`).
+    pub const fn is_empty(&self) -> bool {
+        self.ageable.is_none() && self.zombie.is_none() && self.spider.is_none()
+    }
 }
 
 /// The new mob `id` of type `type_id` at `pos` with its constructor draws from `e` (design
@@ -205,6 +219,10 @@ pub fn sync_data(entity: &mut Entity) {
         // ES: the enderman's carried block and flags, the slime's size.
         Species::Enderman(enderman) => super::kinds::enderman::sync_data(type_id, enderman, data),
         Species::Slime(slime) => super::kinds::slime::sync_data(type_id, slime, data),
+        Species::Creeper(creeper) => super::kinds::creeper::sync(type_id, creeper, data),
+        Species::Spider(spider) | Species::CaveSpider(spider) => {
+            super::kinds::spider::sync(type_id, spider.flags, data);
+        }
         _ => {}
     }
 }
@@ -271,10 +289,11 @@ pub fn finalize_with(
             let difficulty = fin.difficulty;
             super::kinds::slime::set_spawn_size(fin.world, fin.mob, difficulty);
         }
+        Species::Spider(_) => fin.spider(group, pos, yaw),
+        // `CaveSpider.finalizeSpawn` returns the group without `Mob`'s part: no draws.
+        Species::CaveSpider(_) => {}
         Species::Generic
         | Species::Creeper(_)
-        | Species::Spider(_)
-        | Species::CaveSpider(_)
         | Species::Enderman(_)
         | Species::Witch(_)
         | Species::Pig(_)
@@ -538,6 +557,51 @@ impl Finalize<'_> {
         self.enchantment_rolls();
         let multiplier = self.difficulty.special_multiplier();
         self.mob.mob.can_pick_up_loot = self.l().next_float() < 0.55 * multiplier;
+    }
+
+    /// `Spider.finalizeSpawn` (see the module documentation).
+    fn spider(&mut self, group: &mut SpawnGroupData, pos: Vec3, yaw: f32) {
+        self.mob_part();
+        if self.l().next_int_bounded(100) == 0
+            && let Some(skeleton_type) = crate::entity::types::type_id("minecraft:skeleton")
+        {
+            // The skeleton jockey: `snapTo(spider, yaw, 0)` and `finalizeSpawn` with the
+            // spider's reason and no group; the rider joins the spider through the mount seam
+            // (package BJ), until then it is dropped after its draws (design D11).
+            let mut skeleton = create(self.world, skeleton_type, pos);
+            skeleton.base.yaw = yaw;
+            skeleton.base.pitch = 0.0;
+            let (difficulty, reason) = (self.difficulty, self.reason);
+            finalize_with(
+                self.world,
+                &mut skeleton,
+                reason,
+                &mut SpawnGroupData::default(),
+                difficulty,
+            );
+        }
+        if group.is_empty() {
+            let mut effect = None;
+            if self.hard && self.l().next_float() < 0.1 * self.difficulty.special_multiplier() {
+                let selection = self.l().next_int_bounded(5);
+                effect = Some(super::kinds::spider::random_effect(selection));
+            }
+            group.spider = Some(effect);
+        }
+        if let Some(Some(name)) = group.spider
+            && let Some(effect) = plank_data::effects::mob_effect_id(name)
+        {
+            // `addEffect(new MobEffectInstance(effect, -1))` (Paper's cause `SPIDER_SPAWN`);
+            // its side effects run with the mob's first effect update.
+            self.mob
+                .living
+                .effects
+                .add(crate::living::effects::MobEffectInstance::new(
+                    u32::from(effect),
+                    crate::living::effects::INFINITE_DURATION,
+                    0,
+                ));
+        }
     }
 
     /// `Zombie.handleAttributes`, from the entity random.

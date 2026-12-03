@@ -33,6 +33,10 @@ use crate::util::java_random::JavaRandom;
 
 /// `Mob.doHurtTarget(target)`: whether the hit went through.
 pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
+    // `Creeper.doHurtTarget`: succeeds and deals nothing (M11b CS).
+    if !super::kinds::creeper::hurts_target(cx.mob()) {
+        return true;
+    }
     let me = EntityRef::Stored(cx.id);
     let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
     let mut source = DamageSource::of("minecraft:mob_attack");
@@ -87,6 +91,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     post_attack(cx, target, &weapon, &source);
     ignite_if_burning_zombie(cx, target);
     super::kinds::husk::after_hurt_target(cx, target);
+    super::kinds::cave_spider::after_hurt_target(cx, target);
     true
 }
 

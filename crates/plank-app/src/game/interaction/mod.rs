@@ -238,6 +238,8 @@ impl ServerState {
     /// * a cow milked with a bucket: `ItemUtils.createFilledResult` with a milk bucket;
     /// * an armadillo brushed: the brush takes 16 damage (`hurtAndBreak`, the hand's break
     ///   event when it breaks);
+    /// * a creeper ignited (M11b): an item without durability (a fire charge) is used up, even
+    ///   in creative; flint and steel takes 1 damage like the brush;
     /// * the mob's food (falling in love, a baby growing): `usePlayerItem`, one item used (none
     ///   of the M11a foods has a `use_remainder`);
     /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used.
@@ -288,14 +290,25 @@ impl ServerState {
                     },
                 );
             }
-        } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
+        } else if type_name == "minecraft:creeper" && before.max_damage().unwrap_or(0) == 0 {
+            let mut stack = before.clone();
+            stack.shrink(1);
+            self.store_hand_stack(connection, hand, stack);
+        } else if (type_name == "minecraft:armadillo" && name == "minecraft:brush")
+            || type_name == "minecraft:creeper"
+        {
             let Some(player) = self.players.get(&connection) else {
                 return;
             };
             let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
             let mut stack = before.clone();
             let random = &mut self.interaction.random.level;
-            let result = hurt_and_break(&mut stack, 16, infinite_materials, random);
+            let amount = if type_name == "minecraft:creeper" {
+                1
+            } else {
+                16
+            };
+            let result = hurt_and_break(&mut stack, amount, infinite_materials, random);
             if result == Durability::Unchanged {
                 return;
             }

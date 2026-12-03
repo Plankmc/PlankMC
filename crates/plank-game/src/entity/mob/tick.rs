@@ -265,13 +265,26 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
 /// One tick of the active mob `id` (after its `commonTick`), in the order of A1; see the
 /// module documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    // The species' own tick before the living tick (M11b: the creeper's swell, which may
+    // explode it; the slime's squish step).
+    if super::kinds::pre_tick(&mut MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    }) {
+        return;
+    }
     let Some(mut ai) = detach(world, id) else {
         return;
     };
-    // ES: `AbstractCubeMob.tick`'s squish before the living tick, the landing after it.
-    super::kinds::before_tick(world, id);
     run(world, players, id, ai.as_deref_mut());
-    super::kinds::after_tick(world, players, id);
+    // The species' own tick after the living tick (M11b: the spider's climbing flag, the
+    // slime's landing squish).
+    super::kinds::post_tick(&mut MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    });
     reattach(world, players, id, ai);
 }
 
@@ -804,6 +817,14 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     };
     if let Some(landing) = outcome.landing {
         fall_damage(world, id, &landing.damage);
+        super::kinds::on_fall(
+            &mut MobCtx {
+                world,
+                players: &mut NoPlayers,
+                id,
+            },
+            landing.damage.distance,
+        );
     }
 }
 

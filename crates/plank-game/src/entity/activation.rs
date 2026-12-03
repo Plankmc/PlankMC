@@ -400,6 +400,8 @@ pub struct MobActivationFacts {
     pub animal_baby_or_in_love: bool,
     /// The target selector has a running goal (`targetSelector.hasTasks()`).
     pub target_goal_running: bool,
+    /// An ignited creeper (M11b CS).
+    pub ignited_creeper: bool,
 }
 
 impl MobActivationFacts {
@@ -426,6 +428,10 @@ impl MobActivationFacts {
             has_target: mob.mob.target.is_some(),
             animal_baby_or_in_love: mob.species.is_ageable() && (mob.is_baby() || in_love),
             target_goal_running: mob.ai.as_ref().is_some_and(|ai| ai.targets.has_running()),
+            ignited_creeper: matches!(
+                &mob.species,
+                super::mob::species::Species::Creeper(creeper) if creeper.ignited
+            ),
         })
     }
 }
@@ -485,9 +491,12 @@ pub fn mob_immunity(
     if facts.has_target {
         return 20;
     }
-    // Bees, villagers, llamas, sheared sheep and ignited creepers have no species in M11a.
+    // Bees, villagers, llamas and sheared sheep have no species yet.
     if facts.animal_baby_or_in_love {
         return 5;
+    }
+    if facts.ignited_creeper {
+        return 20;
     }
     if facts.target_goal_running {
         return 0;
