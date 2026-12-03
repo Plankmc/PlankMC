@@ -216,10 +216,21 @@ fn finalize_on_hard_shares_the_group_effect() {
     );
 }
 
-/// The skeleton jockey roll creates and finalizes a skeleton for its draws (from `E` its
-/// constructor, from `L` its `finalizeSpawn`), which is not added (the mount seam's).
+/// The skeleton jockey roll creates and finalizes a skeleton (from `E` its constructor, from
+/// `L` its `finalizeSpawn`) that waits for its spider: neither is stored until `add_mob`.
 #[test]
 fn jockey_roll_keeps_the_skeleton_draws() {
+    let (world, spider) = jockey_spider();
+    assert_eq!(world.context_ref().entities.iter().count(), 0);
+    assert_eq!(spider.base.passenger_ids.len(), 1);
+    let rider = &world.context_ref().mob_tick.jockey_riders;
+    assert_eq!(rider.len(), 1);
+    assert_eq!(rider[0].base.vehicle, Some(spider.base.id));
+    assert_eq!(rider[0].base.id, spider.base.passenger_ids[0]);
+}
+
+/// A spider whose `finalizeSpawn` rolled the skeleton jockey (on normal), not added.
+fn jockey_spider() -> (MemoryWorld, Entity) {
     let seed = seed_where(false, |jockey, _| jockey == 0);
     let (mut world, mut spider) = spider_in(seed, 2);
     let mut without_skeleton = world.context_ref().random.clone();
@@ -235,7 +246,61 @@ fn jockey_roll_keeps_the_skeleton_draws() {
     );
     assert_ne!(world.context_ref().random, without_skeleton);
     assert!(!same(&world.context_ref().entity_random, &e));
-    assert_eq!(world.context_ref().entities.iter().count(), 0);
+    (world, spider)
+}
+
+/// `addFreshEntityWithPassengers`: the spider joins first, then its skeleton riding it.
+#[test]
+fn the_skeleton_jockey_joins_after_its_spider_and_rides_it() {
+    let (mut world, spider) = jockey_spider();
+    let skeleton = spider.base.passenger_ids[0];
+    let id = crate::entity::mob::spawn::add_mob(&mut world, spider, SpawnReason::Natural).unwrap();
+    assert!(world.context_ref().mob_tick.jockey_riders.is_empty());
+    let rider = world.context_ref().entities.get(skeleton).unwrap();
+    assert_eq!(crate::entity::mount::vehicle(rider), Some(id));
+    assert!(crate::entity::mount::carries(&world, id, skeleton));
+}
+
+/// Cancels `entity.spawn` for one entity type.
+#[derive(Debug)]
+struct CancelType(&'static str);
+
+impl crate::hooks::GameHooks for CancelType {
+    fn active(&self) -> bool {
+        true
+    }
+
+    fn entity_spawn(
+        &self,
+        _scope: crate::hooks::Scope,
+        event: &crate::hooks::EntitySpawn,
+    ) -> crate::hooks::Decision {
+        if event.entity_type == self.0 {
+            crate::hooks::Decision::Cancel
+        } else {
+            crate::hooks::Decision::Allow
+        }
+    }
+}
+
+/// A cancelled half of a spider jockey discards the pair.
+#[test]
+fn a_cancelled_half_of_a_spider_jockey_discards_the_pair() {
+    for cancelled in ["minecraft:spider", "minecraft:skeleton"] {
+        let (mut world, spider) = jockey_spider();
+        world.context().hooks = std::sync::Arc::new(CancelType(cancelled));
+        assert_eq!(
+            crate::entity::mob::spawn::add_mob(&mut world, spider, SpawnReason::Natural),
+            None,
+            "{cancelled}"
+        );
+        assert_eq!(
+            world.context_ref().entities.iter().count(),
+            0,
+            "{cancelled}"
+        );
+        assert!(world.context_ref().mob_tick.jockey_riders.is_empty());
+    }
 }
 
 /// A cave spider's `finalizeSpawn` draws nothing.

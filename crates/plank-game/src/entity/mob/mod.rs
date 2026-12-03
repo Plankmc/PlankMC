@@ -245,6 +245,10 @@ pub struct MobTickScratch {
     /// mob: the world facts hold only item ids, so the application sets it around the hurt
     /// and a death in that hurt reads it as the killer's weapon (Looting, `smelts_loot`).
     pub killer_weapon: Option<(i32, plank_items::ItemStack)>,
+    /// M11b (design D11): riders a `finalizeSpawn` made for a vehicle that is not in the store
+    /// yet (the spider's skeleton jockey), each linked to its vehicle; [`spawn::add_mob`] of
+    /// the vehicle adds them after it (`addFreshEntityWithPassengers`) or drops them with it.
+    pub jockey_riders: Vec<crate::entity::Entity>,
 }
 
 /// The context of a mob during its own tick (design §3.1): the world, the players and the

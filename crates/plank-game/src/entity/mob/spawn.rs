@@ -35,10 +35,10 @@
 //! * skeleton: the armour, a bow in the main hand, the enchantment rolls, then
 //!   `CanPickUpLoot`;
 //! * spider (M11b CS): `Mob`'s part, the skeleton jockey roll `nextInt(100) == 0` (a skeleton
-//!   is created and finalized with the spider's reason for its draws; mounting it is the mount
-//!   seam's, BJ), then a group without data rolls on hard `nextFloat() < 0.1 × special
-//!   multiplier` and `nextInt(5)` for an endless effect every spider of the group gets
-//!   ([`super::kinds::spider`]); a cave spider draws nothing.
+//!   is created and finalized with the spider's reason, rides the spider and joins right after
+//!   it in `add_mob`; a cancelled half discards the pair), then a group without data rolls on
+//!   hard `nextFloat() < 0.1 × special multiplier` and `nextInt(5)` for an endless effect
+//!   every spider of the group gets ([`super::kinds::spider`]); a cave spider draws nothing.
 //!
 //! The armour by difficulty: `nextFloat < 0.15 × multiplier`, a tier `nextInt(3)` plus three
 //! `< 0.1087` upgrades (leather, copper, gold, chainmail, iron, diamond), then head, chest,
@@ -327,6 +327,13 @@ pub fn finalize_with(
     }
     if discarded {
         entity.base.removal = Some(crate::entity::RemovalReason::Discarded);
+    }
+    // M11b (design D11): the riders it now carries (the spider's skeleton jockey).
+    let own = entity.base.id;
+    for rider in &world.context_ref().mob_tick.jockey_riders {
+        if rider.base.vehicle == Some(own) && !entity.base.passenger_ids.contains(&rider.base.id) {
+            entity.base.passenger_ids.push(rider.base.id);
+        }
     }
     sync_data(entity);
     let (baby, type_id) = match &entity.kind {
@@ -647,8 +654,8 @@ impl Finalize<'_> {
             && let Some(skeleton_type) = crate::entity::types::type_id("minecraft:skeleton")
         {
             // The skeleton jockey: `snapTo(spider, yaw, 0)` and `finalizeSpawn` with the
-            // spider's reason and no group; the rider joins the spider through the mount seam
-            // (package BJ), until then it is dropped after its draws (design D11).
+            // spider's reason and no group, then `startRiding(spider)` (design D11): the rider
+            // waits in the mob scratch until `add_mob` adds it after the spider.
             let mut skeleton = create(self.world, skeleton_type, pos);
             skeleton.base.yaw = yaw;
             skeleton.base.pitch = 0.0;
@@ -660,6 +667,10 @@ impl Finalize<'_> {
                 &mut SpawnGroupData::default(),
                 difficulty,
             );
+            if skeleton.base.removal.is_none() {
+                skeleton.base.vehicle = Some(self.id);
+                self.world.context().mob_tick.jockey_riders.push(skeleton);
+            }
         }
         if group.is_empty() {
             let mut effect = None;
@@ -1011,7 +1022,10 @@ pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) 
         };
         hooks.entity_spawn(context.hook_scope(), &event)
     });
+    // M11b (design D11): the riders its `finalizeSpawn` made wait for it.
+    let riders = take_jockey_riders(world, entity.base.id);
     if matches!(decision, Decision::Cancel) {
+        // Paper: a cancelled vehicle discards its passengers (the waiting riders are dropped).
         let linked = entity
             .base
             .vehicle
@@ -1031,7 +1045,30 @@ pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) 
         reason,
     });
     on_added(world, id);
-    Some(id)
+    // `addFreshEntityWithPassengers`: the riders after the vehicle, with its reason (a
+    // cancelled rider discards the vehicle too).
+    for rider in riders {
+        add_mob(world, rider, reason);
+    }
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .filter(|entity| entity.base.is_alive())
+        .map(|_| id)
+}
+
+/// The waiting riders of the vehicle `vehicle` (see [`super::MobTickScratch::jockey_riders`]).
+fn take_jockey_riders(world: &mut dyn BlockWorld, vehicle: i32) -> Vec<Entity> {
+    let waiting = &mut world.context().mob_tick.jockey_riders;
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let (riders, others) = std::mem::take(waiting)
+        .into_iter()
+        .partition(|rider| rider.base.vehicle == Some(vehicle));
+    *waiting = others;
+    riders
 }
 
 /// What a mob needs once it is in the store (a spawned one through [`add_mob`], a loaded one
