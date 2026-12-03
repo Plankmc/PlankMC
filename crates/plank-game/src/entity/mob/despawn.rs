@@ -88,11 +88,16 @@ fn requires_custom_persistence(species: &Species) -> bool {
         Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
         Species::Skeleton(data) => data.freezing.converting,
         Species::Chicken(data) => data.jockey,
-        _ => false,
+        // FI: a fish from a bucket.
+        species => super::kinds::fish::requires_custom_persistence(species),
     }
 }
 
 fn remove_when_far_away(species: &Species) -> bool {
+    // FI: a fish from a bucket stays (a named mob is persistent already).
+    if let Some(remove) = super::kinds::fish::remove_when_far_away(species, false) {
+        return remove;
+    }
     !species.is_ageable()
 }
 

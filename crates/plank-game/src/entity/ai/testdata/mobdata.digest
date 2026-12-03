@@ -48,6 +48,24 @@ S chicken hard 3 63591798f746947e
 S chicken hard 4 49c6e82eb0777174
 S chicken hard 5 ba6ef0d2d3548362
 A cod ee04a706f0e0e6ed
+S cod easy 0 4e9b2c1b91fad209
+S cod easy 1 6b4c1d328a061eba
+S cod easy 2 8c646a7ecd9e59f6
+S cod easy 3 bcc0b229ccaff1d1
+S cod easy 4 db0822353012921c
+S cod easy 5 988b47ab17024ca3
+S cod normal 0 45352e397843d517
+S cod normal 1 501418f07512c133
+S cod normal 2 38ac52114e6b4e50
+S cod normal 3 da68b57f60a84253
+S cod normal 4 593c73418195411f
+S cod normal 5 3aff6bb1859a65a7
+S cod hard 0 6054b9fb508938f1
+S cod hard 1 2a3b3f655385a796
+S cod hard 2 681953d81db84fe7
+S cod hard 3 9b2d4aac0dca7c2b
+S cod hard 4 1916a9257545f18e
+S cod hard 5 c89f6a76af7d604b
 A copper_golem 2dea59cffa29936b
 A cow 1110d47de1b46733
 S cow easy 0 0c57709f17326dd9
@@ -125,9 +143,45 @@ A piglin_brute e7c972b65f16720b
 A pillager 8ef3732b0040f240
 A polar_bear aa68bfb33d8e5edd
 A pufferfish f40b7801c129c6d1
+S pufferfish easy 0 84232acf585b0235
+S pufferfish easy 1 375abd624a6ea354
+S pufferfish easy 2 c37441676cd941b9
+S pufferfish easy 3 cdbbeebe024d1e9b
+S pufferfish easy 4 be8fd54e7b060591
+S pufferfish easy 5 9cdfc348ec224dd7
+S pufferfish normal 0 2f464edb5e774c88
+S pufferfish normal 1 eceecbc30688ef55
+S pufferfish normal 2 66a34524057e4d1d
+S pufferfish normal 3 b053294dd206a8e9
+S pufferfish normal 4 4f1b4533e42cbfb1
+S pufferfish normal 5 b3ebd7625b2980cb
+S pufferfish hard 0 4d39b1d04996e39d
+S pufferfish hard 1 ab3ccb7981fc6686
+S pufferfish hard 2 25e40c1c71afceca
+S pufferfish hard 3 397671d29fa13ffe
+S pufferfish hard 4 32620bc2a20a7ab7
+S pufferfish hard 5 4267af9199715d4d
 A rabbit a62d99b1eafbb950
 A ravager fe9b02237cfd128e
 A salmon 85fb19a80ad1dd6f
+S salmon easy 0 3e5cd92ab2cd1b15
+S salmon easy 1 b1204237909658d2
+S salmon easy 2 6fb1c515c5dcdbe4
+S salmon easy 3 835f0f99df73909f
+S salmon easy 4 384aba3a225ae319
+S salmon easy 5 dda13103eb211b67
+S salmon normal 0 317c9e5944427f5c
+S salmon normal 1 8e8386fe89afe539
+S salmon normal 2 df15140f59b949d2
+S salmon normal 3 2a8e205722654d0c
+S salmon normal 4 323c1948aed45ae0
+S salmon normal 5 98d207409d7e98b2
+S salmon hard 0 e5d6ac3d57dfef75
+S salmon hard 1 229bff11ad3c51c9
+S salmon hard 2 6429614a6aa753b5
+S salmon hard 3 bfaf591399763aae
+S salmon hard 4 0cf99b2c67a662cb
+S salmon hard 5 bd3b1a0c74f81daf
 A sheep dfb345c07b20a4d1
 A shulker 7f8cb38e6904a639
 A silverfish f4d4cc217c220e8e
@@ -162,6 +216,24 @@ A sulfur_cube 332ee7c192ca8a65
 A tadpole 62a312d5ec46a8be
 A trader_llama 4f2862f61e7a4537
 A tropical_fish 8e3e2e3fb7dc7c6b
+S tropical_fish easy 0 89920e9e7c056a37
+S tropical_fish easy 1 cfb25fcd2181026f
+S tropical_fish easy 2 eaee7ace097f18a4
+S tropical_fish easy 3 89fc2d7c6369add1
+S tropical_fish easy 4 1e6618b84cda4951
+S tropical_fish easy 5 4e0a591e2ea34c6d
+S tropical_fish normal 0 4067047d875c13fd
+S tropical_fish normal 1 b540c6f3e73a15d4
+S tropical_fish normal 2 6affc827f84c89b0
+S tropical_fish normal 3 64f3fd8a4bc0b2f5
+S tropical_fish normal 4 1094fde63fc8aeaa
+S tropical_fish normal 5 b8df1923222cb02a
+S tropical_fish hard 0 03c3376c2da850a9
+S tropical_fish hard 1 32afa670e9815aea
+S tropical_fish hard 2 11ab0d778171a2ae
+S tropical_fish hard 3 a88a1720a15fe174
+S tropical_fish hard 4 6e415d418f41f4e8
+S tropical_fish hard 5 5200f09f9289b78d
 A turtle b5a3ffceef82a7fb
 A vex 2efa2d3a7c964f90
 A villager cf258e9383f8cef3

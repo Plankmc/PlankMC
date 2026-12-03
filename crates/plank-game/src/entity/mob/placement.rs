@@ -90,11 +90,10 @@ pub fn check_type_rule(
         | Species::Sheep(_) => animal_rule(world, pos),
         Species::Bat(_) => bat_rule(world, pos, l),
         Species::GlowSquid(_) => glow_squid_rule(world, pos),
-        Species::Squid(_)
-        | Species::Cod(_)
-        | Species::Salmon(_)
-        | Species::Pufferfish(_)
-        | Species::TropicalFish(_) => surface_water_rule(world, pos),
+        Species::Squid(_) | Species::Cod(_) | Species::Salmon(_) | Species::Pufferfish(_) => {
+            surface_water_rule(world, pos)
+        }
+        Species::TropicalFish(_) => tropical_fish_rule(world, pos),
     }
 }
 
@@ -226,13 +225,35 @@ fn animal_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && light::max_local_raw_brightness(world, pos) > 8
 }
 
+/// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`: from 13 below the sea level up to it,
+/// water below and a water block above (FI: the fluid below and the block above, not the
+/// candidate itself).
 fn surface_water_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let sea = world.context_ref().environment.sea_level;
-    pos.y >= sea - 13
-        && pos.y <= sea
-        && crate::fluids::state::fluid_state(world.state(pos)).is_water()
-        && crate::fluids::state::fluid_state(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
-            .is_water()
+    pos.y >= sea - 13 && pos.y <= sea && water_below_and_above(world, pos)
+}
+
+/// Water (the fluid) below `pos` and a water block above it.
+fn water_below_and_above(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::fluids::state::fluid_state(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
+        .is_water()
+        && crate::blocks::families::state::name(world.state(BlockPos::new(pos.x, pos.y + 1, pos.z)))
+            == "minecraft:water"
+}
+
+/// `TropicalFish.checkTropicalFishSpawnRules`: water below and above, and either a biome of
+/// `#allows_tropical_fish_spawns_at_any_height` or the surface water rule.
+fn tropical_fish_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    if !water_below_and_above(world, pos) {
+        return false;
+    }
+    let biome = crate::environment::biome_zoom::biome_at(world, pos);
+    let any_height = plank_data::tags::registry_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:allows_tropical_fish_spawns_at_any_height",
+    )
+    .is_some_and(|tag| tag.contains(biome));
+    any_height || surface_water_rule(world, pos)
 }
 
 fn glow_squid_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {

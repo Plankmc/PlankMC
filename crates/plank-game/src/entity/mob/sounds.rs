@@ -29,8 +29,11 @@ pub struct MobSoundSet {
     pub step: Option<u32>,
 }
 
-/// `getAmbientSoundInterval`: 80 for a mob, 120 for an `Animal`.
-pub const fn ambient_interval(mob: &Mob) -> i32 {
+/// `getAmbientSoundInterval`: 80 for a mob, 120 for an `Animal` or a `WaterAnimal` (FI).
+pub fn ambient_interval(mob: &Mob) -> i32 {
+    if let Some(interval) = super::kinds::ambient_interval(&mob.species) {
+        return interval;
+    }
     if mob.species.is_ageable() { 120 } else { 80 }
 }
 

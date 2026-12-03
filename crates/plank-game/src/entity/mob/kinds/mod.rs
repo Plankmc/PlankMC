@@ -1,13 +1,19 @@
 //! Species wiring (M11a design §3.6): dispatches each species hook to its kind file (ZS:
-//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]), with the
-//! generic `Mob` and `Animal` parts (the breeding core) around them. This file is SK's; the
-//! kind files are their owners'.
+//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]; FI: [`fish`],
+//! [`cod`], [`salmon`], [`pufferfish`], [`tropical_fish`]), with the generic `Mob` and
+//! `Animal` parts (the breeding core) around them. This file is SK's; the kind files are their
+//! owners'.
 
 pub mod armadillo;
 pub mod chicken;
+pub mod cod;
 pub mod cow;
+pub mod fish;
 pub mod husk;
+pub mod pufferfish;
+pub mod salmon;
 pub mod skeleton;
+pub mod tropical_fish;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -19,10 +25,13 @@ use super::species::Species;
 use super::{Mob, MobCtx};
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
+use crate::entity::ai::control::MoveControl;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
 
 /// `Mob.getMaxHeadYRot`'s default.
 const DEFAULT_MAX_HEAD_YAW: f32 = 75.0;
@@ -100,6 +109,10 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Cod => cod::register_goals(ai),
+        Which::Salmon => salmon::register_goals(ai),
+        Which::Pufferfish => pufferfish::register_goals(ai),
+        Which::TropicalFish => tropical_fish::register_goals(ai),
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -111,10 +124,6 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => {}
     }
 }
@@ -139,6 +148,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         Which::Husk => husk::ai_step(cx),
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
+        Which::Pufferfish => pufferfish::ai_step(cx),
         Which::Generic
         | Which::Cow
         | Which::Armadillo
@@ -154,7 +164,6 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::GlowSquid
         | Which::Cod
         | Which::Salmon
-        | Which::Pufferfish
         | Which::TropicalFish
         | Which::Bat => {}
     }
@@ -196,6 +205,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Cow => cow::interact(cx, player, hand),
         Which::Chicken => chicken::interact(cx, player, hand),
         Which::Armadillo => armadillo::interact(cx, player, hand),
+        Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish => {
+            fish::bucket_pickup(cx, player, hand)
+        }
         Which::Generic
         | Which::Zombie
         | Which::Husk
@@ -210,10 +222,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => InteractionResult::Pass,
     };
     if result == InteractionResult::Pass && which.is_animal() {
@@ -231,6 +239,10 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Cod => cod::sounds(mob, type_id),
+        Which::Salmon => salmon::sounds(mob, type_id),
+        Which::Pufferfish => pufferfish::sounds(mob, type_id),
+        Which::TropicalFish => tropical_fish::sounds(mob, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -242,10 +254,6 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => MobSoundSet::default(),
     }
 }
@@ -269,6 +277,9 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish => {
+            super::drops::base_experience_reward(cx)
+        }
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -280,10 +291,6 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => 0,
     }
 }
@@ -306,4 +313,83 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     if Which::of(&cx.mob.mob().species) == Which::Skeleton {
         skeleton::perform_ranged_attack(cx, target, power);
     }
+}
+
+// =============================================================================================
+// M11b FI: the fish's tick, movement and spawn hooks
+// =============================================================================================
+
+/// The constructor's species draws from `E` after the goals (a schooling fish's flock follow
+/// delay).
+pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) {
+    if species.school().is_some() {
+        fish::constructor_draws(ai, e);
+    }
+}
+
+/// The species' part of `tick` before the mob tick (the pufferfish's puff).
+pub fn pre_tick(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Pufferfish {
+        pufferfish::pre_tick(cx);
+    }
+}
+
+/// The species' part of `tick` after the mob tick (a schooling fish's school check).
+pub fn post_tick(world: &mut dyn BlockWorld, id: i32) {
+    let schooling = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(mob)) => mob.species.school().is_some(),
+        _ => false,
+    };
+    if schooling {
+        fish::post_tick(world, id);
+    }
+}
+
+/// After the base tick of the stored mob `id`, whose air was `pre_air` before it: the fish's
+/// `handleAirSupply`.
+pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_air: i32) {
+    let is_fish = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(mob)) => fish::is_fish(&mob.species),
+        _ => false,
+    };
+    if is_fish {
+        fish::handle_air_supply(world, id, pre_air);
+    }
+}
+
+/// The species' part of `aiStep` before the living `aiStep` (the fish's flop).
+pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
+    if fish::is_fish(&cx.mob().species) {
+        fish::flop(cx);
+    }
+}
+
+/// A species' own move control (the fish's): whether it ran instead of the default one.
+pub fn move_control_tick(moves: &mut MoveControl, cx: &mut MobCtx<'_>, nav_done: bool) -> bool {
+    if !fish::is_fish(&cx.mob().species) {
+        return false;
+    }
+    fish::move_control_tick(moves, cx, nav_done);
+    true
+}
+
+/// `isPushedByFluid`: not for the fish.
+pub fn is_pushed_by_fluid(species: &Species) -> bool {
+    !fish::is_fish(species)
+}
+
+/// `getAmbientSoundInterval` when the species changes it (`WaterAnimal`'s 120).
+pub fn ambient_interval(species: &Species) -> Option<i32> {
+    fish::is_fish(species).then_some(fish::AMBIENT_SOUND_INTERVAL)
+}
+
+/// `getMaxSpawnClusterSize`: the fish's, else the mob's 4.
+pub fn max_spawn_cluster_size(species: &Species) -> i32 {
+    fish::max_spawn_cluster_size(species).unwrap_or(4)
+}
+
+/// `isMaxGroupSizeReached(groupSize)`: a rare tropical fish's group ends; never otherwise.
+pub fn is_max_group_size_reached(species: &Species, group_size: i32) -> bool {
+    let _ = group_size;
+    fish::is_max_group_size_reached(species)
 }

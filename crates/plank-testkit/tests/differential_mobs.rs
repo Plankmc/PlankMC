@@ -19,6 +19,7 @@
 //!   (never tick counts: Paper's clock is the loop counter, X0 finding 1), read from saved data.
 //! * [`seeded_lockstep`]: a cow and a zombie on a Paper that has the seeded-random plugin
 //!   (spike X1), frozen and stepped, against plank-game's in-memory replay with the same seeds.
+//! * [`fish_summons`] (M11b FI): the four fish with NBT in a closed pool.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -654,6 +655,56 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("bare tick", 3).await?;
     lab.window("bare summons (shape only)", from_bare, Style::SHAPE, &|l| {
         shape_only(l)
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// M11b FI: fish
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn fish_summons() {
+    differential("fish_summons", |lab| Box::pin(fish_body(lab)));
+}
+
+/// The four fish summoned with NBT and no AI into a closed pool (no flow): their pairing data
+/// (`FROM_BUCKET`, the salmon's size, the puff state, the tropical variant, the scaled boxes'
+/// positions) and three quiet ticks in water (the air stays full, nothing flops). The
+/// attribute lines are left out (the summons' pinned timing of the attribute sync).
+async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 1 -60 -3 15 -57 3 minecraft:glass",
+        "fill 2 -60 -2 14 -57 2 minecraft:water",
+    ])
+    .await?;
+    lab.steps("pool", 5).await?;
+    let from = lab.s.records().len();
+    let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b";
+    let cases: [(&str, &str, String); 5] = [
+        ("cod", "cod", format!("{nbt}}}")),
+        ("salmon large", "salmon", format!("{nbt},type:\"large\"}}")),
+        (
+            "pufferfish full",
+            "pufferfish",
+            format!("{nbt},PuffState:2}}"),
+        ),
+        (
+            "tropical betty",
+            "tropical_fish",
+            format!("{nbt},Variant:118293505}}"),
+        ),
+        ("cod from bucket", "cod", format!("{nbt},FromBucket:1b}}")),
+    ];
+    for (i, (label, kind, tag)) in cases.iter().enumerate() {
+        let x = 3.5 + 2.5 * i as f64;
+        lab.summon(label, kind, [x, -59.0, 0.5], tag).await?;
+    }
+    lab.steps("fish ticks", 3).await?;
+    lab.window("fish nbt summons (no AI)", from, Style::QUIET, &|l| {
+        (!l.starts_with("attributes ")).then(|| l.replace(", 16=false", ""))
     });
     Ok(())
 }

@@ -18,9 +18,13 @@
 //!    emptied bucket stays full), survival players lose one bucket and get the result in the
 //!    hand, or in the inventory when more buckets are left ([`ItemUse::give`]).
 //!
-//! Mob buckets pass without doing anything until M11 (D21): emptying one without spawning its
-//! mob would lose the mob. The powder snow bucket is a block item: it places powder snow
-//! through `use_item_on` ([`super::use_on`]) and only pours from dispensers here.
+//! Fish buckets (M11b FI) pour their water like a water bucket, with `item.bucket.empty_fish`
+//! (neutral) as the empty sound, then spawn their fish at the target block
+//! ([`crate::entity::mob::kinds::fish::spawn_from_bucket`]); the hand becomes an empty bucket.
+//! The other mob buckets (axolotls, tadpoles, sulfur cubes) still pass without doing anything
+//! (D21): emptying one without spawning its mob would lose the mob. The powder snow bucket is a
+//! block item: it places powder snow through `use_item_on` ([`super::use_on`]) and only pours
+//! from dispensers here.
 //!
 //! # Emptying (`BucketItem.emptyContents`)
 //!
@@ -68,7 +72,9 @@ use crate::world::{BlockWorld, destroy_block, relative};
 enum Bucket {
     /// A `BucketItem` holding the fluid (`minecraft:fluid` id; [`EMPTY`] for the empty bucket).
     Fluid(u32),
-    /// A `MobBucketItem` (fish, axolotls, tadpoles, sulfur cubes): inert until M11.
+    /// A fish's `MobBucketItem` (M11b FI): water and a fish.
+    Fish,
+    /// Another `MobBucketItem` (axolotls, tadpoles, sulfur cubes): inert until its mob exists.
     Mob,
     /// The `SolidBucketItem` of powder snow.
     PowderSnow,
@@ -88,8 +94,8 @@ fn bucket_of(stack: &ItemStack) -> Option<Bucket> {
         "minecraft:pufferfish_bucket"
         | "minecraft:salmon_bucket"
         | "minecraft:cod_bucket"
-        | "minecraft:tropical_fish_bucket"
-        | "minecraft:axolotl_bucket"
+        | "minecraft:tropical_fish_bucket" => Bucket::Fish,
+        "minecraft:axolotl_bucket"
         | "minecraft:sulfur_cube_bucket"
         | "minecraft:tadpole_bucket" => Bucket::Mob,
         _ => return None,
@@ -119,8 +125,9 @@ pub fn use_item_with(
     stack: &mut ItemStack,
     item_use: &mut ItemUse,
 ) -> Option<UseOutcome> {
-    let content = match bucket_of(stack)? {
-        Bucket::Fluid(content) => content,
+    let (content, fish) = match bucket_of(stack)? {
+        Bucket::Fluid(content) => (content, false),
+        Bucket::Fish => (WATER, true),
         Bucket::Mob => return Some(UseOutcome::of(InteractionResult::Pass)),
         Bucket::PowderSnow => return None,
     };
@@ -147,8 +154,12 @@ pub fn use_item_with(
         } else {
             relative(pos, hit.face)
         };
-        if !pour(world, Some(placer), content, target, Some(&hit)) {
+        if !pour(world, Some(placer), content, target, Some(&hit), fish) {
             return Some(UseOutcome::of(InteractionResult::Fail));
+        }
+        // `MobBucketItem.checkExtraContent`: the fish at the target block.
+        if fish {
+            crate::entity::mob::kinds::fish::spawn_from_bucket(world, stack, target);
         }
         // `getEmptySuccessItem`: a creative player's full bucket is its own result, and the
         // inventory holds it already.
@@ -196,7 +207,8 @@ fn filled_result(
 /// `user` with the `hit` that aimed it, or a dispenser with neither). Returns whether it was
 /// placed. Water and lava buckets pour their fluid (see the module documentation); the powder
 /// snow bucket places powder snow into air (flags 3, `item.bucket.empty_powder_snow` for
-/// everyone but the user); the empty bucket and mob buckets (M11) place nothing.
+/// everyone but the user); a fish bucket pours water and spawns its fish (`checkExtraContent`,
+/// M11b FI); the empty bucket and the other mob buckets place nothing.
 pub fn empty_contents(
     world: &mut dyn BlockWorld,
     user: Option<&Placer>,
@@ -205,19 +217,31 @@ pub fn empty_contents(
     hit: Option<&Hit>,
 ) -> bool {
     match bucket_of(bucket) {
-        Some(Bucket::Fluid(content)) if content != EMPTY => pour(world, user, content, pos, hit),
+        Some(Bucket::Fluid(content)) if content != EMPTY => {
+            pour(world, user, content, pos, hit, false)
+        }
+        // `MobBucketItem`: the water, then `checkExtraContent`'s fish (dispensers too).
+        Some(Bucket::Fish) => {
+            let poured = pour(world, user, WATER, pos, hit, true);
+            if poured {
+                crate::entity::mob::kinds::fish::spawn_from_bucket(world, bucket, pos);
+            }
+            poured
+        }
         Some(Bucket::PowderSnow) => place_powder_snow(world, user, pos),
         _ => false,
     }
 }
 
-/// `BucketItem.emptyContents` for water or lava (`content`); see the module documentation.
+/// `BucketItem.emptyContents` for water or lava (`content`); see the module documentation. A
+/// `fish` bucket plays the fish's empty sound.
 fn pour(
     world: &mut dyn BlockWorld,
     user: Option<&Placer>,
     content: u32,
     pos: BlockPos,
     hit: Option<&Hit>,
+    fish: bool,
 ) -> bool {
     let state = world.state(pos);
     let may_replace = can_be_replaced_by_fluid(state);
@@ -230,8 +254,16 @@ fn pour(
     let can_place = plank_data::blocks::is_air(state)
         || ((may_replace || accepts) && (!sneaking || hit.is_none()));
     if !can_place {
-        return hit
-            .is_some_and(|hit| pour(world, user, content, relative(hit.pos, hit.face), None));
+        return hit.is_some_and(|hit| {
+            pour(
+                world,
+                user,
+                content,
+                relative(hit.pos, hit.face),
+                None,
+                fish,
+            )
+        });
     }
     let except = user.map(|u| u.entity_id);
     if is_water_type(content) && world.context_ref().environment.water_evaporates {
@@ -251,7 +283,7 @@ fn pour(
     }
     if container && content == WATER {
         hold::place_liquid(world, pos, state, FluidState::source(WATER));
-        play_empty_sound(world, content, pos, except);
+        play_empty_sound(world, content, pos, except, fish);
         return true;
     }
     let liquid = physics::block_of_state(state).is_some_and(|b| b.liquid);
@@ -264,7 +296,7 @@ fn pour(
     {
         return false;
     }
-    play_empty_sound(world, content, pos, except);
+    play_empty_sound(world, content, pos, except, fish);
     true
 }
 
@@ -281,22 +313,23 @@ fn can_be_replaced_by_fluid(state: u16) -> bool {
         || !physics::state(state).is_some_and(|s| s.solid)
 }
 
-/// `playEmptySound`: `item.bucket.empty` or `empty_lava` at the block.
-fn play_empty_sound(world: &mut dyn BlockWorld, content: u32, pos: BlockPos, except: Option<i32>) {
-    let sound = if content == LAVA {
-        "minecraft:item.bucket.empty_lava"
+/// `playEmptySound`: `item.bucket.empty` or `empty_lava` at the block; a fish bucket's
+/// `item.bucket.empty_fish` (`MobBucketItem`, neutral).
+fn play_empty_sound(
+    world: &mut dyn BlockWorld,
+    content: u32,
+    pos: BlockPos,
+    except: Option<i32>,
+    fish: bool,
+) {
+    let (sound, source) = if fish {
+        ("minecraft:item.bucket.empty_fish", SoundSource::Neutral)
+    } else if content == LAVA {
+        ("minecraft:item.bucket.empty_lava", SoundSource::Blocks)
     } else {
-        "minecraft:item.bucket.empty"
+        ("minecraft:item.bucket.empty", SoundSource::Blocks)
     };
-    play_sound(
-        world,
-        sound,
-        SoundSource::Blocks,
-        center(pos),
-        1.0,
-        1.0,
-        except,
-    );
+    play_sound(world, sound, source, center(pos), 1.0, 1.0, except);
 }
 
 /// `SolidBucketItem.emptyContents`: powder snow into air inside the world (flags 3), then its
@@ -1004,10 +1037,55 @@ mod tests {
         assert_eq!(pickup(&mut world, None, p(0, -1, 0)), None);
     }
 
+    /// M11b FI: a fish bucket pours its water with the fish's empty sound (neutral), spawns its
+    /// fish there from the bucket's data (`FromBucket`, the salmon's size) and leaves an empty
+    /// bucket in a survival hand.
+    #[test]
+    fn fish_bucket_pours_water_and_spawns_its_fish() {
+        use plank_items::components::{ComponentType, ComponentValue};
+
+        use crate::entity::EntityKind;
+        use crate::entity::mob::species::{SalmonSize, Species};
+
+        let mut world = floor();
+        let who = survival();
+        let mut stack = item("salmon_bucket", 1);
+        stack.set(ComponentType::SALMON_SIZE, ComponentValue::Enum(2));
+        let (result, give) = click(&mut world, &who, &mut stack);
+        assert_eq!(result, SUCCESS);
+        assert_eq!(give, None);
+        assert_eq!(named(&stack), ("minecraft:bucket", 1));
+        assert_eq!(world.state(p(0, 0, 0)), s("water"));
+        let sounds = heard(&mut world);
+        assert_eq!(
+            sounds.first().map(|h| (h.name.as_str(), h.source)),
+            Some(("minecraft:item.bucket.empty_fish", SoundSource::Neutral))
+        );
+        let fish: Vec<_> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Mob(mob) => Some((entity.base.pos, mob.species.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fish.len(), 1, "{fish:?}");
+        let (pos, species) = &fish[0];
+        assert_eq!((pos.x, pos.y, pos.z), (0.5, 0.0, 0.5));
+        match species {
+            Species::Salmon(salmon) => {
+                assert!(salmon.from_bucket);
+                assert_eq!(salmon.size, SalmonSize::Large);
+            }
+            other => panic!("not a salmon: {other:?}"),
+        }
+    }
+
     #[test]
     fn mob_bucket_passes() {
         let mut world = floor();
-        for name in ["cod_bucket", "axolotl_bucket", "tadpole_bucket"] {
+        for name in ["axolotl_bucket", "tadpole_bucket"] {
             let mut stack = item(name, 1);
             let (result, give) = click(&mut world, &survival(), &mut stack);
             assert_eq!((result, give), (InteractionResult::Pass, None), "{name}");

@@ -251,3 +251,75 @@ fn m11b_natural_pre_spawn_allow_constructs_and_counts_supported_mobs() {
     );
     assert_eq!(state.category_counts[0], outcome.spawned);
 }
+
+/// M11b FI: a natural salmon pack spawns as schools (each group's first fish leads the rest)
+/// and stops at the salmon's cluster size of 5.
+#[test]
+fn m11b_natural_fish_packs_school_and_stop_at_the_cluster_size() {
+    let pool = || {
+        let mut world = pack_world(PreSpawnDecision::Allow);
+        let sea = world.context_ref().environment.sea_level;
+        let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+        for x in -32..=32 {
+            for z in -32..=32 {
+                for y in sea - 6..=sea {
+                    world.put(BlockPos::new(x, y, z), water);
+                }
+            }
+        }
+        (world, sea)
+    };
+    let salmon = SpawnEntry {
+        type_id: type_id("minecraft:salmon").unwrap(),
+        weight: 1,
+        min_count: 8,
+        max_count: 8,
+    };
+    let mut spawned_any = false;
+    for seed in 0..8 {
+        let (mut fresh, sea) = pool();
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby {
+            owners: vec![0],
+            ..Nearby::default()
+        };
+        let mut random = LegacyRandom::new(seed);
+        let outcome = spawn_packs_for_entries(
+            &mut fresh,
+            BlockPos::new(8, sea - 2, 8),
+            MobCategory::WaterAmbient,
+            std::slice::from_ref(&salmon),
+            &mut state,
+            &mut nearby,
+            BlockPos::new(1_000, 0, 1_000),
+            &mut random,
+        );
+        assert!(outcome.spawned <= 5, "seed {seed}: {outcome:?}");
+        spawned_any |= outcome.spawned > 1;
+        let schools: Vec<_> = fresh
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Mob(mob) => mob.species.school().map(|s| (entity.base.id, *s)),
+                _ => None,
+            })
+            .collect();
+        let leaders: i32 = schools
+            .iter()
+            .filter(|(_, school)| school.leader.is_none())
+            .map(|(_, school)| school.size)
+            .sum();
+        assert_eq!(
+            usize::try_from(leaders).unwrap(),
+            schools.len(),
+            "seed {seed}"
+        );
+        for (_, school) in &schools {
+            if let Some(leader) = school.leader {
+                assert!(schools.iter().any(|(id, _)| *id == leader));
+            }
+        }
+    }
+    assert!(spawned_any, "no seed spawned a school");
+}

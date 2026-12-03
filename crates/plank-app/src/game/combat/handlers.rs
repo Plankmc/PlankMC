@@ -514,6 +514,17 @@ impl ServerState {
             let before = self.hand_stack_of(connection, place_hand);
             let age_locked = self.age_locked(id);
             let mob_type = self.store_type(id);
+            // M11b FI: the bucket a water bucket would catch this fish in, taken before the
+            // fish leaves the level.
+            let caught = (before.item().name() == "minecraft:water_bucket")
+                .then(|| {
+                    self.block_changes
+                        .context
+                        .entities
+                        .get(id)
+                        .and_then(kinds::fish::bucket_stack)
+                })
+                .flatten();
             let result = {
                 let (mut world, mut players) = self.entity_phase_parts();
                 let mut cx = MobCtx {
@@ -528,7 +539,11 @@ impl ServerState {
                 && let Some(mob_type) = mob_type
             {
                 let toggled = age_locked != self.age_locked(id);
-                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled);
+                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled, caught);
+            } else if result == InteractionResult::Fail && caught.is_some() {
+                // Paper's refused `PlayerBucketEntityEvent`: the hand and the fish again.
+                self.refuse_bucket_entity(connection, place_hand, &before);
+                self.resend_mob(connection, id);
             }
             result
         };

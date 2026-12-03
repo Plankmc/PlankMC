@@ -72,7 +72,10 @@ impl Dying {
         let monster = mob.species.is_monster()
             || crate::entity::types::info(entity.base.type_id)
                 .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
-        let animal = mob.species.is_ageable() || mob.mob.ageable.is_some();
+        // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
+        let animal = mob.species.is_ageable()
+            || mob.mob.ageable.is_some()
+            || super::kinds::fish::is_fish(&mob.species);
         Some(Self {
             name,
             kind: SpeciesKind {

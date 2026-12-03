@@ -722,6 +722,7 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         yaw: input.yaw,
         pitch: input.pitch,
         drive: None,
+        fish_swim: None,
     };
     travel::travel(&mut body, &domain, state);
 }

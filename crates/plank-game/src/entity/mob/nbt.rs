@@ -96,11 +96,10 @@ pub fn decode(
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
-    if mob.is_baby() {
-        let (width, height, _) = super::dimensions(type_id, &mob.species, true);
-        entity.base.width = width;
-        entity.base.height = height;
-    }
+    // A baby's box, or a species' scaled one (FI: the salmon's size, the pufferfish's puff).
+    let (width, height, _) = super::dimensions(type_id, &mob.species, mob.is_baby());
+    entity.base.width = width;
+    entity.base.height = height;
     Some(Box::new(entity))
 }
 

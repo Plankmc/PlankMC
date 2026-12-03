@@ -173,6 +173,11 @@ pub enum HookId {
     BucketFill,
     /// `player.egg_throw`: `PlayerEggThrowEvent`.
     EggThrow,
+    // M11b FI.
+    /// `player.bucket_entity`: `PlayerBucketEntityEvent` (`PlayerBucketFishEvent`).
+    BucketEntity,
+    /// `entity.puffer_fish_state_change`: `PufferFishStateChangeEvent`.
+    PufferFishStateChange,
 }
 
 impl HookId {
@@ -211,6 +216,8 @@ impl HookId {
             Self::InteractEntity => "player.interact_entity",
             Self::BucketFill => "player.bucket_fill",
             Self::EggThrow => "player.egg_throw",
+            Self::BucketEntity => "player.bucket_entity",
+            Self::PufferFishStateChange => "entity.puffer_fish_state_change",
         }
     }
 }
@@ -424,6 +431,8 @@ pub enum SpawnReason {
     SlimeSplit,
     /// `EXPLOSION`.
     Explosion,
+    /// `BUCKET` (a fish emptied from its bucket; M11b FI).
+    Bucket,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -733,6 +742,33 @@ pub struct EggThrow {
     pub count: i32,
     /// The type that hatches.
     pub entity_type: &'static str,
+}
+
+/// `player.bucket_entity`: a player is about to catch a fish in a water bucket; the fish is
+/// still in the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BucketEntity {
+    /// The player.
+    pub player: PlayerRef,
+    /// The fish.
+    pub entity: i32,
+    /// Its type.
+    pub entity_type: &'static str,
+    /// The water bucket.
+    pub bucket: ItemRef,
+    /// The filled bucket.
+    pub result: ItemRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `entity.puffer_fish_state_change`: a pufferfish is about to puff up or down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PufferFishStateChange {
+    /// The pufferfish.
+    pub entity: i32,
+    /// The new puff state (0 small, 1 mid, 2 full).
+    pub new_state: i32,
 }
 
 /// What a `player.egg_throw` hook may change.
@@ -1147,6 +1183,22 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
 
     /// `player.egg_throw` (not cancellable): [`Decision::Modify`] changes the hatching.
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.bucket_entity` (cancellable): [`Decision::Cancel`] keeps the fish and the water
+    /// bucket (the use fails; the application resends the hand and the fish).
+    /// [`Decision::Modify`] is ignored.
+    fn bucket_entity(&self, scope: Scope, event: &BucketEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.puffer_fish_state_change` (cancellable): [`Decision::Cancel`] keeps the state
+    /// and holds the inflate counter or deflate timer for the tick. [`Decision::Modify`] is
+    /// ignored.
+    fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

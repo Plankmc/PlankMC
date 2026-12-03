@@ -10,7 +10,9 @@
 //!   `Paper.ShouldBurnInDay`;
 //! * cow: `variant`, `sound_variant`;
 //! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
-//! * armadillo: `state`, `scute_time`.
+//! * armadillo: `state`, `scute_time`;
+//! * fish (FI): `FromBucket`, then salmon `type`, pufferfish `PuffState`, tropical fish
+//!   `Variant`.
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -88,10 +90,10 @@ impl Species {
             Some("minecraft:sheep") => Self::Sheep(SheepData),
             Some("minecraft:squid") => Self::Squid(SquidData),
             Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData),
-            Some("minecraft:cod") => Self::Cod(CodData),
-            Some("minecraft:salmon") => Self::Salmon(SalmonData),
-            Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData),
-            Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData),
+            Some("minecraft:cod") => Self::Cod(CodData::default()),
+            Some("minecraft:salmon") => Self::Salmon(SalmonData::default()),
+            Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData::default()),
+            Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData::default()),
             Some("minecraft:bat") => Self::Bat(BatData),
             _ => Self::Generic,
         }
@@ -108,6 +110,10 @@ impl Species {
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
+                | Self::Cod(_)
+                | Self::Salmon(_)
+                | Self::Pufferfish(_)
+                | Self::TropicalFish(_)
         )
     }
 
@@ -133,6 +139,37 @@ impl Species {
                 | Self::Slime(_)
                 | Self::Witch(_)
         )
+    }
+
+    /// A fish's `FromBucket`, `None` for any other species.
+    pub const fn from_bucket(&self) -> Option<bool> {
+        match self {
+            Self::Cod(data) => Some(data.from_bucket),
+            Self::Salmon(data) => Some(data.from_bucket),
+            Self::Pufferfish(data) => Some(data.from_bucket),
+            Self::TropicalFish(data) => Some(data.from_bucket),
+            _ => None,
+        }
+    }
+
+    /// The school of a schooling fish (cod, salmon, tropical fish).
+    pub const fn school(&self) -> Option<&School> {
+        match self {
+            Self::Cod(CodData { school, .. })
+            | Self::Salmon(SalmonData { school, .. })
+            | Self::TropicalFish(TropicalFishData { school, .. }) => Some(school),
+            _ => None,
+        }
+    }
+
+    /// The school of a schooling fish, mutable.
+    pub const fn school_mut(&mut self) -> Option<&mut School> {
+        match self {
+            Self::Cod(CodData { school, .. })
+            | Self::Salmon(SalmonData { school, .. })
+            | Self::TropicalFish(TropicalFishData { school, .. }) => Some(school),
+            _ => None,
+        }
     }
 
     /// The zombie fields of a zombie or a husk.
@@ -165,11 +202,23 @@ impl Species {
             | Self::Sheep(_)
             | Self::Squid(_)
             | Self::GlowSquid(_)
-            | Self::Cod(_)
-            | Self::Salmon(_)
-            | Self::Pufferfish(_)
-            | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Cod(data) => data.from_bucket = from_bucket(nbt),
+            Self::Salmon(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.size = nbt
+                    .string("type")
+                    .and_then(SalmonSize::from_name)
+                    .unwrap_or_default();
+            }
+            Self::Pufferfish(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.puff_state = nbt.int("PuffState").unwrap_or(0).min(2);
+            }
+            Self::TropicalFish(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.variant = nbt.int("Variant").unwrap_or(0);
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -232,11 +281,22 @@ impl Species {
             | Self::Sheep(_)
             | Self::Squid(_)
             | Self::GlowSquid(_)
-            | Self::Cod(_)
-            | Self::Salmon(_)
-            | Self::Pufferfish(_)
-            | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Cod(data) => {
+                out.insert("FromBucket", data.from_bucket);
+            }
+            Self::Salmon(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("type", Tag::String(data.size.name().to_owned()));
+            }
+            Self::Pufferfish(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("PuffState", data.puff_state);
+            }
+            Self::TropicalFish(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("Variant", data.variant);
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -282,6 +342,10 @@ pub const SPECIES_KEYS: &[&str] = &[
     "EggLayTime",
     "state",
     "scute_time",
+    "FromBucket",
+    "type",
+    "PuffState",
+    "Variant",
 ];
 
 macro_rules! neutral_species_data {
@@ -305,10 +369,6 @@ neutral_species_data!(
     SheepData,
     SquidData,
     GlowSquidData,
-    CodData,
-    SalmonData,
-    PufferfishData,
-    TropicalFishData,
     BatData,
 );
 
@@ -543,4 +603,142 @@ pub struct ArmadilloData {
     pub in_state_ticks: i64,
     /// `scuteTime` (`scute_time`): ticks to the next shed scute.
     pub scute_time: i32,
+}
+
+/// `FromBucket` (absent: false).
+fn from_bucket(nbt: &Compound) -> bool {
+    nbt.boolean("FromBucket").unwrap_or(false)
+}
+
+/// `AbstractSchoolingFish`'s school (not saved): the leader it follows and the size of the
+/// school it leads (itself included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct School {
+    /// `leader`: the entity id of the fish it follows.
+    pub leader: Option<i32>,
+    /// `schoolSize` (1: alone).
+    pub size: i32,
+}
+
+impl Default for School {
+    fn default() -> Self {
+        Self {
+            leader: None,
+            size: 1,
+        }
+    }
+}
+
+/// `Cod`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+}
+
+/// `Salmon.Variant`: the size, saved by name and synched by id (`DATA_TYPE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SalmonSize {
+    /// `small` (id 0, box scale 0.5).
+    Small,
+    /// `medium` (id 1, box scale 1; the default).
+    #[default]
+    Medium,
+    /// `large` (id 2, box scale 1.5).
+    Large,
+}
+
+impl SalmonSize {
+    /// The serialised name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// The size named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "small" => Some(Self::Small),
+            "medium" => Some(Self::Medium),
+            "large" => Some(Self::Large),
+            _ => None,
+        }
+    }
+
+    /// The synched id.
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
+
+    /// The size of id `id` (`ByIdMap.continuous` with `CLAMP`).
+    pub const fn from_id(id: i32) -> Self {
+        match id {
+            i32::MIN..=0 => Self::Small,
+            1 => Self::Medium,
+            _ => Self::Large,
+        }
+    }
+
+    /// `boundingBoxScale`.
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.5,
+            Self::Medium => 1.0,
+            Self::Large => 1.5,
+        }
+    }
+}
+
+/// `Salmon`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SalmonData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+    /// The size (`type`).
+    pub size: SalmonSize,
+}
+
+/// `Pufferfish`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PufferfishData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// `PuffState` (synched `PUFF_STATE`): 0 small, 1 mid, 2 full.
+    pub puff_state: i32,
+    /// `inflateCounter` (not saved).
+    pub inflate_counter: i32,
+    /// `deflateTimer` (not saved).
+    pub deflate_timer: i32,
+}
+
+/// `TropicalFish`'s fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TropicalFishData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+    /// The packed variant (`Variant`, synched `DATA_ID_TYPE_VARIANT`): the pattern's packed
+    /// id in the low 16 bits, the base colour in bits 16 to 23, the pattern colour above.
+    pub variant: i32,
+    /// `isSchool` (not saved): false for a rare variant, whose group stops at one.
+    pub is_school: bool,
+}
+
+impl Default for TropicalFishData {
+    fn default() -> Self {
+        Self {
+            from_bucket: false,
+            school: School::default(),
+            variant: 0,
+            is_school: true,
+        }
+    }
 }

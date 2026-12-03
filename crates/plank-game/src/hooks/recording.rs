@@ -7,12 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
-    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
-    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
-    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
-    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
-    ProjectileLaunch, Quit, Scope, ToggleAgeLock,
+    BlockBreak, BlockPlace, BreakChange, BucketEntity, BucketFill, Chat, Command, Damage, Death,
+    DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed,
+    EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump,
+    EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform,
+    GameHooks, HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
+    ProjectileLaunch, PufferFishStateChange, Quit, Scope, ToggleAgeLock,
 };
 use crate::entity::EntityRef;
 
@@ -82,6 +82,10 @@ pub enum Call {
     BucketFill(Scope, BucketFill),
     /// `player.egg_throw`.
     EggThrow(Scope, EggThrow),
+    /// `player.bucket_entity`.
+    BucketEntity(Scope, BucketEntity),
+    /// `entity.puffer_fish_state_change`.
+    PufferFishStateChange(Scope, PufferFishStateChange),
 }
 
 impl Call {
@@ -119,6 +123,8 @@ impl Call {
             Self::InteractEntity(..) => HookId::InteractEntity,
             Self::BucketFill(..) => HookId::BucketFill,
             Self::EggThrow(..) => HookId::EggThrow,
+            Self::BucketEntity(..) => HookId::BucketEntity,
+            Self::PufferFishStateChange(..) => HookId::PufferFishStateChange,
         }
     }
 }
@@ -395,6 +401,14 @@ impl GameHooks for RecordingHooks {
             Answer::Hatch(change) => Some(change),
             _ => None,
         })
+    }
+
+    fn bucket_entity(&self, scope: Scope, event: &BucketEntity) -> Decision {
+        self.record(Call::BucketEntity(scope, *event), |_| None)
+    }
+
+    fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
+        self.record(Call::PufferFishStateChange(scope, *event), |_| None)
     }
 }
 
