@@ -137,6 +137,16 @@ pub struct FeatureLevel<'a> {
     captured_ticks: Option<plank_world::ScheduledTicks>,
 }
 
+/// The context of a generation region: a new world's generation facts (easy, game time 0,
+/// so the first night's full moon) until the generator supplies the level's own.
+fn generation_context(seed: i64) -> WorldContext {
+    let mut context = WorldContext::new(512, seed);
+    context.environment.difficulty = 1;
+    context.environment.day_time = 0;
+    context.environment.moon_brightness = 1.0;
+    context
+}
+
 impl std::fmt::Debug for FeatureLevel<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -195,7 +205,7 @@ impl<'a> FeatureLevel<'a> {
             height,
             biome_fallback,
             trace: None,
-            context: WorldContext::new(512, seed),
+            context: generation_context(seed),
             unsupported: std::collections::BTreeSet::new(),
             region_random: region_random(seed, center),
             writes: None,

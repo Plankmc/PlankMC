@@ -33,6 +33,7 @@ mod heightmap;
 pub mod light;
 mod palette;
 pub mod scheduled_ticks;
+pub mod structure_bounds;
 
 pub use bit_storage::{BitStorage, WrongWordCount};
 pub use block_entity::{

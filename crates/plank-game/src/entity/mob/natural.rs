@@ -145,13 +145,11 @@ pub fn spawn_category_for_chunk(
         world.context().random = random;
         return SpawnOutcome::default();
     }
-    let biome = crate::environment::biome_zoom::biome_at(world, start);
-    let entries = super::spawn_data::biome_spawns(biome, category);
     let outcome = spawn_packs_for_entries(
         world,
         start,
         category,
-        entries,
+        None,
         state,
         nearby,
         level_spawn,
@@ -170,14 +168,14 @@ fn spawn_packs_for_entries(
     world: &mut dyn BlockWorld,
     start: BlockPos,
     category: MobCategory,
-    entries: &[SpawnEntry],
+    entries: Option<&[SpawnEntry]>,
     state: &mut SpawnState,
     nearby: &mut dyn NearbyPlayerAccess,
     level_spawn: BlockPos,
     random: &mut LegacyRandom,
 ) -> SpawnOutcome {
     let mut outcome = SpawnOutcome::default();
-    if entries.is_empty() {
+    if entries.is_some_and(<[SpawnEntry]>::is_empty) {
         return outcome;
     }
     let mut x = start.x;
@@ -204,7 +202,10 @@ fn spawn_packs_for_entries(
             let entry = if let Some(entry) = selected {
                 entry
             } else {
-                let entry = select_entry(entries, random);
+                let Some(entry) = random_spawn_entry(world, candidate, category, entries, random)
+                else {
+                    break;
+                };
                 left = random
                     .next_int_between(entry.min_count, entry.max_count)
                     .saturating_sub(1);
@@ -235,6 +236,9 @@ fn spawn_packs_for_entries(
             };
             match decision {
                 PreSpawnDecision::Allow => {
+                    if entries.is_none() && !can_spawn_at(world, candidate, category, entry) {
+                        continue;
+                    }
                     let placement = placement::placement_for(entry.type_id);
                     if !placement::check_position(world, entry.type_id, placement, candidate)
                         || !placement::check_type_rule(
@@ -305,6 +309,116 @@ fn spawn_packs_for_entries(
         }
     }
     outcome
+}
+
+/// `NaturalSpawner.getRandomSpawnMobAt`: in a `#reduce_water_ambient_spawns` biome a water
+/// ambient pick first draws a float and gives up below 0.98; otherwise one weighted entry of
+/// the spawn list at `pos` (`entries` when a test fixes it). An empty list draws nothing.
+fn random_spawn_entry(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    category: MobCategory,
+    entries: Option<&[SpawnEntry]>,
+    random: &mut dyn RandomSource,
+) -> Option<SpawnEntry> {
+    if category == MobCategory::WaterAmbient {
+        let biome = crate::environment::biome_zoom::biome_at(world, pos);
+        let reduced = plank_data::tags::registry_tag(
+            "minecraft:worldgen/biome",
+            "minecraft:reduce_water_ambient_spawns",
+        )
+        .is_some_and(|tag| tag.contains(biome));
+        if reduced && random.next_float() < 0.98 {
+            return None;
+        }
+    }
+    let choices = entries.unwrap_or_else(|| spawn_list_at(world, pos, category));
+    (!choices.is_empty()).then(|| select_entry(choices, random))
+}
+
+/// `NaturalSpawner.canSpawnMobAt`: the spawn list at `pos` still holds `entry` (same type and
+/// counts; the weight is not compared).
+fn can_spawn_at(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    category: MobCategory,
+    entry: SpawnEntry,
+) -> bool {
+    spawn_list_at(world, pos, category).iter().any(|other| {
+        other.type_id == entry.type_id
+            && other.min_count == entry.min_count
+            && other.max_count == entry.max_count
+    })
+}
+
+/// `NaturalSpawner.mobsAt`: the structure-first spawn list at `pos`.
+///
+/// A monster above nether bricks inside a valid fortress's bounding box takes the fortress
+/// list. Otherwise each structure referenced by the chunk at `pos` (in saved order) that
+/// overrides `category` is tested: its override applies when one of its valid starts holds a
+/// piece containing `pos` (`piece` overrides) or whose bounding box, grown by the terrain
+/// margin, contains it (`full` overrides). Without an override the biome list applies. Only
+/// loaded chunks are read; a start in a chunk that is not loaded is skipped (vanilla would
+/// load it, but every referenced start lies within 8 chunks and is normally loaded already).
+pub fn spawn_list_at(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    category: MobCategory,
+) -> &'static [SpawnEntry] {
+    use super::spawn_data::{OverrideBounds, biome_spawns, structure_override};
+    use plank_world::structure_bounds as bounds;
+
+    const FORTRESS: &str = "minecraft:fortress";
+
+    let holder = pos.chunk();
+    let structures = world
+        .chunk_at(holder)
+        .and_then(plank_world::Chunk::structures);
+    if let Some(structures) = structures {
+        let start_of = |origin: ChunkPos, name: &str| {
+            world
+                .chunk_at(origin)
+                .and_then(plank_world::Chunk::structures)
+                .and_then(|data| bounds::start(data, name))
+        };
+        if category == MobCategory::Monster
+            && let Some(fortress) = structure_override(FORTRESS, category)
+        {
+            let below = BlockPos::new(pos.x, pos.y.saturating_sub(1), pos.z);
+            let on_bricks = crate::blocks::families::state::name(world.state(below))
+                == "minecraft:nether_bricks";
+            if on_bricks
+                && bounds::references(structures, FORTRESS, holder).any(|origin| {
+                    start_of(origin, FORTRESS)
+                        .is_some_and(|start| bounds::bounding_box_contains(start, pos, 0))
+                })
+            {
+                return &fortress.spawns;
+            }
+        }
+        if let Some(references) = structures.compound("References") {
+            for (name, _) in references.iter() {
+                let Some(rule) = structure_override(name, category) else {
+                    continue;
+                };
+                let inside = bounds::references(structures, name, holder).any(|origin| {
+                    start_of(origin, name).is_some_and(|start| match rule.bounds {
+                        OverrideBounds::Piece => bounds::has_piece_at(start, pos),
+                        OverrideBounds::Full => {
+                            bounds::bounding_box_contains(start, pos, rule.margin)
+                        }
+                    })
+                });
+                if inside {
+                    return &rule.spawns;
+                }
+            }
+        }
+    }
+    biome_spawns(
+        crate::environment::biome_zoom::biome_at(world, pos),
+        category,
+    )
 }
 
 fn select_entry(entries: &[SpawnEntry], random: &mut dyn RandomSource) -> SpawnEntry {

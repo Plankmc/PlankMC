@@ -36,6 +36,9 @@ pub enum OverrideBounds {
 pub struct StructureOverride {
     /// Bounds used when testing whether the candidate is inside the structure.
     pub bounds: OverrideBounds,
+    /// How far the [`OverrideBounds::Full`] box grows on every side: 12 when the structure
+    /// adapts the terrain (`Structure.adjustBoundingBox`), otherwise 0.
+    pub margin: i32,
     /// Replacement weighted entries. An empty slice intentionally disables the category.
     pub spawns: Vec<SpawnEntry>,
 }
@@ -216,11 +219,15 @@ fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>;
     OVERRIDES.get_or_init(|| {
         let mut result = HashMap::new();
         for (id, source) in plank_data::worldgen::STRUCTURES {
-            let Some(overrides) = serde_json::from_str::<Value>(source)
-                .ok()
-                .and_then(|json| json.get("spawn_overrides").cloned())
-            else {
+            let Some(json) = serde_json::from_str::<Value>(source).ok() else {
                 continue;
+            };
+            let Some(overrides) = json.get("spawn_overrides") else {
+                continue;
+            };
+            let margin = match json.get("terrain_adaptation").and_then(Value::as_str) {
+                None | Some("none") => 0,
+                Some(_) => plank_world::structure_bounds::TERRAIN_ADAPTATION_MARGIN,
             };
             for category in [
                 MobCategory::Monster,
@@ -246,6 +253,7 @@ fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>;
                     .or_insert_with(|| std::array::from_fn(|_| None))[index] =
                     Some(StructureOverride {
                         bounds,
+                        margin,
                         spawns: entries(value.get("spawns")),
                     });
             }
