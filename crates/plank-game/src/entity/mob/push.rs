@@ -46,6 +46,10 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
+    // A bat is never pushable (Paper: `isCollidable` is false), so it pushes nothing either.
+    if matches!(mob.species, super::species::Species::Bat(_)) {
+        return None;
+    }
     let alive = entity.base.is_alive() && mob.living.health > 0.0;
     // A spider's own climbing flag replaces the block test (M11b CS).
     let climbing = || {

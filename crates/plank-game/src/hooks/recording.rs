@@ -7,12 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, CreeperIgnite, Damage, Death,
-    DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed,
-    EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump,
-    EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform,
-    ExplosionPrime, GameHooks, HatchChange, HookId, Interact, InteractEntity, Join, Observed,
-    PickupItem, PreLogin, ProjectileLaunch, Quit, Scope, ToggleAgeLock,
+    BatToggleSleep, BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, CreeperIgnite,
+    Damage, Death, DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor,
+    EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract,
+    EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget,
+    EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact, InteractEntity,
+    Join, Observed, PickupItem, PreLogin, ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
 use super::{
     EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
@@ -60,6 +60,8 @@ pub enum Call {
     EnterLoveMode(Scope, EnterLoveMode),
     /// `player.toggle_age_lock`.
     ToggleAgeLock(Scope, ToggleAgeLock),
+    /// `entity.bat_toggle_sleep`.
+    BatToggleSleep(Scope, BatToggleSleep),
     /// `entity.transform`.
     EntityTransform(Scope, EntityTransform),
     /// `entity.combust`.
@@ -149,6 +151,7 @@ impl Call {
             Self::SlimePathfind(..) => HookId::SlimePathfind,
             Self::ExplosionPrime(..) => HookId::ExplosionPrime,
             Self::CreeperIgnite(..) => HookId::CreeperIgnite,
+            Self::BatToggleSleep(..) => HookId::BatToggleSleep,
         }
     }
 }
@@ -485,6 +488,10 @@ impl GameHooks for RecordingHooks {
             Answer::Bool(value) => Some(value),
             _ => None,
         })
+    }
+
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
+        self.record(Call::BatToggleSleep(scope, *event), |_| None)
     }
 }
 

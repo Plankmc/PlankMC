@@ -90,7 +90,7 @@ pub fn check_type_rule(
         | Species::Armadillo(_)
         | Species::Pig(_)
         | Species::Sheep(_) => animal_rule(world, pos),
-        Species::Bat(_) => bat_rule(world, pos, l),
+        Species::Bat(_) => super::kinds::bat::check_spawn_rules(world, reason, pos, l),
         Species::GlowSquid(_) => glow_squid_rule(world, pos),
         Species::Squid(_)
         | Species::Cod(_)
@@ -240,11 +240,6 @@ fn surface_water_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 fn glow_squid_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     pos.y <= world.context_ref().environment.sea_level - 33
         && light::max_local_raw_brightness(world, pos) == 0
-}
-
-fn bat_rule(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
-    pos.y < world.context_ref().environment.sea_level
-        && light::max_local_raw_brightness(world, pos) <= l.next_int_bounded(4)
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "Mth.floor and Mth.ceil")]

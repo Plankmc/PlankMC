@@ -192,6 +192,9 @@ pub enum HookId {
     ExplosionPrime,
     /// `entity.creeper_ignite`: Paper's `CreeperIgniteEvent`.
     CreeperIgnite,
+    // M11b (BJ).
+    /// `entity.bat_toggle_sleep`: `BatToggleSleepEvent`.
+    BatToggleSleep,
 }
 
 impl HookId {
@@ -238,6 +241,7 @@ impl HookId {
             Self::SlimePathfind => "entity.slime_pathfind",
             Self::ExplosionPrime => "entity.explosion_prime",
             Self::CreeperIgnite => "entity.creeper_ignite",
+            Self::BatToggleSleep => "entity.bat_toggle_sleep",
         }
     }
 }
@@ -608,6 +612,15 @@ pub struct ToggleAgeLock {
     pub entity: i32,
     /// Whether the age becomes locked.
     pub lock: bool,
+}
+
+/// `entity.bat_toggle_sleep`: a bat is about to wake up or to start resting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatToggleSleep {
+    /// The bat.
+    pub entity: i32,
+    /// Whether it wakes up (`true`) or starts resting (`false`).
+    pub awake: bool,
 }
 
 /// `entity.transform`: an entity is about to turn into another type.
@@ -1346,6 +1359,15 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.slime_pathfind` (cancellable): [`Decision::Cancel`] stops the goal (or, for a
     /// new direction, keeps the old one); [`Decision::Modify`] sets the new direction's yaw.
     fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b BJ: the bat.
+
+    /// `entity.bat_toggle_sleep` (cancellable): [`Decision::Cancel`] keeps the bat as it is
+    /// (the wake-up sound is not played). [`Decision::Modify`] is ignored.
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

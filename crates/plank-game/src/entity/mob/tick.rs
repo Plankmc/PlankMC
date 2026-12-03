@@ -279,7 +279,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     };
     run(world, players, id, ai.as_deref_mut());
     // The species' own tick after the living tick (M11b: the spider's climbing flag, the
-    // slime's landing squish).
+    // slime's landing squish, the bat's tail).
     super::kinds::post_tick(&mut MobCtx {
         world: &mut *world,
         players: &mut *players,
@@ -331,9 +331,13 @@ fn run(
             // `Armadillo.tick` after the living tick: the head back on the body while scared.
             super::kinds::armadillo::clamp_head_rotation_to_body(mob);
         }
-        // `Mob.tick`'s tail: `updateControlFlags` (no controlling mob passenger, no boat).
+        // `Mob.tick`'s tail: `updateControlFlags` (M11b: a mob passenger controls it; no
+        // boat).
         if tick_count % 5 == 0 {
-            ai.goals.enable_flag(MOVE | JUMP | LOOK);
+            let free = world.context_ref().entities.get(id).is_none_or(|entity| {
+                !crate::entity::mount::controlled_by_mob(world.as_dyn(), entity)
+            });
+            ai.goals.set_flag(MOVE | JUMP | LOOK, free);
         }
     }
 }

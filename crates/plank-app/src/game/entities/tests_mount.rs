@@ -1,0 +1,171 @@
+//! The application side of M11b's mount seam (design D11): `set_passengers` at pairing and
+//! when the riders change, the passenger's rotation-only updates, and a jockey's chunk save
+//! and reload.
+
+use std::time::Instant;
+
+use plank_game::entity::mount;
+use plank_game::entity::nbt::{self, Decoded};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::SetPassengers;
+use plank_types::{ChunkPos, Vec3};
+
+use super::super::ServerState;
+use super::super::tests::Recorder;
+use super::tests::{decode, packets, ready};
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+fn set_passengers(recorder: &Recorder) -> Vec<SetPassengers> {
+    packets(recorder)
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_PASSENGERS)
+        .map(|(_, body)| decode(body))
+        .collect()
+}
+
+/// A chicken and a zombie near the player, the zombie riding the chicken.
+fn jockey(state: &mut ServerState) -> (i32, i32) {
+    let at = state.players[&1].pos();
+    let spot = Vec3::new(at.x + 3.0, at.y, at.z);
+    let chicken = state
+        .summon_entity("minecraft:chicken", spot, None)
+        .unwrap();
+    let zombie = state.summon_entity("minecraft:zombie", spot, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), zombie, chicken));
+    (chicken, zombie)
+}
+
+#[test]
+fn a_new_rider_sends_set_passengers_then_rides_without_moves() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let (chicken, zombie) = jockey(&mut state);
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([zombie])),
+        "{sent:?}"
+    );
+    // The rider's updates carry no position of their own.
+    for _ in 0..4 {
+        clear(&recorder);
+        state.tick(Instant::now());
+        let moves: Vec<i32> = packets(&recorder)
+            .iter()
+            .filter(|(kind, body)| {
+                [
+                    cb::MOVE_ENTITY_POS,
+                    cb::MOVE_ENTITY_POS_ROT,
+                    cb::ENTITY_POSITION_SYNC,
+                ]
+                .contains(kind)
+                    && !body.is_empty()
+                    && decode_entity_id(body) == zombie
+            })
+            .map(|(kind, _)| *kind)
+            .collect();
+        assert!(moves.is_empty(), "{moves:?}");
+    }
+}
+
+/// The leading `VarInt` entity id of an entity packet body.
+fn decode_entity_id(body: &[u8]) -> i32 {
+    let mut value = 0i32;
+    for (shift, byte) in body.iter().take(5).enumerate() {
+        value |= i32::from(byte & 0x7F) << (7 * shift);
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    value
+}
+
+#[test]
+fn a_paired_jockey_pairs_its_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let (chicken, zombie) = jockey(&mut state);
+    state.tick(Instant::now());
+    // A second viewer would get the bundle; unpair and pair again through the tracker.
+    state.tracking.remove_entity(chicken, &mut state.players);
+    state.tracking.remove_entity(zombie, &mut state.players);
+    state.entities.store_tracked.swap_remove(&chicken);
+    state.entities.store_tracked.swap_remove(&zombie);
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter().filter(|p| p.vehicle.0 == chicken).all(|p| p
+            .passengers
+            .iter()
+            .map(|v| v.0)
+            .eq([zombie])),
+        "{sent:?}"
+    );
+    assert!(sent.len() >= 2, "{sent:?}");
+}
+
+#[test]
+fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (chicken, zombie) = jockey(&mut state);
+    state.tick(Instant::now());
+    let pos = state
+        .block_changes
+        .context
+        .entities
+        .get(chicken)
+        .unwrap()
+        .base
+        .block_pos()
+        .chunk();
+    let saved = {
+        let items = &mut state.world.chunks.items;
+        items.encode_chunk(pos, Some(&state.block_changes.context.entities))
+    };
+    let vehicles: Vec<_> = saved
+        .iter()
+        .filter(|c| c.string("id") == Some("minecraft:chicken"))
+        .collect();
+    assert_eq!(vehicles.len(), 1);
+    assert!(
+        !saved
+            .iter()
+            .any(|c| c.string("id") == Some("minecraft:zombie")),
+        "the rider is saved inside its vehicle"
+    );
+    let riders = vehicles[0].list("Passengers").unwrap();
+    assert_eq!(
+        riders[0].as_compound().unwrap().string("id"),
+        Some("minecraft:zombie")
+    );
+    // Reload: the old pair leaves, the saved vehicle arrives with its chunk.
+    let compound = vehicles[0].clone();
+    for id in [zombie, chicken] {
+        plank_game::entity::mob::remove_mob(
+            &mut state.level_blocks(),
+            id,
+            plank_game::entity::RemovalReason::Discarded,
+        );
+    }
+    let Decoded::Record(record) = nbt::decode(&compound) else {
+        panic!("a chicken decodes");
+    };
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.tick(Instant::now());
+    let store = &state.block_changes.context.entities;
+    let vehicle = store
+        .iter()
+        .find(|e| {
+            e.base.type_id
+                == i32::from(plank_data::entities::entity_type_id("minecraft:chicken").unwrap())
+        })
+        .unwrap();
+    let rider = store.get(vehicle.base.passenger_ids[0]).unwrap();
+    assert_eq!(rider.base.vehicle, Some(vehicle.base.id));
+    assert!(vehicle.base.passengers.is_empty());
+    let _ = ChunkPos::new(0, 0);
+}

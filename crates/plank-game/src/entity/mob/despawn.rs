@@ -34,8 +34,10 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
+    // `requiresCustomPersistence`: a passenger (M11b design D11) or a converting mob.
     let persistent = mob.mob.persistence_required
         || entity.base.custom_name.is_some()
+        || entity.base.vehicle.is_some()
         || requires_custom_persistence(&mob.species);
     let idle = mob.mob.body.no_action_time;
     let species = mob.species.clone();
@@ -87,16 +89,20 @@ fn requires_custom_persistence(species: &Species) -> bool {
     match species {
         Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
         Species::Skeleton(data) => data.freezing.converting,
-        Species::Chicken(data) => data.jockey,
         // ES: an enderman carrying a block.
         Species::Enderman(data) => data.carried.is_some(),
         _ => false,
     }
 }
 
+/// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b).
 fn remove_when_far_away(species: &Species) -> bool {
-    // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default.
-    !species.is_ageable() || matches!(species, Species::Slime(_))
+    match species {
+        Species::Chicken(data) => data.jockey,
+        // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default.
+        Species::Slime(_) => true,
+        _ => !species.is_ageable(),
+    }
 }
 
 fn category_index(category: MobCategory) -> Option<usize> {

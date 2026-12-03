@@ -20,8 +20,12 @@
 //! * `Mob`: the follow range's `random_spawn_bonus` (`triangle(0, 0.11485)`), then
 //!   `LeftHanded` (`nextFloat < 0.05`);
 //! * zombie and husk: `CanPickUpLoot` (`< 0.55 × special multiplier`, not for a conversion),
-//!   the baby roll (no group: `< 0.05`), a baby's two jockey rolls (a new jockey chicken is
-//!   created and finalized for its draws, then dropped: riding is M11d), `CanBreakDoors`
+//!   the baby roll (no group: `< 0.05`), a baby's two jockey rolls (M11b design D11: the
+//!   first, `< 0.05`, rides the first chicken within (5, 3, 5) of its baby box that carries and
+//!   rides nothing; otherwise `< 0.05` creates a chicken at the zombie (its constructor draws,
+//!   `finalizeSpawn(MOUNT)`), makes either chicken a jockey, links the pair and adds the new
+//!   chicken with reason `MOUNT` before the zombie; a cancelled chicken discards the zombie,
+//!   whose later add then does nothing), `CanBreakDoors`
 //!   (`< multiplier × 0.1`), the armour by difficulty, the weapon (`< 0.05` on hard, 0.01
 //!   otherwise, then `nextInt(6)`: iron sword, iron spear, else iron shovel), the
 //!   enchantment rolls, then `handleAttributes` from `E`; the husk then rolls
@@ -223,6 +227,7 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Spider(spider) | Species::CaveSpider(spider) => {
             super::kinds::spider::sync(type_id, spider.flags, data);
         }
+        Species::Bat(bat) => super::kinds::bat::sync_flags(type_id, bat, data),
         _ => {}
     }
 }
@@ -250,6 +255,7 @@ pub fn finalize_with(
     let pos = entity.base.pos;
     let block = entity.base.block_pos();
     let yaw = entity.base.yaw;
+    let id = entity.base.id;
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };
@@ -259,6 +265,9 @@ pub fn finalize_with(
         difficulty,
         hard: false,
         reason,
+        id,
+        vehicle: None,
+        discarded: false,
     };
     fin.hard = fin.world.context_ref().environment.difficulty == 3;
     match &fin.mob.species {
@@ -311,6 +320,14 @@ pub fn finalize_with(
             fin.mob_part();
         }
     }
+    // M11b (design D11): the jockey's vehicle, or its discard by a cancelled vehicle.
+    let (vehicle, discarded) = (fin.vehicle, fin.discarded);
+    if let Some(vehicle) = vehicle {
+        entity.base.vehicle = Some(vehicle);
+    }
+    if discarded {
+        entity.base.removal = Some(crate::entity::RemovalReason::Discarded);
+    }
     sync_data(entity);
     let (baby, type_id) = match &entity.kind {
         EntityKind::Mob(mob) => (mob.is_baby(), entity.base.type_id),
@@ -339,6 +356,9 @@ pub fn handle_attributes(world: &mut dyn BlockWorld, entity: &mut Entity, reason
         difficulty,
         hard: false,
         reason,
+        id: 0,
+        vehicle: None,
+        discarded: false,
     };
     fin.handle_attributes(difficulty.special_multiplier());
     sync_data(entity);
@@ -352,6 +372,12 @@ struct Finalize<'a> {
     /// The level's difficulty is hard (`level.getDifficulty() == HARD`).
     hard: bool,
     reason: SpawnReason,
+    /// The entity id of the mob being finalized.
+    id: i32,
+    /// M11b: the jockey chicken it now rides.
+    vehicle: Option<i32>,
+    /// M11b: its new jockey chicken was cancelled, which discards it too.
+    discarded: bool,
 }
 
 /// Paper's `SpawnReason` that vanilla's `EntitySpawnReason.CONVERSION` maps to.
@@ -483,11 +509,13 @@ impl Finalize<'_> {
         );
     }
 
-    /// A baby zombie's jockey rolls: the first draws `< 0.05` (riding a chicken nearby, which
-    /// needs passengers: not done); otherwise `< 0.05` creates a jockey chicken, which is
-    /// constructed and finalized for its draws and then dropped (design D11).
+    /// A baby zombie's jockey rolls (M11b design D11, see the module documentation).
     fn jockey_rolls(&mut self, pos: Vec3, yaw: f32) {
         if self.l().next_float() < 0.05 {
+            if let Some(chicken) = self.free_chicken_near(pos) {
+                set_chicken_jockey(self.world, chicken);
+                self.ride_stored(chicken);
+            }
             return;
         }
         if self.l().next_float() < 0.05 {
@@ -505,6 +533,59 @@ impl Finalize<'_> {
                 &mut SpawnGroupData::default(),
                 difficulty,
             );
+            if let EntityKind::Mob(mob) = &mut chicken.kind
+                && let Species::Chicken(data) = &mut mob.species
+            {
+                data.jockey = true;
+            }
+            chicken.base.passenger_ids.push(self.id);
+            let chicken_id = chicken.base.id;
+            self.vehicle = Some(chicken_id);
+            if add_mob(self.world, chicken, SpawnReason::Mount).is_none() {
+                // Paper: a cancelled vehicle discards its passengers.
+                self.vehicle = None;
+                self.discarded = true;
+            }
+        }
+    }
+
+    /// `getEntitiesOfClass(Chicken, box.inflate(5, 3, 5), ENTITY_NOT_BEING_RIDDEN)`'s first
+    /// entry around the baby's box at `pos`.
+    fn free_chicken_near(&self, pos: Vec3) -> Option<i32> {
+        let (half, height) = (f64::from(0.49_f32) / 2.0, f64::from(0.98_f32));
+        let area = [
+            pos.x - half - 5.0,
+            pos.y - 3.0,
+            pos.z - half - 5.0,
+            pos.x + half + 5.0,
+            pos.y + height + 3.0,
+            pos.z + half + 5.0,
+        ];
+        let entities = &self.world.context_ref().entities;
+        entities
+            .query(&area, |entry| match entry {
+                crate::entity::index::IndexEntry::Entity(id) => entities.get(id).is_some_and(|e| {
+                    matches!(&e.kind, EntityKind::Mob(mob)
+                        if matches!(mob.species, Species::Chicken(_)) && mob.living.health > 0.0)
+                        && e.base.is_alive()
+                        && e.base.passenger_ids.is_empty()
+                        && e.base.vehicle.is_none()
+                }),
+                crate::entity::index::IndexEntry::Player(_) => false,
+            })
+            .into_iter()
+            .find_map(|entry| match entry {
+                crate::entity::index::IndexEntry::Entity(id) => Some(id),
+                crate::entity::index::IndexEntry::Player(_) => None,
+            })
+    }
+
+    /// `startRiding(chicken)` of the mob being finalized (not in the store yet): the stored
+    /// chicken carries it.
+    fn ride_stored(&mut self, chicken: i32) {
+        if let Some(entity) = self.world.context().entities.get_mut(chicken) {
+            entity.base.passenger_ids.push(self.id);
+            self.vehicle = Some(chicken);
         }
     }
 
@@ -708,6 +789,15 @@ impl Finalize<'_> {
     }
 }
 
+/// `setChickenJockey(true)` of the stored chicken `id`.
+fn set_chicken_jockey(world: &mut dyn BlockWorld, id: i32) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
+        && let Species::Chicken(data) = &mut mob.species
+    {
+        data.jockey = true;
+    }
+}
+
 /// `random_spawn_bonus`.
 const RANDOM_SPAWN_BONUS: &str = "minecraft:random_spawn_bonus";
 /// `leader_zombie_bonus`.
@@ -866,13 +956,18 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let type_id = entity.base.type_id;
+    // A resting bat's `getAmbientSound` draws first (M11b BJ).
+    let resting_bat = super::kinds::bat::mob_resting(mob);
     let Some(sound) = super::living::species_sound(mob, type_id, SoundKind::Ambient) else {
         return;
     };
     let volume = super::living::sound_volume(type_id);
     let baby = mob.is_baby();
     let random = &mut world.context().entity_random;
-    let pitch = super::living::voice_pitch(random, baby);
+    if resting_bat && random.next_int(4) != 0 {
+        return;
+    }
+    let pitch = super::living::voice_pitch(random, baby) * super::living::pitch_factor(type_id);
     let mut players = NoPlayers;
     let mut cx = MobCtx {
         world,
@@ -897,7 +992,14 @@ pub enum SoundKind {
 /// `entity.spawn` hook first (a cancel discards it; its draws stay made), then the store and
 /// the `EntitySpawned` post-event, then [`on_added`]. Its id, `None` when the hook cancelled
 /// it.
+///
+/// M11b (design D11): a mob already discarded (its jockey chicken was cancelled) is not added
+/// and asks nothing; a cancel also discards its stored vehicle and passengers (Paper), so no
+/// half of a jockey stays.
 pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) -> Option<i32> {
+    if entity.base.removal.is_some() {
+        return None;
+    }
     let context = world.context_ref();
     let type_name = crate::entity::types::type_name(entity.base.type_id).unwrap_or("");
     let decision = context.hooks.ask(|hooks| {
@@ -910,6 +1012,16 @@ pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) 
         hooks.entity_spawn(context.hook_scope(), &event)
     });
     if matches!(decision, Decision::Cancel) {
+        let linked = entity
+            .base
+            .vehicle
+            .into_iter()
+            .chain(entity.base.passenger_ids);
+        for other in linked.collect::<Vec<_>>() {
+            if world.context_ref().entities.get(other).is_some() {
+                super::remove_mob(world, other, crate::entity::RemovalReason::Discarded);
+            }
+        }
         return None;
     }
     let id = crate::entity::add_fresh_entity(world, entity);

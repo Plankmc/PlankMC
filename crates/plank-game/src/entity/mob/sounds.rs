@@ -38,7 +38,8 @@ pub const fn ambient_interval(mob: &Mob) -> i32 {
 /// random, `(a − b) × 0.2 + 1`, a baby `+ 1.5`.
 pub fn voice_pitch(cx: &mut MobCtx<'_>) -> f32 {
     let baby = cx.mob().is_baby();
-    super::living::voice_pitch(cx.e(), baby)
+    let factor = super::living::pitch_factor(cx.base().type_id);
+    super::living::voice_pitch(cx.e(), baby) * factor
 }
 
 /// The mob's sound of `kind` ([`super::living::species_sound`]).

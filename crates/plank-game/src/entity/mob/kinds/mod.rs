@@ -5,6 +5,7 @@
 //! kind files are their owners'.
 
 pub mod armadillo;
+pub mod bat;
 pub mod cave_spider;
 pub mod chicken;
 pub mod cow;
@@ -135,6 +136,9 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if which == Which::Enderman {
         enderman::custom_server_ai_step(cx);
     }
+    if which == Which::Bat {
+        bat::custom_server_ai_step(cx);
+    }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
     }
@@ -246,6 +250,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Creeper => creeper::sounds(mob, type_id),
         Which::Spider => spider::sounds(mob, type_id),
         Which::CaveSpider => cave_spider::sounds(mob, type_id),
+        Which::Bat => bat::sounds(mob, type_id),
         Which::Generic
         | Which::Witch
         | Which::Pig
@@ -255,8 +260,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         | Which::Cod
         | Which::Salmon
         | Which::Pufferfish
-        | Which::TropicalFish
-        | Which::Bat => MobSoundSet::default(),
+        | Which::TropicalFish => MobSoundSet::default(),
     }
 }
 
@@ -344,11 +348,12 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
 }
 
 /// The species part of `tick` after the living tick: `Spider.tick`'s climbing flag,
-/// `AbstractCubeMob.tick`'s landing squish.
+/// `AbstractCubeMob.tick`'s landing squish, `Bat.tick`'s tail.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
     match stored_which(cx) {
         Some(Which::Spider | Which::CaveSpider) => spider::tick(cx.world, cx.id),
         Some(Which::Slime) => slime::after_tick(cx.world, cx.players, cx.id),
+        Some(Which::Bat) => bat::after_tick(cx.world, cx.id),
         _ => {}
     }
 }
