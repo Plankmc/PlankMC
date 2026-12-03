@@ -32,9 +32,11 @@
 //!   wind charge) shoot through [`super::dispense_projectile::dispense`] (its own level events
 //!   1002, 1004, 1018 or 1051, then 2000); while it dispenses nothing they stay inert;
 //! * behaviours that would spawn another entity are inert: nothing happens (no item used, no
-//!   level event): spawn eggs, armour stands, mob buckets, and boats and minecarts where they
-//!   would be placed (where vanilla drops them instead, on land or away from rails, they are
-//!   dropped);
+//!   level event): armour stands, mob buckets, and boats and minecarts where they would be
+//!   placed (where vanilla drops them instead, on land or away from rails, they are dropped);
+//! * spawn eggs (M11b, `SpawnEggItemBehavior`): the egg's mob spawns in the block in front for
+//!   `DISPENSE_EGG` ([`spawn_egg`]), moved down onto what it stands on unless the dispenser
+//!   faces up; one egg is used when it was added, and the dispenser clicks either way;
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
 //!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,
 //!   the failed click (1001) otherwise;
@@ -447,6 +449,8 @@ enum Behaviour {
     Tnt,
     /// The 13 projectile items (M10b design B37).
     Projectile,
+    /// Spawn eggs (M11b).
+    SpawnEgg,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -506,7 +510,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
         _ if name.ends_with("minecart") => minecart(world, source),
         _ if name.ends_with("_spawn_egg") && stack.has(ComponentType::ENTITY_DATA) => {
-            Behaviour::Inert
+            Behaviour::SpawnEgg
         }
         // Equippable items and sulfur-cube food find no entity: dropped.
         _ => Behaviour::Default,
@@ -580,6 +584,7 @@ fn default_dispense(world: &mut dyn BlockWorld, source: &Source, stack: ItemStac
 
 /// The behaviour's `execute`: the stack left in the slot and whether it succeeded (optional
 /// behaviours; the others always click).
+#[allow(clippy::too_many_lines, reason = "one arm per behaviour")]
 fn execute(
     world: &mut dyn BlockWorld,
     source: &mut Source,
@@ -671,6 +676,26 @@ fn execute(
             let grown = bone_meal::dispense(world, source.target(), &mut stack);
             (stack, grown)
         }
+        Behaviour::SpawnEgg => {
+            let spawned = match stack.get(ComponentType::ENTITY_DATA) {
+                Some(ComponentValue::EntityData(data)) => {
+                    i32::try_from(data.kind.id()).ok().and_then(|kind| {
+                        spawn_egg(
+                            world,
+                            kind,
+                            source.target(),
+                            source.facing != Direction::Up,
+                            crate::hooks::SpawnReason::DispenseEgg,
+                        )
+                    })
+                }
+                _ => None,
+            };
+            if spawned.is_some() {
+                stack.shrink(1);
+            }
+            (stack, true)
+        }
         Behaviour::Tnt => {
             let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
             if primed {
@@ -679,6 +704,70 @@ fn execute(
             (stack, primed)
         }
     }
+}
+
+/// `EntityType.spawn(level, stack, null, pos, reason, tryMoveDown, false)` of a spawn egg's
+/// type `kind`: the mob at the centre of `pos` (its constructor draws from `E`), moved down
+/// onto the collision boxes of `pos` under its box when `try_move_down` (`getYOffset`), a yaw
+/// from the level random, finalized for `reason`, added through the `entity.spawn` hook, then
+/// its ambient sound. Its id, `None` when nothing was added.
+pub fn spawn_egg(
+    world: &mut dyn BlockWorld,
+    kind: i32,
+    pos: BlockPos,
+    try_move_down: bool,
+    reason: crate::hooks::SpawnReason,
+) -> Option<i32> {
+    use crate::entity::EntityKind;
+    use crate::entity::mob::spawn;
+    let center = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    );
+    let mut entity = spawn::create(world, kind, center);
+    if !matches!(entity.kind, EntityKind::Mob(_)) {
+        return None;
+    }
+    let y_offset = if try_move_down {
+        egg_y_offset(world.as_dyn(), pos, f64::from(entity.base.width) / 2.0)
+    } else {
+        0.0
+    };
+    let at = Vec3::new(center.x, center.y + y_offset, center.z);
+    entity.base.pos = at;
+    entity.base.old_pos = at;
+    let yaw = world.context().random.next_float() * 360.0;
+    crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
+    spawn::finalize_spawn(
+        world,
+        &mut entity,
+        reason,
+        &mut spawn::SpawnGroupData::default(),
+    );
+    let id = spawn::add_mob(world, entity, reason)?;
+    spawn::play_ambient_sound(world, id);
+    Some(id)
+}
+
+/// `EntityType.getYOffset` without `movedUp`: with a box of half width `half` one block above
+/// `pos`, `1 +` its move down (at most 1) onto the collision boxes of `pos` under it.
+fn egg_y_offset(world: &dyn BlockWorld, pos: BlockPos, half: f64) -> f64 {
+    let (x, z) = (f64::from(pos.x) + 0.5, f64::from(pos.z) + 0.5);
+    let bottom = f64::from(pos.y) + 1.0;
+    let mut movement: f64 = -1.0;
+    let (bx, by, bz) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    for shape in crate::blocks::support::collision_shape(world.state(pos)) {
+        let overlaps = shape[0] + bx < x + half
+            && shape[3] + bx > x - half
+            && shape[2] + bz < z + half
+            && shape[5] + bz > z - half;
+        let top = shape[4] + by;
+        if overlaps && top <= bottom + 1.0E-7 {
+            movement = movement.max(top - bottom);
+        }
+    }
+    1.0 + movement
 }
 
 /// One of a plain item.
@@ -1149,7 +1238,7 @@ mod tests {
     fn entity_items_inert() {
         // The projectile items shoot since M10b (`dispense_projectile`).
         let mut world = MemoryWorld::new();
-        for name in ["armor_stand", "pig_spawn_egg", "salmon_bucket"] {
+        for name in ["armor_stand", "salmon_bucket"] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
             clear_events(&mut world);
@@ -1158,6 +1247,41 @@ mod tests {
             assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
             assert_eq!(world.block_entity(P).unwrap().nbt, before, "{name}");
         }
+    }
+
+    #[test]
+    fn m11b_dispenser_spawns_spawn_eggs() {
+        // `SpawnEggItemBehavior`: the mob in front for `DISPENSE_EGG`, one egg used.
+        let cow = crate::entity::types::type_id("minecraft:cow").unwrap();
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 2))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "cow_spawn_egg".to_owned(), 1)]
+        );
+        let entities: Vec<_> = world.context_ref().entities.iter().cloned().collect();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].base.type_id, cow);
+        assert_eq!(entities[0].base.pos, Vec3::new(0.5, 64.0, -0.5));
+        // Moved down onto a bottom slab in front, unless the dispenser faces up.
+        let mut world = MemoryWorld::new();
+        let slab = plank_data::blocks::default_state("minecraft:stone_slab").unwrap();
+        world.put(BlockPos::new(0, 64, -1), slab);
+        world.put(BlockPos::new(0, 65, 0), slab);
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+        fire(&mut world);
+        assert_eq!(summary(&mut world, P), Vec::new());
+        let entity = world.context_ref().entities.iter().next().unwrap();
+        assert_eq!(entity.base.pos, Vec3::new(0.5, 64.5, -0.5));
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 65, 0), slab);
+        dispenser(&mut world, "up", &[(0, stack("cow_spawn_egg", 1))]);
+        fire(&mut world);
+        let entity = world.context_ref().entities.iter().next().unwrap();
+        assert_eq!(entity.base.pos, Vec3::new(0.5, 65.0, 0.5));
     }
 
     #[test]

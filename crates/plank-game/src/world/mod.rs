@@ -547,6 +547,8 @@ pub struct PlayerFacts {
     pub hands: [plank_items::ItemId; 2],
     /// The item id in the head slot.
     pub head: plank_items::ItemId,
+    /// The player's UUID (M11b: trial spawners save the players they detected).
+    pub uuid: u128,
 }
 
 impl PlayerFacts {
@@ -575,6 +577,7 @@ impl PlayerFacts {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            uuid: u128::from(entity_id.cast_unsigned()),
         }
     }
 }
