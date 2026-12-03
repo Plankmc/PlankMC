@@ -311,6 +311,71 @@ fn natural_spawning_needs_a_real_player_and_keeps_the_24_block_exclusion() {
     drop(server.stop());
 }
 
+#[test]
+fn despawn_hard_range_and_peaceful_removal_run_with_a_real_player() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                ])
+                .await?;
+            script
+                .summon(
+                    "hard-range zombie",
+                    "zombie",
+                    [0.5, 69.0, 0.5],
+                    "{Tags:[\"hard\"],NoAI:1b,NoGravity:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "persistent hard-range control",
+                    "zombie",
+                    [2.5, 69.0, 0.5],
+                    "{Tags:[\"control\"],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+                )
+                .await?;
+            script.run_ticks("hard despawn", 1).await?;
+            let after_hard = script.saved_entity_list(&spawning_chunks()).await?;
+            find(&after_hard, "control").context("hard-range chunk was not saved")?;
+            ensure!(
+                find(&after_hard, "hard").is_err(),
+                "zombie beyond 128 blocks survived"
+            );
+
+            script
+                .summon(
+                    "persistent peaceful zombie",
+                    "zombie",
+                    [3.5, -60.0, 0.5],
+                    "{Tags:[\"peaceful\"],PersistenceRequired:1b}",
+                )
+                .await?;
+            let before_peaceful = script.saved_entity_list(&chunks()).await?;
+            find(&before_peaceful, "peaceful")?;
+            script.command("difficulty peaceful").await?;
+            script.run_ticks("peaceful despawn", 1).await?;
+            let after_peaceful = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(
+                find(&after_peaceful, "peaceful").is_err(),
+                "persistent monster survived peaceful"
+            );
+            ensure!(
+                find(&after_peaceful, "control").is_err(),
+                "persistent hard-range control survived peaceful"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
 /// `/summon` refuses a type that is not summonable and a duplicate UUID, and says so.
 #[test]
 fn summon_refusals_are_reported() {

@@ -25,9 +25,8 @@
 //! `finalizeSpawn(REINFORCEMENT)` and its add (`entity.spawn` with `REINFORCEMENTS`); the
 //! caller's `reinforcement_caller_charge` drops by 0.05 and the callee gets −0.05.
 //!
-//! Known differences: the game rules `spawn_mobs` and `spawn_monsters` are not in the domain's
-//! rules (taken as on); the placement rule knows the floors vanilla refuses or always
-//! accepts by block name, the rest by a sturdy top face and light emission below 14.
+//! Known differences: the placement rule knows the floors vanilla refuses or always accepts by
+//! block name, the rest by a sturdy top face and light emission below 14.
 
 use plank_data::physics::SupportType;
 use plank_data::shapes::Face;
@@ -283,6 +282,9 @@ fn next_between(cx: &mut MobCtx<'_>, min: i32, max: i32) -> i32 {
     reason = "Mth.floor of the mob's position"
 )]
 fn reinforcements(cx: &mut MobCtx<'_>, source: &DamageSource) {
+    if !cx.world.context_ref().rules.spawn_mobs || !cx.world.context_ref().rules.spawn_monsters {
+        return;
+    }
     let target = cx
         .target()
         .or_else(|| source.causing.filter(|entity| is_living(cx, *entity)));

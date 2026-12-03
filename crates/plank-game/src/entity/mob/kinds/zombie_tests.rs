@@ -224,6 +224,34 @@ fn reinforcements_need_hard_and_a_target() {
     );
 }
 
+#[test]
+fn reinforcements_obey_both_spawn_game_rules_without_a_draw() {
+    for disabled in ["spawn_mobs", "spawn_monsters"] {
+        let mut world = hard_world();
+        match disabled {
+            "spawn_mobs" => world.context().rules.spawn_mobs = false,
+            "spawn_monsters" => world.context().rules.spawn_monsters = false,
+            _ => unreachable!(),
+        }
+        let zombie = world.add_mob("minecraft:zombie", AT);
+        let attacker = world.add_mob("minecraft:cow", Vec3::new(3.5, 64.0, 0.5));
+        mob_mut(&mut world, zombie)
+            .living
+            .attributes
+            .set_base(SPAWN_REINFORCEMENTS, 1.0);
+        world.seed_randoms(5, 6, 7);
+
+        hit_by(&mut world, zombie, attacker);
+
+        assert_eq!(
+            world.context().entity_random.next_long(),
+            JavaRandom::new(5).next_long(),
+            "{disabled}"
+        );
+        assert_eq!(mobs(&world), vec![zombie, attacker], "{disabled}");
+    }
+}
+
 /// A dark stone floor: the first good spot gets a zombie of the same type targeting the
 /// attacker; the caller's charge drops by 0.05 and the callee gets −0.05.
 #[test]

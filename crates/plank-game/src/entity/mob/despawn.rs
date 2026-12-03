@@ -1,23 +1,19 @@
-//! `Mob.checkDespawn`, the part M11a needs: the reset of `noActionTime` near a player.
+//! `Mob.checkDespawn`: peaceful removal, persistence and Paper's configured distance ranges.
 //!
 //! The level runs `checkDespawn` on every entity of its tick list before the entity's tick
 //! (frozen entities excepted), whether or not the activation range throttles that tick. For a
 //! mob whose nearest player (alive, not a spectator: Paper's `PLAYER_AFFECTS_SPAWNING`) stands
-//! within the soft despawn range of its category, `noActionTime` goes back to 0, persistent
-//! or not. Paper's default soft range is the vanilla no-despawn distance, 32 blocks, as an
-//! ellipsoid whose axes are all 32 (a sphere): the reset applies when the squared distance
-//! between the feet is at most 32². Without it `noActionTime` climbs past 100 and the
-//! wandering goals (`RandomStrollGoal` and its kin) stop starting.
-//!
-//! # Gaps
-//!
-//! Despawning itself lands with spawning (M11b): the peaceful discard, the hard range's
-//! instant despawn and the soft range's random despawn of a mob idle for 600 ticks, the
-//! per-category `despawn-ranges` and the cylinder shape of Paper's world configuration, and
-//! the `affectsSpawning` player flag (always on here).
+//! within the soft despawn range of its category, `noActionTime` goes back to 0 even when the
+//! mob is persistent. Beyond the hard range an eligible mob leaves immediately; beyond the soft
+//! range a non-persistent mob idle for more than 600 ticks draws `E.nextInt(800)`.
 
+use plank_data::entities::MobCategory;
+
+use super::remove_mob;
+use super::species::Species;
 use crate::entity::EntityKind;
-use crate::world::BlockWorld;
+use crate::entity::RemovalReason;
+use crate::world::{BlockWorld, DespawnShape};
 
 /// Paper's default soft despawn range (vanilla `MobCategory.getNoDespawnDistance`), in blocks.
 pub const SOFT_DESPAWN_RANGE: f64 = 32.0;
@@ -27,24 +23,99 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
-    if !matches!(entity.kind, EntityKind::Mob(_)) {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let type_id = entity.base.type_id;
+    let pos = entity.base.pos;
+    let category =
+        crate::entity::types::info(type_id).map_or(MobCategory::Unset, |info| info.category);
+    if world.context_ref().environment.difficulty == 0 && mob.species.is_monster() {
+        remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
-    let pos = entity.base.pos;
-    let limit = SOFT_DESPAWN_RANGE * SOFT_DESPAWN_RANGE;
-    let near = world
+    let persistent = mob.mob.persistence_required
+        || entity.base.custom_name.is_some()
+        || requires_custom_persistence(&mob.species);
+    let idle = mob.mob.body.no_action_time;
+    let species = mob.species.clone();
+
+    let nearest = world
         .players()
         .iter()
         .filter(|p| p.alive && !p.spectator)
-        .any(|p| {
+        .map(|p| {
             let (dx, dy, dz) = (p.feet.x - pos.x, p.feet.y - pos.y, p.feet.z - pos.z);
-            dx * dx + dz * dz + dy * dy <= limit
-        });
-    if !near {
+            (dx * dx + dy * dy + dz * dz, (dx, dy, dz))
+        })
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+        .map(|(_, components)| components);
+    let Some(components) = nearest else {
+        return;
+    };
+    let Some(index) = category_index(category) else {
+        return;
+    };
+    let ranges = world.context_ref().despawn_ranges;
+    let can_remove_far = remove_when_far_away(&species);
+
+    if !persistent && can_remove_far && !within_range(ranges.shape, components, ranges.hard[index])
+    {
+        remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
-    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
-        mob.mob.body.no_action_time = 0;
+
+    if within_range(ranges.shape, components, ranges.soft[index]) {
+        if let Some(EntityKind::Mob(mob)) = world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|entity| &mut entity.kind)
+        {
+            mob.mob.body.no_action_time = 0;
+        }
+    } else if !persistent
+        && idle > 600
+        && world.context().entity_random.next_int(800) == 0
+        && can_remove_far
+    {
+        remove_mob(world, id, RemovalReason::Despawn);
+    }
+}
+
+fn requires_custom_persistence(species: &Species) -> bool {
+    match species {
+        Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
+        Species::Skeleton(data) => data.freezing.converting,
+        Species::Chicken(data) => data.jockey,
+        _ => false,
+    }
+}
+
+fn remove_when_far_away(species: &Species) -> bool {
+    !species.is_ageable()
+}
+
+fn category_index(category: MobCategory) -> Option<usize> {
+    use MobCategory as C;
+    match category {
+        C::Monster => Some(0),
+        C::Creature => Some(1),
+        C::Ambient => Some(2),
+        C::Axolotls => Some(3),
+        C::UndergroundWaterCreature => Some(4),
+        C::WaterCreature => Some(5),
+        C::WaterAmbient => Some(6),
+        C::Misc => Some(7),
+        C::Unset => None,
+    }
+}
+
+fn within_range(shape: DespawnShape, (dx, dy, dz): (f64, f64, f64), range: i32) -> bool {
+    let range = f64::from(range.max(0));
+    match shape {
+        DespawnShape::Sphere => dx * dx + dy * dy + dz * dz <= range * range,
+        DespawnShape::Cylinder => dx * dx + dz * dz <= range * range && dy.abs() <= range,
     }
 }
 

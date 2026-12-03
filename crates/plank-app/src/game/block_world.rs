@@ -611,9 +611,17 @@ mod tests {
         state
             .set_game_rule("water_source_conversion", RuleValue::Bool(false))
             .unwrap();
+        state
+            .set_game_rule("spawn_mobs", RuleValue::Bool(false))
+            .unwrap();
+        state
+            .set_game_rule("spawn_monsters", RuleValue::Bool(false))
+            .unwrap();
         // The snapshot follows each change at once.
         assert_eq!(state.block_changes.context.rules.random_tick_speed, 7);
         assert!(!state.block_changes.context.rules.water_source_conversion);
+        assert!(!state.block_changes.context.rules.spawn_mobs);
+        assert!(!state.block_changes.context.rules.spawn_monsters);
         let world = state.level_blocks();
         assert_eq!(
             world.context_ref().rules,
@@ -621,6 +629,8 @@ mod tests {
                 random_tick_speed: 7,
                 water_source_conversion: false,
                 lava_source_conversion: false,
+                spawn_mobs: false,
+                spawn_monsters: false,
                 ..Rules::default()
             }
         );
