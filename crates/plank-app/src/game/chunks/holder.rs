@@ -105,6 +105,9 @@ pub(crate) struct ChunkHolder {
     /// The chunk's post-processing ran (vanilla runs it once, when the chunk and its 8
     /// neighbours are full, before the chunk is sent or ticks).
     pub post_processed: bool,
+    /// A newly generated chunk whose creature pass (vanilla's `SPAWN` status) has not run yet;
+    /// it runs once the chunk is first lit (`ChunkManager::take_generation_spawn`).
+    pub generation_spawn_pending: bool,
     /// Created by a portal search to read the chunk's portal blocks (M12 Q2): with no
     /// reference left when the load completes, the chunk is read and dropped, and a missing
     /// chunk is not generated.
@@ -216,6 +219,7 @@ impl ChunkHolder {
             entities: None,
             light: HolderLight::default(),
             post_processed: false,
+            generation_spawn_pending: false,
             probe: false,
         }
     }

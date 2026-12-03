@@ -1,7 +1,7 @@
 //! Application-owned spawning schedule and nearby-player index (M11b design §4).
 #![allow(dead_code, reason = "the seam is wired by M11b packages NP and CG")]
 
-mod chunk_gen;
+pub(super) mod chunk_gen;
 mod natural;
 mod nearby_players;
 

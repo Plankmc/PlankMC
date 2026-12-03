@@ -107,6 +107,8 @@ pub struct FlatWorld {
     /// The written sections of a terrain chunk of the level's own dimension, by index: every
     /// terrain chunk holds the same blocks, so they are built once ([`FlatWorld::terrain_chunk`]).
     terrain: OnceLock<Vec<(usize, Section)>>,
+    /// The level facts decorations read (structure mobs).
+    facts: crate::pipeline::GenerationFactsCell,
 }
 
 impl std::fmt::Debug for FlatWorld {
@@ -153,6 +155,11 @@ fn candidate_sets(registry: &StructureRegistry, overrides: Option<&[String]>) ->
 }
 
 impl FlatWorld {
+    /// Publishes the level facts later decorations read.
+    pub(crate) fn set_facts(&self, facts: plank_ports::GenerationFacts) {
+        self.facts.set(facts);
+    }
+
     /// The possible structure sets of a flat level of `biome`: `overrides` (or every set),
     /// kept to the sets with a structure that may start in `biome`. Empty when
     /// `generate_structures` is off.
@@ -239,6 +246,7 @@ impl FlatWorld {
             references: Mutex::new(HashMap::new()),
             decorations: Decorations::default(),
             terrain: OnceLock::new(),
+            facts: crate::pipeline::GenerationFactsCell::default(),
         })
     }
 
@@ -409,7 +417,8 @@ impl FlatWorld {
         let fallback = move |_: i32, _: i32, _: i32| biome;
         let mut level =
             FeatureLevel::new(window, target, self.options.seed, FLAT_SEA_LEVEL, &fallback)
-                .in_dimension(self.dimension.name);
+                .in_dimension(self.dimension.name)
+                .with_facts(self.facts.get());
         if let Some(trace) = trace {
             level = level.with_trace(trace);
         }

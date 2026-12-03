@@ -321,6 +321,64 @@ pub trait ChunkGenerator: Send + Sync {
     fn persistent(&self) -> bool {
         true
     }
+
+    /// The seed of the level random a new chunk's creature pass draws its spawn rules and
+    /// `finalizeSpawn` from (vanilla `WorldGenRegion.getRandom`: the settings' random state's
+    /// `minecraft:worldgen_region_random` factory at the chunk's corner), or `None` when this
+    /// generator spawns no creatures in new chunks (vanilla `spawnOriginalMobs`: superflat,
+    /// debug and empty worlds, noise settings with `disable_mob_generation`).
+    fn creature_spawn_random(&self, chunk: ChunkPos) -> Option<RegionRandomSeed> {
+        let _ = chunk;
+        None
+    }
+
+    /// The level facts generation reads from now on (structure mobs' local difficulty, moon
+    /// phase and game time). The server publishes them once per tick; a generator that spawns
+    /// nothing ignores them.
+    fn set_generation_facts(&self, facts: GenerationFacts) {
+        let _ = facts;
+    }
+}
+
+/// A seeded generation-region random: the algorithm the noise settings select and its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionRandomSeed {
+    /// `XoroshiroRandomSource` with this 128-bit state (low and high halves).
+    Xoroshiro {
+        /// Low half.
+        lo: u64,
+        /// High half.
+        hi: u64,
+    },
+    /// `LegacyRandomSource` seeded with this value.
+    Legacy(i64),
+}
+
+/// The level facts world generation reads while it decorates (vanilla's `WorldGenRegion`
+/// delegates them to its live level): the difficulty, the overworld clock, the game time and
+/// the moon brightness. A new world's facts are the default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GenerationFacts {
+    /// The difficulty id (0 peaceful to 3 hard).
+    pub difficulty: i32,
+    /// The overworld clock time (`getOverworldClockTime`, local difficulty's day count).
+    pub day_time: i64,
+    /// The level's game time (`getGameTime`).
+    pub game_time: i64,
+    /// The moon brightness (`getMoonBrightness`, 1.0 at full moon).
+    pub moon_brightness: f32,
+}
+
+impl Default for GenerationFacts {
+    /// A new world: easy, day 0 at time 0, full moon.
+    fn default() -> Self {
+        Self {
+            difficulty: 1,
+            day_time: 0,
+            game_time: 0,
+            moon_brightness: 1.0,
+        }
+    }
 }
 
 #[cfg(test)]

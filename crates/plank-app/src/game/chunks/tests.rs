@@ -753,6 +753,24 @@ fn the_lighting_step_lights_ready_chunks_within_its_budget() {
     assert!(!h.chunks.is_sendable(ChunkPos::new(4, 4)));
 }
 
+/// M11b CG: the creature pass is due once, when a generated chunk is lit, and never for a
+/// chunk loaded from storage.
+#[test]
+fn m11b_generation_spawn_is_due_once_and_only_for_generated_chunks() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    let generated = ChunkPos::new(0, 0);
+    let loaded = ChunkPos::new(1, 0);
+    h.storage
+        .script_chunk(key(loaded), ChunkLoadResult::Loaded(stored_chunk(loaded)));
+    h.chunks.add_player(1, generated, h.now);
+    h.settle();
+    assert!(h.chunks.is_lit(generated));
+    assert!(h.chunks.is_lit(loaded));
+    assert!(h.chunks.take_generation_spawn(generated));
+    assert!(!h.chunks.take_generation_spawn(generated));
+    assert!(!h.chunks.take_generation_spawn(loaded));
+}
+
 #[test]
 fn generated_entities_join_the_slot_and_are_saved_once() {
     let mut h = Harness::new(2, StorageTuning::default());

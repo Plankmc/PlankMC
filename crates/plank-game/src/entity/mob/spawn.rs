@@ -224,6 +224,31 @@ pub fn finalize_with(
     group: &mut SpawnGroupData,
     difficulty: DifficultyInstance,
 ) {
+    finalize_inner(world, entity, reason, group, difficulty, None);
+}
+
+/// [`finalize_with`] drawing the level random's values from `level` instead of the level's own
+/// random: a generation region's random (`WorldGenRegion.getRandom`, the chunk-generation
+/// creature pass).
+pub fn finalize_with_random(
+    world: &mut dyn BlockWorld,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut SpawnGroupData,
+    difficulty: DifficultyInstance,
+    level: &mut dyn RandomSource,
+) {
+    finalize_inner(world, entity, reason, group, difficulty, Some(level));
+}
+
+fn finalize_inner(
+    world: &mut dyn BlockWorld,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut SpawnGroupData,
+    difficulty: DifficultyInstance,
+    level: Option<&mut dyn RandomSource>,
+) {
     let pos = entity.base.pos;
     let block = entity.base.block_pos();
     let yaw = entity.base.yaw;
@@ -236,6 +261,7 @@ pub fn finalize_with(
         difficulty,
         hard: false,
         reason,
+        level,
     };
     fin.hard = fin.world.context_ref().environment.difficulty == 3;
     match &fin.mob.species {
@@ -302,19 +328,22 @@ pub fn handle_attributes(world: &mut dyn BlockWorld, entity: &mut Entity, reason
         difficulty,
         hard: false,
         reason,
+        level: None,
     };
     fin.handle_attributes(difficulty.special_multiplier());
     sync_data(entity);
 }
 
 /// The state of one `finalizeSpawn` call.
-struct Finalize<'a> {
+struct Finalize<'a, 'r> {
     world: &'a mut dyn BlockWorld,
     mob: &'a mut Mob,
     difficulty: DifficultyInstance,
     /// The level's difficulty is hard (`level.getDifficulty() == HARD`).
     hard: bool,
     reason: SpawnReason,
+    /// The random standing in for the level's (a generation region's), if any.
+    level: Option<&'a mut (dyn RandomSource + 'r)>,
 }
 
 /// Paper's `SpawnReason` that vanilla's `EntitySpawnReason.CONVERSION` maps to.
@@ -322,9 +351,12 @@ const fn is_conversion(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::Drowned | SpawnReason::Frozen)
 }
 
-impl Finalize<'_> {
-    fn l(&mut self) -> &mut crate::loot::random::LegacyRandom {
-        &mut self.world.context().random
+impl Finalize<'_, '_> {
+    fn l(&mut self) -> &mut dyn RandomSource {
+        match &mut self.level {
+            Some(level) => &mut **level,
+            None => &mut self.world.context().random,
+        }
     }
 
     fn e(&mut self) -> &mut JavaRandom {
@@ -335,11 +367,7 @@ impl Finalize<'_> {
     fn mob_part(&mut self) {
         let attributes = &mut self.mob.living.attributes;
         if !attributes.has_modifier(FOLLOW_RANGE, RANDOM_SPAWN_BONUS) {
-            let amount = self
-                .world
-                .context()
-                .random
-                .triangle(0.0, 0.114_850_000_000_000_01);
+            let amount = self.l().triangle(0.0, 0.114_850_000_000_000_01);
             self.mob.living.attributes.add_modifier(
                 FOLLOW_RANGE,
                 AttributeModifier::new(RANDOM_SPAWN_BONUS, amount, Operation::AddMultipliedBase),
@@ -356,7 +384,7 @@ impl Finalize<'_> {
         data.size += 1;
         if should
             && size > 0
-            && self.world.context().random.next_float() <= chance
+            && self.l().next_float() <= chance
             && let Some(ageable) = &mut self.mob.mob.ageable
         {
             ageable.age = BABY_START_AGE;
@@ -707,7 +735,7 @@ fn pick_variant(
     variants: &[&'static str],
     warm: bool,
     cold: bool,
-    random: &mut crate::loot::random::LegacyRandom,
+    random: &mut dyn RandomSource,
 ) -> &'static str {
     let high: Vec<&'static str> = variants
         .iter()

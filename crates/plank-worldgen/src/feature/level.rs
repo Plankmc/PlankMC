@@ -135,6 +135,8 @@ pub struct FeatureLevel<'a> {
     /// The ticks the block behaviours schedule while [`FeatureLevel::capturing_ticks`] runs
     /// (`ScheduledTickAccess` of a `WorldGenRegion`); no ticks are taken otherwise.
     captured_ticks: Option<plank_world::ScheduledTicks>,
+    /// The live level's facts (difficulty, clocks, moon) the region delegates to.
+    facts: plank_ports::GenerationFacts,
 }
 
 impl std::fmt::Debug for FeatureLevel<'_> {
@@ -201,7 +203,33 @@ impl<'a> FeatureLevel<'a> {
             writes: None,
             live: false,
             captured_ticks: None,
+            facts: plank_ports::GenerationFacts::default(),
         }
+    }
+
+    /// Reads `facts` as the live level's difficulty, clocks and moon (a new world's by
+    /// default).
+    #[must_use]
+    pub fn with_facts(mut self, facts: plank_ports::GenerationFacts) -> Self {
+        self.facts = facts;
+        self
+    }
+
+    /// The live level's facts this region reads.
+    pub const fn facts(&self) -> plank_ports::GenerationFacts {
+        self.facts
+    }
+
+    /// `WorldGenRegion.getCurrentDifficultyAt`: the level's difficulty at its overworld clock
+    /// time under its moon, in a chunk never inhabited.
+    pub fn difficulty(&self) -> plank_game::world::difficulty::DifficultyInstance {
+        let facts = self.facts;
+        plank_game::world::difficulty::DifficultyInstance::new(
+            facts.difficulty,
+            facts.day_time,
+            0,
+            facts.moon_brightness,
+        )
     }
 
     /// Placement into the live world under Paper's tree capture: every accepted write is
@@ -746,7 +774,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn game_time(&self) -> i64 {
-        0
+        self.facts.game_time
     }
 
     fn context(&mut self) -> &mut WorldContext {
@@ -808,5 +836,34 @@ mod tests {
         level.add_entity(plank_nbt::Compound::new());
         assert_eq!(chunks[&ChunkPos::new(0, 0)].entities, [at(0.5, 3.0)]);
         assert_eq!(chunks[&ChunkPos::new(-1, 0)].entities, [at(-0.5, 3.0)]);
+    }
+
+    /// M11b D8: the region reads the live level's facts (a new world's until published): its
+    /// game time, and the local difficulty of a never-inhabited chunk at the clock and moon.
+    #[test]
+    fn m11b_region_reads_the_published_generation_facts() {
+        use plank_game::world::BlockWorld;
+
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut chunks = HashMap::new();
+        let center = ChunkPos::new(0, 0);
+        chunks.insert(center, ProtoChunk::new(Chunk::empty(center, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let fresh = FeatureLevel::new(&mut chunks, center, 1, 63, &fallback);
+        assert_eq!(fresh.game_time(), 0);
+        assert_eq!(fresh.facts(), plank_ports::GenerationFacts::default());
+        assert!((fresh.difficulty().effective_difficulty() - 0.75).abs() < f32::EPSILON);
+        drop(fresh);
+        let facts = plank_ports::GenerationFacts {
+            difficulty: 3,
+            day_time: 2_000_000,
+            game_time: 1_234_567,
+            moon_brightness: 0.25,
+        };
+        let level = FeatureLevel::new(&mut chunks, center, 1, 63, &fallback).with_facts(facts);
+        assert_eq!(level.game_time(), 1_234_567);
+        let expected =
+            plank_game::world::difficulty::DifficultyInstance::new(3, 2_000_000, 0, 0.25);
+        assert_eq!(level.difficulty(), expected);
     }
 }

@@ -151,11 +151,15 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     true
 }
 
-/// The placement-adjusted top candidate for a column.
+/// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):
+/// the first free block above the type's heightmap (`OCEAN_FLOOR` for the water placements,
+/// `MOTION_BLOCKING_NO_LEAVES` otherwise); under a ceiling, the floor of the first air pocket
+/// below the heightmap's top; then the placement's adjustment (on ground: one block down when
+/// the block below is passable on land, such as thin snow or a carpet).
 pub fn top_position(
     world: &dyn BlockWorld,
     _type_id: i32,
-    _placement: Placement,
+    placement: Placement,
     x: i32,
     z: i32,
 ) -> BlockPos {
@@ -167,18 +171,47 @@ pub fn top_position(
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {
         return BlockPos::new(x, world.min_y(), z);
     };
+    let kind = match placement {
+        Placement::InWater => HeightmapKind::OceanFloor,
+        _ => HeightmapKind::MotionBlockingNoLeaves,
+    };
     #[allow(clippy::cast_sign_loss)]
     let index = ((x & 15) | ((z & 15) << 4)) as usize;
-    let stored = match chunk
-        .heightmaps()
-        .get(HeightmapKind::MotionBlockingNoLeaves)
-    {
+    let stored = match chunk.heightmaps().get(kind) {
         Some(map) if !chunk.heightmaps_stale() => map.get(index),
-        _ => chunk
-            .primed_heightmap(HeightmapKind::MotionBlockingNoLeaves)
-            .get(index),
+        _ => chunk.primed_heightmap(kind).get(index),
     };
-    BlockPos::new(x, chunk.min_y() + i32::try_from(stored).unwrap_or(0), z)
+    let mut pos = BlockPos::new(x, chunk.min_y() + i32::try_from(stored).unwrap_or(0), z);
+    let ceiling =
+        crate::environment::attributes::dimension(world.context_ref().environment.dimension)
+            .is_some_and(|dimension| dimension.has_ceiling);
+    if ceiling {
+        let air = |world: &dyn BlockWorld, pos: BlockPos| {
+            crate::blocks::families::state::is_air(world.state(pos))
+        };
+        loop {
+            pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
+            if air(world, pos) || pos.y < world.min_y() - 1 {
+                break;
+            }
+        }
+        loop {
+            pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
+            if !air(world, pos) || pos.y <= world.min_y() {
+                break;
+            }
+        }
+    }
+    if placement == Placement::OnGround {
+        let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        if crate::entity::ai::path::types::is_pathfindable(
+            world.state(below),
+            crate::entity::ai::path::types::PathMode::Land,
+        ) {
+            return below;
+        }
+    }
+    pos
 }
 
 fn monster_rule(

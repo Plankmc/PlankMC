@@ -1345,7 +1345,17 @@ impl ServerState {
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
-        // 5. Unloads, loads, generation and autosave.
+        // 5. Unloads, loads, generation and autosave. Generation reads this tick's level facts
+        // (M11b D8: structure mobs' difficulty, clocks and moon).
+        let environment = self.block_changes.context.environment;
+        self.world
+            .generator
+            .set_generation_facts(plank_ports::GenerationFacts {
+                difficulty: environment.difficulty,
+                day_time: environment.day_time,
+                game_time: self.game_time(),
+                moon_brightness: environment.moon_brightness,
+            });
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
