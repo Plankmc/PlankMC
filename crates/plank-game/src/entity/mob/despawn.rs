@@ -91,12 +91,17 @@ fn requires_custom_persistence(species: &Species) -> bool {
         Species::Skeleton(data) => data.freezing.converting,
         // ES: an enderman carrying a block.
         Species::Enderman(data) => data.carried.is_some(),
-        _ => false,
+        // FI: a fish from a bucket.
+        species => super::kinds::fish::requires_custom_persistence(species),
     }
 }
 
 /// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b).
 fn remove_when_far_away(species: &Species) -> bool {
+    // FI: a fish from a bucket stays (a named mob is persistent already).
+    if let Some(remove) = super::kinds::fish::remove_when_far_away(species, false) {
+        return remove;
+    }
     match species {
         Species::Chicken(data) => data.jockey,
         // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default.

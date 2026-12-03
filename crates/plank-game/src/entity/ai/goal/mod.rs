@@ -77,6 +77,8 @@ pub enum GoalKind {
     LeapAtTarget(combat::LeapAtTargetGoal),
     /// `SwellGoal` (M11b CS, the creeper's).
     Swell(crate::entity::mob::kinds::creeper::SwellGoal),
+    /// The fish goals (M11b FI): the swim, the flock follow, the pufferfish's puff.
+    Fish(crate::entity::mob::kinds::fish::FishGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -109,6 +111,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.flags(),
             Self::LeapAtTarget(goal) => goal.flags(),
             Self::Swell(goal) => goal.flags(),
+            Self::Fish(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -140,6 +143,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.java_name(),
             Self::LeapAtTarget(goal) => goal.java_name(),
             Self::Swell(goal) => goal.java_name(),
+            Self::Fish(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -171,6 +175,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.can_use(cx),
             Self::LeapAtTarget(goal) => goal.can_use(cx),
             Self::Swell(goal) => goal.can_use(cx),
+            Self::Fish(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -202,6 +207,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.can_continue(cx),
             Self::LeapAtTarget(goal) => goal.can_continue(cx),
             Self::Swell(goal) => goal.can_continue(cx),
+            Self::Fish(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -233,6 +239,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.is_interruptable(),
             Self::LeapAtTarget(goal) => goal.is_interruptable(),
             Self::Swell(goal) => goal.is_interruptable(),
+            Self::Fish(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -264,6 +271,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.start(cx),
             Self::LeapAtTarget(goal) => goal.start(cx),
             Self::Swell(goal) => goal.start(cx),
+            Self::Fish(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -295,6 +303,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.stop(cx),
             Self::LeapAtTarget(goal) => goal.stop(cx),
             Self::Swell(goal) => goal.stop(cx),
+            Self::Fish(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -326,6 +335,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.tick(cx),
             Self::LeapAtTarget(goal) => goal.tick(cx),
             Self::Swell(goal) => goal.tick(cx),
+            Self::Fish(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -357,6 +367,7 @@ impl GoalKind {
             Self::Cube(goal) => goal.requires_update_every_tick(),
             Self::LeapAtTarget(goal) => goal.requires_update_every_tick(),
             Self::Swell(goal) => goal.requires_update_every_tick(),
+            Self::Fish(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

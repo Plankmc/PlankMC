@@ -466,13 +466,10 @@ const PROJECTILE_ITEMS: [&str; 13] = [
     "wind_charge",
 ];
 
-/// Items whose behaviour spawns an entity M10 does not simulate (armour stands, mob buckets).
-const INERT_ITEMS: [&str; 8] = [
+/// Items whose behaviour spawns an entity Plank does not simulate (armour stands, the mob
+/// buckets of unsimulated mobs; fish buckets pour since M11b FI).
+const INERT_ITEMS: [&str; 4] = [
     "armor_stand",
-    "salmon_bucket",
-    "cod_bucket",
-    "pufferfish_bucket",
-    "tropical_fish_bucket",
     "axolotl_bucket",
     "sulfur_cube_bucket",
     "tadpole_bucket",
@@ -490,7 +487,13 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         return Behaviour::Inert;
     }
     match name {
-        "water_bucket" | "lava_bucket" | "powder_snow_bucket" => Behaviour::FilledBucket,
+        "water_bucket"
+        | "lava_bucket"
+        | "powder_snow_bucket"
+        | "cod_bucket"
+        | "salmon_bucket"
+        | "pufferfish_bucket"
+        | "tropical_fish_bucket" => Behaviour::FilledBucket,
         "bucket" => Behaviour::EmptyBucket,
         "glass_bottle" => Behaviour::GlassBottle,
         "glowstone" => Behaviour::Glowstone,
@@ -1149,7 +1152,7 @@ mod tests {
     fn entity_items_inert() {
         // The projectile items shoot since M10b (`dispense_projectile`).
         let mut world = MemoryWorld::new();
-        for name in ["armor_stand", "pig_spawn_egg", "salmon_bucket"] {
+        for name in ["armor_stand", "pig_spawn_egg", "axolotl_bucket"] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
             clear_events(&mut world);

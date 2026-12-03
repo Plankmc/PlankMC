@@ -583,11 +583,13 @@ impl ServerState {
                 self.tracking.sync_living(connection, data);
             }
             // `aiStep` touches items and orbs only while alive (D31); arrows after them
-            // (M10b B17).
+            // (M10b B17), then pufferfish (M11b FI).
             if self.players.get(&connection).is_some_and(|p| !p.is_dead()) {
                 self.touch_items(connection);
                 self.touch_experience_orbs(connection);
                 self.touch_projectiles(connection);
+                // M11b FI: a puffed pufferfish stings the player who touches it.
+                self.touch_pufferfish(connection);
             }
         }
     }

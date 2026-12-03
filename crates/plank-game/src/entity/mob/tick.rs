@@ -266,7 +266,7 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
 /// module documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     // The species' own tick before the living tick (M11b: the creeper's swell, which may
-    // explode it; the slime's squish step).
+    // explode it; the slime's squish step; the pufferfish's puff).
     if super::kinds::pre_tick(&mut MobCtx {
         world: &mut *world,
         players: &mut *players,
@@ -279,7 +279,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     };
     run(world, players, id, ai.as_deref_mut());
     // The species' own tick after the living tick (M11b: the spider's climbing flag, the
-    // slime's landing squish, the bat's tail).
+    // slime's landing squish, the bat's tail, a schooling fish's school check).
     super::kinds::post_tick(&mut MobCtx {
         world: &mut *world,
         players: &mut *players,
@@ -295,9 +295,15 @@ fn run(
     id: i32,
     mut ai: Option<&mut MobAi>,
 ) {
+    let pre_air = mob_of(world.as_dyn(), id).map_or(MAX_AIR, |(base, _)| base.air);
     let Some(fluids) = base_tick(world, id) else {
         return;
     };
+    // FI: `WaterAnimal.baseTick`'s air after the base tick.
+    super::kinds::after_base_tick(world, id, pre_air);
+    if mob_of(world.as_dyn(), id).is_none() {
+        return;
+    }
     // `LivingEntity.tick`: `updatingUsingItem` (a skeleton's bow draw counts down; another
     // item in the hand stops the use).
     super::living::with_living(world, id, |state, ctx| {
@@ -560,15 +566,14 @@ fn ai_step(
     ai: Option<&mut MobAi>,
     fluids: FluidHeights,
 ) {
-    // ES: the species' part before `LivingEntity.aiStep` (the enderman's jump reset and
-    // persistent anger).
+    // The species' part before `LivingEntity.aiStep` (ES: the enderman's jump reset and
+    // persistent anger; FI: `AbstractFish.aiStep`'s flop).
     if mob_of(world.as_dyn(), id).is_some() {
-        let mut cx = MobCtx {
+        super::kinds::pre_ai_step(&mut MobCtx {
             world: &mut *world,
             players: &mut *players,
             id,
-        };
-        super::kinds::before_ai_step(&mut cx);
+        });
     }
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
@@ -673,8 +678,10 @@ pub fn server_ai_step(
     if mob_cx.entity().is_none() {
         return;
     }
-    // ES: the slime's `CubeMobMoveControl` replaces the move control.
-    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump) {
+    // The species' own move control (ES: the slime's `CubeMobMoveControl`; FI: the fish's)
+    // replaces the default one.
+    let nav_before = parts.navigation.is_done();
+    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
         parts
             .moves
             .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
@@ -812,6 +819,10 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;
+    // FI: a fish's own `travelInWater`.
+    if super::kinds::fish::is_fish(&mob.species) {
+        input.fish_swim = Some(mob.mob.target.is_some());
+    }
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;

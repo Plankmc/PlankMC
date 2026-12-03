@@ -269,6 +269,11 @@ impl ContactBody {
                 EntityKind::Mob(mob) => crate::entity::mob::tick::can_freeze(base.type_id, mob),
                 _ => true,
             },
+            // `isPushedByFluid`: not the fish (M11b FI).
+            pushed_by_fluid: match &entity.kind {
+                EntityKind::Mob(mob) => crate::entity::mob::kinds::is_pushed_by_fluid(&mob.species),
+                _ => true,
+            },
             silent: base.silent,
             tick_count: base.tick_count,
             ..Self::default()

@@ -190,6 +190,7 @@ fn spawn_packs_for_entries(
         let attempts = (random.next_float() * 4.0).ceil() as i32;
         let mut selected = None;
         let mut group = SpawnGroupData::default();
+        let mut group_size = 0;
         let mut left = attempts;
         while left > 0 {
             left -= 1;
@@ -269,6 +270,14 @@ fn spawn_packs_for_entries(
                     world.context().random = random.clone();
                     spawn::finalize_spawn(world, &mut entity, SpawnReason::Natural, &mut group);
                     *random = world.context_ref().random.clone();
+                    // `getMaxSpawnClusterSize` and `isMaxGroupSizeReached` (FI: the fish's).
+                    let (max_cluster, group_full) = match &entity.kind {
+                        crate::entity::EntityKind::Mob(mob) => (
+                            super::kinds::max_spawn_cluster_size(&mob.species),
+                            super::kinds::is_max_group_size_reached(&mob.species, group_size + 1),
+                        ),
+                        _ => (4, false),
+                    };
                     if spawn::add_mob(world, entity, SpawnReason::Natural).is_none() {
                         outcome.cancelled = outcome.cancelled.saturating_add(1);
                         continue;
@@ -282,8 +291,12 @@ fn spawn_packs_for_entries(
                         state.potential.add(candidate, cost.charge);
                     }
                     nearby.record_spawn(candidate_chunk, category);
-                    if outcome.spawned >= allowed_before || outcome.spawned >= 4 {
+                    group_size += 1;
+                    if outcome.spawned >= allowed_before || outcome.spawned >= max_cluster {
                         return outcome;
+                    }
+                    if group_full {
+                        break;
                     }
                 }
                 PreSpawnDecision::Cancel => {

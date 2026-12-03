@@ -242,7 +242,9 @@ impl ServerState {
     ///   in creative; flint and steel takes 1 damage like the brush;
     /// * the mob's food (falling in love, a baby growing): `usePlayerItem`, one item used (none
     ///   of the M11a foods has a `use_remainder`);
-    /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used.
+    /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used;
+    /// * M11b FI: a fish caught with a water bucket (`caught`, the filled bucket taken before
+    ///   the fish left): `ItemUtils.createFilledResult` with that bucket.
     ///
     /// The changed stack reaches the player with the next menu broadcast.
     pub(in crate::game) fn use_hand_on_mob(
@@ -252,25 +254,28 @@ impl ServerState {
         mob_type: i32,
         before: &ItemStack,
         age_lock_toggled: bool,
+        caught: Option<ItemStack>,
     ) {
         let item = before.item();
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
-        if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+        let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+            plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
+        } else if name == "minecraft:water_bucket" {
+            caught
+        } else {
+            None
+        };
+        if let Some(result) = filled {
             let infinite_materials = self
                 .players
                 .get(&connection)
                 .is_some_and(|player| player.game_mode() == plank_types::GameMode::Creative);
-            let milk = plank_items::ItemId::from_name("minecraft:milk_bucket")
-                .map(|id| ItemStack::of(id, 1));
-            let Some(milk) = milk else {
-                return;
-            };
             if infinite_materials {
                 self.give_after_use(
                     connection,
                     plank_game::interaction::use_on::GiveItem {
-                        stack: milk,
+                        stack: result,
                         unless_present: true,
                     },
                 );
@@ -279,13 +284,13 @@ impl ServerState {
             let mut stack = before.clone();
             stack.shrink(1);
             if stack.is_empty() {
-                self.store_hand_stack(connection, hand, milk);
+                self.store_hand_stack(connection, hand, result);
             } else {
                 self.store_hand_stack(connection, hand, stack);
                 self.give_after_use(
                     connection,
                     plank_game::interaction::use_on::GiveItem {
-                        stack: milk,
+                        stack: result,
                         unless_present: false,
                     },
                 );
@@ -325,6 +330,23 @@ impl ServerState {
         {
             self.consume_hand_item(connection, hand);
         }
+    }
+
+    /// M11b FI: Paper's refused `PlayerBucketEntityEvent` on `connection`'s `hand` (`before`,
+    /// the water bucket): the whole inventory again for a creative player or a stack of more
+    /// than one, else the held slot (the client already swapped its bucket).
+    pub(in crate::game) fn refuse_bucket_entity(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        before: &ItemStack,
+    ) {
+        let creative = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.game_mode() == plank_types::GameMode::Creative);
+        let all = creative || before.count() > 1;
+        self.resync_held_slot(connection, hand == Hand::Off, all);
     }
 
     /// `ServerLevel.broadcastEntityEvent` for a player: to the player and every player

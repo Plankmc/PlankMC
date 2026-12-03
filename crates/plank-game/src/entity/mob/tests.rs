@@ -42,6 +42,8 @@ const SPAWN_DIGEST: &str = include_str!("../ai/testdata/spawn.digest");
 
 /// The six reference mobs.
 const SIX: [&str; 6] = ["armadillo", "chicken", "cow", "husk", "skeleton", "zombie"];
+/// The M11b fish whose `S` lines are checked too (FI).
+const FISH: [&str; 4] = ["cod", "salmon", "pufferfish", "tropical_fish"];
 const DIFFICULTIES: [(&str, i32); 3] = [("easy", 1), ("normal", 2), ("hard", 3)];
 
 // =============================================================================================
@@ -149,7 +151,9 @@ fn key(line: &str) -> Option<String> {
     let parts: Vec<&str> = line.split(' ').collect();
     match parts.first() {
         Some(&"A") => Some(parts.get(..2)?.join(" ")),
-        Some(&"S") if SIX.contains(parts.get(1)?) => Some(parts.get(..4)?.join(" ")),
+        Some(&"S") if SIX.contains(parts.get(1)?) || FISH.contains(parts.get(1)?) => {
+            Some(parts.get(..4)?.join(" "))
+        }
         _ => None,
     }
 }
@@ -191,12 +195,14 @@ fn a_line(path: &str) -> String {
     let id = type_id(path);
     let info = crate::entity::types::info(id).unwrap_or_else(|| panic!("no info for {path}"));
     let state = crate::living::LivingState::new_mob(id);
+    // The fresh mob's dimensions (a species may scale the type's: the pufferfish's puff).
+    let (width, height, eye) = super::dimensions(id, &super::species::Species::for_type(id), false);
     let mut line = format!(
         "A {path} cat={} w={} h={} eye={}",
         category_name(info.category),
-        hex_f32(info.width),
-        hex_f32(info.height),
-        hex_f32(info.eye_height)
+        hex_f32(width),
+        hex_f32(height),
+        hex_f32(eye)
     );
     for attribute in plank_data::attributes::ATTRIBUTES {
         if state.attributes.has_attribute(attribute.name) {
@@ -306,9 +312,9 @@ fn plank_line(key: &str) -> String {
     }
 }
 
-/// `A` lines that differ for reasons outside MB: the pufferfish's box is its puff state's
-/// (0.5 × the type's at state 0), a class rule of a type M11a does not simulate.
-const KNOWN_A_DIFFERENCES: [(&str, &str); 1] = [("pufferfish", "w")];
+/// `A` lines that differ for reasons outside MB (none since FI: the pufferfish's box is its
+/// puff state's, 0.5 × the type's at state 0).
+const KNOWN_A_DIFFERENCES: [(&str, &str); 0] = [];
 
 /// Whether `key`'s line is a known difference (its oracle digest is not checked; the line
 /// must still be produced).
@@ -337,7 +343,7 @@ fn mobdata_digest_matches() {
             failures.push(report);
         }
     }
-    assert!(count >= 90 + 108, "digest too short: {count} lines");
+    assert!(count >= 90 + 108 + 72, "digest too short: {count} lines");
     assert!(
         failures.is_empty(),
         "{} of {count} lines differ:\n{}",
@@ -448,10 +454,10 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         SheepData,
         SquidData,
         GlowSquidData,
-        CodData,
-        SalmonData,
-        PufferfishData,
-        TropicalFishData,
+        CodData::default(),
+        SalmonData::default(),
+        PufferfishData::default(),
+        TropicalFishData::default(),
         BatData::default(),
     );
 
@@ -499,10 +505,13 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         ("sheep", Species::Sheep(SheepData)),
         ("squid", Species::Squid(SquidData)),
         ("glow_squid", Species::GlowSquid(GlowSquidData)),
-        ("cod", Species::Cod(CodData)),
-        ("salmon", Species::Salmon(SalmonData)),
-        ("pufferfish", Species::Pufferfish(PufferfishData)),
-        ("tropical_fish", Species::TropicalFish(TropicalFishData)),
+        ("cod", Species::Cod(CodData::default())),
+        ("salmon", Species::Salmon(SalmonData::default())),
+        ("pufferfish", Species::Pufferfish(PufferfishData::default())),
+        (
+            "tropical_fish",
+            Species::TropicalFish(TropicalFishData::default()),
+        ),
         ("bat", Species::Bat(BatData::default())),
     ];
     for (name, expected) in expected {

@@ -115,6 +115,11 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         return kinds::slime::scaled(slime, (width, height, eye));
     }
     if !baby {
+        // FI: the salmon's size and the pufferfish's puff scale the type's box.
+        let scale = kinds::fish::dimension_scale(species);
+        if (scale - 1.0).abs() > f32::EPSILON {
+            return (width * scale, height * scale, eye * scale);
+        }
         return (width, height, eye);
     }
     match species {

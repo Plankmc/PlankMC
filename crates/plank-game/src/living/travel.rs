@@ -162,6 +162,8 @@ pub struct TravelInput {
     /// `onClimbable` decided by the entity itself instead of the block at its feet (M11b CS:
     /// a spider's climbing flag), `None` for the block test.
     pub climbable: Option<bool>,
+    /// A fish's `AbstractFish.travelInWater` (M11b FI): `Some(whether it has a target)`.
+    pub fish_swim: Option<bool>,
 }
 
 impl TravelInput {
@@ -503,6 +505,20 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
     let gravity = input.effective_gravity(state.motion);
     let start_pos = body.pos();
     let start_box = body.aabb();
+    if input.fluids.in_water
+        && let Some(has_target) = input.fish_swim
+    {
+        // `AbstractFish.travelInWater`: 0.01 of the input, the move, ×0.9, and a sink of
+        // 0.005 without a target; no climb out of the water.
+        state.motion = drive_relative(input, state.motion, |_| 0.01);
+        travel_move(body, input, state);
+        let m = state.motion;
+        state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+        if !has_target {
+            state.motion.y += -0.005;
+        }
+        return;
+    }
     let result = if input.fluids.in_water {
         let mut slow_down = if input.sprinting { 0.9_f32 } else { 0.8 };
         let mut speed = 0.02_f32;

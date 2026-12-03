@@ -57,6 +57,7 @@ mod mob_view;
 mod orb;
 mod player_port;
 mod projectile_view;
+mod pufferfish;
 mod static_view;
 mod summon;
 

@@ -110,6 +110,16 @@ pub struct ZombieGroup {
     pub tried_camel_husk: bool,
 }
 
+/// `SchoolSpawnGroupData` (and `TropicalFishGroupData`): the group's first fish leads the
+/// others; a common tropical variant is shared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SchoolGroup {
+    /// The leader's entity id.
+    pub leader: i32,
+    /// The tropical fish group's packed variant.
+    pub variant: Option<i32>,
+}
+
 /// `SpawnGroupData`: what one group of a spawn shares. The default is vanilla's `null` (each
 /// species makes its own).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -120,12 +130,17 @@ pub struct SpawnGroupData {
     pub zombie: Option<ZombieGroup>,
     /// A spider's group (`SpiderEffectsGroupData`): the effect its spiders get, if any.
     pub spider: Option<Option<&'static str>>,
+    /// A schooling fish's group (FI).
+    pub school: Option<SchoolGroup>,
 }
 
 impl SpawnGroupData {
     /// Whether the group holds no data yet (vanilla's `null`).
     pub const fn is_empty(&self) -> bool {
-        self.ageable.is_none() && self.zombie.is_none() && self.spider.is_none()
+        self.ageable.is_none()
+            && self.zombie.is_none()
+            && self.spider.is_none()
+            && self.school.is_none()
     }
 }
 
@@ -159,6 +174,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
         species,
         ai: Some(Box::new(ai)),
     };
+    // A schooling fish's flock follow delay (its goal's constructor, FI).
+    if let Some(ai) = record.ai.as_deref_mut() {
+        super::kinds::constructor_draws(&record.species, ai, e);
+    }
     match &mut record.species {
         Species::Chicken(chicken) => chicken.egg_time = e.next_int(6000) + 6000,
         Species::Armadillo(armadillo) => armadillo.scute_time = e.next_int(6000) + 6000,
@@ -228,7 +247,8 @@ pub fn sync_data(entity: &mut Entity) {
             super::kinds::spider::sync(type_id, spider.flags, data);
         }
         Species::Bat(bat) => super::kinds::bat::sync_flags(type_id, bat, data),
-        _ => {}
+        // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
+        species => super::kinds::fish::sync_data(type_id, species, data),
     }
 }
 
@@ -260,7 +280,7 @@ pub fn finalize_with(
         return;
     };
     let mut fin = Finalize {
-        world,
+        world: &mut *world,
         mob,
         difficulty,
         hard: false,
@@ -301,6 +321,15 @@ pub fn finalize_with(
         Species::Spider(_) => fin.spider(group, pos, yaw),
         // `CaveSpider.finalizeSpawn` returns the group without `Mob`'s part: no draws.
         Species::CaveSpider(_) => {}
+        // FI: the salmon's size from `E` first; the schools and the tropical variant after.
+        Species::Salmon(_) => {
+            let size = super::kinds::salmon::draw_size(fin.e());
+            if let Species::Salmon(salmon) = &mut fin.mob.species {
+                salmon.size = size;
+            }
+            fin.mob_part();
+        }
+        Species::Cod(_) | Species::Pufferfish(_) | Species::TropicalFish(_) => fin.mob_part(),
         Species::Generic
         | Species::Creeper(_)
         | Species::Enderman(_)
@@ -309,10 +338,6 @@ pub fn finalize_with(
         | Species::Sheep(_)
         | Species::Squid(_)
         | Species::GlowSquid(_)
-        | Species::Cod(_)
-        | Species::Salmon(_)
-        | Species::Pufferfish(_)
-        | Species::TropicalFish(_)
         | Species::Bat(_) => {
             if fin.mob.species.is_ageable() || fin.mob.mob.ageable.is_some() {
                 fin.ageable(group);
@@ -335,6 +360,8 @@ pub fn finalize_with(
             entity.base.passenger_ids.push(rider.base.id);
         }
     }
+    // FI: the schools and the tropical variant.
+    super::kinds::fish::finalize(world, entity, group);
     sync_data(entity);
     let (baby, type_id) = match &entity.kind {
         EntityKind::Mob(mob) => (mob.is_baby(), entity.base.type_id),

@@ -1,20 +1,26 @@
 //! Species wiring (M11a design §3.6): dispatches each species hook to its kind file (ZS:
 //! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]; M11b CS:
-//! [`creeper`], [`spider`], [`cave_spider`]), with the
-//! generic `Mob` and `Animal` parts (the breeding core) around them. This file is SK's; the
-//! kind files are their owners'.
+//! [`creeper`], [`spider`], [`cave_spider`]; ES: [`enderman`], [`slime`]; BJ: [`bat`]; FI:
+//! [`fish`], [`cod`], [`salmon`], [`pufferfish`], [`tropical_fish`]), with the generic `Mob` and
+//! `Animal` parts (the breeding core) around them. This file is SK's; the kind files are their
+//! owners'.
 
 pub mod armadillo;
 pub mod bat;
 pub mod cave_spider;
 pub mod chicken;
+pub mod cod;
 pub mod cow;
 pub mod creeper;
 pub mod enderman;
+pub mod fish;
 pub mod husk;
+pub mod pufferfish;
+pub mod salmon;
 pub mod skeleton;
 pub mod slime;
 pub mod spider;
+pub mod tropical_fish;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -26,10 +32,13 @@ use super::species::Species;
 use super::{Mob, MobCtx};
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
+use crate::entity::ai::control::MoveControl;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
 
 /// `Mob.getMaxHeadYRot`'s default.
 const DEFAULT_MAX_HEAD_YAW: f32 = 75.0;
@@ -112,16 +121,16 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Creeper => creeper::register_goals(ai, type_id),
         Which::Spider => spider::register_goals(ai, type_id),
         Which::CaveSpider => cave_spider::register_goals(ai, type_id),
+        Which::Cod => cod::register_goals(ai),
+        Which::Salmon => salmon::register_goals(ai),
+        Which::Pufferfish => pufferfish::register_goals(ai),
+        Which::TropicalFish => tropical_fish::register_goals(ai),
         Which::Generic
         | Which::Witch
         | Which::Pig
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => {}
     }
 }
@@ -153,6 +162,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
         Which::Slime => slime::ai_step(cx),
+        Which::Pufferfish => pufferfish::ai_step(cx),
         Which::Generic
         | Which::Cow
         | Which::Armadillo
@@ -167,7 +177,6 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::GlowSquid
         | Which::Cod
         | Which::Salmon
-        | Which::Pufferfish
         | Which::TropicalFish
         | Which::Bat => {}
     }
@@ -211,6 +220,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Chicken => chicken::interact(cx, player, hand),
         Which::Armadillo => armadillo::interact(cx, player, hand),
         Which::Creeper => creeper::interact(cx, player, hand),
+        Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish => {
+            fish::bucket_pickup(cx, player, hand)
+        }
         Which::Generic
         | Which::Zombie
         | Which::Husk
@@ -224,10 +236,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => InteractionResult::Pass,
     };
     if result == InteractionResult::Pass && which.is_animal() {
@@ -251,16 +259,16 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Spider => spider::sounds(mob, type_id),
         Which::CaveSpider => cave_spider::sounds(mob, type_id),
         Which::Bat => bat::sounds(mob, type_id),
+        Which::Cod => cod::sounds(mob, type_id),
+        Which::Salmon => salmon::sounds(mob, type_id),
+        Which::Pufferfish => pufferfish::sounds(mob, type_id),
+        Which::TropicalFish => tropical_fish::sounds(mob, type_id),
         Which::Generic
         | Which::Witch
         | Which::Pig
         | Which::Sheep
         | Which::Squid
-        | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish => MobSoundSet::default(),
+        | Which::GlowSquid => MobSoundSet::default(),
     }
 }
 
@@ -287,16 +295,15 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Creeper => creeper::experience_reward(cx),
         Which::Spider => spider::experience_reward(cx),
         Which::CaveSpider => cave_spider::experience_reward(cx),
+        Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish => {
+            super::drops::base_experience_reward(cx)
+        }
         Which::Generic
         | Which::Witch
         | Which::Pig
         | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
-        | Which::Cod
-        | Which::Salmon
-        | Which::Pufferfish
-        | Which::TropicalFish
         | Which::Bat => 0,
     }
 }
@@ -334,8 +341,8 @@ fn stored_which(cx: &MobCtx<'_>) -> Option<Which> {
 }
 
 /// The species part of `tick` before the living tick: `Creeper.tick`'s swell and explosion,
-/// `AbstractCubeMob.tick`'s squish step. `true` when the mob left the level (the rest of its
-/// tick is skipped).
+/// `AbstractCubeMob.tick`'s squish step, the pufferfish's puff. `true` when the mob left the
+/// level (the rest of its tick is skipped).
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
     match stored_which(cx) {
         Some(Which::Creeper) => creeper::tick(cx),
@@ -343,25 +350,49 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
             slime::before_tick(cx.world, cx.id);
             false
         }
+        Some(Which::Pufferfish) => {
+            pufferfish::pre_tick(cx);
+            false
+        }
         _ => false,
     }
 }
 
 /// The species part of `tick` after the living tick: `Spider.tick`'s climbing flag,
-/// `AbstractCubeMob.tick`'s landing squish, `Bat.tick`'s tail.
+/// `AbstractCubeMob.tick`'s landing squish, `Bat.tick`'s tail, a schooling fish's school
+/// check.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
     match stored_which(cx) {
         Some(Which::Spider | Which::CaveSpider) => spider::tick(cx.world, cx.id),
         Some(Which::Slime) => slime::after_tick(cx.world, cx.players, cx.id),
         Some(Which::Bat) => bat::after_tick(cx.world, cx.id),
+        Some(Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish) => {
+            fish::post_tick(cx.world, cx.id);
+        }
         _ => {}
     }
 }
 
-/// The species' part of `aiStep` before `LivingEntity.aiStep` (the enderman's).
-pub fn before_ai_step(cx: &mut MobCtx<'_>) {
-    if Which::of(&cx.mob().species) == Which::Enderman {
+/// After the base tick of the stored mob `id`, whose air was `pre_air` before it: the fish's
+/// `handleAirSupply`.
+pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_air: i32) {
+    let is_fish = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(mob)) => fish::is_fish(&mob.species),
+        _ => false,
+    };
+    if is_fish {
+        fish::handle_air_supply(world, id, pre_air);
+    }
+}
+
+/// The species' part of `aiStep` before `LivingEntity.aiStep`: the enderman's, the fish's
+/// flop.
+pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
+    let species = &cx.mob().species;
+    if Which::of(species) == Which::Enderman {
         enderman::before_ai_step(cx);
+    } else if fish::is_fish(species) {
+        fish::flop(cx);
     }
 }
 
@@ -373,15 +404,21 @@ pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// The species' own move control (the slime's `CubeMobMoveControl`): whether it ran instead
-/// of the default one.
+/// The species' own move control (the slime's `CubeMobMoveControl`, the fish's), with the
+/// navigation's `isDone` before it: whether it ran instead of the default one.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
-    moves: &mut crate::entity::ai::control::MoveControl,
+    moves: &mut MoveControl,
     jump: &mut crate::entity::ai::control::JumpControl,
+    nav_done: bool,
 ) -> bool {
-    if Which::of(&cx.mob().species) == Which::Slime {
+    let species = &cx.mob().species;
+    if Which::of(species) == Which::Slime {
         slime::move_control_tick(cx, moves, jump);
+        return true;
+    }
+    if fish::is_fish(species) {
+        fish::move_control_tick(moves, cx, nav_done);
         return true;
     }
     false
@@ -428,4 +465,33 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     if stored_which(cx) == Some(Which::Creeper) {
         creeper::on_fall(cx, distance);
     }
+}
+
+/// The constructor's species draws from `E` after the goals (a schooling fish's flock follow
+/// delay).
+pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) {
+    if species.school().is_some() {
+        fish::constructor_draws(ai, e);
+    }
+}
+
+/// `isPushedByFluid`: not for the fish.
+pub fn is_pushed_by_fluid(species: &Species) -> bool {
+    !fish::is_fish(species)
+}
+
+/// `getAmbientSoundInterval` when the species changes it (`WaterAnimal`'s 120).
+pub fn ambient_interval(species: &Species) -> Option<i32> {
+    fish::is_fish(species).then_some(fish::AMBIENT_SOUND_INTERVAL)
+}
+
+/// `getMaxSpawnClusterSize`: the fish's, else the mob's 4.
+pub fn max_spawn_cluster_size(species: &Species) -> i32 {
+    fish::max_spawn_cluster_size(species).unwrap_or(4)
+}
+
+/// `isMaxGroupSizeReached(groupSize)`: a rare tropical fish's group ends; never otherwise.
+pub fn is_max_group_size_reached(species: &Species, group_size: i32) -> bool {
+    let _ = group_size;
+    fish::is_max_group_size_reached(species)
 }
