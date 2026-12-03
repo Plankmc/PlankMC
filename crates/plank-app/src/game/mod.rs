@@ -379,6 +379,8 @@ pub(crate) struct ServerState {
     block_changes: block_world::BlockChanges,
     /// Item entity state outside the chunks: the drop limits (M7 D26).
     entities: entities::Entities,
+    /// Natural-spawn cadence, nearby-player buckets and cancellation backoff (M11b).
+    spawning: spawning::SpawnScheduler,
     /// Digging states and the drop random (M7 D12, D16).
     interaction: interaction::InteractionState,
     /// Open containers: decoded contents, viewers and lids (M7 D22).
@@ -474,6 +476,7 @@ impl ServerState {
                 changes
             },
             entities: entities::Entities::default(),
+            spawning: spawning::SpawnScheduler::default(),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
@@ -1362,6 +1365,16 @@ impl ServerState {
         self.update_ticking_levels();
         // M12 (D3): the end's fight, without the dragon.
         self.tick_end_fight();
+        if runs {
+            let players = self.player_facts();
+            let level_spawn = self.world.level_state.spawn().pos;
+            self.spawning.tick(
+                &mut self.world.chunks,
+                &mut self.block_changes.context,
+                &players,
+                level_spawn,
+            );
+        }
         if ticks_blocks {
             self.tick_random();
         }

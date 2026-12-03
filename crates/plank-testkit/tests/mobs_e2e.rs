@@ -43,6 +43,16 @@ fn chunks() -> Vec<ChunkPos> {
     out
 }
 
+fn spawning_chunks() -> Vec<ChunkPos> {
+    let mut out = Vec::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            out.push(ChunkPos::new(x, z));
+        }
+    }
+    out
+}
+
 /// The saved mob tagged `tag`.
 fn find<'a>(saved: &'a [Compound], tag: &str) -> Result<&'a Compound> {
     saved
@@ -250,6 +260,54 @@ fn summon_with_nbt_keeps_its_fields() {
     let s = find(&saved, "s").unwrap();
     assert_eq!(s.numbers("Rotation"), Some(vec![90.0, 10.0]));
     assert_eq!(s.boolean("NoAI"), Some(true));
+    drop(server.stop());
+}
+
+#[test]
+fn natural_spawning_needs_a_real_player_and_keeps_the_24_block_exclusion() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamerule spawn_mobs true",
+                    "gamerule spawn_monsters true",
+                    "gamemode spectator Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    "time set 18000",
+                ])
+                .await?;
+            script.run_ticks("no eligible player", 80).await?;
+            let without_player = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(
+                without_player.is_empty(),
+                "spectator spawned {} entities",
+                without_player.len()
+            );
+
+            script.command("gamemode survival Alpha").await?;
+            script.run_ticks("natural capacity", 1).await?;
+            let spawned = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(!spawned.is_empty(), "no natural mob spawned with capacity");
+            ensure!(
+                spawned.len() <= 70,
+                "monster cap exceeded: {}",
+                spawned.len()
+            );
+            for entity in &spawned {
+                let [x, y, z] = pos(entity)?;
+                let distance_sq = (x - 0.5).powi(2) + (y + 60.0).powi(2) + (z - 0.5).powi(2);
+                ensure!(
+                    distance_sq > 24.0 * 24.0,
+                    "natural mob spawned inside 24 blocks at {x},{y},{z}"
+                );
+            }
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
     drop(server.stop());
 }
 

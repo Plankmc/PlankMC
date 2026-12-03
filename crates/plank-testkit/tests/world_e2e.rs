@@ -111,6 +111,33 @@ fn records(world: &Path) -> BTreeMap<ChunkPos, ChunkRecord> {
     world_scan::chunk_records(&region_dir(world)).unwrap()
 }
 
+fn assert_reloaded_with_advanced_tick_metadata(
+    before: &ChunkRecord,
+    after: &ChunkRecord,
+    pos: ChunkPos,
+) {
+    let mut before_nbt = before.nbt().expect("before chunk NBT").clone();
+    let mut after_nbt = after.nbt().expect("after chunk NBT").clone();
+    for key in ["InhabitedTime", "LastUpdate"] {
+        let old = before_nbt
+            .remove(key)
+            .and_then(|tag| tag.as_i64())
+            .unwrap_or_else(|| panic!("chunk {pos} has no old {key}"));
+        let new = after_nbt
+            .remove(key)
+            .and_then(|tag| tag.as_i64())
+            .unwrap_or_else(|| panic!("chunk {pos} has no new {key}"));
+        assert!(
+            new > old,
+            "chunk {pos} did not advance {key}: {old} -> {new}"
+        );
+    }
+    assert_eq!(
+        after_nbt, before_nbt,
+        "chunk {pos} was regenerated or changed beyond tick metadata"
+    );
+}
+
 /// The `(2r+1)²` square of chunks around (0, 0).
 fn square(r: i32) -> BTreeSet<ChunkPos> {
     (-r..=r)
@@ -330,12 +357,14 @@ fn stored_chunks_are_reloaded_not_regenerated() {
     let after = records(world.path());
     // The chunks generated on demand around the player were saved too...
     assert!(after.len() > pregenerated.len(), "{} chunks", after.len());
-    // ...but every stored chunk was served from disk: same slot, timestamp and bytes.
+    // ...but every stored chunk was served from disk: only the tick metadata advanced.
     for (pos, before) in &pregenerated {
         let now = &after[pos];
-        assert_eq!(now.timestamp, before.timestamp, "chunk {pos} was rewritten");
-        assert_eq!(now.sectors, before.sectors, "chunk {pos} moved");
-        assert_eq!(now.raw, before.raw, "chunk {pos} changed");
+        assert!(
+            now.timestamp > before.timestamp,
+            "chunk {pos} was not rewritten"
+        );
+        assert_reloaded_with_advanced_tick_metadata(before, now, *pos);
     }
 }
 

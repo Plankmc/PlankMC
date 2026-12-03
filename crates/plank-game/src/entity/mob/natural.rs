@@ -4,8 +4,13 @@
 //! scheduler-facing shapes here prevents the application from owning mob rules.
 
 use plank_data::entities::MobCategory;
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
+use super::placement;
+use super::spawn::{self, SpawnGroupData};
+use super::spawn_data::PotentialCalculator;
+use crate::hooks::{PreEntitySpawn, PreSpawnDecision, SpawnReason};
+use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::world::BlockWorld;
 
 /// The application-owned nearby-player index as the domain sees it.
@@ -14,6 +19,8 @@ pub trait NearbyPlayerAccess {
     fn owners(&self, chunk: ChunkPos) -> &[usize];
     /// Remaining per-player capacity for `category` in `chunk`.
     fn allowance(&self, chunk: ChunkPos, category: MobCategory) -> i32;
+    /// Counts one existing mob against one owner during the cycle's single store pass.
+    fn record_existing(&self, owner: usize, category: MobCategory);
     /// Records a successful spawn for every owner of `chunk`.
     fn record_spawn(&mut self, chunk: ChunkPos, category: MobCategory);
     /// Records a cancelled or aborted attempt for every owner of `chunk`.
@@ -49,17 +56,66 @@ pub struct SpawnOutcome {
 pub struct SpawnState {
     /// Existing mobs per category at the start of the cycle.
     pub category_counts: [i32; 8],
+    potential: PotentialCalculator,
 }
 
 impl SpawnState {
     /// Builds one cycle's state. Package NP replaces this neutral body with the single store
     /// aggregation required by the design.
     pub fn build(
-        _world: &mut dyn BlockWorld,
+        world: &mut dyn BlockWorld,
         _spawnable_chunks: &[ChunkPos],
-        _nearby: &dyn NearbyPlayerAccess,
+        nearby: &dyn NearbyPlayerAccess,
     ) -> Self {
-        Self::default()
+        let existing: Vec<_> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let info = crate::entity::types::info(entity.base.type_id)?;
+                if matches!(info.category, MobCategory::Misc | MobCategory::Unset) {
+                    return None;
+                }
+                if matches!(
+                    &entity.kind,
+                    crate::entity::EntityKind::Mob(mob) if mob.mob.persistence_required
+                ) {
+                    return None;
+                }
+                Some((entity.base.block_pos(), entity.base.type_id, info.category))
+            })
+            .collect();
+        let mut state = Self::default();
+        for (pos, type_id, category) in existing {
+            let Some(index) = category_index(category) else {
+                continue;
+            };
+            state.category_counts[index] = state.category_counts[index].saturating_add(1);
+            let chunk = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+            for &owner in nearby.owners(chunk) {
+                nearby.record_existing(owner, category);
+            }
+            let biome = crate::environment::biome_zoom::biome_at(world, pos);
+            if let Some(cost) = super::spawn_data::biome_spawn_cost(biome, type_id) {
+                state.potential.add(pos, cost.charge);
+            }
+        }
+        state
+    }
+}
+
+fn category_index(category: MobCategory) -> Option<usize> {
+    use MobCategory as C;
+    match category {
+        C::Monster => Some(0),
+        C::Creature => Some(1),
+        C::Ambient => Some(2),
+        C::Axolotls => Some(3),
+        C::UndergroundWaterCreature => Some(4),
+        C::WaterCreature => Some(5),
+        C::WaterAmbient => Some(6),
+        C::Misc => Some(7),
+        C::Unset => None,
     }
 }
 
@@ -69,12 +125,249 @@ impl SpawnState {
     reason = "the seam keeps every spawn input explicit"
 )]
 pub fn spawn_category_for_chunk(
-    _world: &mut dyn BlockWorld,
-    _chunk: ChunkPos,
-    _category: MobCategory,
-    _state: &mut SpawnState,
-    _nearby: &mut dyn NearbyPlayerAccess,
-    _level_spawn: BlockPos,
+    world: &mut dyn BlockWorld,
+    chunk: ChunkPos,
+    category: MobCategory,
+    state: &mut SpawnState,
+    nearby: &mut dyn NearbyPlayerAccess,
+    level_spawn: BlockPos,
 ) -> SpawnOutcome {
-    SpawnOutcome::default()
+    if nearby.allowance(chunk, category) <= 0 {
+        return SpawnOutcome::default();
+    }
+    let mut random = world.context_ref().random.clone();
+    let x = chunk.x.saturating_mul(16) + random.next_int_bounded(16);
+    let z = chunk.z.saturating_mul(16) + random.next_int_bounded(16);
+    let top = world_surface(world, x, z).saturating_add(1);
+    let y = random.next_int_between(world.min_y(), top);
+    let start = BlockPos::new(x, y, z);
+    if crate::redstone::signal::is_conductor(world, world.state(start), start) {
+        world.context().random = random;
+        return SpawnOutcome::default();
+    }
+    let biome = crate::environment::biome_zoom::biome_at(world, start);
+    let entries = super::spawn_data::biome_spawns(biome, category);
+    let outcome = spawn_packs_for_entries(
+        world,
+        start,
+        category,
+        entries,
+        state,
+        nearby,
+        level_spawn,
+        &mut random,
+    );
+    world.context().random = random;
+    outcome
 }
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the exact pack loop keeps its inputs, checks and random order together"
+)]
+fn spawn_packs_for_entries(
+    world: &mut dyn BlockWorld,
+    start: BlockPos,
+    category: MobCategory,
+    entries: &[SpawnEntry],
+    state: &mut SpawnState,
+    nearby: &mut dyn NearbyPlayerAccess,
+    level_spawn: BlockPos,
+    random: &mut LegacyRandom,
+) -> SpawnOutcome {
+    let mut outcome = SpawnOutcome::default();
+    if entries.is_empty() {
+        return outcome;
+    }
+    let mut x = start.x;
+    let mut z = start.z;
+    for _ in 0..3 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "ceil of a float in [0, 4) is an integer in 0..=4"
+        )]
+        let attempts = (random.next_float() * 4.0).ceil() as i32;
+        let mut selected = None;
+        let mut group = SpawnGroupData::default();
+        let mut left = attempts;
+        while left > 0 {
+            left -= 1;
+            x += random.next_int_bounded(6) - random.next_int_bounded(6);
+            z += random.next_int_bounded(6) - random.next_int_bounded(6);
+            let candidate = BlockPos::new(x, start.y, z);
+            let at = Vec3::new(f64::from(x) + 0.5, f64::from(start.y), f64::from(z) + 0.5);
+            if !far_from_players(world, at) || !far_from_level_spawn(candidate, level_spawn) {
+                continue;
+            }
+            outcome.attempted = outcome.attempted.saturating_add(1);
+            let entry = if let Some(entry) = selected {
+                entry
+            } else {
+                let entry = select_entry(entries, random);
+                left = random
+                    .next_int_between(entry.min_count, entry.max_count)
+                    .saturating_sub(1);
+                selected = Some(entry);
+                entry
+            };
+            if !super::species::Species::for_type(entry.type_id).has_runtime_codec() {
+                break;
+            }
+            let candidate_chunk = ChunkPos::new(candidate.x >> 4, candidate.z >> 4);
+            let allowed_before = nearby.allowance(candidate_chunk, category);
+            if allowed_before <= 0 {
+                continue;
+            }
+            let type_name = crate::entity::types::type_name(entry.type_id).unwrap_or("");
+            let context = world.context_ref();
+            let decision = if context.hooks.active() {
+                context.hooks.pre_entity_spawn(
+                    context.hook_scope(),
+                    &PreEntitySpawn {
+                        entity_type: type_name,
+                        pos: at,
+                        reason: SpawnReason::Natural,
+                    },
+                )
+            } else {
+                PreSpawnDecision::Allow
+            };
+            match decision {
+                PreSpawnDecision::Allow => {
+                    let placement = placement::placement_for(entry.type_id);
+                    if !placement::check_position(world, entry.type_id, placement, candidate)
+                        || !placement::check_type_rule(
+                            world,
+                            entry.type_id,
+                            SpawnReason::Natural,
+                            candidate,
+                            random,
+                        )
+                    {
+                        continue;
+                    }
+                    let biome = crate::environment::biome_zoom::biome_at(world, candidate);
+                    let cost = super::spawn_data::biome_spawn_cost(biome, entry.type_id);
+                    if cost.is_some_and(|cost| !state.potential.within_budget(candidate, cost)) {
+                        continue;
+                    }
+                    let mut entity = spawn::create(world, entry.type_id, at);
+                    let yaw = wrap_degrees(random.next_float() * 360.0);
+                    entity.base.yaw = yaw;
+                    entity.base.old_yaw = yaw;
+                    entity.base.pitch = 0.0;
+                    if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                        mob.mob.body.head_yaw = yaw;
+                        mob.mob.body.body_yaw = yaw;
+                    }
+                    if !placement::check_mob_rule(world, &entity, SpawnReason::Natural, random)
+                        || !placement::check_obstruction(world, &entity)
+                    {
+                        continue;
+                    }
+                    world.context().random = random.clone();
+                    spawn::finalize_spawn(world, &mut entity, SpawnReason::Natural, &mut group);
+                    *random = world.context_ref().random.clone();
+                    if spawn::add_mob(world, entity, SpawnReason::Natural).is_none() {
+                        outcome.cancelled = outcome.cancelled.saturating_add(1);
+                        continue;
+                    }
+                    outcome.spawned = outcome.spawned.saturating_add(1);
+                    if let Some(index) = category_index(category) {
+                        state.category_counts[index] =
+                            state.category_counts[index].saturating_add(1);
+                    }
+                    if let Some(cost) = cost {
+                        state.potential.add(candidate, cost.charge);
+                    }
+                    nearby.record_spawn(candidate_chunk, category);
+                    if outcome.spawned >= allowed_before || outcome.spawned >= 4 {
+                        return outcome;
+                    }
+                }
+                PreSpawnDecision::Cancel => {
+                    outcome.cancelled = outcome.cancelled.saturating_add(1);
+                    nearby.record_backoff(
+                        ChunkPos::new(candidate.x >> 4, candidate.z >> 4),
+                        category,
+                    );
+                }
+                PreSpawnDecision::Abort => {
+                    outcome.cancelled = outcome.cancelled.saturating_add(1);
+                    nearby.record_backoff(
+                        ChunkPos::new(candidate.x >> 4, candidate.z >> 4),
+                        category,
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    outcome
+}
+
+fn select_entry(entries: &[SpawnEntry], random: &mut dyn RandomSource) -> SpawnEntry {
+    let total = entries
+        .iter()
+        .fold(0_i32, |sum, entry| sum.saturating_add(entry.weight.max(0)));
+    let mut value = random.next_int_bounded(total.max(1));
+    for entry in entries {
+        value -= entry.weight.max(0);
+        if value < 0 {
+            return *entry;
+        }
+    }
+    entries[entries.len() - 1]
+}
+
+fn far_from_players(world: &dyn BlockWorld, at: Vec3) -> bool {
+    world
+        .players()
+        .iter()
+        .filter(|player| player.alive && !player.spectator)
+        .all(|player| {
+            let dx = player.feet.x - at.x;
+            let dy = player.feet.y - at.y;
+            let dz = player.feet.z - at.z;
+            dx * dx + dy * dy + dz * dz > 24.0 * 24.0
+        })
+}
+
+fn far_from_level_spawn(candidate: BlockPos, level_spawn: BlockPos) -> bool {
+    let dx = f64::from(candidate.x) - f64::from(level_spawn.x);
+    let dy = f64::from(candidate.y) - f64::from(level_spawn.y);
+    let dz = f64::from(candidate.z) - f64::from(level_spawn.z);
+    dx * dx + dy * dy + dz * dz >= 24.0 * 24.0
+}
+
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+fn world_surface(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
+    use plank_world::HeightmapKind;
+
+    let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {
+        return world.min_y();
+    };
+    #[allow(clippy::cast_sign_loss)]
+    let index = ((x & 15) | ((z & 15) << 4)) as usize;
+    let stored = match chunk.heightmaps().get(HeightmapKind::WorldSurface) {
+        Some(map) if !chunk.heightmaps_stale() => map.get(index),
+        _ => chunk
+            .primed_heightmap(HeightmapKind::WorldSurface)
+            .get(index),
+    };
+    chunk.min_y() + i32::try_from(stored).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests;
