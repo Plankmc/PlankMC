@@ -173,6 +173,9 @@ pub enum HookId {
     BucketFill,
     /// `player.egg_throw`: `PlayerEggThrowEvent`.
     EggThrow,
+    // M11b (BJ).
+    /// `entity.bat_toggle_sleep`: `BatToggleSleepEvent`.
+    BatToggleSleep,
 }
 
 impl HookId {
@@ -211,6 +214,7 @@ impl HookId {
             Self::InteractEntity => "player.interact_entity",
             Self::BucketFill => "player.bucket_fill",
             Self::EggThrow => "player.egg_throw",
+            Self::BatToggleSleep => "entity.bat_toggle_sleep",
         }
     }
 }
@@ -579,6 +583,15 @@ pub struct ToggleAgeLock {
     pub entity: i32,
     /// Whether the age becomes locked.
     pub lock: bool,
+}
+
+/// `entity.bat_toggle_sleep`: a bat is about to wake up or to start resting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatToggleSleep {
+    /// The bat.
+    pub entity: i32,
+    /// Whether it wakes up (`true`) or starts resting (`false`).
+    pub awake: bool,
 }
 
 /// `entity.transform`: an entity is about to turn into another type.
@@ -1147,6 +1160,13 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
 
     /// `player.egg_throw` (not cancellable): [`Decision::Modify`] changes the hatching.
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.bat_toggle_sleep` (cancellable): [`Decision::Cancel`] keeps the bat as it is
+    /// (the wake-up sound is not played). [`Decision::Modify`] is ignored.
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

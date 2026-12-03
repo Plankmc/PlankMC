@@ -263,9 +263,19 @@ impl ServerState {
         if entity.base.uuid != 0 && self.uuid_in_use(entity.base.uuid) {
             return Err(SummonError::DuplicateUuid);
         }
+        // M11b (design D11): `loadEntityRecursive`'s simulated passengers, made right after
+        // the vehicle (their constructor draws), at the command's position.
+        let mut riders =
+            nbt::take_passenger_records(&mut entity, &mut self.block_changes.context.entity_random);
         let added = {
             let mut world = self.level_blocks();
             entity.base.id = world.context().entity_ids.next();
+            for rider in &mut riders {
+                rider.base.id = world.context().entity_ids.next();
+                rider.base.pos = pos;
+                rider.base.old_pos = pos;
+                plank_game::entity::mount::link(rider, &mut entity);
+            }
             if finalize {
                 let mut group = SpawnGroupData::default();
                 mob_spawn::finalize_spawn(
@@ -275,7 +285,18 @@ impl ServerState {
                     &mut group,
                 );
             }
-            mob_spawn::add_mob(&mut world, entity, SpawnReason::Command)
+            let added = mob_spawn::add_mob(&mut world, entity, SpawnReason::Command);
+            // `addFreshEntityWithPassengers`: a refused vehicle leaves its riders out too.
+            if added.is_some() {
+                for rider in riders {
+                    if matches!(rider.kind, EntityKind::Mob(_)) {
+                        mob_spawn::add_mob(&mut world, rider, SpawnReason::Command);
+                    } else {
+                        plank_game::entity::add_fresh_entity(&mut world, rider);
+                    }
+                }
+            }
+            added
         };
         self.push_chunk_levels();
         self.drain_entity_events();

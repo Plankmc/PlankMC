@@ -10,7 +10,8 @@
 //!   `Paper.ShouldBurnInDay`;
 //! * cow: `variant`, `sound_variant`;
 //! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
-//! * armadillo: `state`, `scute_time`.
+//! * armadillo: `state`, `scute_time`;
+//! * bat: `BatFlags`.
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -92,7 +93,7 @@ impl Species {
             Some("minecraft:salmon") => Self::Salmon(SalmonData),
             Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData),
             Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData),
-            Some("minecraft:bat") => Self::Bat(BatData),
+            Some("minecraft:bat") => Self::Bat(BatData::default()),
             _ => Self::Generic,
         }
     }
@@ -108,6 +109,7 @@ impl Species {
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
+                | Self::Bat(_)
         )
     }
 
@@ -168,8 +170,10 @@ impl Species {
             | Self::Cod(_)
             | Self::Salmon(_)
             | Self::Pufferfish(_)
-            | Self::TropicalFish(_)
-            | Self::Bat(_) => {}
+            | Self::TropicalFish(_) => {}
+            Self::Bat(data) => {
+                data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -235,8 +239,10 @@ impl Species {
             | Self::Cod(_)
             | Self::Salmon(_)
             | Self::Pufferfish(_)
-            | Self::TropicalFish(_)
-            | Self::Bat(_) => {}
+            | Self::TropicalFish(_) => {}
+            Self::Bat(data) => {
+                out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -282,6 +288,7 @@ pub const SPECIES_KEYS: &[&str] = &[
     "EggLayTime",
     "state",
     "scute_time",
+    "BatFlags",
 ];
 
 macro_rules! neutral_species_data {
@@ -309,8 +316,27 @@ neutral_species_data!(
     SalmonData,
     PufferfishData,
     TropicalFishData,
-    BatData,
 );
+
+/// `Bat`'s fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatData {
+    /// `DATA_ID_FLAGS` (`BatFlags`): bit 0 is resting.
+    pub flags: u8,
+    /// `targetPosition`: where a flying bat heads (not saved).
+    pub target: Option<plank_types::BlockPos>,
+}
+
+impl Default for BatData {
+    /// The constructor's `setResting(true)` (a loaded bat then reads `BatFlags`, 0 when
+    /// missing).
+    fn default() -> Self {
+        Self {
+            flags: 1,
+            target: None,
+        }
+    }
+}
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];

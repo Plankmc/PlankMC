@@ -4,6 +4,7 @@
 //! kind files are their owners'.
 
 pub mod armadillo;
+pub mod bat;
 pub mod chicken;
 pub mod cow;
 pub mod husk;
@@ -126,6 +127,9 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if which == Which::Armadillo {
         armadillo::custom_server_ai_step(cx, brain);
     }
+    if which == Which::Bat {
+        bat::custom_server_ai_step(cx);
+    }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
     }
@@ -231,6 +235,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Bat => bat::sounds(mob, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
@@ -245,8 +250,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         | Which::Cod
         | Which::Salmon
         | Which::Pufferfish
-        | Which::TropicalFish
-        | Which::Bat => MobSoundSet::default(),
+        | Which::TropicalFish => MobSoundSet::default(),
     }
 }
 

@@ -1,27 +1,343 @@
-//! Narrow mob-on-mob mount seam for M11b jockeys.
+//! Narrow mob-on-mob mount seam for M11b jockeys (design D11).
+//!
+//! A record's vehicle and passengers live in [`super::EntityBase::vehicle`] and
+//! [`super::EntityBase::passenger_ids`] (entity ids, both sides kept in step). Only stored
+//! records link; a player never rides here, and there is no rider control, saddle, vehicle
+//! physics or leash (M11d).
+//!
+//! * [`mount`] is `startRiding(vehicle, force = false, events = false)`: not the same vehicle
+//!   again, no loop, the vehicle takes one passenger (`canAddPassenger`: none yet); a rider
+//!   leaves its old vehicle first. [`link`] joins two records before they are added (a jockey
+//!   from `finalizeSpawn`, a loaded vehicle's `Passengers`).
+//! * [`dismount`] is `stopRiding` of a living passenger (`LivingEntity.dismountVehicle`): a
+//!   removed passenger stays put; next to a vehicle still in the level it moves to the
+//!   vehicle's position at the top of its box; otherwise (the vehicle was removed) it stays at
+//!   its x and z at the higher of the two feet. Vanilla's free-position search in that last case
+//!   is not modelled, nor the `entity_dismount` game event or Paper's `EntityDismountEvent`.
+//! * [`tick_passengers`] is `tickPassenger` (with Paper's activation range): a passenger that
+//!   left or was removed stops riding; one in the tick list gets `commonTick`, then when the
+//!   vehicle's tick was active `rideTick` (no motion, its tick, the fall distance reset, then
+//!   [`position_rider`]), otherwise no motion, its inactive tick and [`position_rider`]; then
+//!   its own passengers, recursively.
+//! * [`position_rider`]: the vehicle's passenger attachment point (rotated by the vehicle's yaw)
+//!   minus the passenger's vehicle attachment point (chicken `(0, 0.7, −0.1)`, a chick
+//!   `(0, 0.375, 0)`, spider `(0, 0.765, 0)`, others their height; zombie, husk and skeleton
+//!   ride `0.7` lower, a baby zombie or husk `0.1875`). A chicken also turns its rider's body
+//!   to its own.
+//!
+//! Known difference: a mob rider does not steer its vehicle (vanilla's `getNavigation` and
+//! `getMoveControl` of a controlled vehicle); the vehicle's own move, jump and look goals are
+//! disabled while a mob controls it (`updateControlFlags`).
 
-use crate::entity::Entity;
+use plank_types::Vec3;
+
+use super::players::PlayerPort;
+use super::{Entity, EntityKind};
 use crate::world::BlockWorld;
 
-/// Mounts `passenger` on `vehicle`. Package BJ supplies the atomic relation.
-pub fn mount(_world: &mut dyn BlockWorld, _passenger: i32, _vehicle: i32) -> bool {
-    false
+/// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
+/// Whether it now rides.
+pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    if passenger == vehicle {
+        return false;
+    }
+    let store = &world.context_ref().entities;
+    let (Some(rider), Some(ridden)) = (store.get(passenger), store.get(vehicle)) else {
+        return false;
+    };
+    if !rider.base.is_alive() || !ridden.base.is_alive() || rider.base.vehicle == Some(vehicle) {
+        return false;
+    }
+    // No loop: the passenger may not carry the vehicle, directly or not.
+    let mut up = ridden.base.vehicle;
+    while let Some(id) = up {
+        if id == passenger {
+            return false;
+        }
+        up = store.get(id).and_then(|e| e.base.vehicle);
+    }
+    if !ridden.base.passenger_ids.is_empty() {
+        return false;
+    }
+    if rider.base.vehicle.is_some() {
+        dismount(world, passenger);
+    }
+    let store = &mut world.context().entities;
+    if let Some(rider) = store.get_mut(passenger) {
+        rider.base.vehicle = Some(vehicle);
+    }
+    if let Some(ridden) = store.get_mut(vehicle) {
+        ridden.base.passenger_ids.push(passenger);
+    }
+    true
 }
 
-/// Removes `passenger` from its vehicle.
-pub fn dismount(_world: &mut dyn BlockWorld, _passenger: i32) -> bool {
-    false
+/// Links two records that are not in the store yet: `passenger` rides `vehicle`.
+pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
+    passenger.base.vehicle = Some(vehicle.base.id);
+    if !vehicle.base.passenger_ids.contains(&passenger.base.id) {
+        vehicle.base.passenger_ids.push(passenger.base.id);
+    }
+}
+
+/// `stopRiding` of the stored `passenger` (see the module documentation). Whether it rode.
+pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
+    dismount_with(world, passenger, false)
+}
+
+/// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
+/// is already set in vanilla).
+fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bool) -> bool {
+    let store = &mut world.context().entities;
+    let Some(rider) = store.get(passenger) else {
+        return false;
+    };
+    let Some(vehicle) = rider.base.vehicle else {
+        return false;
+    };
+    let rider_removed = !rider.base.is_alive();
+    let rider_pos = rider.base.pos;
+    let living = matches!(rider.kind, EntityKind::Mob(_));
+    let ridden = store.get(vehicle).map(|v| {
+        let aabb = v.base.bounding_box();
+        (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
+    });
+    if let Some(ridden) = store.get_mut(vehicle) {
+        ridden.base.passenger_ids.retain(|id| *id != passenger);
+    }
+    let Some(rider) = store.get_mut(passenger) else {
+        return true;
+    };
+    rider.base.vehicle = None;
+    if !living || rider_removed {
+        return true;
+    }
+    let target = match ridden {
+        Some((true, pos, max_y)) => Vec3::new(pos.x, max_y, pos.z),
+        Some((false, pos, _)) => Vec3::new(rider_pos.x, rider_pos.y.max(pos.y), rider_pos.z),
+        None => rider_pos,
+    };
+    rider.base.pos = target;
+    rider.base.sync_position = true;
+    position_riders_of(world, passenger);
+    true
 }
 
 /// The vehicle id of `entity`.
-pub fn vehicle(_entity: &Entity) -> Option<i32> {
-    None
+pub const fn vehicle(entity: &Entity) -> Option<i32> {
+    entity.base.vehicle
 }
 
-/// The passenger ids of `entity`.
-pub fn passengers(_entity: &Entity) -> &[i32] {
-    &[]
+/// The passenger ids of `entity`, in riding order.
+pub fn passengers(entity: &Entity) -> &[i32] {
+    &entity.base.passenger_ids
 }
 
-/// Positions and ticks the passengers of `vehicle`.
-pub fn tick_passengers(_world: &mut dyn BlockWorld, _vehicle: i32) {}
+/// Whether the stored `vehicle` is in the level and carries `passenger`
+/// (`!vehicle.isRemoved() && vehicle.hasPassenger(entity)`).
+pub fn carries(world: &dyn BlockWorld, vehicle: i32, passenger: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .is_some_and(|v| v.base.is_alive() && v.base.passenger_ids.contains(&passenger))
+}
+
+/// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the
+/// vehicle's own tick ran in full).
+pub fn tick_passengers(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    active: bool,
+) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |v| v.base.passenger_ids.clone());
+    for rider in riders {
+        tick_passenger(world, players, vehicle, rider, active);
+    }
+}
+
+/// `tickPassenger(vehicle, rider)`.
+fn tick_passenger(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    rider: i32,
+    active: bool,
+) {
+    let present = world
+        .context_ref()
+        .entities
+        .get(rider)
+        .is_some_and(|r| r.base.is_alive() && r.base.vehicle == Some(vehicle));
+    if !present {
+        if world.context_ref().entities.get(rider).is_some() {
+            dismount(world, rider);
+        } else if let Some(v) = world.context().entities.get_mut(vehicle) {
+            v.base.passenger_ids.retain(|id| *id != rider);
+        }
+        return;
+    }
+    if !world.context_ref().entities.is_ticking(rider) {
+        return;
+    }
+    if let Some(entity) = world.context().entities.get_mut(rider) {
+        super::common_tick(&mut entity.base);
+        entity.base.motion = Vec3::default();
+    }
+    let is_mob = matches!(
+        world.context_ref().entities.get(rider).map(|e| &e.kind),
+        Some(EntityKind::Mob(_))
+    );
+    if is_mob {
+        if active {
+            super::mob::tick::tick(world, players, rider);
+        } else {
+            super::mob::tick::inactive_tick(world, rider);
+        }
+        // `LivingEntity.rideTick`: the fall distance resets.
+        if let Some(entity) = world.context().entities.get_mut(rider) {
+            entity.base.fall_distance = 0.0;
+        }
+    }
+    if carries(world.as_dyn(), vehicle, rider) {
+        position_rider(world, vehicle, rider);
+    }
+    tick_passengers(world, players, rider, active);
+}
+
+/// `positionRider(passenger)` of the stored `vehicle` (see the module documentation).
+pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) {
+    let store = &world.context_ref().entities;
+    let (Some(ridden), Some(rider)) = (store.get(vehicle), store.get(passenger)) else {
+        return;
+    };
+    let index = ridden
+        .base
+        .passenger_ids
+        .iter()
+        .position(|id| *id == passenger)
+        .unwrap_or(0);
+    let attach = rotate_y(passenger_attachment(ridden, index), ridden.base.yaw);
+    let offset = vehicle_attachment(rider);
+    let pos = Vec3::new(
+        ridden.base.pos.x + attach.x - offset.x,
+        ridden.base.pos.y + attach.y - offset.y,
+        ridden.base.pos.z + attach.z - offset.z,
+    );
+    let chicken_body = match &ridden.kind {
+        EntityKind::Mob(mob) if matches!(mob.species, super::mob::species::Species::Chicken(_)) => {
+            Some(mob.mob.body.body_yaw)
+        }
+        _ => None,
+    };
+    let Some(rider) = world.context().entities.get_mut(passenger) else {
+        return;
+    };
+    rider.base.pos = pos;
+    if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
+        mob.mob.body.body_yaw = body;
+    }
+}
+
+/// Positions the passengers of `vehicle` (and theirs) after it moved (`teleportPassengers`).
+fn position_riders_of(world: &mut dyn BlockWorld, vehicle: i32) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |v| v.base.passenger_ids.clone());
+    for rider in riders {
+        position_rider(world, vehicle, rider);
+        position_riders_of(world, rider);
+    }
+}
+
+/// Whether the record is a baby mob.
+fn is_baby(entity: &Entity) -> bool {
+    matches!(&entity.kind, EntityKind::Mob(mob) if mob.is_baby())
+}
+
+/// The vehicle's `PASSENGER` attachment point `index` (clamped: one point each here), before
+/// the yaw rotation.
+fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
+    match super::types::type_name(vehicle.base.type_id) {
+        Some("minecraft:chicken") if is_baby(vehicle) => Vec3::new(0.0, 0.375, 0.0),
+        Some("minecraft:chicken") => Vec3::new(0.0, f64::from(0.7_f32), f64::from(-0.1_f32)),
+        Some("minecraft:spider") => Vec3::new(0.0, f64::from(0.765_f32), 0.0),
+        _ => Vec3::new(0.0, f64::from(vehicle.base.height), 0.0),
+    }
+}
+
+/// The passenger's `VEHICLE` attachment point (`getVehicleAttachmentPoint`; no yaw matters for
+/// a vertical point).
+fn vehicle_attachment(passenger: &Entity) -> Vec3 {
+    match super::types::type_name(passenger.base.type_id) {
+        Some("minecraft:zombie" | "minecraft:husk") if is_baby(passenger) => {
+            Vec3::new(0.0, 0.1875, 0.0)
+        }
+        Some("minecraft:zombie" | "minecraft:husk" | "minecraft:skeleton") => {
+            Vec3::new(0.0, f64::from(0.7_f32), 0.0)
+        }
+        _ => Vec3::default(),
+    }
+}
+
+/// `EntityAttachments.transformPoint`: `point.yRot(−yaw × π / 180)` with `Mth`'s table.
+fn rotate_y(point: Vec3, yaw: f32) -> Vec3 {
+    let radians = -yaw * (std::f32::consts::PI / 180.0);
+    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
+        radians,
+    )));
+    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
+        radians,
+    )));
+    Vec3::new(
+        point.x * cos + point.z * sin,
+        point.y,
+        point.z * cos - point.x * sin,
+    )
+}
+
+/// `getControllingPassenger() instanceof Mob` of a mob record: its first passenger is a mob
+/// and it is not `NoAI` (`updateControlFlags` then turns off its move, jump and look goals).
+pub fn controlled_by_mob(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
+    let EntityKind::Mob(mob) = &vehicle.kind else {
+        return false;
+    };
+    !mob.mob.no_ai
+        && vehicle.base.passenger_ids.first().is_some_and(|id| {
+            matches!(
+                world.context_ref().entities.get(*id).map(|e| &e.kind),
+                Some(EntityKind::Mob(_))
+            )
+        })
+}
+
+/// `Entity.setRemoved`'s riding part for the stored `id` about to leave the level: a
+/// destroyed entity (`destroy`) stops riding, and every passenger stops riding it.
+pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let vehicle = entity.base.vehicle;
+    let riders = entity.base.passenger_ids.clone();
+    if destroy && let Some(vehicle) = vehicle {
+        if let Some(v) = world.context().entities.get_mut(vehicle) {
+            v.base.passenger_ids.retain(|p| *p != id);
+        }
+        if let Some(e) = world.context().entities.get_mut(id) {
+            e.base.vehicle = None;
+        }
+    }
+    for rider in riders {
+        dismount_with(world, rider, true);
+    }
+}
+
+#[cfg(test)]
+mod tests;

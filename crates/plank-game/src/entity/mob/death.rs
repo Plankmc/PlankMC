@@ -78,7 +78,8 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let drops = captured.items;
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
-    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby);
+    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
+        * super::living::pitch_factor(facts.type_id);
     // (4) The hook.
     let entity_type = crate::entity::types::type_name(facts.type_id).unwrap_or("");
     let decision = {

@@ -7,11 +7,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
-    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
-    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
-    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
-    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
+    BatToggleSleep, BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death,
+    DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed,
+    EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump,
+    EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform,
+    GameHooks, HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
     ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
 use crate::entity::EntityRef;
@@ -56,6 +56,8 @@ pub enum Call {
     EnterLoveMode(Scope, EnterLoveMode),
     /// `player.toggle_age_lock`.
     ToggleAgeLock(Scope, ToggleAgeLock),
+    /// `entity.bat_toggle_sleep`.
+    BatToggleSleep(Scope, BatToggleSleep),
     /// `entity.transform`.
     EntityTransform(Scope, EntityTransform),
     /// `entity.combust`.
@@ -119,6 +121,7 @@ impl Call {
             Self::InteractEntity(..) => HookId::InteractEntity,
             Self::BucketFill(..) => HookId::BucketFill,
             Self::EggThrow(..) => HookId::EggThrow,
+            Self::BatToggleSleep(..) => HookId::BatToggleSleep,
         }
     }
 }
@@ -395,6 +398,10 @@ impl GameHooks for RecordingHooks {
             Answer::Hatch(change) => Some(change),
             _ => None,
         })
+    }
+
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
+        self.record(Call::BatToggleSleep(scope, *event), |_| None)
     }
 }
 

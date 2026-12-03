@@ -22,8 +22,8 @@ use plank_game::entity::mob::Mob;
 use plank_game::entity::{Entity, EntityKind};
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_protocol::packets::play::UpdateAttributes;
 use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment, equipment_slot};
+use plank_protocol::packets::play::{SetPassengers, UpdateAttributes};
 use plank_protocol::types::{EncodedStack, VarInt};
 use tracing::warn;
 use uuid::Uuid;
@@ -80,6 +80,26 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
         .filter(|(_, stack)| !stack.is_empty())
         .collect();
     if let Some(packet) = equipment_packet(base.id, &equipped) {
+        pairing.packets.push(packet);
+    }
+    // M11b (design D11): `set_passengers` of the mob as a vehicle, then of its vehicle (a mob
+    // vehicle carries one passenger, this one).
+    pairing.passengers.clone_from(&base.passenger_ids);
+    pairing.vehicle = base.vehicle;
+    if !base.passenger_ids.is_empty()
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(base.id),
+            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
+        })
+    {
+        pairing.packets.push(packet);
+    }
+    if let Some(vehicle) = base.vehicle
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(vehicle),
+            passengers: vec![VarInt(base.id)],
+        })
+    {
         pairing.packets.push(packet);
     }
     Some(EntityView {

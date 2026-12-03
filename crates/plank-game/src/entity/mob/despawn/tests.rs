@@ -263,3 +263,33 @@ fn the_entity_phase_keeps_a_watched_mob_from_idling() {
     alone.step(150);
     assert!(idle(&alone, lonely) >= 100, "{}", idle(&alone, lonely));
 }
+
+/// M11b (BJ): a chicken jockey is removable far away (`Chicken.removeWhenFarAway`), while its
+/// rider is persistent (`requiresCustomPersistence`: a passenger).
+#[test]
+fn a_far_chicken_jockey_despawns_and_its_rider_stays() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let chicken = world.add_mob("minecraft:chicken", Vec3::new(129.0, 64.0, 0.0));
+    let rider = zombie(&mut world, Vec3::new(129.0, 64.0, 0.0));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(chicken).unwrap().kind
+        && let Species::Chicken(data) = &mut mob.species
+    {
+        data.jockey = true;
+    }
+    assert!(crate::entity::mount::mount(&mut world, rider, chicken));
+    check_despawn(&mut world, rider);
+    assert!(exists(&world, rider));
+    check_despawn(&mut world, chicken);
+    assert!(!exists(&world, chicken));
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(rider)
+            .unwrap()
+            .base
+            .vehicle,
+        None
+    );
+}

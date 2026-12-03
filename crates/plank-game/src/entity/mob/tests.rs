@@ -452,7 +452,7 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         SalmonData,
         PufferfishData,
         TropicalFishData,
-        BatData,
+        BatData::default(),
     );
 
     let rules = Rules::default();
@@ -500,7 +500,7 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         ("salmon", Species::Salmon(SalmonData)),
         ("pufferfish", Species::Pufferfish(PufferfishData)),
         ("tropical_fish", Species::TropicalFish(TropicalFishData)),
-        ("bat", Species::Bat(BatData)),
+        ("bat", Species::Bat(BatData::default())),
     ];
     for (name, expected) in expected {
         let actual = Species::for_type(type_id(name));

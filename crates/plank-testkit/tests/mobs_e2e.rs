@@ -543,3 +543,91 @@ fn summoned_mobs_keep_strolling() {
         );
     }
 }
+
+/// M11b BJ (design D11): with a real player, a bat under a ceiling wakes when Alpha is within
+/// 4 blocks and keeps resting farther away; a summoned chicken jockey saves its rider inside
+/// itself, and the pair comes back linked after a restart.
+#[test]
+fn bats_wake_near_a_player_and_jockeys_survive_a_restart() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let before = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    "setblock 3 -57 0 minecraft:stone",
+                    "setblock 12 -57 0 minecraft:stone",
+                ])
+                .await?;
+            script
+                .summon(
+                    "near bat",
+                    "bat",
+                    [3.5, -58.0, 0.5],
+                    "{Tags:[\"near\"],BatFlags:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "far bat",
+                    "bat",
+                    [12.5, -58.0, 0.5],
+                    "{Tags:[\"far\"],BatFlags:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "chicken jockey",
+                    "chicken",
+                    [6.5, -60.0, 4.5],
+                    "{Tags:[\"mount\"],Passengers:[{id:\"minecraft:zombie\",IsBaby:1b,\
+                     PersistenceRequired:1b,Tags:[\"rider\"]}]}",
+                )
+                .await?;
+            script.run_ticks("bats and jockey", 3).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    assert_eq!(find(&before, "near").unwrap().byte("BatFlags"), Some(0));
+    assert_eq!(find(&before, "far").unwrap().byte("BatFlags"), Some(1));
+    let mount = find(&before, "mount").unwrap();
+    assert_eq!(mount.boolean("IsChickenJockey"), Some(false));
+    let riders = mount
+        .list("Passengers")
+        .expect("the rider is saved in its vehicle");
+    let rider = riders[0].as_compound().unwrap();
+    assert_eq!(rider.string("id"), Some("minecraft:zombie"));
+    assert!(
+        find(&before, "rider").is_err(),
+        "the rider is not saved alone"
+    );
+
+    let world = server.stop().unwrap();
+    let server = TickServer::start(Kind::Plank, &setup().with_world(world.path())).unwrap();
+    let after = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script.run_ticks("after restart", 5).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    let mount = find(&after, "mount").unwrap();
+    let riders = mount
+        .list("Passengers")
+        .expect("the rider still rides after the restart");
+    assert_eq!(
+        riders[0].as_compound().unwrap().string("id"),
+        Some("minecraft:zombie")
+    );
+    assert!(find(&after, "rider").is_err());
+    assert_eq!(find(&after, "far").unwrap().byte("BatFlags"), Some(1));
+    drop(server.stop());
+    drop(world);
+}
