@@ -244,6 +244,31 @@ impl ChunkManager {
         self.generation_pool = Some(queue);
     }
 
+    /// The server's view distance in chunks (the load radius less its two-chunk margin).
+    pub fn view_distance(&self) -> i32 {
+        self.radius - 2
+    }
+
+    /// Takes the generation creature pass of the chunk at `pos` once: `true` the first time it
+    /// is asked for a newly generated chunk that is `Ready` and lit with its 8 neighbours
+    /// `Ready` (the pass reads the biome around the chunk's corner, as vanilla's region does).
+    pub fn take_generation_spawn(&mut self, pos: ChunkPos) -> bool {
+        let neighbours_ready = (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                self.holders
+                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
+                    .is_some_and(ChunkHolder::is_ready)
+            })
+        });
+        if !neighbours_ready {
+            return false;
+        }
+        self.holders
+            .get_mut(&pos)
+            .filter(|holder| holder.is_ready() && holder.light.lit)
+            .is_some_and(|holder| std::mem::take(&mut holder.generation_spawn_pending))
+    }
+
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
     pub fn take_transitions(&mut self) -> Vec<ChunkTransition> {
         std::mem::take(&mut self.transitions)
@@ -620,6 +645,8 @@ impl ChunkManager {
         }
         chunk.set_debug_blocks(self.debug);
         self.portals.scan(&chunk);
+        // Vanilla's `SPAWN` status runs for generated chunks only (never for loaded ones).
+        holder.generation_spawn_pending = true;
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,

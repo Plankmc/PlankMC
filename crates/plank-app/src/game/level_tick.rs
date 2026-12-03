@@ -67,7 +67,13 @@ impl ServerState {
         for transition in &transitions {
             match *transition {
                 ChunkTransition::Ready(pos) => self.chunk_ready(pos),
-                ChunkTransition::Lit(_) => {}
+                ChunkTransition::Lit(pos) => {
+                    for dz in -1..=1 {
+                        for dx in -1..=1 {
+                            self.generation_spawn(ChunkPos::new(pos.x + dx, pos.z + dz));
+                        }
+                    }
+                }
                 ChunkTransition::Unloaded(pos) => self.chunk_unloaded(pos),
             }
         }
@@ -119,6 +125,20 @@ impl ServerState {
         }
         let mut world = self.level_blocks();
         level::post_process_chunk(&mut world, &positions);
+    }
+
+    /// The creature pass of a newly generated chunk, once, when it and its neighbours are
+    /// ready and it is lit (asked whenever a chunk of its 3×3 is lit; vanilla's `SPAWN` status, see [`super::spawning::chunk_gen`]); generators without one skip it.
+    fn generation_spawn(&mut self, pos: ChunkPos) {
+        if !self.world.chunks.take_generation_spawn(pos) {
+            return;
+        }
+        let Some(region) = self.world.generator.creature_spawn_random(pos) else {
+            return;
+        };
+        let seed = self.world.level_state.seed();
+        let mut world = self.level_blocks();
+        let _ = super::spawning::chunk_gen::spawn_new_chunk(&mut world, pos, seed, region);
     }
 
     /// A chunk became `Ready` (Plank's FULL): its tick containers join the runners and the

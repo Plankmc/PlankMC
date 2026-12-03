@@ -230,8 +230,11 @@ pub fn read_size(mob: &mut Mob, stored: &Compound) {
 }
 
 /// `setSpawnSize`: the spawn size from the level random (see the module documentation).
-pub fn set_spawn_size(world: &mut dyn BlockWorld, mob: &mut Mob, difficulty: DifficultyInstance) {
-    let random = &mut world.context().random;
+pub fn set_spawn_size(
+    random: &mut dyn RandomSource,
+    mob: &mut Mob,
+    difficulty: DifficultyInstance,
+) {
     let mut scale = random.next_int_bounded(3);
     if scale < 2 && random.next_float() < 0.5 * difficulty.special_multiplier() {
         scale += 1;

@@ -523,8 +523,14 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 
 /// The schooling fish's part of `finalizeSpawn` for `entity` (after the mob's draws): the
 /// group's first fish leads it, the others start following the leader (which is in the level
-/// by then); then the tropical fish's variant (see [`super::tropical_fish`]).
-pub fn finalize(world: &mut dyn BlockWorld, entity: &mut Entity, group: &mut SpawnGroupData) {
+/// by then); then the tropical fish's variant (see [`super::tropical_fish`]) from `level` (a
+/// generation region's random), else the level random.
+pub fn finalize(
+    world: &mut dyn BlockWorld,
+    entity: &mut Entity,
+    group: &mut SpawnGroupData,
+    level: Option<&mut (dyn RandomSource + '_)>,
+) {
     let id = entity.base.id;
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
@@ -553,7 +559,10 @@ pub fn finalize(world: &mut dyn BlockWorld, entity: &mut Entity, group: &mut Spa
         fish.variant = variant;
         return;
     }
-    let (variant, common) = super::tropical_fish::draw_variant(&mut world.context().random);
+    let (variant, common) = match level {
+        Some(level) => super::tropical_fish::draw_variant(level),
+        None => super::tropical_fish::draw_variant(&mut world.context().random),
+    };
     fish.variant = variant;
     if common {
         group.school = Some(SchoolGroup {

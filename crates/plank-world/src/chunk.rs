@@ -1649,6 +1649,24 @@ mod tests {
         }
     }
 
+    /// M11b D8: one spawning tick adds one tick of `InhabitedTime`, marks the chunk unsaved
+    /// and saturates instead of wrapping.
+    #[test]
+    fn m11b_inhabited_time_increments_once_and_saturates() {
+        let mut parts = parts_of(&classic_flat());
+        parts.inhabited_time = i64::MAX - 1;
+        let mut chunk = Chunk::from_parts(parts).unwrap();
+        assert!(!chunk.is_unsaved());
+        chunk.increment_inhabited_time();
+        assert!(chunk.is_unsaved());
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
+        let mut fresh = Chunk::from_parts(parts_of(&classic_flat())).unwrap();
+        fresh.increment_inhabited_time();
+        assert_eq!(fresh.inhabited_time(), 1);
+    }
+
     #[test]
     fn from_parts_keeps_everything_and_starts_saved() {
         let flat = classic_flat();

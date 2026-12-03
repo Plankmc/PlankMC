@@ -279,6 +279,31 @@ pub fn finalize_with(
     group: &mut SpawnGroupData,
     difficulty: DifficultyInstance,
 ) {
+    finalize_inner(world, entity, reason, group, difficulty, None);
+}
+
+/// [`finalize_with`] drawing the level random's values from `level` instead of the level's own
+/// random: a generation region's random (`WorldGenRegion.getRandom`, the chunk-generation
+/// creature pass).
+pub fn finalize_with_random(
+    world: &mut dyn BlockWorld,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut SpawnGroupData,
+    difficulty: DifficultyInstance,
+    level: &mut dyn RandomSource,
+) {
+    finalize_inner(world, entity, reason, group, difficulty, Some(level));
+}
+
+fn finalize_inner<'r>(
+    world: &mut dyn BlockWorld,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut SpawnGroupData,
+    difficulty: DifficultyInstance,
+    mut level: Option<&mut (dyn RandomSource + 'r)>,
+) {
     let pos = entity.base.pos;
     let block = entity.base.block_pos();
     let yaw = entity.base.yaw;
@@ -295,6 +320,7 @@ pub fn finalize_with(
         id,
         vehicle: None,
         discarded: false,
+        level: level.as_deref_mut(),
     };
     fin.hard = fin.world.context_ref().environment.difficulty == 3;
     match &fin.mob.species {
@@ -323,7 +349,8 @@ pub fn finalize_with(
             fin.ageable(group);
             fin.mob_part();
             let difficulty = fin.difficulty;
-            super::kinds::slime::set_spawn_size(fin.world, fin.mob, difficulty);
+            let (level, mob) = fin.level_and_mob();
+            super::kinds::slime::set_spawn_size(level, mob, difficulty);
         }
         Species::Spider(_) => fin.spider(group, pos, yaw),
         // `CaveSpider.finalizeSpawn` returns the group without `Mob`'s part: no draws.
@@ -368,7 +395,7 @@ pub fn finalize_with(
         }
     }
     // FI: the schools and the tropical variant.
-    super::kinds::fish::finalize(world, entity, group);
+    super::kinds::fish::finalize(world, entity, group, level);
     sync_data(entity);
     let (baby, type_id) = match &entity.kind {
         EntityKind::Mob(mob) => (mob.is_baby(), entity.base.type_id),
@@ -400,13 +427,14 @@ pub fn handle_attributes(world: &mut dyn BlockWorld, entity: &mut Entity, reason
         id: 0,
         vehicle: None,
         discarded: false,
+        level: None,
     };
     fin.handle_attributes(difficulty.special_multiplier());
     sync_data(entity);
 }
 
 /// The state of one `finalizeSpawn` call.
-struct Finalize<'a> {
+struct Finalize<'a, 'r> {
     world: &'a mut dyn BlockWorld,
     mob: &'a mut Mob,
     difficulty: DifficultyInstance,
@@ -419,6 +447,8 @@ struct Finalize<'a> {
     vehicle: Option<i32>,
     /// M11b: its new jockey chicken was cancelled, which discards it too.
     discarded: bool,
+    /// The random standing in for the level's (a generation region's), if any.
+    level: Option<&'a mut (dyn RandomSource + 'r)>,
 }
 
 /// Paper's `SpawnReason` that vanilla's `EntitySpawnReason.CONVERSION` maps to.
@@ -426,9 +456,21 @@ const fn is_conversion(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::Drowned | SpawnReason::Frozen)
 }
 
-impl Finalize<'_> {
-    fn l(&mut self) -> &mut crate::loot::random::LegacyRandom {
-        &mut self.world.context().random
+impl Finalize<'_, '_> {
+    fn l(&mut self) -> &mut dyn RandomSource {
+        match &mut self.level {
+            Some(level) => &mut **level,
+            None => &mut self.world.context().random,
+        }
+    }
+
+    /// The level random ([`Self::l`]) and the mob, borrowed together.
+    fn level_and_mob(&mut self) -> (&mut dyn RandomSource, &mut Mob) {
+        let random: &mut dyn RandomSource = match &mut self.level {
+            Some(level) => &mut **level,
+            None => &mut self.world.context().random,
+        };
+        (random, &mut *self.mob)
     }
 
     fn e(&mut self) -> &mut JavaRandom {
@@ -439,11 +481,7 @@ impl Finalize<'_> {
     fn mob_part(&mut self) {
         let attributes = &mut self.mob.living.attributes;
         if !attributes.has_modifier(FOLLOW_RANGE, RANDOM_SPAWN_BONUS) {
-            let amount = self
-                .world
-                .context()
-                .random
-                .triangle(0.0, 0.114_850_000_000_000_01);
+            let amount = self.l().triangle(0.0, 0.114_850_000_000_000_01);
             self.mob.living.attributes.add_modifier(
                 FOLLOW_RANGE,
                 AttributeModifier::new(RANDOM_SPAWN_BONUS, amount, Operation::AddMultipliedBase),
@@ -460,7 +498,7 @@ impl Finalize<'_> {
         data.size += 1;
         if should
             && size > 0
-            && self.world.context().random.next_float() <= chance
+            && self.l().next_float() <= chance
             && let Some(ageable) = &mut self.mob.mob.ageable
         {
             ageable.age = BABY_START_AGE;
@@ -567,12 +605,14 @@ impl Finalize<'_> {
             chicken.base.yaw = yaw;
             chicken.base.pitch = 0.0;
             let difficulty = self.difficulty;
-            finalize_with(
+            // The same level accessor (and so the same random) as the zombie's.
+            finalize_inner(
                 self.world,
                 &mut chicken,
                 SpawnReason::Mount,
                 &mut SpawnGroupData::default(),
                 difficulty,
+                self.level.as_deref_mut(),
             );
             if let EntityKind::Mob(mob) = &mut chicken.kind
                 && let Species::Chicken(data) = &mut mob.species
@@ -694,12 +734,14 @@ impl Finalize<'_> {
             skeleton.base.yaw = yaw;
             skeleton.base.pitch = 0.0;
             let (difficulty, reason) = (self.difficulty, self.reason);
-            finalize_with(
+            // The same level accessor (and so the same random) as the spider's.
+            finalize_inner(
                 self.world,
                 &mut skeleton,
                 reason,
                 &mut SpawnGroupData::default(),
                 difficulty,
+                self.level.as_deref_mut(),
             );
             if skeleton.base.removal.is_none() {
                 skeleton.base.vehicle = Some(self.id);
@@ -924,7 +966,7 @@ fn pick_variant(
     variants: &[&'static str],
     warm: bool,
     cold: bool,
-    random: &mut crate::loot::random::LegacyRandom,
+    random: &mut dyn RandomSource,
 ) -> &'static str {
     let high: Vec<&'static str> = variants
         .iter()

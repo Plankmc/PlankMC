@@ -408,6 +408,12 @@ impl ChunkGenerator for FlatGenerator {
     fn persistent(&self) -> bool {
         true
     }
+
+    fn set_generation_facts(&self, facts: plank_ports::GenerationFacts) {
+        if let Some(world) = &self.world {
+            world.set_facts(facts);
+        }
+    }
 }
 
 /// A stand-in generator that produces air-only chunks that must never be saved.

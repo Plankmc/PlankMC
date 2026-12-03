@@ -30,10 +30,20 @@ pub(super) fn category_due(category: MobCategory, game_time: i64) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct SpawnScheduler {
     nearby: NearbyPlayers,
+    /// Each player's spawn radius in chunks (Paper's `PlayerNaturallySpawnCreaturesEvent`),
+    /// refreshed only on ticks that spawn: with `spawn_mobs` off the last radii stay, and a
+    /// player who never had one counts for no chunk.
+    spawn_radii: Vec<(i32, i32)>,
 }
 
+/// Spigot's default `mob-spawn-range` and its cap, in chunks.
+const MAX_SPAWN_RADIUS: i32 = 8;
+
 impl SpawnScheduler {
-    /// Runs the spawn phase over the entity-ticking chunks, in their existing list order.
+    /// Runs the spawn phase over the spawning chunks: the entity-ticking chunks, in their list
+    /// order, whose centre is closer than a non-spectator player's spawn radius (Paper's
+    /// `collectSpawningChunks`). Each gains one tick of `InhabitedTime`, then, with
+    /// `spawn_mobs` on and a player present, the categories spawn.
     pub(crate) fn tick(
         &mut self,
         chunks: &mut ChunkManager,
@@ -41,20 +51,30 @@ impl SpawnScheduler {
         players: &[PlayerFacts],
         level_spawn: BlockPos,
     ) {
+        let spawning = context.rules.spawn_mobs && !players.is_empty();
+        if spawning {
+            let radius = chunks.view_distance().clamp(0, MAX_SPAWN_RADIUS);
+            self.spawn_radii = players.iter().map(|p| (p.entity_id, radius)).collect();
+        }
         self.nearby.rebuild(players);
-        let spawnable = chunks.ticking.entity_ticking().to_vec();
+        let spawnable: Vec<ChunkPos> = chunks
+            .ticking
+            .entity_ticking()
+            .iter()
+            .copied()
+            .filter(|pos| self.near_player(*pos, players))
+            .collect();
         for pos in &spawnable {
             if let Some(chunk) = chunks.get_mut(*pos) {
                 chunk.increment_inhabited_time();
             }
         }
-        if !context.rules.spawn_mobs || self.nearby.is_empty() || spawnable.is_empty() {
+        // Paper seeds its chunk-shuffle random from the level random every chunk tick, then
+        // keeps the list order under per-player caps.
+        let _ = context.random.next_long();
+        if !spawning || self.nearby.is_empty() || spawnable.is_empty() {
             return;
         }
-
-        // Paper keeps the ordered chunk list under per-player caps, but vanilla consumed this
-        // seed before selecting whether to shuffle.
-        let _ = context.random.next_long();
         let game_time = context.environment.day_time;
         let mut world = SpawnWorld {
             chunks,
@@ -80,6 +100,27 @@ impl SpawnScheduler {
                 }
             }
         }
+    }
+
+    /// Whether a non-spectator player with a spawn radius is closer to the centre of `chunk`
+    /// than that radius (`playerIsCloseEnoughForSpawning`, horizontal distance).
+    fn near_player(&self, chunk: ChunkPos, players: &[PlayerFacts]) -> bool {
+        let centre_x = f64::from(chunk.x * 16 + 8);
+        let centre_z = f64::from(chunk.z * 16 + 8);
+        players
+            .iter()
+            .filter(|player| !player.spectator)
+            .any(|player| {
+                self.spawn_radii
+                    .iter()
+                    .find(|(id, _)| *id == player.entity_id)
+                    .is_some_and(|&(_, radius)| {
+                        let range = f64::from((radius << 4) * (radius << 4));
+                        let dx = centre_x - player.feet.x;
+                        let dz = centre_z - player.feet.z;
+                        dx * dx + dz * dz < range
+                    })
+            })
     }
 }
 

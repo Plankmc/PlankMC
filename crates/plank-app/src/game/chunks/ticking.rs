@@ -578,6 +578,114 @@ mod tests {
         assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
     }
 
+    /// The M11b inhabited-time fixture: the view-distance-2 manager, its 9×9 loaded and lit,
+    /// ticking distance 1 (the 3×3 around the origin entity ticks).
+    fn inhabited_fixture() -> ChunkManager {
+        let (mut chunks, _storage) = manager();
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        chunks
+    }
+
+    fn inhabited(chunks: &ChunkManager, pos: ChunkPos) -> i64 {
+        chunks.get(pos).unwrap().inhabited_time()
+    }
+
+    fn standing(id: i32, x: f64, z: f64) -> plank_game::world::PlayerFacts {
+        plank_game::world::PlayerFacts::standing(id, plank_types::Vec3::new(x, 64.0, z))
+    }
+
+    /// M11b D8: every spawning chunk (entity ticking, its centre within a non-spectator
+    /// player's spawn radius: min(8, view distance) chunks) gains one inhabited tick per
+    /// spawn phase; loaded chunks that do not tick and chunks out of range do not. Local
+    /// difficulty reads the new value.
+    #[test]
+    fn m11b_spawning_chunks_gain_one_inhabited_tick_per_step() {
+        use plank_game::world::difficulty::DifficultyInstance;
+
+        use crate::game::block_world::{BlockChanges, LevelBlocks};
+
+        let mut chunks = inhabited_fixture();
+        let origin = ChunkPos::new(0, 0);
+        let corner = ChunkPos::new(1, 1);
+        let loaded_only = ChunkPos::new(4, 4);
+        assert!(chunks.is_entity_ticking(corner));
+        assert!(!chunks.is_entity_ticking(loaded_only));
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let mut changes = BlockChanges::default();
+        changes.context.environment.difficulty = 3;
+        changes.context.environment.day_time = 2_000_000;
+        // Radius 2 chunks (view distance 2) is 32 blocks: the origin chunk's centre is 18.4
+        // blocks away, the south-east corner's 41.0.
+        let players = [standing(7, -5.0, -5.0)];
+        let at = plank_types::BlockPos::new(0, 64, 0);
+        let before = DifficultyInstance::at(
+            &LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new()),
+            at,
+        );
+        for elapsed in 1..=3 {
+            scheduler.tick(&mut chunks, &mut changes.context, &players, at);
+            assert_eq!(inhabited(&chunks, origin), elapsed);
+            assert_eq!(inhabited(&chunks, ChunkPos::new(-1, 0)), elapsed);
+            assert_eq!(inhabited(&chunks, corner), 0);
+            assert_eq!(inhabited(&chunks, loaded_only), 0);
+        }
+        let after = DifficultyInstance::at(
+            &LevelBlocks::new(&mut chunks, &mut changes, 3, Vec::new()),
+            at,
+        );
+        assert!(after.effective_difficulty() > before.effective_difficulty());
+        assert!(chunks.get(origin).unwrap().is_unsaved());
+    }
+
+    /// M11b D8: spectators own no spawning chunk; with `spawn_mobs` off from the start nobody
+    /// has a spawn radius (Paper refreshes it only on spawning ticks), so nothing ages, while
+    /// radii from an earlier spawning tick stay. The level random gives one long every phase.
+    #[test]
+    fn m11b_inhabited_time_follows_paper_spawn_radii() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let mut chunks = inhabited_fixture();
+        let origin = ChunkPos::new(0, 0);
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let mut changes = BlockChanges::default();
+        let at = plank_types::BlockPos::new(0, 64, 0);
+        let mut spectator = standing(7, 8.0, 8.0);
+        spectator.spectator = true;
+        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], at);
+        assert_eq!(inhabited(&chunks, origin), 0);
+
+        changes.context.rules.spawn_mobs = false;
+        changes.context.random = LegacyRandom::new(5);
+        let mut expected = LegacyRandom::new(5);
+        let mut fresh = crate::game::spawning::SpawnScheduler::default();
+        fresh.tick(
+            &mut chunks,
+            &mut changes.context,
+            &[standing(8, 8.0, 8.0)],
+            at,
+        );
+        assert_eq!(inhabited(&chunks, origin), 0);
+        let _ = expected.next_long();
+        assert_eq!(changes.context.random.next_long(), expected.next_long());
+
+        // The spectator tick gave player 7 a radius; it stays while spawning is off.
+        scheduler.tick(
+            &mut chunks,
+            &mut changes.context,
+            &[standing(7, 8.0, 8.0)],
+            at,
+        );
+        assert_eq!(inhabited(&chunks, origin), 1);
+        fresh.tick(&mut chunks, &mut changes.context, &[], at);
+        assert_eq!(inhabited(&chunks, origin), 1);
+    }
+
     /// A player whose dead body was removed simulates nothing until the respawn; its chunks
     /// stay loaded.
     #[test]
