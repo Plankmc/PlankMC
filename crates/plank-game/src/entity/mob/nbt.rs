@@ -96,8 +96,8 @@ pub fn decode(
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
-    if mob.is_baby() {
-        let (width, height, _) = super::dimensions(type_id, &mob.species, true);
+    if mob.is_baby() || matches!(mob.species, Species::Slime(_)) {
+        let (width, height, _) = super::dimensions(type_id, &mob.species, mob.is_baby());
         entity.base.width = width;
         entity.base.height = height;
     }
@@ -108,6 +108,8 @@ pub fn decode(
 /// key rebuilds the brain from scratch (new behaviors, new sensor delays drawn from `e`, design
 /// D5 and research A6.1) before its memories are restored.
 fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
+    // ES: `AbstractCubeMob.readAdditionalSaveData` sets the size before the living keys.
+    super::kinds::slime::read_size(mob, stored);
     let living = &mut mob.living;
     living.absorption = stored
         .float("AbsorptionAmount")

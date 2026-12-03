@@ -68,7 +68,7 @@ pub fn check_position(
 pub fn check_type_rule(
     world: &dyn BlockWorld,
     type_id: i32,
-    _reason: SpawnReason,
+    reason: SpawnReason,
     pos: BlockPos,
     l: &mut dyn RandomSource,
 ) -> bool {
@@ -82,7 +82,9 @@ pub fn check_type_rule(
         | Species::CaveSpider(_)
         | Species::Enderman(_)
         | Species::Witch(_) => monster_rule(world, type_id, pos, l),
-        Species::Slime(_) | Species::Generic => false,
+        // ES: `Slime.checkSlimeSpawnRules`.
+        Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, reason, pos, l),
+        Species::Generic => false,
         Species::Cow(_)
         | Species::Chicken(_)
         | Species::Armadillo(_)

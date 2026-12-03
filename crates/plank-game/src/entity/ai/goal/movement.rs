@@ -50,7 +50,14 @@ pub(crate) fn light_cost(world: &dyn BlockWorld, pos: BlockPos) -> f32 {
 /// animals grass (10 above a grass block, else the light cost), other mobs 0.
 pub(crate) fn walk_target_value(mob: &MobCtx<'_>, pos: BlockPos) -> f32 {
     let species = &mob.mob().species;
-    if species.is_monster() {
+    // ES: the enderman's `getWalkTargetValue` is 0; the slime is no `Animal`.
+    if matches!(
+        species,
+        crate::entity::mob::species::Species::Enderman(_)
+            | crate::entity::mob::species::Species::Slime(_)
+    ) {
+        0.0
+    } else if species.is_monster() {
         -light_cost(&*mob.world, pos)
     } else if species.is_ageable() {
         let below = mob.world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));

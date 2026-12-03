@@ -81,8 +81,8 @@ impl Species {
             Some("minecraft:creeper") => Self::Creeper(CreeperData),
             Some("minecraft:spider") => Self::Spider(SpiderData),
             Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData),
-            Some("minecraft:enderman") => Self::Enderman(EndermanData),
-            Some("minecraft:slime") => Self::Slime(SlimeData),
+            Some("minecraft:enderman") => Self::Enderman(EndermanData::default()),
+            Some("minecraft:slime") => Self::Slime(SlimeData::default()),
             Some("minecraft:witch") => Self::Witch(WitchData),
             Some("minecraft:pig") => Self::Pig(PigData),
             Some("minecraft:sheep") => Self::Sheep(SheepData),
@@ -108,6 +108,8 @@ impl Species {
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
+                | Self::Enderman(_)
+                | Self::Slime(_)
         )
     }
 
@@ -115,7 +117,12 @@ impl Species {
     pub const fn is_ageable(&self) -> bool {
         matches!(
             self,
-            Self::Cow(_) | Self::Chicken(_) | Self::Armadillo(_) | Self::Pig(_) | Self::Sheep(_)
+            Self::Cow(_)
+                | Self::Chicken(_)
+                | Self::Armadillo(_)
+                | Self::Pig(_)
+                | Self::Sheep(_)
+                | Self::Slime(_)
         )
     }
 
@@ -158,8 +165,6 @@ impl Species {
             | Self::Creeper(_)
             | Self::Spider(_)
             | Self::CaveSpider(_)
-            | Self::Enderman(_)
-            | Self::Slime(_)
             | Self::Witch(_)
             | Self::Pig(_)
             | Self::Sheep(_)
@@ -170,6 +175,8 @@ impl Species {
             | Self::Pufferfish(_)
             | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Enderman(data) => data.load(nbt),
+            Self::Slime(data) => data.load(nbt),
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -225,8 +232,6 @@ impl Species {
             | Self::Creeper(_)
             | Self::Spider(_)
             | Self::CaveSpider(_)
-            | Self::Enderman(_)
-            | Self::Slime(_)
             | Self::Witch(_)
             | Self::Pig(_)
             | Self::Sheep(_)
@@ -237,6 +242,8 @@ impl Species {
             | Self::Pufferfish(_)
             | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Enderman(data) => data.save(out),
+            Self::Slime(data) => data.save(out),
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -282,6 +289,15 @@ pub const SPECIES_KEYS: &[&str] = &[
     "EggLayTime",
     "state",
     "scute_time",
+    // M11b ES: the enderman (`carriedBlockState`, `NeutralMob`'s anger keys and the legacy
+    // `AngerTime`) and the slime (`Size`, `wasOnGround`, Paper's `Paper.canWander`).
+    "carriedBlockState",
+    "anger_end_time",
+    "angry_at",
+    "AngerTime",
+    "Size",
+    "wasOnGround",
+    "Paper.canWander",
 ];
 
 macro_rules! neutral_species_data {
@@ -298,8 +314,6 @@ neutral_species_data!(
     CreeperData,
     SpiderData,
     CaveSpiderData,
-    EndermanData,
-    SlimeData,
     WitchData,
     PigData,
     SheepData,
@@ -311,6 +325,9 @@ neutral_species_data!(
     TropicalFishData,
     BatData,
 );
+
+pub use super::kinds::enderman::EndermanData;
+pub use super::kinds::slime::SlimeData;
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];

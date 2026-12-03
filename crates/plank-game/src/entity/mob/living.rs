@@ -235,6 +235,10 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
+    // ES: the enderman's `hurtServer` before the living one (projectile evasion).
+    if let Some(outcome) = super::kinds::before_hurt(world, id, source, amount) {
+        return outcome;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return HurtOutcome::default();
     };

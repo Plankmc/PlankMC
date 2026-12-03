@@ -48,6 +48,8 @@ struct SpeciesKind {
     animal: bool,
     zombie: bool,
     jockey: bool,
+    /// ES: a slime's `xpReward` (its size); a slime is an `AgeableMob` but not an `Animal`.
+    cube: Option<i32>,
 }
 
 /// The facts of the dying mob that the drops read.
@@ -72,7 +74,8 @@ impl Dying {
         let monster = mob.species.is_monster()
             || crate::entity::types::info(entity.base.type_id)
                 .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
-        let animal = mob.species.is_ageable() || mob.mob.ageable.is_some();
+        let cube = super::kinds::slime::xp_reward(&mob.species);
+        let animal = cube.is_none() && (mob.species.is_ageable() || mob.mob.ageable.is_some());
         Some(Self {
             name,
             kind: SpeciesKind {
@@ -80,6 +83,7 @@ impl Dying {
                 animal,
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
+                cube,
             },
             baby: mob.is_baby(),
             equipment: mob.mob.equipment.clone(),
@@ -232,6 +236,8 @@ pub fn capture(
         out.cleared.push(slot);
     }
     world.context().entity_random = random;
+    // ES: `Enderman.dropCustomDeathLoot`'s carried block, after the equipment.
+    super::kinds::enderman::capture_carried_drops(world, id, &mut out.items);
     out
 }
 
@@ -278,7 +284,7 @@ fn base_reward(dying: &Dying, random: &mut JavaRandom) -> i32 {
     if !kind.monster {
         return 0;
     }
-    let mut reward = 5;
+    let mut reward = kind.cube.unwrap_or(5);
     if kind.zombie && dying.baby {
         // `xpReward` is multiplied by 2.5 in place and truncated.
         reward = 12;

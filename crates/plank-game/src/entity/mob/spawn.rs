@@ -144,6 +144,8 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     match &mut record.species {
         Species::Chicken(chicken) => chicken.egg_time = e.next_int(6000) + 6000,
         Species::Armadillo(armadillo) => armadillo.scute_time = e.next_int(6000) + 6000,
+        // ES: `CubeMobMoveControl`'s yaw from the constructor's (no draw).
+        Species::Slime(slime) => super::kinds::slime::init_move_control(slime, yaw),
         _ => {}
     }
     let mut entity = Entity {
@@ -200,6 +202,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Armadillo(armadillo) => {
             super::kinds::armadillo::sync_state(type_id, armadillo.state, data);
         }
+        // ES: the enderman's carried block and flags, the slime's size.
+        Species::Enderman(enderman) => super::kinds::enderman::sync_data(type_id, enderman, data),
+        Species::Slime(slime) => super::kinds::slime::sync_data(type_id, slime, data),
         _ => {}
     }
 }
@@ -254,12 +259,23 @@ pub fn finalize_with(
             fin.husk(group, block);
         }
         Species::Skeleton(_) => fin.skeleton(),
+        // ES: `Slime.finalizeSpawn`: a group that never spawns babies, then `Mob`'s part, then
+        // the spawn size from `L`.
+        Species::Slime(_) => {
+            group.ageable.get_or_insert(AgeableGroup {
+                should_spawn_baby: false,
+                ..AgeableGroup::default()
+            });
+            fin.ageable(group);
+            fin.mob_part();
+            let difficulty = fin.difficulty;
+            super::kinds::slime::set_spawn_size(fin.world, fin.mob, difficulty);
+        }
         Species::Generic
         | Species::Creeper(_)
         | Species::Spider(_)
         | Species::CaveSpider(_)
         | Species::Enderman(_)
-        | Species::Slime(_)
         | Species::Witch(_)
         | Species::Pig(_)
         | Species::Sheep(_)
@@ -281,8 +297,10 @@ pub fn finalize_with(
         EntityKind::Mob(mob) => (mob.is_baby(), entity.base.type_id),
         _ => return,
     };
-    if baby && let EntityKind::Mob(mob) = &entity.kind {
-        let (width, height, _) = dimensions(type_id, &mob.species, true);
+    if let EntityKind::Mob(mob) = &entity.kind
+        && (baby || matches!(mob.species, Species::Slime(_)))
+    {
+        let (width, height, _) = dimensions(type_id, &mob.species, baby);
         entity.base.width = width;
         entity.base.height = height;
     }

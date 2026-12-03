@@ -144,4 +144,6 @@ pub enum AiNote {
     /// An equipment slot changed (`onEquipItem`'s goal part: the skeleton's
     /// `reassessWeaponGoal`, ZS).
     Equipped(plank_items::components::equippable::EquipmentSlot),
+    /// `getNavigation().stop()` (ES: an enderman's teleport while its AI is out).
+    StopNavigation,
 }
