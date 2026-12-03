@@ -68,6 +68,12 @@ fn pasture() -> (ServerState, Arc<MemoryStorage>, Channel) {
     (state, storage, Channel { rx, _tx: tx })
 }
 
+/// Whether mobs of type `type_id` are of the creature category (the creature pass's).
+fn is_creature(type_id: i32) -> bool {
+    plank_game::entity::types::info(type_id)
+        .is_some_and(|info| info.category == plank_data::entities::MobCategory::Creature)
+}
+
 fn inhabited(state: &ServerState, pos: ChunkPos) -> i64 {
     state
         .world
@@ -80,6 +86,8 @@ fn inhabited(state: &ServerState, pos: ChunkPos) -> i64 {
 /// spawn radius (min(8, view distance 2) = 2 chunks: 32 blocks) age every tick while
 /// the entity-ticking chunk beyond does not; every generated chunk got its creature pass once,
 /// so cows and chickens stand on the grass inside their chunks, and the saves carry both.
+/// (Natural spawning runs too: a slime may join in a slime chunk below y 40, so only the
+/// creature category is the pass's.)
 #[test]
 fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
     let (mut state, storage, channel) = pasture();
@@ -98,7 +106,9 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
 
     let mut creatures = Vec::new();
     for entity in state.block_changes.context.entities.iter() {
-        if let EntityKind::Mob(mob) = &entity.kind {
+        if let EntityKind::Mob(mob) = &entity.kind
+            && is_creature(entity.base.type_id)
+        {
             assert!(!mob.mob.persistence_required);
             creatures.push((entity.base.type_id, entity.base.pos));
         }
@@ -123,7 +133,9 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
         .context
         .entities
         .iter()
-        .filter(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+        .filter(|entity| {
+            matches!(entity.kind, EntityKind::Mob(_)) && is_creature(entity.base.type_id)
+        })
         .count();
     assert_eq!(mobs, count);
 

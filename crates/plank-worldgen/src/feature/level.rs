@@ -139,6 +139,23 @@ pub struct FeatureLevel<'a> {
     facts: plank_ports::GenerationFacts,
 }
 
+/// The context of a generation region: a new world's generation facts (easy, game time 0,
+/// so the first night's full moon) until the generator supplies the level's own
+/// ([`FeatureLevel::with_facts`]).
+fn generation_context(seed: i64) -> WorldContext {
+    let mut context = WorldContext::new(512, seed);
+    mirror_facts(&mut context, plank_ports::GenerationFacts::default());
+    context
+}
+
+/// Writes `facts` into the region's environment, so the game code that reads the level's
+/// difficulty, clock and moon from it sees the facts the region delegates to.
+fn mirror_facts(context: &mut WorldContext, facts: plank_ports::GenerationFacts) {
+    context.environment.difficulty = facts.difficulty;
+    context.environment.day_time = facts.day_time;
+    context.environment.moon_brightness = facts.moon_brightness;
+}
+
 impl std::fmt::Debug for FeatureLevel<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -197,7 +214,7 @@ impl<'a> FeatureLevel<'a> {
             height,
             biome_fallback,
             trace: None,
-            context: WorldContext::new(512, seed),
+            context: generation_context(seed),
             unsupported: std::collections::BTreeSet::new(),
             region_random: region_random(seed, center),
             writes: None,
@@ -212,6 +229,7 @@ impl<'a> FeatureLevel<'a> {
     #[must_use]
     pub fn with_facts(mut self, facts: plank_ports::GenerationFacts) -> Self {
         self.facts = facts;
+        mirror_facts(&mut self.context, facts);
         self
     }
 

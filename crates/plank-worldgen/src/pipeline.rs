@@ -780,7 +780,8 @@ impl NoiseChunkGenerator {
                     self.settings.sea_level(),
                     &fallback,
                 )
-                .in_dimension(self.dimension.name);
+                .in_dimension(self.dimension.name)
+                .with_facts(self.facts.get());
                 if let Some(trace) = trace.as_deref_mut() {
                     level = level.with_trace(trace);
                 }

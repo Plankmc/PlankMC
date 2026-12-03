@@ -16,26 +16,33 @@
 //! `finalizeSpawn` draws from the level random (`WorldGenRegion.getRandom`) in vanilla's order,
 //! so every later reader of that random stays in step: the follow-range bonus and handedness
 //! of every mob, the variant and sound-variant picks of cats, pigs and cows, sheep colours,
-//! horse variants and attributes, and the zombie family's loot, baby, door and equipment
-//! rolls. The difficulty is a new world's (`easy`, at time 0, never inhabited), whose special
-//! multiplier is 0, so the difficulty-scaled rolls are drawn but never succeed.
+//! horse variants and attributes, and the zombie family's loot, baby, door, armour, weapon and
+//! enchantment rolls and the vindicator's axe enchantment roll.
+//!
+//! The generation facts come from the region's environment (`WorldGenRegion`): the level's
+//! difficulty, overworld clock time and moon brightness, with no inhabited time, give the local
+//! difficulty of the difficulty-scaled rolls; the moon brightness decides whether `all_black`
+//! joins the cat variants outside swamp huts (at least 0.9) and the game time sets a camel's
+//! `LastPoseTick` (`max(0, game time - 53)`). A region nobody configured carries a new world's
+//! facts (easy, time 0, full moon), whose special multiplier is 0.
 //!
 //! Known gaps, all documented where they occur:
 //!
 //! * values vanilla draws from the **entity's own random** (seeded per entity, so not
-//!   reproducible even in vanilla): a zombie's reinforcement chance and knockback bonus. Plank
-//!   draws them from a random seeded by the entity's position, so drowned and zombie
-//!   villagers never match the official server's NBT exactly;
+//!   reproducible even in vanilla): a zombie's reinforcement chance, knockback and follow-range
+//!   bonuses and leader roll. Plank draws them from a random seeded by the entity's position,
+//!   so drowned and zombie villagers never match the official server's NBT exactly;
 //! * attribute order: vanilla saves attributes in its hash map's order, which depends on
 //!   identity hashes; [`ATTRIBUTE_ORDER`] is the order observed on the official server and
 //!   holds for every type here except the zombie family;
-//! * the moon phase and game time are those of a new world (day 0: full moon), so variant
-//!   picks that depend on the moon (`all_black` cats outside swamp huts) and a camel's
-//!   `LastPoseTick` (`max(0, game time - 53)`, so 0) assume generation at time 0;
+//! * a hit enchantment roll enchants nothing (the `minecraft:mob_spawn_equipment` provider has
+//!   no engine yet, as at runtime), so the provider's own draws are missing;
 //! * rare jockeys (a baby zombie's chicken, a drowned's zombie nautilus) are rolled but not
 //!   spawned.
 
 use plank_game::loot::random::RandomSource;
+use plank_game::world::BlockWorld as _;
+use plank_game::world::difficulty::DifficultyInstance;
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
@@ -586,12 +593,16 @@ fn set_drop_chance(nbt: &mut Compound, slot: &str, chance: f32) {
     }
 }
 
-/// `Zombie.finalizeSpawn` (and `Drowned`'s additions) after `Mob.finalizeSpawn`.
+/// `Zombie.finalizeSpawn` (and `Drowned`'s additions) after `Mob.finalizeSpawn`, at the
+/// region's generation difficulty.
 fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, pos: BlockPos) {
     let drowned = id == "minecraft:drowned";
+    let multiplier = generation_difficulty(level).special_multiplier();
+    let hard = level_difficulty(level) == HARD;
     let random = level.region_random();
-    // Loot pick-up, baby odds: the special multiplier is 0, so only the baby roll can succeed.
-    let _ = random.next_float();
+    if random.next_float() < 0.55 * multiplier {
+        nbt.insert("CanPickUpLoot", true);
+    }
     let baby = random.next_float() < 0.05;
     if baby {
         nbt.insert("IsBaby", true);
@@ -603,7 +614,9 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
             let _ = random.next_float();
         }
     }
-    let _ = random.next_float(); // can break doors
+    if random.next_float() < multiplier * 0.1 {
+        nbt.insert("CanBreakDoors", true);
+    }
     if drowned {
         if random.next_float() > 0.9 {
             let item = if random.next_int_bounded(16) < 10 {
@@ -614,10 +627,11 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
             set_equipment(nbt, "mainhand", item);
         }
     } else {
-        // `Mob.populateDefaultEquipmentSlots` (no armour at multiplier 0), then the weapon roll
-        // (not hard difficulty: 1 in 100).
-        let _ = random.next_float();
-        if random.next_float() < 0.01 {
+        // `Mob.populateDefaultEquipmentSlots`, then the weapon roll (1 in 20 on hard, else 1
+        // in 100).
+        populate_armour(random, nbt, multiplier, hard);
+        let chance = if hard { 0.05 } else { 0.01 };
+        if random.next_float() < chance {
             let item = match random.next_int_bounded(6) {
                 0 => "minecraft:iron_sword",
                 1 => "minecraft:iron_spear",
@@ -626,10 +640,7 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
             set_equipment(nbt, "mainhand", item);
         }
     }
-    // The weapon's enchantment roll happens only when the hand holds something.
-    if !equipment_slot_empty(nbt, "mainhand") {
-        let _ = random.next_float();
-    }
+    enchantment_rolls(random, nbt, multiplier);
     if equipment_slot_empty(nbt, "head") && is_halloween() && random.next_float() < 0.25 {
         let head = if random.next_float() < 0.1 {
             "minecraft:jack_o_lantern"
@@ -639,13 +650,7 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
         set_equipment(nbt, "head", head);
         set_drop_chance(nbt, "head", 0.0);
     }
-    // `handleAttributes` draws from the entity's own random (see the module docs).
-    let mut own = entity_random(nbt);
-    let reinforcements = own.next_double() * f64::from(0.1f32);
-    attribute(nbt, "minecraft:spawn_reinforcements", 0.0).insert("base", reinforcements);
-    let knockback = own.next_double() * f64::from(0.05f32);
-    let resistance = attribute(nbt, "minecraft:knockback_resistance", 0.0);
-    set_modifier(resistance, RANDOM_SPAWN_BONUS, knockback, "add_value");
+    zombie_attributes(nbt, multiplier);
     if drowned {
         let random = level.region_random();
         if equipment_slot_empty(nbt, "offhand") && random.next_float() < 0.03 {
@@ -664,6 +669,123 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
                 && !biome_in(level.biome(pos), "minecraft:more_frequent_drowned_spawns");
         }
     }
+}
+
+/// `Zombie.handleAttributes`, from the entity's own random (see the module docs): the
+/// reinforcement chance, the knockback bonus, the follow-range bonus and the leader roll.
+fn zombie_attributes(nbt: &mut Compound, multiplier: f32) {
+    let mut own = entity_random(nbt);
+    let reinforcements = own.next_double() * f64::from(0.1f32);
+    attribute(nbt, "minecraft:spawn_reinforcements", 0.0).insert("base", reinforcements);
+    let knockback = own.next_double() * f64::from(0.05f32);
+    let resistance = attribute(nbt, "minecraft:knockback_resistance", 0.0);
+    set_modifier(resistance, RANDOM_SPAWN_BONUS, knockback, "add_value");
+    let follow = own.next_double() * 1.5 * f64::from(multiplier);
+    if follow > 1.0 {
+        let range = attribute(nbt, "minecraft:follow_range", 35.0);
+        set_modifier(
+            range,
+            "minecraft:zombie_random_spawn_bonus",
+            follow,
+            "add_multiplied_total",
+        );
+    }
+    if own.next_float() < multiplier * 0.05 {
+        let bonus = own.next_double() * 0.25 + 0.5;
+        let chance = attribute(nbt, "minecraft:spawn_reinforcements", 0.0);
+        set_modifier(chance, LEADER_BONUS, bonus, "add_value");
+        let health_bonus = own.next_double() * 3.0 + 1.0;
+        let health = attribute(nbt, "minecraft:max_health", 20.0);
+        let base = health.double("base").unwrap_or(20.0);
+        set_modifier(health, LEADER_BONUS, health_bonus, "add_multiplied_total");
+        // `setHealth(getMaxHealth())`.
+        #[allow(clippy::cast_possible_truncation, reason = "health is a float")]
+        nbt.insert("Health", (base * (1.0 + health_bonus)) as f32);
+        nbt.insert("CanBreakDoors", true);
+    }
+}
+
+/// The difficulty id of the generating level (`level.getDifficulty()`, the generation facts).
+fn level_difficulty(level: &FeatureLevel<'_>) -> i32 {
+    level.facts().difficulty
+}
+
+/// The id of hard difficulty.
+const HARD: i32 = 3;
+
+/// `Zombie.LEADER_ZOMBIE_BONUS_ID`.
+const LEADER_BONUS: &str = "minecraft:leader_zombie_bonus";
+
+/// `WorldGenRegion.getCurrentDifficultyAt`: [`FeatureLevel::difficulty`] (the generation
+/// facts' difficulty, overworld clock time and moon brightness, no inhabited time).
+fn generation_difficulty(level: &FeatureLevel<'_>) -> DifficultyInstance {
+    level.difficulty()
+}
+
+/// `Mob.populateDefaultEquipmentSlots`: below `0.15 × multiplier` the mob gets armour of a
+/// tier (`nextInt(3)` plus three `< 0.1087` upgrades: leather, copper, golden, chainmail,
+/// iron, diamond) from the head down, each slot after the first first rolling to stop (`< 0.1`
+/// on hard, 0.25 otherwise). Occupied slots are kept.
+fn populate_armour(random: &mut Random, nbt: &mut Compound, multiplier: f32, hard: bool) {
+    const TIERS: [&str; 6] = [
+        "leather",
+        "copper",
+        "golden",
+        "chainmail",
+        "iron",
+        "diamond",
+    ];
+    if random.next_float() >= 0.15 * multiplier {
+        return;
+    }
+    let mut tier = random.next_int_bounded(3);
+    for _ in 0..3 {
+        if random.next_float() < 0.1087 {
+            tier += 1;
+        }
+    }
+    let material = TIERS[usize::try_from(tier).unwrap_or(0).min(TIERS.len() - 1)];
+    let stop = if hard { 0.1 } else { 0.25 };
+    for (index, (slot, piece)) in [
+        ("head", "helmet"),
+        ("chest", "chestplate"),
+        ("legs", "leggings"),
+        ("feet", "boots"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 && random.next_float() < stop {
+            break;
+        }
+        if equipment_slot_empty(nbt, slot) {
+            set_equipment(nbt, slot, &format!("minecraft:{material}_{piece}"));
+        }
+    }
+}
+
+/// `Mob.populateDefaultEquipmentEnchantments`: one roll per filled slot, the main hand at
+/// `0.25 × multiplier` then feet, legs, chest and head at `0.5 ×`. A hit enchants nothing:
+/// the `minecraft:mob_spawn_equipment` provider has no engine yet (as at runtime), so its
+/// own draws are missing.
+fn enchantment_rolls(random: &mut Random, nbt: &Compound, multiplier: f32) {
+    for (slot, chance) in [
+        ("mainhand", 0.25),
+        ("feet", 0.5),
+        ("legs", 0.5),
+        ("chest", 0.5),
+        ("head", 0.5),
+    ] {
+        if !equipment_slot_empty(nbt, slot) {
+            let _hit = random.next_float() < chance * multiplier;
+        }
+    }
+}
+
+/// `Mob.enchantSpawnedWeapon` for a filled main hand: whether the roll (`0.25 × special
+/// multiplier`) hits. See [`enchantment_rolls`] for what a hit does not do yet.
+fn weapon_enchantment_roll(random: &mut Random, difficulty: DifficultyInstance) -> bool {
+    random.next_float() < 0.25 * difficulty.special_multiplier()
 }
 
 /// `VillagerType.byBiome`.
@@ -748,19 +870,24 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
             nbt.insert("CanJoinRaid", true);
             mob_finalize(level.region_random(), nbt, kind);
             set_equipment(nbt, "mainhand", "minecraft:iron_axe");
-            // The axe's enchantment roll (never succeeds at multiplier 0).
-            let _ = level.region_random().next_float();
+            // The axe's enchantment roll at the generation difficulty.
+            let difficulty = generation_difficulty(level);
+            let _hit = weapon_enchantment_roll(level.region_random(), difficulty);
         }
         "minecraft:cat" => {
+            let bright_moon = level.facts().moon_brightness >= 0.9;
             // `AgeableMob` with fresh group data (size 0) does not roll for a baby.
             mob_finalize(level.region_random(), nbt, kind);
             let random = level.region_random();
             // Priority 1: `all_black` inside a black-cat structure; otherwise priority 0:
-            // `all_black` under a bright moon (a new world's full moon) and every other cat.
+            // `all_black` under a bright moon (brightness at least 0.9: a full moon) and
+            // every other cat.
             let variant = if place == Place::BlackCatStructure {
                 pick(random, &CAT_VARIANTS[..1])
-            } else {
+            } else if bright_moon {
                 pick(random, CAT_VARIANTS)
+            } else {
+                pick(random, &CAT_VARIANTS[1..])
             };
             nbt.insert("variant", variant);
             nbt.insert("sound_variant", pick(random, CAT_SOUND_VARIANTS));
@@ -804,6 +931,12 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
             attribute(nbt, "minecraft:movement_speed", 0.225).insert("base", speed);
             attribute(nbt, "minecraft:jump_strength", 0.7).insert("base", jump);
             mob_finalize(random, nbt, kind);
+        }
+        "minecraft:camel" => {
+            // `Camel.finalizeSpawn`: fully standing as of the generation time.
+            let pose_tick = level.game_time().saturating_sub(53).max(0);
+            nbt.insert("LastPoseTick", pose_tick);
+            mob_finalize(level.region_random(), nbt, kind);
         }
         _ => mob_finalize(level.region_random(), nbt, kind),
     }
@@ -969,5 +1102,294 @@ mod tests {
             }
         }
         assert!((750..900).contains(&white), "{white}");
+    }
+
+    /// Runs `body` on a one-chunk generation region reading the generation facts `facts`
+    /// adjusts from a new world's (the generator's `with_facts`).
+    fn with_region(
+        facts: impl FnOnce(&mut plank_ports::GenerationFacts),
+        body: impl FnOnce(&mut FeatureLevel<'_>),
+    ) {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let origin = plank_types::ChunkPos::new(0, 0);
+        let mut chunks = std::collections::HashMap::new();
+        chunks.insert(
+            origin,
+            crate::feature::level::ProtoChunk::new(plank_world::Chunk::empty(origin, dimension, 0)),
+        );
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut generation = plank_ports::GenerationFacts::default();
+        facts(&mut generation);
+        let mut level =
+            FeatureLevel::new(&mut chunks, origin, 1, 63, &fallback).with_facts(generation);
+        body(&mut level);
+    }
+
+    /// Hard, after day 63, under a full moon: effective 3.75, special multiplier 0.875.
+    fn late_hard(facts: &mut plank_ports::GenerationFacts) {
+        facts.difficulty = 3;
+        facts.day_time = 1_600_000;
+        facts.moon_brightness = 1.0;
+    }
+
+    fn mob(level: &mut FeatureLevel<'_>, id: &str, seed: i64, place: Place) -> Compound {
+        *level.region_random() = Random::legacy(seed);
+        structure_mob(level, id, BlockPos::new(3, 64, 3), place)
+    }
+
+    /// Well-spread seeds (neighbouring seeds give almost the same first draw).
+    fn seeds(count: usize) -> Vec<i64> {
+        let mut source = Random::legacy(1);
+        (0..count).map(|_| source.next_long()).collect()
+    }
+
+    fn has_slot(nbt: &Compound, slot: &str) -> bool {
+        !equipment_slot_empty(nbt, slot)
+    }
+
+    #[test]
+    fn m11b_new_region_carries_a_new_worlds_generation_facts() {
+        with_region(
+            |_| {},
+            |level| {
+                use plank_game::world::BlockWorld as _;
+
+                let difficulty = generation_difficulty(level);
+                assert_eq!(difficulty.base, 1);
+                assert_eq!(difficulty.special_multiplier(), 0.0);
+                // Day 0 is a full moon.
+                assert_eq!(level.context_ref().environment.moon_brightness, 1.0);
+            },
+        );
+        with_region(late_hard, |level| {
+            let difficulty = generation_difficulty(level);
+            assert!((difficulty.effective_difficulty() - 3.75).abs() < 1e-6);
+            assert!((difficulty.special_multiplier() - 0.875).abs() < 1e-6);
+        });
+    }
+
+    /// One source of truth: the facts the generator hands the region (CG's
+    /// `set_generation_facts`, then `with_facts`) are what the structure mobs read, and the
+    /// region's environment mirrors them for the game code.
+    #[test]
+    fn m11b_structure_mobs_read_the_generators_facts() {
+        use plank_game::world::BlockWorld as _;
+
+        with_region(
+            |facts| {
+                late_hard(facts);
+                facts.moon_brightness = 0.25;
+                facts.game_time = 1_234_567;
+            },
+            |level| {
+                assert_eq!(level_difficulty(level), 3);
+                assert_eq!(
+                    generation_difficulty(level),
+                    DifficultyInstance::new(3, 1_600_000, 0, 0.25)
+                );
+                let environment = level.context_ref().environment;
+                assert_eq!(
+                    (
+                        environment.difficulty,
+                        environment.day_time,
+                        environment.moon_brightness
+                    ),
+                    (3, 1_600_000, 0.25)
+                );
+                assert_eq!(level.game_time(), 1_234_567);
+                // Not a bright moon: no cat outside a black-cat structure is all black.
+                for seed in seeds(200) {
+                    let cat = mob(level, "minecraft:cat", seed, Place::Elsewhere);
+                    assert_ne!(cat.string("variant"), Some("minecraft:all_black"));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn m11b_cats_outside_black_cat_structures_follow_the_moon() {
+        let mut black = [0, 0];
+        for (index, moon) in [0.75f32, 1.0].into_iter().enumerate() {
+            with_region(
+                |facts| facts.moon_brightness = moon,
+                |level| {
+                    for seed in seeds(300) {
+                        let cat = mob(level, "minecraft:cat", seed, Place::Elsewhere);
+                        if cat.string("variant") == Some("minecraft:all_black") {
+                            black[index] += 1;
+                        }
+                        let hut = mob(level, "minecraft:cat", seed, Place::BlackCatStructure);
+                        assert_eq!(hut.string("variant"), Some("minecraft:all_black"));
+                    }
+                },
+            );
+        }
+        assert_eq!(black[0], 0);
+        assert!(black[1] > 0);
+    }
+
+    #[test]
+    fn m11b_zombie_generation_rolls_use_the_actual_difficulty() {
+        let multiplier = 0.875f32;
+        let mut loot = 0;
+        let mut armoured = 0;
+        with_region(late_hard, |level| {
+            for seed in seeds(400) {
+                let zombie = mob(level, "minecraft:zombie_villager", seed, Place::Elsewhere);
+                let mut replay = Random::legacy(seed);
+                let _ = replay.triangle(0.0, FOLLOW_RANGE_SPREAD);
+                let _ = replay.next_float();
+                let expected = replay.next_float() < 0.55 * multiplier;
+                assert_eq!(
+                    zombie.get("CanPickUpLoot"),
+                    Some(&Tag::Byte(i8::from(expected)))
+                );
+                loot += i32::from(expected);
+                armoured += i32::from(has_slot(&zombie, "head"));
+            }
+        });
+        assert!(loot > 0);
+        assert!(armoured > 0);
+        with_region(
+            |_| {},
+            |level| {
+                for seed in seeds(400) {
+                    let zombie = mob(level, "minecraft:zombie_villager", seed, Place::Elsewhere);
+                    assert_eq!(zombie.get("CanPickUpLoot"), Some(&Tag::Byte(0)));
+                    assert!(!has_slot(&zombie, "chest"));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn m11b_armour_by_difficulty_draws_like_the_runtime() {
+        // Multiplier 0: one draw, nothing worn.
+        let mut random = Random::legacy(5);
+        let mut nbt = Compound::new();
+        populate_armour(&mut random, &mut nbt, 0.0, false);
+        let mut replay = Random::legacy(5);
+        let _ = replay.next_float();
+        assert_eq!(random.next_long(), replay.next_long());
+        assert!(!nbt.contains_key("equipment"));
+        // Multiplier 1: find a seed that dresses the mob and replay its tier and slots.
+        let seed = seeds(1000)
+            .into_iter()
+            .find(|seed| Random::legacy(*seed).next_float() < 0.15)
+            .unwrap();
+        let mut random = Random::legacy(seed);
+        let mut nbt = Compound::new();
+        populate_armour(&mut random, &mut nbt, 1.0, true);
+        let mut replay = Random::legacy(seed);
+        let _ = replay.next_float();
+        let mut tier = replay.next_int_bounded(3);
+        for _ in 0..3 {
+            if replay.next_float() < 0.1087 {
+                tier += 1;
+            }
+        }
+        let material = [
+            "leather",
+            "copper",
+            "golden",
+            "chainmail",
+            "iron",
+            "diamond",
+        ][usize::try_from(tier).unwrap()];
+        let head = nbt.compound("equipment").unwrap().compound("head").unwrap();
+        assert_eq!(
+            head.string("id"),
+            Some(format!("minecraft:{material}_helmet").as_str())
+        );
+        for slot in ["chest", "legs", "feet"] {
+            if replay.next_float() < 0.1 {
+                break;
+            }
+            assert!(has_slot(&nbt, slot), "{slot}");
+        }
+        assert_eq!(random.next_long(), replay.next_long());
+    }
+
+    #[test]
+    fn m11b_enchantment_rolls_draw_per_filled_slot() {
+        let mut nbt = Compound::new();
+        set_equipment(&mut nbt, "mainhand", "minecraft:iron_axe");
+        set_equipment(&mut nbt, "legs", "minecraft:iron_leggings");
+        let mut random = Random::legacy(9);
+        enchantment_rolls(&mut random, &nbt, 1.0);
+        let mut replay = Random::legacy(9);
+        let _ = replay.next_float();
+        let _ = replay.next_float();
+        assert_eq!(random.next_long(), replay.next_long());
+    }
+
+    #[test]
+    fn m11b_vindicator_axe_roll_uses_the_actual_difficulty() {
+        let hard = DifficultyInstance::new(3, 1_600_000, 0, 1.0);
+        let easy = DifficultyInstance::new(1, 0, 0, 1.0);
+        let (mut hits, mut expected) = (0, 0);
+        for seed in seeds(400) {
+            let mut random = Random::legacy(seed);
+            assert!(!weapon_enchantment_roll(&mut random, easy));
+            let mut random = Random::legacy(seed);
+            hits += i32::from(weapon_enchantment_roll(&mut random, hard));
+            expected += i32::from(Random::legacy(seed).next_float() < 0.25 * 0.875);
+        }
+        assert_eq!(hits, expected);
+        assert!(hits > 0);
+        with_region(late_hard, |level| {
+            let vindicator = mob(level, "minecraft:vindicator", 1, Place::Elsewhere);
+            let axe = vindicator
+                .compound("equipment")
+                .unwrap()
+                .compound("mainhand")
+                .unwrap();
+            assert_eq!(axe.string("id"), Some("minecraft:iron_axe"));
+            // The follow-range bonus, the handedness and the axe roll.
+            let mut replay = Random::legacy(1);
+            let _ = replay.triangle(0.0, FOLLOW_RANGE_SPREAD);
+            let _ = replay.next_float();
+            let _ = replay.next_float();
+            assert_eq!(level.region_random().next_long(), replay.next_long());
+        });
+    }
+
+    #[test]
+    fn m11b_generated_mobs_decode_as_runtime_records_with_their_generation_details() {
+        use plank_game::entity::EntityKind;
+        use plank_game::entity::nbt::{Decoded, decode};
+        use plank_items::components::equippable::EquipmentSlot;
+
+        with_region(late_hard, |level| {
+            // A dressed, loot-picking zombie: a supported kind becomes an ordinary record
+            // carrying what generation rolled.
+            let zombie = seeds(400)
+                .into_iter()
+                .map(|seed| mob(level, "minecraft:zombie", seed, Place::Elsewhere))
+                .find(|zombie| {
+                    has_slot(zombie, "head") && zombie.get("CanPickUpLoot") == Some(&Tag::Byte(1))
+                })
+                .expect("a seed that dresses the zombie and lets it pick up loot");
+            let Decoded::Record(record) = decode(&zombie) else {
+                panic!("a generated zombie is a supported record");
+            };
+            let EntityKind::Mob(decoded) = &record.kind else {
+                panic!("a zombie record is a mob");
+            };
+            assert!(decoded.mob.persistence_required);
+            assert!(decoded.mob.can_pick_up_loot);
+            let head = zombie
+                .compound("equipment")
+                .unwrap()
+                .compound("head")
+                .unwrap();
+            assert_eq!(
+                Some(decoded.mob.equipment.get(EquipmentSlot::Head).item().name()),
+                head.string("id")
+            );
+            // A kind Plank does not simulate stays stored as generated.
+            let villager = mob(level, "minecraft:zombie_villager", 1, Place::Elsewhere);
+            assert!(matches!(decode(&villager), Decoded::Opaque(stored) if stored == villager));
+        });
     }
 }
