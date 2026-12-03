@@ -75,6 +75,7 @@ use super::super::entities::spawn_egg_type;
 use super::super::recipes::{self, is_crafting_table};
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
+use plank_game::block_entity::spawner::EggOnSpawner;
 
 /// Eye height of a crouching player: the float 1.27 widened.
 const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
@@ -695,7 +696,9 @@ impl ServerState {
     /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
     /// block when its collision shape is empty, else in the block next to the clicked face
     /// (moved down onto its support, [`ServerState::spawn_from_egg`]), and the egg is
-    /// consumed. Spawners keep their entity (their data is not modelled: a known gap).
+    /// consumed. On a normal or trial spawner (M11b) the egg sets the spawner's entity
+    /// instead ([`plank_game::block_entity::spawner::configure_entity`]) and is consumed;
+    /// with `spawner_blocks_work` off it fails with `advMode.notEnabled.spawner`.
     fn use_spawn_egg(
         &mut self,
         connection: ConnectionId,
@@ -711,11 +714,27 @@ impl ServerState {
         if monster && self.block_changes.context.environment.difficulty == 0 {
             return InteractionResult::Fail;
         }
-        let state = self.block_state_or_void(pos);
-        let name = plank_game::blocks::families::state::name(state);
-        if matches!(name, "minecraft:spawner" | "minecraft:trial_spawner") {
-            return InteractionResult::Pass;
+        let configured = {
+            let mut world = self.level_blocks();
+            plank_game::block_entity::spawner::configure_entity(&mut world, pos, type_id)
+        };
+        match configured {
+            EggOnSpawner::NotASpawner => {}
+            EggOnSpawner::Disabled => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.send(&SystemChat {
+                        content: TextComponent::translatable("advMode.notEnabled.spawner", vec![]),
+                        overlay: false,
+                    });
+                }
+                return InteractionResult::Fail;
+            }
+            EggOnSpawner::Configured => {
+                self.consume_hand_item(connection, hand);
+                return InteractionResult::Success(SwingSource::Client);
+            }
         }
+        let state = self.block_state_or_void(pos);
         let spawn_pos = if plank_game::blocks::support::collision_shape(state).is_empty() {
             pos
         } else {

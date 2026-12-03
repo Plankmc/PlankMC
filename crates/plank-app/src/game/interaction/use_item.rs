@@ -37,11 +37,12 @@
 //! acknowledgement.
 
 use plank_game::hooks::InteractAction;
+use plank_game::interaction::clip::{self, ClipFluid};
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
 use plank_game::interaction::shoot::ShooterMotion;
-use plank_game::interaction::use_on::{self, GiveItem, ItemUse};
+use plank_game::interaction::use_on::{self, GiveItem, InteractionResult, ItemUse, SwingSource};
 use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
@@ -53,6 +54,7 @@ use plank_types::GameMode;
 
 use super::super::ServerState;
 use super::super::containers;
+use super::super::entities::spawn_egg_type;
 use super::super::inventory::deliver_to;
 
 /// The creative mode bonus to `block_interaction_range`.
@@ -124,9 +126,16 @@ impl ServerState {
         };
         let mut stack = before.clone();
         // An item used without a block target never reaches a block's menu.
-        let (outcome, _) = self.run_use(connection, &placer, |world, context| {
+        let (mut outcome, _) = self.run_use(connection, &placer, |world, context| {
             use_on::use_item_with(world, context, hand, &mut stack, &mut item_use)
         });
+        // M11b: `SpawnEggItem.use` (an egg aimed at a fluid source).
+        if outcome.result == InteractionResult::Pass
+            && placer.mode != GameMode::Spectator
+            && let Some(type_id) = spawn_egg_type(&before)
+        {
+            outcome.result = self.use_spawn_egg_on_fluid(connection, hand, type_id, &placer, range);
+        }
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
         // M10b B35 (X1 S2): the thrower's `use_cooldown` after its entity and sound, before
@@ -146,6 +155,54 @@ impl ServerState {
         }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());
+    }
+
+    /// M11b: `SpawnEggItem.use`: the ray over `range` stops at fluid sources; a miss passes;
+    /// a type that may not spawn here (a monster on peaceful) fails; a block that is not a
+    /// liquid passes; spawn protection or a player who may not build fails; otherwise the mob
+    /// spawns in the liquid block for `SPAWNER_EGG` (nothing below it to move down onto) and the
+    /// egg is consumed.
+    fn use_spawn_egg_on_fluid(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        type_id: i32,
+        placer: &Placer,
+        range: f64,
+    ) -> InteractionResult {
+        let (from, to) = clip::hand_ray(placer, range);
+        let hit = {
+            let world = self.level_blocks();
+            clip::clip(&world, from, to, ClipFluid::SourceOnly)
+        };
+        let Some(hit) = hit else {
+            return InteractionResult::Pass;
+        };
+        let monster = u16::try_from(type_id)
+            .ok()
+            .and_then(plank_data::entities::entity_type)
+            .is_some_and(|t| t.category == plank_data::entities::MobCategory::Monster);
+        if monster && self.block_changes.context.environment.difficulty == 0 {
+            return InteractionResult::Fail;
+        }
+        let state = self.block_state_or_void(hit.pos);
+        if !matches!(
+            plank_game::blocks::families::state::name(state),
+            "minecraft:water" | "minecraft:lava"
+        ) {
+            return InteractionResult::Pass;
+        }
+        let protected = self
+            .spawn_protection_of(connection)
+            .is_some_and(|protection| protection.protects(hit.pos));
+        if protected || !placer.may_build() {
+            return InteractionResult::Fail;
+        }
+        if self.spawn_from_egg(type_id, hit.pos, false).is_none() {
+            return InteractionResult::Fail;
+        }
+        self.consume_hand_item(connection, hand);
+        InteractionResult::Success(SwingSource::Client)
     }
 
     /// What a throw reads about the player (M10b B11, B30): the known movement, on the

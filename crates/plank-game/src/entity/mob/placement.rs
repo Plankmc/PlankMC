@@ -81,7 +81,7 @@ pub fn check_type_rule(
         | Species::Spider(_)
         | Species::CaveSpider(_)
         | Species::Enderman(_)
-        | Species::Witch(_) => monster_rule(world, type_id, pos, l),
+        | Species::Witch(_) => monster_rule(world, type_id, reason, pos, l),
         // ES: `Slime.checkSlimeSpawnRules`.
         Species::Slime(_) => super::kinds::slime::check_spawn_rules(world, reason, pos, l),
         Species::Generic => false,
@@ -89,7 +89,7 @@ pub fn check_type_rule(
         | Species::Chicken(_)
         | Species::Armadillo(_)
         | Species::Pig(_)
-        | Species::Sheep(_) => animal_rule(world, pos),
+        | Species::Sheep(_) => animal_rule(world, reason, pos),
         Species::Bat(_) => super::kinds::bat::check_spawn_rules(world, reason, pos, l),
         Species::GlowSquid(_) => glow_squid_rule(world, pos),
         Species::Squid(_) | Species::Cod(_) | Species::Salmon(_) | Species::Pufferfish(_) => {
@@ -114,7 +114,7 @@ pub fn check_mob_rule(
         | Species::Chicken(_)
         | Species::Armadillo(_)
         | Species::Pig(_)
-        | Species::Sheep(_) => animal_rule(world, mob.base.block_pos()),
+        | Species::Sheep(_) => animal_rule(world, reason, mob.base.block_pos()),
         Species::Generic => false,
         _ => {
             let _ = (reason, l);
@@ -182,15 +182,42 @@ pub fn top_position(
     BlockPos::new(x, chunk.min_y() + i32::try_from(stored).unwrap_or(0), z)
 }
 
+/// `EntitySpawnReason.isSpawner`: spawners skip the floor and sky checks.
+const fn is_spawner(reason: SpawnReason) -> bool {
+    matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner)
+}
+
+/// `EntitySpawnReason.ignoresLightRequirements`: only trial spawners ignore light.
+const fn ignores_light(reason: SpawnReason) -> bool {
+    matches!(reason, SpawnReason::TrialSpawner)
+}
+
 fn monster_rule(
     world: &dyn BlockWorld,
     type_id: i32,
+    reason: SpawnReason,
     pos: BlockPos,
     l: &mut dyn RandomSource,
 ) -> bool {
     if world.context_ref().environment.difficulty == 0 {
         return false;
     }
+    if !ignores_light(reason) && !dark_enough(world, pos, l) {
+        return false;
+    }
+    if is_spawner(reason) {
+        return true;
+    }
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    if !super::kinds::zombie::valid_spawn_floor(world.state(below)) {
+        return false;
+    }
+    crate::entity::types::type_name(type_id) != Some("minecraft:husk")
+        || light::sky_light(world, pos) >= 15
+}
+
+/// `Monster.isDarkEnoughToSpawn` (its `L` draws).
+fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
     let sky = light::sky_light(world, pos);
     if sky > l.next_int_bounded(32) {
         return false;
@@ -210,21 +237,13 @@ fn monster_rule(
         light::max_local_raw_brightness(world, pos)
     };
     let test = fixed_level.unwrap_or_else(|| l.next_int_bounded(8));
-    if brightness > test {
-        return false;
-    }
-    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    if !super::kinds::zombie::valid_spawn_floor(world.state(below)) {
-        return false;
-    }
-    crate::entity::types::type_name(type_id) != Some("minecraft:husk")
-        || light::sky_light(world, pos) >= 15
+    brightness <= test
 }
 
-fn animal_rule(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+fn animal_rule(world: &dyn BlockWorld, reason: SpawnReason, pos: BlockPos) -> bool {
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     crate::blocks::families::state::in_tag(below, "minecraft:animals_spawnable_on")
-        && light::max_local_raw_brightness(world, pos) > 8
+        && (ignores_light(reason) || light::max_local_raw_brightness(world, pos) > 8)
 }
 
 /// `WaterAnimal.checkSurfaceWaterAnimalSpawnRules`: from 13 below the sea level up to it,

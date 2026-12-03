@@ -550,6 +550,7 @@ fn player_snapshot(
                     )),
                 hands: [equipment[0].item(), equipment[1].item()],
                 head: equipment[5].item(),
+                uuid: player.uuid().as_u128(),
             }
         })
         .collect()
