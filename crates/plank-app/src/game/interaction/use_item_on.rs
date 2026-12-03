@@ -749,7 +749,10 @@ impl ServerState {
             BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
         };
         let moved_up = spawn_pos != pos && face == Face::Up;
-        if self.spawn_from_egg(type_id, spawn_pos, moved_up).is_none() {
+        if self
+            .spawn_from_egg(type_id, spawn_pos, true, moved_up)
+            .is_none()
+        {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);

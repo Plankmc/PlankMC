@@ -198,7 +198,10 @@ impl ServerState {
         if protected || !placer.may_build() {
             return InteractionResult::Fail;
         }
-        if self.spawn_from_egg(type_id, hit.pos, false).is_none() {
+        if self
+            .spawn_from_egg(type_id, hit.pos, false, false)
+            .is_none()
+        {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);

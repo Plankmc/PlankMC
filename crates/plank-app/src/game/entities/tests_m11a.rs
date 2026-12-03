@@ -183,7 +183,7 @@ fn spawn_egg_spawns_on_the_ground() {
         world.set_block_default(ground, 0, UpdateFlags::CLIENTS);
     }
     let id = state
-        .spawn_from_egg(type_of("minecraft:cow"), ground, true)
+        .spawn_from_egg(type_of("minecraft:cow"), ground, true, true)
         .expect("a cow");
     let entity = state.block_changes.context.entities.get(id).unwrap();
     assert!(

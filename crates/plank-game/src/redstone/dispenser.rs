@@ -683,11 +683,13 @@ fn execute(
             let spawned = match stack.get(ComponentType::ENTITY_DATA) {
                 Some(ComponentValue::EntityData(data)) => {
                     i32::try_from(data.kind.id()).ok().and_then(|kind| {
-                        spawn_egg(
+                        // `EntityType.spawn(.., DISPENSER, tryMoveDown, false)`.
+                        crate::entity::mob::spawn::spawn_from_egg(
                             world,
                             kind,
                             source.target(),
                             source.facing != Direction::Up,
+                            false,
                             crate::hooks::SpawnReason::DispenseEgg,
                         )
                     })
@@ -707,70 +709,6 @@ fn execute(
             (stack, primed)
         }
     }
-}
-
-/// `EntityType.spawn(level, stack, null, pos, reason, tryMoveDown, false)` of a spawn egg's
-/// type `kind`: the mob at the centre of `pos` (its constructor draws from `E`), moved down
-/// onto the collision boxes of `pos` under its box when `try_move_down` (`getYOffset`), a yaw
-/// from the level random, finalized for `reason`, added through the `entity.spawn` hook, then
-/// its ambient sound. Its id, `None` when nothing was added.
-pub fn spawn_egg(
-    world: &mut dyn BlockWorld,
-    kind: i32,
-    pos: BlockPos,
-    try_move_down: bool,
-    reason: crate::hooks::SpawnReason,
-) -> Option<i32> {
-    use crate::entity::EntityKind;
-    use crate::entity::mob::spawn;
-    let center = Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y),
-        f64::from(pos.z) + 0.5,
-    );
-    let mut entity = spawn::create(world, kind, center);
-    if !matches!(entity.kind, EntityKind::Mob(_)) {
-        return None;
-    }
-    let y_offset = if try_move_down {
-        egg_y_offset(world.as_dyn(), pos, f64::from(entity.base.width) / 2.0)
-    } else {
-        0.0
-    };
-    let at = Vec3::new(center.x, center.y + y_offset, center.z);
-    entity.base.pos = at;
-    entity.base.old_pos = at;
-    let yaw = world.context().random.next_float() * 360.0;
-    crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
-    spawn::finalize_spawn(
-        world,
-        &mut entity,
-        reason,
-        &mut spawn::SpawnGroupData::default(),
-    );
-    let id = spawn::add_mob(world, entity, reason)?;
-    spawn::play_ambient_sound(world, id);
-    Some(id)
-}
-
-/// `EntityType.getYOffset` without `movedUp`: with a box of half width `half` one block above
-/// `pos`, `1 +` its move down (at most 1) onto the collision boxes of `pos` under it.
-fn egg_y_offset(world: &dyn BlockWorld, pos: BlockPos, half: f64) -> f64 {
-    let (x, z) = (f64::from(pos.x) + 0.5, f64::from(pos.z) + 0.5);
-    let bottom = f64::from(pos.y) + 1.0;
-    let mut movement: f64 = -1.0;
-    let (bx, by, bz) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
-    for shape in crate::blocks::support::collision_shape(world.state(pos)) {
-        let overlaps = shape[0] + bx < x + half
-            && shape[3] + bx > x - half
-            && shape[2] + bz < z + half
-            && shape[5] + bz > z - half;
-        let top = shape[4] + by;
-        if overlaps && top <= bottom + 1.0E-7 {
-            movement = movement.max(top - bottom);
-        }
-    }
-    1.0 + movement
 }
 
 /// One of a plain item.

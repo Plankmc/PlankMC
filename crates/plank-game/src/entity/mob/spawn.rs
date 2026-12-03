@@ -1098,6 +1098,79 @@ fn take_jockey_riders(world: &mut dyn BlockWorld, vehicle: i32) -> Vec<Entity> {
     riders
 }
 
+/// `EntityType.spawn(level, stack, user, spawnPos, reason, tryMoveDown, movedUp)` of a spawn
+/// egg's type `type_id` (the egg used on a block or in water, a dispensed egg): the mob at the
+/// centre of `spawn_pos` (its constructor draws from `E`), moved down onto what it stands on
+/// when `try_move_down` ([`egg_y_offset`]), a yaw from the level random, finalized for
+/// `reason`, added through the `entity.spawn` hook, then its ambient sound. Its id, `None` when
+/// nothing was added (a type that is not a simulated mob, a cancelled spawn).
+pub fn spawn_from_egg(
+    world: &mut dyn BlockWorld,
+    type_id: i32,
+    spawn_pos: BlockPos,
+    try_move_down: bool,
+    moved_up: bool,
+    reason: SpawnReason,
+) -> Option<i32> {
+    let center = Vec3::new(
+        f64::from(spawn_pos.x) + 0.5,
+        f64::from(spawn_pos.y),
+        f64::from(spawn_pos.z) + 0.5,
+    );
+    let mut entity = create(world, type_id, center);
+    if !matches!(entity.kind, EntityKind::Mob(_)) {
+        return None;
+    }
+    let y_offset = if try_move_down {
+        egg_y_offset(
+            world.as_dyn(),
+            spawn_pos,
+            moved_up,
+            f64::from(entity.base.width) / 2.0,
+        )
+    } else {
+        0.0
+    };
+    let at = Vec3::new(center.x, center.y + y_offset, center.z);
+    entity.base.pos = at;
+    entity.base.old_pos = at;
+    let yaw = world.context().random.next_float() * 360.0;
+    crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
+    finalize_spawn(world, &mut entity, reason, &mut SpawnGroupData::default());
+    let id = add_mob(world, entity, reason)?;
+    play_ambient_sound(world, id);
+    Some(id)
+}
+
+/// `EntityType.getYOffset`: with a box of half width `half` one block above `spawn_pos`,
+/// `1 +` its move down (at most 1, or 2 when `moved_up`) onto the collision boxes of
+/// `spawn_pos` (and the block below it when `moved_up`) under it.
+pub fn egg_y_offset(world: &dyn BlockWorld, spawn_pos: BlockPos, moved_up: bool, half: f64) -> f64 {
+    let (x, z) = (f64::from(spawn_pos.x) + 0.5, f64::from(spawn_pos.z) + 0.5);
+    let bottom = f64::from(spawn_pos.y) + 1.0;
+    let mut movement: f64 = if moved_up { -2.0 } else { -1.0 };
+    let below = BlockPos::new(spawn_pos.x, spawn_pos.y - 1, spawn_pos.z);
+    let blocks: &[BlockPos] = if moved_up {
+        &[spawn_pos, below]
+    } else {
+        &[spawn_pos]
+    };
+    for &block in blocks {
+        let (bx, by, bz) = (f64::from(block.x), f64::from(block.y), f64::from(block.z));
+        for shape in crate::blocks::support::collision_shape(world.state(block)) {
+            let overlaps = shape[0] + bx < x + half
+                && shape[3] + bx > x - half
+                && shape[2] + bz < z + half
+                && shape[5] + bz > z - half;
+            let top = shape[4] + by;
+            if overlaps && top <= bottom + 1.0E-7 {
+                movement = movement.max(top - bottom);
+            }
+        }
+    }
+    1.0 + movement
+}
+
 /// What a mob needs once it is in the store (a spawned one through [`add_mob`], a loaded one
 /// from the application after `add_fresh_entity`): the skeleton's `reassessWeaponGoal`
 /// (through [`super::kinds::on_equip`] of the main hand), which `finalizeSpawn` and
