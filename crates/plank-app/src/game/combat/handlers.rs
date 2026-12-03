@@ -539,7 +539,17 @@ impl ServerState {
                 && let Some(mob_type) = mob_type
             {
                 let toggled = age_locked != self.age_locked(id);
-                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled, caught);
+                self.use_hand_on_mob(
+                    connection,
+                    place_hand,
+                    crate::game::interaction::HandOnMob {
+                        mob_type,
+                        before: &before,
+                        age_lock_toggled: toggled,
+                        caught,
+                        result,
+                    },
+                );
             } else if result == InteractionResult::Fail && caught.is_some() {
                 // Paper's refused `PlayerBucketEntityEvent`: the hand and the fish again.
                 self.refuse_bucket_entity(connection, place_hand, &before);

@@ -13,7 +13,8 @@ use super::{
     EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
     EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
     InteractEntity, Join, Observed, PickupItem, PreLogin, ProjectileLaunch, PufferFishStateChange,
-    Quit, Scope, ToggleAgeLock,
+    Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock, WitchPotion,
+    WitchThrowPotion,
 };
 use super::{
     EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
@@ -112,6 +113,19 @@ pub enum Call {
     BucketEntity(Scope, BucketEntity),
     /// `entity.puffer_fish_state_change`.
     PufferFishStateChange(Scope, PufferFishStateChange),
+    // M11b WPS.
+    /// `player.shear_entity`.
+    ShearEntity(Scope, ShearEntity),
+    /// `entity.sheep_dye_wool`.
+    SheepDyeWool(Scope, SheepDyeWool),
+    /// `entity.sheep_regrow_wool`.
+    SheepRegrowWool(Scope, SheepRegrowWool),
+    /// `entity.witch_ready_potion`.
+    WitchReadyPotion(Scope, WitchPotion),
+    /// `entity.witch_consume_potion`.
+    WitchConsumePotion(Scope, WitchPotion),
+    /// `entity.witch_throw_potion`.
+    WitchThrowPotion(Scope, WitchThrowPotion),
 }
 
 impl Call {
@@ -160,6 +174,12 @@ impl Call {
             Self::BatToggleSleep(..) => HookId::BatToggleSleep,
             Self::BucketEntity(..) => HookId::BucketEntity,
             Self::PufferFishStateChange(..) => HookId::PufferFishStateChange,
+            Self::ShearEntity(..) => HookId::ShearEntity,
+            Self::SheepDyeWool(..) => HookId::SheepDyeWool,
+            Self::SheepRegrowWool(..) => HookId::SheepRegrowWool,
+            Self::WitchReadyPotion(..) => HookId::WitchReadyPotion,
+            Self::WitchConsumePotion(..) => HookId::WitchConsumePotion,
+            Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
         }
     }
 }
@@ -193,10 +213,13 @@ pub enum Answer {
     // M11b ES and CS.
     /// `Modify` with a position (`entity.teleport`).
     Pos(plank_types::Vec3),
-    /// `Modify` with a flag (`entity.enderman_attack_player`, `entity.creeper_ignite`).
+    /// `Modify` with a flag (`entity.enderman_attack_player`, `entity.creeper_ignite`,
+    /// `entity.change_block`: whether the change happens).
     Bool(bool),
     /// `Modify` of an explosion's radius and fire flag (`entity.explosion_prime`).
     Explosion(f32, bool),
+    /// `Modify` with a dye id (`entity.sheep_dye_wool`).
+    Dye(u8),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -452,8 +475,14 @@ impl GameHooks for RecordingHooks {
         })
     }
 
-    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision {
-        self.record(Call::EntityChangeBlock(scope, *event), |_| None)
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision<bool> {
+        self.record(
+            Call::EntityChangeBlock(scope, *event),
+            |answer| match answer {
+                Answer::Bool(value) => Some(value),
+                _ => None,
+            },
+        )
     }
 
     fn enderman_escape(&self, scope: Scope, event: &EndermanEscape) -> Decision {
@@ -508,6 +537,33 @@ impl GameHooks for RecordingHooks {
 
     fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
         self.record(Call::PufferFishStateChange(scope, *event), |_| None)
+    }
+
+    fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
+        self.record(Call::ShearEntity(scope, *event), |_| None)
+    }
+
+    fn sheep_dye_wool(&self, scope: Scope, event: &SheepDyeWool) -> Decision<u8> {
+        self.record(Call::SheepDyeWool(scope, *event), |answer| match answer {
+            Answer::Dye(color) => Some(color),
+            _ => None,
+        })
+    }
+
+    fn sheep_regrow_wool(&self, scope: Scope, event: &SheepRegrowWool) -> Decision {
+        self.record(Call::SheepRegrowWool(scope, *event), |_| None)
+    }
+
+    fn witch_ready_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        self.record(Call::WitchReadyPotion(scope, *event), |_| None)
+    }
+
+    fn witch_consume_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        self.record(Call::WitchConsumePotion(scope, *event), |_| None)
+    }
+
+    fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
+        self.record(Call::WitchThrowPotion(scope, *event), |_| None)
     }
 }
 

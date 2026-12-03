@@ -255,6 +255,13 @@ fn port_hurt_with_projectile_knockback() {
     let living = players.living(alex).unwrap();
     assert!(living.alive && !living.creative && !living.spectator);
     assert_eq!(living.eyes.y, living.feet.y + 1.62);
+    // M11b: the health after the two hits and no effects (a witch reads both).
+    assert!(
+        living.health > 0.0 && living.health < 20.0,
+        "{}",
+        living.health
+    );
+    assert!(living.effects.is_empty());
 }
 
 #[test]

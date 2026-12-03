@@ -1324,15 +1324,18 @@ fn no_entity_in_block(cx: &MobCtx<'_>, pos: BlockPos) -> bool {
 fn change_block(cx: &mut MobCtx<'_>, pos: BlockPos, to: u16) -> bool {
     let hooks = cx.hooks();
     let scope = cx.world.context_ref().hook_scope();
+    // The enderman's goals already require `mob_griefing`: the event starts allowed.
     let event = EntityChangeBlock {
         entity: cx.id,
         pos,
         to,
+        cancelled: false,
     };
-    !matches!(
-        hooks.ask(|hooks| hooks.entity_change_block(scope, &event)),
-        Decision::Cancel
-    )
+    match hooks.ask(|hooks| hooks.entity_change_block(scope, &event)) {
+        Decision::Allow => true,
+        Decision::Cancel => false,
+        Decision::Modify(allowed) => allowed,
+    }
 }
 
 /// Whether the stored entity `id` rides another (`isPassenger`).

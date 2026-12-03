@@ -80,6 +80,8 @@ pub struct EntityFacts {
     pub equipment: Vec<(EquipmentSlot, ItemStack)>,
     /// Player facts, for a player.
     pub player: Option<PlayerFactsPart>,
+    /// A sheep's wool: its dye id and whether it is sheared (M11b WPS).
+    pub sheep: Option<(u8, bool)>,
 }
 
 impl EntityFacts {
@@ -107,6 +109,7 @@ impl EntityFacts {
             movement_block: BlockPos::new(0, 0, 0),
             equipment: Vec::new(),
             player: None,
+            sheep: None,
         }
     }
 
@@ -404,6 +407,16 @@ pub fn entity_matches(
     }
     if let Some(player) = &predicate.player
         && !entity.player.is_some_and(|p| player_matches(player, &p))
+    {
+        return false;
+    }
+    if let Some(color) = predicate.sheep_color
+        && entity.sheep.is_none_or(|(actual, _)| actual != color)
+    {
+        return false;
+    }
+    if let Some(sheared) = predicate.sheep_sheared
+        && entity.sheep.is_none_or(|(_, actual)| actual != sheared)
     {
         return false;
     }

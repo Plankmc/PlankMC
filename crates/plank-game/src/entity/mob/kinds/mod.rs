@@ -2,8 +2,8 @@
 //! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]; M11b CS:
 //! [`creeper`], [`spider`], [`cave_spider`]; ES: [`enderman`], [`slime`]; BJ: [`bat`]; FI:
 //! [`fish`], [`cod`], [`salmon`], [`pufferfish`], [`tropical_fish`]; AQ: [`squid`],
-//! [`glow_squid`]), with the generic `Mob` and `Animal` parts (the breeding core) around them.
-//! This file is SK's; the kind files are their owners'.
+//! [`glow_squid`]; WPS: [`witch`], [`pig`], [`sheep`]), with the generic `Mob` and `Animal` parts
+//! (the breeding core) around them. This file is SK's; the kind files are their owners'.
 
 pub mod armadillo;
 pub mod bat;
@@ -16,13 +16,16 @@ pub mod enderman;
 pub mod fish;
 pub mod glow_squid;
 pub mod husk;
+pub mod pig;
 pub mod pufferfish;
 pub mod salmon;
+pub mod sheep;
 pub mod skeleton;
 pub mod slime;
 pub mod spider;
 pub mod squid;
 pub mod tropical_fish;
+pub mod witch;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -38,6 +41,7 @@ use crate::entity::ai::control::MoveControl;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
+use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
@@ -128,7 +132,10 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Pufferfish => pufferfish::register_goals(ai),
         Which::TropicalFish => tropical_fish::register_goals(ai),
         Which::Squid | Which::GlowSquid => squid::register_goals(ai),
-        Which::Generic | Which::Witch | Which::Pig | Which::Sheep | Which::Bat => {}
+        Which::Witch => witch::register_goals(ai, type_id),
+        Which::Pig => pig::register_goals(ai, type_id),
+        Which::Sheep => sheep::register_goals(ai, type_id),
+        Which::Generic | Which::Bat => {}
     }
 }
 
@@ -147,6 +154,30 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
+    }
+}
+
+/// `ate()`: the sheep's wool regrowth (other mobs only raise a game event, not simulated).
+pub fn ate(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Sheep {
+        sheep::ate(cx);
+    }
+}
+
+/// `Animal.playEatingSound` after a feeding: the pig's eat sound (other animals have none).
+pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Pig {
+        pig::play_eating_sound(cx);
+    }
+}
+
+/// `getDamageAfterMagicAbsorb`'s species part, after the living reductions: the witch's
+/// resistance. `ctx` is the hurt entity's living context.
+pub fn damage_after_magic(ctx: &dyn LivingCtx, source: &DamageSource, damage: f32) -> f32 {
+    if ctx.entity_type() == "minecraft:witch" {
+        witch::after_magic(ctx.entity_id(), source, damage)
+    } else {
+        damage
     }
 }
 
@@ -223,6 +254,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish => {
             fish::bucket_pickup(cx, player, hand)
         }
+        Which::Pig => pig::interact(cx, player, hand),
+        Which::Sheep => sheep::interact(cx, player, hand),
         Which::Generic
         | Which::Zombie
         | Which::Husk
@@ -232,14 +265,17 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Enderman
         | Which::Slime
         | Which::Witch
-        | Which::Pig
-        | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
         | Which::Bat => InteractionResult::Pass,
     };
     if result == InteractionResult::Pass && which.is_animal() {
-        return breeding::interact(cx, player, hand);
+        let bred = breeding::interact(cx, player, hand);
+        // `interactOn` then tries the item on the mob: a dye on a sheep.
+        if bred == InteractionResult::Pass && which == Which::Sheep {
+            return sheep::dye(cx, player, hand);
+        }
+        return bred;
     }
     result
 }
@@ -263,12 +299,10 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Salmon => salmon::sounds(mob, type_id),
         Which::Pufferfish => pufferfish::sounds(mob, type_id),
         Which::TropicalFish => tropical_fish::sounds(mob, type_id),
-        Which::Generic
-        | Which::Witch
-        | Which::Pig
-        | Which::Sheep
-        | Which::Squid
-        | Which::GlowSquid => MobSoundSet::default(),
+        Which::Witch => witch::sounds(mob, type_id),
+        Which::Pig => pig::sounds(mob, type_id),
+        Which::Sheep => sheep::sounds(mob, type_id),
+        Which::Generic | Which::Squid | Which::GlowSquid => MobSoundSet::default(),
     }
 }
 
@@ -278,6 +312,8 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
         Some("minecraft:cow") => cow::is_food(item),
         Some("minecraft:chicken") => chicken::is_food(item),
         Some("minecraft:armadillo") => armadillo::is_food(item),
+        Some("minecraft:pig") => pig::is_food(item),
+        Some("minecraft:sheep") => sheep::is_food(item),
         _ => false,
     }
 }
@@ -299,7 +335,10 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
             super::drops::base_experience_reward(cx)
         }
         Which::Squid | Which::GlowSquid => squid::experience_reward(cx),
-        Which::Generic | Which::Witch | Which::Pig | Which::Sheep | Which::Bat => 0,
+        Which::Witch => witch::experience_reward(cx),
+        Which::Pig => pig::experience_reward(cx),
+        Which::Sheep => sheep::experience_reward(cx),
+        Which::Generic | Which::Bat => 0,
     }
 }
 
@@ -316,10 +355,15 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     }
 }
 
-/// `performRangedAttack(target, power)`: the skeleton's shot; other mobs do nothing.
+/// `performRangedAttack(target, power)`: the skeleton's shot, the witch's potion; other mobs
+/// do nothing.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
-    if Which::of(&cx.mob.mob().species) == Which::Skeleton {
-        skeleton::perform_ranged_attack(cx, target, power);
+    match Which::of(&cx.mob.mob().species) {
+        Which::Skeleton => skeleton::perform_ranged_attack(cx, target, power),
+        Which::Witch => {
+            let _ = witch::perform_ranged_attack(cx, target, power);
+        }
+        _ => {}
     }
 }
 
@@ -386,14 +430,15 @@ pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, i
     }
 }
 
-/// The species' part of `aiStep` before `LivingEntity.aiStep`: the enderman's, the fish's
-/// flop.
+/// The species' part of `aiStep` before `LivingEntity.aiStep`: the enderman's, the witch's
+/// drinking, particles and no-action time, the fish's flop.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     let species = &cx.mob().species;
-    if Which::of(species) == Which::Enderman {
-        enderman::before_ai_step(cx);
-    } else if fish::is_fish(species) {
-        fish::flop(cx);
+    match Which::of(species) {
+        Which::Enderman => enderman::before_ai_step(cx),
+        Which::Witch => witch::ai_step_pre(cx),
+        _ if fish::is_fish(species) => fish::flop(cx),
+        _ => {}
     }
 }
 

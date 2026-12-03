@@ -345,7 +345,7 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         .with("Entities", Tag::List(Vec::new()))
         .with("Paper.Extra", 1_i8);
     let stored = vec![
-        opaque("minecraft:pig", 1.0),
+        opaque("minecraft:goat", 1.0),
         stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
         opaque("minecraft:marker", 3.0),
     ];

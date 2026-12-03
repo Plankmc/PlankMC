@@ -82,6 +82,18 @@ planned.
 | `PlayerEggThrowEvent` | `player.egg_throw` | no | `HatchChange { hatching, count, entity_type }` | none | Wired | CC, the egg hit (`entity/projectile/throwable.rs`) |
 | `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Wired | MB, `remove_entity` for mobs |
 
+## M11b WPS: witch, pig and sheep
+
+| Paper event | Hook id | Cancel | Modify | Post-event | Status | Owner, point |
+|---|---|---|---|---|---|---|
+| `EntityChangeBlockEvent` (sheep grazing) | `entity.change_block` | yes; asked even with `mob_griefing` off, starting cancelled (`EntityChangeBlock::cancelled`) | `bool`: whether the block changes | none | Wired | WPS, `EatBlockGoal::tick` (`entity/ai/goal/eat_block.rs`); the sheep eats either way |
+| `PlayerShearEntityEvent` (sheep) | `player.shear_entity` | yes: the interaction passes, nothing sheared, shears undamaged | none (custom drops are a gap) | none | Wired | WPS, `kinds/sheep.rs` `interact`, after the drops are rolled |
+| `SheepDyeWoolEvent` | `entity.sheep_dye_wool` | yes: passes (the dye sound already played), the dye is kept | dye id | none | Wired | WPS, `kinds/sheep.rs` `dye` |
+| `SheepRegrowWoolEvent` | `entity.sheep_regrow_wool` | yes: `ate` does nothing (no regrowth, no lamb growth) | none | none | Wired | WPS, `kinds/sheep.rs` `ate` |
+| `WitchReadyPotionEvent` | `entity.witch_ready_potion` | yes: an empty hand is "drunk" for 0 ticks (sound and slowdown kept) | none (another potion is a gap) | none | Wired | WPS, `kinds/witch.rs` `start_drinking` |
+| `WitchConsumePotionEvent` | `entity.witch_consume_potion` | yes: no effect (the potion is gone) | none | none | Wired | WPS, `kinds/witch.rs` `finish_drinking` |
+| `WitchThrowPotionEvent` | `entity.witch_throw_potion` | yes: no potion, no throw sound | none | none | Wired | WPS, `kinds/witch.rs` `perform_ranged_attack`, before `projectile.launch` |
+
 Planned with their points written down (the hook lands with the next package that touches the
 mechanic): `entity.move` (the end of `aiStep`, LT's travel call; only with subscribers),
 `entity.potion_effect` (husk hunger at the `living/effects` add), `entity.knockback`

@@ -750,6 +750,8 @@ fn actually_hurt(
         damage = after_armor(state, ctx, source, entities, damage);
     }
     damage = after_magic(state, ctx, source, damage);
+    // The species' override of `getDamageAfterMagicAbsorb` (the witch's resistance, M11b).
+    damage = crate::entity::mob::kinds::damage_after_magic(&*ctx, source, damage);
     let reduced = damage;
     let left = (damage - state.absorption).max(0.0);
     state.set_absorption(state.absorption - (reduced - left));

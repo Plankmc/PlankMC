@@ -85,7 +85,8 @@ fn inhabited(state: &ServerState, pos: ChunkPos) -> i64 {
 /// M11b D8/D9: with a player at the spawn, the chunks whose centre is within the player's
 /// spawn radius (min(8, view distance 2) = 2 chunks: 32 blocks) age every tick while
 /// the entity-ticking chunk beyond does not; every generated chunk got its creature pass once,
-/// so cows and chickens stand on the grass inside their chunks, and the saves carry both.
+/// so the simulated plains creatures (cows, chickens, pigs, sheep) stand on the grass inside
+/// their chunks, and the saves carry both.
 /// (Natural spawning runs too: a slime may join in a slime chunk below y 40, so only the
 /// creature category is the pass's.)
 #[test]
@@ -117,7 +118,10 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
     for (type_id, pos) in &creatures {
         let name = plank_game::entity::types::type_name(*type_id).unwrap();
         assert!(
-            matches!(name, "minecraft:cow" | "minecraft:chicken"),
+            matches!(
+                name,
+                "minecraft:cow" | "minecraft:chicken" | "minecraft:pig" | "minecraft:sheep"
+            ),
             "{name}"
         );
         assert!((pos.y + 60.0).abs() < f64::EPSILON, "{name} at {pos:?}");

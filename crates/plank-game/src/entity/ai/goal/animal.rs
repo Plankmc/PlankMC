@@ -299,6 +299,8 @@ pub struct TemptGoal {
     pub speed: f64,
     /// The type whose `isFood` tempts.
     pub food_of: i32,
+    /// A single tempting item instead of the type's food (the pig's carrot on a stick).
+    pub item: Option<plank_items::ItemId>,
     /// `canScare`.
     pub can_scare: bool,
     /// `stopDistance` (2.5).
@@ -330,6 +332,7 @@ impl TemptGoal {
         Self {
             speed,
             food_of,
+            item: None,
             can_scare,
             stop_distance: 2.5,
             player: None,
@@ -337,6 +340,14 @@ impl TemptGoal {
             player_pos: Vec3::ZERO,
             player_rot: (0.0, 0.0),
             running: false,
+        }
+    }
+
+    /// `new TemptGoal(mob, speed, i -> i.is(item), canScare)`: tempted by one item.
+    pub fn for_item(speed: f64, item: plank_items::ItemId, can_scare: bool) -> Self {
+        Self {
+            item: Some(item),
+            ..Self::new(speed, -1, can_scare)
         }
     }
 
@@ -351,10 +362,10 @@ impl TemptGoal {
     }
 
     fn should_follow(&self, facts: &LivingFacts) -> bool {
-        facts
-            .hands
-            .iter()
-            .any(|item| crate::entity::mob::kinds::is_food(self.food_of, *item))
+        facts.hands.iter().any(|item| match self.item {
+            Some(tempting) => *item == tempting,
+            None => crate::entity::mob::kinds::is_food(self.food_of, *item),
+        })
     }
 
     /// `canUse`: the calm-down counts down first; else the nearest player within the tempt

@@ -440,6 +440,9 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 // M11a: a mob's baby flag and equipment (Smite and Bane match its type, loot
                 // conditions its fire, hands and age).
                 facts.baby = mob.is_baby();
+                if let crate::entity::mob::species::Species::Sheep(sheep) = &mob.species {
+                    facts.sheep = Some((sheep.color, sheep.sheared));
+                }
                 facts.equipment = super::EQUIPMENT_ORDER
                     .iter()
                     .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))

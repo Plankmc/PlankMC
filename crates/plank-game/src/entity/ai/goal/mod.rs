@@ -7,8 +7,11 @@ pub mod animal;
 pub mod block;
 pub mod combat;
 pub mod door;
+pub mod eat_block;
 pub mod look;
 pub mod movement;
+pub mod raider;
+pub mod ranged;
 pub mod selector;
 pub mod target;
 
@@ -81,6 +84,14 @@ pub enum GoalKind {
     Fish(crate::entity::mob::kinds::fish::FishGoal),
     /// The squid's `SquidRandomMovementGoal` and `SquidFleeGoal` (M11b AQ).
     Squid(crate::entity::mob::kinds::squid::SquidGoal),
+    /// `RangedAttackGoal`.
+    RangedAttack(ranged::RangedAttackGoal),
+    /// `EatBlockGoal`.
+    EatBlock(eat_block::EatBlockGoal),
+    /// `NearestHealableRaiderTargetGoal`.
+    HealableRaiderTarget(raider::NearestHealableRaiderTargetGoal),
+    /// `NearestAttackableWitchTargetGoal`.
+    WitchAttackTarget(raider::NearestAttackableWitchTargetGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -115,6 +126,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.flags(),
             Self::Fish(goal) => goal.flags(),
             Self::Squid(goal) => goal.flags(),
+            Self::RangedAttack(goal) => goal.flags(),
+            Self::EatBlock(goal) => goal.flags(),
+            Self::HealableRaiderTarget(goal) => goal.flags(),
+            Self::WitchAttackTarget(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -148,6 +163,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.java_name(),
             Self::Fish(goal) => goal.java_name(),
             Self::Squid(goal) => goal.java_name(),
+            Self::RangedAttack(goal) => goal.java_name(),
+            Self::EatBlock(goal) => goal.java_name(),
+            Self::HealableRaiderTarget(goal) => goal.java_name(),
+            Self::WitchAttackTarget(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -181,6 +200,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.can_use(cx),
             Self::Fish(goal) => goal.can_use(cx),
             Self::Squid(goal) => goal.can_use(cx),
+            Self::RangedAttack(goal) => goal.can_use(cx),
+            Self::EatBlock(goal) => goal.can_use(cx),
+            Self::HealableRaiderTarget(goal) => goal.can_use(cx),
+            Self::WitchAttackTarget(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -214,6 +237,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.can_continue(cx),
             Self::Fish(goal) => goal.can_continue(cx),
             Self::Squid(goal) => goal.can_continue(cx),
+            Self::RangedAttack(goal) => goal.can_continue(cx),
+            Self::EatBlock(goal) => goal.can_continue(cx),
+            Self::HealableRaiderTarget(goal) => goal.can_continue(cx),
+            Self::WitchAttackTarget(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -247,6 +274,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.is_interruptable(),
             Self::Fish(goal) => goal.is_interruptable(),
             Self::Squid(goal) => goal.is_interruptable(),
+            Self::RangedAttack(goal) => goal.is_interruptable(),
+            Self::EatBlock(goal) => goal.is_interruptable(),
+            Self::HealableRaiderTarget(goal) => goal.is_interruptable(),
+            Self::WitchAttackTarget(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -280,6 +311,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.start(cx),
             Self::Fish(goal) => goal.start(cx),
             Self::Squid(goal) => goal.start(cx),
+            Self::RangedAttack(goal) => goal.start(cx),
+            Self::EatBlock(goal) => goal.start(cx),
+            Self::HealableRaiderTarget(goal) => goal.start(cx),
+            Self::WitchAttackTarget(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -313,6 +348,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.stop(cx),
             Self::Fish(goal) => goal.stop(cx),
             Self::Squid(goal) => goal.stop(cx),
+            Self::RangedAttack(goal) => goal.stop(cx),
+            Self::EatBlock(goal) => goal.stop(cx),
+            Self::HealableRaiderTarget(goal) => goal.stop(cx),
+            Self::WitchAttackTarget(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -346,6 +385,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.tick(cx),
             Self::Fish(goal) => goal.tick(cx),
             Self::Squid(goal) => goal.tick(cx),
+            Self::RangedAttack(goal) => goal.tick(cx),
+            Self::EatBlock(goal) => goal.tick(cx),
+            Self::HealableRaiderTarget(goal) => goal.tick(cx),
+            Self::WitchAttackTarget(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -379,6 +422,10 @@ impl GoalKind {
             Self::Swell(goal) => goal.requires_update_every_tick(),
             Self::Fish(goal) => goal.requires_update_every_tick(),
             Self::Squid(goal) => goal.requires_update_every_tick(),
+            Self::RangedAttack(goal) => goal.requires_update_every_tick(),
+            Self::EatBlock(goal) => goal.requires_update_every_tick(),
+            Self::HealableRaiderTarget(goal) => goal.requires_update_every_tick(),
+            Self::WitchAttackTarget(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

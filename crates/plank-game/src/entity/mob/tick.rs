@@ -16,7 +16,8 @@
 //!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
 //!    then `LivingEntity.tick`'s item use update
 //!    ([`crate::inventory::use_state::updating_using_item`]: a bow's draw counts down);
-//! 2. `aiStep`: the jump delay, the small-motion cut, the input decay; `serverAiStep` when
+//! 2. `aiStep`: the species' early part ([`super::kinds::pre_ai_step`]: the witch's drinking),
+//!    the jump delay, the small-motion cut, the input decay; `serverAiStep` when
 //!    alive and not `NoAI` ([`server_ai_step`]); the jump (with Paper's `entity.jump` hook);
 //!    the travel through TR's [`crate::living::travel::travel_stored`] (not for `NoAI`) with
 //!    its landing's fall damage; the block effects; freezing; pushing
@@ -563,7 +564,7 @@ fn ai_step(
     fluids: FluidHeights,
 ) {
     // The species' part before `LivingEntity.aiStep` (ES: the enderman's jump reset and
-    // persistent anger; FI: `AbstractFish.aiStep`'s flop).
+    // persistent anger; WPS: the witch's drinking; FI: `AbstractFish.aiStep`'s flop).
     if mob_of(world.as_dyn(), id).is_some() {
         super::kinds::pre_ai_step(&mut MobCtx {
             world: &mut *world,

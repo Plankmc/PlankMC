@@ -26,6 +26,10 @@
 //! transform, combust, mob drops and pickups, door breaking, turtle-egg trampling, bow shots,
 //! projectile launches, pathfinding, jumps, player-entity interaction, milking and egg
 //! hatching, with their post-events. Each owner package wires its rows.
+//!
+//! M11b WPS adds the witch's potion hooks (ready, consume, throw), a mob's block change
+//! (`EntityChangeBlockEvent`, a sheep's grazing, an enderman's pick-up and placement),
+//! shearing, and the sheep's dye and regrowth.
 
 pub mod recording;
 
@@ -200,6 +204,19 @@ pub enum HookId {
     BucketEntity,
     /// `entity.puffer_fish_state_change`: `PufferFishStateChangeEvent`.
     PufferFishStateChange,
+    // M11b WPS.
+    /// `player.shear_entity`: `PlayerShearEntityEvent`.
+    ShearEntity,
+    /// `entity.sheep_dye_wool`: `SheepDyeWoolEvent`.
+    SheepDyeWool,
+    /// `entity.sheep_regrow_wool`: `SheepRegrowWoolEvent`.
+    SheepRegrowWool,
+    /// `entity.witch_ready_potion`: `WitchReadyPotionEvent`.
+    WitchReadyPotion,
+    /// `entity.witch_consume_potion`: `WitchConsumePotionEvent`.
+    WitchConsumePotion,
+    /// `entity.witch_throw_potion`: `WitchThrowPotionEvent`.
+    WitchThrowPotion,
 }
 
 impl HookId {
@@ -249,6 +266,12 @@ impl HookId {
             Self::BatToggleSleep => "entity.bat_toggle_sleep",
             Self::BucketEntity => "player.bucket_entity",
             Self::PufferFishStateChange => "entity.puffer_fish_state_change",
+            Self::ShearEntity => "player.shear_entity",
+            Self::SheepDyeWool => "entity.sheep_dye_wool",
+            Self::SheepRegrowWool => "entity.sheep_regrow_wool",
+            Self::WitchReadyPotion => "entity.witch_ready_potion",
+            Self::WitchConsumePotion => "entity.witch_consume_potion",
+            Self::WitchThrowPotion => "entity.witch_throw_potion",
         }
     }
 }
@@ -722,15 +745,19 @@ pub struct EntityTeleport {
     pub to: Vec3,
 }
 
-/// `entity.change_block`: a mob is about to change a block.
+/// `entity.change_block`: a mob is about to change a block (a sheep eating grass, an enderman's
+/// pick-up and placement). Paper
+/// calls it even when the rule forbids the change, as an event that starts cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityChangeBlock {
     /// The mob.
     pub entity: i32,
     /// The block.
     pub pos: BlockPos,
-    /// The state it gets.
+    /// The state it becomes.
     pub to: u16,
+    /// Whether the event starts cancelled (`mob_griefing` off).
+    pub cancelled: bool,
 }
 
 /// Why an enderman escapes (Paper's `EndermanEscapeEvent.Reason`).
@@ -920,6 +947,60 @@ pub struct PufferFishStateChange {
     pub entity: i32,
     /// The new puff state (0 small, 1 mid, 2 full).
     pub new_state: i32,
+}
+
+/// `player.shear_entity`: a player is about to shear a mob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShearEntity {
+    /// The player.
+    pub player: PlayerRef,
+    /// The mob.
+    pub entity: i32,
+    /// The shears.
+    pub item: ItemRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `entity.sheep_dye_wool`: a player is about to dye a sheep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheepDyeWool {
+    /// The sheep.
+    pub entity: i32,
+    /// The player.
+    pub player: Option<PlayerRef>,
+    /// The new dye id (0 white to 15 black).
+    pub color: u8,
+}
+
+/// `entity.sheep_regrow_wool`: a sheep that ate is about to regrow its wool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheepRegrowWool {
+    /// The sheep.
+    pub entity: i32,
+}
+
+/// `entity.witch_ready_potion`, `entity.witch_consume_potion`: a witch is about to start or
+/// finish drinking a potion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WitchPotion {
+    /// The witch.
+    pub entity: i32,
+    /// The potion item.
+    pub item: ItemRef,
+    /// The base potion, e.g. `minecraft:healing`.
+    pub potion: Option<&'static str>,
+}
+
+/// `entity.witch_throw_potion`: a witch is about to throw a splash potion at its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WitchThrowPotion {
+    /// The witch.
+    pub entity: i32,
+    /// The target.
+    pub target: EntityRef,
+    /// The base potion of the splash potion.
+    pub potion: &'static str,
 }
 
 /// What a `player.egg_throw` hook may change.
@@ -1362,9 +1443,11 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
         Decision::Allow
     }
 
-    /// `entity.change_block` (cancellable): [`Decision::Cancel`] leaves the block as it is.
-    /// [`Decision::Modify`] is ignored.
-    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision {
+    /// `entity.change_block` (cancellable, may start cancelled): [`Decision::Allow`] keeps
+    /// the starting state ([`EntityChangeBlock::cancelled`]), [`Decision::Cancel`] stops the
+    /// change and [`Decision::Modify`] sets whether it happens (`setCancelled(!value)`). A
+    /// cancelled change still counts as eaten for a sheep.
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision<bool> {
         let _ = (scope, event);
         Decision::Allow
     }
@@ -1422,6 +1505,51 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// and holds the inflate counter or deflate timer for the tick. [`Decision::Modify`] is
     /// ignored.
     fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b WPS: the witch and the sheep.
+
+    /// `player.shear_entity` (cancellable): [`Decision::Cancel`] leaves the mob unsheared, the
+    /// shears undamaged and the interaction passing. Changing the drops is not supported.
+    fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.sheep_dye_wool` (cancellable): [`Decision::Cancel`] keeps the colour and the
+    /// dye (the dye sound already played); [`Decision::Modify`] sets another dye id.
+    fn sheep_dye_wool(&self, scope: Scope, event: &SheepDyeWool) -> Decision<u8> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.sheep_regrow_wool` (cancellable): [`Decision::Cancel`] skips the whole of
+    /// `ate` (the wool stays sheared and a lamb does not grow).
+    fn sheep_regrow_wool(&self, scope: Scope, event: &SheepRegrowWool) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_ready_potion` (cancellable): [`Decision::Cancel`] puts an empty hand in
+    /// place of the potion (the witch still "drinks" for 0 ticks, with its sound and slowdown,
+    /// as Paper's empty stack does). Changing the potion is not supported.
+    fn witch_ready_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_consume_potion` (cancellable): [`Decision::Cancel`] drinks no effect (the
+    /// potion is still gone). Changing the potion is not supported.
+    fn witch_consume_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_throw_potion` (cancellable): [`Decision::Cancel`] throws nothing and plays
+    /// no sound. Changing the potion is not supported.
+    fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

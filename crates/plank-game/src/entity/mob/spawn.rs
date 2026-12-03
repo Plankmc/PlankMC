@@ -12,10 +12,13 @@
 //! **`finalizeSpawn`** ([`finalize_spawn`], research M2.2 and M3): from the level random `L`
 //! except the zombie's `handleAttributes`, which uses `E`:
 //!
-//! * cow and chicken: the variant (`nextInt` over the entries of the highest priority whose
-//!   condition holds at the block: cold and warm need the biome tags
+//! * cow, chicken and pig: the variant (`nextInt` over the entries of the highest priority
+//!   whose condition holds at the block: cold and warm need the biome tags
 //!   `#spawns_cold_variant_farm_animals` and `#spawns_warm_variant_farm_animals`), then the
-//!   sound variant (`nextInt(2)`);
+//!   sound variant (`nextInt` over the sound variants: 2, the pig's 3);
+//! * sheep: the wool colour ([`super::kinds::sheep::random_color`]) before the ageable part;
+//! * witch: `CanJoinRaid` (not for a natural spawn), then `PatrollingMonster`'s leader roll
+//!   (`nextFloat() < 0.06`; a witch never leads), then the mob part;
 //! * `AgeableMob`: a group (baby chance 0.05) whose first member never rolls the baby;
 //! * `Mob`: the follow range's `random_spawn_bonus` (`triangle(0, 0.11485)`), then
 //!   `LeftHanded` (`nextFloat < 0.05`);
@@ -58,7 +61,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::species::{
     CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, GlowSquidData,
-    Species,
+    PIG_SOUND_VARIANTS, PIG_VARIANTS, Species,
 };
 use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
@@ -254,6 +257,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::GlowSquid(glow) => {
             super::kinds::glow_squid::sync_dark_ticks(type_id, glow.dark_ticks, data);
         }
+        Species::Witch(witch) => super::kinds::witch::sync_drinking(type_id, witch, data),
+        Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
+        Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
         // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
         species => super::kinds::fish::sync_data(type_id, species, data),
     }
@@ -324,9 +330,18 @@ fn finalize_inner<'r>(
     };
     fin.hard = fin.world.context_ref().environment.difficulty == 3;
     match &fin.mob.species {
-        Species::Cow(_) | Species::Chicken(_) => {
+        Species::Cow(_) | Species::Chicken(_) | Species::Pig(_) => {
             fin.variants(block);
             fin.ageable(group);
+            fin.mob_part();
+        }
+        Species::Sheep(_) => {
+            fin.sheep_color(block);
+            fin.ageable(group);
+            fin.mob_part();
+        }
+        Species::Witch(_) => {
+            fin.witch();
             fin.mob_part();
         }
         Species::Armadillo(_) => {
@@ -339,37 +354,16 @@ fn finalize_inner<'r>(
             fin.husk(group, block);
         }
         Species::Skeleton(_) => fin.skeleton(),
-        // ES: `Slime.finalizeSpawn`: a group that never spawns babies, then `Mob`'s part, then
-        // the spawn size from `L`.
-        Species::Slime(_) => {
-            group.ageable.get_or_insert(AgeableGroup {
-                should_spawn_baby: false,
-                ..AgeableGroup::default()
-            });
-            fin.ageable(group);
-            fin.mob_part();
-            let difficulty = fin.difficulty;
-            let (level, mob) = fin.level_and_mob();
-            super::kinds::slime::set_spawn_size(level, mob, difficulty);
-        }
+        Species::Slime(_) => fin.slime(group),
         Species::Spider(_) => fin.spider(group, pos, yaw),
         // `CaveSpider.finalizeSpawn` returns the group without `Mob`'s part: no draws.
         Species::CaveSpider(_) => {}
         // FI: the salmon's size from `E` first; the schools and the tropical variant after.
-        Species::Salmon(_) => {
-            let size = super::kinds::salmon::draw_size(fin.e());
-            if let Species::Salmon(salmon) = &mut fin.mob.species {
-                salmon.size = size;
-            }
-            fin.mob_part();
-        }
+        Species::Salmon(_) => fin.salmon(),
         Species::Cod(_) | Species::Pufferfish(_) | Species::TropicalFish(_) => fin.mob_part(),
         Species::Generic
         | Species::Creeper(_)
         | Species::Enderman(_)
-        | Species::Witch(_)
-        | Species::Pig(_)
-        | Species::Sheep(_)
         | Species::Squid(_)
         | Species::GlowSquid(_)
         | Species::Bat(_) => {
@@ -464,6 +458,29 @@ impl Finalize<'_, '_> {
         }
     }
 
+    /// ES: `Slime.finalizeSpawn`: a group that never spawns babies, then `Mob`'s part, then the
+    /// spawn size from `L`.
+    fn slime(&mut self, group: &mut SpawnGroupData) {
+        group.ageable.get_or_insert(AgeableGroup {
+            should_spawn_baby: false,
+            ..AgeableGroup::default()
+        });
+        self.ageable(group);
+        self.mob_part();
+        let difficulty = self.difficulty;
+        let (level, mob) = self.level_and_mob();
+        super::kinds::slime::set_spawn_size(level, mob, difficulty);
+    }
+
+    /// FI: `Salmon.finalizeSpawn`: the size from `E`, then `Mob`'s part.
+    fn salmon(&mut self) {
+        let size = super::kinds::salmon::draw_size(self.e());
+        if let Species::Salmon(salmon) = &mut self.mob.species {
+            salmon.size = size;
+        }
+        self.mob_part();
+    }
+
     /// The level random ([`Self::l`]) and the mob, borrowed together.
     fn level_and_mob(&mut self) -> (&mut dyn RandomSource, &mut Mob) {
         let random: &mut dyn RandomSource = match &mut self.level {
@@ -505,17 +522,45 @@ impl Finalize<'_, '_> {
         }
     }
 
-    /// The cow's or chicken's variant and sound variant.
-    fn variants(&mut self, block: BlockPos) {
+    /// Whether the biome at `block` spawns the warm and the cold farm animal variants.
+    fn farm_climate(&self, block: BlockPos) -> (bool, bool) {
         let biome = crate::environment::biome_zoom::biome_at(&*self.world, block);
         let in_tag = |tag: &str| {
             plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
                 .is_some_and(|t| t.contains(biome))
         };
-        let warm = in_tag("minecraft:spawns_warm_variant_farm_animals");
-        let cold = in_tag("minecraft:spawns_cold_variant_farm_animals");
+        (
+            in_tag("minecraft:spawns_warm_variant_farm_animals"),
+            in_tag("minecraft:spawns_cold_variant_farm_animals"),
+        )
+    }
+
+    /// `Sheep.finalizeSpawn`'s colour (before the ageable part).
+    fn sheep_color(&mut self, block: BlockPos) {
+        let (warm, cold) = self.farm_climate(block);
+        let color = super::kinds::sheep::random_color(warm, cold, self.l());
+        if let Species::Sheep(sheep) = &mut self.mob.species {
+            sheep.color = color;
+        }
+    }
+
+    /// `Raider.finalizeSpawn` (`CanJoinRaid` unless natural) then `PatrollingMonster`'s
+    /// leader roll (no patrol, event or structure reason exists in Plank, so it always draws;
+    /// a witch cannot lead).
+    fn witch(&mut self) {
+        let natural = self.reason == SpawnReason::Natural;
+        if let Species::Witch(witch) = &mut self.mob.species {
+            witch.raider.can_join_raid = !natural;
+        }
+        let _leader_roll = self.l().next_float() < 0.06;
+    }
+
+    /// The cow's, chicken's or pig's variant and sound variant.
+    fn variants(&mut self, block: BlockPos) {
+        let (warm, cold) = self.farm_climate(block);
         let (variants, sounds): (&[&'static str], &[&'static str]) = match &self.mob.species {
             Species::Cow(_) => (COW_VARIANTS, COW_SOUND_VARIANTS),
+            Species::Pig(_) => (PIG_VARIANTS, PIG_SOUND_VARIANTS),
             _ => (CHICKEN_VARIANTS, CHICKEN_SOUND_VARIANTS),
         };
         let variant = pick_variant(variants, warm, cold, self.l());
@@ -529,6 +574,10 @@ impl Finalize<'_, '_> {
             Species::Chicken(chicken) => {
                 chicken.variant = variant;
                 chicken.sound_variant = sound;
+            }
+            Species::Pig(pig) => {
+                pig.variant = variant;
+                pig.sound_variant = sound;
             }
             _ => {}
         }

@@ -594,6 +594,8 @@ impl PlayerPort for MemoryPlayers {
             motion: player.motion,
             yaw: player.yaw,
             pitch: player.pitch,
+            health: player.state.health,
+            effects: player.state.effects.active.keys().copied().collect(),
         })
     }
 
