@@ -466,6 +466,7 @@ pub(crate) fn path_mob(facts: &MobFacts, pos: Vec3) -> PathMob {
             max_health: 20.0,
             has_target: false,
             difficulty: 2,
+            creeper: false,
         },
         sea_level: 63,
     }

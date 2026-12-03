@@ -173,6 +173,11 @@ pub enum HookId {
     BucketFill,
     /// `player.egg_throw`: `PlayerEggThrowEvent`.
     EggThrow,
+    // M11b (CS).
+    /// `entity.explosion_prime`: `ExplosionPrimeEvent` (a creeper about to explode).
+    ExplosionPrime,
+    /// `entity.creeper_ignite`: Paper's `CreeperIgniteEvent`.
+    CreeperIgnite,
 }
 
 impl HookId {
@@ -211,6 +216,8 @@ impl HookId {
             Self::InteractEntity => "player.interact_entity",
             Self::BucketFill => "player.bucket_fill",
             Self::EggThrow => "player.egg_throw",
+            Self::ExplosionPrime => "entity.explosion_prime",
+            Self::CreeperIgnite => "entity.creeper_ignite",
         }
     }
 }
@@ -601,6 +608,27 @@ pub struct EntityCombust {
     pub combuster: Option<EntityRef>,
     /// The fire duration in seconds.
     pub seconds: f32,
+}
+
+/// `entity.explosion_prime`: an entity is about to explode (a creeper whose fuse ran out).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExplosionPrime {
+    /// The exploding entity.
+    pub entity: i32,
+    /// The explosion radius.
+    pub radius: f32,
+    /// Whether the explosion sets fires.
+    pub fire: bool,
+}
+
+/// `entity.creeper_ignite`: a creeper's ignited flag is about to change (flint and steel,
+/// fire charges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreeperIgnite {
+    /// The creeper.
+    pub entity: i32,
+    /// The new value of the flag.
+    pub ignited: bool,
 }
 
 /// `entity.drop_item`: a mob drops an item (an egg, a scute, a swapped-out pickup); the item
@@ -1071,6 +1099,21 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.combust` (cancellable): [`Decision::Cancel`] sets no fire;
     /// [`Decision::Modify`] changes the seconds.
     fn entity_combust(&self, scope: Scope, event: &EntityCombust) -> Decision<f32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.explosion_prime` (cancellable): [`Decision::Cancel`] keeps the entity (a
+    /// creeper's fuse restarts and it is no longer ignited); [`Decision::Modify`] changes the
+    /// radius and the fire flag.
+    fn explosion_prime(&self, scope: Scope, event: &ExplosionPrime) -> Decision<(f32, bool)> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.creeper_ignite` (cancellable): [`Decision::Cancel`] leaves the flag;
+    /// [`Decision::Modify`] sets the given value instead.
+    fn creeper_ignite(&self, scope: Scope, event: &CreeperIgnite) -> Decision<bool> {
         let _ = (scope, event);
         Decision::Allow
     }

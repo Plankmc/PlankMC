@@ -438,9 +438,9 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
     let _ = Spawner::default();
     let _ = TrialSpawner::default();
     let _ = (
-        CreeperData,
-        SpiderData,
-        CaveSpiderData,
+        CreeperData::default(),
+        SpiderData::default(),
+        CaveSpiderData::default(),
         EndermanData,
         SlimeData,
         WitchData,
@@ -486,9 +486,12 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         ("cow", Species::Cow(CowData::default())),
         ("chicken", Species::Chicken(ChickenData::default())),
         ("armadillo", Species::Armadillo(ArmadilloData::default())),
-        ("creeper", Species::Creeper(CreeperData)),
-        ("spider", Species::Spider(SpiderData)),
-        ("cave_spider", Species::CaveSpider(CaveSpiderData)),
+        ("creeper", Species::Creeper(CreeperData::default())),
+        ("spider", Species::Spider(SpiderData::default())),
+        (
+            "cave_spider",
+            Species::CaveSpider(CaveSpiderData::default()),
+        ),
         ("enderman", Species::Enderman(EndermanData)),
         ("slime", Species::Slime(SlimeData)),
         ("witch", Species::Witch(WitchData)),

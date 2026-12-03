@@ -1,13 +1,17 @@
 //! Species wiring (M11a design §3.6): dispatches each species hook to its kind file (ZS:
-//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]), with the
+//! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]; M11b CS:
+//! [`creeper`], [`spider`], [`cave_spider`]), with the
 //! generic `Mob` and `Animal` parts (the breeding core) around them. This file is SK's; the
 //! kind files are their owners'.
 
 pub mod armadillo;
+pub mod cave_spider;
 pub mod chicken;
 pub mod cow;
+pub mod creeper;
 pub mod husk;
 pub mod skeleton;
+pub mod spider;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -100,10 +104,10 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Creeper => creeper::register_goals(ai, type_id),
+        Which::Spider => spider::register_goals(ai, type_id),
+        Which::CaveSpider => cave_spider::register_goals(ai, type_id),
         Which::Generic
-        | Which::Creeper
-        | Which::Spider
-        | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
         | Which::Witch
@@ -196,11 +200,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Cow => cow::interact(cx, player, hand),
         Which::Chicken => chicken::interact(cx, player, hand),
         Which::Armadillo => armadillo::interact(cx, player, hand),
+        Which::Creeper => creeper::interact(cx, player, hand),
         Which::Generic
         | Which::Zombie
         | Which::Husk
         | Which::Skeleton
-        | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
         | Which::Enderman
@@ -231,10 +235,10 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Creeper => creeper::sounds(mob, type_id),
+        Which::Spider => spider::sounds(mob, type_id),
+        Which::CaveSpider => cave_spider::sounds(mob, type_id),
         Which::Generic
-        | Which::Creeper
-        | Which::Spider
-        | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
         | Which::Witch
@@ -269,10 +273,10 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Creeper => creeper::experience_reward(cx),
+        Which::Spider => spider::experience_reward(cx),
+        Which::CaveSpider => cave_spider::experience_reward(cx),
         Which::Generic
-        | Which::Creeper
-        | Which::Spider
-        | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
         | Which::Witch
@@ -305,5 +309,37 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
     if Which::of(&cx.mob.mob().species) == Which::Skeleton {
         skeleton::perform_ranged_attack(cx, target, power);
+    }
+}
+
+/// The species part of `tick` before the living tick (`Creeper.tick`'s swell and explosion):
+/// `true` when the mob left the level (the rest of its tick is skipped).
+pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
+    match stored_which(cx) {
+        Some(Which::Creeper) => creeper::tick(cx),
+        _ => false,
+    }
+}
+
+/// The species of the mob in `cx`, `None` once it left the store.
+fn stored_which(cx: &MobCtx<'_>) -> Option<Which> {
+    match &cx.entity()?.kind {
+        crate::entity::EntityKind::Mob(mob) => Some(Which::of(&mob.species)),
+        _ => None,
+    }
+}
+
+/// The species part of `tick` after the living tick (`Spider.tick`'s climbing flag).
+pub fn post_tick(cx: &mut MobCtx<'_>) {
+    if matches!(stored_which(cx), Some(Which::Spider | Which::CaveSpider)) {
+        spider::tick(cx.world, cx.id);
+    }
+}
+
+/// The species part of `causeFallDamage` after the living fall damage of a landing from
+/// `distance` (the creeper's fuse).
+pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
+    if stored_which(cx) == Some(Which::Creeper) {
+        creeper::on_fall(cx, distance);
     }
 }

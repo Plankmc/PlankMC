@@ -562,6 +562,10 @@ impl PathNavigation {
                 max_health: mob.attribute(MAX_HEALTH) as f32,
                 has_target: record.mob.target.is_some(),
                 difficulty: environment.difficulty,
+                creeper: matches!(
+                    record.species,
+                    crate::entity::mob::species::Species::Creeper(_)
+                ),
             },
             sea_level: environment.sea_level,
         }

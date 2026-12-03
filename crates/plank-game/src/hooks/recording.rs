@@ -7,12 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
-    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
-    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
-    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
-    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
-    ProjectileLaunch, Quit, Scope, ToggleAgeLock,
+    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, CreeperIgnite, Damage, Death,
+    DeathChange, Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed,
+    EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump,
+    EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform,
+    ExplosionPrime, GameHooks, HatchChange, HookId, Interact, InteractEntity, Join, Observed,
+    PickupItem, PreLogin, ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
 use crate::entity::EntityRef;
 
@@ -82,6 +82,10 @@ pub enum Call {
     BucketFill(Scope, BucketFill),
     /// `player.egg_throw`.
     EggThrow(Scope, EggThrow),
+    /// `entity.explosion_prime`.
+    ExplosionPrime(Scope, ExplosionPrime),
+    /// `entity.creeper_ignite`.
+    CreeperIgnite(Scope, CreeperIgnite),
 }
 
 impl Call {
@@ -119,6 +123,8 @@ impl Call {
             Self::InteractEntity(..) => HookId::InteractEntity,
             Self::BucketFill(..) => HookId::BucketFill,
             Self::EggThrow(..) => HookId::EggThrow,
+            Self::ExplosionPrime(..) => HookId::ExplosionPrime,
+            Self::CreeperIgnite(..) => HookId::CreeperIgnite,
         }
     }
 }
@@ -149,6 +155,10 @@ pub enum Answer {
     EntityDeath(EntityDeathChange),
     /// `Modify` of an egg's hatching (`player.egg_throw`).
     Hatch(HatchChange),
+    /// `Modify` of an explosion's radius and fire flag (`entity.explosion_prime`).
+    Explosion(f32, bool),
+    /// `Modify` with a flag (`entity.creeper_ignite`).
+    Flag(bool),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -393,6 +403,20 @@ impl GameHooks for RecordingHooks {
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
         self.record(Call::EggThrow(scope, *event), |answer| match answer {
             Answer::Hatch(change) => Some(change),
+            _ => None,
+        })
+    }
+
+    fn explosion_prime(&self, scope: Scope, event: &ExplosionPrime) -> Decision<(f32, bool)> {
+        self.record(Call::ExplosionPrime(scope, *event), |answer| match answer {
+            Answer::Explosion(radius, fire) => Some((radius, fire)),
+            _ => None,
+        })
+    }
+
+    fn creeper_ignite(&self, scope: Scope, event: &CreeperIgnite) -> Decision<bool> {
+        self.record(Call::CreeperIgnite(scope, *event), |answer| match answer {
+            Answer::Flag(value) => Some(value),
             _ => None,
         })
     }

@@ -78,7 +78,10 @@ pub fn entity_inside(
             collector.apply(InsideEffect::Extinguish);
         }
         "minecraft:powder_snow" => powder_snow(world, state, pos, collector),
-        "minecraft:cobweb" => {
+        // `Spider.makeStuckInBlock`: cobwebs never hold spiders (M11b CS).
+        "minecraft:cobweb"
+            if !crate::entity::mob::kinds::spider::ignores_cobweb(collector.body().type_id) =>
+        {
             let body = collector.body_mut();
             let multiplier = if body.weaving {
                 Vec3::new(0.5, 0.25, 0.5)

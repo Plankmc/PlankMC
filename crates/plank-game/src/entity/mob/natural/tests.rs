@@ -181,7 +181,7 @@ fn m11b_natural_unsupported_selection_consumes_selection_and_group_draws() {
         &mut world,
         BlockPos::new(8, 0, 8),
         MobCategory::Monster,
-        &[one("creeper")],
+        &[one("drowned")],
         &mut state,
         &mut nearby,
         BlockPos::new(1_000, 0, 1_000),

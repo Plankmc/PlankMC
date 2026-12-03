@@ -23,6 +23,8 @@ pub struct FallFacts {
     pub has_target: bool,
     /// The difficulty id.
     pub difficulty: i32,
+    /// A creeper (M11b CS): with a target it accepts `⌊health − 1 + 3⌋`.
+    pub creeper: bool,
 }
 
 /// The mob as the evaluators see it.
@@ -75,6 +77,12 @@ impl FallFacts {
         reason = "vanilla's float to int casts"
     )]
     pub fn max_fall_distance(&self) -> i32 {
+        if self.creeper {
+            return crate::entity::mob::kinds::creeper::max_fall_distance(
+                self.has_target,
+                self.health,
+            );
+        }
         if !self.has_target {
             return 3;
         }
