@@ -1,13 +1,16 @@
 //! Species wiring (M11a design §3.6): dispatches each species hook to its kind file (ZS:
 //! [`zombie`], [`husk`], [`skeleton`]; CC: [`cow`], [`chicken`], [`armadillo`]), with the
 //! generic `Mob` and `Animal` parts (the breeding core) around them. This file is SK's; the
-//! kind files are their owners'.
+//! kind files are their owners'. M11b WPS: [`witch`], [`pig`], [`sheep`].
 
 pub mod armadillo;
 pub mod chicken;
 pub mod cow;
 pub mod husk;
+pub mod pig;
+pub mod sheep;
 pub mod skeleton;
+pub mod witch;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -22,6 +25,7 @@ use crate::entity::ai::brain::Brain;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
+use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 
 /// `Mob.getMaxHeadYRot`'s default.
@@ -100,15 +104,15 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Witch => witch::register_goals(ai, type_id),
+        Which::Pig => pig::register_goals(ai, type_id),
+        Which::Sheep => sheep::register_goals(ai, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
-        | Which::Witch
-        | Which::Pig
-        | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
         | Which::Cod
@@ -128,6 +132,38 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
+    }
+}
+
+/// The species part at the start of `aiStep`, before `serverAiStep`: the witch's drinking,
+/// particles and no-action time.
+pub fn ai_step_pre(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Witch {
+        witch::ai_step_pre(cx);
+    }
+}
+
+/// `ate()`: the sheep's wool regrowth (other mobs only raise a game event, not simulated).
+pub fn ate(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Sheep {
+        sheep::ate(cx);
+    }
+}
+
+/// `Animal.playEatingSound` after a feeding: the pig's eat sound (other animals have none).
+pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Pig {
+        pig::play_eating_sound(cx);
+    }
+}
+
+/// `getDamageAfterMagicAbsorb`'s species part, after the living reductions: the witch's
+/// resistance. `ctx` is the hurt entity's living context.
+pub fn damage_after_magic(ctx: &dyn LivingCtx, source: &DamageSource, damage: f32) -> f32 {
+    if ctx.entity_type() == "minecraft:witch" {
+        witch::after_magic(ctx.entity_id(), source, damage)
+    } else {
+        damage
     }
 }
 
@@ -196,6 +232,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::Cow => cow::interact(cx, player, hand),
         Which::Chicken => chicken::interact(cx, player, hand),
         Which::Armadillo => armadillo::interact(cx, player, hand),
+        Which::Pig => pig::interact(cx, player, hand),
+        Which::Sheep => sheep::interact(cx, player, hand),
         Which::Generic
         | Which::Zombie
         | Which::Husk
@@ -206,8 +244,6 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Enderman
         | Which::Slime
         | Which::Witch
-        | Which::Pig
-        | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
         | Which::Cod
@@ -217,7 +253,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Bat => InteractionResult::Pass,
     };
     if result == InteractionResult::Pass && which.is_animal() {
-        return breeding::interact(cx, player, hand);
+        let bred = breeding::interact(cx, player, hand);
+        // `interactOn` then tries the item on the mob: a dye on a sheep.
+        if bred == InteractionResult::Pass && which == Which::Sheep {
+            return sheep::dye(cx, player, hand);
+        }
+        return bred;
     }
     result
 }
@@ -231,15 +272,15 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Witch => witch::sounds(mob, type_id),
+        Which::Pig => pig::sounds(mob, type_id),
+        Which::Sheep => sheep::sounds(mob, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
-        | Which::Witch
-        | Which::Pig
-        | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
         | Which::Cod
@@ -256,6 +297,8 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
         Some("minecraft:cow") => cow::is_food(item),
         Some("minecraft:chicken") => chicken::is_food(item),
         Some("minecraft:armadillo") => armadillo::is_food(item),
+        Some("minecraft:pig") => pig::is_food(item),
+        Some("minecraft:sheep") => sheep::is_food(item),
         _ => false,
     }
 }
@@ -269,15 +312,15 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Witch => witch::experience_reward(cx),
+        Which::Pig => pig::experience_reward(cx),
+        Which::Sheep => sheep::experience_reward(cx),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
         | Which::Enderman
         | Which::Slime
-        | Which::Witch
-        | Which::Pig
-        | Which::Sheep
         | Which::Squid
         | Which::GlowSquid
         | Which::Cod
@@ -301,9 +344,14 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     }
 }
 
-/// `performRangedAttack(target, power)`: the skeleton's shot; other mobs do nothing.
+/// `performRangedAttack(target, power)`: the skeleton's shot, the witch's potion; other mobs
+/// do nothing.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
-    if Which::of(&cx.mob.mob().species) == Which::Skeleton {
-        skeleton::perform_ranged_attack(cx, target, power);
+    match Which::of(&cx.mob.mob().species) {
+        Which::Skeleton => skeleton::perform_ranged_attack(cx, target, power),
+        Which::Witch => {
+            let _ = witch::perform_ranged_attack(cx, target, power);
+        }
+        _ => {}
     }
 }

@@ -7,8 +7,11 @@ pub mod animal;
 pub mod block;
 pub mod combat;
 pub mod door;
+pub mod eat_block;
 pub mod look;
 pub mod movement;
+pub mod raider;
+pub mod ranged;
 pub mod selector;
 pub mod target;
 
@@ -69,6 +72,14 @@ pub enum GoalKind {
     HurtByTarget(target::HurtByTargetGoal),
     /// `NearestAttackableTargetGoal`.
     NearestAttackableTarget(target::NearestAttackableTargetGoal),
+    /// `RangedAttackGoal`.
+    RangedAttack(ranged::RangedAttackGoal),
+    /// `EatBlockGoal`.
+    EatBlock(eat_block::EatBlockGoal),
+    /// `NearestHealableRaiderTargetGoal`.
+    HealableRaiderTarget(raider::NearestHealableRaiderTargetGoal),
+    /// `NearestAttackableWitchTargetGoal`.
+    WitchAttackTarget(raider::NearestAttackableWitchTargetGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -97,6 +108,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.flags(),
             Self::HurtByTarget(goal) => goal.flags(),
             Self::NearestAttackableTarget(goal) => goal.flags(),
+            Self::RangedAttack(goal) => goal.flags(),
+            Self::EatBlock(goal) => goal.flags(),
+            Self::HealableRaiderTarget(goal) => goal.flags(),
+            Self::WitchAttackTarget(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -124,6 +139,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.java_name(),
             Self::HurtByTarget(goal) => goal.java_name(),
             Self::NearestAttackableTarget(goal) => goal.java_name(),
+            Self::RangedAttack(goal) => goal.java_name(),
+            Self::EatBlock(goal) => goal.java_name(),
+            Self::HealableRaiderTarget(goal) => goal.java_name(),
+            Self::WitchAttackTarget(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -151,6 +170,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_use(cx),
             Self::HurtByTarget(goal) => goal.can_use(cx),
             Self::NearestAttackableTarget(goal) => goal.can_use(cx),
+            Self::RangedAttack(goal) => goal.can_use(cx),
+            Self::EatBlock(goal) => goal.can_use(cx),
+            Self::HealableRaiderTarget(goal) => goal.can_use(cx),
+            Self::WitchAttackTarget(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -178,6 +201,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_continue(cx),
             Self::HurtByTarget(goal) => goal.can_continue(cx),
             Self::NearestAttackableTarget(goal) => goal.can_continue(cx),
+            Self::RangedAttack(goal) => goal.can_continue(cx),
+            Self::EatBlock(goal) => goal.can_continue(cx),
+            Self::HealableRaiderTarget(goal) => goal.can_continue(cx),
+            Self::WitchAttackTarget(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -205,6 +232,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.is_interruptable(),
             Self::HurtByTarget(goal) => goal.is_interruptable(),
             Self::NearestAttackableTarget(goal) => goal.is_interruptable(),
+            Self::RangedAttack(goal) => goal.is_interruptable(),
+            Self::EatBlock(goal) => goal.is_interruptable(),
+            Self::HealableRaiderTarget(goal) => goal.is_interruptable(),
+            Self::WitchAttackTarget(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -232,6 +263,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.start(cx),
             Self::HurtByTarget(goal) => goal.start(cx),
             Self::NearestAttackableTarget(goal) => goal.start(cx),
+            Self::RangedAttack(goal) => goal.start(cx),
+            Self::EatBlock(goal) => goal.start(cx),
+            Self::HealableRaiderTarget(goal) => goal.start(cx),
+            Self::WitchAttackTarget(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -259,6 +294,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.stop(cx),
             Self::HurtByTarget(goal) => goal.stop(cx),
             Self::NearestAttackableTarget(goal) => goal.stop(cx),
+            Self::RangedAttack(goal) => goal.stop(cx),
+            Self::EatBlock(goal) => goal.stop(cx),
+            Self::HealableRaiderTarget(goal) => goal.stop(cx),
+            Self::WitchAttackTarget(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -286,6 +325,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.tick(cx),
             Self::HurtByTarget(goal) => goal.tick(cx),
             Self::NearestAttackableTarget(goal) => goal.tick(cx),
+            Self::RangedAttack(goal) => goal.tick(cx),
+            Self::EatBlock(goal) => goal.tick(cx),
+            Self::HealableRaiderTarget(goal) => goal.tick(cx),
+            Self::WitchAttackTarget(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -313,6 +356,10 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.requires_update_every_tick(),
             Self::HurtByTarget(goal) => goal.requires_update_every_tick(),
             Self::NearestAttackableTarget(goal) => goal.requires_update_every_tick(),
+            Self::RangedAttack(goal) => goal.requires_update_every_tick(),
+            Self::EatBlock(goal) => goal.requires_update_every_tick(),
+            Self::HealableRaiderTarget(goal) => goal.requires_update_every_tick(),
+            Self::WitchAttackTarget(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

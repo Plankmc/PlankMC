@@ -126,6 +126,8 @@ impl PlayerPort for GamePlayers<'_> {
             motion: p.vitals().body.motion,
             yaw: p.yaw(),
             pitch: p.pitch(),
+            health: living.health,
+            effects: living.effects.active.keys().copied().collect(),
         })
     }
 

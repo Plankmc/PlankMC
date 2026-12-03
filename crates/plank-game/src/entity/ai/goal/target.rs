@@ -37,6 +37,8 @@ pub enum EntityClass {
     Wolf,
     /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
     Zombie,
+    /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
+    Raider,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
 }
@@ -90,6 +92,7 @@ impl EntityClass {
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
             Self::Zombie => ids.zombies.contains(&type_id),
+            Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Exact(id) => id == type_id,
         }
     }

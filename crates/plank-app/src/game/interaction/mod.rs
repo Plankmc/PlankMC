@@ -240,7 +240,9 @@ impl ServerState {
     ///   event when it breaks);
     /// * the mob's food (falling in love, a baby growing): `usePlayerItem`, one item used (none
     ///   of the M11a foods has a `use_remainder`);
-    /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used.
+    /// * a golden dandelion that toggled the age lock (`age_lock_toggled`): one item used;
+    /// * M11b: a sheep sheared (a server swing): the shears take 1 damage (`hurtAndBreak`);
+    ///   a sheep dyed (a client swing): one dye used.
     ///
     /// The changed stack reaches the player with the next menu broadcast.
     pub(in crate::game) fn use_hand_on_mob(
@@ -250,11 +252,22 @@ impl ServerState {
         mob_type: i32,
         before: &ItemStack,
         age_lock_toggled: bool,
+        result: plank_game::interaction::use_on::InteractionResult,
     ) {
+        use plank_game::interaction::use_on::{InteractionResult, SwingSource};
         let item = before.item();
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
-        if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+        if type_name == "minecraft:sheep" && name == "minecraft:shears" {
+            if result == InteractionResult::Success(SwingSource::Server) {
+                self.damage_hand_item(connection, hand, before, 1);
+            }
+        } else if type_name == "minecraft:sheep"
+            && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:cow" && name == "minecraft:bucket" {
             let infinite_materials = self
                 .players
                 .get(&connection)
@@ -289,28 +302,40 @@ impl ServerState {
                 );
             }
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
-            let Some(player) = self.players.get(&connection) else {
-                return;
-            };
-            let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
-            let mut stack = before.clone();
-            let random = &mut self.interaction.random.level;
-            let result = hurt_and_break(&mut stack, 16, infinite_materials, random);
-            if result == Durability::Unchanged {
-                return;
-            }
-            self.store_hand_stack(connection, hand, stack);
-            if result == Durability::Broke {
-                let event = match hand {
-                    Hand::Main => MAINHAND_BREAK_EVENT,
-                    Hand::Off => use_item_on::OFFHAND_BREAK_EVENT,
-                };
-                self.broadcast_entity_event_and_self(connection, event);
-            }
+            self.damage_hand_item(connection, hand, before, 16);
         } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
             || (age_lock_toggled && name == "minecraft:golden_dandelion")
         {
             self.consume_hand_item(connection, hand);
+        }
+    }
+
+    /// `hurtAndBreak(amount, player, hand)` of the `before` stack in `hand` (a creative player's
+    /// is spared): the stack stored back, the hand's break event when it broke.
+    fn damage_hand_item(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        before: &ItemStack,
+        amount: i32,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
+        let mut stack = before.clone();
+        let random = &mut self.interaction.random.level;
+        let result = hurt_and_break(&mut stack, amount, infinite_materials, random);
+        if result == Durability::Unchanged {
+            return;
+        }
+        self.store_hand_stack(connection, hand, stack);
+        if result == Durability::Broke {
+            let event = match hand {
+                Hand::Main => MAINHAND_BREAK_EVENT,
+                Hand::Off => use_item_on::OFFHAND_BREAK_EVENT,
+            };
+            self.broadcast_entity_event_and_self(connection, event);
         }
     }
 

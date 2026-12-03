@@ -12,10 +12,13 @@
 //! **`finalizeSpawn`** ([`finalize_spawn`], research M2.2 and M3): from the level random `L`
 //! except the zombie's `handleAttributes`, which uses `E`:
 //!
-//! * cow and chicken: the variant (`nextInt` over the entries of the highest priority whose
-//!   condition holds at the block: cold and warm need the biome tags
+//! * cow, chicken and pig: the variant (`nextInt` over the entries of the highest priority
+//!   whose condition holds at the block: cold and warm need the biome tags
 //!   `#spawns_cold_variant_farm_animals` and `#spawns_warm_variant_farm_animals`), then the
-//!   sound variant (`nextInt(2)`);
+//!   sound variant (`nextInt` over the sound variants: 2, the pig's 3);
+//! * sheep: the wool colour ([`super::kinds::sheep::random_color`]) before the ageable part;
+//! * witch: `CanJoinRaid` (not for a natural spawn), then `PatrollingMonster`'s leader roll
+//!   (`nextFloat() < 0.06`; a witch never leads), then the mob part;
 //! * `AgeableMob`: a group (baby chance 0.05) whose first member never rolls the baby;
 //! * `Mob`: the follow range's `random_spawn_bonus` (`triangle(0, 0.11485)`), then
 //!   `LeftHanded` (`nextFloat < 0.05`);
@@ -48,7 +51,8 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::species::{
-    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, Species,
+    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, PIG_SOUND_VARIANTS,
+    PIG_VARIANTS, Species,
 };
 use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
@@ -200,6 +204,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Armadillo(armadillo) => {
             super::kinds::armadillo::sync_state(type_id, armadillo.state, data);
         }
+        Species::Witch(witch) => super::kinds::witch::sync_drinking(type_id, witch, data),
+        Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
+        Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
         _ => {}
     }
 }
@@ -239,9 +246,18 @@ pub fn finalize_with(
     };
     fin.hard = fin.world.context_ref().environment.difficulty == 3;
     match &fin.mob.species {
-        Species::Cow(_) | Species::Chicken(_) => {
+        Species::Cow(_) | Species::Chicken(_) | Species::Pig(_) => {
             fin.variants(block);
             fin.ageable(group);
+            fin.mob_part();
+        }
+        Species::Sheep(_) => {
+            fin.sheep_color(block);
+            fin.ageable(group);
+            fin.mob_part();
+        }
+        Species::Witch(_) => {
+            fin.witch();
             fin.mob_part();
         }
         Species::Armadillo(_) => {
@@ -260,9 +276,6 @@ pub fn finalize_with(
         | Species::CaveSpider(_)
         | Species::Enderman(_)
         | Species::Slime(_)
-        | Species::Witch(_)
-        | Species::Pig(_)
-        | Species::Sheep(_)
         | Species::Squid(_)
         | Species::GlowSquid(_)
         | Species::Cod(_)
@@ -363,17 +376,45 @@ impl Finalize<'_> {
         }
     }
 
-    /// The cow's or chicken's variant and sound variant.
-    fn variants(&mut self, block: BlockPos) {
+    /// Whether the biome at `block` spawns the warm and the cold farm animal variants.
+    fn farm_climate(&self, block: BlockPos) -> (bool, bool) {
         let biome = crate::environment::biome_zoom::biome_at(&*self.world, block);
         let in_tag = |tag: &str| {
             plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
                 .is_some_and(|t| t.contains(biome))
         };
-        let warm = in_tag("minecraft:spawns_warm_variant_farm_animals");
-        let cold = in_tag("minecraft:spawns_cold_variant_farm_animals");
+        (
+            in_tag("minecraft:spawns_warm_variant_farm_animals"),
+            in_tag("minecraft:spawns_cold_variant_farm_animals"),
+        )
+    }
+
+    /// `Sheep.finalizeSpawn`'s colour (before the ageable part).
+    fn sheep_color(&mut self, block: BlockPos) {
+        let (warm, cold) = self.farm_climate(block);
+        let color = super::kinds::sheep::random_color(warm, cold, self.l());
+        if let Species::Sheep(sheep) = &mut self.mob.species {
+            sheep.color = color;
+        }
+    }
+
+    /// `Raider.finalizeSpawn` (`CanJoinRaid` unless natural) then `PatrollingMonster`'s
+    /// leader roll (no patrol, event or structure reason exists in Plank, so it always draws;
+    /// a witch cannot lead).
+    fn witch(&mut self) {
+        let natural = self.reason == SpawnReason::Natural;
+        if let Species::Witch(witch) = &mut self.mob.species {
+            witch.raider.can_join_raid = !natural;
+        }
+        let _leader_roll = self.l().next_float() < 0.06;
+    }
+
+    /// The cow's, chicken's or pig's variant and sound variant.
+    fn variants(&mut self, block: BlockPos) {
+        let (warm, cold) = self.farm_climate(block);
         let (variants, sounds): (&[&'static str], &[&'static str]) = match &self.mob.species {
             Species::Cow(_) => (COW_VARIANTS, COW_SOUND_VARIANTS),
+            Species::Pig(_) => (PIG_VARIANTS, PIG_SOUND_VARIANTS),
             _ => (CHICKEN_VARIANTS, CHICKEN_SOUND_VARIANTS),
         };
         let variant = pick_variant(variants, warm, cold, self.l());
@@ -387,6 +428,10 @@ impl Finalize<'_> {
             Species::Chicken(chicken) => {
                 chicken.variant = variant;
                 chicken.sound_variant = sound;
+            }
+            Species::Pig(pig) => {
+                pig.variant = variant;
+                pig.sound_variant = sound;
             }
             _ => {}
         }

@@ -42,6 +42,8 @@ const SPAWN_DIGEST: &str = include_str!("../ai/testdata/spawn.digest");
 
 /// The six reference mobs.
 const SIX: [&str; 6] = ["armadillo", "chicken", "cow", "husk", "skeleton", "zombie"];
+/// M11b WPS's mobs, whose `S` lines are checked too.
+const WPS: [&str; 3] = ["pig", "sheep", "witch"];
 const DIFFICULTIES: [(&str, i32); 3] = [("easy", 1), ("normal", 2), ("hard", 3)];
 
 // =============================================================================================
@@ -149,7 +151,9 @@ fn key(line: &str) -> Option<String> {
     let parts: Vec<&str> = line.split(' ').collect();
     match parts.first() {
         Some(&"A") => Some(parts.get(..2)?.join(" ")),
-        Some(&"S") if SIX.contains(parts.get(1)?) => Some(parts.get(..4)?.join(" ")),
+        Some(&"S") if SIX.contains(parts.get(1)?) || WPS.contains(parts.get(1)?) => {
+            Some(parts.get(..4)?.join(" "))
+        }
         _ => None,
     }
 }
@@ -337,7 +341,7 @@ fn mobdata_digest_matches() {
             failures.push(report);
         }
     }
-    assert!(count >= 90 + 108, "digest too short: {count} lines");
+    assert!(count >= 90 + 108 + 54, "digest too short: {count} lines");
     assert!(
         failures.is_empty(),
         "{} of {count} lines differ:\n{}",
@@ -443,9 +447,9 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         CaveSpiderData,
         EndermanData,
         SlimeData,
-        WitchData,
-        PigData,
-        SheepData,
+        WitchData::default(),
+        PigData::default(),
+        SheepData::default(),
         SquidData,
         GlowSquidData,
         CodData,
@@ -491,9 +495,9 @@ fn m11b_seam_domain_types_defaults_and_mappings() {
         ("cave_spider", Species::CaveSpider(CaveSpiderData)),
         ("enderman", Species::Enderman(EndermanData)),
         ("slime", Species::Slime(SlimeData)),
-        ("witch", Species::Witch(WitchData)),
-        ("pig", Species::Pig(PigData)),
-        ("sheep", Species::Sheep(SheepData)),
+        ("witch", Species::Witch(WitchData::default())),
+        ("pig", Species::Pig(PigData::default())),
+        ("sheep", Species::Sheep(SheepData::default())),
         ("squid", Species::Squid(SquidData)),
         ("glow_squid", Species::GlowSquid(GlowSquidData)),
         ("cod", Species::Cod(CodData)),
@@ -650,7 +654,7 @@ fn unknown_keys_round_trip() {
 /// Other mob types stay static entities.
 #[test]
 fn other_mobs_stay_static() {
-    let stored = Compound::new().with("id", "minecraft:pig").with(
+    let stored = Compound::new().with("id", "minecraft:goat").with(
         "Pos",
         Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
     );

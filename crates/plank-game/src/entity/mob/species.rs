@@ -10,7 +10,12 @@
 //!   `Paper.ShouldBurnInDay`;
 //! * cow: `variant`, `sound_variant`;
 //! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
-//! * armadillo: `state`, `scute_time`.
+//! * armadillo: `state`, `scute_time`;
+//! * witch (`PatrollingMonster`, then `Raider`): `patrol_target` (when set), `PatrolLeader`,
+//!   `Patrolling`, `Wave`, `CanJoinRaid` (`RaidId` stays an unknown key: raids are not
+//!   simulated);
+//! * pig: `variant`, `sound_variant`;
+//! * sheep: `Sheared`, `Color` (the dye id as a byte).
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -83,9 +88,9 @@ impl Species {
             Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData),
             Some("minecraft:enderman") => Self::Enderman(EndermanData),
             Some("minecraft:slime") => Self::Slime(SlimeData),
-            Some("minecraft:witch") => Self::Witch(WitchData),
-            Some("minecraft:pig") => Self::Pig(PigData),
-            Some("minecraft:sheep") => Self::Sheep(SheepData),
+            Some("minecraft:witch") => Self::Witch(WitchData::default()),
+            Some("minecraft:pig") => Self::Pig(PigData::default()),
+            Some("minecraft:sheep") => Self::Sheep(SheepData::default()),
             Some("minecraft:squid") => Self::Squid(SquidData),
             Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData),
             Some("minecraft:cod") => Self::Cod(CodData),
@@ -108,6 +113,9 @@ impl Species {
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
+                | Self::Witch(_)
+                | Self::Pig(_)
+                | Self::Sheep(_)
         )
     }
 
@@ -160,9 +168,6 @@ impl Species {
             | Self::CaveSpider(_)
             | Self::Enderman(_)
             | Self::Slime(_)
-            | Self::Witch(_)
-            | Self::Pig(_)
-            | Self::Sheep(_)
             | Self::Squid(_)
             | Self::GlowSquid(_)
             | Self::Cod(_)
@@ -170,6 +175,20 @@ impl Species {
             | Self::Pufferfish(_)
             | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Witch(data) => data.raider.load(nbt),
+            Self::Pig(data) => {
+                read_variant(nbt, "variant", PIG_VARIANTS, &mut data.variant);
+                read_variant(
+                    nbt,
+                    "sound_variant",
+                    PIG_SOUND_VARIANTS,
+                    &mut data.sound_variant,
+                );
+            }
+            Self::Sheep(data) => {
+                data.sheared = nbt.boolean("Sheared").unwrap_or(false);
+                data.color = read_dye_byte(nbt.get("Color"));
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -227,9 +246,6 @@ impl Species {
             | Self::CaveSpider(_)
             | Self::Enderman(_)
             | Self::Slime(_)
-            | Self::Witch(_)
-            | Self::Pig(_)
-            | Self::Sheep(_)
             | Self::Squid(_)
             | Self::GlowSquid(_)
             | Self::Cod(_)
@@ -237,6 +253,16 @@ impl Species {
             | Self::Pufferfish(_)
             | Self::TropicalFish(_)
             | Self::Bat(_) => {}
+            Self::Witch(data) => data.raider.save(out),
+            Self::Pig(data) => {
+                out.insert("variant", data.variant);
+                out.insert("sound_variant", data.sound_variant);
+            }
+            Self::Sheep(data) => {
+                out.insert("Sheared", data.sheared);
+                #[allow(clippy::cast_possible_wrap, reason = "a dye id below 16")]
+                out.insert("Color", data.color as i8);
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -282,6 +308,13 @@ pub const SPECIES_KEYS: &[&str] = &[
     "EggLayTime",
     "state",
     "scute_time",
+    "patrol_target",
+    "PatrolLeader",
+    "Patrolling",
+    "Wave",
+    "CanJoinRaid",
+    "Sheared",
+    "Color",
 ];
 
 macro_rules! neutral_species_data {
@@ -300,9 +333,6 @@ neutral_species_data!(
     CaveSpiderData,
     EndermanData,
     SlimeData,
-    WitchData,
-    PigData,
-    SheepData,
     SquidData,
     GlowSquidData,
     CodData,
@@ -320,6 +350,10 @@ pub const COW_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:moody"
 pub const CHICKEN_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
 /// `minecraft:chicken_sound_variant` in registry order.
 pub const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:picky"];
+/// `minecraft:pig_variant` in registry order.
+pub const PIG_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
+/// `minecraft:pig_sound_variant` in registry order.
+pub const PIG_SOUND_VARIANTS: &[&str] = &["minecraft:big", "minecraft:classic", "minecraft:mini"];
 
 /// The default farm animal variant (`TEMPERATE`).
 pub const TEMPERATE: &str = "minecraft:temperate";
@@ -543,4 +577,110 @@ pub struct ArmadilloData {
     pub in_state_ticks: i64,
     /// `scuteTime` (`scute_time`): ticks to the next shed scute.
     pub scute_time: i32,
+}
+
+/// A dye id read from a `Color` byte (`DyeColor.LEGACY_ID_CODEC`): out of range reads as white
+/// (`byId`'s zero strategy), as does a missing or non-numeric tag.
+fn read_dye_byte(tag: Option<&Tag>) -> u8 {
+    #[allow(clippy::cast_possible_truncation, reason = "the codec reads a byte")]
+    let byte = match tag {
+        Some(Tag::Byte(v)) => *v,
+        Some(Tag::Short(v)) => *v as i8,
+        Some(Tag::Int(v)) => *v as i8,
+        Some(Tag::Long(v)) => *v as i8,
+        _ => 0,
+    };
+    u8::try_from(byte).ok().filter(|id| *id < 16).unwrap_or(0)
+}
+
+/// `PatrollingMonster` and `Raider`'s saved fields (raids themselves are not simulated).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RaiderData {
+    /// `patrolTarget` (`patrol_target`, omitted when unset).
+    pub patrol_target: Option<plank_types::BlockPos>,
+    /// `patrolLeader` (`PatrolLeader`).
+    pub patrol_leader: bool,
+    /// `patrolling` (`Patrolling`).
+    pub patrolling: bool,
+    /// `wave` (`Wave`).
+    pub wave: i32,
+    /// `canJoinRaid` (`CanJoinRaid`).
+    pub can_join_raid: bool,
+}
+
+impl RaiderData {
+    /// `readAdditionalSaveData` of `PatrollingMonster` then `Raider`.
+    pub fn load(&mut self, nbt: &Compound) {
+        self.patrol_target = match nbt.get("patrol_target") {
+            Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
+                Some(plank_types::BlockPos::new(xyz[0], xyz[1], xyz[2]))
+            }
+            _ => None,
+        };
+        self.patrol_leader = nbt.boolean("PatrolLeader").unwrap_or(false);
+        self.patrolling = nbt.boolean("Patrolling").unwrap_or(false);
+        self.wave = nbt.int("Wave").unwrap_or(0);
+        self.can_join_raid = nbt.boolean("CanJoinRaid").unwrap_or(false);
+    }
+
+    /// `addAdditionalSaveData` of `PatrollingMonster` then `Raider`.
+    pub fn save(&self, out: &mut Compound) {
+        if let Some(pos) = self.patrol_target {
+            out.insert("patrol_target", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+        }
+        out.insert("PatrolLeader", self.patrol_leader);
+        out.insert("Patrolling", self.patrolling);
+        out.insert("Wave", self.wave);
+        out.insert("CanJoinRaid", self.can_join_raid);
+    }
+}
+
+/// `Witch`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WitchData {
+    /// The raider fields.
+    pub raider: RaiderData,
+    /// `DATA_USING_ITEM` (`isDrinkingPotion`; not saved).
+    pub drinking: bool,
+    /// `usingTime`: ticks left of the drink (not saved).
+    pub using_time: i32,
+    /// The healing goal's `cooldown` (`NearestHealableRaiderTargetGoal`; counts down every
+    /// `aiStep`, below zero without a raid).
+    pub heal_cooldown: i32,
+    /// The player goal's `canAttack` (`NearestAttackableWitchTargetGoal`; set every `aiStep`).
+    pub can_attack: bool,
+}
+
+/// `Pig`'s fields (the saddle is the `saddle` equipment slot; riding and the boost are M11d).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PigData {
+    /// The `minecraft:pig_variant` entry.
+    pub variant: &'static str,
+    /// The `minecraft:pig_sound_variant` entry.
+    pub sound_variant: &'static str,
+}
+
+impl Default for PigData {
+    fn default() -> Self {
+        Self {
+            variant: TEMPERATE,
+            sound_variant: CLASSIC,
+        }
+    }
+}
+
+/// `Sheep`'s fields (`DATA_WOOL_ID`: the colour in the low four bits, bit 4 sheared).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SheepData {
+    /// The dye id of the wool (0 white to 15 black).
+    pub color: u8,
+    /// `isSheared`.
+    pub sheared: bool,
+}
+
+impl SheepData {
+    /// The synched `DATA_WOOL_ID` byte.
+    pub const fn wool_byte(self) -> u8 {
+        (self.color & 15) | if self.sheared { 16 } else { 0 }
+    }
 }

@@ -1220,6 +1220,10 @@ pub struct EntityPredicate {
     )>,
     /// `minecraft:type_specific/player`.
     pub player: Option<PlayerPredicate>,
+    /// `minecraft:components` with `minecraft:sheep/color`: the wool's dye id (M11b WPS).
+    pub sheep_color: Option<u8>,
+    /// `minecraft:type_specific/sheep`'s `sheared` (M11b WPS).
+    pub sheep_sheared: Option<bool>,
     /// A sub-predicate of a species or component the game does not simulate yet (sheep
     /// colour, slime size, raider captain): the predicate never matches.
     pub unsupported: bool,
@@ -1559,6 +1563,32 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                 }
             }
             "type_specific/player" => predicate.player = Some(player_predicate(part)?),
+            "type_specific/sheep" => {
+                let object = obj(part, "sheep predicate")?;
+                match object.get("sheared") {
+                    None => {}
+                    Some(Value::Bool(sheared)) => predicate.sheep_sheared = Some(*sheared),
+                    Some(_) => return Err("sheep predicate: sheared".to_owned()),
+                }
+                if object.keys().any(|key| key != "sheared") {
+                    predicate.unsupported = true;
+                }
+            }
+            "components" if lenient => {
+                for (component, value) in obj(part, "components")? {
+                    let name = value.as_str().unwrap_or("");
+                    let color = plank_items::components::scalar::DyeColor::ALL
+                        .iter()
+                        .position(|color| color.name() == name)
+                        .and_then(|id| u8::try_from(id).ok());
+                    match (component.as_str(), color) {
+                        ("minecraft:sheep/color", Some(color)) => {
+                            predicate.sheep_color = Some(color);
+                        }
+                        _ => predicate.unsupported = true,
+                    }
+                }
+            }
             _ if lenient => predicate.unsupported = true,
             other => return Err(format!("unsupported entity sub-predicate {other}")),
         }

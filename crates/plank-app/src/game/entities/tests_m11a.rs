@@ -310,3 +310,69 @@ fn mob_use_changes_the_hand_item() {
     state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
 }
+
+/// M11b WPS: shearing a sheep damages a survival player's shears by one and shears it; a dye
+/// on another sheep is used up and colours it; a pig's carrot is used up.
+#[test]
+fn sheep_and_pig_uses_change_the_hand_item() {
+    use plank_game::entity::mob::species::Species;
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let sheep_of = |state: &ServerState, id: i32| match &state
+        .block_changes
+        .context
+        .entities
+        .get(id)
+        .unwrap()
+        .kind
+    {
+        EntityKind::Mob(mob) => match &mob.species {
+            Species::Sheep(sheep) => *sheep,
+            _ => panic!("not a sheep"),
+        },
+        _ => panic!("not a mob"),
+    };
+    let sheep = summon(
+        &mut state,
+        "minecraft:sheep",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:shears", 1);
+    state.handle_interact(1, sheep, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert!(sheep_of(&state, sheep).sheared);
+    let shears = state.players[&1].main_hand_stack();
+    assert_eq!(shears.item().name(), "minecraft:shears");
+    assert_eq!(shears.damage(), 1);
+    // A second use on the sheared sheep leaves the shears alone.
+    state.handle_interact(1, sheep, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().damage(), 1);
+
+    let other = summon(
+        &mut state,
+        "minecraft:sheep",
+        Vec3::new(at.x - 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:red_dye", 2);
+    state.handle_interact(1, other, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(sheep_of(&state, other).color, 14);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+
+    let pig = summon(
+        &mut state,
+        "minecraft:pig",
+        Vec3::new(at.x, at.y, at.z + 1.5),
+    );
+    hold(&mut state, "minecraft:carrot", 3);
+    state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}

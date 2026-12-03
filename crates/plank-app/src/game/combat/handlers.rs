@@ -528,7 +528,7 @@ impl ServerState {
                 && let Some(mob_type) = mob_type
             {
                 let toggled = age_locked != self.age_locked(id);
-                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled);
+                self.use_hand_on_mob(connection, place_hand, mob_type, &before, toggled, result);
             }
             result
         };

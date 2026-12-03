@@ -59,6 +59,10 @@ pub struct PlayerLiving {
     pub yaw: f32,
     /// Pitch.
     pub pitch: f32,
+    /// `getHealth()` (a witch picks its potion by it, M11b).
+    pub health: f32,
+    /// The active effects' ids (`hasEffect`, M11b).
+    pub effects: Vec<u32>,
 }
 
 /// The knockback of a hurt asked through the port (B16).

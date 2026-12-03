@@ -16,7 +16,8 @@
 //!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
 //!    then `LivingEntity.tick`'s item use update
 //!    ([`crate::inventory::use_state::updating_using_item`]: a bow's draw counts down);
-//! 2. `aiStep`: the jump delay, the small-motion cut, the input decay; `serverAiStep` when
+//! 2. `aiStep`: the species' early part ([`super::kinds::ai_step_pre`]: the witch's drinking),
+//!    the jump delay, the small-motion cut, the input decay; `serverAiStep` when
 //!    alive and not `NoAI` ([`server_ai_step`]); the jump (with Paper's `entity.jump` hook);
 //!    the travel through TR's [`crate::living::travel::travel_stored`] (not for `NoAI`) with
 //!    its landing's fall damage; the block effects; freezing; pushing
@@ -539,6 +540,13 @@ fn ai_step(
     ai: Option<&mut MobAi>,
     fluids: FluidHeights,
 ) {
+    // The species' part that runs before `LivingEntity.aiStep` (the witch's drinking, M11b).
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    };
+    super::kinds::ai_step_pre(&mut cx);
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
     };
