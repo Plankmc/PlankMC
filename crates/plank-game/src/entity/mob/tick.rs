@@ -254,6 +254,7 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
         }
         AiNote::BlockUpdated(pos) => recompute_for(&mut ai.navigation, cx, pos),
         AiNote::Equipped(slot) => super::kinds::on_equip(Some(ai), cx, slot),
+        AiNote::StopNavigation => crate::entity::ai::Navigator::stop(&mut ai.navigation),
     }
 }
 
@@ -267,7 +268,10 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let Some(mut ai) = detach(world, id) else {
         return;
     };
+    // ES: `AbstractCubeMob.tick`'s squish before the living tick, the landing after it.
+    super::kinds::before_tick(world, id);
     run(world, players, id, ai.as_deref_mut());
+    super::kinds::after_tick(world, players, id);
     reattach(world, players, id, ai);
 }
 
@@ -539,6 +543,16 @@ fn ai_step(
     ai: Option<&mut MobAi>,
     fluids: FluidHeights,
 ) {
+    // ES: the species' part before `LivingEntity.aiStep` (the enderman's jump reset and
+    // persistent anger).
+    if mob_of(world.as_dyn(), id).is_some() {
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut *players,
+            id,
+        };
+        super::kinds::before_ai_step(&mut cx);
+    }
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
     };
@@ -580,6 +594,12 @@ fn ai_step(
         id,
     };
     super::push::push_entities(&mut cx);
+    // ES: `LivingEntity.aiStep`'s tail: a water-sensitive mob in water or rain takes 1 drown
+    // damage.
+    super::kinds::hurt_by_water(&mut cx);
+    if cx.entity().is_none() {
+        return;
+    }
     // `Mob.aiStep`.
     if !cx.entity().is_some_and(|e| e.base.is_alive()) {
         return;
@@ -636,9 +656,12 @@ pub fn server_ai_step(
     if mob_cx.entity().is_none() {
         return;
     }
-    parts
-        .moves
-        .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
+    // ES: the slime's `CubeMobMoveControl` replaces the move control.
+    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump) {
+        parts
+            .moves
+            .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
+    }
     let nav_done = parts.navigation.is_done();
     parts.look.tick(&mut mob_cx, nav_done);
     parts.jump.tick(&mut mob_cx);
@@ -700,6 +723,10 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
 fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+    // ES: the slime's own `jumpFromGround`.
+    if super::kinds::slime::jump_from_ground(world, id) {
+        return;
+    }
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };

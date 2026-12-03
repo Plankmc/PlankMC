@@ -69,6 +69,10 @@ pub enum GoalKind {
     HurtByTarget(target::HurtByTargetGoal),
     /// `NearestAttackableTargetGoal`.
     NearestAttackableTarget(target::NearestAttackableTargetGoal),
+    /// ES: the enderman's own goals.
+    Enderman(crate::entity::mob::kinds::enderman::EndermanGoal),
+    /// ES: `AbstractCubeMob`'s goals (the slime).
+    Cube(crate::entity::mob::kinds::slime::CubeGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -97,6 +101,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.flags(),
             Self::HurtByTarget(goal) => goal.flags(),
             Self::NearestAttackableTarget(goal) => goal.flags(),
+            Self::Enderman(goal) => goal.flags(),
+            Self::Cube(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -124,6 +130,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.java_name(),
             Self::HurtByTarget(goal) => goal.java_name(),
             Self::NearestAttackableTarget(goal) => goal.java_name(),
+            Self::Enderman(goal) => goal.java_name(),
+            Self::Cube(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -151,6 +159,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_use(cx),
             Self::HurtByTarget(goal) => goal.can_use(cx),
             Self::NearestAttackableTarget(goal) => goal.can_use(cx),
+            Self::Enderman(goal) => goal.can_use(cx),
+            Self::Cube(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -178,6 +188,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.can_continue(cx),
             Self::HurtByTarget(goal) => goal.can_continue(cx),
             Self::NearestAttackableTarget(goal) => goal.can_continue(cx),
+            Self::Enderman(goal) => goal.can_continue(cx),
+            Self::Cube(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -205,6 +217,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.is_interruptable(),
             Self::HurtByTarget(goal) => goal.is_interruptable(),
             Self::NearestAttackableTarget(goal) => goal.is_interruptable(),
+            Self::Enderman(goal) => goal.is_interruptable(),
+            Self::Cube(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -232,6 +246,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.start(cx),
             Self::HurtByTarget(goal) => goal.start(cx),
             Self::NearestAttackableTarget(goal) => goal.start(cx),
+            Self::Enderman(goal) => goal.start(cx),
+            Self::Cube(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -259,6 +275,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.stop(cx),
             Self::HurtByTarget(goal) => goal.stop(cx),
             Self::NearestAttackableTarget(goal) => goal.stop(cx),
+            Self::Enderman(goal) => goal.stop(cx),
+            Self::Cube(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -286,6 +304,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.tick(cx),
             Self::HurtByTarget(goal) => goal.tick(cx),
             Self::NearestAttackableTarget(goal) => goal.tick(cx),
+            Self::Enderman(goal) => goal.tick(cx),
+            Self::Cube(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -313,6 +333,8 @@ impl GoalKind {
             Self::RemoveBlock(goal) => goal.requires_update_every_tick(),
             Self::HurtByTarget(goal) => goal.requires_update_every_tick(),
             Self::NearestAttackableTarget(goal) => goal.requires_update_every_tick(),
+            Self::Enderman(goal) => goal.requires_update_every_tick(),
+            Self::Cube(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }
@@ -419,6 +441,8 @@ fn set_target_with(
         target,
         reason,
     });
+    // ES: the species' part of `setTarget` (the enderman's creepy flag and speed).
+    crate::entity::mob::kinds::on_target_set(cx);
     true
 }
 

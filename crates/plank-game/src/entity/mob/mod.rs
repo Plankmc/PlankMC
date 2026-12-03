@@ -110,6 +110,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         .map_or((0.0, 0.0, 0.0), |info| {
             (info.width, info.height, info.eye_height)
         });
+    // ES: a slime's dimensions scale with its size (`getDefaultDimensions`).
+    if let Species::Slime(slime) = species {
+        return kinds::slime::scaled(slime, (width, height, eye));
+    }
     if !baby {
         return (width, height, eye);
     }
@@ -150,6 +154,8 @@ pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
 /// ([`crate::hooks::Observed::EntityRemoved`], design §4): every removal of a mob goes through
 /// here. Returns the removed record.
 pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    // ES: a dying slime splits first (`AbstractCubeMob.remove`).
+    kinds::before_remove(world, id);
     let removed = remove_entity(world, id, reason)?;
     world
         .context()

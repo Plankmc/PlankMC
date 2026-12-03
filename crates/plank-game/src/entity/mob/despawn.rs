@@ -88,12 +88,15 @@ fn requires_custom_persistence(species: &Species) -> bool {
         Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
         Species::Skeleton(data) => data.freezing.converting,
         Species::Chicken(data) => data.jockey,
+        // ES: an enderman carrying a block.
+        Species::Enderman(data) => data.carried.is_some(),
         _ => false,
     }
 }
 
 fn remove_when_far_away(species: &Species) -> bool {
-    !species.is_ageable()
+    // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default.
+    !species.is_ageable() || matches!(species, Species::Slime(_))
 }
 
 fn category_index(category: MobCategory) -> Option<usize> {

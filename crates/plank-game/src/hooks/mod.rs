@@ -173,6 +173,20 @@ pub enum HookId {
     BucketFill,
     /// `player.egg_throw`: `PlayerEggThrowEvent`.
     EggThrow,
+    // M11b ES (enderman and slime).
+    /// `entity.teleport`: `EntityTeleportEvent` (a mob's random teleport).
+    EntityTeleport,
+    /// `entity.change_block`: `EntityChangeBlockEvent` (an enderman's pick-up and placement).
+    EntityChangeBlock,
+    /// `entity.enderman_escape`: Paper's `EndermanEscapeEvent`.
+    EndermanEscape,
+    /// `entity.enderman_attack_player`: Paper's `EndermanAttackPlayerEvent`.
+    EndermanAttackPlayer,
+    /// `entity.slime_split`: `SlimeSplitEvent`.
+    SlimeSplit,
+    /// `entity.slime_pathfind`: Paper's slime pathfinder events (`SlimeTargetLivingEntityEvent`,
+    /// `SlimeSwimEvent`, `SlimeWanderEvent`, `SlimeChangeDirectionEvent`).
+    SlimePathfind,
 }
 
 impl HookId {
@@ -211,6 +225,12 @@ impl HookId {
             Self::InteractEntity => "player.interact_entity",
             Self::BucketFill => "player.bucket_fill",
             Self::EggThrow => "player.egg_throw",
+            Self::EntityTeleport => "entity.teleport",
+            Self::EntityChangeBlock => "entity.change_block",
+            Self::EndermanEscape => "entity.enderman_escape",
+            Self::EndermanAttackPlayer => "entity.enderman_attack_player",
+            Self::SlimeSplit => "entity.slime_split",
+            Self::SlimePathfind => "entity.slime_pathfind",
         }
     }
 }
@@ -489,6 +509,8 @@ pub enum TransformReason {
     Infection,
     /// `DROWNED` (a husk to a zombie, a zombie to a drowned).
     Drowned,
+    /// `SPLIT` (a slime's children).
+    Split,
     /// `UNKNOWN`.
     Unknown,
 }
@@ -637,6 +659,94 @@ pub struct EntityBreakDoor {
     pub pos: BlockPos,
     /// Its state.
     pub state: u16,
+}
+
+/// `entity.teleport`: a mob is about to teleport (`randomTeleport`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityTeleport {
+    /// The mob.
+    pub entity: i32,
+    /// Where it is.
+    pub from: Vec3,
+    /// Where it goes.
+    pub to: Vec3,
+}
+
+/// `entity.change_block`: a mob is about to change a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityChangeBlock {
+    /// The mob.
+    pub entity: i32,
+    /// The block.
+    pub pos: BlockPos,
+    /// The state it gets.
+    pub to: u16,
+}
+
+/// Why an enderman escapes (Paper's `EndermanEscapeEvent.Reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EscapeReason {
+    /// `RUNAWAY`: daylight.
+    Runaway,
+    /// `INDIRECT`: a projectile or a thrown potion.
+    Indirect,
+    /// `CRITICAL_HIT`: a hurt without a living attacker.
+    CriticalHit,
+    /// `STARE`: a staring player close by.
+    Stare,
+    /// `DROWN`: water.
+    Drown,
+}
+
+/// `entity.enderman_escape`: an enderman is about to teleport away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndermanEscape {
+    /// The enderman.
+    pub entity: i32,
+    /// Why.
+    pub reason: EscapeReason,
+}
+
+/// `entity.enderman_attack_player`: whether a player's stare angers an enderman.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndermanAttackPlayer {
+    /// The enderman.
+    pub entity: i32,
+    /// The player's entity id.
+    pub player: i32,
+    /// Whether the player stares at it without a disguise (vanilla's answer).
+    pub stared: bool,
+}
+
+/// `entity.slime_split`: a dying slime is about to split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlimeSplit {
+    /// The slime.
+    pub entity: i32,
+    /// The number of children.
+    pub count: i32,
+}
+
+/// What a slime's goal is about to do (Paper's four slime pathfinder events).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SlimeAction {
+    /// `SlimeTargetLivingEntityEvent`: keep attacking the target.
+    Target(EntityRef),
+    /// `SlimeSwimEvent`: float in a liquid.
+    Swim,
+    /// `SlimeWanderEvent`: keep on jumping.
+    Wander,
+    /// `SlimeChangeDirectionEvent`: turn to the yaw.
+    ChangeDirection(f32),
+}
+
+/// `entity.slime_pathfind`: a slime's goal is about to run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlimePathfind {
+    /// The slime.
+    pub entity: i32,
+    /// What it does.
+    pub action: SlimeAction,
 }
 
 /// `entity.interact`: a mob is about to physically interact with a block (a turtle egg).
@@ -1147,6 +1257,52 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
 
     /// `player.egg_throw` (not cancellable): [`Decision::Modify`] changes the hatching.
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b ES: enderman and slime.
+
+    /// `entity.teleport` (cancellable): [`Decision::Cancel`] keeps the mob where it is (the
+    /// teleport fails); [`Decision::Modify`] moves it to another destination.
+    fn entity_teleport(&self, scope: Scope, event: &EntityTeleport) -> Decision<Vec3> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.change_block` (cancellable): [`Decision::Cancel`] leaves the block as it is.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.enderman_escape` (cancellable): [`Decision::Cancel`] keeps the enderman from
+    /// teleporting away. [`Decision::Modify`] is ignored.
+    fn enderman_escape(&self, scope: Scope, event: &EndermanEscape) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.enderman_attack_player`: whether the player angers the enderman. The event
+    /// starts cancelled when the player does not stare ([`EndermanAttackPlayer::stared`]):
+    /// [`Decision::Allow`] keeps that answer, [`Decision::Cancel`] refuses and
+    /// [`Decision::Modify`] answers the value.
+    fn enderman_attack_player(&self, scope: Scope, event: &EndermanAttackPlayer) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.slime_split` (cancellable): [`Decision::Cancel`] (or a count of 0 or less)
+    /// splits nothing; [`Decision::Modify`] changes the number of children.
+    fn slime_split(&self, scope: Scope, event: &SlimeSplit) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.slime_pathfind` (cancellable): [`Decision::Cancel`] stops the goal (or, for a
+    /// new direction, keeps the old one); [`Decision::Modify`] sets the new direction's yaw.
+    fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
         let _ = (scope, event);
         Decision::Allow
     }

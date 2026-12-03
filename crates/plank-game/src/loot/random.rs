@@ -321,6 +321,11 @@ impl RandomSequences {
         }
     }
 
+    /// The world seed (ES: the slime chunks).
+    pub const fn world_seed(&self) -> i64 {
+        self.world_seed
+    }
+
     /// The generator of sequence `id` (e.g. `minecraft:blocks/stone`).
     pub fn get(&mut self, id: &str) -> &mut Xoroshiro {
         let seed = self.world_seed;

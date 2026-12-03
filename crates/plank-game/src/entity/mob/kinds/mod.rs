@@ -6,8 +6,10 @@
 pub mod armadillo;
 pub mod chicken;
 pub mod cow;
+pub mod enderman;
 pub mod husk;
 pub mod skeleton;
+pub mod slime;
 pub mod zombie;
 
 use plank_items::ItemId;
@@ -100,12 +102,12 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Cow => cow::register_goals(ai, type_id),
         Which::Chicken => chicken::register_goals(ai, type_id),
         Which::Armadillo => armadillo::register_goals(ai, type_id),
+        Which::Enderman => enderman::register_goals(ai, type_id),
+        Which::Slime => slime::register_goals(ai, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
-        | Which::Enderman
-        | Which::Slime
         | Which::Witch
         | Which::Pig
         | Which::Sheep
@@ -126,6 +128,9 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if which == Which::Armadillo {
         armadillo::custom_server_ai_step(cx, brain);
     }
+    if which == Which::Enderman {
+        enderman::custom_server_ai_step(cx);
+    }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
     }
@@ -139,6 +144,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         Which::Husk => husk::ai_step(cx),
         Which::Skeleton => skeleton::ai_step(cx),
         Which::Chicken => chicken::ai_step(cx),
+        Which::Slime => slime::ai_step(cx),
         Which::Generic
         | Which::Cow
         | Which::Armadillo
@@ -146,7 +152,6 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::Spider
         | Which::CaveSpider
         | Which::Enderman
-        | Which::Slime
         | Which::Witch
         | Which::Pig
         | Which::Sheep
@@ -178,6 +183,7 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::on_hurt(cx, source, outcome),
         Which::Husk => husk::on_hurt(cx, source, outcome),
+        Which::Enderman => enderman::after_hurt(cx, source, outcome),
         _ => {}
     }
 }
@@ -231,12 +237,12 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Cow => cow::sounds(mob, type_id),
         Which::Chicken => chicken::sounds(mob, type_id),
         Which::Armadillo => armadillo::sounds(mob, type_id),
+        Which::Enderman => enderman::sounds(mob, type_id),
+        Which::Slime => slime::sounds(mob, type_id),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
-        | Which::Enderman
-        | Which::Slime
         | Which::Witch
         | Which::Pig
         | Which::Sheep
@@ -269,12 +275,11 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Cow => cow::experience_reward(cx),
         Which::Chicken => chicken::experience_reward(cx),
         Which::Armadillo => armadillo::experience_reward(cx),
+        Which::Enderman | Which::Slime => super::drops::base_experience_reward(cx),
         Which::Generic
         | Which::Creeper
         | Which::Spider
         | Which::CaveSpider
-        | Which::Enderman
-        | Which::Slime
         | Which::Witch
         | Which::Pig
         | Which::Sheep
@@ -305,5 +310,89 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
     if Which::of(&cx.mob.mob().species) == Which::Skeleton {
         skeleton::perform_ranged_attack(cx, target, power);
+    }
+}
+
+// =============================================================================================
+// M11b ES: the enderman's and the slime's hooks into the shared mob code
+// =============================================================================================
+
+/// `AbstractCubeMob.tick`'s part before the living tick (the squish step) of the stored mob
+/// `id`.
+pub fn before_tick(world: &mut dyn crate::world::BlockWorld, id: i32) {
+    slime::before_tick(world, id);
+}
+
+/// `AbstractCubeMob.tick`'s part after the living tick (the landing squish) of the stored mob
+/// `id`.
+pub fn after_tick(
+    world: &mut dyn crate::world::BlockWorld,
+    players: &mut dyn crate::entity::players::PlayerPort,
+    id: i32,
+) {
+    slime::after_tick(world, players, id);
+}
+
+/// The species' part of `aiStep` before `LivingEntity.aiStep` (the enderman's).
+pub fn before_ai_step(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Enderman {
+        enderman::before_ai_step(cx);
+    }
+}
+
+/// `LivingEntity.aiStep`'s tail for a water-sensitive mob (`isSensitiveToWater`: the
+/// enderman): 1 drown damage in water or rain.
+pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
+    if Which::of(&cx.mob().species) == Which::Enderman {
+        enderman::hurt_by_water(cx);
+    }
+}
+
+/// The species' own move control (the slime's `CubeMobMoveControl`): whether it ran instead
+/// of the default one.
+pub fn move_control_tick(
+    cx: &mut MobCtx<'_>,
+    moves: &mut crate::entity::ai::control::MoveControl,
+    jump: &mut crate::entity::ai::control::JumpControl,
+) -> bool {
+    if Which::of(&cx.mob().species) == Which::Slime {
+        slime::move_control_tick(cx, moves, jump);
+        return true;
+    }
+    false
+}
+
+/// The species' `hurtServer` part before the living one (the enderman's projectile and potion
+/// evasion): `Some` answers the hurt without the living pipeline.
+pub fn before_hurt(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    source: &DamageSource,
+    amount: f32,
+) -> Option<HurtOutcome> {
+    let entity = world.context_ref().entities.get(id)?;
+    match &entity.kind {
+        crate::entity::EntityKind::Mob(mob) if matches!(mob.species, Species::Enderman(_)) => {
+            enderman::before_hurt(world, id, source, amount)
+        }
+        _ => None,
+    }
+}
+
+/// The species' part of `remove` (the dying slime's split), before the record leaves.
+pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
+    let is_slime = matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(crate::entity::EntityKind::Mob(mob)) if matches!(mob.species, Species::Slime(_))
+    );
+    if is_slime {
+        slime::split_on_remove(world, id);
+    }
+}
+
+/// The species' part of `setTarget` once the target changed (the enderman's).
+pub fn on_target_set(cx: &mut MobCtx<'_>) {
+    if cx.entity().is_some() && Which::of(&cx.mob().species) == Which::Enderman {
+        enderman::on_target_set(cx);
     }
 }

@@ -14,6 +14,10 @@ use super::{
     HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
     ProjectileLaunch, Quit, Scope, ToggleAgeLock,
 };
+use super::{
+    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
+    SlimeSplit,
+};
 use crate::entity::EntityRef;
 
 /// One hook call, with its event.
@@ -82,6 +86,19 @@ pub enum Call {
     BucketFill(Scope, BucketFill),
     /// `player.egg_throw`.
     EggThrow(Scope, EggThrow),
+    // M11b ES.
+    /// `entity.teleport`.
+    EntityTeleport(Scope, EntityTeleport),
+    /// `entity.change_block`.
+    EntityChangeBlock(Scope, EntityChangeBlock),
+    /// `entity.enderman_escape`.
+    EndermanEscape(Scope, EndermanEscape),
+    /// `entity.enderman_attack_player`.
+    EndermanAttackPlayer(Scope, EndermanAttackPlayer),
+    /// `entity.slime_split`.
+    SlimeSplit(Scope, SlimeSplit),
+    /// `entity.slime_pathfind`.
+    SlimePathfind(Scope, SlimePathfind),
 }
 
 impl Call {
@@ -119,6 +136,12 @@ impl Call {
             Self::InteractEntity(..) => HookId::InteractEntity,
             Self::BucketFill(..) => HookId::BucketFill,
             Self::EggThrow(..) => HookId::EggThrow,
+            Self::EntityTeleport(..) => HookId::EntityTeleport,
+            Self::EntityChangeBlock(..) => HookId::EntityChangeBlock,
+            Self::EndermanEscape(..) => HookId::EndermanEscape,
+            Self::EndermanAttackPlayer(..) => HookId::EndermanAttackPlayer,
+            Self::SlimeSplit(..) => HookId::SlimeSplit,
+            Self::SlimePathfind(..) => HookId::SlimePathfind,
         }
     }
 }
@@ -149,6 +172,11 @@ pub enum Answer {
     EntityDeath(EntityDeathChange),
     /// `Modify` of an egg's hatching (`player.egg_throw`).
     Hatch(HatchChange),
+    // M11b ES.
+    /// `Modify` with a position (`entity.teleport`).
+    Pos(plank_types::Vec3),
+    /// `Modify` with a flag (`entity.enderman_attack_player`).
+    Bool(bool),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -393,6 +421,45 @@ impl GameHooks for RecordingHooks {
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
         self.record(Call::EggThrow(scope, *event), |answer| match answer {
             Answer::Hatch(change) => Some(change),
+            _ => None,
+        })
+    }
+
+    fn entity_teleport(&self, scope: Scope, event: &EntityTeleport) -> Decision<plank_types::Vec3> {
+        self.record(Call::EntityTeleport(scope, *event), |answer| match answer {
+            Answer::Pos(pos) => Some(pos),
+            _ => None,
+        })
+    }
+
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision {
+        self.record(Call::EntityChangeBlock(scope, *event), |_| None)
+    }
+
+    fn enderman_escape(&self, scope: Scope, event: &EndermanEscape) -> Decision {
+        self.record(Call::EndermanEscape(scope, *event), |_| None)
+    }
+
+    fn enderman_attack_player(&self, scope: Scope, event: &EndermanAttackPlayer) -> Decision<bool> {
+        self.record(
+            Call::EndermanAttackPlayer(scope, *event),
+            |answer| match answer {
+                Answer::Bool(value) => Some(value),
+                _ => None,
+            },
+        )
+    }
+
+    fn slime_split(&self, scope: Scope, event: &SlimeSplit) -> Decision<i32> {
+        self.record(Call::SlimeSplit(scope, *event), |answer| match answer {
+            Answer::Int(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
+        self.record(Call::SlimePathfind(scope, *event), |answer| match answer {
+            Answer::Amount(value) => Some(value),
             _ => None,
         })
     }
