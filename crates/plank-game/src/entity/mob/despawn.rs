@@ -97,7 +97,7 @@ fn requires_custom_persistence(species: &Species) -> bool {
 }
 
 /// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b).
-fn remove_when_far_away(species: &Species) -> bool {
+pub(super) fn remove_when_far_away(species: &Species) -> bool {
     // FI: a fish from a bucket stays (a named mob is persistent already).
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, false) {
         return remove;

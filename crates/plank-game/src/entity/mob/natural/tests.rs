@@ -134,6 +134,31 @@ fn replay_three_aborted_packs(random: &mut dyn RandomSource) {
     }
 }
 
+/// The single-position loop without a Paper cap (`maxSpawns` unbounded).
+#[allow(clippy::too_many_arguments, reason = "the loop's inputs")]
+fn spawn_packs_for_entries(
+    world: &mut MemoryWorld,
+    start: BlockPos,
+    category: MobCategory,
+    entries: Option<&[SpawnEntry]>,
+    state: &mut SpawnState,
+    nearby: &mut Nearby,
+    level_spawn: BlockPos,
+    random: &mut LegacyRandom,
+) -> SpawnOutcome {
+    spawn_category_for_position(
+        world,
+        start,
+        category,
+        entries,
+        state,
+        nearby,
+        level_spawn,
+        i32::MAX,
+        random,
+    )
+}
+
 mod structures {
     use plank_nbt::{Compound, Tag};
 
@@ -537,8 +562,10 @@ mod structures {
     }
 }
 
+/// Paper: an aborted pre-spawn ends the whole position (not only its pack) and charges the
+/// owners' backoff once.
 #[test]
-fn m11b_natural_three_pack_abort_preserves_level_random_order_and_backoff() {
+fn m11b_natural_abort_ends_the_position_and_records_backoff() {
     let mut world = pack_world(PreSpawnDecision::Abort);
     let mut state = SpawnState::default();
     let mut nearby = Nearby {
@@ -558,17 +585,21 @@ fn m11b_natural_three_pack_abort_preserves_level_random_order_and_backoff() {
     );
 
     let mut expected = LegacyRandom::new(0);
-    replay_three_aborted_packs(&mut expected);
+    let _ = expected.next_float();
+    for _ in 0..4 {
+        let _ = expected.next_int_bounded(6);
+    }
+    let _ = expected.next_int_bounded(1);
     assert_eq!(actual.next_long(), expected.next_long());
     assert_eq!(
         outcome,
         SpawnOutcome {
             spawned: 0,
-            cancelled: 3,
-            attempted: 3,
+            cancelled: 1,
+            attempted: 1,
         }
     );
-    assert_eq!(nearby.backoff, 3);
+    assert_eq!(nearby.backoff, 1);
 }
 
 #[test]
@@ -670,6 +701,11 @@ fn m11b_natural_fish_packs_school_and_stop_at_the_cluster_size() {
                 }
             }
         }
+        // Water ambient mobs spawn within 64 blocks of the nearest player only.
+        world.set_players(vec![PlayerFacts::standing(
+            100,
+            Vec3::new(40.0, f64::from(sea - 2), 8.0),
+        )]);
         (world, sea)
     };
     let salmon = SpawnEntry {
@@ -725,4 +761,328 @@ fn m11b_natural_fish_packs_school_and_stop_at_the_cluster_size() {
         }
     }
     assert!(spawned_any, "no seed spawned a school");
+}
+
+/// Paper's `maxSpawns`: the chunk's allowance ends the position once that many mobs joined.
+#[test]
+fn m11b_natural_paper_max_spawns_ends_the_position() {
+    let mut world = pack_world(PreSpawnDecision::Allow);
+    let mut state = SpawnState::default();
+    let mut nearby = Nearby {
+        owners: vec![0],
+        ..Nearby::default()
+    };
+    let mut random = LegacyRandom::new(0);
+    let outcome = spawn_category_for_position(
+        &mut world,
+        BlockPos::new(8, 0, 8),
+        MobCategory::Monster,
+        Some(&[one("zombie")]),
+        &mut state,
+        &mut nearby,
+        BlockPos::new(1_000, 0, 1_000),
+        1,
+        &mut random,
+    );
+    assert_eq!(outcome.spawned, 1, "{outcome:?}");
+    assert_eq!(world.context_ref().entities.len(), 1);
+}
+
+/// The spawn oracle's `C` lines: vanilla's single-position loop on the fixture columns (plains,
+/// night, normal difficulty), with one real player or none. Each line lists the candidates
+/// that passed the type checks, the mobs added (position and yaw bits) and the level random's
+/// next long, so positions, packs, picks, budgets and caps are all compared.
+mod oracle {
+    use super::*;
+    use crate::entity::mob::tests::digest;
+
+    const SPAWN_DIGEST: &str = include_str!("../../ai/testdata/spawn.digest");
+    /// The fixture origin (`MobSupport.OX/OY/OZ`).
+    const O: i32 = 64;
+
+    /// One `C` case: fixture, index, category, seed, start and player (fixture frame).
+    type Case = (
+        &'static str,
+        i32,
+        MobCategory,
+        i64,
+        [i32; 3],
+        Option<[i32; 3]>,
+    );
+
+    /// Every `C` case, in oracle order.
+    #[allow(clippy::too_many_lines, reason = "one table of oracle cases")]
+    fn cases() -> Vec<Case> {
+        use MobCategory as C;
+        let mut cases = vec![
+            (
+                "spawn_ground",
+                0,
+                C::Monster,
+                0,
+                [8, 0, 8],
+                Some([40, 0, 8]),
+            ),
+            (
+                "spawn_ground",
+                1,
+                C::Creature,
+                1,
+                [8, 0, 8],
+                Some([40, 0, 8]),
+            ),
+            (
+                "spawn_ground",
+                2,
+                C::Ambient,
+                2,
+                [8, 0, 8],
+                Some([40, 0, 8]),
+            ),
+        ];
+        let far = Some([56, 0, 16]);
+        let near = Some([36, 0, 16]);
+        let start = [24, 0, 16];
+        for seed in 3..15 {
+            cases.push((
+                "spawn_ground",
+                seed,
+                C::Monster,
+                i64::from(seed),
+                start,
+                far,
+            ));
+        }
+        for seed in 15..21 {
+            cases.push((
+                "spawn_ground",
+                seed,
+                C::Monster,
+                i64::from(seed),
+                start,
+                near,
+            ));
+        }
+        for seed in [21, 22] {
+            cases.push((
+                "spawn_ground",
+                seed,
+                C::Monster,
+                i64::from(seed),
+                start,
+                None,
+            ));
+        }
+        cases.push((
+            "spawn_water",
+            0,
+            C::WaterCreature,
+            3,
+            [8, 1, 8],
+            Some([40, 1, 8]),
+        ));
+        cases.push((
+            "spawn_water",
+            1,
+            C::WaterAmbient,
+            4,
+            [8, 1, 8],
+            Some([40, 1, 8]),
+        ));
+        for seed in 0..12 {
+            cases.push((
+                "spawn_grass",
+                seed,
+                C::Creature,
+                i64::from(seed),
+                start,
+                far,
+            ));
+        }
+        for seed in 12..16 {
+            cases.push((
+                "spawn_grass",
+                seed,
+                C::Creature,
+                i64::from(seed),
+                start,
+                near,
+            ));
+        }
+        cases.push(("spawn_grass", 16, C::Creature, 16, start, None));
+        for seed in 17..21 {
+            cases.push(("spawn_grass", seed, C::Monster, i64::from(seed), start, far));
+        }
+        cases
+    }
+
+    fn category_name(category: MobCategory) -> &'static str {
+        match category {
+            MobCategory::Monster => "monster",
+            MobCategory::Creature => "creature",
+            MobCategory::Ambient => "ambient",
+            MobCategory::WaterCreature => "water_creature",
+            MobCategory::WaterAmbient => "water_ambient",
+            _ => "other",
+        }
+    }
+
+    /// The oracle level: the flat world's plains and sea level, time 18000, normal difficulty,
+    /// the fixture's base layer and air elsewhere.
+    fn fixture_world(fixture: &str) -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap_or(0);
+        world.fill_biome(plains);
+        world.set_sea_level(-63);
+        let (base, sx, sz) = match fixture {
+            "spawn_grass" => ("grass_block", 64, 32),
+            "spawn_water" => ("stone", 32, 32),
+            _ => ("stone", 64, 32),
+        };
+        let base = plank_data::blocks::default_state(&format!("minecraft:{base}")).unwrap();
+        for x in 0..sx {
+            for z in 0..sz {
+                world.put(BlockPos::new(O + x, O - 1, O + z), base);
+            }
+        }
+        if fixture == "spawn_water" {
+            let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+            for x in 4..=12 {
+                for y in 0..=3 {
+                    for z in 4..=12 {
+                        world.put(BlockPos::new(O + x, O + y, O + z), water);
+                    }
+                }
+            }
+        }
+        // The biome zoom may read the neighbouring chunks' cells.
+        for x in (32..=160).step_by(16) {
+            for z in (32..=128).step_by(16) {
+                let pos = BlockPos::new(x, 0, z);
+                if world.state(pos) == 0 {
+                    world.put(pos, 0);
+                }
+            }
+        }
+        let context = world.context();
+        context.environment.difficulty = 2;
+        context.environment.day_time = 18_000;
+        context.environment.sky_darken = 11;
+        world
+    }
+
+    fn name(type_id: i32) -> &'static str {
+        crate::entity::types::type_name(type_id)
+            .unwrap_or("?")
+            .trim_start_matches("minecraft:")
+    }
+
+    /// Plank's `C` line of one case.
+    fn line((fixture, index, category, seed, start, player): Case) -> String {
+        let mut world = fixture_world(fixture);
+        if let Some([x, y, z]) = player {
+            world.set_players(vec![PlayerFacts::standing(
+                1,
+                Vec3::new(
+                    f64::from(O + x) + 0.5,
+                    f64::from(O + y),
+                    f64::from(O + z) + 0.5,
+                ),
+            )]);
+        }
+        trace::TESTED.with(|tested| tested.borrow_mut().clear());
+        trace::SPAWNED.with(|spawned| spawned.borrow_mut().clear());
+        let mut random = LegacyRandom::new(seed);
+        let mut state = SpawnState::default();
+        let mut nearby = Nearby::default();
+        let outcome = spawn_category_for_position(
+            &mut world,
+            BlockPos::new(O + start[0], O + start[1], O + start[2]),
+            category,
+            None,
+            &mut state,
+            &mut nearby,
+            BlockPos::new(0, -60, 0),
+            i32::MAX,
+            &mut random,
+        );
+        let tested: Vec<String> = trace::TESTED.with(|tested| {
+            tested
+                .borrow()
+                .iter()
+                .map(|(ty, pos)| format!("{}@{},{},{}", name(*ty), pos.x - O, pos.y - O, pos.z - O))
+                .collect()
+        });
+        let mobs: Vec<String> = trace::SPAWNED.with(|spawned| {
+            spawned
+                .borrow()
+                .iter()
+                .map(|(ty, pos, yaw)| {
+                    format!(
+                        "{}@{:?},{:?},{:?},{:x}",
+                        name(*ty),
+                        pos.x - f64::from(O),
+                        pos.y - f64::from(O),
+                        pos.z - f64::from(O),
+                        yaw.to_bits()
+                    )
+                })
+                .collect()
+        });
+        assert_eq!(usize::try_from(outcome.spawned).unwrap(), mobs.len());
+        let player = player.map_or_else(|| "none".to_owned(), |[x, y, z]| format!("{x},{y},{z}"));
+        format!(
+            "C {fixture} {index} {} {seed} start={},{},{} player={player} spawn=-64,-124,-64 n={} tests={} mobs={} lr={:x}",
+            category_name(category),
+            start[0],
+            start[1],
+            start[2],
+            mobs.len(),
+            tested.join(";"),
+            mobs.join(";"),
+            random.next_long()
+        )
+    }
+
+    /// Cases whose pick is a kind Plank does not simulate (design D4: the pack stops after its
+    /// selection and count, so the rest of the position diverges): a donkey (grass 0) and a
+    /// zombie villager (grass 18, the first pack's pick).
+    const KNOWN_DIFFERENCES: [&str; 2] =
+        ["C spawn_grass 0 creature 0", "C spawn_grass 18 monster 18"];
+
+    #[test]
+    fn m11b_natural_single_position_matches_the_spawn_oracle() {
+        let expected: std::collections::HashMap<&str, &str> = SPAWN_DIGEST
+            .lines()
+            .filter(|line| line.starts_with("C "))
+            .filter_map(|line| line.rsplit_once(' '))
+            .collect();
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        for case in cases() {
+            let line = line(case);
+            let key = line.split(' ').take(5).collect::<Vec<_>>().join(" ");
+            let Some(hash) = expected.get(key.as_str()) else {
+                failures.push(format!("no oracle line for {key}"));
+                continue;
+            };
+            if KNOWN_DIFFERENCES.contains(&key.as_str()) {
+                continue;
+            }
+            checked += 1;
+            if digest(&line) != *hash {
+                failures.push(line);
+            }
+        }
+        assert_eq!(
+            expected.len(),
+            cases().len(),
+            "every oracle C line has a case"
+        );
+        assert!(
+            failures.is_empty(),
+            "{checked} checked, mismatches:\n{}",
+            failures.join("\n")
+        );
+    }
 }

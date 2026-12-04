@@ -424,7 +424,7 @@ fn spawn_oracle_digest_is_canonical() {
         );
         count += 1;
     }
-    assert_eq!(count, 74, "spawn oracle digest is incomplete");
+    assert_eq!(count, 115, "spawn oracle digest is incomplete");
 }
 
 /// M11b SK: every shared domain seam exists, maps the 21 simulated species and starts neutral.
