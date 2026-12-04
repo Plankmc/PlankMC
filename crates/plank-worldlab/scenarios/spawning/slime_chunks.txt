@@ -1,0 +1,35 @@
+# M11b world lab: slimes at night in a swamp, over slime chunks (M11B-DESIGN.md section 5,
+# wave 3).
+#
+# A Paper-generated normal world whose seed has a swamp (the world builder asks Paper where
+# the nearest swamp is and stands the player there). One creative player stands at midnight
+# under a clear sky; the moon is full (day 0), the most favourable phase. Slimes spawn in a
+# swamp near sea level (and below y 40 in slime chunks); the size of each is 1, 2 or 4 (saved
+# `Size` 0, 1 or 3) with equal chance. 600 game seconds, a snapshot every 10 s. Compared over
+# ten runs per server: the census of the simulated kinds (slime among them), the shares of
+# the three sizes (slime.size_N.share) and their distribution (slime.size), the spawn
+# distances and the caps. `report.slime.in_slime_chunk.share` says how many slimes were in a
+# slime chunk of the world seed (reported only).
+#
+# Thresholds. Slimes are rare (a handful per run), so count_floor is 3, the size shares get
+# 0.30 (a run holds only a few slimes) and the Kolmogorov-Smirnov distance 0.25.
+
+name    slime_chunks
+mode    natural
+seed    1337
+biome   minecraft:swamp
+radius  16
+players 1
+runs    10
+seconds 600
+snapshot 10
+view_distance 10
+simulation_distance 8
+time    18000
+weather clear
+difficulty normal
+
+count_floor 3
+share_floor 0.30
+ks_floor    0.25
+tps_floor   2

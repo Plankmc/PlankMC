@@ -1,0 +1,48 @@
+# M11b world lab: despawn by distance (M11B-DESIGN.md section 5, wave 3).
+#
+# A Paper-generated normal world. Natural spawning is off. Before the runs, 30 ordinary
+# (not persistent) zombies are summoned in each of three distance bands around one creative
+# player who never moves, so a band is a distance from the player:
+#  * near (8 to 28 blocks): inside the soft range (32), they must stay;
+#  * soft (40 to 100): beyond the soft range, within the hard range (128): each tick a mob
+#    that has idled for 30 s has a 1 in 800 chance to vanish, so almost all are gone after
+#    four minutes;
+#  * hard (135 to 155): beyond the hard range: they vanish at once.
+# Time stands still at midnight (no sunburn). 240 game seconds, a snapshot every 5 s.
+# Compared over ten runs per server: band.<name>.survivors (final and at 30, 60 and 120 s)
+# and the distribution of band.<name>.lifetime (seconds until the first snapshot that lacks
+# the zombie; zombies that stay are not in it).
+#
+# Thresholds. A band holds 30 zombies, the survivors of a soft band are a binomial count with
+# a standard deviation of a few mobs, so count_floor is 3. The lifetime of the soft band is
+# geometric: the distributions agree within the Kolmogorov-Smirnov limit plus 0.15 (the
+# snapshot interval rounds every value to a multiple of 5 s).
+
+name    despawn
+mode    despawn
+seed    4242
+biome   minecraft:plains
+radius  14
+players 1
+runs    10
+seconds 240
+snapshot 5
+view_distance 11
+simulation_distance 10
+time    18000
+weather clear
+difficulty normal
+rule    spawn_mobs false
+rule    spawn_monsters false
+entity  minecraft:zombie
+band    near 8 28 30
+band    soft 40 100 30
+band    hard 135 155 30
+mark    30
+mark    60
+mark    120
+placement_seed 1
+
+count_floor 3
+ks_floor    0.15
+tps_floor   2
