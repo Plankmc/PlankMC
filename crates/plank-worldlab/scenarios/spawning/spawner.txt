@@ -1,0 +1,37 @@
+# M11b world lab: a dungeon spawner with a player in range (M11B-DESIGN.md section 5, wave 3).
+#
+# A Paper-generated normal world. A closed room (9 x 3 x 9 inside, cobblestone) with a
+# default zombie spawner in its middle is built before the runs, 12 blocks from one creative
+# player. A default spawner waits 10 to 40 s between spawn events (200 to 800 ticks), tries
+# to place four zombies around itself and stops while six or more are near, so the zombies
+# are cleared (`every`) now and then. Snapshots every 2 s count the zombies inside the room:
+# an event is a snapshot whose count rose. Compared over ten runs per server:
+# spawner.events, .first_event, .max_count, .final, spawner.mean_interval and the
+# distributions spawner.burst (mobs per event) and spawner.interval (seconds between events).
+#
+# Thresholds. About twelve events happen in 600 s (two per 100 s cycle), their number is a sum
+# of uniform waits, so count_floor is 3; the times are sums of waits of 10 to 40 s, so
+# time_floor is 10 s; Kolmogorov-Smirnov gets 0.2 (the 2 s snapshots round the values and a
+# burst or interval sample is short).
+
+name    spawner
+mode    spawner
+seed    909
+biome   minecraft:plains
+radius  12
+players 1
+runs    10
+seconds 600
+snapshot 2
+view_distance 8
+simulation_distance 6
+time    18000
+weather clear
+difficulty normal
+entity  minecraft:zombie
+every   100 kill @e[type=minecraft:zombie]
+
+count_floor 3
+time_floor  10
+ks_floor    0.2
+tps_floor   2

@@ -1418,15 +1418,22 @@ pub fn total_variation(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The floor of a scalar metric's mean test.
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "metric names, not files"
+)]
 fn floor_of(name: &str, t: &Tolerances) -> f64 {
-    if name.ends_with(".arrived") {
+    if name.ends_with(".arrived") || name.ends_with(".share") {
         t.share_floor
-    } else if name.ends_with(".mean_displacement") {
+    } else if name.ends_with(".mean_interval")
+        || name.ends_with(".first_event")
+        || name.ends_with(".mean_time_to_target")
+    {
+        t.time_floor
+    } else if name.ends_with(".mean_dist") || name.ends_with(".mean_displacement") {
         t.disp_floor
     } else if name.ends_with(".mean_travel") {
         t.travel_floor
-    } else if name.ends_with(".mean_time_to_target") {
-        t.time_floor
     } else if name.starts_with("player.") && name.ends_with(".damage") {
         t.damage_floor
     } else {
@@ -1468,15 +1475,38 @@ fn summary(values: &[f64]) -> String {
 }
 
 /// The mobs comparison (see the module documentation).
-#[allow(clippy::too_many_lines, reason = "one pass per test family")]
 pub fn compare_mobs(
     scenario: &MobScenario,
+    runs: u32,
+    sides: (&[RunMetrics], &[RunMetrics]),
+    options: &DiffOptions,
+    known: &KnownDifferences,
+) -> DiffReport {
+    compare_metrics(
+        &scenario.name,
+        scenario.seconds,
+        &scenario.tolerances,
+        runs,
+        sides,
+        options,
+        known,
+    )
+}
+
+/// The comparison of two servers' run metrics under `t`: the mean test, the distribution
+/// tests and the tick rate test of the module documentation. A scalar named `report.*` is
+/// only printed (a note), never judged (the natural-spawn scenarios list the kinds Plank does
+/// not simulate yet that way).
+#[allow(clippy::too_many_lines, reason = "one pass per test family")]
+pub fn compare_metrics(
+    title: &str,
+    seconds: u32,
+    t: &Tolerances,
     runs: u32,
     (paper, plank): (&[RunMetrics], &[RunMetrics]),
     options: &DiffOptions,
     known: &KnownDifferences,
 ) -> DiffReport {
-    let t = &scenario.tolerances;
     let names: BTreeSet<&String> = paper
         .iter()
         .chain(plank)
@@ -1494,7 +1524,7 @@ pub fn compare_mobs(
         .collect();
     let mut report = empty_report(
         Scope::Net,
-        &format!("Mobs after `{}`: Paper vs Plank", scenario.name),
+        &format!("Mobs after `{title}`: Paper vs Plank"),
         ("paper", "plank"),
         names.len() + dist_names.len() + heat_names.len(),
     );
@@ -1514,6 +1544,14 @@ pub fn compare_mobs(
     };
     for name in names {
         let (a, b) = (values(paper, name), values(plank, name));
+        if name.starts_with("report.") {
+            report.notes.push(format!(
+                "{name} (reported, not judged): Paper {}; Plank {}",
+                summary(&a),
+                summary(&b)
+            ));
+            continue;
+        }
         if name == "perf.tps" {
             let ((ma, sa), (mb, sb)) = (mean_sd(&a), mean_sd(&b));
             let pooled_sd = f64::midpoint(sa * sa, sb * sb).sqrt();
@@ -1637,7 +1675,7 @@ pub fn compare_mobs(
     report.notes.push(format!(
         "{runs} runs per server of {} s; floors: count {}, displacement {}, travel {}, time {}, \
          share {}, ks {}, heat tv {}, tps {}, damage {}",
-        scenario.seconds,
+        seconds,
         t.count_floor,
         t.disp_floor,
         t.travel_floor,

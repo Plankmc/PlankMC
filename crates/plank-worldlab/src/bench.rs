@@ -79,7 +79,7 @@ use crate::model::{ChunkCoord, HeightmapType, NormalizedWorld};
 use crate::settings::{LevelType, PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec};
 
 /// The overworld's entity region folder inside a 26.3 world folder.
-const ENTITIES: &str = "dimensions/minecraft/overworld/entities";
+pub(crate) const ENTITIES: &str = "dimensions/minecraft/overworld/entities";
 /// The plan file inside a bench folder.
 pub const PLAN_FILE: &str = "bench-plan.json";
 /// The tag every summoned mob carries.
@@ -89,7 +89,7 @@ const ACTIVATION_RANGE: f64 = 32.0;
 /// `Attributes.TEMPT_RANGE` of cows and chickens.
 const TEMPT_RANGE: f64 = 10.0;
 /// How long a server may take to start and answer RCON.
-const START_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(300);
 /// Ticks per `/tick query` sample.
 const SAMPLE_TICKS: i64 = 100;
 
@@ -366,10 +366,10 @@ impl BenchPlan {
 }
 
 /// A small deterministic generator (xorshift64*).
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -377,7 +377,7 @@ impl Rng {
     }
 
     /// Uniform in `[0, 1)`.
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 }
@@ -409,19 +409,19 @@ const BAD_ROOM: [&str; 9] = [
 ];
 
 /// Terrain lookups over a read world.
-struct Terrain<'a> {
-    world: &'a NormalizedWorld,
+pub(crate) struct Terrain<'a> {
+    pub(crate) world: &'a NormalizedWorld,
 }
 
 impl Terrain<'_> {
     /// The first free y of a heightmap at a column.
-    fn height(&self, kind: HeightmapType, x: i32, z: i32) -> Option<i32> {
+    pub(crate) fn height(&self, kind: HeightmapType, x: i32, z: i32) -> Option<i32> {
         let chunk = self.world.chunks.get(&ChunkCoord::of_block(x, z))?;
         let map = chunk.heightmaps.get(&kind)?;
         map.get(((x & 15) + (z & 15) * 16) as usize).copied()
     }
 
-    fn block(&self, x: i32, y: i32, z: i32) -> Option<&str> {
+    pub(crate) fn block(&self, x: i32, y: i32, z: i32) -> Option<&str> {
         self.world
             .chunks
             .get(&ChunkCoord::of_block(x, z))?
@@ -429,7 +429,7 @@ impl Terrain<'_> {
     }
 
     /// The feet y of a mob standing on the column, if it is dry land with room for a mob.
-    fn land(&self, x: i32, z: i32) -> Option<i32> {
+    pub(crate) fn land(&self, x: i32, z: i32) -> Option<i32> {
         let y = self.height(HeightmapType::MotionBlockingNoLeaves, x, z)?;
         let ground = self.block(x, y - 1, z)?;
         if BAD_GROUND.iter().any(|b| ground.contains(b)) {
@@ -824,7 +824,7 @@ fn mob_chunks(plan: &BenchPlan) -> Vec<ChunkCoord> {
 
 /// Rectangles (`x1 z1 x2 z2` in chunks) of at most 256 chunks covering the bounding box of
 /// `chunks`.
-fn forceload_rects(chunks: &[ChunkCoord]) -> Vec<[i32; 4]> {
+pub(crate) fn forceload_rects(chunks: &[ChunkCoord]) -> Vec<[i32; 4]> {
     let Some(first) = chunks.first() else {
         return Vec::new();
     };
@@ -861,7 +861,7 @@ fn summon_command(mob: &PlannedMob) -> String {
 }
 
 /// The `server.properties` values both servers share, as Paper settings.
-fn paper_props(scenario: &BenchScenario, view_distance: u8) -> PaperProps {
+pub(crate) fn paper_props(scenario: &BenchScenario, view_distance: u8) -> PaperProps {
     let mut props = PaperProps::normal(view_distance).with_env("MEMORY", &scenario.memory);
     props.seed = scenario.seed;
     props.simulation_distance = scenario.simulation_distance.min(view_distance);
@@ -1079,7 +1079,7 @@ pub struct RunResult {
 }
 
 /// A started server.
-enum Running {
+pub(crate) enum Running {
     Paper(ThrowawayPaper),
     Plank { child: Child, dir: PathBuf },
 }
@@ -1102,7 +1102,7 @@ impl Running {
     }
 
     /// The entity region folder after `save-all flush` (Paper's is copied out to `scratch`).
-    fn entities(&self, scratch: &Path) -> Result<PathBuf> {
+    pub(crate) fn entities(&self, scratch: &Path) -> Result<PathBuf> {
         match self {
             Self::Plank { dir, .. } => Ok(dir.join("world").join(ENTITIES)),
             Self::Paper(paper) => {
@@ -1116,7 +1116,7 @@ impl Running {
         }
     }
 
-    fn stop(self, rcon: Option<&mut Rcon>) {
+    pub(crate) fn stop(self, rcon: Option<&mut Rcon>) {
         match self {
             Self::Paper(paper) => drop(paper),
             Self::Plank { mut child, .. } => {
@@ -1137,7 +1137,7 @@ impl Running {
     }
 }
 
-fn docker(args: &[&str]) -> Result<String> {
+pub(crate) fn docker(args: &[&str]) -> Result<String> {
     let out = Command::new("docker")
         .args(args)
         .output()
@@ -1158,7 +1158,7 @@ fn free_port() -> Result<u16> {
 
 /// Starts the server on a copy of the bench world; returns it, its game address, its RCON
 /// target and its version text.
-fn start(
+pub(crate) fn start(
     server: Server,
     plan: &BenchPlan,
     bench: &Path,
@@ -1284,7 +1284,7 @@ pub fn parse_tick_query(reply: &str) -> Option<[f64; 4]> {
     ])
 }
 
-fn game_time(rcon: &mut Rcon) -> Result<i64> {
+pub(crate) fn game_time(rcon: &mut Rcon) -> Result<i64> {
     let reply = rcon.command("time query gametime")?;
     crate::ticks::parse_game_time(&reply)
         .with_context(|| format!("`time query gametime` answered `{}`", reply.trim()))

@@ -11,6 +11,7 @@
 //! worldlab ticks --scenario FILE [--view-distance V] [--steps N] [--out DIR]
 //! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
 //! worldlab mobs --scenario FILE [--view-distance V] [--runs N] [--seconds S] [--out DIR]
+//! worldlab spawning --scenario FILE [--runs N] [--seconds S] [--out DIR] [--plank-bin FILE]
 //! worldlab bench world --scenario FILE --out DIR
 //! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
 //! worldlab bench report PATH...
@@ -43,6 +44,7 @@ use plank_worldlab::settings::{
     LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
     WorldSpec,
 };
+use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
 use plank_worldlab::{bench, disk, dump, interrupt, net, paper, plank_source, run, stats};
@@ -84,6 +86,9 @@ enum Command {
     Entities(EntitiesArgs),
     /// Run a mob scenario on both servers and compare it statistically (M11a).
     Mobs(MobsArgs),
+    /// Run a natural-spawn scenario (spawning, despawn, slime chunks, spawners) on both servers
+    /// on one Paper-generated world and compare it statistically (M11b).
+    Spawning(SpawningArgs),
     /// Tick-time benchmark of Plank and Paper with many mobs on the same world.
     #[command(subcommand)]
     Bench(BenchCommand),
@@ -498,6 +503,28 @@ struct MobsArgs {
 }
 
 #[derive(Debug, Args)]
+struct SpawningArgs {
+    /// The scenario file (format: the module documentation of `spawning.rs`).
+    #[arg(long)]
+    scenario: PathBuf,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Runs per server instead of the scenario's `runs`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(spawning::MAX_RUNS)))]
+    runs: Option<u32>,
+    /// Game seconds per run instead of the scenario's `seconds`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(spawning::MAX_SECONDS)))]
+    seconds: Option<u32>,
+    /// The `plank` binary (default: next to `worldlab`, built with cargo when missing).
+    #[arg(long)]
+    plank_bin: Option<PathBuf>,
+    /// Output directory: the world (reused when it already holds one), the report and
+    /// `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct EntitiesArgs {
     /// The scenario file (format: `crates/plank-worldlab/README.md`, "entities").
     #[arg(long)]
@@ -765,6 +792,21 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
+    let scenario = SpawnScenario::load(&args.scenario)?;
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = SpawningOptions {
+        scenario,
+        diff: args.diff.options(),
+        runs: args.runs,
+        seconds: args.seconds,
+        out_dir: out.clone(),
+        plank_bin: args.plank_bin,
+    };
+    let report = spawning::run_spawning(&options, &args.diff.known())?;
+    finish(&report, &out)
+}
+
 fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
     let removed = paper::cleanup(args.force)?;
     if removed.is_empty() {
@@ -786,6 +828,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::Ticks(args) => run_ticks(args),
         Command::Entities(args) => run_entities(args),
         Command::Mobs(args) => run_mobs(args),
+        Command::Spawning(args) => run_spawning(args),
         Command::Bench(command) => run_bench(command),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }

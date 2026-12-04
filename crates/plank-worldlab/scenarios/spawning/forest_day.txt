@@ -1,0 +1,33 @@
+# M11b world lab: natural spawning in a forest by day, one walking player (M11B-DESIGN.md
+# section 5, wave 3).
+#
+# A Paper-generated normal world (fixed seed, structures off), the same files for both
+# servers. One creative player paces a 24 block line in a forest at midday. By day the
+# hostile mobs only appear in the dark (under trees and in shade), the animals appear at the
+# slower passive rate: 600 game seconds, a snapshot every 10 s. Compared over ten runs per
+# server: the same metrics as plains_night (see its comment and spawning.rs).
+#
+# Thresholds. Animals come in herds of two to four and their total is small (the creature
+# cap is 10), so count_floor is 4 for every count here; the monsters of a lit forest are
+# few too. The Kolmogorov-Smirnov distance gets a floor of 0.2 (few mobs per run, correlated
+# snapshots). The walk stays inside one line, so no chunk generation differs.
+
+name    forest_day
+mode    natural
+seed    777
+biome   minecraft:forest
+radius  16
+players 1
+walk    24 0.1
+runs    10
+seconds 600
+snapshot 10
+view_distance 10
+simulation_distance 8
+time    6000
+weather clear
+difficulty normal
+
+count_floor 4
+ks_floor    0.2
+tps_floor   2
