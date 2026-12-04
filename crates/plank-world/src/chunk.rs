@@ -316,6 +316,9 @@ pub struct Chunk {
     /// the server has not moved into the chunk's entity slot yet. They are not part of the
     /// terrain record: a full chunk's entities live in its entity chunk.
     generated_entities: Arc<Vec<plank_nbt::Compound>>,
+    /// The chunk was generated but its generation creature pass (vanilla's `SPAWN` status)
+    /// has not run yet: it is stored as a `light` proto chunk until it has.
+    creature_pass_pending: bool,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
     /// The debug world's fixed view of the blocks, when the level is one ([`Chunk::set_debug_blocks`]).
@@ -359,6 +362,7 @@ impl Chunk {
             inhabited_time: 0,
             carried: CarriedData::default(),
             generated_entities: Arc::default(),
+            creature_pass_pending: false,
             unsaved: true,
             debug_blocks: None,
         }
@@ -407,6 +411,7 @@ impl Chunk {
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
             generated_entities: Arc::default(),
+            creature_pass_pending: false,
             unsaved: false,
             debug_blocks: None,
         };
@@ -881,6 +886,21 @@ impl Chunk {
     /// Replaces the entities generated with the chunk (what the generator spawned into it).
     pub fn set_generated_entities(&mut self, entities: Vec<plank_nbt::Compound>) {
         self.generated_entities = Arc::new(entities);
+    }
+
+    /// Whether the chunk still owes its generation creature pass (vanilla's `SPAWN` status):
+    /// set when it is generated, cleared when the server runs the pass. Storage writes such a
+    /// chunk with the `light` status, as vanilla stores a chunk that has not reached `SPAWN`.
+    pub fn creature_pass_pending(&self) -> bool {
+        self.creature_pass_pending
+    }
+
+    /// Sets [`Chunk::creature_pass_pending`]; a change is a change of the stored status.
+    pub fn set_creature_pass_pending(&mut self, pending: bool) {
+        if self.creature_pass_pending != pending {
+            self.creature_pass_pending = pending;
+            self.unsaved = true;
+        }
     }
 
     /// Takes the entities generated with the chunk, leaving none: the server moves them into
