@@ -263,10 +263,21 @@ impl ChunkManager {
         if !neighbours_ready {
             return false;
         }
-        self.holders
+        let Some(holder) = self
+            .holders
             .get_mut(&pos)
             .filter(|holder| holder.is_ready() && holder.light.lit)
-            .is_some_and(|holder| std::mem::take(&mut holder.generation_spawn_pending))
+        else {
+            return false;
+        };
+        if !std::mem::take(&mut holder.generation_spawn_pending) {
+            return false;
+        }
+        // The chunk reaches `SPAWN`: it is stored FULL from now on.
+        if let HolderState::Ready { chunk, .. } = &mut holder.state {
+            chunk.set_creature_pass_pending(false);
+        }
+        true
     }
 
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
@@ -412,10 +423,16 @@ impl ChunkManager {
             intent,
             carry,
         };
+        // M11b: a stored chunk still owing its creature pass (status `light`) takes it once
+        // ready, and the entities its proto form kept join its entity slot.
+        let mut generated = Vec::new();
+        let mut creature_pass = false;
         holder.state = match result {
             ChunkLoadResult::Loaded(mut chunk) => HolderState::Ready {
                 chunk: {
                     chunk.set_debug_blocks(self.debug);
+                    generated = chunk.take_generated_entities();
+                    creature_pass = chunk.creature_pass_pending();
                     chunk
                 },
                 persistence: Persistence::Persistent,
@@ -441,6 +458,10 @@ impl ChunkManager {
             ),
         };
         holder.entities = Some(EntitySlot::from_load(entities));
+        if let Some(slot) = holder.entities.as_mut() {
+            slot.adopt_generated(generated);
+        }
+        holder.generation_spawn_pending = creature_pass;
         if let Some(chunk) = holder.chunk() {
             self.portals.scan(chunk);
         }
@@ -645,7 +666,9 @@ impl ChunkManager {
         }
         chunk.set_debug_blocks(self.debug);
         self.portals.scan(&chunk);
-        // Vanilla's `SPAWN` status runs for generated chunks only (never for loaded ones).
+        // Vanilla's `SPAWN` status runs for generated chunks only, and for a stored chunk that
+        // never reached it; until it runs the chunk is stored at `light`.
+        chunk.set_creature_pass_pending(true);
         holder.generation_spawn_pending = true;
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),

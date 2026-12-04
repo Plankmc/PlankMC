@@ -148,3 +148,53 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
     let saved = storage.chunk(key).expect("the origin chunk was saved");
     assert!(saved.inhabited_time() >= aged);
 }
+
+/// M11b FX: a stored chunk that never reached vanilla's `SPAWN` status (a pregenerated chunk,
+/// stored at `light`) gets its creature pass once it is loaded and ready, and is FULL from then
+/// on; a FULL chunk loaded from storage never gets one.
+#[test]
+fn m11b_a_stored_chunk_owing_its_creature_pass_gets_it_once_loaded() {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    for pending in [true, false] {
+        let (mut state, storage, channel) = pasture();
+        for x in -6..=6 {
+            for z in -6..=6 {
+                let pos = ChunkPos::new(x, z);
+                let mut chunk = PastureGenerator.generate(pos, dimension);
+                chunk.set_creature_pass_pending(pending);
+                chunk.mark_saved();
+                storage.script_chunk(
+                    ChunkKey::new(LevelId::OVERWORLD, pos),
+                    plank_ports::ChunkLoadResult::Loaded(Box::new(chunk)),
+                );
+            }
+        }
+        let _client = join(&mut state, &storage, &channel, 1, "Alex");
+        for _ in 0..40 {
+            state.tick(Instant::now());
+            pump(&mut state, &storage, &channel);
+        }
+        let origin = state.world.chunks.get(ChunkPos::new(0, 0)).unwrap();
+        assert!(!origin.creature_pass_pending(), "pending {pending}");
+        if pending {
+            let creatures = state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    matches!(entity.kind, EntityKind::Mob(_)) && is_creature(entity.base.type_id)
+                })
+                .count();
+            assert!(
+                creatures > 0,
+                "no creature was spawned in the stored chunks"
+            );
+        }
+        state.shutdown();
+        let key = ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0));
+        if let Some(saved) = storage.chunk(key) {
+            assert!(!saved.creature_pass_pending());
+        }
+    }
+}

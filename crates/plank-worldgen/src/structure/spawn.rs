@@ -37,8 +37,14 @@
 //!   holds for every type here except the zombie family;
 //! * a hit enchantment roll enchants nothing (the `minecraft:mob_spawn_equipment` provider has
 //!   no engine yet, as at runtime), so the provider's own draws are missing;
-//! * rare jockeys (a baby zombie's chicken, a drowned's zombie nautilus) are rolled but not
-//!   spawned.
+//! * a drowned's zombie nautilus mount is rolled but not spawned.
+//!
+//! A baby of the zombie family that rolls a new chicken jockey (one baby in 400: a generation
+//! region lists no chicken to mount) spawns it as vanilla does: the chicken is created at the
+//! zombie with its yaw, finalized (`JOCKEY`: variant, sound variant, `Mob`'s rolls), made a
+//! jockey and saved into the proto chunk with the zombie as its passenger, as the zombie stood
+//! at that moment. The zombie's remaining rolls still draw, but a passenger is not saved again
+//! (`ProtoChunk.addEntity`), so the chicken's compound replaces the zombie's.
 
 use plank_game::loot::random::RandomSource;
 use plank_game::world::BlockWorld as _;
@@ -180,6 +186,7 @@ fn kind(id: &str) -> Option<Kind> {
         "minecraft:allay" => mob(20.0, 16.0),
         "minecraft:iron_golem" => mob(100.0, 16.0),
         "minecraft:cat" | "minecraft:pig" | "minecraft:cow" => animal(10.0),
+        "minecraft:chicken" => animal(4.0),
         "minecraft:sheep" => animal(8.0),
         "minecraft:horse" => animal(15.0),
         "minecraft:camel" => animal(32.0),
@@ -240,6 +247,7 @@ fn add_defaults(nbt: &mut Compound, id: &str, kind: Kind) {
 }
 
 /// The keys the type's own `addAdditionalSaveData` always writes, added where missing.
+#[allow(clippy::too_many_lines, reason = "one arm per entity type")]
 fn add_type_defaults(nbt: &mut Compound, id: &str) {
     let villager_data = || {
         Compound::new()
@@ -308,6 +316,14 @@ fn add_type_defaults(nbt: &mut Compound, id: &str) {
             insert_default(nbt, "sound_variant", "minecraft:classic");
         }
         "minecraft:pig" | "minecraft:cow" => {
+            insert_default(nbt, "variant", "minecraft:temperate");
+            insert_default(nbt, "sound_variant", "minecraft:classic");
+        }
+        "minecraft:chicken" => {
+            // The constructor's egg timer, from the entity's own random (see the module docs).
+            let egg_time = entity_random(nbt).next_int_bounded(6000) + 6000;
+            insert_default(nbt, "EggLayTime", egg_time);
+            insert_default(nbt, "IsChickenJockey", false);
             insert_default(nbt, "variant", "minecraft:temperate");
             insert_default(nbt, "sound_variant", "minecraft:classic");
         }
@@ -483,6 +499,7 @@ const CAT_VARIANTS: &[&str] = &[
 const CAT_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:royal"];
 const PIG_SOUND_VARIANTS: &[&str] = &["minecraft:big", "minecraft:classic", "minecraft:mini"];
 const COW_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:moody"];
+const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:picky"];
 
 fn pick<'v>(random: &mut Random, values: &[&'v str]) -> &'v str {
     let len = i32::try_from(values.len()).unwrap_or(1);
@@ -594,11 +611,18 @@ fn set_drop_chance(nbt: &mut Compound, slot: &str, chance: f32) {
 }
 
 /// `Zombie.finalizeSpawn` (and `Drowned`'s additions) after `Mob.finalizeSpawn`, at the
-/// region's generation difficulty.
-fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, pos: BlockPos) {
+/// region's generation difficulty. Returns the new jockey chicken, which then carries the
+/// zombie (see the module documentation).
+fn zombie_finalize(
+    level: &mut FeatureLevel<'_>,
+    nbt: &mut Compound,
+    id: &str,
+    pos: BlockPos,
+) -> Option<Compound> {
     let drowned = id == "minecraft:drowned";
     let multiplier = generation_difficulty(level).special_multiplier();
     let hard = level_difficulty(level) == HARD;
+    let mut vehicle = None;
     let random = level.region_random();
     if random.next_float() < 0.55 * multiplier {
         nbt.insert("CanPickUpLoot", true);
@@ -608,12 +632,13 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
         nbt.insert("IsBaby", true);
         let speed = attribute(nbt, "minecraft:movement_speed", 0.23);
         set_modifier(speed, "minecraft:baby", 0.5, "add_multiplied_base");
-        // Jockeys: no chicken is ever near (a generation region lists no entities); a new
-        // chicken jockey (one in 400 babies) is not spawned.
-        if random.next_float() >= 0.05 {
-            let _ = random.next_float();
+        // Jockeys: no chicken is ever near (a generation region lists no entities), so only
+        // the second roll can make one: a new chicken.
+        if random.next_float() >= 0.05 && random.next_float() < 0.05 {
+            vehicle = Some(new_jockey_chicken(level, nbt));
         }
     }
+    let random = level.region_random();
     if random.next_float() < multiplier * 0.1 {
         nbt.insert("CanBreakDoors", true);
     }
@@ -669,6 +694,44 @@ fn zombie_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, id: &str, p
                 && !biome_in(level.biome(pos), "minecraft:more_frequent_drowned_spawns");
         }
     }
+    vehicle
+}
+
+/// The chicken a baby zombie rolled to ride (`Zombie.finalizeSpawn`'s new jockey): created at
+/// the zombie with its yaw, `Chicken.finalizeSpawn(JOCKEY)` from the region random (variant,
+/// sound variant, then `Mob`'s rolls; a fresh group spawns no baby), made a jockey and saved
+/// with the zombie, as it is now, as its passenger.
+fn new_jockey_chicken(level: &mut FeatureLevel<'_>, zombie: &Compound) -> Compound {
+    let pos = zombie.list("Pos").map_or([0.0; 3], |pos| {
+        let get = |i: usize| pos.get(i).and_then(Tag::to_double).unwrap_or(0.0);
+        [get(0), get(1), get(2)]
+    });
+    let yaw = zombie
+        .list("Rotation")
+        .and_then(|rotation| rotation.first())
+        .and_then(|yaw| match yaw {
+            Tag::Float(yaw) => Some(*yaw),
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let mut chicken = fresh("minecraft:chicken", (pos[0], pos[1], pos[2]), false);
+    chicken.insert(
+        "Rotation",
+        Tag::List(vec![Tag::Float(yaw), Tag::Float(0.0)]),
+    );
+    let climate = farm_climate(level.biome(block_position(&chicken)));
+    let random = level.region_random();
+    chicken.insert("variant", pick(random, &[climate]));
+    chicken.insert("sound_variant", pick(random, CHICKEN_SOUND_VARIANTS));
+    if let Some(kind) = kind("minecraft:chicken") {
+        mob_finalize(random, &mut chicken, kind);
+    }
+    chicken.insert("IsChickenJockey", true);
+    let mut rider = zombie.clone();
+    sort_attributes(&mut rider);
+    chicken.insert("Passengers", Tag::List(vec![Tag::Compound(rider)]));
+    sort_attributes(&mut chicken);
+    chicken
 }
 
 /// `Zombie.handleAttributes`, from the entity's own random (see the module docs): the
@@ -859,7 +922,11 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
         | "minecraft:zombie"
         | "minecraft:husk" => {
             mob_finalize(level.region_random(), nbt, kind);
-            zombie_finalize(level, nbt, &id, pos);
+            if let Some(chicken) = zombie_finalize(level, nbt, &id, pos) {
+                // The rider was saved inside its vehicle; the level keeps only the chicken.
+                *nbt = chicken;
+                return;
+            }
         }
         "minecraft:witch" | "minecraft:evoker" | "minecraft:pillager" => {
             // `Raider`: a structure spawn can join raids; never a patrol leader.
@@ -1260,6 +1327,41 @@ mod tests {
                 }
             },
         );
+    }
+
+    /// A baby zombie whose second jockey roll passes rides a new chicken: the level keeps the
+    /// chicken (a jockey, finalized, at the zombie with its yaw) carrying the zombie as it was
+    /// when it mounted (baby, before the door and equipment rolls).
+    #[test]
+    fn m11b_generated_baby_zombie_rides_a_new_jockey_chicken() {
+        let mut found = 0;
+        with_region(late_hard, |level| {
+            for seed in seeds(20_000) {
+                let spawned = mob(level, "minecraft:zombie", seed, Place::Elsewhere);
+                if spawned.string("id") != Some("minecraft:chicken") {
+                    assert_ne!(spawned.string("id"), None);
+                    continue;
+                }
+                found += 1;
+                assert_eq!(spawned.get("IsChickenJockey"), Some(&Tag::Byte(1)));
+                assert_ne!(spawned.get("PersistenceRequired"), Some(&Tag::Byte(1)));
+                assert!(CHICKEN_SOUND_VARIANTS.contains(&spawned.string("sound_variant").unwrap()));
+                let climate = farm_climate(level.biome(BlockPos::new(3, 64, 3)));
+                assert_eq!(spawned.string("variant"), Some(climate));
+                assert!(spawned.contains_key("LeftHanded"));
+                let riders = spawned.list("Passengers").unwrap();
+                assert_eq!(riders.len(), 1);
+                let Tag::Compound(rider) = &riders[0] else {
+                    panic!("a passenger compound");
+                };
+                assert_eq!(rider.string("id"), Some("minecraft:zombie"));
+                assert_eq!(rider.get("IsBaby"), Some(&Tag::Byte(1)));
+                assert_eq!(rider.get("PersistenceRequired"), Some(&Tag::Byte(1)));
+                assert_eq!(rider.get("CanBreakDoors"), Some(&Tag::Byte(0)));
+                assert_eq!(rider.list("Pos"), spawned.list("Pos"));
+            }
+        });
+        assert!(found > 0, "no seed made a chicken jockey");
     }
 
     #[test]

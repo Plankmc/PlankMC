@@ -21,6 +21,12 @@
 //! Pregeneration never resumes on a later start: a cancelled run leaves the world partly
 //! pregenerated and the rest is generated on demand.
 //!
+//! **Creatures (M11b).** Vanilla runs a chunk's creature pass at its `SPAWN` generation status,
+//! which needs the live level (its random, light and entities). Pregenerated chunks of a
+//! generator with a pass are therefore written complete at the `light` status, as vanilla
+//! stores a chunk that has not reached `SPAWN`; the server (Plank, Paper or vanilla) runs the
+//! pass when it first loads the chunk and then stores it FULL.
+//!
 //! **Light (M8 D34, D36).** By default chunks are written unlit (no light keys): the server
 //! lights them when it loads them, and Paper relights them at their LIGHT step. With
 //! `[light] write-trusted` ([`pregenerate_with_light`]) each worker generates its region plus
@@ -285,8 +291,12 @@ impl Shared<'_> {
         true
     }
 
-    /// Hands one chunk to storage.
-    fn submit(&self, pos: ChunkPos, chunk: Chunk) {
+    /// Hands one chunk to storage. A chunk of a generator with a creature pass is stored at
+    /// `light` (M11b): vanilla's `SPAWN` status runs when the server first loads it.
+    fn submit(&self, pos: ChunkPos, mut chunk: Chunk) {
+        if self.generator.creature_spawn_random(pos).is_some() {
+            chunk.set_creature_pass_pending(true);
+        }
         self.storage.save_chunk(
             ChunkKey::new(self.request.level, pos),
             ChunkSave {
@@ -601,6 +611,8 @@ mod tests {
         generated: AtomicUsize,
         cancel_after: Option<(usize, Arc<AtomicBool>)>,
         panic_at: Option<usize>,
+        /// The generator has a creature pass.
+        creatures: bool,
     }
 
     impl TestGenerator {
@@ -610,6 +622,7 @@ mod tests {
                 generated: AtomicUsize::new(0),
                 cancel_after: None,
                 panic_at: None,
+                creatures: false,
             }
         }
     }
@@ -624,6 +637,11 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             }
             Chunk::empty(pos, dimension, 0)
+        }
+
+        fn creature_spawn_random(&self, _chunk: ChunkPos) -> Option<plank_ports::RegionRandomSeed> {
+            self.creatures
+                .then_some(plank_ports::RegionRandomSeed::Legacy(0))
         }
 
         fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
@@ -642,6 +660,8 @@ mod tests {
         saves: Mutex<Vec<(ChunkKey, SaveIntent, i64)>>,
         /// Per save: the light origin and whether any light section has data.
         lights: Mutex<Vec<(LightOrigin, bool)>>,
+        /// Per save: whether the chunk still owes its creature pass.
+        creature_pass: Mutex<Vec<bool>>,
         backlog: Mutex<StorageBacklog>,
         queue_writes: bool,
         /// Report a dead worker once this many saves arrived.
@@ -678,6 +698,10 @@ mod tests {
                 .chain(light.block())
                 .any(|n| !n.is_null());
             self.lights.lock().unwrap().push((light.origin(), has_data));
+            self.creature_pass
+                .lock()
+                .unwrap()
+                .push(save.chunk.creature_pass_pending());
             let mut backlog = self.backlog.lock().unwrap();
             if self.queue_writes {
                 backlog.writes += 1;
@@ -742,6 +766,21 @@ mod tests {
         expected.extend(rows(-2..=-1, 0..=2));
         expected.extend(rows(-2..=-1, -2..=-1));
         assert_eq!(positions(&saves), expected);
+    }
+
+    /// M11b: vanilla runs the creature pass at the `SPAWN` status, on the live level, so a
+    /// generator with a pass hands its chunks over still owing it (stored at `light`).
+    #[test]
+    fn chunks_of_a_generator_with_creatures_still_owe_their_pass() {
+        for creatures in [false, true] {
+            let storage = TestStorage::default();
+            let mut generator = TestGenerator::new();
+            generator.creatures = creatures;
+            let report = pregenerate(&request(1, 1), &generator, &storage);
+            assert_eq!(report.submitted, 9);
+            let pending = storage.creature_pass.lock().unwrap().clone();
+            assert_eq!(pending, vec![creatures; 9]);
+        }
     }
 
     #[test]

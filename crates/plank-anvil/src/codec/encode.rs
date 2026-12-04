@@ -7,7 +7,7 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
-use super::{CodecContext, FULL_STATUS, OWNED_ROOT_KEYS};
+use super::{CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS};
 use crate::error::EncodeError;
 use crate::gate::DATA_VERSION;
 
@@ -44,8 +44,16 @@ pub(super) fn encode(
     root.insert("LastUpdate", game_time);
     // Kept as loaded (or adopted from a replaced proto): Plank does not advance it yet.
     root.insert("InhabitedTime", chunk.inhabited_time());
-    // R25: Plank only ever writes FULL chunks.
-    root.insert("Status", FULL_STATUS);
+    // R25: Plank writes FULL chunks, except a generated chunk still owing its creature pass,
+    // written complete at `light` (vanilla's status before `SPAWN`, M11b).
+    root.insert(
+        "Status",
+        if chunk.creature_pass_pending() {
+            LIGHT_STATUS
+        } else {
+            FULL_STATUS
+        },
+    );
     for key in EARLY_CARRIED_KEYS {
         if let Some(value) = carried.get(key) {
             root.insert(key, value.clone());

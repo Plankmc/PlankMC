@@ -456,3 +456,33 @@ fn leaps_at_close_targets() {
     h.mob(|cx| cx.set_target(Some(EntityRef::Stored(far)), TargetReason::Unknown));
     assert!(!h.run(|cx| goal.can_use(cx)), "beyond 4 blocks");
 }
+
+/// `Monster.updateNoActionTime`: a monster in the light (value above 0.5) idles two more ticks
+/// per `aiStep`, none in the dark; animals add nothing and the witch only its raider's 2.
+#[test]
+fn monsters_in_the_light_idle_faster() {
+    use crate::entity::mob::kinds::pre_ai_step;
+    for (name, lit, dark) in [
+        ("minecraft:zombie", 2, 0),
+        ("minecraft:husk", 2, 0),
+        ("minecraft:skeleton", 2, 0),
+        ("minecraft:creeper", 2, 0),
+        ("minecraft:spider", 2, 0),
+        ("minecraft:cave_spider", 2, 0),
+        ("minecraft:enderman", 2, 0),
+        ("minecraft:witch", 2, 2),
+        ("minecraft:cow", 0, 0),
+        ("minecraft:slime", 0, 0),
+    ] {
+        let mut h = Harness::new(name, AT);
+        h.world.put(BlockPos::new(0, 63, 0), st("stone"));
+        let before = mob_of(&mut h.world, h.id).mob.body.no_action_time;
+        h.mob(pre_ai_step);
+        let after = mob_of(&mut h.world, h.id).mob.body.no_action_time;
+        assert_eq!(after - before, lit, "{name} in the light");
+        h.world.fill_sky_light(0);
+        h.mob(pre_ai_step);
+        let dark_after = mob_of(&mut h.world, h.id).mob.body.no_action_time;
+        assert_eq!(dark_after - after, dark, "{name} in the dark");
+    }
+}

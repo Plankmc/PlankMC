@@ -256,7 +256,8 @@ fn the_entity_phase_keeps_a_watched_mob_from_idling() {
     let watched = zombie(&mut world, Vec3::new(0.5, 64.0, 6.5));
     world.add_player(PlayerFacts::standing(1000, Vec3::new(0.0, 64.0, 0.0)));
     world.step(300);
-    assert!(idle(&world, watched) <= 1, "{}", idle(&world, watched));
+    // Reset before each tick; the tick then adds 1 and, in the light, `Monster`'s 2.
+    assert!(idle(&world, watched) <= 3, "{}", idle(&world, watched));
 
     let mut alone = floor_world();
     let lonely = zombie(&mut alone, Vec3::new(0.5, 64.0, 6.5));
