@@ -27,5 +27,6 @@ mod plank_e2e;
 mod projectiles_e2e;
 mod proxy_e2e;
 mod redstone_e2e;
+mod spawning_e2e;
 mod ticks_e2e;
 mod world_e2e;

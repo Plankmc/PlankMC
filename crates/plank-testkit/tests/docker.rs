@@ -38,6 +38,7 @@ mod differential_rails;
 mod differential_recipes;
 mod differential_redstone;
 mod differential_save;
+mod differential_spawning;
 mod differential_signed_chat;
 mod differential_swim;
 mod differential_ticks;
