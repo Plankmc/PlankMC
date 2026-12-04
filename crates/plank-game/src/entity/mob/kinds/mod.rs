@@ -431,14 +431,30 @@ pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, i
 }
 
 /// The species' part of `aiStep` before `LivingEntity.aiStep`: the enderman's, the witch's
-/// drinking, particles and no-action time, the fish's flop.
+/// drinking, particles and no-action time, the fish's flop, then `Monster.aiStep`'s
+/// `updateNoActionTime` (a monster whose light-dependent value is above 0.5 idles two more
+/// ticks; the witch, a raider, always adds 2 in its own step).
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    let species = &cx.mob().species;
-    match Which::of(species) {
+    let which = Which::of(&cx.mob().species);
+    match which {
         Which::Enderman => enderman::before_ai_step(cx),
         Which::Witch => witch::ai_step_pre(cx),
-        _ if fish::is_fish(species) => fish::flop(cx),
+        _ if fish::is_fish(&cx.mob().species) => fish::flop(cx),
         _ => {}
+    }
+    let monster = matches!(
+        which,
+        Which::Zombie
+            | Which::Husk
+            | Which::Skeleton
+            | Which::Creeper
+            | Which::Spider
+            | Which::CaveSpider
+            | Which::Enderman
+    );
+    if monster && cx.entity().is_some() && spider::light_magic_value(cx) > 0.5 {
+        let body = &mut cx.mob_mut().mob.body;
+        body.no_action_time = body.no_action_time.wrapping_add(2);
     }
 }
 
