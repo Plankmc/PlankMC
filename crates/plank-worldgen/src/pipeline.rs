@@ -58,8 +58,12 @@ use crate::structure::{
     StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
 };
 
-/// How many terrain chunks the generator keeps for reuse.
-const TERRAIN_CACHE: usize = 1024;
+/// How many undecorated terrain chunks the generator keeps for reuse.
+/// A large player view can revisit terrain across several wide generation rings.
+const TERRAIN_CACHE: usize = 4096;
+
+/// How many biome-cell grids the generator keeps for reuse.
+const BIOME_CELL_CACHE: usize = 4096;
 
 /// How far (in chunks) from a chunk the terrain its decoration may read reaches.
 const TERRAIN_WINDOW: i32 = 3;
@@ -415,6 +419,36 @@ struct TerrainCache {
     order: VecDeque<ChunkPos>,
 }
 
+#[cfg(test)]
+mod terrain_cache_tests {
+    use super::*;
+
+    #[test]
+    fn terrain_cache_keeps_a_working_set_larger_than_1024_chunks() {
+        let generator =
+            NoiseChunkGenerator::new(1234567, GeneratorSpec::overworld().unwrap()).unwrap();
+        let first = ChunkPos::new(-1024, 0);
+        let cell = Arc::new(std::sync::OnceLock::new());
+        {
+            let mut cache = generator.terrain.lock().unwrap();
+            for x in -1024..0 {
+                let pos = ChunkPos::new(x, 0);
+                cache.chunks.insert(pos, Arc::clone(&cell));
+                cache.order.push_back(pos);
+            }
+        }
+
+        generator.terrain_chunk(ChunkPos::new(0, 0), generator.dimension());
+
+        let cache = generator.terrain.lock().unwrap();
+        assert!(
+            cache.chunks.contains_key(&first),
+            "evicted the oldest cell at 1,025 terrain chunks"
+        );
+        assert_eq!(cache.chunks.len(), 1025);
+    }
+}
+
 /// Why a noise generator could not be built from the built-in data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineError(pub String);
@@ -722,7 +756,7 @@ impl NoiseChunkGenerator {
             }
             let cells = std::sync::Arc::new(cells);
             if let Ok(mut cache) = self.biome_cells.lock() {
-                if cache.len() >= TERRAIN_CACHE * 4 {
+                if cache.len() >= BIOME_CELL_CACHE {
                     cache.clear();
                 }
                 cache.insert(pos, std::sync::Arc::clone(&cells));
