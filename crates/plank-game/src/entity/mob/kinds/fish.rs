@@ -339,7 +339,7 @@ impl FishGoal {
 }
 
 /// `AbstractFish.FishSwimGoal`: a `RandomSwimmingGoal` at speed 1 every 40 ticks, for a fish
-/// that may swim on its own ([`can_random_swim`]).
+/// that may swim on its own (`can_random_swim`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FishSwimGoal {
     /// `wantedX`, `wantedY`, `wantedZ`.
