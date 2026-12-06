@@ -88,9 +88,11 @@ enum Command {
     /// and Plank and compare the saved worlds, entity chunks included (M10).
     Entities(EntitiesArgs),
     /// Run a mob scenario on both servers and compare it statistically (M11a).
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Mobs(MobsArgs),
     /// Run a natural-spawn scenario (spawning, despawn, slime chunks, spawners) on both servers
     /// on one Paper-generated world and compare it statistically (M11b).
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Spawning(SpawningArgs),
     /// Tick-time benchmark of Plank and Paper with many mobs on the same world.
     #[command(subcommand)]
@@ -485,11 +487,10 @@ struct TicksArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 struct MobsArgs {
-    /// The scenario file (format: the module documentation of `mobs.rs`).
+    /// The scenario file (format: the module documentation of `mobs.rs`); required unless merging.
     #[arg(long)]
-    scenario: PathBuf,
+    scenario: Option<PathBuf>,
     /// View and simulation distance of both servers.
     #[arg(long, default_value_t = 6)]
     view_distance: u8,
@@ -557,11 +558,10 @@ struct MergeArgs {
 }
 
 #[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 struct SpawningArgs {
-    /// The scenario file (format: the module documentation of `spawning.rs`).
+    /// The scenario file (format: the module documentation of `spawning.rs`); required unless merging.
     #[arg(long)]
-    scenario: PathBuf,
+    scenario: Option<PathBuf>,
     #[command(flatten)]
     diff: DiffArgs,
     /// Runs per server instead of the scenario's `runs`.
@@ -858,7 +858,7 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
         )?;
         return finish_merge(&report, &raw, &out);
     }
-    let scenario = MobScenario::load(&args.scenario)?;
+    let scenario = MobScenario::load(args.scenario.as_deref().context("--scenario is required")?)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = MobsOptions {
         scenario,
@@ -886,7 +886,8 @@ fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
         )?;
         return finish_merge(&report, &raw, &out);
     }
-    let scenario = SpawnScenario::load(&args.scenario)?;
+    let scenario =
+        SpawnScenario::load(args.scenario.as_deref().context("--scenario is required")?)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = SpawningOptions {
         scenario,
