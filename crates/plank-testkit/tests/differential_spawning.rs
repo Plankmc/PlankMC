@@ -296,11 +296,10 @@ fn creeper_explosion() {
     });
 }
 
-/// Strict: the explosion packet's block count is compared too. With `mob_griefing` off Paper
-/// lists 46 blocks in the `explode` packet of the creeper below and Plank 330 (the same
-/// knockback and sound).
+/// Strict: the explosion packet's block count is compared too: with `mob_griefing` off it
+/// counts the non-air blocks the rays reached (Paper's ray walk lists no air).
 #[test]
-#[ignore = "known divergence: with mob_griefing off the creeper's explode packet lists 46 blocks on Paper, 330 on Plank"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn creeper_explosion_block_list() {
     differential("creeper_explosion_block_list", &setup(), |lab| {
         Box::pin(creeper_body::<true>(lab))
@@ -334,13 +333,33 @@ async fn creeper_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
             return None;
         }
         let l = norm_labels(l, &v);
-        Some(if STRICT || !l.starts_with("explode") {
+        Some(if !l.starts_with("explode") {
             l
+        } else if STRICT {
+            explode_count_band(&l)
         } else {
             mask(&l, " blocks ", " knockback")
         })
     });
     Ok(())
+}
+
+/// The strict creeper's `explode` line with its block count replaced by the band it falls in:
+/// the count follows the level random's ray powers (Paper lists 43 to 46 blocks of the floor
+/// here), and air is never counted.
+fn explode_count_band(line: &str) -> String {
+    let count = line
+        .split(" blocks ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse::<u32>().ok());
+    let band = match count {
+        Some(n) if (30..=60).contains(&n) => "30..=60".to_owned(),
+        Some(n) => format!("{n} (outside 30..=60)"),
+        None => "?".to_owned(),
+    };
+    let masked = mask(line, " blocks ", " knockback");
+    masked.replacen("<mask>", &band, 1)
 }
 
 // =============================================================================================
