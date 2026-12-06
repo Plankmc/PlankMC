@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use plank_data::{blocks, registry, worldgen};
 use plank_game::environment::{
-    biome_zoom::{hashed_seed, zoomed_cell},
+    biome_zoom::{ColumnZoom, hashed_seed},
     climate,
 };
 use plank_types::BlockPos;
@@ -636,7 +636,8 @@ impl<'a> SurfaceGenerator<'a> {
                 let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
                 let starting_height = column_height(chunk, x, z, min_y, max_y);
-                let surface_biome = self.block_biome(chunk, world_x, starting_height, world_z);
+                let mut zoom = ColumnZoom::new(self.biome_zoom_seed, world_x, world_z);
+                let surface_biome = self.block_biome(chunk, &mut zoom, starting_height);
                 if surface_biome == self.eroded_badlands {
                     self.eroded_badlands_extension(
                         chunk,
@@ -706,7 +707,7 @@ impl<'a> SurfaceGenerator<'a> {
                         water_height,
                         gradient_x,
                         gradient_z,
-                        biome: self.block_biome(chunk, world_x, y, world_z),
+                        biome: self.block_biome(chunk, &mut zoom, y),
                     };
                     if let Some(state) = self.evaluate_rule(&self.rule, &context) {
                         chunk.set_block(x, y, z, state);
@@ -781,7 +782,11 @@ impl<'a> SurfaceGenerator<'a> {
                 - column_height(chunk, x.saturating_sub(1), z, min_y, max_y),
             gradient_z: column_height(chunk, x, z.min(14) + 1, min_y, max_y)
                 - column_height(chunk, x, z.saturating_sub(1), min_y, max_y),
-            biome: self.block_biome(chunk, world_x, y, world_z),
+            biome: self.block_biome(
+                chunk,
+                &mut ColumnZoom::new(self.biome_zoom_seed, world_x, world_z),
+                y,
+            ),
         };
         self.evaluate_rule(&self.rule, &context)
     }
@@ -1100,8 +1105,10 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn block_biome(&self, chunk: &Chunk, x: i32, y: i32, z: i32) -> u32 {
-        let (quart_x, quart_y, quart_z) = zoomed_cell(self.biome_zoom_seed, x, y, z);
+    /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
+    /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
+    fn block_biome(&self, chunk: &Chunk, zoom: &mut ColumnZoom, y: i32) -> u32 {
+        let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
