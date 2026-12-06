@@ -731,10 +731,10 @@ fn despawn_ranges() {
     });
 }
 
-/// Strict: a mob with a `CustomName` in its NBT (no name tag item). Paper despawns it beyond
-/// 128 blocks; Plank keeps it as if a name made it persistent.
+/// Strict: a mob with a `CustomName` in its NBT (no name tag item) despawns beyond 128 blocks:
+/// a name is not persistence (only fish and axolotls read it).
 #[test]
-#[ignore = "known divergence: a zombie summoned with CustomName stays beyond 128 blocks on Plank, Paper removes it"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn despawn_named_mob() {
     differential("despawn_named_mob", &despawn_setup(), |lab| {
         Box::pin(despawn_body::<true>(lab))

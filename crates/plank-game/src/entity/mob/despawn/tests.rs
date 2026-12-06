@@ -95,30 +95,52 @@ fn peaceful_removal_precedes_persistence() {
 }
 
 #[test]
-fn persistence_name_and_conversion_gate_far_removal_without_a_draw() {
+fn persistence_and_conversion_gate_far_removal_without_a_draw() {
     let mut world = MemoryWorld::new();
     player_at_origin(&mut world);
     let required = zombie(&mut world, Vec3::new(129.0, 64.0, 0.0));
     set_persistent(&mut world, required);
-    let named = zombie(&mut world, Vec3::new(129.0, 64.0, 1.0));
-    world
-        .context()
-        .entities
-        .get_mut(named)
-        .unwrap()
-        .base
-        .custom_name = Some(Tag::String("Named".into()));
     let converting = zombie(&mut world, Vec3::new(129.0, 64.0, 2.0));
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(converting).unwrap().kind {
         mob.species.zombie_mut().unwrap().drowning.converting = true;
     }
     world.context().entity_random = JavaRandom::new(923);
-    for id in [required, named, converting] {
+    for id in [required, converting] {
         set_idle(&mut world, id, 601);
         check_despawn(&mut world, id);
         assert!(exists(&world, id), "{id}");
     }
     assert_eq!(world.context().entity_random.next_int(800), 0);
+}
+
+fn set_name(world: &mut MemoryWorld, id: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .custom_name = Some(Tag::String("Named".into()));
+}
+
+/// A `CustomName` (as `/summon` sets it) is not persistence: only the name tag item sets
+/// `PersistenceRequired`. Fish read the name in `removeWhenFarAway` and stay.
+#[test]
+fn a_custom_name_keeps_only_a_fish_beyond_the_hard_range() {
+    let mut world = MemoryWorld::new();
+    player_at_origin(&mut world);
+    let named = zombie(&mut world, Vec3::new(129.0, 64.0, 1.0));
+    set_name(&mut world, named);
+    let cod_type = crate::entity::types::type_id("minecraft:cod").unwrap();
+    let cod_entity = spawn::create(&mut world, cod_type, Vec3::new(129.0, 64.0, 3.0));
+    let cod = crate::entity::add_fresh_entity(&mut world, cod_entity);
+    set_name(&mut world, cod);
+
+    check_despawn(&mut world, named);
+    check_despawn(&mut world, cod);
+
+    assert!(!exists(&world, named));
+    assert!(exists(&world, cod));
 }
 
 #[test]

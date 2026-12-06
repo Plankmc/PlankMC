@@ -34,13 +34,15 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
-    // `requiresCustomPersistence`: a passenger (M11b design D11) or a converting mob.
+    // `requiresCustomPersistence`: a passenger (M11b design D11) or a converting mob. A custom
+    // name alone does not make a mob persistent: the name tag item sets `PersistenceRequired`,
+    // and only fish and axolotls read the name (in `removeWhenFarAway`).
     let persistent = mob.mob.persistence_required
-        || entity.base.custom_name.is_some()
         || entity.base.vehicle.is_some()
         || requires_custom_persistence(&mob.species);
     let idle = mob.mob.body.no_action_time;
     let species = mob.species.clone();
+    let named = entity.base.custom_name.is_some();
 
     let nearest = world
         .players()
@@ -59,7 +61,7 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let ranges = world.context_ref().despawn_ranges;
-    let can_remove_far = remove_when_far_away(&species);
+    let can_remove_far = remove_when_far_away(&species, named);
 
     if !persistent && can_remove_far && !within_range(ranges.shape, components, ranges.hard[index])
     {
@@ -96,10 +98,10 @@ fn requires_custom_persistence(species: &Species) -> bool {
     }
 }
 
-/// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b).
-pub(super) fn remove_when_far_away(species: &Species) -> bool {
-    // FI: a fish from a bucket stays (a named mob is persistent already).
-    if let Some(remove) = super::kinds::fish::remove_when_far_away(species, false) {
+/// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b). A fish stays when
+/// it came from a bucket or carries a custom name (`named`).
+pub(super) fn remove_when_far_away(species: &Species, named: bool) -> bool {
+    if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
         return remove;
     }
     match species {

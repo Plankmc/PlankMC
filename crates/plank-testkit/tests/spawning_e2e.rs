@@ -4,7 +4,7 @@
 //!
 //! * per-player caps: two players far apart each get their own monsters, each under the cap;
 //! * spectators get no spawns;
-//! * despawn: the hard range, persistence, a name tag, animals, bats and the peaceful sweep;
+//! * despawn: the hard range, persistence, a custom name, animals, bats and the peaceful sweep;
 //! * peaceful difficulty spawns no monsters;
 //! * `InhabitedTime` of the chunks around a player advances, far chunks stay at zero, and the
 //!   value survives a restart;
@@ -165,8 +165,8 @@ fn spectators_get_no_spawns() {
     drop(server.stop());
 }
 
-/// Far from every player (140 blocks) a mob goes at once unless it is persistent, named or
-/// an animal; at 100 blocks nothing goes yet; the peaceful sweep takes monsters (persistent
+/// Far from every player (140 blocks) a mob goes at once unless it is persistent or an
+/// animal (a `CustomName` from `/summon` keeps nothing); at 100 blocks nothing goes yet; the peaceful sweep takes monsters (persistent
 /// ones too) and spares animals.
 #[test]
 fn despawn_ranges_persistence_names_and_peaceful() {
@@ -215,16 +215,17 @@ fn despawn_ranges_persistence_names_and_peaceful() {
                 .flat_map(|x| (-1..=2).map(move |z| ChunkPos::new(x, z)))
                 .collect();
             let saved = script.saved_entity_list(&chunks).await?;
-            for gone in ["far_zombie", "far_creeper", "far_slime", "far_bat"] {
+            // A `CustomName` is not persistence (Paper removes the named zombie too).
+            for gone in [
+                "far_zombie",
+                "far_creeper",
+                "far_slime",
+                "far_bat",
+                "far_named",
+            ] {
                 ensure!(!tagged(&saved, gone), "{gone} survived beyond 128 blocks");
             }
-            for stays in [
-                "far_cow",
-                "far_named",
-                "far_persistent",
-                "near_zombie",
-                "near_cow",
-            ] {
+            for stays in ["far_cow", "far_persistent", "near_zombie", "near_cow"] {
                 ensure!(tagged(&saved, stays), "{stays} was removed");
             }
 
@@ -232,7 +233,7 @@ fn despawn_ranges_persistence_names_and_peaceful() {
             script.command("difficulty peaceful").await?;
             script.run_ticks("peaceful", 5).await?;
             let saved = script.saved_entity_list(&chunks).await?;
-            for gone in ["far_named", "far_persistent", "near_zombie"] {
+            for gone in ["far_persistent", "near_zombie"] {
                 ensure!(!tagged(&saved, gone), "{gone} survived peaceful");
             }
             for stays in ["far_cow", "near_cow"] {
