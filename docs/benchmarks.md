@@ -590,3 +590,29 @@ Findings:
   like-for-like yet. Check the view-distance send set.
 - Follow-up: profile the radius-32 player case, fix the superlinear path, then rerun the full crossed schedule
   (both orders, three repetitions).
+
+## 2026-12-06 — Terrain cache sized from the view distance (`worldlab chunkgen view`)
+
+A diagnostic of the radius-32 cliff counted 8.0 terrain builds per requested chunk at r32
+and 5.8 at r24 with the old 1,024-chunk FIFO terrain cache: generation rings moving outwards
+reread the terrain of the rings behind them after it had been dropped. The cache now keeps
+the terrain window of the generated square, (2 × (radius + 3) + 1)² chunks, from 1,024
+(view 10 or less) up to 5,041 (view 32). Generated chunks are the same at any size.
+
+One 6-vCPU Linux VM, a fresh world per run (seed 1234567, structures on), one client joining
+at the spawn with the server's view distance equal to the client's. Times are seconds until
+the stream ended; RSS is the server's peak.
+
+| View | Variant | Runs | Seconds | CPU s | Peak RSS |
+|---|---|---:|---:|---:|---:|
+| 10 | 1,024 FIFO | 2 | 13.7–14.3 | 36.0–36.1 | 226 MiB |
+| 10 | 4,096 FIFO | 2 | 13.6–14.0 | 35.9–36.5 | 226 MiB |
+| 10 | view-sized (1,024) | 2 | 13.4 | 35.8 | 224–226 MiB |
+| 32 | 1,024 FIFO | 1 | 437.0 | 982 | 458 MiB |
+| 32 | 4,096 FIFO | 2 | 71.1–71.2 | 199 | 540 MiB |
+| 32 | view-sized (5,041) | 2 | 70.3–72.9 | 199–200 | 565–567 MiB |
+
+Every run sent the same chunks (473 at view 10, 3,725 at view 32), all saved at FULL. At
+view 32 the sized cache is 6.1× faster than the old one for about 108 MiB more, and matches
+a fixed 4,096-chunk cache; unlike that one, a server with a view of 10 or less never holds
+more than the old 1,024 terrain chunks, however far its players explore.
