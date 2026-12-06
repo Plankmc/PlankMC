@@ -741,6 +741,36 @@ impl NoiseRouter {
             .map(|sampler| sample_uncached(sampler, pos, DensityContext::EMPTY))
     }
 
+    /// A sampler of the six biome-climate outputs for many quart cells of a few columns (a
+    /// chunk's biome fill): the same values as [`NoiseRouter::climate_target`], with the parts of
+    /// each output that do not depend on Y sampled once per column
+    /// ([`SamplerContext::by_column`]).
+    pub fn climate_sampler(&self) -> ClimateSampler<'_> {
+        const NAMES: [&str; 6] = [
+            "temperature",
+            "vegetation",
+            "continents",
+            "erosion",
+            "depth",
+            "ridges",
+        ];
+        let fields = match NAMES.map(|name| self.fields.get(name)) {
+            [
+                Some(temperature),
+                Some(vegetation),
+                Some(continents),
+                Some(erosion),
+                Some(depth),
+                Some(ridges),
+            ] => Some([temperature, vegetation, continents, erosion, depth, ridges]),
+            _ => None,
+        };
+        ClimateSampler {
+            fields,
+            context: SamplerContext::by_column(DensityContext::EMPTY),
+        }
+    }
+
     /// Samples the six biome-climate outputs at quart coordinates.
     pub fn climate_target(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<TargetPoint> {
         let pos = DensityPos::new(quart_x * 4, quart_y * 4, quart_z * 4);
@@ -751,6 +781,34 @@ impl NoiseRouter {
             self.sample("erosion", pos)?,
             self.sample("depth", pos)?,
             self.sample("ridges", pos)?,
+        ))
+    }
+}
+
+/// Samples the six biome-climate outputs of a [`NoiseRouter`] at many quart cells
+/// ([`NoiseRouter::climate_sampler`]). Not shared between threads; make one per chunk.
+#[derive(Debug)]
+pub struct ClimateSampler<'r> {
+    /// Temperature, vegetation, continents, erosion, depth and ridges; `None` when the router
+    /// lacks one of them.
+    fields: Option<[&'r SamplerRef; 6]>,
+    context: SamplerContext<'static>,
+}
+
+impl ClimateSampler<'_> {
+    /// The six outputs at quart coordinates, exactly as [`NoiseRouter::climate_target`] gives
+    /// them.
+    pub fn target(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<TargetPoint> {
+        let [temperature, vegetation, continents, erosion, depth, ridges] = self.fields?;
+        let (x, y, z) = (quart_x * 4, quart_y * 4, quart_z * 4);
+        let cx = &self.context;
+        Some(TargetPoint::from_floats(
+            temperature.value(cx, x, y, z),
+            vegetation.value(cx, x, y, z),
+            continents.value(cx, x, y, z),
+            erosion.value(cx, x, y, z),
+            depth.value(cx, x, y, z),
+            ridges.value(cx, x, y, z),
         ))
     }
 }
