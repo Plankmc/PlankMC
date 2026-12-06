@@ -12,6 +12,86 @@ use super::memory::MemoryWorld;
 use super::*;
 use crate::blocks::{BlockBehaviour, ShapeUpdate};
 
+thread_local! {
+    pub(super) static SECTION_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn chunk_state_selects_section_once_per_x_run() {
+    let pos = BlockPos::new(0, 0, 0);
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    let chunk = Chunk::empty(pos.chunk(), dimension, 0);
+    let mut visited = Vec::new();
+    SECTION_SELECTIONS.with(|n| n.set(0));
+    for_each_chunk_state(
+        pos,
+        BlockPos::new(15, 0, 0),
+        |_| Some(Some(&chunk)),
+        &mut |pos, block| visited.push((pos, block)),
+    );
+    assert_eq!(
+        visited,
+        (0..16)
+            .map(|x| (BlockPos::new(x, 0, 0), 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(SECTION_SELECTIONS.with(std::cell::Cell::get), 1);
+}
+
+#[test]
+fn chunk_state_runs_match_scalar_order() {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    let mut terrain = Chunk::empty(ChunkPos::new(-2, 0), dimension, 0);
+    let stone = state("minecraft:stone");
+    terrain.set_block_state(15, -49, 0, stone).unwrap();
+    terrain.set_block_state(15, -48, 1, stone).unwrap();
+    let mut debug = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+    debug.set_debug_blocks(Some(|x, y, z| if (x + y + z) & 1 == 0 { 1 } else { 0 }));
+    let chunk_of = |pos: ChunkPos| match pos.x {
+        -2 => Some(Some(&terrain)),
+        -1 => None,
+        0 => Some(Some(&debug)),
+        _ => Some(None),
+    };
+    let mut expected = Vec::new();
+    for y in -65..=-47 {
+        for z in 0..=1 {
+            for x in -17..=16 {
+                let pos = BlockPos::new(x, y, z);
+                if let Some(chunk) = chunk_of(pos.chunk()) {
+                    let state = chunk.map_or(0, |chunk| {
+                        chunk.block(
+                            usize::try_from(x & 15).unwrap(),
+                            y,
+                            usize::try_from(z).unwrap(),
+                        )
+                    });
+                    expected.push((pos, state));
+                }
+            }
+        }
+    }
+    let mut actual = Vec::new();
+    for_each_chunk_state(
+        BlockPos::new(-17, -65, 0),
+        BlockPos::new(16, -47, 1),
+        chunk_of,
+        &mut |pos, state| actual.push((pos, state)),
+    );
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn chunk_state_runs_handle_empty_and_max_x_bounds() {
+    let mut positions = Vec::new();
+    let max = BlockPos::new(i32::MAX, 0, 0);
+    let min = BlockPos::new(i32::MAX - 1, 0, 0);
+    for_each_chunk_state(max, min, |_| Some(None), &mut |p, _| positions.push(p));
+    assert!(positions.is_empty());
+    for_each_chunk_state(min, max, |_| Some(None), &mut |p, _| positions.push(p));
+    assert_eq!(positions, [min, max]);
+}
+
 fn state(name: &str) -> u16 {
     default_state(name).unwrap()
 }

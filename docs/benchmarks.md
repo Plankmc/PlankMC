@@ -518,3 +518,51 @@ slower at p95. Across both isolated runs the mean was within ±2% of
 Paper, but p95 was not consistently within that band, and p99 was higher
 in both. This is a repeatable improvement over baseline in mean MSPT,
 not a demonstrated match on tail latency.
+
+## 2026-12-04 — Block-row traversal candidate (`mobs-2200`)
+
+Base `6afbe9f` includes the damage-credit fix. The candidate selects the
+chunk section once per contiguous X run, not once per block. Each
+variant ran on both a 12-thread laptop and a 6-vCPU Linux node, with
+Paper 26.3 build 259 as the control. Both crosses used the same verified
+world, runner per host, 25 bots, 120 s warm-up and 36 windows. No bot
+corrections occurred. Each table row is one run, not a repeat average.
+
+| Host | Variant | Mean MSPT | p95 MSPT | p99 MSPT | Final mobs |
+|---|---|---:|---:|---:|---:|
+| Laptop | Plank base | 40.41 | 49.14 | 54.74 | 2,200 |
+| Laptop | Plank candidate | 39.61 | 48.96 | 54.11 | 2,199 |
+| Laptop | Paper during base cross | 34.07 | 43.81 | 51.57 | 2,199 |
+| Laptop | Paper during candidate cross | 34.07 | 45.19 | 52.61 | 2,199 |
+| 6-vCPU node | Plank base | 72.35 | 89.59 | 101.46 | 2,200 |
+| 6-vCPU node | Plank candidate | 71.72 | 90.17 | 103.08 | 2,200 |
+| 6-vCPU node | Paper during base cross | 71.55 | 91.23 | 104.40 | 2,198 |
+| 6-vCPU node | Paper during candidate cross | 73.25 | 94.85 | 106.71 | 2,200 |
+
+Mean MSPT fell 2.0% on the laptop and 0.9% on the node. The tail did
+not improve consistently: p95 fell 0.4% on the laptop and rose 0.6%
+on the node; p99 fell 1.2% and rose 1.6%, respectively. The observed
+mean gain does not clear the acceptance gate: in two earlier base
+runs the means ranged from 40.41 to 40.71 ms on the laptop and 72.35
+to 74.93 ms on the node, and the runs were not interleaved with the
+candidate. The node's Paper control also moved by 1.70 ms between
+crosses. The candidate is promising for average cost but not established
+as a slow-tick improvement or as faster than Paper across both hosts.
+
+### Interleaved Plank-only follow-up
+
+Two additional pairs per host with frozen binaries, the verified fixture
+and the same runner, reversing the order of base and candidate between
+pairs. No bot corrections; each variant saved 2,199 or 2,200 mobs.
+
+| Host | Base mean / p95 / p99 | Candidate mean / p95 / p99 |
+|---|---|---|
+| Laptop | 40.45 / 50.07 / 55.99 | 39.18 / 48.88 / 54.14 |
+| 6-vCPU node | 72.89 / 91.98 / 104.00 | 70.64 / 89.24 / 104.08 |
+
+The candidate improved mean and p95 in each of the four interleaved
+pairs: by 3.2% and 2.4%, respectively, on the laptop, and by 3.1% and
+3.0% on the node (averages of each host's two pairs). Node p99 was
+mixed and effectively unchanged on average. This supports keeping the
+patch as an improvement over Plank base, not claiming a win over
+Paper; no Paper runs were included in this follow-up.
