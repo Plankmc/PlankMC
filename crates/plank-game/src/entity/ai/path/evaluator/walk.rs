@@ -7,7 +7,7 @@
 //! The amphibious evaluator reuses it with `amphibious` set: water then types as
 //! `WATER_BORDER` next to a blocked cell, floats and needs no jump or fall.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
@@ -43,9 +43,9 @@ pub struct WalkNodeEvaluator {
     /// `entityDepth`: `floor(width + 1)`, set by `prepare`.
     pub entity_depth: i32,
     /// `pathTypesByPosCacheByMob`: the mob-sized type per position, for one search.
-    mob_types: HashMap<i64, PathType>,
+    mob_types: FxHashMap<i64, PathType>,
     /// `collisionCache`: whether a box collides, for one search.
-    collisions: HashMap<[u64; 6], bool>,
+    collisions: FxHashMap<[u64; 6], bool>,
     /// `reusableNeighbors`: the side nodes of the node being expanded, per direction.
     sides: [Option<NodeId>; 4],
 }
@@ -71,8 +71,8 @@ impl WalkNodeEvaluator {
             entity_width: 1,
             entity_height: 1,
             entity_depth: 1,
-            mob_types: HashMap::new(),
-            collisions: HashMap::new(),
+            mob_types: FxHashMap::default(),
+            collisions: FxHashMap::default(),
             sides: [None; 4],
         }
     }

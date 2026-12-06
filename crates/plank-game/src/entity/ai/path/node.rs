@@ -1,7 +1,7 @@
 //! Path nodes (M11a design §3.5 PF, P1): the lossy node hash, the arena keyed by it and
 //! the target node.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::types::PathType;
 
@@ -106,7 +106,7 @@ pub struct NodeArena {
     /// The nodes.
     pub nodes: Vec<Node>,
     /// The node of each hash.
-    pub by_hash: HashMap<i32, NodeId>,
+    pub by_hash: FxHashMap<i32, NodeId>,
 }
 
 impl NodeArena {
