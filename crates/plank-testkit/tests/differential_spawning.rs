@@ -420,10 +420,10 @@ fn sheep_shear_and_dye() {
     });
 }
 
-/// Strict: the shear sound's packet kind. Paper sends the sound bound to the sheep
-/// (`sound_entity entity.sheep.shear player at E1 volume 1`), Plank a positioned sound.
+/// Strict: the shear sound's packet kind, bound to the sheep
+/// (`sound_entity entity.sheep.shear player at E1 volume 1`).
 #[test]
-#[ignore = "known divergence: shearing sends a positioned sound packet on Plank, an entity-bound one on Paper"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn sheep_shear_sound_packet() {
     differential("sheep_shear_sound_packet", &setup(), |lab| {
         Box::pin(sheep_body::<true>(lab))
