@@ -34,6 +34,12 @@ FAR_Z=40000
 BUDGET=2700
 # The longest a view workload may stream (a cut stream is reported as such by its chunk count).
 VIEW_LIMIT=900
+# Seconds without a new chunk that end a view stream (once it is past its last ring).
+QUIET=5
+# Paper's `chunk-system.worker-threads` for the view and bulk workloads (-1: Paper's default).
+# Plank generates on demand with min(cpus / 2, 4) workers and pregenerates with cpus - 1.
+PAPER_WORKERS_VIEW=-1
+PAPER_WORKERS_BULK=-1
 WORKLOADS="spawn-r16 spawn-r32 far-r32 bulk-r32"
 JRE_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5%2B8/OpenJDK25U-jre_x64_linux_hotspot_25.0.5_8.tar.gz"
 [ -f bench.env ] && . ./bench.env
@@ -41,7 +47,8 @@ START=$(date +%s)
 PASSWORD=chunkgen
 WL=$ROOT/bin/worldlab
 
-echo "== machine $MACHINE, order $ORDER, reps $REPS, seed $SEED, heap $HEAP"
+echo "== machine $MACHINE, order $ORDER, reps $REPS, seed $SEED, heap $HEAP, workloads $WORKLOADS"
+echo "== Paper workers view $PAPER_WORKERS_VIEW bulk $PAPER_WORKERS_BULK, quiet $QUIET s"
 lscpu > "$OUT/lscpu.txt"
 free -m > "$OUT/free.txt"
 nproc > "$OUT/nproc.txt"
@@ -77,8 +84,8 @@ echo "eula=true" > srv/paper/eula.txt
 sed -e 's/player-max-chunk-load-rate: .*/player-max-chunk-load-rate: -1.0/' \
     -e 's/player-max-chunk-send-rate: .*/player-max-chunk-send-rate: -1.0/' \
     -e 's/player-max-chunk-generate-rate: .*/player-max-chunk-generate-rate: -1.0/' \
-    paper/paper-global.yml > srv/paper/config/paper-global.yml
-grep -A3 "chunk-loading-basic" srv/paper/config/paper-global.yml
+    paper/paper-global.yml > paper-global.base.yml
+grep -A3 "chunk-loading-basic" paper-global.base.yml
 printf 'settings:\n  allow-end: false\n' > srv/paper/bukkit.yml
 printf '[levels]\nallow-end = false\n' > srv/plank/plank.toml
 
@@ -127,6 +134,11 @@ run_one() { # $1 server, $2 workload, $3 rep
   if [ "$kind" = bulk ]; then
     if [ "$server" = plank ]; then extra="plank-pregen-radius=$radius"; else cp paper/Chunky.jar "$dir/plugins/"; fi
   fi
+  if [ "$server" = paper ]; then
+    local workers=$PAPER_WORKERS_VIEW
+    [ "$kind" = bulk ] && workers=$PAPER_WORKERS_BULK
+    sed -e "s/^  worker-threads: .*/  worker-threads: $workers/" paper-global.base.yml > "$dir/config/paper-global.yml"
+  fi
   properties "$extra" > "$dir/server.properties"
   if [ "$server" = plank ]; then
     (cd "$dir" && exec "$ROOT/bin/plank" --dir "$dir" --nogui < /dev/null) > >(stamp > "$OUT/logs/$name.log") 2>&1 &
@@ -136,8 +148,8 @@ run_one() { # $1 server, $2 workload, $3 rep
   pid=$!
   local target="--rcon-password $PASSWORD --pid $pid"
   case "$kind" in
-    spawn) "$WL" chunkgen view $target $labels --view-distance "$radius" --limit "$VIEW_LIMIT" ;;
-    far)   "$WL" chunkgen view $target $labels --view-distance "$radius" --limit "$VIEW_LIMIT" --spawn "$FAR_X,$FAR_Z" ;;
+    spawn) "$WL" chunkgen view $target $labels --view-distance "$radius" --limit "$VIEW_LIMIT" --quiet "$QUIET" ;;
+    far)   "$WL" chunkgen view $target $labels --view-distance "$radius" --limit "$VIEW_LIMIT" --quiet "$QUIET" --spawn "$FAR_X,$FAR_Z" ;;
     bulk)
       if [ "$server" = plank ]; then
         "$WL" chunkgen rcon --rcon-password $PASSWORD "save-all flush" &&
@@ -167,7 +179,7 @@ for rep in $(seq 1 "$REPS"); do
     done
   done
 done
-grep -h -i "worker threads\|I/O threads" "$OUT"/logs/paper-*-1.log 2>/dev/null | head -2
+grep -H -i "worker threads" "$OUT"/logs/paper-*-1.log 2>/dev/null | sed 's|.*/logs/||' 
 
 # Same content? Statistical comparison of the first repetition's worlds (chunks full on both).
 for workload in $WORKLOADS; do
@@ -180,4 +192,9 @@ for workload in $WORKLOADS; do
     --seed "$SEED" --radius "$radius" --center="$center" --report "$OUT/stats-$workload" 2>&1 | tail -5
 done
 "$WL" chunkgen report "$OUT/results" | tee "$OUT/report.md"
+# The results again inside the log, for platforms that return only the log.
+echo "== results archive (base64 tar.gz)"
+(cd "$OUT" && tar czf - results lscpu.txt free.txt java.txt $(find . -path "./stats-*" \( -name "*.json" -o -name "*.md" -o -name "*.txt" \)) 2>/dev/null) | base64 -w 0
+echo
+echo "== end of results archive"
 echo "== done in $(( $(date +%s) - START )) s"

@@ -566,3 +566,27 @@ pairs: by 3.2% and 2.4%, respectively, on the laptop, and by 3.1% and
 mixed and effectively unchanged on average. This supports keeping the
 patch as an improvement over Plank base, not claiming a win over
 Paper; no Paper runs were included in this follow-up.
+
+## 2026-12-04 — Chunk generation (`worldlab chunkgen`), partial
+
+Two identical 6-vCPU cloud VMs, fresh world each run, the same seed (1234567), Paper 26.3-259 with a 6 GB heap
+(Moonrise reported one worker thread), Plank release. Three repetitions per workload; only the first round of the
+crossed schedule finished. Times are wall-clock seconds until every chunk of the workload was generated to FULL.
+
+| Workload | Paper | Plank | Paper / Plank |
+|---|---|---|---|
+| Pregenerate radius 16 (1,089 chunks) | 20.0-21.3 s | 25.9 s | 0.77-0.82 |
+| Pregenerate radius 32 (4,225 chunks) | 66.0 s | 161.0 s | 0.41 |
+| Player joins at spawn, radius 16 | 28.7-30.1 s | 32.9-33.8 s | 0.85-0.92 |
+| Player joins far away, radius 16 | 30.0-31.4 s | 28.4-28.6 s | 1.06-1.10 |
+| Player joins at spawn, radius 32 | 63.0 s | 390.6 s (901 CPU-s vs 113) | 0.16 |
+
+Findings:
+- Plank is close to Paper on small areas but scales badly. At radius 32 it is 2.4x slower when pregenerating and 6x
+  slower when a player drives generation, burning about 8x the CPU. That points to per-chunk work that grows with
+  the number of loaded or pending chunks (scheduling, neighbourhood or ticket bookkeeping) rather than slow noise
+  itself.
+- In the player-driven runs Plank sent 1,024-1,057 chunks against Paper's 1,169, so those rows are not fully
+  like-for-like yet. Check the view-distance send set.
+- Follow-up: profile the radius-32 player case, fix the superlinear path, then rerun the full crossed schedule
+  (both orders, three repetitions).
