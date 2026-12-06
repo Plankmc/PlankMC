@@ -68,7 +68,7 @@ use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
-use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, terrain_cache_for_radius};
 use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
@@ -814,7 +814,12 @@ fn open_and_pregenerate(
     // a new world, else the persistent chunks) and "Time elapsed" ends the last one.
     let prepare_started = Instant::now();
     let mut info = opened.info().clone();
-    let generator = choose_generator(info.generator(), overworld, info.seed);
+    let generator = choose_generator(
+        info.generator(),
+        overworld,
+        info.seed,
+        generation_radius(config, info.created),
+    );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
     if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
         info!("Selecting global world spawn...");
@@ -849,7 +854,8 @@ fn open_and_pregenerate(
         return Ok(None);
     }
     info!("Time elapsed: {} ms", prepare_started.elapsed().as_millis());
-    let other_levels = other_level_generators(&info, world);
+    let other_levels =
+        other_level_generators(&info, world, u32::from(config.settings.view_distance));
     Ok(Some(WorldSetup {
         info,
         generator,
@@ -978,10 +984,16 @@ fn stop_storage(storage: &dyn WorldStorage) {
 /// Every generator is built `unlit()`: the light engine lights each chunk from scratch when
 /// it is loaded and pregeneration writes chunks unlit (or lights them itself with
 /// `write-trusted`), so the simple light a generator could fill in would be thrown away.
+///
+/// `generation_radius` is how far around a centre chunks get generated (the view distance,
+/// or a pregeneration radius): a noise generator keeps the terrain that square's decorations
+/// read ([`terrain_cache_for_radius`]). It only changes how much work is reused, never the
+/// chunks.
 pub fn choose_generator(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
     seed: i64,
+    generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
@@ -1005,7 +1017,12 @@ pub fn choose_generator(
             biome_source,
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
-            Ok(generator) => Arc::new(generator.with_structures(*generate_structures).unlit()),
+            Ok(generator) => Arc::new(
+                generator
+                    .with_structures(*generate_structures)
+                    .with_terrain_cache(terrain_cache_for_radius(generation_radius))
+                    .unlit(),
+            ),
             Err(cause) => {
                 error!("The noise generator could not be built: {cause}");
                 let kind = settings.as_deref().map_or_else(
@@ -1026,6 +1043,7 @@ pub fn choose_generator(
 fn other_level_generators(
     info: &WorldInfo,
     world: &WorldConfig,
+    generation_radius: u32,
 ) -> Vec<(LevelId, Arc<dyn ChunkGenerator>)> {
     info.dimensions
         .iter()
@@ -1034,7 +1052,7 @@ fn other_level_generators(
             let dimension = dimension_type(level.name()?)?;
             Some((
                 *level,
-                choose_level_generator(*level, stored, dimension, info.seed),
+                choose_level_generator(*level, stored, dimension, info.seed, generation_radius),
             ))
         })
         .collect()
@@ -1060,8 +1078,21 @@ pub fn choose_level_generator(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
     seed: i64,
+    generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
-    choose_generator(stored, dimension, seed)
+    choose_generator(stored, dimension, seed, generation_radius)
+}
+
+/// How far around a centre the overworld generates chunks, which sizes its terrain cache:
+/// the view distance, or the pregeneration radius of a world this start creates and
+/// pregenerates when that is larger.
+fn generation_radius(config: &LaunchConfig, created: bool) -> u32 {
+    let view = u32::from(config.settings.view_distance);
+    if created && config.world.pregen_radius > 0 {
+        view.max(config.world.pregen_radius)
+    } else {
+        view
+    }
 }
 
 /// Vanilla's noise generator for a stored noise stem: its settings id and biome source in
@@ -1631,6 +1662,7 @@ max-fluid-ticks = 2
             &StoredGenerator::Flat(FlatSettings::classic()),
             overworld(),
             0,
+            0,
         );
         assert!(generator.is_flat());
         assert!(generator.persistent());
@@ -1643,7 +1675,7 @@ max-fluid-ticks = 2
         settings
             .layers
             .push(FlatLayerSpec::new("minecraft:no_such_block", 1));
-        let generator = choose_generator(&StoredGenerator::Flat(settings), overworld(), 0);
+        let generator = choose_generator(&StoredGenerator::Flat(settings), overworld(), 0, 0);
         assert!(generator.is_flat());
         assert!(!generator.persistent());
         assert_eq!(generator.sea_level(), -63);
@@ -1671,7 +1703,7 @@ max-fluid-ticks = 2
                 biome_source: multi_noise(),
                 generate_structures,
             };
-            let generator = choose_generator(&stored, overworld(), 1);
+            let generator = choose_generator(&stored, overworld(), 1, 0);
             assert!(!generator.is_flat());
             assert!(generator.persistent());
             assert_eq!(generator.sea_level(), 63);
@@ -1690,7 +1722,7 @@ max-fluid-ticks = 2
                 },
             ),
         ] {
-            let generator = choose_generator(&stored, overworld(), 1);
+            let generator = choose_generator(&stored, overworld(), 1, 0);
             assert!(!generator.is_flat(), "{stored:?}");
             assert!(generator.persistent(), "{stored:?}");
             assert_eq!(generator.sea_level(), 63, "{stored:?}");
@@ -1706,7 +1738,7 @@ max-fluid-ticks = 2
                 preset: Some("minecraft:nether".to_owned()),
             },
         );
-        let generator = choose_generator(&nether, nether_type, 1);
+        let generator = choose_generator(&nether, nether_type, 1, 0);
         assert!(generator.persistent());
         assert_eq!(generator.sea_level(), 32);
         let end_type = dimension_type("minecraft:the_end").unwrap();
@@ -1714,13 +1746,14 @@ max-fluid-ticks = 2
             &noise("minecraft:end", StoredBiomeSource::TheEnd),
             end_type,
             1,
+            0,
         );
         assert!(generator.persistent());
     }
 
     #[test]
     fn the_debug_stem_gives_the_debug_generator() {
-        let generator = choose_generator(&StoredGenerator::Debug, overworld(), 1);
+        let generator = choose_generator(&StoredGenerator::Debug, overworld(), 1, 0);
         assert!(!generator.is_flat());
         assert!(generator.persistent());
         assert_eq!(generator.spawn_height(overworld()), 80);
@@ -1730,7 +1763,7 @@ max-fluid-ticks = 2
         assert!(generator.debug_blocks().is_some());
         // No other world is a debug world.
         let flat = StoredGenerator::Flat(plank_ports::FlatSettings::classic());
-        let flat = choose_generator(&flat, overworld(), 1);
+        let flat = choose_generator(&flat, overworld(), 1, 0);
         assert!(flat.debug_blocks().is_none());
     }
 
@@ -1776,7 +1809,7 @@ max-fluid-ticks = 2
                 kind: "terra:terra".to_owned(),
             },
         ] {
-            let generator = choose_generator(&stored, overworld(), 0);
+            let generator = choose_generator(&stored, overworld(), 0, 0);
             assert!(!generator.is_flat(), "{stored:?}");
             assert!(!generator.persistent(), "{stored:?}");
             assert_eq!(generator.sea_level(), 63, "{stored:?}");

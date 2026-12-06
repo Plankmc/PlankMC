@@ -58,15 +58,43 @@ use crate::structure::{
     StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
 };
 
-/// How many undecorated terrain chunks the generator keeps for reuse.
-/// A large player view can revisit terrain across several wide generation rings.
-const TERRAIN_CACHE: usize = 4096;
+/// The fewest undecorated terrain chunks a generator keeps for reuse, and how many it keeps
+/// unless it is told otherwise ([`NoiseChunkGenerator::with_terrain_cache`]).
+pub const MIN_TERRAIN_CACHE: usize = 1024;
+
+/// The most undecorated terrain chunks [`terrain_cache_for_radius`] asks a generator to keep:
+/// the terrain read around the largest view distance (32 chunks).
+pub const MAX_TERRAIN_CACHE: usize = terrain_window_chunks(32);
 
 /// How many biome-cell grids the generator keeps for reuse.
 const BIOME_CELL_CACHE: usize = 4096;
 
 /// How far (in chunks) from a chunk the terrain its decoration may read reaches.
 const TERRAIN_WINDOW: i32 = 3;
+
+/// The terrain chunks the decorations of a square of `radius` chunks around a centre read:
+/// the square widened by [`TERRAIN_WINDOW`] on every side.
+const fn terrain_window_chunks(radius: u32) -> usize {
+    let side = 2 * (radius as usize + TERRAIN_WINDOW.unsigned_abs() as usize) + 1;
+    side * side
+}
+
+/// How many terrain chunks a generator should keep when chunks are generated up to `radius`
+/// chunks around a centre (the view distance, or a pregeneration radius): the whole terrain
+/// window of that square, so the generation rings moving outwards reread the terrain of the
+/// rings behind them instead of rebuilding it. At least [`MIN_TERRAIN_CACHE`] and at most
+/// [`MAX_TERRAIN_CACHE`]. The cache only saves work: the chunks generated are the same at
+/// any size.
+#[must_use]
+pub const fn terrain_cache_for_radius(radius: u32) -> usize {
+    let radius = if radius > 32 { 32 } else { radius };
+    let chunks = terrain_window_chunks(radius);
+    if chunks < MIN_TERRAIN_CACHE {
+        MIN_TERRAIN_CACHE
+    } else {
+        chunks
+    }
+}
 
 /// How many chunks' `References` the generator keeps for reuse.
 const REFERENCES_CACHE: usize = 4096;
@@ -412,39 +440,77 @@ impl std::fmt::Debug for NoiseChunkGenerator {
 
 /// Terrain chunks by position. Each cell is filled once, by the first thread that needs it
 /// (the others wait for it), so threads working on neighbouring chunks share the 49 terrain
-/// chunks of a window instead of each computing them.
-#[derive(Default)]
+/// chunks of a window instead of each computing them. The oldest cell is dropped first once
+/// `capacity` cells are kept.
 struct TerrainCache {
     chunks: HashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
     order: VecDeque<ChunkPos>,
+    capacity: usize,
+}
+
+impl TerrainCache {
+    /// An empty cache keeping `capacity` cells (at least one).
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            chunks: HashMap::new(),
+            order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
 }
 
 #[cfg(test)]
 mod terrain_cache_tests {
     use super::*;
 
-    #[test]
-    fn terrain_cache_keeps_a_working_set_larger_than_1024_chunks() {
-        let generator =
-            NoiseChunkGenerator::new(1234567, GeneratorSpec::overworld().unwrap()).unwrap();
-        let first = ChunkPos::new(-1024, 0);
+    /// Fills `generator`'s terrain cache with `count` empty cells in a row west of x = 0.
+    fn fill(generator: &NoiseChunkGenerator, count: i32) {
         let cell = Arc::new(std::sync::OnceLock::new());
-        {
-            let mut cache = generator.terrain.lock().unwrap();
-            for x in -1024..0 {
-                let pos = ChunkPos::new(x, 0);
-                cache.chunks.insert(pos, Arc::clone(&cell));
-                cache.order.push_back(pos);
-            }
+        let mut cache = generator.terrain.lock().unwrap();
+        for x in -count..0 {
+            let pos = ChunkPos::new(x, 0);
+            cache.chunks.insert(pos, Arc::clone(&cell));
+            cache.order.push_back(pos);
         }
+    }
+
+    #[test]
+    fn the_cache_follows_the_terrain_window_of_the_radius() {
+        assert_eq!(terrain_cache_for_radius(0), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(10), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(12), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(13), 33 * 33);
+        assert_eq!(terrain_cache_for_radius(16), 39 * 39);
+        assert_eq!(terrain_cache_for_radius(32), 71 * 71);
+        assert_eq!(terrain_cache_for_radius(32), MAX_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(1_000), MAX_TERRAIN_CACHE);
+    }
+
+    #[test]
+    fn a_default_generator_drops_the_oldest_cell_past_1024_chunks() {
+        let generator =
+            NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap()).unwrap();
+        fill(&generator, 1024);
 
         generator.terrain_chunk(ChunkPos::new(0, 0), generator.dimension());
 
         let cache = generator.terrain.lock().unwrap();
-        assert!(
-            cache.chunks.contains_key(&first),
-            "evicted the oldest cell at 1,025 terrain chunks"
-        );
+        assert!(!cache.chunks.contains_key(&ChunkPos::new(-1024, 0)));
+        assert!(cache.chunks.contains_key(&ChunkPos::new(0, 0)));
+        assert_eq!(cache.chunks.len(), MIN_TERRAIN_CACHE);
+    }
+
+    #[test]
+    fn a_view_sized_cache_keeps_a_working_set_larger_than_1024_chunks() {
+        let generator = NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap())
+            .unwrap()
+            .with_terrain_cache(terrain_cache_for_radius(32));
+        fill(&generator, 1024);
+
+        generator.terrain_chunk(ChunkPos::new(0, 0), generator.dimension());
+
+        let cache = generator.terrain.lock().unwrap();
+        assert!(cache.chunks.contains_key(&ChunkPos::new(-1024, 0)));
         assert_eq!(cache.chunks.len(), 1025);
     }
 }
@@ -509,7 +575,7 @@ impl NoiseChunkGenerator {
             structure_registry,
             starts: StartCache::new(),
             references: Mutex::new(HashMap::new()),
-            terrain: Mutex::new(TerrainCache::default()),
+            terrain: Mutex::new(TerrainCache::with_capacity(MIN_TERRAIN_CACHE)),
             biome_cells: Mutex::new(HashMap::new()),
             decoration: Decorations::default(),
             creature_pass,
@@ -554,6 +620,16 @@ impl NoiseChunkGenerator {
     #[must_use]
     pub fn with_finished_cache(mut self, chunks: usize) -> Self {
         self.decoration = Decorations::with_capacity(chunks);
+        self
+    }
+
+    /// Keeps `chunks` undecorated terrain chunks (at least one; [`MIN_TERRAIN_CACHE`] by
+    /// default) for the decorations of neighbouring chunks to reuse. A server sizes it from
+    /// its view distance with [`terrain_cache_for_radius`]; the chunks generated are the same
+    /// at any size. Call it before generating anything.
+    #[must_use]
+    pub fn with_terrain_cache(mut self, chunks: usize) -> Self {
+        self.terrain = Mutex::new(TerrainCache::with_capacity(chunks));
         self
     }
 
@@ -656,7 +732,7 @@ impl NoiseChunkGenerator {
                 if let Some(cell) = cache.chunks.get(&pos) {
                     std::sync::Arc::clone(cell)
                 } else {
-                    if cache.chunks.len() >= TERRAIN_CACHE
+                    if cache.chunks.len() >= cache.capacity
                         && let Some(oldest) = cache.order.pop_front()
                     {
                         cache.chunks.remove(&oldest);
@@ -1215,6 +1291,12 @@ impl OverworldGenerator {
     #[must_use]
     pub fn with_finished_cache(self, chunks: usize) -> Self {
         Self(self.0.with_finished_cache(chunks))
+    }
+
+    /// See [`NoiseChunkGenerator::with_terrain_cache`].
+    #[must_use]
+    pub fn with_terrain_cache(self, chunks: usize) -> Self {
+        Self(self.0.with_terrain_cache(chunks))
     }
 
     /// See [`NoiseChunkGenerator::without_features`].

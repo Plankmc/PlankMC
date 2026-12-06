@@ -207,7 +207,7 @@ fn pregenerate_level(
         .find(|(l, _)| *l == level)
         .map(|(_, generator)| generator.clone())
         .with_context(|| format!("the world stores no {name} stem"))?;
-    let generator = plank_server::choose_generator(&stored, dimension, info.seed);
+    let generator = plank_server::choose_generator(&stored, dimension, info.seed, spec.radius);
     let storage = opened.start(Arc::new(Ignore));
     let threads = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
     let request = plank_app::pregen::PregenRequest {
@@ -262,7 +262,10 @@ fn stored_generator(
         .map(|(_, generator)| generator)
         .with_context(|| format!("the {} preset stores no stem for {level:?}", preset.id()))?;
     Ok(plank_server::choose_generator(
-        &stored, dimension, spec.seed,
+        &stored,
+        dimension,
+        spec.seed,
+        spec.radius,
     ))
 }
 
