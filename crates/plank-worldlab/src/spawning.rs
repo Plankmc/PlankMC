@@ -135,6 +135,7 @@ use crate::mobs::{RunMetrics, Tolerances, compare_metrics};
 use crate::model::{ChunkCoord, NormalizedWorld};
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::{DiffOptions, LevelType, PaperGenOptions, PaperOptions, PregenStrategy};
+use crate::shard::{self, Header, Selection, Shard};
 use crate::ticks::Weather;
 
 /// The most runs per server.
@@ -1120,6 +1121,8 @@ pub struct SpawningOptions {
     pub out_dir: PathBuf,
     /// The `plank` binary (default: next to this executable; built when missing).
     pub plank_bin: Option<PathBuf>,
+    /// Which servers and runs this process executes (see [`crate::shard`]).
+    pub selection: Selection,
 }
 
 /// The `plank` binary next to this executable, built with cargo when it is not there.
@@ -1146,6 +1149,7 @@ fn plank_binary(given: Option<&Path>) -> Result<PathBuf> {
 }
 
 /// `worldlab spawning` (see the module documentation).
+#[allow(clippy::too_many_lines, reason = "the steps of the run")]
 pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Result<RunReport> {
     let scenario = &options.scenario;
     let runs = options.runs.unwrap_or(scenario.runs);
@@ -1172,9 +1176,15 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
     let runtime = crate::util::runtime()?;
     let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
     let mut raw = String::new();
-    for run in 1..=runs {
+    let selection = &options.selection;
+    let range = selection.runs(runs)?;
+    let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
+    for run in range {
         for (slot, server) in [Server::Paper, Server::Plank].into_iter().enumerate() {
             let label = server.label();
+            if !selection.server.includes(label) {
+                continue;
+            }
             println!(
                 "[spawning] {}: run {run}/{runs} on {label}, {seconds} s",
                 scenario.name
@@ -1202,9 +1212,40 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
             let text = metrics.render(&format!("{label} run {run}"));
             println!("{text}");
             raw.push_str(&text);
+            shard::write(
+                &out,
+                &Shard {
+                    header: Header {
+                        kind: "spawning".to_owned(),
+                        name: scenario.name.clone(),
+                        scenario: fingerprint.clone(),
+                        seconds,
+                        view_distance: 0,
+                        build: build.clone(),
+                        server: label.to_owned(),
+                        run,
+                        wall: began.elapsed().as_secs_f64(),
+                        detail: format!(
+                            "{} snapshots, {} entities at the end, {:.1} ticks/s",
+                            data.snaps.len(),
+                            data.snaps.last().map_or(0, |s| s.ents.len()),
+                            data.tps
+                        ),
+                        failures: data.failures.clone(),
+                    },
+                    metrics: metrics.clone(),
+                },
+                selection.emit,
+            )?;
             sides[slot].push(metrics);
         }
         std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
+    }
+    if !selection.is_full(runs) {
+        println!(
+            "[spawning] partial run: shard files written; combine them with `worldlab spawning merge`"
+        );
+        return Ok(report);
     }
     let diff = compare_metrics(
         &scenario.name,
@@ -1223,6 +1264,33 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
         diff,
     });
     Ok(report)
+}
+
+/// `worldlab spawning merge`: the comparison of the shards in `dirs` (see [`crate::shard`]).
+///
+/// # Errors
+///
+/// See [`shard::merge_report`].
+pub fn merge_spawning(
+    scenario: &SpawnScenario,
+    dirs: &[PathBuf],
+    out: &Path,
+    diff: &DiffOptions,
+    known: &KnownDifferences,
+) -> Result<(RunReport, String)> {
+    let fingerprint = shard::fingerprint(scenario);
+    shard::merge_report(
+        &shard::MergeSpec {
+            kind: "spawning",
+            name: &scenario.name,
+            scenario: &fingerprint,
+            tolerances: &scenario.tolerances,
+            out,
+        },
+        dirs,
+        diff,
+        known,
+    )
 }
 
 /// The name of the `index`th stand's client.

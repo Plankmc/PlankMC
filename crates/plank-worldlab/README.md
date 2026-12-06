@@ -422,6 +422,24 @@ second, `damage_floor` 4 health points. The report folder also holds `metrics.tx
 derived metrics of every run. With fewer than three runs the standard deviations are
 unreliable and only the floors judge.
 
+#### Sharding the statistical scenarios
+
+The runs of `mobs` and `spawning` are independent, so a ten-run scenario can be spread over many machines:
+
+```
+worldlab mobs --scenario S.txt --server paper|plank|both --run-range 3..5 --emit-shards --out DIR
+worldlab mobs merge --scenario S.txt DIR...        # the same for `spawning`
+```
+
+A process executes only the selected `(server, run)` pairs; a run keeps its number from the full sequence, so a
+run gives the same result alone or inside the full sequence. Every executed run writes `shard-<server>-<run>.txt`
+(its raw metrics, floats written exactly) to `--out`, and `--emit-shards` also prints it as a
+`WLSHARD-BEGIN <name>` / `WLSHARD-END` log block (gzip and base64 on one line). `merge` loads every shard file
+of the given directories, refuses a mix (another scenario, game seconds, view distance or build; a repeated run;
+a server without all of runs `1..=N`) and runs the ordinary comparison, so `metrics.txt`, the report and the
+verdict equal those of an unsharded run over the same runs. A shard's build identity is `WORLDLAB_BUILD` or the
+git tree id of its checkout.
+
 ### `spawning`: natural spawning, despawn, slime chunks and spawners (M11b)
 
 ```sh

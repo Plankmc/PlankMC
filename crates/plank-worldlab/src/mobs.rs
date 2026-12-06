@@ -114,6 +114,7 @@ use crate::known::KnownDifferences;
 use crate::model::ChunkCoord;
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::DiffOptions;
+use crate::shard::{self, Header, Selection, Shard};
 use crate::ticks::{Build, Weather, parse_game_time};
 
 /// The most runs per server.
@@ -847,6 +848,8 @@ pub struct MobsOptions {
     pub seconds: Option<u32>,
     /// Where the report and the raw metrics go.
     pub out_dir: PathBuf,
+    /// Which servers and runs this process executes (see [`crate::shard`]).
+    pub selection: Selection,
 }
 
 /// `worldlab mobs` (see the module documentation).
@@ -869,9 +872,15 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
     let runtime = crate::util::runtime()?;
     let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
     let mut raw = String::new();
-    for run in 1..=runs {
+    let selection = &options.selection;
+    let range = selection.runs(runs)?;
+    let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
+    for run in range {
         for (slot, kind) in [Kind::Paper, Kind::Plank].into_iter().enumerate() {
             let label = side_label(kind);
+            if !selection.server.includes(label) {
+                continue;
+            }
             println!(
                 "[mobs] {}: run {run}/{runs} on {label}, {seconds} s",
                 scenario.name
@@ -894,9 +903,35 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
             let text = metrics.render(&format!("{label} run {run}"));
             println!("{text}");
             raw.push_str(&text);
+            shard::write(
+                &out,
+                &Shard {
+                    header: Header {
+                        kind: "mobs".to_owned(),
+                        name: scenario.name.clone(),
+                        scenario: fingerprint.clone(),
+                        seconds,
+                        view_distance: u32::from(options.view_distance),
+                        build: build.clone(),
+                        server: label.to_owned(),
+                        run,
+                        wall: started.elapsed().as_secs_f64(),
+                        detail: data.describe(),
+                        failures: data.failures.clone(),
+                    },
+                    metrics: metrics.clone(),
+                },
+                selection.emit,
+            )?;
             sides[slot].push(metrics);
         }
         std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
+    }
+    if !selection.is_full(runs) {
+        println!(
+            "[mobs] partial run: shard files written; combine them with `worldlab mobs merge`"
+        );
+        return Ok(report);
     }
     let diff = compare_mobs(scenario, runs, (&sides[0], &sides[1]), &options.diff, known);
     for note in &diff.notes {
@@ -907,6 +942,33 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
         diff,
     });
     Ok(report)
+}
+
+/// `worldlab mobs merge`: the comparison of the shards in `dirs` (see [`crate::shard`]).
+///
+/// # Errors
+///
+/// See [`shard::merge_report`].
+pub fn merge_mobs(
+    scenario: &MobScenario,
+    dirs: &[PathBuf],
+    out: &Path,
+    diff: &DiffOptions,
+    known: &KnownDifferences,
+) -> Result<(RunReport, String)> {
+    let fingerprint = shard::fingerprint(scenario);
+    shard::merge_report(
+        &shard::MergeSpec {
+            kind: "mobs",
+            name: &scenario.name,
+            scenario: &fingerprint,
+            tolerances: &scenario.tolerances,
+            out,
+        },
+        dirs,
+        diff,
+        known,
+    )
 }
 
 /// One server's run (see the module documentation).
@@ -1884,5 +1946,84 @@ ks_floor 0.2
         assert!(tokens.contains(&"mobs.mean"), "{tokens:?}");
         assert!(tokens.contains(&"mobs.distribution"), "{tokens:?}");
         assert!(tokens.contains(&"mobs.tps"), "{tokens:?}");
+    }
+
+    fn shard_dir(tag: &str, server: &str, runs: &[RunMetrics], s: &MobScenario) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-shard-test-{}-{tag}-{server}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, metrics) in runs.iter().enumerate() {
+            let shard = Shard {
+                header: Header {
+                    kind: "mobs".to_owned(),
+                    name: s.name.clone(),
+                    scenario: shard::fingerprint(s),
+                    seconds: s.seconds,
+                    view_distance: 6,
+                    build: "b".to_owned(),
+                    server: server.to_owned(),
+                    run: u32::try_from(i + 1).unwrap(),
+                    wall: 1.0,
+                    detail: String::new(),
+                    failures: Vec::new(),
+                },
+                metrics: metrics.clone(),
+            };
+            shard::write(&dir, &shard, false).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn merged_shards_judge_like_an_unsharded_run() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let (options, known) = (DiffOptions::default(), KnownDifferences::default());
+        for (tag, shift) in [("same", 0.0), ("far", 5.0)] {
+            let (paper, plank) = (runs(0.0, 6), runs(shift, 6));
+            let direct = compare_mobs(&s, 6, (&paper, &plank), &options, &known);
+            let dirs = [
+                shard_dir(tag, "paper", &paper, &s),
+                shard_dir(tag, "plank", &plank, &s),
+            ];
+            let out =
+                std::env::temp_dir().join(format!("wl-shard-out-{}-{tag}", std::process::id()));
+            let (report, raw) = merge_mobs(&s, &dirs, &out, &options, &known).unwrap();
+            let merged = &report.extra[0].diff;
+            assert_eq!(merged.notes, direct.notes);
+            assert_eq!(merged.verdict().token(), direct.verdict().token());
+            assert_eq!(report.has_failures(), shift > 0.0);
+            assert_eq!(
+                std::fs::read_to_string(out.join("metrics.txt")).unwrap(),
+                raw
+            );
+            for d in dirs.iter().chain([&out]) {
+                std::fs::remove_dir_all(d).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn merge_refuses_another_scenario() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let other = MobScenario::parse(&SCENARIO.replace("runs 3", "runs 4"), "x").unwrap();
+        let dirs = [
+            shard_dir("other-a", "paper", &runs(0.0, 2), &s),
+            shard_dir("other-b", "plank", &runs(0.0, 2), &s),
+        ];
+        let out = std::env::temp_dir().join(format!("wl-shard-out-{}-other", std::process::id()));
+        let err = merge_mobs(
+            &other,
+            &dirs,
+            &out,
+            &DiffOptions::default(),
+            &KnownDifferences::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not of the given"), "{err}");
+        for d in dirs.iter().chain([&out]) {
+            std::fs::remove_dir_all(d).ok();
+        }
     }
 }
