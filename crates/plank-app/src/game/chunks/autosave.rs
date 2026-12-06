@@ -12,9 +12,10 @@
 use plank_ports::ChunkSave;
 use plank_types::ChunkPos;
 
+use super::super::entities::AutosaveEntityIds;
 use super::{
     ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Persistence, Scheduled,
-    save_holder_entities,
+    save_holder_entities_with,
 };
 
 impl ChunkManager {
@@ -44,6 +45,8 @@ impl ChunkManager {
         }
         let key_level = self.level;
         let mut saved = 0;
+        // The store is immutable for this batch. Do not keep this snapshot across ticks.
+        let mut entity_ids = AutosaveEntityIds::default();
         while saved < self.tuning.max_autosave_chunks_per_tick {
             let Some(entry) = self.autosaves.front().copied().filter(|e| e.due <= now) else {
                 break;
@@ -78,11 +81,14 @@ impl ChunkManager {
                 saved += 1;
             }
             // M7 D27: the chunk's entities when they may have changed (not counted).
-            save_holder_entities(
+            save_holder_entities_with(
                 holder,
-                &mut self.items,
                 plank_ports::ChunkKey::new(key_level, entry.pos),
                 ctx,
+                |pos| {
+                    self.items
+                        .encode_autosave_chunk(pos, ctx.entities, &mut entity_ids)
+                },
             );
             self.schedule_autosave(entry.pos, now);
         }

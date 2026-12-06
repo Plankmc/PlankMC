@@ -871,6 +871,17 @@ pub(super) fn save_holder_entities(
     key: ChunkKey,
     ctx: &ChunkCtx<'_>,
 ) -> bool {
+    save_holder_entities_with(holder, key, ctx, |pos| {
+        items.encode_chunk(pos, ctx.entities)
+    })
+}
+
+fn save_holder_entities_with(
+    holder: &mut ChunkHolder,
+    key: ChunkKey,
+    ctx: &ChunkCtx<'_>,
+    encode: impl FnOnce(ChunkPos) -> Vec<plank_nbt::Compound>,
+) -> bool {
     let storage = ctx.storage;
     let persistent = matches!(
         holder.state,
@@ -885,7 +896,7 @@ pub(super) fn save_holder_entities(
     if !persistent || !slot.writable {
         return false;
     }
-    let simulated = items.encode_chunk(key.pos, ctx.entities);
+    let simulated = encode(key.pos);
     if simulated.is_empty() && !slot.stored_simulated && !slot.generated_unsaved {
         return false;
     }

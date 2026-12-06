@@ -49,6 +49,42 @@ fn in_store(state: &ServerState, id: i32) -> bool {
     state.block_changes.context.entities.get(id).is_some()
 }
 
+#[test]
+fn autosave_keeps_an_arrow_in_its_current_chunk_after_a_direct_move() {
+    use plank_game::entity::nbt::{self, Decoded};
+
+    let (mut state, _, _, _) = ready(|_| {});
+    let id = grounded_arrow(&mut state, Pickup::Allowed, 0);
+    let store = &mut state.block_changes.context.entities;
+    let arrow = store.get_mut(id).unwrap();
+    let before = arrow.base.block_pos().chunk();
+    // Projectile movement can write the position without notifying the spatial index.
+    arrow.base.pos.x += 16.0;
+    let after = arrow.base.block_pos().chunk();
+    let position = arrow.base.pos;
+    assert_ne!(before, after);
+
+    let items = &mut state.world.chunks.items;
+    items.refresh_records(store);
+    let mut ids = Default::default();
+    let saved = items.encode_autosave_chunk(after, Some(store), &mut ids);
+    let mut arrows = saved
+        .iter()
+        .filter(|c| c.string("id") == Some("minecraft:arrow"));
+    let Decoded::Record(reloaded) = nbt::decode(arrows.next().expect("the moved arrow is saved"))
+    else {
+        panic!("the saved arrow must be reloadable");
+    };
+    assert_eq!(reloaded.base.pos, position);
+    assert!(arrows.next().is_none(), "the arrow must not be duplicated");
+    assert!(
+        items
+            .encode_autosave_chunk(before, Some(store), &mut ids)
+            .iter()
+            .all(|c| c.string("id") != Some("minecraft:arrow"))
+    );
+}
+
 /// B17: an `ALLOWED` arrow in ground with no shake is taken: `take_item_entity` (count 1) then
 /// `remove_entities` to its viewers, one arrow in the inventory, the record gone.
 #[test]

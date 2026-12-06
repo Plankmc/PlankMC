@@ -225,6 +225,10 @@ pub(crate) struct ItemStore {
     eager: FxHashMap<ChunkPos, Vec<Compound>>,
 }
 
+/// Lazily groups records by their current positions for one normal autosave batch.
+#[derive(Default)]
+pub(crate) struct AutosaveEntityIds(Option<FxHashMap<ChunkPos, Vec<i32>>>);
+
 impl ItemStore {
     /// Records loaded with a chunk that became `Ready`, in disk order (M10 D9).
     pub fn adopt_records(&mut self, records: Vec<Entity>) {
@@ -248,13 +252,60 @@ impl ItemStore {
             "the lazily built entity records of chunk {pos:?} differ from the eager ones"
         );
         let mut out: Vec<Compound> = self.record_disk.get(&pos).cloned().unwrap_or_default();
+        self.append_arrivals(pos, &mut out);
+        out
+    }
+
+    /// Encodes only the chunk due for autosave, leaving the stale bulk map alone.
+    pub fn encode_autosave_chunk(
+        &mut self,
+        pos: ChunkPos,
+        store: Option<&EntityStore>,
+        ids: &mut AutosaveEntityIds,
+    ) -> Vec<Compound> {
+        let Some(store) = store.filter(|_| self.stale) else {
+            return self.encode_chunk(pos, store);
+        };
+        let mut out = Vec::new();
+        if !self.unloaded_since_refresh.contains(&pos) {
+            let by_chunk = ids.0.get_or_insert_with(|| {
+                let mut by_chunk = FxHashMap::<ChunkPos, Vec<i32>>::default();
+                // Match disk_map's order and use current positions: the spatial index can
+                // lag direct position changes, such as a flying arrow crossing a chunk.
+                for entity in store.iter() {
+                    by_chunk
+                        .entry(chunk_of(entity))
+                        .or_default()
+                        .push(entity.id());
+                }
+                by_chunk
+            });
+            out.extend(
+                by_chunk
+                    .get(&pos)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&id| store.get(id))
+                    .filter_map(|entity| nbt::encode_root(entity, &|id| store.get(id))),
+            );
+        }
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            out.as_slice(),
+            self.eager.get(&pos).map(Vec::as_slice).unwrap_or_default(),
+            "the scoped entity records of chunk {pos:?} differ from the eager ones"
+        );
+        self.append_arrivals(pos, &mut out);
+        out
+    }
+
+    fn append_arrivals(&self, pos: ChunkPos, out: &mut Vec<Compound>) {
         out.extend(
             self.record_arrivals
                 .iter()
                 .filter(|record| chunk_of(record) == pos)
                 .filter_map(disk_form),
         );
-        out
     }
 
     /// Reports an unloaded chunk to the game loop, whose next entity phase removes its records
