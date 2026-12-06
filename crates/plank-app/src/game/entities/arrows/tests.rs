@@ -66,7 +66,7 @@ fn autosave_keeps_an_arrow_in_its_current_chunk_after_a_direct_move() {
 
     let items = &mut state.world.chunks.items;
     items.refresh_records(store);
-    let mut ids = Default::default();
+    let mut ids = crate::game::entities::AutosaveEntityIds::default();
     let saved = items.encode_autosave_chunk(after, Some(store), &mut ids);
     let mut arrows = saved
         .iter()

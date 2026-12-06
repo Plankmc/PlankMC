@@ -46,7 +46,7 @@ fn chunk_state_runs_match_scalar_order() {
     terrain.set_block_state(15, -49, 0, stone).unwrap();
     terrain.set_block_state(15, -48, 1, stone).unwrap();
     let mut debug = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
-    debug.set_debug_blocks(Some(|x, y, z| if (x + y + z) & 1 == 0 { 1 } else { 0 }));
+    debug.set_debug_blocks(Some(|x, y, z| u16::from((x + y + z) & 1 == 0)));
     let chunk_of = |pos: ChunkPos| match pos.x {
         -2 => Some(Some(&terrain)),
         -1 => None,

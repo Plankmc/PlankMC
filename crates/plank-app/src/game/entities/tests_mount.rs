@@ -126,7 +126,8 @@ fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
         let items = &mut state.world.chunks.items;
         let store = Some(&state.block_changes.context.entities);
         assert!(items.stale, "exercise the stale map path");
-        let scoped = items.encode_autosave_chunk(pos, store, &mut Default::default());
+        let scoped =
+            items.encode_autosave_chunk(pos, store, &mut super::AutosaveEntityIds::default());
         assert!(items.stale, "scoped encoding must not rebuild the full map");
         assert_eq!(scoped, items.encode_chunk(pos, store));
         scoped

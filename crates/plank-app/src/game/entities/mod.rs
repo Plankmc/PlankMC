@@ -292,7 +292,7 @@ impl ItemStore {
         #[cfg(debug_assertions)]
         assert_eq!(
             out.as_slice(),
-            self.eager.get(&pos).map(Vec::as_slice).unwrap_or_default(),
+            self.eager.get(&pos).map_or(&[][..], Vec::as_slice),
             "the scoped entity records of chunk {pos:?} differ from the eager ones"
         );
         self.append_arrivals(pos, &mut out);
