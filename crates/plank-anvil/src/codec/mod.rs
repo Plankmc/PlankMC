@@ -50,22 +50,18 @@ use plank_world::Chunk;
 
 use crate::error::EncodeError;
 
-/// The `Status` of a FULL chunk, the only status Plank writes (R25).
+/// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
-/// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next), as
-/// vanilla and Paper store it; Plank reads it (M11b) but never writes it.
+/// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
+/// only other status Plank writes, for a chunk generated at runtime and saved before its
+/// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).
 const LIGHT_STATUS: &str = "minecraft:light";
 /// The `Status` of a chunk whose creature pass ran but that is not FULL yet.
 const SPAWN_STATUS: &str = "minecraft:spawn";
-/// Plank's own root key on a FULL chunk it generated at runtime and stored before its
-/// creature pass could run (its neighbours were not loaded): Plank runs the pass when it next
-/// loads the chunk; Paper and vanilla ignore the key and see a FULL chunk (R25, M11b).
-const CREATURE_PASS_KEY: &str = "Plank.CreaturePassPending";
 
 /// Root keys the codec owns (R18): it reads them into the domain chunk and writes them from
 /// it. Every other root key is carried verbatim.
-const OWNED_ROOT_KEYS: [&str; 13] = [
-    CREATURE_PASS_KEY,
+const OWNED_ROOT_KEYS: [&str; 12] = [
     "DataVersion",
     "xPos",
     "yPos",

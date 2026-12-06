@@ -437,12 +437,6 @@ fn plank_pregenerated_creatures_open_in_paper() {
     );
     for (pos, record) in &records {
         assert!(record.is_full(), "{pos:?} is {:?}", record.status());
-        assert!(
-            !record
-                .nbt()
-                .is_some_and(|root| root.contains_key("Plank.CreaturePassPending")),
-            "{pos:?} owes its creature pass"
-        );
     }
     let square: BTreeSet<ChunkPos> = records.keys().copied().collect();
     let plank_mobs = stored_mobs(dir, &square);

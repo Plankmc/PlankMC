@@ -49,8 +49,9 @@ data it did not parse.
    Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
    is still allowed.
 
-Plank writes only FULL chunks (rule R25: compatibility with Paper worlds, import and export,
-comes first). A non-FULL slot is written only by `ReplaceProto`. What this means for the
+Plank writes FULL chunks (rule R25: compatibility with Paper worlds, import and export, comes
+first), with the one vanilla-like exception below. A non-FULL slot it did not write is written
+only by `ReplaceProto`. What this means for the
 generation creature pass (vanilla's `SPAWN` status, M11b):
 
 - **Reading.** A chunk vanilla or Paper stored at `light` or `spawn` is complete terrain and loads
@@ -61,9 +62,9 @@ generation creature pass (vanilla's `SPAWN` status, M11b):
   with a one-chunk margin that is kept in memory and never written, lit, given its creature
   pass with the runtime pass's seeding, and written FULL with its mobs in the entity record.
 - **A runtime chunk saved before its pass** (its neighbours never loaded, as at the edge of the
-  loaded area) is written FULL with Plank's own root key `Plank.CreaturePassPending`; Plank runs
-  the pass when it next loads the chunk. Paper and vanilla ignore the key and see a FULL chunk
-  without those creatures.
+  loaded area) is the exception to R25 and follows vanilla: it is written at its real status,
+  `light` (complete terrain and light, `SPAWN` next), so Plank, Paper or vanilla runs the pass
+  when it next loads the chunk. Pregenerated chunks and chunks whose pass ran stay FULL.
 
 ### Region header entries
 

@@ -926,8 +926,8 @@ fn status_rules() {
 
 /// M11b, R25: a chunk at `light` (complete, its creature pass not run: `SPAWN` is next, as
 /// vanilla and Paper store it) loads as a chunk owing the pass, with the entities its proto
-/// root kept; one at `spawn` loads as a chunk that owes nothing. Plank writes FULL only: a
-/// chunk still owing the pass carries Plank's marker, which reads back as owing it.
+/// root kept; one at `spawn` loads as a chunk that owes nothing. A chunk still owing the pass
+/// is written back at `light` (no Plank-only key), else FULL.
 #[test]
 fn light_and_spawn_chunks_load_complete() {
     let zombie = Compound::new().with("id", "minecraft:zombie");
@@ -939,8 +939,8 @@ fn light_and_spawn_chunks_load_complete() {
     assert!(!chunk.is_unsaved());
     assert_eq!(chunk.generated_entities(), std::slice::from_ref(&zombie));
     let encoded = encode(&chunk, 0, overworld());
-    assert_eq!(encoded.string("Status"), Some("minecraft:full"));
-    assert!(encoded.contains_key("Plank.CreaturePassPending"));
+    assert_eq!(encoded.string("Status"), Some("minecraft:light"));
+    assert!(!encoded.contains_key("Plank.CreaturePassPending"));
     assert!(!encoded.contains_key("entities"));
     let back = loaded(decode_flat(encoded));
     assert!(back.creature_pass_pending());
