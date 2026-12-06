@@ -10,8 +10,8 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::sections::{self, SECTIONS};
 use super::{
-    CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, SPAWN_STATUS, light,
-    parse_identifier, split_off,
+    CREATURE_PASS_KEY, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS,
+    SPAWN_STATUS, light, parse_identifier, split_off,
 };
 use crate::gate::{self, DataKind, Gate};
 
@@ -52,10 +52,17 @@ pub(super) fn decode(
             };
         }
     };
-    // M11b: a `light` or `spawn` chunk is complete terrain (features and light done); it loads
-    // as a full chunk, a `light` one still owing its creature pass.
+    // M11b: a `light` or `spawn` chunk (saved by vanilla or Paper) is complete terrain
+    // (features and light done); it loads as a full chunk, a `light` one still owing its
+    // creature pass, as does a FULL one with Plank's marker.
     let (full, creature_pass) = match parse_identifier(&status) {
-        Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
+        Some(id) if id == FULL_STATUS => (
+            true,
+            root.get(CREATURE_PASS_KEY)
+                .and_then(Tag::to_int)
+                .is_some_and(|flag| flag != 0),
+        ),
+        Some(id) if id == SPAWN_STATUS => (true, false),
         Some(id) if id == LIGHT_STATUS => (true, true),
         Some(id) if PROTO_STATUSES.contains(&id.as_str()) => (false, false),
         _ => {

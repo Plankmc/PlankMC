@@ -75,6 +75,8 @@ use tick_rate::{TickRateManager, TickSamples};
 use world::World;
 
 pub use chunk_packet::encode_chunk;
+pub use spawning::chunk_gen::PregenLevel;
+pub(crate) use spawning::chunk_gen::pregenerated_creatures;
 
 /// Vanilla's tick length at the default rate (`/tick rate` changes the loop's period).
 pub const TICK: Duration = Duration::from_millis(50);

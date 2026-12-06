@@ -673,9 +673,16 @@ fn spawn_eggs_configure_spawners_and_spawn_in_water() {
                     == Some("minecraft:cow"),
                 "the spawner should spawn cows: {spawner:?}"
             );
+            // An operator's egg (`setEntityData`) writes into the spawn data, which is the
+            // one-entry list's entry: the list follows the egg.
             ensure!(
-                spawner.list("SpawnPotentials").is_some_and(<[_]>::is_empty),
-                "the potentials should be cleared: {spawner:?}"
+                spawner.list("SpawnPotentials").is_some_and(|list| {
+                    list.len() == 1
+                        && matches!(&list[0], plank_nbt::Tag::Compound(entry)
+                            if entry.compound("data").and_then(|d| d.compound("entity"))
+                                .and_then(|e| e.string("id")) == Some("minecraft:cow"))
+                }),
+                "the potentials should hold the cow: {spawner:?}"
             );
             script
                 .use_on_step("egg on trial spawner", ALPHA, BlockPos::new(-2, -60, -2), 1)

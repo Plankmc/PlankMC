@@ -18,8 +18,9 @@
 //! **Shearing** ([`interact`]): shears on a sheep that is neither sheared nor a lamb roll the
 //! drops (the `shearing/sheep` table: its colour's table rolls `uniform(1, 3)` wool from the
 //! `minecraft:shearing/sheep` sequence), then Paper's `player.shear_entity` hook (a cancel
-//! passes); then `entity.sheep.shear` (players' source) at the sheep, each wool item dropped
-//! one block above the sheep (`spawnAtLocation` with the `entity.drop_item` hook) and pushed by
+//! passes); then `entity.sheep.shear` (players' source, a `sound_entity` on the sheep), each
+//! wool item dropped one block above the sheep (`spawnAtLocation` with the `entity.drop_item`
+//! hook) and pushed by
 //! `((a − b) × 0.1, c × 0.05, (d − e) × 0.1)` from `E`, and the wool sheared. The answer is a
 //! server swing; the shears' durability is the caller's (`hurtAndBreak(1)`). Shears on a sheep
 //! that is not ready consume the action without effect.
@@ -175,17 +176,22 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     {
         return InteractionResult::Pass;
     }
-    // `level.playSound(null, this, ...)`: heard by everyone, a silent sheep too.
+    // `level.playSound(null, this, ...)`: `sound_entity` bound to the sheep, heard by
+    // everyone, a silent sheep too.
     if let Some(sound) = sound_id("minecraft:entity.sheep.shear") {
-        let pos = cx.base().pos;
-        cx.world.context().events.entities.push(EntityEvent::Sound {
-            sound,
-            source: SoundSource::Players,
-            pos,
-            volume: 1.0,
-            pitch: 1.0,
-            except: None,
-        });
+        let entity = cx.id;
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Players,
+                entity,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
     }
     for stack in drops {
         if let Some(id) = spawn_above(cx, stack) {

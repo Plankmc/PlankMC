@@ -564,7 +564,8 @@ The game thread never touches the disk while ticking ([ADR 0008](adr/0008-storag
   and returns the `WorldInfo` the game starts from. A world created by this start then runs the spawn
   search; with `plank-pregen-radius` above 0 (off by default, as vanilla prepares no spawn
   chunks) it is also pregenerated (`plank_app::pregen`) on generator threads, before the
-  network binds. Both run
+  network binds, as FULL chunks with their creature pass run (R25,
+  [ADR 0009](adr/0009-persistence-safety.md)). Both run
   on a dedicated thread with an 8 MiB stack.
 - **Chunk workers** (`Plank Chunk IO #i`, `clamp(cpus/2, 1, 4)` threads). A chunk is routed by
   its region, so each worker exclusively owns its region files. Workers coalesce saves per

@@ -296,11 +296,10 @@ fn creeper_explosion() {
     });
 }
 
-/// Strict: the explosion packet's block count is compared too. With `mob_griefing` off Paper
-/// lists 46 blocks in the `explode` packet of the creeper below and Plank 330 (the same
-/// knockback and sound).
+/// Strict: the explosion packet's block count is compared too: with `mob_griefing` off it
+/// counts the non-air blocks the rays reached (Paper's ray walk lists no air).
 #[test]
-#[ignore = "known divergence: with mob_griefing off the creeper's explode packet lists 46 blocks on Paper, 330 on Plank"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn creeper_explosion_block_list() {
     differential("creeper_explosion_block_list", &setup(), |lab| {
         Box::pin(creeper_body::<true>(lab))
@@ -334,13 +333,33 @@ async fn creeper_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
             return None;
         }
         let l = norm_labels(l, &v);
-        Some(if STRICT || !l.starts_with("explode") {
+        Some(if !l.starts_with("explode") {
             l
+        } else if STRICT {
+            explode_count_band(&l)
         } else {
             mask(&l, " blocks ", " knockback")
         })
     });
     Ok(())
+}
+
+/// The strict creeper's `explode` line with its block count replaced by the band it falls in:
+/// the count follows the level random's ray powers (Paper lists 43 to 46 blocks of the floor
+/// here), and air is never counted.
+fn explode_count_band(line: &str) -> String {
+    let count = line
+        .split(" blocks ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse::<u32>().ok());
+    let band = match count {
+        Some(n) if (30..=60).contains(&n) => "30..=60".to_owned(),
+        Some(n) => format!("{n} (outside 30..=60)"),
+        None => "?".to_owned(),
+    };
+    let masked = mask(line, " blocks ", " knockback");
+    masked.replacen("<mask>", &band, 1)
 }
 
 // =============================================================================================
@@ -420,10 +439,10 @@ fn sheep_shear_and_dye() {
     });
 }
 
-/// Strict: the shear sound's packet kind. Paper sends the sound bound to the sheep
-/// (`sound_entity entity.sheep.shear player at E1 volume 1`), Plank a positioned sound.
+/// Strict: the shear sound's packet kind, bound to the sheep
+/// (`sound_entity entity.sheep.shear player at E1 volume 1`).
 #[test]
-#[ignore = "known divergence: shearing sends a positioned sound packet on Plank, an entity-bound one on Paper"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn sheep_shear_sound_packet() {
     differential("sheep_shear_sound_packet", &setup(), |lab| {
         Box::pin(sheep_body::<true>(lab))
@@ -528,9 +547,9 @@ fn spawner_spawns() {
 }
 
 /// Strict: `SpawnPotentials` is compared. A spawner set with only `SpawnData` saves a one-entry
-/// `SpawnPotentials` on Paper; Plank saves none.
+/// `SpawnPotentials`.
 #[test]
-#[ignore = "known divergence: a spawner placed with SpawnData only saves no SpawnPotentials on Plank (Paper writes a one-entry list)"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn spawner_saves_spawn_potentials() {
     differential("spawner_saves_spawn_potentials", &setup(), |lab| {
         Box::pin(spawner_body::<true>(lab))
@@ -580,10 +599,10 @@ fn trial_spawner_spawns() {
     });
 }
 
-/// Strict: default-valued fields are compared. Paper's codec leaves out `required_player_range`
-/// 14 and `simultaneous_mobs` 2 when they equal their defaults; Plank writes both.
+/// Strict: default-valued fields are compared. The codec leaves out `required_player_range`
+/// 14 and `simultaneous_mobs` 2 when they equal their defaults.
 #[test]
-#[ignore = "known divergence: Plank saves a trial spawner's default-valued required_player_range and simultaneous_mobs, Paper omits them"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn trial_spawner_saved_defaults() {
     differential("trial_spawner_saved_defaults", &setup(), |lab| {
         Box::pin(trial_body::<true>(lab))
@@ -657,9 +676,9 @@ fn spawn_egg_on_spawner() {
     });
 }
 
-/// Strict: `SpawnPotentials` after the egg. Paper saves the one-entry list of the new mob.
+/// Strict: `SpawnPotentials` after an operator's egg: the one-entry list of the new mob.
 #[test]
-#[ignore = "known divergence: after a spawn egg Plank's spawner saves a different SpawnPotentials than Paper's one-entry list"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn spawn_egg_on_spawner_potentials() {
     differential("spawn_egg_on_spawner_potentials", &setup(), |lab| {
         Box::pin(egg_body::<true>(lab))
@@ -731,10 +750,10 @@ fn despawn_ranges() {
     });
 }
 
-/// Strict: a mob with a `CustomName` in its NBT (no name tag item). Paper despawns it beyond
-/// 128 blocks; Plank keeps it as if a name made it persistent.
+/// Strict: a mob with a `CustomName` in its NBT (no name tag item) despawns beyond 128 blocks:
+/// a name is not persistence (only fish and axolotls read it).
 #[test]
-#[ignore = "known divergence: a zombie summoned with CustomName stays beyond 128 blocks on Plank, Paper removes it"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn despawn_named_mob() {
     differential("despawn_named_mob", &despawn_setup(), |lab| {
         Box::pin(despawn_body::<true>(lab))

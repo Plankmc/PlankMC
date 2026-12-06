@@ -317,7 +317,7 @@ pub struct Chunk {
     /// terrain record: a full chunk's entities live in its entity chunk.
     generated_entities: Arc<Vec<plank_nbt::Compound>>,
     /// The chunk was generated but its generation creature pass (vanilla's `SPAWN` status)
-    /// has not run yet: it is stored as a `light` proto chunk until it has.
+    /// has not run yet: it is stored FULL with Plank's marker until it has.
     creature_pass_pending: bool,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
@@ -889,8 +889,9 @@ impl Chunk {
     }
 
     /// Whether the chunk still owes its generation creature pass (vanilla's `SPAWN` status):
-    /// set when it is generated, cleared when the server runs the pass. Storage writes such a
-    /// chunk with the `light` status, as vanilla stores a chunk that has not reached `SPAWN`.
+    /// set when it is generated or loaded from a chunk stored before `SPAWN`, cleared when the
+    /// server runs the pass. Storage writes such a chunk FULL with Plank's marker (R25), so
+    /// only Plank runs the pass later.
     pub fn creature_pass_pending(&self) -> bool {
         self.creature_pass_pending
     }

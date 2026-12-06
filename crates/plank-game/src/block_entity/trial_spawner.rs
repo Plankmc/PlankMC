@@ -11,10 +11,11 @@
 //! and `ominous_config` (a `minecraft:trial_spawner` registry id, resolved by
 //! [`registry_config`], or an inline config), `target_cooldown_length` (non-negative, 36000)
 //! and `required_player_range` (1 to 128, 14). As in vanilla, a configuration that does not
-//! decode (an unknown id, a field out of range) makes the whole configuration the default one;
-//! the saved keys are kept. [`TrialSpawner::encode`] writes the state data in place (a field
-//! at its default is removed, as the codec omits it) and rewrites the two configs only after a
-//! spawn egg replaced them ([`override_entity`]), so keys it does not own stay.
+//! decode (an unknown id, a field out of range) makes the whole configuration the default one.
+//! [`TrialSpawner::encode`] writes the state data and the configuration in place as the codecs
+//! do: a field at its default is removed, a registry config is written back as its id and an
+//! inline one as its compound (after a spawn egg, [`override_entity`], both are inline). Keys it
+//! does not own stay.
 //!
 //! # The tick (`TrialSpawner.tickServer`, `TrialSpawnerState.tickAndGetNext`)
 //!
@@ -232,14 +233,14 @@ impl TrialConfig {
         )
     }
 
-    /// `withSpawning(type)`: the same config spawning only `name`.
+    /// `withSpawning(type)` (or `withSpawning(entityData)` with `data`, merged after the `id`):
+    /// the same config spawning only `name`.
     #[must_use]
-    pub fn with_spawning(&self, name: &str) -> Self {
+    pub fn with_spawning(&self, name: &str, data: Option<&Compound>) -> Self {
+        let mut entity = Compound::new();
+        super::spawner::load_entity_data(&mut entity, name, data);
         Self {
-            spawn_potentials: vec![(
-                1,
-                Compound::new().with("entity", Compound::new().with("id", name)),
-            )],
+            spawn_potentials: vec![(1, Compound::new().with("entity", entity))],
             ..self.clone()
         }
     }
@@ -398,12 +399,16 @@ fn spawn_data(name: &str, extra: Option<(&str, Tag)>, equipment: Option<&str>) -
 
 /// The `minecraft:trial_spawner` registry (vanilla's built-in trial chamber configs), by id.
 pub fn registry_config(id: &str) -> Option<TrialConfig> {
+    registry_entry(id).map(|(_, config)| config.clone())
+}
+
+/// The registry entry of `id` (its key as saved and its config).
+fn registry_entry(id: &str) -> Option<&'static (String, TrialConfig)> {
     static REGISTRY: OnceLock<Vec<(String, TrialConfig)>> = OnceLock::new();
     REGISTRY
         .get_or_init(build_registry)
         .iter()
         .find(|(key, _)| key == id)
-        .map(|(_, config)| config.clone())
 }
 
 #[allow(
@@ -572,6 +577,10 @@ pub struct FullConfig {
     pub target_cooldown_length: i32,
     /// `required_player_range`.
     pub required_player_range: i32,
+    /// The registry key `normal` came from (a reference holder, saved as its id), if any.
+    pub normal_id: Option<String>,
+    /// The registry key `ominous` came from, if any.
+    pub ominous_id: Option<String>,
 }
 
 impl Default for FullConfig {
@@ -581,6 +590,8 @@ impl Default for FullConfig {
             ominous: TrialConfig::default(),
             target_cooldown_length: DEFAULT_TARGET_COOLDOWN_LENGTH,
             required_player_range: DEFAULT_REQUIRED_PLAYER_RANGE,
+            normal_id: None,
+            ominous_id: None,
         }
     }
 }
@@ -593,9 +604,11 @@ impl FullConfig {
 
     fn try_decode(nbt: &Compound) -> Option<Self> {
         let holder = |key: &str| match nbt.get(key) {
-            None => Some(TrialConfig::default()),
-            Some(Tag::String(id)) => registry_config(id),
-            Some(Tag::Compound(inline)) => TrialConfig::decode(inline),
+            None => Some((TrialConfig::default(), None)),
+            Some(Tag::String(id)) => {
+                registry_entry(id).map(|(key, config)| (config.clone(), Some(key.clone())))
+            }
+            Some(Tag::Compound(inline)) => TrialConfig::decode(inline).map(|config| (config, None)),
             Some(_) => None,
         };
         let target_cooldown_length = match nbt.get("target_cooldown_length") {
@@ -606,12 +619,46 @@ impl FullConfig {
             None => DEFAULT_REQUIRED_PLAYER_RANGE,
             Some(tag) => tag.to_int().filter(|value| (1..=128).contains(value))?,
         };
+        let (normal, normal_id) = holder("normal_config")?;
+        let (ominous, ominous_id) = holder("ominous_config")?;
         Some(Self {
-            normal: holder("normal_config")?,
-            ominous: holder("ominous_config")?,
+            normal,
+            ominous,
             target_cooldown_length,
             required_player_range,
+            normal_id,
+            ominous_id,
         })
+    }
+
+    /// `FullConfig.MAP_CODEC` into `out` in place: a registry config as its id, an inline one
+    /// as its compound, and every field at its default removed (the codec omits it).
+    pub fn encode(&self, out: &mut Compound) {
+        let holder = |config: &TrialConfig, id: &Option<String>| {
+            if let Some(id) = id {
+                return Some(Tag::String(id.as_str().into()));
+            }
+            let inline = config.encode();
+            (!inline.is_empty()).then_some(Tag::Compound(inline))
+        };
+        put(out, "normal_config", holder(&self.normal, &self.normal_id));
+        put(
+            out,
+            "ominous_config",
+            holder(&self.ominous, &self.ominous_id),
+        );
+        put(
+            out,
+            "target_cooldown_length",
+            (self.target_cooldown_length != DEFAULT_TARGET_COOLDOWN_LENGTH)
+                .then_some(Tag::Int(self.target_cooldown_length)),
+        );
+        put(
+            out,
+            "required_player_range",
+            (self.required_player_range != DEFAULT_REQUIRED_PLAYER_RANGE)
+                .then_some(Tag::Int(self.required_player_range)),
+        );
     }
 }
 
@@ -757,8 +804,6 @@ pub struct TrialSpawner {
     pub data: TrialData,
     /// The configuration.
     pub config: FullConfig,
-    /// Whether [`TrialSpawner::encode`] rewrites the two configs (a spawn egg replaced them).
-    pub configs_changed: bool,
 }
 
 impl TrialSpawner {
@@ -767,17 +812,13 @@ impl TrialSpawner {
         Self {
             data: TrialData::decode(nbt),
             config: FullConfig::decode(nbt),
-            configs_changed: false,
         }
     }
 
     /// `TrialSpawner.store` into `out` in place (see the module documentation).
     pub fn encode(&self, out: &mut Compound) {
         self.data.encode(out);
-        if self.configs_changed {
-            out.insert("normal_config", self.config.normal.encode());
-            out.insert("ominous_config", self.config.ominous.encode());
-        }
+        self.config.encode(out);
     }
 
     /// The active config (`activeConfig`).
@@ -1344,15 +1385,22 @@ fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
 
 /// `TrialSpawner.overrideEntityToSpawn` (a spawn egg): the data resets, both configs spawn only
 /// `name`, and the state becomes `inactive` (`setChanged`, `setBlockAndUpdate`).
-pub fn override_entity(world: &mut dyn BlockWorld, pos: BlockPos, name: &str) {
+pub fn override_entity(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    name: &str,
+    entity_data: Option<&Compound>,
+) {
     let Some(nbt) = world.block_entity(pos).map(|entity| &entity.nbt) else {
         return;
     };
     let mut spawner = TrialSpawner::decode(nbt);
     spawner.data.reset();
-    spawner.config.normal = spawner.config.normal.with_spawning(name);
-    spawner.config.ominous = spawner.config.ominous.with_spawning(name);
-    spawner.configs_changed = true;
+    // `overrideEntity`: direct holders, saved inline.
+    spawner.config.normal = spawner.config.normal.with_spawning(name, entity_data);
+    spawner.config.ominous = spawner.config.ominous.with_spawning(name, entity_data);
+    spawner.config.normal_id = None;
+    spawner.config.ominous_id = None;
     if let Some(entity) = world.block_entity_mut(pos) {
         spawner.encode(&mut entity.nbt);
     }

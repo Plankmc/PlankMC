@@ -441,9 +441,10 @@ fn valid_position_for_mob(
         .map_or(MobCategory::Unset, |info| info.category);
     let far = distance > despawn_distance_sqr(category)
         && match &entity.kind {
-            crate::entity::EntityKind::Mob(mob) => {
-                super::despawn::remove_when_far_away(&mob.species)
-            }
+            crate::entity::EntityKind::Mob(mob) => super::despawn::remove_when_far_away(
+                &mob.species,
+                entity.base.custom_name.is_some(),
+            ),
             _ => true,
         };
     !far && placement::check_mob_rule(world, entity, SpawnReason::Natural, random)
