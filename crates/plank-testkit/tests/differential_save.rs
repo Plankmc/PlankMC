@@ -379,3 +379,120 @@ fn vanilla_layout_import_opens_in_paper() {
         );
     }
 }
+
+/// The mobs stored in the entity records of `chunks` in a world's overworld, by type.
+fn stored_mobs(
+    world: &Path,
+    chunks: &BTreeSet<ChunkPos>,
+) -> std::collections::BTreeMap<String, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    let dir = world.join(OVERWORLD).join("entities");
+    if !dir.exists() {
+        return out;
+    }
+    for (pos, record) in world_scan::chunk_records(&dir).unwrap() {
+        if !chunks.contains(&pos) {
+            continue;
+        }
+        let Some(list) = record.nbt().and_then(|root| root.list("Entities")) else {
+            continue;
+        };
+        for entity in list {
+            if let plank_nbt::Tag::Compound(entity) = entity
+                && let Some(id) = entity.string("id")
+            {
+                *out.entry(id.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
+/// M11b, R25: Plank pregenerates a noise world as Paper does under Chunky: FULL chunks only,
+/// each with its creature pass already run and its mobs in the entity record. Paper opens the
+/// world as it is (no chunk regenerated, no pass run again) and has the very same mobs loaded
+/// over the pregenerated square.
+#[test]
+fn plank_pregenerated_creatures_open_in_paper() {
+    let config = WorldConfig {
+        level_type: "minecraft:normal".to_owned(),
+        ..config(4)
+    };
+    let plank: PlankUnderTest = start_plank_in(
+        TempWorld::empty().unwrap(),
+        reference_settings(),
+        config,
+        None,
+    )
+    .unwrap();
+    // Nobody joins: the stored chunks are the pregenerated ones, untouched by the runtime.
+    let world = plank.shutdown();
+    let dir = world.path();
+    let regions = dir.join(OVERWORLD).join("region");
+    let records = world_scan::chunk_records(&regions).unwrap();
+    assert_eq!(
+        records.len(),
+        81,
+        "the 9 × 9 square, its margin never written"
+    );
+    for (pos, record) in &records {
+        assert!(record.is_full(), "{pos:?} is {:?}", record.status());
+        assert!(
+            !record
+                .nbt()
+                .is_some_and(|root| root.contains_key("Plank.CreaturePassPending")),
+            "{pos:?} owes its creature pass"
+        );
+    }
+    let square: BTreeSet<ChunkPos> = records.keys().copied().collect();
+    let plank_mobs = stored_mobs(dir, &square);
+    println!("Plank's pregenerated mobs: {plank_mobs:?}");
+    assert!(!plank_mobs.is_empty(), "the creature pass placed nothing");
+
+    let min_x = square.iter().map(|p| p.x).min().unwrap() * 16;
+    let min_z = square.iter().map(|p| p.z).min().unwrap() * 16;
+    let side = 9 * 16 - 1;
+    let selector = |kind: &str| {
+        format!("@e[type={kind},x={min_x},y=-64,z={min_z},dx={side},dy=400,dz={side}]")
+    };
+    let props = PaperProps {
+        level_type: "minecraft:normal".to_owned(),
+        ..PaperProps::flat(10)
+    };
+    let mut paper = ThrowawayPaper::start(dir, &props).unwrap();
+    paper.freeze().unwrap();
+    // A visitor loads the square (and generates chunks around it, whose own passes stay in
+    // their chunks, outside the square); the mobs are counted while it is still there.
+    let rt = runtime();
+    let mut session = rt.block_on(Session::join(paper.addr(), "Mobs")).unwrap();
+    rt.block_on(session.wait_chunks(300, WAIT)).unwrap();
+    rt.block_on(session.pump_for(Duration::from_secs(5)))
+        .unwrap();
+    let count = |kind: &str| -> usize {
+        let answer = paper
+            .rcon(&format!("execute if entity {}", selector(kind)))
+            .unwrap();
+        println!("Paper, {kind}: {answer}");
+        answer
+            .split("ount: ")
+            .nth(1)
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let mut paper_mobs = std::collections::BTreeMap::new();
+    for kind in plank_mobs.keys() {
+        paper_mobs.insert(kind.clone(), count(kind));
+    }
+    let total = count("!minecraft:player");
+    rt.block_on(session.disconnect()).unwrap();
+    assert_clean_log(&paper.log().unwrap());
+    assert_eq!(
+        paper_mobs, plank_mobs,
+        "the mobs Paper loaded over the square"
+    );
+    assert_eq!(
+        total,
+        plank_mobs.values().sum::<usize>(),
+        "Paper has mobs of other kinds there"
+    );
+}
