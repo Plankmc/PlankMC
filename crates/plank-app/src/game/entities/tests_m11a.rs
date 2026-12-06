@@ -5,8 +5,9 @@
 use std::time::Instant;
 
 use plank_data::entities::entity_type_id;
-use plank_game::entity::EntityKind;
 use plank_game::entity::nbt::{self, Decoded};
+use plank_game::entity::{EntityKind, EntityRef, RemovalReason, mob};
+use plank_game::living::damage::DamageSource;
 use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
 use plank_items::components::equippable::EquipmentSlot;
@@ -237,6 +238,119 @@ fn hit_on_a_cow() {
     assert!(mob.living.health < 10.0, "{}", mob.living.health);
     let uuid = state.players[&1].uuid().as_u128();
     assert!(matches!(mob.mob.last_hurt_by_player, Some((u, 1.., _)) if u == uuid));
+}
+
+#[test]
+fn hurt_credit_retries_without_dirtying_records() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(&mut state, "minecraft:cow", at);
+    let player_id = state.players[&1].entity_id();
+    let uuid = state.players[&1].uuid().as_u128();
+    let mut source = DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(player_id));
+    assert!(mob::living::hurt_stored(&mut state.level_blocks(), id, &source, 1.0).hurt);
+    assert!(
+        state
+            .block_changes
+            .context
+            .pending_hurt_by_player
+            .contains(&id)
+    );
+
+    let player = state.players.remove(&1).unwrap();
+    let stamp = state.block_changes.context.entities.records_stamp();
+    state.fill_last_hurt_by_player();
+    assert_eq!(state.block_changes.context.entities.records_stamp(), stamp);
+
+    let EntityKind::Mob(cow) = &mut state
+        .block_changes
+        .context
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .kind
+    else {
+        panic!("not a mob");
+    };
+    assert_eq!(cow.mob.last_hurt_by_player, Some((0, player_id, 100)));
+    // The countdown can reach zero one tick before the tuple is cleared.
+    cow.mob.last_hurt_by_player = Some((0, player_id, 0));
+    state.players.insert(1, player);
+    state.fill_last_hurt_by_player();
+    let record = state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(cow) = &record.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(cow.mob.last_hurt_by_player, Some((uuid, player_id, 0)));
+    assert!(
+        state
+            .block_changes
+            .context
+            .pending_hurt_by_player
+            .is_empty()
+    );
+    let stamp = state.block_changes.context.entities.records_stamp();
+    state.fill_last_hurt_by_player();
+    assert_eq!(state.block_changes.context.entities.records_stamp(), stamp);
+}
+
+#[test]
+fn hurt_credit_keeps_latest_attacker_and_round_trips() {
+    let (mut state, storage, channel, _recorder) = ready(|_| {});
+    let _bravo = super::projectile_view::tests::second_player(&mut state, &storage, &channel);
+    let at = feet(&state);
+    let id = summon(&mut state, "minecraft:cow", at);
+    let alice = state.players[&1].entity_id();
+    let bravo = state.players[&2].entity_id();
+    let uuid = state.players[&2].uuid().as_u128();
+    let mut source = DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(alice));
+    assert!(mob::living::hurt_stored(&mut state.level_blocks(), id, &source, 1.0).hurt);
+    source.causing = Some(EntityRef::Player(bravo));
+    assert!(mob::living::hurt_stored(&mut state.level_blocks(), id, &source, 2.0).hurt);
+    assert_eq!(state.block_changes.context.pending_hurt_by_player.len(), 1);
+
+    state.fill_last_hurt_by_player();
+    let record = state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(cow) = &record.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(cow.mob.last_hurt_by_player, Some((uuid, bravo, 100)));
+    let saved = nbt::encode(record).unwrap();
+    let Decoded::Record(decoded) = nbt::decode(&saved) else {
+        panic!("not a stored record");
+    };
+    let EntityKind::Mob(cow) = &decoded.kind else {
+        panic!("not a stored mob");
+    };
+    assert_eq!(cow.mob.last_hurt_by_player, Some((uuid, -1, 100)));
+}
+
+#[test]
+fn hurt_credit_drops_removed_and_expired_records() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let removed = summon(&mut state, "minecraft:cow", at);
+    let expired = summon(&mut state, "minecraft:cow", at);
+    let mut source = DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(state.players[&1].entity_id()));
+    for id in [removed, expired] {
+        assert!(mob::living::hurt_stored(&mut state.level_blocks(), id, &source, 1.0).hurt);
+    }
+    let context = &mut state.block_changes.context;
+    context.entities.remove(removed, RemovalReason::Discarded);
+    let EntityKind::Mob(cow) = &mut context.entities.get_mut(expired).unwrap().kind else {
+        panic!("not a mob");
+    };
+    // The tick clears the tuple on expiry. A present tuple with time 0 is still resolved.
+    cow.mob.last_hurt_by_player = None;
+    let stamp = context.entities.records_stamp();
+
+    state.fill_last_hurt_by_player();
+    let context = &state.block_changes.context;
+    assert!(context.pending_hurt_by_player.is_empty());
+    assert_eq!(context.entities.records_stamp(), stamp);
 }
 
 /// Paper's tracker order (Moonrise's `trackerEntities`): the tracker pass updates the store's

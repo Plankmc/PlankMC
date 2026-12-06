@@ -422,3 +422,99 @@ used 114 to 128 % CPU and about 450 MiB RSS; Paper 159 to 181 % CPU and about 2.
 run kept all 2,200 mobs and no bot was corrected. Plank's tick is now mostly the mob tick
 (about half: travel and collisions, goal selection, pathfinding), then entity tracking; the
 next gains are the ones listed for the in-memory benchmark above.
+
+## 2026-12-03/04 UTC — M11b server baseline (`mobs-2200`)
+
+- Plank `a2f5c4d`, rustc 1.100.0, locked release build with thin LTO.
+  Paper 26.3 build 259, Temurin 25.0.5+8, scenario heap 2 GiB, harness AOT
+  cache disabled. The JVM command-line capture did not produce usable data;
+  the full effective flag list was not verified.
+- Same Paper-generated fixture as M11a, copied fresh, with 2,200 mobs,
+  25 bots, view/simulation distances 8/6 and a 120 s warm-up. All six runs
+  completed 36 measurement windows. One shared 6-vCPU Linux
+  VM, three alternating Plank/Paper pairs, always starting with Plank.
+  The second host was unavailable. The sampled one-minute host load ranged
+  from 1.55 to 7.80 over all six runs.
+
+| Server | Mean MSPT (run SD) | p95 MSPT | p99 MSPT | TPS | CPU | RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| Paper | 61.60 ± 2.32 | 82.05 | 98.27 | 15.79 | 190% | 2,549 MiB |
+| Plank | 68.59 ± 1.14 | 87.93 | 102.45 | 13.85 | 125% | 446 MiB |
+
+The reported percentiles are averages of 100-tick window percentiles,
+not percentiles pooled across all ticks. On this host Plank took 11.3%
+longer per tick on average and 7.2% longer at p95, but used 5.7× less
+resident memory. Plank was behind Paper on mean and p95 in each pair.
+
+No bot corrections were recorded. Activity estimated by the harness was
+95.9–96.8% for Plank and 95.8–96.5% for Paper. Plank saved 2,200 mobs in
+each run. Paper saved 2,199 in two runs (one missing mob per run, also
+seen in the live count), and 2,200 in the third. For the pair with no mob
+loss, Plank was at 69.34 ms mean and 90.03 ms p95 versus Paper at 59.02
+and 78.91 ms. Plank's live mob count was unavailable in the harness; its
+counts are from the final save.
+
+This is a single-host baseline, not a crossed result or a direct comparison
+to the historical M11a timings on other hardware.
+
+### Damage-credit candidate: first matched block
+
+One shared 6-vCPU Linux host, `mobs-2200`, fresh copies of the same fixture.
+Run order: base (`a2f5c4d`), damage-credit candidate, Paper 26.3 build 259.
+The candidate replaces the full entity scan at each drain with a pending-ID
+set. All three runs completed 36 windows and had zero bot corrections.
+
+| Variant | Mean MSPT | p95 MSPT | p99 MSPT | TPS | RSS | Final mobs |
+|---|---:|---:|---:|---:|---:|---:|
+| Plank base | 75.57 | 97.79 | 113.73 | 12.54 | 446 MiB | 2,199 |
+| Plank candidate | 67.59 | 89.32 | 104.69 | 14.04 | 447 MiB | 2,198 |
+| Paper | 70.31 | 96.53 | 115.18 | 13.82 | 2,566 MiB | 2,200 |
+
+The candidate was 10.6% lower in mean MSPT and 8.7% lower in p95 than
+the base in this block. It was also lower than Paper in both metrics.
+This is diagnostic, not a win: run order was fixed, the final mob counts
+differed, and the baseline run's sampled one-minute load peaked at 8.00 vs
+3.48 for the candidate and 4.41 for Paper. The historical three-run base
+average (68.59 ms) also makes this block's 75.57 ms baseline unusually slow
+for this host. The Paper JVM command-line capture was empty. Repeat on
+isolated workers before attributing the observed margin to the patch.
+
+### Damage-credit candidate: isolated block
+
+One fresh, isolated 6-vCPU/16-GiB Linux worker, same fixture and order
+(base, candidate, Paper). Paper 26.3 build 259 with Temurin 25.0.5.1+2.
+All three reached 20 TPS, finished with 2,200 mobs, and had zero bot
+corrections. The job took 20m 46s including both builds and reference
+startup, excluding worker provisioning. The result was recovered from
+stdout; the service returned no artifact archive, so per-window JSON
+and JVM flags could not be checked.
+
+| Variant | Mean MSPT | p95 MSPT | p99 MSPT | CPU | RSS |
+|---|---:|---:|---:|---:|---:|
+| Plank base | 36.76 | 45.85 | 53.05 | 99% | 446 MiB |
+| Plank candidate | 34.77 | 43.74 | 50.26 | 95% | 445 MiB |
+| Paper | 34.93 | 43.41 | 49.07 | 148% | 2,499 MiB |
+
+The candidate reduced Plank's mean MSPT by 5.4% and p95 by 4.6%.
+Against Paper it was 0.5% lower in mean MSPT, 0.8% higher at p95 and
+2.4% higher at p99. Mean and p95 are within the proposed matching band
+for this block; a single isolated block cannot establish repeatable
+parity.
+
+The rotated block (candidate, Paper, base) finished on a second isolated
+worker in 20m 48s, including builds. All three variants again reached
+20 TPS, saved 2,200 mobs, and recorded zero bot corrections. The service
+returned stdout but no artifact archive.
+
+| Variant | Mean MSPT | p95 MSPT | p99 MSPT | CPU | RSS |
+|---|---:|---:|---:|---:|---:|
+| Plank base | 37.41 | 46.68 | 54.14 | 101% | 445 MiB |
+| Plank candidate | 35.59 | 46.38 | 52.34 | 97% | 447 MiB |
+| Paper | 35.34 | 44.48 | 51.44 | 150% | 2,509 MiB |
+
+The candidate improved mean MSPT by 4.9% and p95 by 0.6% over baseline
+in the rotated block. Versus Paper, it was 0.7% slower on mean and 4.3%
+slower at p95. Across both isolated runs the mean was within ±2% of
+Paper, but p95 was not consistently within that band, and p99 was higher
+in both. This is a repeatable improvement over baseline in mean MSPT,
+not a demonstrated match on tail latency.

@@ -779,31 +779,37 @@ impl ServerState {
     /// M11a: the domain remembers a mob's `lastHurtByPlayer` by the player's entity id (its
     /// UUID is 0 there): the UUID of that player is filled in here, where the players are.
     pub(in crate::game) fn fill_last_hurt_by_player(&mut self) {
-        let uuids: Vec<(i32, u128)> = self
-            .players
-            .values()
-            .map(|p| (p.entity_id(), p.uuid().as_u128()))
-            .collect();
-        let store = &mut self.block_changes.context.entities;
-        let ids: Vec<i32> = store
-            .iter()
-            .filter(|e| match &e.kind {
-                EntityKind::Mob(mob) => matches!(mob.mob.last_hurt_by_player, Some((0, _, _))),
-                _ => false,
-            })
-            .map(Entity::id)
-            .collect();
-        for id in ids {
+        let context = &mut self.block_changes.context;
+        let store = &mut context.entities;
+        context.pending_hurt_by_player.retain(|&id| {
+            let Some(Entity {
+                kind: EntityKind::Mob(mob),
+                ..
+            }) = store.get(id)
+            else {
+                return false;
+            };
+            let Some((0, attacker, remaining)) = mob.mob.last_hurt_by_player else {
+                return false;
+            };
+            let Some(uuid) = self
+                .players
+                .values()
+                .find(|player| player.entity_id() == attacker)
+                .map(|player| player.uuid().as_u128())
+                .filter(|uuid| *uuid != 0)
+            else {
+                return true;
+            };
             if let Some(Entity {
                 kind: EntityKind::Mob(mob),
                 ..
             }) = store.get_mut(id)
-                && let Some((uuid, player, _)) = &mut mob.mob.last_hurt_by_player
-                && let Some((_, found)) = uuids.iter().find(|(entity, _)| entity == player)
             {
-                *uuid = *found;
+                mob.mob.last_hurt_by_player = Some((uuid, attacker, remaining));
             }
-        }
+            false
+        });
     }
 
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already

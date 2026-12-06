@@ -333,6 +333,7 @@ fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
     }
     if let EntityRef::Player(player) = causing {
         mob.mob.last_hurt_by_player = Some((0, player, LAST_HURT_BY_PLAYER_MEMORY));
+        world.context().pending_hurt_by_player.insert(id);
     }
 }
 
