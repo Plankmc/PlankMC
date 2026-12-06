@@ -18,8 +18,8 @@
 //! does not own (and a malformed `SpawnData` it could not read) stay as they were: the shorts
 //! (clamped to `Short.MAX_VALUE`) plus `Paper.Delay` and the two `Paper.*SpawnDelay` ints only
 //! while a value exceeds a short (a stale override is removed: it would win at the next load),
-//! the spawn data when there is one, and `SpawnPotentials` only when this module changed the
-//! list (a spawn egg clears it).
+//! the spawn data when there is one, and always `SpawnPotentials` (`BaseSpawner.save`: a
+//! spawner set with `SpawnData` only saves the one-entry list it was read with).
 //!
 //! # The tick (`BaseSpawner.serverTick` with Paper's patches)
 //!
@@ -120,8 +120,6 @@ pub struct Spawner {
     pub spawn_data: Option<Compound>,
     /// `spawnPotentials`: weights and `SpawnData` compounds.
     pub potentials: Vec<(i32, Compound)>,
-    /// Whether [`Spawner::encode`] writes `SpawnPotentials` (this module changed the list).
-    pub potentials_changed: bool,
 }
 
 impl Default for Spawner {
@@ -136,7 +134,6 @@ impl Default for Spawner {
             spawn_range: DEFAULT_SPAWN_RANGE,
             spawn_data: None,
             potentials: Vec::new(),
-            potentials_changed: false,
         }
     }
 }
@@ -188,7 +185,6 @@ impl Spawner {
             spawn_range: int_or(None, "SpawnRange", DEFAULT_SPAWN_RANGE),
             spawn_data,
             potentials,
-            potentials_changed: false,
         }
     }
 
@@ -220,23 +216,21 @@ impl Spawner {
         if let Some(data) = &self.spawn_data {
             out.insert("SpawnData", data.clone());
         }
-        if self.potentials_changed {
-            out.insert(
-                "SpawnPotentials",
-                Tag::List(
-                    self.potentials
-                        .iter()
-                        .map(|(weight, data)| {
-                            Tag::Compound(
-                                Compound::new()
-                                    .with("data", data.clone())
-                                    .with("weight", *weight),
-                            )
-                        })
-                        .collect(),
-                ),
-            );
-        }
+        out.insert(
+            "SpawnPotentials",
+            Tag::List(
+                self.potentials
+                    .iter()
+                    .map(|(weight, data)| {
+                        Tag::Compound(
+                            Compound::new()
+                                .with("data", data.clone())
+                                .with("weight", *weight),
+                        )
+                    })
+                    .collect(),
+            ),
+        );
     }
 
     /// `getOrCreateNextSpawnData`: the spawn data, drawing one potential from `l` when none is
@@ -738,10 +732,25 @@ pub enum EggOnSpawner {
 
 /// `SpawnEggItem.useOn` on a normal or trial spawner (Paper): with the `spawner_blocks_work`
 /// rule on, a normal spawner's spawn data (drawn from its potentials with `L` when unset)
-/// gets the egg's `id`, its potentials are cleared and the block is sent again; a trial
-/// spawner takes the type through [`super::trial_spawner::override_entity`]. Both count a
-/// `setChanged` (the chunk becomes unsaved).
-pub fn configure_entity(world: &mut dyn BlockWorld, pos: BlockPos, kind: i32) -> EggOnSpawner {
+/// gets the egg's type and the block is sent again; a trial spawner takes the type through
+/// [`super::trial_spawner::override_entity`]. Both count a `setChanged` (the chunk becomes
+/// unsaved).
+///
+/// `entity_data` is the egg's `entity_data` tag (without `id`) when an operator uses an egg
+/// that has the component (every default egg has it, empty): vanilla's `setEntityData`, which
+/// writes the `id` and merges the tag into the spawn data's entity. Otherwise `setEntityId`
+/// writes the `id` only and, with `CraftBukkit`'s patch, clears the potentials.
+///
+/// Vanilla's spawn data is the very object of the potential it was drawn from (or the list's
+/// only entry, when the list was built from it on load), so writing into it changes that
+/// entry too. Plank stores both as copies and takes the first entry equal to the spawn data
+/// for that object.
+pub fn configure_entity(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    kind: i32,
+    entity_data: Option<&Compound>,
+) -> EggOnSpawner {
     let block_entity = world.block_entity(pos).and_then(|entity| {
         plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
     });
@@ -757,7 +766,7 @@ pub fn configure_entity(world: &mut dyn BlockWorld, pos: BlockPos, kind: i32) ->
         return EggOnSpawner::Disabled;
     };
     if trial {
-        super::trial_spawner::override_entity(world, pos, name);
+        super::trial_spawner::override_entity(world, pos, name, entity_data);
     } else {
         let Some(nbt) = world.block_entity(pos).map(|entity| &entity.nbt) else {
             return EggOnSpawner::NotASpawner;
@@ -766,17 +775,51 @@ pub fn configure_entity(world: &mut dyn BlockWorld, pos: BlockPos, kind: i32) ->
         let mut l = world.context_ref().random.clone();
         spawner.ensure_spawn_data(&mut l);
         world.context().random = l;
+        let shared = spawner.spawn_data.as_ref().and_then(|data| {
+            spawner
+                .potentials
+                .iter()
+                .position(|(_, potential)| potential == data)
+        });
         if let Some(data) = &mut spawner.spawn_data {
-            data.compound_entry("entity").insert("id", name);
+            load_entity_data(data.compound_entry("entity"), name, entity_data);
         }
-        spawner.potentials.clear();
-        spawner.potentials_changed = true;
+        match entity_data {
+            Some(_) => {
+                if let (Some(index), Some(data)) = (shared, &spawner.spawn_data) {
+                    spawner.potentials[index].1 = data.clone();
+                }
+            }
+            None => spawner.potentials.clear(),
+        }
         if let Some(entity) = world.block_entity_mut(pos) {
             spawner.encode(&mut entity.nbt);
         }
     }
     world.block_changed(pos);
     EggOnSpawner::Configured
+}
+
+/// `TypedEntityData.loadInto(SpawnData)` (or `setEntityId` without data): the `id`, then the
+/// data merged in.
+pub(crate) fn load_entity_data(entity: &mut Compound, name: &str, data: Option<&Compound>) {
+    entity.insert("id", name);
+    if let Some(data) = data {
+        merge(entity, data);
+    }
+}
+
+/// `CompoundTag.merge`: compounds merge recursively, anything else is replaced by a copy.
+fn merge(into: &mut Compound, from: &Compound) {
+    for (key, value) in from.iter() {
+        if let Tag::Compound(from) = value
+            && let Some(nested) = into.compound_mut(key)
+        {
+            merge(nested, from);
+            continue;
+        }
+        into.insert(key, value.clone());
+    }
 }
 
 #[cfg(test)]

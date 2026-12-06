@@ -528,9 +528,9 @@ fn spawner_spawns() {
 }
 
 /// Strict: `SpawnPotentials` is compared. A spawner set with only `SpawnData` saves a one-entry
-/// `SpawnPotentials` on Paper; Plank saves none.
+/// `SpawnPotentials`.
 #[test]
-#[ignore = "known divergence: a spawner placed with SpawnData only saves no SpawnPotentials on Plank (Paper writes a one-entry list)"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn spawner_saves_spawn_potentials() {
     differential("spawner_saves_spawn_potentials", &setup(), |lab| {
         Box::pin(spawner_body::<true>(lab))
@@ -580,10 +580,10 @@ fn trial_spawner_spawns() {
     });
 }
 
-/// Strict: default-valued fields are compared. Paper's codec leaves out `required_player_range`
-/// 14 and `simultaneous_mobs` 2 when they equal their defaults; Plank writes both.
+/// Strict: default-valued fields are compared. The codec leaves out `required_player_range`
+/// 14 and `simultaneous_mobs` 2 when they equal their defaults.
 #[test]
-#[ignore = "known divergence: Plank saves a trial spawner's default-valued required_player_range and simultaneous_mobs, Paper omits them"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn trial_spawner_saved_defaults() {
     differential("trial_spawner_saved_defaults", &setup(), |lab| {
         Box::pin(trial_body::<true>(lab))
@@ -657,9 +657,9 @@ fn spawn_egg_on_spawner() {
     });
 }
 
-/// Strict: `SpawnPotentials` after the egg. Paper saves the one-entry list of the new mob.
+/// Strict: `SpawnPotentials` after an operator's egg: the one-entry list of the new mob.
 #[test]
-#[ignore = "known divergence: after a spawn egg Plank's spawner saves a different SpawnPotentials than Paper's one-entry list"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn spawn_egg_on_spawner_potentials() {
     differential("spawn_egg_on_spawner_potentials", &setup(), |lab| {
         Box::pin(egg_body::<true>(lab))

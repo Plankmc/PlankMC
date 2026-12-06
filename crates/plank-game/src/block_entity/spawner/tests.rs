@@ -114,7 +114,7 @@ fn m11b_spawner_defaults_and_codec_round_trip() {
     assert_eq!(out.get("Paper.MinSpawnDelay"), Some(&Tag::Int(40_000)));
     assert_eq!(out.get("Paper.MaxSpawnDelay"), Some(&Tag::Int(50_000)));
     assert_eq!(out.get("SpawnCount"), Some(&Tag::Short(4)));
-    assert_eq!(out.get("SpawnPotentials"), None);
+    assert_eq!(out.get("SpawnPotentials"), Some(&Tag::List(Vec::new())));
     let back = Spawner::decode(&out);
     assert_eq!(back.delay, 12);
     assert_eq!(back.min_delay, 40_000);
@@ -164,12 +164,19 @@ fn m11b_spawner_malformed_nbt_round_trips_without_corruption() {
     assert_eq!(spawner.potentials, vec![(5, zombie_data())]);
     let mut out = nbt.clone();
     spawner.encode(&mut out);
-    // The unreadable spawn data and the list stay as they were.
+    // The unreadable spawn data stays as it was; the list is saved as read.
     assert_eq!(
         out.compound("SpawnData"),
         Some(&Compound::new().with("entity", "zombie"))
     );
-    assert_eq!(out.get("SpawnPotentials"), Some(&potentials));
+    assert_eq!(
+        out.get("SpawnPotentials"),
+        Some(&Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("data", zombie_data())
+                .with("weight", 5)
+        )]))
+    );
 
     let overflowing = Tag::List(vec![
         Tag::Compound(
@@ -500,12 +507,12 @@ fn m11b_spawn_egg_configures_a_normal_spawner() {
     let cow = type_id("minecraft:cow").unwrap();
     world.context().rules.spawner_blocks_work = false;
     assert_eq!(
-        configure_entity(&mut world, POS, cow),
+        configure_entity(&mut world, POS, cow, None),
         EggOnSpawner::Disabled
     );
     world.context().rules.spawner_blocks_work = true;
     assert_eq!(
-        configure_entity(&mut world, POS, cow),
+        configure_entity(&mut world, POS, cow, None),
         EggOnSpawner::Configured
     );
     let saved = nbt(&world);
@@ -523,7 +530,43 @@ fn m11b_spawn_egg_configures_a_normal_spawner() {
     assert_eq!(saved.get("Delay"), Some(&Tag::Short(77)));
     assert!(world.changed().contains(&POS));
     assert_eq!(
-        configure_entity(&mut world, BlockPos::new(5, 64, 5), cow),
+        configure_entity(&mut world, BlockPos::new(5, 64, 5), cow, None),
         EggOnSpawner::NotASpawner
+    );
+}
+
+/// `BaseSpawner.save` always writes `SpawnPotentials`: a spawner set with `SpawnData` only
+/// saves the one-entry list it was read with. An operator's egg (`setEntityData`) writes into
+/// the spawn data, which is that entry, so the list follows the egg.
+#[test]
+fn m11b_spawner_saves_its_potentials_and_an_operator_egg_updates_them() {
+    let pig = || Compound::new().with("entity", Compound::new().with("id", "minecraft:pig"));
+    let mut world = world_with(Compound::new().with("SpawnData", pig()));
+    let cow = type_id("minecraft:cow").unwrap();
+    let one = |data: Compound| {
+        Tag::List(vec![Tag::Compound(
+            Compound::new().with("data", data).with("weight", 1),
+        )])
+    };
+    {
+        let nbt = &mut world.block_entity_mut(POS).unwrap().nbt;
+        Spawner::decode(&nbt.clone()).encode(nbt);
+    }
+    assert_eq!(nbt(&world).get("SpawnPotentials"), Some(&one(pig())));
+    assert_eq!(
+        configure_entity(&mut world, POS, cow, Some(&Compound::new())),
+        EggOnSpawner::Configured
+    );
+    let cow_data = Compound::new().with("entity", Compound::new().with("id", "minecraft:cow"));
+    assert_eq!(nbt(&world).compound("SpawnData"), Some(&cow_data));
+    assert_eq!(nbt(&world).get("SpawnPotentials"), Some(&one(cow_data)));
+    // Without data (`setEntityId`), CraftBukkit clears the list.
+    assert_eq!(
+        configure_entity(&mut world, POS, cow, None),
+        EggOnSpawner::Configured
+    );
+    assert_eq!(
+        nbt(&world).get("SpawnPotentials"),
+        Some(&Tag::List(Vec::new()))
     );
 }
