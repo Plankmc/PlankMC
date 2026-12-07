@@ -1179,7 +1179,7 @@ mod tests {
     ) {
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         let origin = plank_types::ChunkPos::new(0, 0);
-        let mut chunks = std::collections::HashMap::new();
+        let mut chunks = rustc_hash::FxHashMap::default();
         chunks.insert(
             origin,
             crate::feature::level::ProtoChunk::new(plank_world::Chunk::empty(origin, dimension, 0)),

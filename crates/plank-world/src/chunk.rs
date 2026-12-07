@@ -522,6 +522,26 @@ impl Chunk {
         }
     }
 
+    /// [`Chunk::set_block`] without the heightmap update, for a pass that writes many blocks
+    /// and primes the heightmaps once at the end (the terrain fill, surface and carvers): the
+    /// heightmaps become stale, like after [`Chunk::section_mut`], until
+    /// [`Chunk::prime_heightmaps`] runs. The blocks, counts, random-tick list, unsaved flag
+    /// and light origin change exactly as with [`Chunk::set_block`].
+    pub fn set_block_unmapped(&mut self, x: usize, y: i32, z: usize, state: u16) {
+        if x >= 16 || z >= 16 {
+            return;
+        }
+        let Some((index, local_y)) = self.section_at(y) else {
+            return;
+        };
+        if self.sections[index].block(x, local_y, z) == state {
+            return;
+        }
+        Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
+        self.heightmaps_stale = true;
+        self.touched();
+    }
+
     /// The section write and the heightmap update of [`Chunk::set_block`], without the unsaved
     /// flag and the light origin; whether the state changed.
     fn store_block(&mut self, x: usize, y: i32, z: usize, state: u16) -> bool {

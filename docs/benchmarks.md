@@ -723,3 +723,131 @@ Findings:
   contention.
 - With one worker on spawn r32, Plank uses about 1.1 cores and Paper about 1.8: Paper
   overlaps other work with its worker.
+
+## 2026-12-07 — Chunk generation pipeline (`worldlab chunkgen`)
+
+Code under test: six changes to chunk generation on top of the integrated build of the previous
+section ("start" below). Control: Paper 26.3 build 259. Generated chunks are unchanged (see
+Exactness).
+
+### Profile of the start build
+
+`perf` on a release build with symbols, on an otherwise idle 6-core host, the server pinned to
+4 CPUs, pregeneration r32 and a player joining at spawn at view 32, with 1 and 4 workers. A
+diagnostic-only build of the first change (not committed) timed the waits of the generation
+workers.
+
+- **CPU per chunk, not locks, dominated.** With one worker, 70-76% of the CPU went to building
+  terrain chunks, and about a third of all CPU to the biome climate: the six climate outputs
+  were sampled point by point, without caches, at every one of a chunk's 1,536 quart cells, and
+  twice per chunk (the terrain chunk and the surface's stored-biome grid), although all of them
+  but the Y gradient of `depth` do not depend on Y. The point Perlin samplers (18.5% and 8%
+  self time) were almost entirely this. Next came the surface pass's biome zoom (7%), heightmap
+  updates per block that each pass discarded when it primed the heightmaps again (3%), and
+  rescans of each column's height (2.5%). Decoration was 13%.
+- **The earlier suspects were small.** Rebuilds of finished chunks after they left the cache
+  took 0.2% (the view-sized terrain cache removed them), light 1.2%, compression 0.5%, chunk
+  clones 0.3%. Moving light, storage or compression off the generation worker would gain
+  little.
+- **Workers waited for their turn.** The server's pool runs each level's decoration in request
+  order. On spawn r32 with 4 workers, the workers spent 82 s waiting for their turn against
+  32 s in the ordered part and 237 s preparing: one slow preparation stalled every worker
+  behind it. Waits for a terrain chunk another worker was building took 3.7 s.
+- **Pregeneration decorated one request at a time.** With 4 threads the decoration lock was
+  held for 39 s of an 88 s run, and threads waited 23 s for it.
+- **The per-chunk CPU growth with workers is mostly SMT.** The benchmark VMs' 4 CPUs are two
+  cores with two threads each, and Paper's CPU per chunk grows too (bulk: 24 → 33 ms from 1 to
+  4 workers).
+- **Paper's "1 worker" is not one busy thread.** With `worker-threads: 1` Paper's process uses
+  1.5-1.8 cores, Plank's 1.0-1.2 with one generation worker.
+
+### Changes, each measured alone
+
+The changes were measured in three batches. Each block ran three consecutive builds (so two
+changes, each against the build before it) and Paper, one after another, in an order rotated
+between blocks, with 3 blocks per batch on fresh isolated 6-vCPU VMs (same setup as the previous
+section: server pinned to 4 CPUs, client on the remaining core, seed 1234567, a fresh world per
+run, equal workers through the benchmark-only override). Ratios are the build with the change
+over the build before it, median [min-max] over 3 blocks, time / CPU per chunk.
+
+| Change | spawn r32, 1 worker | spawn r32, 4 workers | bulk r32, 1 worker | bulk r32, 4 workers |
+|---|---|---|---|---|
+| Climate parts that do not depend on Y sampled once per column | 0.597 [0.595-0.598] / 0.618 | 0.632 [0.619-0.640] / 0.624 | 0.631 [0.630-0.632] / 0.637 | 0.659 [0.658-0.661] / 0.626 |
+| Zoom cell jitter hashed once per surface column | 0.978 [0.977-0.984] / 0.978 | 0.974 [0.953-0.978] / 0.989 | 0.980 [0.978-0.983] / 0.980 | 0.991 [0.985-0.997] / 0.982 |
+| Terrain passes write blocks without per-block heightmap updates; column heights skip air sections | 0.900 [0.881-0.910] / 0.904 | 0.891 [0.885-0.896] / 0.868 | 0.901 [0.899-0.903] / 0.905 | 0.890 [0.890-0.911] / 0.881 |
+| Workers prepare ahead instead of waiting for their turn | 0.985 [0.982-0.992] / 0.988 | 0.887 [0.878-0.903] / 1.082 | 1.000 [0.996-1.000] / 0.997 | 0.993 [0.989-0.995] / 0.994 |
+| Pregeneration decorates requests in separate 7×7 areas at the same time | 0.999 [0.999-1.004] / 0.997 | 1.001 [0.990-1.004] / 1.001 | 0.993 [0.993-1.001] / 0.992 | 0.897 [0.894-0.904] / 1.055 |
+| Fx hashing for decoration windows and position-keyed state; array-backed column zoom | 0.912 [0.907-0.918] / 0.919 | 0.933 [0.921-0.935] / 0.929 | 0.901 [0.901-0.922] / 0.903 | 0.921 [0.917-0.922] / 0.910 |
+
+Changes that do not touch a path measure the noise: the turn order does not affect
+pregeneration (bulk 0.994-1.000), and the area claims do not affect the server's pool, which
+already runs one ordered part at a time per level (spawn 0.990-1.008).
+
+### Result against Paper
+
+The start build, the final build and Paper in the same blocks (3 blocks, medians; ratios
+median [min-max] per block). For spawn r16 the client asks Plank for view 17 and Paper for
+view 16, so both send the same 1,169 chunks (see below); at r32 all servers send the same
+3,725 chunks.
+
+| Workload | Workers | Start | Final | Paper | Final / Paper time | Final / Paper CPU per chunk | Final / start time |
+|---|---:|---:|---:|---:|---|---|---|
+| spawn r16 | 1 | 69.8 s | 33.9 s | 30.9 s | 1.081 [1.078-1.097] | 0.587 [0.583-0.592] | 0.485 [0.485-0.488] |
+| spawn r16 | 4 | 34.1 s | 15.3 s | 19.9 s | 0.765 [0.760-0.775] | 0.772 [0.771-0.792] | 0.451 [0.427-0.465] |
+| spawn r32 | 1 | 168.1 s | 79.8 s | 67.4 s | 1.188 [1.184-1.194] | 0.786 [0.782-0.799] | 0.475 [0.474-0.475] |
+| spawn r32 | 4 | 77.3 s | 34.8 s | 37.6 s | 0.930 [0.923-0.937] | 0.969 [0.959-0.970] | 0.448 [0.443-0.456] |
+| bulk r32 | 1 | 196.0 s | 98.2 s | 68.7 s | 1.431 [1.423-1.449] | 1.003 [0.983-1.017] | 0.501 [0.500-0.504] |
+| bulk r32 | 4 | 82.4 s | 39.6 s | 35.8 s | 1.105 [1.104-1.106] | 1.002 [0.998-1.008] | 0.480 [0.480-0.481] |
+
+- The final build generates 2.0-2.3× faster than the start build in every workload, with about
+  half the CPU per chunk (0.50-0.64).
+- With 4 workers Plank is now faster than Paper when a player joins: 23% at r16 and 7% at r32,
+  in every block. Pregeneration with 4 workers is 10% slower.
+- With 1 worker Plank is 8-43% slower in wall time while its CPU per chunk is at most Paper's
+  (0.59-1.00): Paper's process uses 1.5-1.8 cores at `worker-threads: 1`, Plank's 1.0-1.2.
+- CPU per chunk in the spawn rows counts the sent chunks; Paper also brings more chunks to FULL
+  beyond the sent set.
+
+### Like-for-like notes
+
+- **The r16 send-set difference is Paper's, not a Plank bug.** Paper's
+  `chunks.auto-config-send-distance` (on by default) sends the client's view distance plus one,
+  capped at the server's view distance; vanilla and Plank send the client's view distance. With
+  a client asking for 16 on a view-32 server, Paper sends 1,169 chunks and Plank 1,057; with
+  the client asking Plank for 17, the two sets are identical in every run. Plank keeps the
+  vanilla behaviour.
+- Plank stores pregenerated chunks at `light` (the creature pass runs on first load), Chunky
+  leaves Paper's at `full`. In view runs Paper brings more chunks to FULL beyond the sent set.
+- Plank's bulk CPU comes from a 0.5 s sampler between the pregeneration log lines; view-run CPU
+  is the process CPU over the measured window.
+
+### Exactness
+
+No change alters what is generated:
+- The climate memo caches only `SliceY` samplers (the compiler slices away Y from every
+  sub-function that does not depend on it), and a test compares the column sampler with the
+  point sampler bit for bit for every built-in noise setting. The biome searches run in the
+  same order, so the previous-result tie rule sees the same history.
+- The zoom and column-height helpers are checked against the code they replace; the heightmap
+  change only drops updates that the end-of-pass prime overwrote.
+- The ordered part of the server's pool still runs one request at a time, in request order.
+  The area claims let only requests whose 7×7 areas do not overlap decorate together; one
+  thread alone performs the same steps in the same order as before.
+- Gates on the final tree: the `plank-worldgen`, `plank-app`, `plank-game` and `plank-world`
+  release suites (the M12 worldgen and structure-entity goldens against the official server,
+  the vanilla biome-cell hashes, the M11b chunk-generation creature digest, the chunk
+  manager tests), the ignored oracle goldens (`every_spawn_matches_the_jar`, the mansion
+  blocks), and the world-lab terrain comparison against Paper (`worldlab run --type normal
+  --structures --radius 4`), which reports the same EQUAL verdict and identical statistics for
+  the start and the final build.
+
+### What remains
+
+- With one worker Plank is still behind on wall time (1.08-1.43× Paper) while using at most
+  Paper's CPU per chunk: Paper's single worker is helped by other threads. Plank keeps its default thread
+  budget; more parallelism would have to be opt-in.
+- Bulk with 4 workers is about 10% behind. Pregeneration threads take whole region files and
+  meet at region borders, where overlapping areas wait.
+- The remaining CPU is spread over the noise fill (about 20%), the surface rules (about 30%,
+  of which the biome zoom and stored-biome lookups are 9%) and decoration (about 19%, half of it
+  ore placement).

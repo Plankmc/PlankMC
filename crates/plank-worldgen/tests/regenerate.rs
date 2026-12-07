@@ -73,3 +73,39 @@ fn a_dropped_chunk_read_by_a_later_decoration_still_comes_back_whole() {
     assert!(has_ground(&again));
     assert_eq!(chunk_block_hash(&again), chunk_block_hash(&first));
 }
+
+/// Requests whose 7×7 areas do not overlap decorate at the same time: chunks generated far
+/// apart on several threads of one generator are the chunks a generator makes for each alone.
+#[test]
+fn far_apart_chunks_generated_on_several_threads_match_one_at_a_time() {
+    let dimension = overworld();
+    let groups = [
+        [ChunkPos::new(0, 0), ChunkPos::new(1, 0)],
+        [ChunkPos::new(40, 0), ChunkPos::new(40, 1)],
+        [ChunkPos::new(-40, 25), ChunkPos::new(-41, 25)],
+    ];
+    let shared = OverworldGenerator::new(SEED).unwrap().with_structures(true);
+    let together: Vec<Vec<i64>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = groups
+            .iter()
+            .map(|group| {
+                let shared = &shared;
+                scope.spawn(move || {
+                    group
+                        .iter()
+                        .map(|&pos| chunk_block_hash(&shared.generate(pos, dimension)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (group, hashes) in groups.iter().zip(together) {
+        let alone = OverworldGenerator::new(SEED).unwrap().with_structures(true);
+        let expected: Vec<i64> = group
+            .iter()
+            .map(|&pos| chunk_block_hash(&alone.generate(pos, dimension)))
+            .collect();
+        assert_eq!(hashes, expected, "{group:?}");
+    }
+}

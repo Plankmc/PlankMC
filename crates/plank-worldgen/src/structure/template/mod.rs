@@ -855,7 +855,7 @@ fn update_shape(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap;
 
     use plank_data::dimension::dimension_type;
     use plank_types::ChunkPos;
@@ -864,9 +864,9 @@ mod tests {
     use super::*;
     use crate::feature::level::ProtoChunk;
 
-    fn chunks() -> HashMap<ChunkPos, ProtoChunk> {
+    fn chunks() -> FxHashMap<ChunkPos, ProtoChunk> {
         let dimension = dimension_type("minecraft:overworld").unwrap();
-        let mut map = HashMap::new();
+        let mut map = FxHashMap::default();
         for x in -1..=1 {
             for z in -1..=1 {
                 let pos = ChunkPos::new(x, z);

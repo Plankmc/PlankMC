@@ -39,6 +39,7 @@ use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::pipeline::{ChunkStructures, Decorations, structures_tag, writable_area};
 use crate::structure::starts::{ChunkReferences, REFERENCE_RANGE, set_has_biomes};
 use crate::structure::{BaseTerrain, StartCache, StructureEnv, StructureRegistry};
+use rustc_hash::FxHashMap;
 
 /// Sea level of every vanilla flat world (`FlatLevelSource#getSeaLevel`).
 pub const FLAT_SEA_LEVEL: i32 = -63;
@@ -407,7 +408,7 @@ impl FlatWorld {
     /// then the fill layers.
     fn decorate(
         &self,
-        window: &mut HashMap<ChunkPos, ProtoChunk>,
+        window: &mut FxHashMap<ChunkPos, ProtoChunk>,
         target: ChunkPos,
         trace: Option<&mut Trace>,
         label: &str,
@@ -482,8 +483,8 @@ impl FlatWorld {
         mut trace: Option<&mut Trace>,
         case: &str,
         filter: Option<&dyn Fn(&str) -> bool>,
-    ) -> HashMap<ChunkPos, ProtoChunk> {
-        let mut chunks = HashMap::new();
+    ) -> FxHashMap<ChunkPos, ProtoChunk> {
+        let mut chunks = FxHashMap::default();
         for dz in -2..=2 {
             for dx in -2..=2 {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);

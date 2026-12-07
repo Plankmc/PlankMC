@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use plank_data::{blocks, registry, worldgen};
 use plank_game::environment::{
-    biome_zoom::{hashed_seed, zoomed_cell},
+    biome_zoom::{ColumnZoom, hashed_seed},
     climate,
 };
 use plank_types::BlockPos;
@@ -636,7 +636,8 @@ impl<'a> SurfaceGenerator<'a> {
                 let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
                 let starting_height = column_height(chunk, x, z, min_y, max_y);
-                let surface_biome = self.block_biome(chunk, world_x, starting_height, world_z);
+                let mut zoom = ColumnZoom::new(self.biome_zoom_seed, world_x, world_z);
+                let surface_biome = self.block_biome(chunk, &mut zoom, starting_height);
                 if surface_biome == self.eroded_badlands {
                     self.eroded_badlands_extension(
                         chunk,
@@ -706,10 +707,10 @@ impl<'a> SurfaceGenerator<'a> {
                         water_height,
                         gradient_x,
                         gradient_z,
-                        biome: self.block_biome(chunk, world_x, y, world_z),
+                        biome: self.block_biome(chunk, &mut zoom, y),
                     };
                     if let Some(state) = self.evaluate_rule(&self.rule, &context) {
-                        chunk.set_block(x, y, z, state);
+                        chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
                             chunk.mark_post_processing(x, y, z);
@@ -781,7 +782,11 @@ impl<'a> SurfaceGenerator<'a> {
                 - column_height(chunk, x.saturating_sub(1), z, min_y, max_y),
             gradient_z: column_height(chunk, x, z.min(14) + 1, min_y, max_y)
                 - column_height(chunk, x, z.saturating_sub(1), min_y, max_y),
-            biome: self.block_biome(chunk, world_x, y, world_z),
+            biome: self.block_biome(
+                chunk,
+                &mut ColumnZoom::new(self.biome_zoom_seed, world_x, world_z),
+                y,
+            ),
         };
         self.evaluate_rule(&self.rule, &context)
     }
@@ -847,7 +852,7 @@ impl<'a> SurfaceGenerator<'a> {
             if !blocks::is_air(chunk.block(x, y, z)) {
                 break;
             }
-            chunk.set_block(x, y, z, stone);
+            chunk.set_block_unmapped(x, y, z, stone);
         }
     }
 
@@ -924,10 +929,10 @@ impl<'a> SurfaceGenerator<'a> {
                 && random.next_double() > 0.15;
             if replace_air || replace_water {
                 if snow_depth <= max_snow_depth && y > min_snow_height {
-                    chunk.set_block(x, y, z, snow);
+                    chunk.set_block_unmapped(x, y, z, snow);
                     snow_depth += 1;
                 } else {
-                    chunk.set_block(x, y, z, packed_ice);
+                    chunk.set_block_unmapped(x, y, z, packed_ice);
                 }
             }
         }
@@ -1100,8 +1105,10 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn block_biome(&self, chunk: &Chunk, x: i32, y: i32, z: i32) -> u32 {
-        let (quart_x, quart_y, quart_z) = zoomed_cell(self.biome_zoom_seed, x, y, z);
+    /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
+    /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
+    fn block_biome(&self, chunk: &Chunk, zoom: &mut ColumnZoom, y: i32) -> u32 {
+        let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
@@ -1206,10 +1213,25 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
 }
 
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
-    (min_y..max_y)
-        .rev()
-        .find(|y| !blocks::is_air(chunk.block(x, *y, z)))
-        .map_or(min_y, |y| y + 1)
+    // Downwards from the top, stepping over sections with only air (no block of theirs can
+    // be the first non-air one).
+    let mut y = max_y - 1;
+    while y >= min_y {
+        let section_bottom = y.div_euclid(16) * 16;
+        let empty = usize::try_from(y.div_euclid(16) - chunk.min_section_y())
+            .ok()
+            .and_then(|index| chunk.sections().get(index))
+            .is_some_and(|section| section.is_empty());
+        if empty {
+            y = section_bottom - 1;
+            continue;
+        }
+        if !blocks::is_air(chunk.block(x, y, z)) {
+            return y + 1;
+        }
+        y -= 1;
+    }
+    min_y
 }
 
 fn required_registry_id(
@@ -1374,4 +1396,54 @@ fn vertical_anchor(value: &Value) -> Result<VerticalAnchor, MaterialError> {
         }
     }
     Err(error("unknown vertical anchor"))
+}
+
+#[cfg(test)]
+mod column_height_tests {
+    use plank_data::dimension::dimension_type;
+    use plank_types::ChunkPos;
+
+    use super::*;
+
+    /// The first non-air block from the top, found block by block.
+    fn scanned(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
+        (min_y..max_y)
+            .rev()
+            .find(|y| !blocks::is_air(chunk.block(x, *y, z)))
+            .map_or(min_y, |y| y + 1)
+    }
+
+    #[test]
+    fn skipping_air_sections_finds_the_same_height() {
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(-3, 7), overworld, 0);
+        let stone = blocks::default_state("minecraft:stone").unwrap();
+        let cave_air = blocks::default_state("minecraft:cave_air").unwrap();
+        let water = blocks::default_state("minecraft:water").unwrap();
+        for (x, y, z, state) in [
+            (0, -64, 0, stone),
+            (1, -49, 0, stone),
+            (2, -48, 0, stone),
+            (3, 63, 4, water),
+            (4, 64, 4, cave_air),
+            (5, 319, 15, stone),
+            (6, 100, 6, stone),
+            (6, 200, 6, cave_air),
+            (15, 15, 15, stone),
+            (15, 16, 15, stone),
+        ] {
+            chunk.set_block(x, y, z, state);
+        }
+        for (min_y, max_y) in [(-64, 320), (-64, 256), (-40, 300), (0, 128)] {
+            for x in 0..16 {
+                for z in 0..16 {
+                    assert_eq!(
+                        column_height(&chunk, x, z, min_y, max_y),
+                        scanned(&chunk, x, z, min_y, max_y),
+                        "{x} {z} in {min_y}..{max_y}"
+                    );
+                }
+            }
+        }
+    }
 }

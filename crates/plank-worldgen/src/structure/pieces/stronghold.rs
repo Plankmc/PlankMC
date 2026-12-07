@@ -1667,7 +1667,7 @@ mod tests {
     #[test]
     fn portal_room_places_frames_and_a_silverfish_spawner() {
         use crate::feature::level::ProtoChunk;
-        use std::collections::HashMap;
+        use rustc_hash::FxHashMap;
 
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
@@ -1684,7 +1684,7 @@ mod tests {
             .world_pos(5, 3, 6);
         let center = ChunkPos::new(spawner_pos.x >> 4, spawner_pos.z >> 4);
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
