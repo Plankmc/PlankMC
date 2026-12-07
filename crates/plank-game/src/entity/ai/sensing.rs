@@ -129,4 +129,53 @@ mod tests {
         let near = Vec3::new(128.0, 65.62, 0.5);
         assert!(line_of_sight(&world, from, near));
     }
+
+    /// A closed 5 x 5 plank room with a closed oak door (the siege world lab): no eye on a
+    /// ring around it sees the player inside.
+    #[test]
+    fn a_closed_room_with_a_door_hides_the_player() {
+        use plank_types::BlockPos;
+        let mut world = MemoryWorld::new();
+        let planks = plank_data::blocks::default_state("minecraft:oak_planks").expect("planks");
+        for x in 24..=28 {
+            for y in 64..=66 {
+                for z in 24..=28 {
+                    let inside = (25..=27).contains(&x) && (25..=27).contains(&z) && y < 66;
+                    if !inside {
+                        world.put(BlockPos::new(x, y, z), planks);
+                    }
+                }
+            }
+        }
+        let door = |half: &str| {
+            plank_data::blocks::block("minecraft:oak_door")
+                .and_then(|b| {
+                    b.state_with(&[
+                        ("facing", "south"),
+                        ("half", half),
+                        ("hinge", "left"),
+                        ("open", "false"),
+                    ])
+                })
+                .expect("door")
+        };
+        world.put(BlockPos::new(26, 64, 28), door("lower"));
+        world.put(BlockPos::new(26, 65, 28), door("upper"));
+        let eye = Vec3::new(26.5, 65.62, 26.5);
+        let mut seen = Vec::new();
+        for step in 0..360 {
+            let angle = f64::from(step).to_radians();
+            for radius in [3.0, 5.0, 8.0, 11.0, 14.0] {
+                let from = Vec3::new(
+                    26.5 + radius * angle.cos(),
+                    65.74,
+                    26.5 + radius * angle.sin(),
+                );
+                if line_of_sight(&world, from, eye) {
+                    seen.push((step, radius));
+                }
+            }
+        }
+        assert!(seen.is_empty(), "seen from {seen:?}");
+    }
 }
