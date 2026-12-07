@@ -1173,7 +1173,15 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
             plan.stands, plan.room, plan.biome_share
         )),
     });
-    let runtime = crate::util::runtime()?;
+    // The players' clients run on the runtime's own threads for the whole run (keep-alives,
+    // teleports, walking) while this thread sleeps between snapshots: a current-thread
+    // runtime would only run them inside `block_on`, and both servers would drop the silent
+    // players after their keep-alive timeout.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("creating the Tokio runtime")?;
     let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
     let mut raw = String::new();
     let selection = &options.selection;
@@ -1412,6 +1420,7 @@ fn measure(
             ents: read_entities(&entities)?,
         });
         check_bots(&mut handles)?;
+        check_stands(&controls, &plan.stands, scenario.walk, t)?;
         if t >= f64::from(seconds) {
             break;
         }
@@ -1441,6 +1450,42 @@ fn measure(
         control.stop.store(true, Ordering::Relaxed);
     }
     Ok(data)
+}
+
+/// How far (horizontally, in blocks) a bot may stand from its walk's line before the run is
+/// void.
+const STAND_SLACK: f64 = 4.0;
+
+/// Fails the run when a bot is not on its stand (or its walk's line) at the snapshot of `t`
+/// seconds: every metric of this mode measures mobs around the stands, so a player the server
+/// moved elsewhere (or never placed) would turn into mobs that vanish or never appear.
+fn check_stands(
+    controls: &[Arc<BotControl>],
+    stands: &[[f64; 3]],
+    walk: Option<(f64, f64)>,
+    t: f64,
+) -> Result<()> {
+    let length = walk.map_or(0.0, |(length, _)| length);
+    for (index, (control, stand)) in controls.iter().zip(stands).enumerate() {
+        let name = stand_name(index);
+        let Some([x, z]) = control.position() else {
+            bail!("{name} was never placed at its stand (snapshot at {t:.0} s)");
+        };
+        // The walk paces from the stand along +x and back.
+        let dx = if x < stand[0] {
+            stand[0] - x
+        } else {
+            (x - stand[0] - length).max(0.0)
+        };
+        let off = dx.hypot(z - stand[2]);
+        ensure!(
+            off <= STAND_SLACK,
+            "{name} left its stand: at ({x:.1}, {z:.1}), {off:.1} blocks off the stand              ({:.1}, {:.1}) at the snapshot of {t:.0} s",
+            stand[0],
+            stand[2]
+        );
+    }
+    Ok(())
 }
 
 // =============================================================================================
@@ -1570,13 +1615,19 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
         let (mut dist, mut life) = (Vec::new(), Vec::new());
         let mut first: BTreeMap<[i32; 4], (f64, f64)> = BTreeMap::new();
         let mut gone: BTreeMap<[i32; 4], f64> = BTreeMap::new();
+        let mut kind_of: BTreeMap<[i32; 4], &str> = BTreeMap::new();
+        let mut returned: BTreeSet<[i32; 4]> = BTreeSet::new();
         for (i, ents) in per_snap.iter().enumerate() {
             let ids: BTreeSet<[i32; 4]> =
                 ents.iter().filter(|e| sim_cat(e)).map(|e| e.uuid).collect();
             for e in ents.iter().filter(|e| sim_cat(e)) {
                 if i > 0 && !first.contains_key(&e.uuid) {
                     first.insert(e.uuid, (snaps[i].t, nearest(stands, e.pos)));
+                    kind_of.insert(e.uuid, e.id.as_str());
                     dist.push(nearest(stands, e.pos));
+                }
+                if gone.contains_key(&e.uuid) {
+                    returned.insert(e.uuid);
                 }
             }
             for uuid in first.keys() {
@@ -1585,6 +1636,17 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
                 }
             }
         }
+        // Reported only: which kinds vanish, and how many of them showed up again later
+        // (a mob that comes back was never removed).
+        for uuid in gone.keys() {
+            *m.scalars
+                .entry(format!("report.vanished.kind.{}", kind_of[uuid]))
+                .or_insert(0.0) += 1.0;
+        }
+        m.scalars.insert(
+            format!("report.vanished.{name}.returned"),
+            returned.len() as f64,
+        );
         for (uuid, left) in &gone {
             life.push(left - first[uuid].0);
         }
@@ -1937,8 +1999,31 @@ count_floor 5
         assert_eq!(m.scalars["census.vanished.monster"], 2.0);
         assert_eq!(m.dists["spawn_dist.monster"].len(), 3);
         assert_eq!(m.dists["lifetime.monster"], [10.0, 10.0]);
+        assert_eq!(m.scalars["report.vanished.kind.zombie"], 1.0);
+        assert_eq!(m.scalars["report.vanished.kind.slime"], 1.0);
+        assert_eq!(m.scalars["report.vanished.monster.returned"], 0.0);
         assert_eq!(m.scalars["slime.size_1.share"], 1.0);
         assert!(m.scalars.contains_key("report.slime.in_slime_chunk.share"));
+    }
+
+    #[test]
+    fn a_bot_off_its_stand_voids_the_run() {
+        let control = Arc::new(BotControl::default());
+        let stands = [[100.5, 70.0, -20.5]];
+        let controls = [Arc::clone(&control)];
+        // Never placed.
+        assert!(check_stands(&controls, &stands, None, 0.0).is_err());
+        control.teleports.fetch_add(1, Ordering::Relaxed);
+        control.record_position([101.0, 70.0, -21.0]);
+        assert!(check_stands(&controls, &stands, None, 10.0).is_ok());
+        // On the walk's line (24 blocks along +x), and a little beyond its end.
+        control.record_position([126.0, 70.0, -20.5]);
+        assert!(check_stands(&controls, &stands, None, 10.0).is_err());
+        assert!(check_stands(&controls, &stands, Some((24.0, 0.1)), 10.0).is_ok());
+        // Moved to another stand 192 blocks away.
+        control.record_position([-91.5, 70.0, -20.5]);
+        let err = check_stands(&controls, &stands, Some((24.0, 0.1)), 20.0).unwrap_err();
+        assert!(err.to_string().contains("Spawn1 left its stand"), "{err}");
     }
 
     #[test]

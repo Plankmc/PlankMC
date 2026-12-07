@@ -78,6 +78,30 @@ pub struct BotControl {
     pub bytes: AtomicU64,
     /// Teleports received after walking started (server corrections).
     pub corrections: AtomicU64,
+    /// Teleports received in the play state (the join's counts as one).
+    pub teleports: AtomicU64,
+    /// The bot's horizontal position (x and z, `f64` bits): where the last teleport put it or
+    /// its last walking step took it.
+    x_bits: AtomicU64,
+    z_bits: AtomicU64,
+}
+
+impl BotControl {
+    /// Where the bot stands horizontally (`[x, z]`), once a teleport placed it.
+    pub fn position(&self) -> Option<[f64; 2]> {
+        (self.teleports.load(Ordering::Relaxed) > 0).then(|| {
+            [
+                f64::from_bits(self.x_bits.load(Ordering::Relaxed)),
+                f64::from_bits(self.z_bits.load(Ordering::Relaxed)),
+            ]
+        })
+    }
+
+    /// Records where the bot stands now (the bot calls it on every teleport and walking step).
+    pub fn record_position(&self, [x, _, z]: [f64; 3]) {
+        self.x_bits.store(x.to_bits(), Ordering::Relaxed);
+        self.z_bits.store(z.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// A joined benchmark client (see the module documentation).
@@ -136,6 +160,11 @@ impl BenchBot {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut reminder = 0u32;
         let mut walked: Option<u64> = None;
+        // Where the join placed the bot (a later `tp` to the same spot may send nothing).
+        if let Some(position) = self.position {
+            control.record_position(position);
+            control.teleports.fetch_add(1, Ordering::Relaxed);
+        }
         loop {
             if control.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -157,6 +186,7 @@ impl BenchBot {
                             .send(&play::MovePlayerPos { x, y, z, flags: 0 })
                             .await?;
                         self.position = Some([x, y, z]);
+                        control.record_position([x, y, z]);
                     } else {
                         reminder += 1;
                         if reminder >= POSITION_REMINDER_TICKS
@@ -196,7 +226,10 @@ impl BenchBot {
             }
             cb::PLAYER_POSITION => {
                 let p: PlayerPosition = decode_exact(body)?;
-                self.position = Some(teleported(self.position, &p));
+                let position = teleported(self.position, &p);
+                self.position = Some(position);
+                control.record_position(position);
+                control.teleports.fetch_add(1, Ordering::Relaxed);
                 if walking {
                     control.corrections.fetch_add(1, Ordering::Relaxed);
                 }
