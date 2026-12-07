@@ -112,6 +112,18 @@ pub fn runtime() -> Result<tokio::runtime::Runtime> {
         .context("creating the Tokio runtime")
 }
 
+/// A Tokio runtime with its own worker threads, for clients spawned as background tasks
+/// ([`plank_testkit::bench_bot::BenchBot::run`]) while the calling thread sleeps or blocks on
+/// RCON. A current-thread runtime only polls its tasks inside `block_on`, so a spawned client
+/// would answer no keep-alive and the server would drop its player after about 30 seconds.
+pub fn background_runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("creating the Tokio runtime")
+}
+
 fn numbers<T: std::str::FromStr>(text: &str, what: &str) -> Result<Vec<T>, String> {
     text.split(',')
         .map(|part| {
@@ -156,6 +168,33 @@ pub fn parse_column(text: &str) -> Result<ColumnPos, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_tasks_run_while_the_caller_sleeps() {
+        // The spawning runs spawn their clients and then wait with `std::thread::sleep`: the
+        // clients must keep answering the server meanwhile.
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let background = background_runtime().unwrap();
+        let counter = std::sync::Arc::clone(&ticks);
+        let task = background.spawn(async move {
+            loop {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(ticks.load(std::sync::atomic::Ordering::Relaxed) >= 5);
+        task.abort();
+        // The current-thread runtime, used before, leaves a spawned task idle.
+        let idle = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let current = runtime().unwrap();
+        let counter = std::sync::Arc::clone(&idle);
+        let _task = current.spawn(async move {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(idle.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn civil_dates() {

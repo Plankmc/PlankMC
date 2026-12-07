@@ -1173,7 +1173,8 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
             plan.stands, plan.room, plan.biome_share
         )),
     });
-    let runtime = crate::util::runtime()?;
+    // The stands' clients run as background tasks while this thread waits on game time.
+    let runtime = crate::util::background_runtime()?;
     let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
     let mut raw = String::new();
     let selection = &options.selection;
