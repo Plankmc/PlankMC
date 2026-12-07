@@ -534,8 +534,8 @@ fn player_snapshot(
                 ],
                 eyes: plank_types::Vec3::new(feet.x, feet.y + eye, feet.z),
                 game_mode,
-                // Players do not die before M10's damage pipeline (W2 fills it).
-                alive: true,
+                // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
+                alive: !player.is_dead(),
                 sneaking: crouching,
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),

@@ -893,6 +893,25 @@ fn shutdown_saves_players_then_chunks_then_the_level_then_stops_storage() {
     assert!(storage.level().is_some());
 }
 
+/// The players' facts the mobs read follow `isAlive`: a dead player is no longer alive there
+/// (no target, pusher or despawn anchor).
+#[test]
+fn a_dead_player_is_not_alive_in_the_level_facts() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let alive = |state: &mut ServerState| -> Vec<bool> {
+        state
+            .level_inputs()
+            .players
+            .iter()
+            .map(|p| p.alive)
+            .collect()
+    };
+    assert_eq!(alive(&mut state), vec![true]);
+    state.players.get_mut(&1).unwrap().living_mut().health = 0.0;
+    assert_eq!(alive(&mut state), vec![false]);
+}
+
 mod chat;
 
 /// Commands through the game loop (M6 W1-A).
