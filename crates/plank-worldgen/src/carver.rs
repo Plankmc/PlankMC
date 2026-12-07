@@ -762,7 +762,7 @@ fn apply_mask(
                             Fluid::Lava => lava,
                             Fluid::Air => air,
                         }) {
-                            chunk.set_block(x, y, z, state);
+                            chunk.set_block_unmapped(x, y, z, state);
                             if schedule && blocks::has_fluid(state) {
                                 chunk.mark_post_processing(x, y, z);
                             }
@@ -778,7 +778,7 @@ fn apply_mask(
                                     noise,
                                 )
                             {
-                                chunk.set_block(x, y - 1, z, top);
+                                chunk.set_block_unmapped(x, y - 1, z, top);
                                 // A fluid top material (swamp water under a carved grass
                                 // block) settles once the chunk is complete, like vanilla.
                                 if blocks::has_fluid(top) {

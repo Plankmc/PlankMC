@@ -645,7 +645,8 @@ impl NoiseGenerator {
                     };
                     #[allow(clippy::cast_sign_loss, reason = "local columns are 0..16")]
                     let (local_x, local_z) = (x as usize, z as usize);
-                    chunk.set_block(local_x, y, local_z, state);
+                    // `finish` primes the heightmaps once the whole volume is written.
+                    chunk.set_block_unmapped(local_x, y, local_z, state);
                     if schedule && blocks::has_fluid(state) {
                         chunk.mark_post_processing(local_x, y, local_z);
                     }
