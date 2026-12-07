@@ -570,3 +570,29 @@ fn m11b_spawner_saves_its_potentials_and_an_operator_egg_updates_them() {
         Some(&Tag::List(Vec::new()))
     );
 }
+
+/// M11b: a spawner's collision test is `EntityType.getSpawnAABB`, the slime's box scaled by 4
+/// (2.08 blocks), whatever size the slime would have: a two-block-high room refuses it, a
+/// three-block-high one takes it, and a zombie (scale 1) fits both.
+#[test]
+fn m11b_spawner_spawn_box_scales_cube_mobs() {
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let slime = type_id("minecraft:slime").unwrap();
+    let zombie = type_id("minecraft:zombie").unwrap();
+    for (gap, slime_fits) in [(2, false), (3, true)] {
+        let mut world = MemoryWorld::new();
+        for x in -4..=4 {
+            for z in -4..=4 {
+                world.put(BlockPos::new(x, 63, z), stone);
+                world.put(BlockPos::new(x, 64 + gap, z), stone);
+            }
+        }
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        assert_eq!(
+            spawn_box_free(&world, slime, at),
+            slime_fits,
+            "slime, gap {gap}"
+        );
+        assert!(spawn_box_free(&world, zombie, at), "zombie, gap {gap}");
+    }
+}

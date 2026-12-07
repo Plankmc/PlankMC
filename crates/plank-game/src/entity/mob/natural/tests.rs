@@ -1086,3 +1086,49 @@ mod oracle {
         );
     }
 }
+
+/// M11b: the natural spawn box is `EntityType.getSpawnAABB`, which scales a slime's box by 4
+/// (2.08 blocks wide and tall): a slime that passes its slime-chunk rule needs room for its
+/// largest size, so a two-block-high cave refuses it and a three-block-high one takes it.
+#[test]
+fn m11b_natural_slime_spawn_box_fits_its_largest_size() {
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for (gap, fits) in [(2, false), (3, true)] {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        let seed = world.context_ref().loot_sequences.world_seed();
+        let chunk = (0..64)
+            .flat_map(|x| (0..64).map(move |z| ChunkPos::new(x, z)))
+            .find(|&c| crate::entity::mob::kinds::slime::is_slime_chunk(seed, c))
+            .unwrap();
+        let (cx, cz) = (chunk.x * 16 + 8, chunk.z * 16 + 8);
+        for x in cx - 4..=cx + 4 {
+            for z in cz - 4..=cz + 4 {
+                world.put(BlockPos::new(x, 9, z), stone);
+                world.put(BlockPos::new(x, 10 + gap, z), stone);
+            }
+        }
+        let entry = one("slime");
+        let candidate = BlockPos::new(cx, 10, cz);
+        let at = Vec3::new(f64::from(cx) + 0.5, 10.0, f64::from(cz) + 0.5);
+        // A level random whose first `nextInt(10)` (the slime-chunk roll) is 0.
+        let mut random = (0..10_000)
+            .map(LegacyRandom::new)
+            .find(|r| r.clone().next_int_bounded(10) == 0)
+            .unwrap();
+        assert_eq!(
+            valid_spawn_position_for_type(
+                &world,
+                MobCategory::Monster,
+                Some(&[entry]),
+                entry,
+                candidate,
+                at,
+                40.0 * 40.0,
+                &mut random,
+            ),
+            fits,
+            "a {gap}-block-high cave"
+        );
+    }
+}

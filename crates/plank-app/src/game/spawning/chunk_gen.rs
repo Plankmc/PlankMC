@@ -191,11 +191,9 @@ fn attempt(
     let fx = clamp(f64::from(x), xo + width, xo + 16.0 - width);
     let fz = clamp(f64::from(z), zo + width, zo + 16.0 - width);
     let y = f64::from(top.y);
-    if !no_collision(
-        world,
-        &spawn_box(fx, y, fz, info.width, info.height),
-        &CollisionContext::empty(),
-    ) {
+    let fits = plank_game::entity::types::spawn_aabb(kind, fx, y, fz)
+        .is_some_and(|aabb| no_collision(world, &aabb, &CollisionContext::empty()));
+    if !fits {
         return Attempt::Stay;
     }
     let species = Species::for_type(kind);
@@ -282,19 +280,6 @@ fn clamp(value: f64, min: f64, max: f64) -> f64 {
 )]
 fn floor(value: f64) -> i32 {
     value.floor() as i32
-}
-
-/// `EntityType.getSpawnAABB(x, y, z)`.
-fn spawn_box(x: f64, y: f64, z: f64, width: f32, height: f32) -> Aabb {
-    let half = f64::from(width / 2.0);
-    [
-        x - half,
-        y,
-        z - half,
-        x + half,
-        y + f64::from(height),
-        z + half,
-    ]
 }
 
 /// `Level.containsAnyLiquid(box)`.
