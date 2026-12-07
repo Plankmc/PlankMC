@@ -316,5 +316,9 @@ fn contains_liquid(world: &dyn BlockWorld, aabb: &Aabb) -> bool {
     false
 }
 
+mod region;
+pub use region::PregenLevel;
+pub(crate) use region::pregenerated_creatures;
+
 #[cfg(test)]
 mod tests;

@@ -423,8 +423,9 @@ impl ChunkManager {
             intent,
             carry,
         };
-        // M11b: a stored chunk still owing its creature pass (status `light`) takes it once
-        // ready, and the entities its proto form kept join its entity slot.
+        // M11b: a stored chunk still owing its creature pass (a vanilla or Paper chunk at
+        // `light`, Plank's own runtime edge chunks included) takes it once ready, and the entities
+        // its proto form kept join its entity slot.
         let mut generated = Vec::new();
         let mut creature_pass = false;
         holder.state = match result {
@@ -667,7 +668,7 @@ impl ChunkManager {
         chunk.set_debug_blocks(self.debug);
         self.portals.scan(&chunk);
         // Vanilla's `SPAWN` status runs for generated chunks only, and for a stored chunk that
-        // never reached it; until it runs the chunk is stored at `light`.
+        // never reached it; until it runs the chunk is stored at `light`, as vanilla does (R25).
         chunk.set_creature_pass_pending(true);
         holder.generation_spawn_pending = true;
         holder.state = HolderState::Ready {

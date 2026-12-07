@@ -52,8 +52,9 @@ pub(super) fn decode(
             };
         }
     };
-    // M11b: a `light` or `spawn` chunk is complete terrain (features and light done); it loads
-    // as a full chunk, a `light` one still owing its creature pass.
+    // M11b: a `light` or `spawn` chunk (saved by vanilla, Paper or Plank) is complete terrain
+    // (features and light done); it loads as a full chunk, a `light` one still owing its
+    // creature pass.
     let (full, creature_pass) = match parse_identifier(&status) {
         Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
         Some(id) if id == LIGHT_STATUS => (true, true),

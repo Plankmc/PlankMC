@@ -893,6 +893,7 @@ fn pregenerate_new_world(
         threads: world.pregen_threads.max(1),
         max_pending_writes: settings.storage.max_pending_writes,
         cancel: Arc::clone(cancel),
+        creatures: plank_app::pregen::PregenLevel::of(info, generator),
     };
     let report = pregenerate_with_light(&request, settings.light, generator, storage);
     match report.outcome {

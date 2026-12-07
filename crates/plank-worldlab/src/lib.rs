@@ -100,6 +100,7 @@ pub mod relight;
 pub mod report;
 pub mod run;
 pub mod settings;
+pub mod shard;
 pub mod spawning;
 pub mod stats;
 pub mod ticks;

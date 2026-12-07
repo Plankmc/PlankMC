@@ -272,7 +272,8 @@ fn shearing() {
     let shear = sound("minecraft:entity.sheep.shear");
     let events = h.world.context_ref().events.entities.events().to_vec();
     assert!(events.iter().any(|e| matches!(e,
-        EntityEvent::Sound { sound, except: None, .. } if *sound == shear)));
+        EntityEvent::SoundEntity { sound, entity, except: None, .. }
+            if *sound == shear && *entity == h.id)));
 
     // Already sheared, or a lamb: the action is consumed without effect.
     assert_eq!(interact(&mut h), InteractionResult::Consume);

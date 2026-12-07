@@ -52,8 +52,9 @@ use crate::error::EncodeError;
 
 /// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
-/// The `Status` of a generated chunk whose creature pass has not run (`SPAWN` is next): the
-/// only other status Plank writes, for a chunk that is otherwise complete (M11b).
+/// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
+/// only other status Plank writes, for a chunk generated at runtime and saved before its
+/// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).
 const LIGHT_STATUS: &str = "minecraft:light";
 /// The `Status` of a chunk whose creature pass ran but that is not FULL yet.
 const SPAWN_STATUS: &str = "minecraft:spawn";

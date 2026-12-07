@@ -39,10 +39,15 @@ impl ChunkGenerator for PastureGenerator {
 
 /// A view-distance-2 server on the pasture.
 fn pasture() -> (ServerState, Arc<MemoryStorage>, Channel) {
+    pasture_with(2)
+}
+
+/// A server on the pasture with `view_distance`.
+fn pasture_with(view_distance: u8) -> (ServerState, Arc<MemoryStorage>, Channel) {
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let settings = Arc::new(ServerSettings {
-        view_distance: 2,
+        view_distance,
         storage: StorageTuning {
             max_concurrent_loads_per_player: 10_000,
             max_generations_per_tick: 10_000,
@@ -149,8 +154,8 @@ fn m11b_a_real_player_ages_spawning_chunks_and_new_chunks_get_creatures() {
     assert!(saved.inhabited_time() >= aged);
 }
 
-/// M11b FX: a stored chunk that never reached vanilla's `SPAWN` status (a pregenerated chunk,
-/// stored at `light`) gets its creature pass once it is loaded and ready, and is FULL from then
+/// M11b FX: a stored chunk that never reached vanilla's `SPAWN` status (a vanilla or Paper
+/// chunk stored at `light`) gets its creature pass once it is loaded and ready, and is FULL from then
 /// on; a FULL chunk loaded from storage never gets one.
 #[test]
 fn m11b_a_stored_chunk_owing_its_creature_pass_gets_it_once_loaded() {
@@ -195,6 +200,247 @@ fn m11b_a_stored_chunk_owing_its_creature_pass_gets_it_once_loaded() {
         let key = ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(0, 0));
         if let Some(saved) = storage.chunk(key) {
             assert!(!saved.creature_pass_pending());
+        }
+    }
+}
+
+/// The type and feet position of a mob in its disk form.
+fn disk_mob(nbt: &plank_nbt::Compound) -> (String, plank_types::Vec3) {
+    let id = nbt.string("id").unwrap_or_default().to_owned();
+    let pos = match nbt.list("Pos") {
+        Some(
+            [
+                plank_nbt::Tag::Double(x),
+                plank_nbt::Tag::Double(y),
+                plank_nbt::Tag::Double(z),
+            ],
+        ) => plank_types::Vec3::new(*x, *y, *z),
+        other => panic!("{id}: no position: {other:?}"),
+    };
+    (id, pos)
+}
+
+/// M11b, R25: pregeneration runs the creature pass itself and stores FULL chunks owing
+/// nothing, whose entity records hold the very mobs the runtime pass puts in the same chunks
+/// (same seeding: the type, the place and the count per chunk; positions are compared as the
+/// runtime mobs stood when first seen, one tick of AI at most after their spawn).
+#[test]
+fn m11b_pregenerated_chunks_hold_the_runtime_creature_pass() {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    // The runtime pass.
+    let (mut state, storage, channel) = pasture();
+    let _client = join(&mut state, &storage, &channel, 1, "Alex");
+    let mut seen: std::collections::BTreeMap<i32, (String, plank_types::Vec3)> =
+        std::collections::BTreeMap::new();
+    for _ in 0..40 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+        for entity in state.block_changes.context.entities.iter() {
+            if matches!(entity.kind, EntityKind::Mob(_)) && is_creature(entity.base.type_id) {
+                seen.entry(entity.base.id).or_insert_with(|| {
+                    let name = plank_game::entity::types::type_name(entity.base.type_id).unwrap();
+                    (name.to_owned(), entity.base.pos)
+                });
+            }
+        }
+    }
+    state.shutdown();
+    let chunk_of = |pos: plank_types::Vec3| {
+        #[allow(clippy::cast_possible_truncation)]
+        ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4)
+    };
+    // Every chunk within 2 of the origin (its neighbours are loaded, so its pass ran).
+    let compared: Vec<ChunkPos> = (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ChunkPos::new(x, z)))
+        .collect();
+    let runtime: Vec<(String, plank_types::Vec3)> = seen
+        .into_values()
+        .filter(|(_, pos)| compared.contains(&chunk_of(*pos)))
+        .collect();
+    assert!(!runtime.is_empty(), "the runtime pass spawned nothing");
+
+    // Pregeneration of the same chunks, with the same level facts.
+    let inbox = GameInbox::new();
+    let pregen_storage = MemoryStorage::new(inbox.io_sink());
+    // No backlog: the writes queue until `complete_all` executes them.
+    pregen_storage.set_backlog(plank_ports::StorageBacklog::default());
+    let request = crate::pregen::PregenRequest {
+        level: LevelId::OVERWORLD,
+        dimension,
+        center: ChunkPos::new(0, 0),
+        radius: 2,
+        threads: 1,
+        max_pending_writes: 10_000,
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        creatures: crate::pregen::PregenLevel::of(&info(), &PastureGenerator),
+    };
+    let report = crate::pregen::pregenerate(&request, &PastureGenerator, &pregen_storage);
+    assert_eq!(report.submitted, 25);
+    pregen_storage.complete_all();
+    let mut pregenerated = Vec::new();
+    for pos in &compared {
+        let chunk = pregen_storage
+            .chunk(ChunkKey::new(LevelId::OVERWORLD, *pos))
+            .expect("pregenerated");
+        assert!(!chunk.creature_pass_pending(), "{pos:?} owes its pass");
+        pregenerated.extend(chunk.generated_entities().iter().map(disk_mob));
+    }
+    // The margin was never written.
+    assert!(
+        pregen_storage
+            .chunk(ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(3, 0)))
+            .is_none()
+    );
+
+    assert_eq!(
+        pregenerated.len(),
+        runtime.len(),
+        "{pregenerated:?}\n{runtime:?}"
+    );
+    let mut unmatched = runtime.clone();
+    for (name, pos) in &pregenerated {
+        let found = unmatched.iter().position(|(other, at)| {
+            other == name && (at.x - pos.x).abs() < 0.3 && (at.z - pos.z).abs() < 0.3
+        });
+        match found {
+            Some(index) => {
+                unmatched.remove(index);
+            }
+            None => panic!("pregenerated {name} at {pos:?} has no runtime twin in {runtime:?}"),
+        }
+    }
+}
+
+/// The creature mobs a server added over `ticks` ticks, each as first seen (type and feet).
+fn first_seen_creatures(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    ticks: usize,
+) -> Vec<(String, plank_types::Vec3)> {
+    let mut seen: std::collections::BTreeMap<i32, (String, plank_types::Vec3)> =
+        std::collections::BTreeMap::new();
+    for _ in 0..ticks {
+        state.tick(Instant::now());
+        pump(state, storage, channel);
+        for entity in state.block_changes.context.entities.iter() {
+            if matches!(entity.kind, EntityKind::Mob(_)) && is_creature(entity.base.type_id) {
+                seen.entry(entity.base.id).or_insert_with(|| {
+                    let name = plank_game::entity::types::type_name(entity.base.type_id).unwrap();
+                    (name.to_owned(), entity.base.pos)
+                });
+            }
+        }
+    }
+    seen.into_values().collect()
+}
+
+/// M11b, R25's exception: a chunk generated at runtime at the edge of the loaded area is saved
+/// before its creature pass could run (its neighbours never loaded), so it is stored owing the
+/// pass (at `light`, as vanilla stores it). Loaded again by a server whose players reach
+/// further, it gets the pass then, with the very creatures the pass puts there anywhere else
+/// (pregeneration's, the runtime pass's twin).
+#[test]
+fn m11b_an_edge_chunk_saved_before_its_pass_completes_on_reload() {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    // View distance 2: chunks load out to 4, so the ring at 4 never has all its neighbours.
+    let (mut state, storage, channel) = pasture_with(2);
+    let _client = join(&mut state, &storage, &channel, 1, "Alex");
+    for _ in 0..40 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    state.shutdown();
+    let mut saved = Vec::new();
+    let mut pending = Vec::new();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            let pos = ChunkPos::new(x, z);
+            if let Some(chunk) = storage.chunk(ChunkKey::new(LevelId::OVERWORLD, pos)) {
+                if chunk.creature_pass_pending() {
+                    pending.push(pos);
+                }
+                saved.push((pos, chunk));
+            }
+        }
+    }
+    assert!(
+        !pending.is_empty(),
+        "no edge chunk was saved owing its pass"
+    );
+    assert!(
+        pending.iter().all(|p| p.x.abs().max(p.z.abs()) == 4),
+        "only the edge ring owes its pass: {pending:?}"
+    );
+
+    // View distance 4 on the same chunks: the old edge ring is inside now.
+    let (mut state, storage, channel) = pasture_with(4);
+    for (pos, mut chunk) in saved {
+        chunk.mark_saved();
+        storage.script_chunk(
+            ChunkKey::new(LevelId::OVERWORLD, pos),
+            plank_ports::ChunkLoadResult::Loaded(Box::new(chunk)),
+        );
+    }
+    let _client = join(&mut state, &storage, &channel, 1, "Alex");
+    let reloaded: Vec<(String, plank_types::Vec3)> =
+        first_seen_creatures(&mut state, &storage, &channel, 60)
+            .into_iter()
+            .filter(|(_, pos)| {
+                #[allow(clippy::cast_possible_truncation)]
+                let chunk = ChunkPos::new((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4);
+                pending.contains(&chunk)
+            })
+            .collect();
+    for pos in &pending {
+        let chunk = state.world.chunks.get(*pos).expect("loaded");
+        assert!(
+            !chunk.creature_pass_pending(),
+            "{pos:?} still owes its pass"
+        );
+    }
+    state.shutdown();
+
+    // The same chunks' pass, as pregeneration runs it.
+    let inbox = GameInbox::new();
+    let pregen_storage = MemoryStorage::new(inbox.io_sink());
+    pregen_storage.set_backlog(plank_ports::StorageBacklog::default());
+    let request = crate::pregen::PregenRequest {
+        level: LevelId::OVERWORLD,
+        dimension,
+        center: ChunkPos::new(0, 0),
+        radius: 4,
+        threads: 1,
+        max_pending_writes: 10_000,
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        creatures: crate::pregen::PregenLevel::of(&info(), &PastureGenerator),
+    };
+    crate::pregen::pregenerate(&request, &PastureGenerator, &pregen_storage);
+    pregen_storage.complete_all();
+    let mut expected = Vec::new();
+    for pos in &pending {
+        let chunk = pregen_storage
+            .chunk(ChunkKey::new(LevelId::OVERWORLD, *pos))
+            .expect("pregenerated");
+        expected.extend(chunk.generated_entities().iter().map(disk_mob));
+    }
+    assert!(!expected.is_empty(), "the edge ring's pass places nothing");
+    assert_eq!(
+        expected.len(),
+        reloaded.len(),
+        "{expected:?}
+{reloaded:?}"
+    );
+    let mut unmatched = reloaded.clone();
+    for (name, pos) in &expected {
+        let found = unmatched.iter().position(|(other, at)| {
+            other == name && (at.x - pos.x).abs() < 0.3 && (at.z - pos.z).abs() < 0.3
+        });
+        match found {
+            Some(index) => {
+                unmatched.remove(index);
+            }
+            None => panic!("{name} at {pos:?} has no twin after the reload in {reloaded:?}"),
         }
     }
 }

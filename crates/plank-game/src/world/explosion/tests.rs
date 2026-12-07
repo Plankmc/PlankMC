@@ -74,8 +74,14 @@ fn rays_1352_and_losses() {
         expected.next_float();
     }
     assert_eq!(world.context_ref().random, expected);
-    // In open air every visited position is listed (air included), within reach: at most
+    // Paper lists no air: in open air nothing is listed.
+    assert!(positions.is_empty(), "{positions:?}");
+    // A fire explosion lists the air it reaches, every visited position within reach: at most
     // 4 × 1.3 of power, 0.225 per 0.3 step.
+    let mut world = seeded(7);
+    let mut fire = params(C, 4.0, BlockInteraction::Destroy);
+    fire.fire = true;
+    let positions = calculate_positions(&mut world, &fire);
     assert!(!positions.is_empty());
     let reach = (4.0 * 1.3 / 0.225_f64).ceil() * 0.3 + 1.0;
     for pos in &positions {
@@ -701,8 +707,11 @@ fn wind_immune_blocks_tag() {
     plain.damage = ExplosionDamage::DEFAULT;
     assert!(calculate_positions(&mut world, &plain).is_empty());
     let positions = calculate_positions(&mut world, &wind(C));
-    assert!(positions.contains(&centre_block));
-    assert!(positions.len() > 1);
+    assert_eq!(
+        positions,
+        vec![centre_block],
+        "the air around it is not listed"
+    );
     // Bedrock at the centre stops every wind ray (and is never listed).
     let mut world = seeded(2);
     world.put(centre_block, s("bedrock"));
@@ -886,4 +895,28 @@ fn projectiles_and_clouds_are_victims() {
         ExplosionParams::wind_charge(C, Some(EntityRef::Stored(source))),
     );
     assert_eq!(projectile(&world, other).common.owner, Some(42));
+}
+
+/// Paper's ray walk lists each non-air block once, in discovery order (ray by ray from the
+/// first surface point), and never air: a creeper's KEEP explosion over a floor reports only
+/// the floor blocks it reached.
+#[test]
+fn positions_are_real_blocks_in_discovery_order() {
+    let mut world = seeded(11);
+    for x in 4..=12 {
+        for z in 4..=12 {
+            world.put(BlockPos::new(x, 63, z), s("dirt"));
+        }
+    }
+    let positions = calculate_positions(&mut world, &params(C, 3.0, BlockInteraction::Keep));
+    assert!(!positions.is_empty());
+    assert!(positions.iter().all(|p| p.y == 63), "{positions:?}");
+    let mut unique = positions.clone();
+    unique.sort_by_key(|p| (p.x, p.y, p.z));
+    unique.dedup();
+    assert_eq!(unique.len(), positions.len());
+    // Discovery order: the first 256 rays all point to negative x (grid x 0), so the first
+    // block found lies on the centre's low x side.
+    let first = positions[0];
+    assert!(f64::from(first.x) <= C.x, "{first:?}");
 }

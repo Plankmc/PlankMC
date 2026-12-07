@@ -44,8 +44,9 @@ pub(super) fn encode(
     root.insert("LastUpdate", game_time);
     // Kept as loaded (or adopted from a replaced proto): Plank does not advance it yet.
     root.insert("InhabitedTime", chunk.inhabited_time());
-    // R25: Plank writes FULL chunks, except a generated chunk still owing its creature pass,
-    // written complete at `light` (vanilla's status before `SPAWN`, M11b).
+    // R25: Plank writes FULL chunks, except a chunk still owing its creature pass (a runtime
+    // chunk saved before its neighbours let the pass run), written complete at `light` as
+    // vanilla and Paper store it, so any of them runs the pass on load (M11b).
     root.insert(
         "Status",
         if chunk.creature_pass_pending() {

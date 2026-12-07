@@ -220,6 +220,7 @@ fn pregenerate_level(
             .storage
             .max_pending_writes,
         cancel: Arc::new(AtomicBool::new(false)),
+        creatures: plank_app::pregen::PregenLevel::of(&info, generator.as_ref()),
     };
     let light = plank_app::LightSettings {
         write_trusted,

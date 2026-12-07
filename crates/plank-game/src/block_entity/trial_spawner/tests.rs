@@ -126,13 +126,13 @@ fn m11b_trial_spawner_defaults_and_codec_round_trip() {
         next_spawn_data: Some(zombie_at(1.0)),
         ejecting_loot_table: Some(KEY.to_owned()),
     };
-    let spawner = TrialSpawner {
-        data,
-        ..TrialSpawner::default()
-    };
     let mut out = Compound::new()
         .with("normal_config", "minecraft:trial_chamber/breeze/normal")
         .with("Unknown", 1);
+    let spawner = TrialSpawner {
+        data,
+        ..TrialSpawner::decode(&out)
+    };
     spawner.encode(&mut out);
     assert_eq!(
         out.get("normal_config"),
@@ -210,7 +210,7 @@ fn m11b_trial_spawner_registry_configs_resolve() {
 #[test]
 fn m11b_trial_spawner_malformed_nbt_is_safe() {
     // An unknown registry id or an out-of-range field makes the whole configuration default,
-    // and the saved keys stay.
+    // which saves as no configuration keys at all (the codec omits defaults).
     for nbt in [
         Compound::new()
             .with("normal_config", "minecraft:nope")
@@ -223,9 +223,9 @@ fn m11b_trial_spawner_malformed_nbt_is_safe() {
     ] {
         let spawner = TrialSpawner::decode(&nbt);
         assert_eq!(spawner.config, FullConfig::default(), "{nbt:?}");
-        let mut out = nbt.clone();
+        let mut out = nbt.clone().with("Unknown", 1);
         spawner.encode(&mut out);
-        assert_eq!(out, nbt);
+        assert_eq!(out, Compound::new().with("Unknown", 1), "{nbt:?}");
     }
     // Lenient data fields fall back one by one.
     let nbt = Compound::new()
@@ -533,7 +533,7 @@ fn m11b_spawn_egg_overrides_a_trial_spawner() {
     );
     let pig = crate::entity::types::type_id("minecraft:pig").unwrap();
     assert_eq!(
-        super::super::spawner::configure_entity(&mut world, POS, pig),
+        super::super::spawner::configure_entity(&mut world, POS, pig, None),
         super::super::spawner::EggOnSpawner::Configured
     );
     assert_eq!(TrialState::of(world.state(POS)), TrialState::Inactive);
@@ -549,4 +549,29 @@ fn m11b_spawn_egg_overrides_a_trial_spawner() {
     assert_eq!(spawner.config.normal.total_mobs, 2.0);
     assert_eq!(spawner.config.ominous.total_mobs, 4.0);
     assert!(world.changed().contains(&POS));
+}
+
+/// `FullConfig.MAP_CODEC` and the inline config codec omit fields equal to their defaults:
+/// a trial spawner set with `required_player_range` 14 and `simultaneous_mobs` 2 saves neither.
+#[test]
+fn m11b_trial_spawner_saves_without_default_valued_fields() {
+    let config = Compound::new()
+        .with("spawn_range", 3)
+        .with("simultaneous_mobs", Tag::Float(2.0))
+        .with("ticks_between_spawn", 20);
+    let mut nbt = Compound::new()
+        .with("required_player_range", 14)
+        .with("target_cooldown_length", 36000)
+        .with("normal_config", config)
+        .with("ominous_config", Compound::new());
+    TrialSpawner::decode(&nbt.clone()).encode(&mut nbt);
+    assert_eq!(
+        nbt,
+        Compound::new().with(
+            "normal_config",
+            Compound::new()
+                .with("spawn_range", 3)
+                .with("ticks_between_spawn", 20)
+        )
+    );
 }

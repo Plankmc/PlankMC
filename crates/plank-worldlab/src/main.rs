@@ -12,6 +12,8 @@
 //! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
 //! worldlab mobs --scenario FILE [--view-distance V] [--runs N] [--seconds S] [--out DIR]
 //! worldlab spawning --scenario FILE [--runs N] [--seconds S] [--out DIR] [--plank-bin FILE]
+//! worldlab mobs|spawning ... [--server paper|plank|both] [--run-range A..B] [--emit-shards]
+//! worldlab mobs|spawning merge --scenario FILE [--out DIR] DIR...
 //! worldlab bench world --scenario FILE --out DIR
 //! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
 //! worldlab bench report PATH...
@@ -50,6 +52,7 @@ use plank_worldlab::settings::{
     LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
     WorldSpec,
 };
+use plank_worldlab::shard::{self, Selection, ServerSel};
 use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
@@ -93,9 +96,11 @@ enum Command {
     /// and Plank and compare the saved worlds, entity chunks included (M10).
     Entities(EntitiesArgs),
     /// Run a mob scenario on both servers and compare it statistically (M11a).
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Mobs(MobsArgs),
     /// Run a natural-spawn scenario (spawning, despawn, slime chunks, spawners) on both servers
     /// on one Paper-generated world and compare it statistically (M11b).
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Spawning(SpawningArgs),
     /// Tick-time benchmark of Plank and Paper with many mobs on the same world.
     #[command(subcommand)]
@@ -631,9 +636,9 @@ struct TicksArgs {
 
 #[derive(Debug, Args)]
 struct MobsArgs {
-    /// The scenario file (format: the module documentation of `mobs.rs`).
+    /// The scenario file (format: the module documentation of `mobs.rs`); required unless merging.
     #[arg(long)]
-    scenario: PathBuf,
+    scenario: Option<PathBuf>,
     /// View and simulation distance of both servers.
     #[arg(long, default_value_t = 6)]
     view_distance: u8,
@@ -648,13 +653,63 @@ struct MobsArgs {
     /// Output directory: the report and `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
     out: Option<PathBuf>,
+    #[command(flatten)]
+    select: SelectArgs,
+    #[command(subcommand)]
+    sub: Option<MergeCommand>,
+}
+
+/// Which servers and runs one process executes (sharding; see `shard.rs`).
+#[derive(Debug, Args)]
+struct SelectArgs {
+    /// Run only this server (default: both).
+    #[arg(long, value_enum, default_value_t = ServerSel::Both)]
+    server: ServerSel,
+    /// Run only these runs, 1-based and inclusive (`START..END` or `N`); every run keeps the
+    /// number it has in the full sequence.
+    #[arg(long, value_parser = shard::parse_range)]
+    run_range: Option<std::ops::RangeInclusive<u32>>,
+    /// Also print every run's raw metrics as a `WLSHARD-BEGIN`/`WLSHARD-END` log block.
+    #[arg(long)]
+    emit_shards: bool,
+}
+
+impl SelectArgs {
+    fn selection(&self) -> Selection {
+        Selection {
+            server: self.server,
+            range: self.run_range.clone(),
+            emit: self.emit_shards,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum MergeCommand {
+    /// Compare the shard files of sharded runs (the directories they were written to).
+    Merge(MergeArgs),
+}
+
+#[derive(Debug, Args)]
+struct MergeArgs {
+    /// The same scenario file the shards ran.
+    #[arg(long)]
+    scenario: PathBuf,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Output directory: the report and `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Directories holding `shard-*.txt` files.
+    #[arg(required = true)]
+    dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct SpawningArgs {
-    /// The scenario file (format: the module documentation of `spawning.rs`).
+    /// The scenario file (format: the module documentation of `spawning.rs`); required unless merging.
     #[arg(long)]
-    scenario: PathBuf,
+    scenario: Option<PathBuf>,
     #[command(flatten)]
     diff: DiffArgs,
     /// Runs per server instead of the scenario's `runs`.
@@ -670,6 +725,10 @@ struct SpawningArgs {
     /// `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
     out: Option<PathBuf>,
+    #[command(flatten)]
+    select: SelectArgs,
+    #[command(subcommand)]
+    sub: Option<MergeCommand>,
 }
 
 #[derive(Debug, Args)]
@@ -925,8 +984,29 @@ fn run_entities(args: EntitiesArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+/// Prints the merged raw metrics as a block (a driver saves it as `metrics.txt`) and finishes.
+fn finish_merge(report: &RunReport, raw: &str, out: &Path) -> Result<ExitCode> {
+    println!(
+        "WLMETRICS-BEGIN
+{raw}WLMETRICS-END"
+    );
+    finish(report, out)
+}
+
 fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
-    let scenario = MobScenario::load(&args.scenario)?;
+    if let Some(MergeCommand::Merge(merge)) = args.sub {
+        let scenario = MobScenario::load(&merge.scenario)?;
+        let out = merge.out.unwrap_or_else(util::default_run_dir);
+        let (report, raw) = mobs::merge_mobs(
+            &scenario,
+            &merge.dirs,
+            &out,
+            &merge.diff.options(),
+            &merge.diff.known(),
+        )?;
+        return finish_merge(&report, &raw, &out);
+    }
+    let scenario = MobScenario::load(args.scenario.as_deref().context("--scenario is required")?)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = MobsOptions {
         scenario,
@@ -935,13 +1015,27 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
         runs: args.runs,
         seconds: args.seconds,
         out_dir: out.clone(),
+        selection: args.select.selection(),
     };
     let report = mobs::run_mobs(&options, &args.diff.known())?;
     finish(&report, &out)
 }
 
 fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
-    let scenario = SpawnScenario::load(&args.scenario)?;
+    if let Some(MergeCommand::Merge(merge)) = args.sub {
+        let scenario = SpawnScenario::load(&merge.scenario)?;
+        let out = merge.out.unwrap_or_else(util::default_run_dir);
+        let (report, raw) = spawning::merge_spawning(
+            &scenario,
+            &merge.dirs,
+            &out,
+            &merge.diff.options(),
+            &merge.diff.known(),
+        )?;
+        return finish_merge(&report, &raw, &out);
+    }
+    let scenario =
+        SpawnScenario::load(args.scenario.as_deref().context("--scenario is required")?)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = SpawningOptions {
         scenario,
@@ -950,6 +1044,7 @@ fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
         seconds: args.seconds,
         out_dir: out.clone(),
         plank_bin: args.plank_bin,
+        selection: args.select.selection(),
     };
     let report = spawning::run_spawning(&options, &args.diff.known())?;
     finish(&report, &out)

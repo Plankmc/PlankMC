@@ -669,7 +669,19 @@ impl ServerState {
             && placer.mode != GameMode::Spectator
             && let Some(type_id) = spawn_egg_type(&before)
         {
-            outcome.result = self.use_spawn_egg(connection, hand, type_id, hit.pos, face);
+            let operator = self
+                .players
+                .get(&connection)
+                .is_some_and(|player| self.is_op(player.uuid()));
+            let entity_data = operator.then(|| spawn_egg_data(&before)).flatten();
+            outcome.result = self.use_spawn_egg(
+                connection,
+                hand,
+                type_id,
+                entity_data.as_ref(),
+                hit.pos,
+                face,
+            );
         }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
@@ -699,11 +711,14 @@ impl ServerState {
     /// consumed. On a normal or trial spawner (M11b) the egg sets the spawner's entity
     /// instead ([`plank_game::block_entity::spawner::configure_entity`]) and is consumed;
     /// with `spawner_blocks_work` off it fails with `advMode.notEnabled.spawner`.
+    /// `entity_data` is the egg's `entity_data` tag when an operator uses it (vanilla's
+    /// `setEntityData` on a spawner).
     fn use_spawn_egg(
         &mut self,
         connection: ConnectionId,
         hand: Hand,
         type_id: i32,
+        entity_data: Option<&plank_nbt::Compound>,
         pos: BlockPos,
         face: Face,
     ) -> InteractionResult {
@@ -716,7 +731,12 @@ impl ServerState {
         }
         let configured = {
             let mut world = self.level_blocks();
-            plank_game::block_entity::spawner::configure_entity(&mut world, pos, type_id)
+            plank_game::block_entity::spawner::configure_entity(
+                &mut world,
+                pos,
+                type_id,
+                entity_data,
+            )
         };
         match configured {
             EggOnSpawner::NotASpawner => {}
@@ -840,6 +860,14 @@ pub(crate) fn menu_outside_m7(
         && can_use_game_master_blocks(placer.mode, placer.op_level)
         && world.block_entity(pos).is_some())
     .then_some(InteractionResult::Success(SwingSource::Client))
+}
+
+/// The `entity_data` tag (without `id`) of a spawn egg that has the component.
+fn spawn_egg_data(stack: &ItemStack) -> Option<plank_nbt::Compound> {
+    match stack.get(plank_items::components::ComponentType::ENTITY_DATA) {
+        Some(plank_items::components::ComponentValue::EntityData(data)) => Some(data.tag.clone()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

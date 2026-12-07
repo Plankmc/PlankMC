@@ -35,7 +35,7 @@
 //!   level event): armour stands, mob buckets, and boats and minecarts where they would be
 //!   placed (where vanilla drops them instead, on land or away from rails, they are dropped);
 //! * spawn eggs (M11b, `SpawnEggItemBehavior`): the egg's mob spawns in the block in front for
-//!   `DISPENSE_EGG` ([`spawn_egg`]), moved down onto what it stands on unless the dispenser
+//!   `DISPENSE_EGG` (`spawn_egg`), moved down onto what it stands on unless the dispenser
 //!   faces up; one egg is used when it was added, and the dispenser clicks either way;
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
 //!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,

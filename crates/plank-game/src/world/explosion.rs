@@ -5,10 +5,13 @@
 //!    16³ grid, a unit direction and a power `radius × (0.7 + nextFloat() × 0.6)` from the level
 //!    random; from the centre, while the power is positive: stop outside the build height; a
 //!    non-air block or a fluid costs `(max(block resistance, fluid resistance) + 0.3) × 0.3`
-//!    (water and lava resist 100); a position still under power is listed when Paper calls its
-//!    block destroyable ([`is_destroyable`]); a moving piston that is its piston's own part also
-//!    lists the base behind it (Paper's headless-piston fix); then a 0.3 step and a 0.225 loss.
-//!    The list is Java's `HashSet<BlockPos>` order ([`crate::util::java_hash`]).
+//!    (water and lava resist 100); the first time a position is still under power its block is
+//!    judged once: it is listed when Paper calls it destroyable ([`is_destroyable`]) and it is
+//!    not air (air is listed only for a fire explosion); a moving piston that is its piston's
+//!    own part also lists the base behind it (Paper's headless-piston fix); then a 0.3 step and
+//!    a 0.225 loss. This is Paper's ray walk (its collision optimisations): the list is in
+//!    discovery order, ray by ray, and holds no air, so the `explode` packet's block count and
+//!    the shuffle of step 3 see only real blocks.
 //! 2. **Entities** ([`hurt_entities`]): with a radius of at least 1e-5, every entity in the
 //!    box `centre ± (2r + 1)` (floored) in query order except the source, alive and not
 //!    spectating (Paper); items are skipped when the explosion does not affect block-like
@@ -82,7 +85,7 @@ use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
-use crate::util::java_hash::BlockPosSet;
+use rustc_hash::FxHashSet;
 
 /// `Explosion.BlockInteraction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,11 +507,13 @@ fn containing(x: f64, y: f64, z: f64) -> BlockPos {
     BlockPos::new(floor(x), floor(y), floor(z))
 }
 
-/// `ServerExplosion.calculateExplodedPositions` (step 1 of the module documentation): the
-/// positions in Java's hash-set order. Draws one `nextFloat` of the level random per ray.
+/// `ServerExplosion.calculateExplodedPositions` as Paper runs it (step 1 of the module
+/// documentation): the positions in discovery order. Draws one `nextFloat` of the level random
+/// per ray.
 #[allow(clippy::cast_precision_loss, reason = "grid indices below 16")]
 pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams) -> Vec<BlockPos> {
-    let mut set = BlockPosSet::new();
+    let mut judged: FxHashSet<BlockPos> = FxHashSet::default();
+    let mut list = Vec::new();
     let center = params.center;
     for j in 0..16 {
         for k in 0..16 {
@@ -536,9 +541,13 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                     if let Some(resistance) = params.damage.resistance(state) {
                         power -= (resistance + 0.3) * 0.3;
                     }
-                    if power > 0.0 && is_destroyable(state) {
-                        set.insert(pos);
-                        headless_piston_base(world, state, pos, &mut set);
+                    if power > 0.0
+                        && judged.insert(pos)
+                        && is_destroyable(state)
+                        && (params.fire || !plank_data::blocks::is_air(state))
+                    {
+                        list.push(pos);
+                        headless_piston_base(world, state, pos, &mut list);
                     }
                     x += dx * step;
                     y += dy * step;
@@ -548,7 +557,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
             }
         }
     }
-    set.iter().collect()
+    list
 }
 
 /// Paper's headless-piston fix: a moving piston that is its piston's own part adds the
@@ -557,7 +566,7 @@ fn headless_piston_base(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
-    set: &mut BlockPosSet,
+    list: &mut Vec<BlockPos>,
 ) {
     if crate::blocks::families::state::name(state) != "minecraft:moving_piston" {
         return;
@@ -567,7 +576,7 @@ fn headless_piston_base(
     {
         let facing =
             crate::blocks::families::state::get_dir(state, "facing").unwrap_or(moving.direction);
-        set.insert(relative(pos, facing.opposite()));
+        list.push(relative(pos, facing.opposite()));
     }
 }
 
