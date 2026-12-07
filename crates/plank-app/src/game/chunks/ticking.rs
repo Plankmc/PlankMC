@@ -18,8 +18,12 @@
 //!
 //! The entity-ticking chunks form a list in Paper's order: a reference list that appends and
 //! removes by moving its last entry into the hole. One update first removes the chunks that
-//! left, then appends the new ones, each group in ascending packed-key order
-//! ([`ChunkPos::pack`]). Random ticks and the precipitation trigger walk the list (step 5c);
+//! left, in ascending packed-key order ([`ChunkPos::pack`]), then appends the new ones nearest
+//! first: Paper's player chunk loader hands out its tick tickets in the order of the squared
+//! Euclidean distance between a chunk and the player's chunk, so the chunks around a player
+//! join its list from the centre outwards (ties in packed-key order). Natural spawning walks
+//! the list in that order under per-player caps, so the order decides where mobs appear.
+//! Random ticks and the precipitation trigger walk the list (step 5c);
 //! item entities tick in entity-ticking chunks (this replaces M7's "3×3 Ready" rule). Block
 //! ticking gates scheduled ticks, block events and block-entity tickers.
 //!
@@ -144,7 +148,7 @@ impl TickingAreas {
         let mut simulated = entity.clone();
         simulated.extend(ticket_entity.iter().copied());
         self.block_ticking = block_ticking_set(&simulated);
-        self.update_entity_list(&entity);
+        self.update_entity_list(&entity, &inputs.1);
         self.ticket_entity = ticket_entity;
         self.inputs = Some(inputs);
         let mut started: Vec<ChunkPos> = self
@@ -158,9 +162,11 @@ impl TickingAreas {
         started
     }
 
-    /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed, then
-    /// the new ones appended, each group in ascending packed-key order.
-    fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>) {
+    /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed in
+    /// ascending packed-key order, then the new ones appended in the order of their squared
+    /// Euclidean distance to the nearest player centre in `centers` (Paper's loader queue
+    /// order), ties in ascending packed-key order.
+    fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>, centers: &[ChunkPos]) {
         let mut left: Vec<ChunkPos> = self
             .entity_ticking
             .iter()
@@ -182,12 +188,26 @@ impl TickingAreas {
             .filter(|pos| !self.entity_index.contains_key(pos))
             .copied()
             .collect();
-        joined.sort_unstable_by_key(|pos| pos.pack());
+        joined.sort_unstable_by_key(|pos| (loader_distance(*pos, centers), pos.pack()));
         for pos in joined {
             self.entity_index.insert(pos, self.entity_ticking.len());
             self.entity_ticking.push(pos);
         }
     }
+}
+
+/// The squared Euclidean distance in chunks from `pos` to the nearest of `centers` (the key of
+/// Paper's player chunk loader queues); `i64::MAX` without centres.
+fn loader_distance(pos: ChunkPos, centers: &[ChunkPos]) -> i64 {
+    centers
+        .iter()
+        .map(|center| {
+            let dx = i64::from(pos.x) - i64::from(center.x);
+            let dz = i64::from(pos.z) - i64::from(center.z);
+            dx * dx + dz * dz
+        })
+        .min()
+        .unwrap_or(i64::MAX)
 }
 
 /// Whether the holder at `pos` is `Ready`.
@@ -417,23 +437,49 @@ mod tests {
         assert_eq!(areas.block_ticking.len(), 40);
     }
 
+    /// The chunks of one update in Paper's loader order: nearest to a player centre first
+    /// (squared Euclidean distance in chunks), ties in packed-key order.
+    fn by_loader(mut chunks: Vec<ChunkPos>, centers: &[ChunkPos]) -> Vec<ChunkPos> {
+        chunks.sort_unstable_by_key(|pos| {
+            let nearest = centers
+                .iter()
+                .map(|c| {
+                    let (dx, dz) = (i64::from(pos.x - c.x), i64::from(pos.z - c.z));
+                    dx * dx + dz * dz
+                })
+                .min()
+                .unwrap();
+            (nearest, pos.pack())
+        });
+        chunks
+    }
+
     #[test]
-    fn entity_list_swap_removes_then_appends_in_key_order() {
+    fn entity_list_swap_removes_then_appends_nearest_first() {
         let mut areas = TickingAreas::default();
         let all = |_| true;
-        areas.update(vec![ChunkPos::new(0, 0)], 1, true, all);
-        let first = by_key(square(ChunkPos::new(0, 0), 1));
+        let origin = ChunkPos::new(0, 0);
+        areas.update(vec![origin], 1, true, all);
+        let first = by_loader(square(origin, 1), &[origin]);
+        // The player's own chunk first, then its four sides, then the corners.
+        assert_eq!(first[0], origin);
+        assert!(first[1..5].iter().all(|p| (p.x - p.z).abs() == 1));
         assert_eq!(areas.entity_ticking(), first.as_slice());
 
         // One chunk east: the column x = −1 leaves (in key order, each hole filled by the
-        // last entry), then the column x = 2 joins (in key order).
-        areas.update(vec![ChunkPos::new(1, 0)], 1, false, all);
+        // last entry), then the column x = 2 joins (nearest to the new centre first).
+        let east = ChunkPos::new(1, 0);
+        areas.update(vec![east], 1, false, all);
         let mut expected = first.clone();
         for pos in by_key(first.iter().filter(|p| p.x == -1).copied().collect()) {
             let index = expected.iter().position(|p| *p == pos).unwrap();
             expected.swap_remove(index);
         }
-        expected.extend(by_key((-1..=1).map(|z| ChunkPos::new(2, z)).collect()));
+        expected.extend(by_loader(
+            (-1..=1).map(|z| ChunkPos::new(2, z)).collect(),
+            &[east],
+        ));
+        assert_eq!(expected[expected.len() - 3], ChunkPos::new(2, 0));
         assert_eq!(areas.entity_ticking(), expected.as_slice());
         // The index follows the list.
         for (index, pos) in areas.entity_ticking().iter().enumerate() {

@@ -44,7 +44,10 @@ current and before random block ticks:
 
 1. The spawning chunks are the entity-ticking chunks, in their list order, whose centre is
    closer than a non-spectator player's spawn radius (the view distance clamped to 8 chunks,
-   Paper's `mob-spawn-range` default; horizontal distance).
+   Paper's `mob-spawn-range` default; horizontal distance). Paper does not shuffle them under
+   per-player caps, and its list holds the chunks around a player from the nearest outwards
+   (the order its chunk loader makes them tick), so the caps fill from the chunks near the
+   player first; Plank's list joins in the same order (ADR 0017).
 2. Every spawning chunk gains one tick of `InhabitedTime` (below), also with spawning off.
 3. One draw of the level random stands for Paper's per-tick chunk shuffle seed.
 4. With `spawn_mobs` on and a player present, `SpawnState::build` makes the cycle's single pass
