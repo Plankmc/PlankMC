@@ -32,7 +32,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, GenerationFacts, RegionRandomSeed};
@@ -267,10 +267,72 @@ struct Steps<'a> {
 /// A generator's decorations (see the module docs): every chunk is decorated exactly once,
 /// into shared proto chunks, and a finished chunk is handed out once its 3×3 is decorated.
 /// Shared by the noise and the flat generators.
+///
+/// A request reads and writes only the shared state of the 7×7 chunks around it (the 5×5
+/// windows of its 3×3), so each request first claims that area ([`Claims`]): requests whose
+/// areas overlap run one after the other, and the others run at the same time. The state's
+/// lock is held only to take chunks out of the state and put them back; the decorations and
+/// rebuilds themselves run outside it. One thread alone performs exactly the steps of one
+/// request after the other.
 pub(crate) struct Decorations {
     state: Mutex<DecorationState>,
+    claims: Claims,
     /// How many finished chunks are kept ([`FINISHED_CACHE`] by default).
     capacity: usize,
+}
+
+/// The areas of the requests in progress: the centres of their 7×7 squares.
+#[derive(Default)]
+struct Claims {
+    centres: Mutex<Vec<ChunkPos>>,
+    released: Condvar,
+}
+
+/// How far (in chunks, per axis) a request's claimed area reaches from its centre.
+const CLAIM_REACH: i32 = 3;
+
+impl Claims {
+    /// Waits until no request in progress claims a chunk of the 7×7 around `centre`, then
+    /// claims it until the returned guard is dropped.
+    fn claim(&self, centre: ChunkPos) -> Claim<'_> {
+        let overlaps = |other: &ChunkPos| {
+            (other.x - centre.x).abs() <= 2 * CLAIM_REACH
+                && (other.z - centre.z).abs() <= 2 * CLAIM_REACH
+        };
+        let mut centres = self.centres.lock().unwrap_or_else(PoisonError::into_inner);
+        while centres.iter().any(overlaps) {
+            centres = self
+                .released
+                .wait(centres)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        centres.push(centre);
+        Claim {
+            claims: self,
+            centre,
+        }
+    }
+}
+
+/// A claimed area, released on drop.
+struct Claim<'a> {
+    claims: &'a Claims,
+    centre: ChunkPos,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut centres = self
+            .claims
+            .centres
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = centres.iter().position(|centre| *centre == self.centre) {
+            centres.swap_remove(index);
+        }
+        drop(centres);
+        self.claims.released.notify_all();
+    }
 }
 
 impl Default for Decorations {
@@ -284,6 +346,7 @@ impl Decorations {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             state: Mutex::default(),
+            claims: Claims::default(),
             capacity: capacity.max(1),
         }
     }
@@ -291,6 +354,11 @@ impl Decorations {
     /// The finished chunk at `pos` if it was handed out recently.
     pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
         self.state.lock().ok()?.finished.get(&pos).cloned()
+    }
+
+    /// Locks the shared state (a poisoned lock is taken over).
+    fn lock(&self) -> MutexGuard<'_, DecorationState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Decorates every chunk of the 3×3 around `pos` not decorated yet (rows north to south,
@@ -311,29 +379,34 @@ impl Decorations {
         decorate: &dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
         finish: &dyn Fn(&mut Chunk),
     ) -> ProtoChunk {
-        let Ok(mut guard) = self.state.lock() else {
-            return ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()));
-        };
-        let state = &mut *guard;
-        if let Some(proto) = state.finished.get(&pos) {
-            return proto.clone();
-        }
         let steps = Steps {
             dimension,
             terrain,
             decorate,
             finish,
         };
-        let proto = if state.handed_out.contains(&pos) {
-            Self::rebuild(pos, &steps)
+        let _claim = self.claims.claim(pos);
+        let mut guard = self.lock();
+        if let Some(proto) = guard.finished.get(&pos) {
+            return proto.clone();
+        }
+        let proto = if guard.handed_out.contains(&pos) {
+            drop(guard);
+            let proto = Self::rebuild(pos, &steps);
+            guard = self.lock();
+            proto
         } else {
-            self.decorate_neighbourhood(state, pos, &steps);
-            let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+            guard = self.decorate_neighbourhood(&self.state, guard, pos, &steps);
+            let proto = guard.protos.remove(&pos);
+            drop(guard);
+            let mut proto = proto.unwrap_or_else(|| {
                 ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()))
             });
             finish(&mut proto.chunk);
+            guard = self.lock();
             proto
         };
+        let state = &mut *guard;
         // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
         // plain terrain, rebuilt from the terrain when needed again.
         let decorated = &state.decorated;
@@ -348,17 +421,21 @@ impl Decorations {
     }
 
     /// Decorates the chunks of the 3×3 around `pos` that are not decorated yet, into the
-    /// proto chunks of `state`.
-    fn decorate_neighbourhood(
+    /// proto chunks of the state behind `lock` (locked as `guard`). The lock is released while
+    /// a decoration or a rebuild runs and the guard taken again is returned; the caller's
+    /// claim keeps every other request away from the chunks read and written here.
+    fn decorate_neighbourhood<'s>(
         &self,
-        state: &mut DecorationState,
+        lock: &'s Mutex<DecorationState>,
+        mut guard: MutexGuard<'s, DecorationState>,
         pos: ChunkPos,
         steps: &Steps<'_>,
-    ) {
+    ) -> MutexGuard<'s, DecorationState> {
+        let relock = || lock.lock().unwrap_or_else(PoisonError::into_inner);
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let target = ChunkPos::new(pos.x + dx, pos.z + dz);
-                if state.decorated.contains(&target) {
+                if guard.decorated.contains(&target) {
                     continue;
                 }
                 // The decoration sees the 5×5 around it as it stands now, like the oracle.
@@ -366,17 +443,20 @@ impl Decorations {
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
-                        if !state.finished.contains_key(&at) && state.handed_out.contains(&at) {
+                        if !guard.finished.contains_key(&at) && guard.handed_out.contains(&at) {
                             // Handed out and no longer cached: it is read rebuilt.
+                            drop(guard);
                             let rebuilt = Self::rebuild(at, steps);
-                            self.keep_finished(state, at, rebuilt);
+                            guard = relock();
+                            self.keep_finished(&mut guard, at, rebuilt);
                         }
-                        if let Some(done) = state.finished.get(&at) {
+                        if let Some(done) = guard.finished.get(&at) {
                             // Finished chunks are only read (no decoration left can reach
                             // them).
                             window.insert(at, done.clone());
                             continue;
                         }
+                        let state = &mut *guard;
                         let proto = state.protos.remove(&at).unwrap_or_else(|| {
                             let mut proto = ProtoChunk::new((steps.terrain)(at));
                             proto.decorated = state.decorated.contains(&at);
@@ -385,10 +465,13 @@ impl Decorations {
                         window.insert(at, proto);
                     }
                 }
+                drop(guard);
                 (steps.decorate)(&mut window, target);
                 if let Some(proto) = window.get_mut(&target) {
                     proto.decorated = true;
                 }
+                guard = relock();
+                let state = &mut *guard;
                 state.decorated.insert(target);
                 for (at, proto) in window {
                     if !state.handed_out.contains(&at) {
@@ -397,15 +480,18 @@ impl Decorations {
                 }
             }
         }
+        guard
     }
 
     /// The finished chunk at `pos` as a fresh generator builds it: its 3×3 decorated in order
     /// from terrain alone, in a scratch state; the shared state is not touched.
     fn rebuild(pos: ChunkPos, steps: &Steps<'_>) -> ProtoChunk {
         let scratch = Self::with_capacity(1);
-        let mut state = DecorationState::default();
-        scratch.decorate_neighbourhood(&mut state, pos, steps);
-        let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+        let guard = scratch.lock();
+        let mut guard = scratch.decorate_neighbourhood(&scratch.state, guard, pos, steps);
+        let proto = guard.protos.remove(&pos);
+        drop(guard);
+        let mut proto = proto.unwrap_or_else(|| {
             ProtoChunk::new(Chunk::empty(pos, steps.dimension, plains_biome_id()))
         });
         (steps.finish)(&mut proto.chunk);
@@ -456,6 +542,45 @@ impl TerrainCache {
             order: VecDeque::new(),
             capacity: capacity.max(1),
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A request waits while another request's 7×7 area overlaps its own (centres at most 6
+    /// chunks apart on both axes) and runs at once next to it.
+    #[test]
+    fn overlapping_claims_wait_and_separate_claims_do_not() {
+        let claims = Claims::default();
+        let held = claims.claim(ChunkPos::new(0, 0));
+        std::thread::scope(|scope| {
+            let (done, finished) = mpsc::channel();
+            let claims = &claims;
+            let separate = done.clone();
+            scope.spawn(move || {
+                let _claim = claims.claim(ChunkPos::new(7, -3));
+                separate.send("separate").unwrap();
+            });
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "separate"
+            );
+            scope.spawn(move || {
+                let _claim = claims.claim(ChunkPos::new(6, -6));
+                done.send("overlapping").unwrap();
+            });
+            assert!(finished.recv_timeout(Duration::from_millis(200)).is_err());
+            drop(held);
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "overlapping"
+            );
+        });
     }
 }
 
