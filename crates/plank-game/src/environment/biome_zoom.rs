@@ -168,8 +168,10 @@ pub struct ColumnZoom {
     seed: i64,
     x: i32,
     z: i32,
-    /// The fiddles of the four cells (x then z, parent or parent + 1) of each cell Y.
-    fiddles: rustc_hash::FxHashMap<i32, [[f64; 3]; 4]>,
+    /// The fiddles of the four cells (x then z, parent or parent + 1) of a cell Y, in the slot
+    /// `cell_y & 31`, tagged with that cell Y (`i32::MIN`: empty). Reading a column up or down
+    /// needs two neighbouring rows at a time.
+    rows: [(i32, [[f64; 3]; 4]); 32],
 }
 
 impl ColumnZoom {
@@ -179,7 +181,7 @@ impl ColumnZoom {
             seed,
             x,
             z,
-            fiddles: rustc_hash::FxHashMap::default(),
+            rows: [(i32::MIN, [[0.0; 3]; 4]); 32],
         }
     }
 
@@ -188,18 +190,24 @@ impl ColumnZoom {
         let (parent, fract) = parent_and_fract(self.x, y, self.z);
         let (parent_x, _, parent_z) = parent;
         let seed = self.seed;
-        let fiddles = &mut self.fiddles;
+        let rows = &mut self.rows;
         pick_cell(parent, fract, |(cell_x, cell_y, cell_z)| {
-            let row = fiddles.entry(cell_y).or_insert_with(|| {
-                [
-                    cell_fiddles(seed, (parent_x, cell_y, parent_z)),
-                    cell_fiddles(seed, (parent_x, cell_y, parent_z + 1)),
-                    cell_fiddles(seed, (parent_x + 1, cell_y, parent_z)),
-                    cell_fiddles(seed, (parent_x + 1, cell_y, parent_z + 1)),
-                ]
-            });
+            // The slot is the low five bits of the cell Y.
+            #[allow(clippy::cast_sign_loss)]
+            let slot = &mut rows[(cell_y & 31) as usize];
+            if slot.0 != cell_y {
+                *slot = (
+                    cell_y,
+                    [
+                        cell_fiddles(seed, (parent_x, cell_y, parent_z)),
+                        cell_fiddles(seed, (parent_x, cell_y, parent_z + 1)),
+                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z)),
+                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z + 1)),
+                    ],
+                );
+            }
             let index = usize::from(cell_x != parent_x) * 2 + usize::from(cell_z != parent_z);
-            row[index]
+            slot.1[index]
         })
     }
 }

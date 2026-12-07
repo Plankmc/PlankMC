@@ -39,6 +39,7 @@ use crate::feature::level::{FeatureLevel, ProtoChunk};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureContext, FeatureError, FeatureSet};
 use crate::random::{Random, positional_seed};
+use rustc_hash::FxHashMap;
 
 /// `#minecraft:can_spawn_from_bone_meal` (`worldgen/feature` tags of the 26.3 data).
 pub const CAN_SPAWN_FROM_BONE_MEAL: &[&str] = &[
@@ -184,8 +185,8 @@ fn schedule(world: &mut dyn BlockWorld, kind: TickKind, tick: &SavedTick) {
 
 /// The 3×3 chunks around `center` as proto chunks: the loaded ones copied (an unloaded one
 /// empty), with the states the tree capture recorded on top.
-fn snapshot(world: &dyn BlockWorld, center: ChunkPos) -> HashMap<ChunkPos, ProtoChunk> {
-    let mut chunks = HashMap::new();
+fn snapshot(world: &dyn BlockWorld, center: ChunkPos) -> FxHashMap<ChunkPos, ProtoChunk> {
+    let mut chunks = FxHashMap::default();
     for dx in -1..=1 {
         for dz in -1..=1 {
             let pos = ChunkPos::new(center.x + dx, center.z + dz);

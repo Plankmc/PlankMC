@@ -15,7 +15,7 @@
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use plank_data::blocks::default_state;
 use plank_data::dimension::dimension_type;
@@ -272,7 +272,7 @@ fn run_case(features: &FeatureSet, world_seed: i64, line: &str) -> Outcome {
     let dimension = dimension_type(dimension_id).unwrap();
     let biome = plank_worldgen::plains_biome_id();
     let center = origin.chunk();
-    let mut chunks = HashMap::new();
+    let mut chunks = FxHashMap::default();
     for dz in -2..=2 {
         for dx in -2..=2 {
             let pos = ChunkPos::new(center.x + dx, center.z + dz);

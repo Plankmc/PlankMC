@@ -13,11 +13,11 @@ use plank_worldgen::feature::provider::{
 };
 use plank_worldgen::feature::{FeatureCompiler, FeatureErrorKind};
 use plank_worldgen::random::Random;
-use std::collections::HashMap;
 
 use plank_types::BlockPos;
 use plank_worldgen::feature::FeatureContext;
 use plank_worldgen::feature::level::{FeatureLevel, ProtoChunk};
+use rustc_hash::FxHashMap;
 
 const CONFIGURED_TYPES: &[&str] = &[
     "minecraft:bamboo",
@@ -345,10 +345,10 @@ fn state_providers_match_vanilla_26_3() {
     );
 }
 
-fn filled_region(state: u16) -> HashMap<ChunkPos, ProtoChunk> {
+fn filled_region(state: u16) -> FxHashMap<ChunkPos, ProtoChunk> {
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let biome = plank_worldgen::biome_id("minecraft:plains").unwrap();
-    let mut chunks = HashMap::new();
+    let mut chunks = FxHashMap::default();
     for chunk_z in -2..=1 {
         for chunk_x in -2..=1 {
             let mut chunk = Chunk::empty(ChunkPos::new(chunk_x, chunk_z), dimension, biome);
@@ -381,7 +381,7 @@ fn heights() -> HeightContext {
 }
 
 fn place_configured(
-    chunks: &mut HashMap<ChunkPos, ProtoChunk>,
+    chunks: &mut FxHashMap<ChunkPos, ProtoChunk>,
     feature: &plank_worldgen::feature::ConfiguredFeature,
     random: &mut Random,
 ) -> bool {
@@ -393,7 +393,7 @@ fn place_configured(
     feature.place(&mut context, random, BlockPos::new(-1, 0, -1))
 }
 
-fn block_at(chunks: &HashMap<ChunkPos, ProtoChunk>, x: i32, y: i32, z: i32) -> u16 {
+fn block_at(chunks: &FxHashMap<ChunkPos, ProtoChunk>, x: i32, y: i32, z: i32) -> u16 {
     let chunk = &chunks[&ChunkPos::new(x >> 4, z >> 4)].chunk;
     chunk.block(
         usize::try_from(x & 15).unwrap(),

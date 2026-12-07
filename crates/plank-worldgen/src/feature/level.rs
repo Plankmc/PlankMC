@@ -11,14 +11,13 @@
 //! every write (priming and maintenance agree, so this is what vanilla's lazy priming yields).
 //! The two world-generation kinds stay as the terrain step left them.
 
-use std::collections::HashMap;
-
 use plank_data::blocks;
 use plank_data::physics;
 use plank_game::environment::biome_zoom::zoomed_cell;
 use plank_game::world::{BlockWorld, Direction, WorldContext};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, Chunk, ContainerKind, HeightmapKind, SavedTick};
+use rustc_hash::FxHashMap;
 
 /// `Block.UPDATE_NEIGHBORS`.
 pub const UPDATE_NEIGHBORS: u32 = 1;
@@ -115,7 +114,7 @@ impl Trace {
 
 /// The level features see (vanilla `WorldGenRegion` during the features step).
 pub struct FeatureLevel<'a> {
-    chunks: &'a mut HashMap<ChunkPos, ProtoChunk>,
+    chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
     center: ChunkPos,
     seed: i64,
     zoom_seed: i64,
@@ -192,7 +191,7 @@ impl<'a> FeatureLevel<'a> {
     /// `biome_fallback` answers noise-biome reads (quart coordinates) outside the
     /// neighbourhood from the biome source.
     pub fn new(
-        chunks: &'a mut HashMap<ChunkPos, ProtoChunk>,
+        chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
         center: ChunkPos,
         seed: i64,
         sea_level: i32,
@@ -831,7 +830,7 @@ mod tests {
     #[test]
     fn fresh_entities_go_to_the_chunk_of_their_floored_position() {
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         for pos in [ChunkPos::new(0, 0), ChunkPos::new(-1, 0)] {
             chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
         }
@@ -863,7 +862,7 @@ mod tests {
         use plank_game::world::BlockWorld;
 
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         let center = ChunkPos::new(0, 0);
         chunks.insert(center, ProtoChunk::new(Chunk::empty(center, dimension, 0)));
         let fallback = |_: i32, _: i32, _: i32| 0;

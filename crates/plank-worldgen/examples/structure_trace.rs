@@ -25,7 +25,7 @@
 
 #![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use plank_data::dimension::DimensionType;
 use plank_nbt::Tag;
@@ -41,6 +41,7 @@ use plank_worldgen::pipeline::{
 };
 use plank_worldgen::structure::nbt::{canonical_hash, canonical_snbt, piece_tag, start_tag};
 use plank_worldgen::structure::{StartCache, StructureEnv};
+use rustc_hash::FxHashMap;
 
 /// What the `starts`, `scan` and `blocks` modes read: a noise or a decorated flat level.
 trait Source {
@@ -54,7 +55,7 @@ trait Source {
         dimension: &'static DimensionType,
         trace: Option<&mut Trace>,
         case: &str,
-    ) -> HashMap<ChunkPos, ProtoChunk>;
+    ) -> FxHashMap<ChunkPos, ProtoChunk>;
     fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound;
 }
 
@@ -79,7 +80,7 @@ macro_rules! source {
                 dimension: &'static DimensionType,
                 trace: Option<&mut Trace>,
                 case: &str,
-            ) -> HashMap<ChunkPos, ProtoChunk> {
+            ) -> FxHashMap<ChunkPos, ProtoChunk> {
                 <$type>::decorate_around(self, center, dimension, trace, case, None)
             }
             fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound {

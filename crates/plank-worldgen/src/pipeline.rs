@@ -30,7 +30,7 @@
 //! structures before its features, clipped to the decorated chunk's writable area, and every
 //! finished chunk carries its own starts and `References` in its `structures` compound.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -57,6 +57,7 @@ use crate::structure::{
     BaseTerrain, BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure,
     StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The fewest undecorated terrain chunks a generator keeps for reuse, and how many it keeps
 /// unless it is told otherwise ([`NoiseChunkGenerator::with_terrain_cache`]).
@@ -176,9 +177,9 @@ pub struct NoiseChunkGenerator {
     structures: bool,
     structure_registry: StructureRegistry,
     starts: StartCache,
-    references: Mutex<HashMap<ChunkPos, Arc<ChunkReferences>>>,
+    references: Mutex<FxHashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
-    biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
+    biome_cells: Mutex<FxHashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
     decoration: Decorations,
     /// The settings' random algorithm (`true`: legacy) when they spawn creatures in new chunks
     /// (no `disable_mob_generation`), `None` otherwise.
@@ -247,12 +248,12 @@ const FINISHED_CACHE: usize = 1024;
 /// decorated, which were handed out, and recently finished chunks.
 #[derive(Default)]
 struct DecorationState {
-    protos: HashMap<ChunkPos, ProtoChunk>,
-    decorated: HashSet<ChunkPos>,
+    protos: FxHashMap<ChunkPos, ProtoChunk>,
+    decorated: FxHashSet<ChunkPos>,
     /// Every chunk handed out as finished. Its proto chunk left `protos` then, so once its
     /// copy leaves `finished` it can only be rebuilt ([`Decorations::rebuild`]).
-    handed_out: HashSet<ChunkPos>,
-    finished: HashMap<ChunkPos, ProtoChunk>,
+    handed_out: FxHashSet<ChunkPos>,
+    finished: FxHashMap<ChunkPos, ProtoChunk>,
     finished_order: VecDeque<ChunkPos>,
 }
 
@@ -260,7 +261,7 @@ struct DecorationState {
 struct Steps<'a> {
     dimension: &'static DimensionType,
     terrain: &'a dyn Fn(ChunkPos) -> Chunk,
-    decorate: &'a dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+    decorate: &'a dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
     finish: &'a dyn Fn(&mut Chunk),
 }
 
@@ -376,7 +377,7 @@ impl Decorations {
         pos: ChunkPos,
         dimension: &'static DimensionType,
         terrain: &dyn Fn(ChunkPos) -> Chunk,
-        decorate: &dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+        decorate: &dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
         finish: &dyn Fn(&mut Chunk),
     ) -> ProtoChunk {
         let steps = Steps {
@@ -439,7 +440,7 @@ impl Decorations {
                     continue;
                 }
                 // The decoration sees the 5×5 around it as it stands now, like the oracle.
-                let mut window = HashMap::new();
+                let mut window = FxHashMap::default();
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
@@ -529,7 +530,7 @@ impl std::fmt::Debug for NoiseChunkGenerator {
 /// chunks of a window instead of each computing them. The oldest cell is dropped first once
 /// `capacity` cells are kept.
 struct TerrainCache {
-    chunks: HashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
+    chunks: FxHashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
     order: VecDeque<ChunkPos>,
     capacity: usize,
 }
@@ -538,7 +539,7 @@ impl TerrainCache {
     /// An empty cache keeping `capacity` cells (at least one).
     fn with_capacity(capacity: usize) -> Self {
         Self {
-            chunks: HashMap::new(),
+            chunks: FxHashMap::default(),
             order: VecDeque::new(),
             capacity: capacity.max(1),
         }
@@ -699,9 +700,9 @@ impl NoiseChunkGenerator {
             structures: false,
             structure_registry,
             starts: StartCache::new(),
-            references: Mutex::new(HashMap::new()),
+            references: Mutex::new(FxHashMap::default()),
             terrain: Mutex::new(TerrainCache::with_capacity(MIN_TERRAIN_CACHE)),
-            biome_cells: Mutex::new(HashMap::new()),
+            biome_cells: Mutex::new(FxHashMap::default()),
             decoration: Decorations::default(),
             creature_pass,
             facts: GenerationFactsCell::default(),
@@ -992,8 +993,8 @@ impl NoiseChunkGenerator {
         mut trace: Option<&mut Trace>,
         case: &str,
         filter: Option<&dyn Fn(&str) -> bool>,
-    ) -> HashMap<ChunkPos, ProtoChunk> {
-        let mut chunks = HashMap::new();
+    ) -> FxHashMap<ChunkPos, ProtoChunk> {
+        let mut chunks = FxHashMap::default();
         for dz in -2..=2 {
             for dx in -2..=2 {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
@@ -1054,7 +1055,7 @@ impl NoiseChunkGenerator {
         }
         // Terrain needs no shared state: build the 7×7 the pending decorations may read
         // before taking the lock (the terrain cache keeps them).
-        let mut terrain = HashMap::new();
+        let mut terrain = FxHashMap::default();
         for dz in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
             for dx in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
                 let at = ChunkPos::new(pos.x + dx, pos.z + dz);

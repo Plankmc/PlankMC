@@ -1330,7 +1330,7 @@ impl Piece for SwampHutPiece {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap;
     use std::fmt::Write as _;
 
     use plank_nbt::Tag;
@@ -1477,9 +1477,9 @@ pub(crate) mod tests {
         generator: &OverworldGenerator,
         center: ChunkPos,
         radius: i32,
-    ) -> HashMap<ChunkPos, ProtoChunk> {
+    ) -> FxHashMap<ChunkPos, ProtoChunk> {
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
@@ -1496,7 +1496,7 @@ pub(crate) mod tests {
     /// random of the step), returning the level's region random afterwards.
     pub(crate) fn place(
         generator: &OverworldGenerator,
-        chunks: &mut HashMap<ChunkPos, ProtoChunk>,
+        chunks: &mut FxHashMap<ChunkPos, ProtoChunk>,
         start: &mut StructureStart,
         chunk: ChunkPos,
     ) -> Random {
@@ -1591,7 +1591,7 @@ pub(crate) mod tests {
 
     /// Block entities in `chunks` whose `LootTable` is `table`, as (position, seed).
     pub(crate) fn loot_containers(
-        chunks: &HashMap<ChunkPos, ProtoChunk>,
+        chunks: &FxHashMap<ChunkPos, ProtoChunk>,
         table: &str,
     ) -> Vec<(BlockPos, i64)> {
         let int = |tag: Option<&Tag>| match tag {
@@ -1621,7 +1621,7 @@ pub(crate) mod tests {
     }
 
     /// The block state at a world position of `chunks`.
-    pub(crate) fn block_at(chunks: &HashMap<ChunkPos, ProtoChunk>, pos: BlockPos) -> u16 {
+    pub(crate) fn block_at(chunks: &FxHashMap<ChunkPos, ProtoChunk>, pos: BlockPos) -> u16 {
         chunks.get(&pos.chunk()).map_or(0, |proto| {
             proto.chunk.block(
                 usize::try_from(pos.x & 15).unwrap(),
@@ -1638,7 +1638,7 @@ pub(crate) mod tests {
     /// The region random a fresh decoration of `chunk` starts with.
     fn fresh_region_random(
         generator: &OverworldGenerator,
-        chunks: &mut HashMap<ChunkPos, ProtoChunk>,
+        chunks: &mut FxHashMap<ChunkPos, ProtoChunk>,
         chunk: ChunkPos,
     ) -> Random {
         let env = generator.structure_env();
