@@ -598,6 +598,37 @@ mod tests {
         plank_game::world::PlayerFacts::standing(id, plank_types::Vec3::new(x, 64.0, z))
     }
 
+    /// M11b FX: the creature category is due when the level's *game time* is a multiple of
+    /// 400 (Paper's `ticks-per.animal-spawns`), whatever the day time: a daylight cycle
+    /// stopped at midnight (18000, itself a multiple of 400) does not make every tick a
+    /// creature tick. The creature attempts show in the level random's draws.
+    #[test]
+    fn m11b_creature_cadence_follows_the_game_time_not_the_day_time() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let draw_after = |day_time: i64, game_time: i64| -> i64 {
+            let mut chunks = inhabited_fixture();
+            let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+            let mut changes = BlockChanges::default();
+            changes.context.environment.day_time = day_time;
+            changes.context.random = LegacyRandom::new(42);
+            scheduler.tick(
+                &mut chunks,
+                &mut changes.context,
+                &[standing(7, 8.0, 8.0)],
+                plank_types::BlockPos::new(0, 64, 0),
+                game_time,
+            );
+            changes.context.random.next_long()
+        };
+        // The day time does not pace the creatures.
+        assert_eq!(draw_after(18_000, 401), draw_after(18_001, 401));
+        // The game time does: tick 400 draws creature starts that tick 401 does not.
+        assert_ne!(draw_after(18_001, 400), draw_after(18_001, 401));
+    }
+
     /// M11b D8: every spawning chunk (entity ticking, its centre within a non-spectator
     /// player's spawn radius: min(8, view distance) chunks) gains one inhabited tick per
     /// spawn phase; loaded chunks that do not tick and chunks out of range do not. Local
@@ -627,7 +658,7 @@ mod tests {
             at,
         );
         for elapsed in 1..=3 {
-            scheduler.tick(&mut chunks, &mut changes.context, &players, at);
+            scheduler.tick(&mut chunks, &mut changes.context, &players, at, 0);
             assert_eq!(inhabited(&chunks, origin), elapsed);
             assert_eq!(inhabited(&chunks, ChunkPos::new(-1, 0)), elapsed);
             assert_eq!(inhabited(&chunks, corner), 0);
@@ -657,7 +688,7 @@ mod tests {
         let at = plank_types::BlockPos::new(0, 64, 0);
         let mut spectator = standing(7, 8.0, 8.0);
         spectator.spectator = true;
-        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], at);
+        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], at, 0);
         assert_eq!(inhabited(&chunks, origin), 0);
 
         changes.context.rules.spawn_mobs = false;
@@ -669,6 +700,7 @@ mod tests {
             &mut changes.context,
             &[standing(8, 8.0, 8.0)],
             at,
+            0,
         );
         assert_eq!(inhabited(&chunks, origin), 0);
         let _ = expected.next_long();
@@ -680,9 +712,10 @@ mod tests {
             &mut changes.context,
             &[standing(7, 8.0, 8.0)],
             at,
+            0,
         );
         assert_eq!(inhabited(&chunks, origin), 1);
-        fresh.tick(&mut chunks, &mut changes.context, &[], at);
+        fresh.tick(&mut chunks, &mut changes.context, &[], at, 0);
         assert_eq!(inhabited(&chunks, origin), 1);
     }
 

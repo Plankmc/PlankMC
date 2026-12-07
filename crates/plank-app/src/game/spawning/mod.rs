@@ -28,6 +28,7 @@ mod tests {
             &mut WorldContext,
             &[PlayerFacts],
             BlockPos,
+            i64,
         ) = SpawnScheduler::tick;
     }
 }

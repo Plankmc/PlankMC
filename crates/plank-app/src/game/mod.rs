@@ -1380,11 +1380,13 @@ impl ServerState {
         if runs {
             let players = self.player_facts();
             let level_spawn = self.world.level_state.spawn().pos;
+            let game_time = self.game_time();
             self.spawning.tick(
                 &mut self.world.chunks,
                 &mut self.block_changes.context,
                 &players,
                 level_spawn,
+                game_time,
             );
         }
         if ticks_blocks {

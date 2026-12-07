@@ -52,8 +52,8 @@ current and before random block ticks:
    potential field. Then each chunk, for each of the seven spawnable categories, runs
    `spawn_category_for_chunk` when the category is due and the chunk's allowance is above zero.
    The `spawn_monsters` rule skips the monster category. Creatures are due only when the game
-   time is a multiple of 400 ticks (Paper's persistent animal cadence); every other category is
-   due every tick.
+   time (never the day time, which a stopped daylight cycle freezes) is a multiple of 400 ticks
+   (Paper's persistent animal cadence); every other category is due every tick.
 
 ### Per-player caps and the nearby-player buckets (design D2, D3)
 

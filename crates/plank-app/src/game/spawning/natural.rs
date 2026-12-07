@@ -21,7 +21,9 @@ pub(super) fn scaled_cap(limit: i32, spawnable_chunks: usize) -> i32 {
     i32::try_from(i64::from(limit).saturating_mul(chunks) / (17 * 17)).unwrap_or(i32::MAX)
 }
 
-/// Whether `category` is due at `game_time`.
+/// Whether `category` is due at `game_time`, the level's game time (the tick counter that
+/// never stands still, not the day time a frozen daylight cycle keeps): the creatures spawn
+/// every 400 ticks (Paper's `ticks-per.animal-spawns`), the other categories every tick.
 pub(super) fn category_due(category: MobCategory, game_time: i64) -> bool {
     category != MobCategory::Creature || game_time.rem_euclid(400) == 0
 }
@@ -43,13 +45,15 @@ impl SpawnScheduler {
     /// Runs the spawn phase over the spawning chunks: the entity-ticking chunks, in their list
     /// order, whose centre is closer than a non-spectator player's spawn radius (Paper's
     /// `collectSpawningChunks`). Each gains one tick of `InhabitedTime`, then, with
-    /// `spawn_mobs` on and a player present, the categories spawn.
+    /// `spawn_mobs` on and a player present, the categories spawn. `game_time` is the level's
+    /// game time, which paces the creature category.
     pub(crate) fn tick(
         &mut self,
         chunks: &mut ChunkManager,
         context: &mut WorldContext,
         players: &[PlayerFacts],
         level_spawn: BlockPos,
+        game_time: i64,
     ) {
         let spawning = context.rules.spawn_mobs && !players.is_empty();
         if spawning {
@@ -75,7 +79,6 @@ impl SpawnScheduler {
         if !spawning || self.nearby.is_empty() || spawnable.is_empty() {
             return;
         }
-        let game_time = context.environment.day_time;
         let mut world = SpawnWorld {
             chunks,
             context,
