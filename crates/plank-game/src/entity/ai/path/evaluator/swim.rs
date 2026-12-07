@@ -10,7 +10,7 @@
     reason = "Mth.floor of coordinates and sizes, as vanilla"
 )]
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use plank_types::BlockPos;
 
@@ -46,7 +46,7 @@ pub struct SwimNodeEvaluator {
     /// The mob box in cells: `entityWidth`, `entityHeight`, `entityDepth`.
     size: (i32, i32, i32),
     /// `pathTypesByPosCache`: the box type per packed position, for one search.
-    cache: HashMap<i64, PathType>,
+    cache: FxHashMap<i64, PathType>,
 }
 
 impl SwimNodeEvaluator {

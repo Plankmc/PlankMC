@@ -851,3 +851,97 @@ No change alters what is generated:
 - The remaining CPU is spread over the noise fill (about 20%), the surface rules (about 30%,
   of which the biome zoom and stored-biome lookups are 9%) and decoration (about 19%, half of it
   ore placement).
+
+## 2026-12-07 — Mob navigation cost (`mobs-2200`)
+
+Code under test: five candidate changes to the path search, each measured on top of the one
+before it, starting from the integrated optimization branch above ("baseline"). Control:
+Paper 26.3 build 259. No candidate changes a search result:
+- the path type cache keeps its slots, mixing function and eviction;
+- search limits, tie-breaking, node caps, navigation cadence and random draws are untouched.
+
+The accepted changes pass these checks:
+- the walk, swim, fly and amphibious path goldens, node by node;
+- the path type and trace digests;
+- the in-process mob scenarios;
+- the Docker mob differentials against Paper, including the seeded lockstep.
+
+### Where the time goes
+
+Profile of the baseline: a busy 6-core host, server pinned to 4 CPUs, 45 s sampled at 499 Hz
+after the warm-up. Per-tick counters come from an instrumented build of the same commit.
+
+- Path search is about 7 % of the server thread on average (`find_path_in`, inclusive).
+- In the slowest 1 % of ticks it is 14 % of tick time, and twice as many searches run there
+  (89 against 42).
+- Per tick: 54 searches and 1,700 node expansions.
+- Also per tick: 134,000 raw path type lookups, 79 per expanded node, 8.8 % of them misses.
+  67 of the 79 come from the 24-cell neighbour check of walkable cells.
+- Inside the search:
+
+  | Part | Share (inclusive) |
+  |---|---:|
+  | Path type cache | 27 % |
+  | Neighbour check | 26 % |
+  | Floor level (block read and collision shape) | 15 % |
+  | SipHash on the per-search maps | about 9 % |
+  | Node arena | 8 % |
+- The cache cannot be bypassed. A block written without a client update leaves a stale entry,
+  and which entries survive depends on the order of the lookups.
+- Memoising raw or static types per search would skip lookups and change that order. So every
+  change below keeps each cache lookup and makes the work around it cheaper.
+
+### Candidates
+
+Method: the same as the integrated run above.
+- Fresh 6-vCPU / 16 GiB cloud VMs, one block per VM, the server pinned to 4 CPUs.
+- Order rotated between blocks; ratios taken inside a block and reported as median [min–max].
+- Blocks of four to six variants kept the VM count down.
+- A/A noise is about ±1–2 % on the mean, so a change inside it is rejected.
+
+| Change | Blocks | Mean | p95 | p99 | CPU/tick | Verdict |
+|---|---:|---|---|---|---|---|
+| FxHash for the per-search maps (node arena, mob-sized type, collision, swim and fly memos) | 6 | 0.985 [0.963–1.011] | 0.971 [0.929–1.017] | 0.961 [0.929–1.024] | 0.988 [0.967–1.011] | accepted |
+| Path type cache slots side by side, one chunk lookup per miss | 3 | 0.992 [0.988–1.041] | 0.988 [0.986–1.013] | 0.985 [0.975–1.009] | 0.991 [0.989–1.039] | rejected: noise |
+| Floor level read once per position and search, memo on each mob's evaluator | 3 | 0.993 [0.925–1.001] | 0.936 [0.924–0.969] | 0.909 [0.903–0.938] | 0.995 [0.934–1.004] | replaced: +20 MiB RSS |
+| The same memo kept in the level's node arena | 3 | 0.974 [0.945–0.990] | 0.946 [0.882–0.953] | 0.928 [0.868–0.942] | 0.987 [0.955–0.992] | accepted |
+| Open heap and closed list storage reused between searches | 3 | 1.015 [0.980–1.039] | 1.020 [0.969–1.064] | 1.028 [0.994–1.080] | 1.013 [0.984–1.037] | rejected: noise |
+
+Notes on the table:
+- The heap reuse also measured 0.992 [0.968–0.995] on the mean in three other blocks, at an
+  earlier place in the chain.
+- On top of the final build it measured 1.009 [1.003–1.017].
+- The per-evaluator floor memo kept its capacity on each of the 2,200 mobs. The arena version
+  costs no memory.
+
+### Result: FxHash and the floor memo
+
+Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0–2 of the
+2,200 mobs were missing at the end of a run, for every server.
+
+| CPUs | Variant | MSPT mean | p50 | p95 | p99 | CPU ms/tick | RSS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 2 | baseline | 34.65 | 33.30 | 43.58 | 50.25 | 43.5 | 442 MiB |
+| 2 | navigation | 32.51 | 31.55 | 38.59 | 43.24 | 41.2 | 441 MiB |
+| 2 | Paper | 40.64 | 38.18 | 58.96 | 79.87 | 70.9 | 2,390 MiB |
+| 4 | baseline | 33.35 | 31.94 | 42.47 | 48.05 | 45.5 | 443 MiB |
+| 4 | navigation | 31.79 | 30.89 | 37.79 | 41.57 | 43.4 | 443 MiB |
+| 4 | Paper | 32.28 | 30.96 | 40.08 | 48.96 | 67.7 | 2,496 MiB |
+
+| CPUs | Ratio | Mean | p95 | p99 | CPU/tick |
+|---|---|---|---|---|---|
+| 2 | navigation / Paper | 0.812 [0.773–0.827] | 0.665 [0.635–0.746] | 0.569 [0.507–0.613] | 0.590 [0.567–0.600] |
+| 2 | navigation / baseline | 0.969 [0.938–0.981] | 0.926 [0.886–0.928] | 0.878 [0.860–0.908] | 0.980 [0.947–0.989] |
+| 4 | navigation / Paper | 0.979 [0.968–0.999] | 0.941 [0.909–0.954] | 0.850 [0.814–0.897] | 0.643 [0.642–0.643] |
+| 4 | navigation / baseline | 0.953 [0.940–0.972] | 0.890 [0.888–0.906] | 0.872 [0.829–0.890] | 0.967 [0.953–0.981] |
+
+- **4 CPUs, against Paper:** Plank is now faster in all three blocks: 2.1 % on mean, 6 % on p95
+  and 15 % on p99. One block is within a tenth of a percent on the mean.
+  - The baseline in the same blocks was 3.0 % slower than Paper on mean.
+- **Against the baseline:** the two changes take 3–5 % off the mean and 7–13 % off p95 and p99
+  at both budgets. Most of the gain is in the slow ticks, where more searches run.
+- **2 CPUs, against Paper:** Plank is 19 % faster on mean and 43 % on p99.
+- **Same-host profile:** path search fell from 6.8 % to 4.5 % of the server thread. That build
+  had both changes, the two rejected ones and the per-evaluator floor memo.
+  - What remains is mostly the cache lookups themselves, which the cache's stale-entry
+    behaviour requires.

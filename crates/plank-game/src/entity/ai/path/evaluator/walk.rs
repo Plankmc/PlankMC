@@ -7,7 +7,7 @@
 //! The amphibious evaluator reuses it with `amphibious` set: water then types as
 //! `WATER_BORDER` next to a blocked cell, floats and needs no jump or fall.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
@@ -43,9 +43,9 @@ pub struct WalkNodeEvaluator {
     /// `entityDepth`: `floor(width + 1)`, set by `prepare`.
     pub entity_depth: i32,
     /// `pathTypesByPosCacheByMob`: the mob-sized type per position, for one search.
-    mob_types: HashMap<i64, PathType>,
+    mob_types: FxHashMap<i64, PathType>,
     /// `collisionCache`: whether a box collides, for one search.
-    collisions: HashMap<[u64; 6], bool>,
+    collisions: FxHashMap<[u64; 6], bool>,
     /// `reusableNeighbors`: the side nodes of the node being expanded, per direction.
     sides: [Option<NodeId>; 4],
 }
@@ -71,8 +71,8 @@ impl WalkNodeEvaluator {
             entity_width: 1,
             entity_height: 1,
             entity_depth: 1,
-            mob_types: HashMap::new(),
-            collisions: HashMap::new(),
+            mob_types: FxHashMap::default(),
+            collisions: FxHashMap::default(),
             sides: [None; 4],
         }
     }
@@ -271,17 +271,25 @@ impl WalkNodeEvaluator {
     }
 
     /// This evaluator's `getFloorLevel` (floating in water when it can float or is
-    /// amphibious).
+    /// amphibious), read once per position and search through the arena's floor memo.
     pub(crate) fn floor_level_of(
         &self,
         cx: &mut PathfindingContext<'_>,
         mob: &PathMob,
+        arena: &mut NodeArena,
         x: i32,
         y: i32,
         z: i32,
     ) -> f64 {
+        let pos = BlockPos::new(x, y, z);
+        let key = pos.pack();
+        if let Some(&floor) = arena.floors.get(&key) {
+            return floor;
+        }
         let float = self.flags.can_float || self.amphibious;
-        Self::floor_level(cx, mob, BlockPos::new(x, y, z), float)
+        let floor = Self::floor_level(cx, mob, pos, float);
+        arena.floors.insert(key, floor);
+        floor
     }
 
     /// `getCachedPathType(x, y, z)`: the mob-sized type, memoised for the search.
@@ -406,7 +414,7 @@ impl WalkNodeEvaluator {
         } else {
             0
         };
-        let height = self.floor_level_of(cx, mob, pos.x, pos.y, pos.z);
+        let height = self.floor_level_of(cx, mob, arena, pos.x, pos.y, pos.z);
         for (i, &(dx, dz)) in HORIZONTAL.iter().enumerate() {
             let node = self.find_accepted_node(
                 cx,
@@ -509,7 +517,7 @@ impl WalkNodeEvaluator {
         current: PathType,
     ) -> Option<NodeId> {
         let (x, y, z) = at;
-        let max_y_target = self.floor_level_of(cx, mob, x, y, z);
+        let max_y_target = self.floor_level_of(cx, mob, arena, x, y, z);
         if max_y_target - node_height > f64::max(DEFAULT_JUMP_HEIGHT, f64::from(mob.step_height)) {
             return None;
         }
@@ -590,11 +598,13 @@ impl WalkNodeEvaluator {
         let floor = self.floor_level_of(
             cx,
             mob,
+            arena,
             centre_x.floor() as i32,
             y + 1,
             centre_z.floor() as i32,
         );
-        let top = f64::from(mob.height) + self.floor_level_of(cx, mob, a.x, a.y, a.z) - 0.002;
+        let top =
+            f64::from(mob.height) + self.floor_level_of(cx, mob, arena, a.x, a.y, a.z) - 0.002;
         let grow = [
             centre_x - half,
             floor + 0.001,
