@@ -78,7 +78,15 @@ fn zombie_pairing_bundle() {
     let data: SetEntityData = decode(&sent[first + 2].1);
     let indices: Vec<u8> = data.items.iter().map(|i| i.index).collect();
     assert!(indices.contains(&9), "the health: {indices:?}");
-    assert!(!indices.contains(&15), "default mob flags: {indices:?}");
+    // The mob flags go only when they differ from the default: a spawned mob is left-handed
+    // with a 5 % chance (vanilla's finalizeSpawn roll), which sets one of them.
+    let default_flags = !mob.mob.no_ai && !mob.mob.left_handed && !mob.mob.aggressive;
+    assert_eq!(
+        indices.contains(&15),
+        !default_flags,
+        "mob flags (left-handed {}): {indices:?}",
+        mob.mob.left_handed
+    );
     // Spike X0: the first update repeats the data and the attributes behind a position sync.
     clear(&recorder);
     state.tick(Instant::now());
