@@ -1043,8 +1043,9 @@ fn should_burn_in_day(mob: &super::Mob) -> bool {
         super::species::Species::Zombie(data) | super::species::Species::Husk(data) => {
             data.should_burn_in_day
         }
-        super::species::Species::Skeleton(data) => data.should_burn_in_day,
-        _ => true,
+        species => species
+            .skeleton()
+            .is_none_or(|data| data.should_burn_in_day),
     }
 }
 

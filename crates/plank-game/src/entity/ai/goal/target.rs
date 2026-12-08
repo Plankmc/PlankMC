@@ -39,6 +39,8 @@ pub enum EntityClass {
     Zombie,
     /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
     Raider,
+    /// `AbstractPiglin`: the piglin and the piglin brute (a zombified piglin is a `Zombie`).
+    AbstractPiglin,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
 }
@@ -65,6 +67,7 @@ impl EntityClass {
             turtle: i32,
             wolf: i32,
             zombies: [i32; 5],
+            piglins: [i32; 2],
         }
         static IDS: std::sync::OnceLock<Ids> = std::sync::OnceLock::new();
         let ids = IDS.get_or_init(|| {
@@ -83,6 +86,7 @@ impl EntityClass {
                     "minecraft:zombified_piglin",
                 ]
                 .map(id),
+                piglins: ["minecraft:piglin", "minecraft:piglin_brute"].map(id),
             }
         });
         match self {
@@ -92,6 +96,7 @@ impl EntityClass {
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
             Self::Zombie => ids.zombies.contains(&type_id),
+            Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Exact(id) => id == type_id,
         }

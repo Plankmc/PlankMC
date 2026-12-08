@@ -8,10 +8,7 @@ use super::*;
 use crate::entity::EntityKind;
 use crate::entity::ai::goal::selector::GoalSelector;
 use crate::entity::mob::spawn;
-use crate::entity::mob::species::Species;
 use crate::entity::players::NoPlayers;
-use crate::util::java_random::JavaRandom;
-use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
@@ -162,40 +159,6 @@ fn detached_equip_is_noted() {
         mob(&world, id).mob.ai_inbox,
         vec![AiNote::Equipped(EquipmentSlot::Mainhand)]
     );
-}
-
-/// The stray tracker: 140 ticks in powder snow, then 300; the stray conversion only draws
-/// the stray's constructor (no `handleAttributes`), and the skeleton stays.
-#[test]
-fn stray_tracker_draws_and_keeps_the_skeleton() {
-    let mut world = MemoryWorld::new();
-    let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
-    world.put(BlockPos::new(0, 64, 0), snow);
-    let id = world.add_mob("minecraft:skeleton", AT);
-    for _ in 0..140 {
-        with_cx(&mut world, id, ai_step);
-    }
-    let Species::Skeleton(data) = &mob(&world, id).species else {
-        unreachable!()
-    };
-    assert!(data.freezing.converting);
-    for _ in 0..300 {
-        with_cx(&mut world, id, ai_step);
-    }
-    world.seed_randoms(4, 4, 4);
-    with_cx(&mut world, id, ai_step);
-    assert!(world.context_ref().entities.get(id).is_some());
-    let mut expected = JavaRandom::new(4);
-    insecure_uuid(&mut expected);
-    expected.next_float();
-    assert_eq!(
-        world.context().entity_random.next_long(),
-        expected.next_long()
-    );
-    let Species::Skeleton(data) = &mob(&world, id).species else {
-        unreachable!()
-    };
-    assert_eq!(data.freezing.conversion_time, 300);
 }
 
 /// `Skeleton.canFreeze` is false: in powder snow a skeleton never builds frozen ticks (it

@@ -1294,7 +1294,7 @@ pub fn on_added(world: &mut dyn BlockWorld, id: i32) {
     // `addFreshEntity` pairs the mob before it (SD's summons: Paper's pairing has no armour
     // modifiers, its first update has them).
     let mut ai = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
-        Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Skeleton(_)) => mob.ai.take(),
+        Some(EntityKind::Mob(mob)) if mob.species.skeleton().is_some() => mob.ai.take(),
         Some(EntityKind::Mob(mob)) if mob.species.zombie().is_some() => {
             let mob = &mut **mob;
             if let Some(ai) = mob.ai.as_deref_mut() {

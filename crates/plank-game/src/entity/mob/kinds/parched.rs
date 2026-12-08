@@ -1,6 +1,9 @@
-//! `minecraft:parched` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. SP implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:parched` (M11c1 SP): the desert skeleton. Its arrows carry weakness for 600 ticks, it has 16 health, shoots
+//! every 70 ticks (50 on hard) and is immune to weakness; it spawns only under the open sky.
+//!
+//! The mob is an `AbstractSkeleton`: the goals, `reassessWeaponGoal`, the bow shot and the
+//! finalize are [`super::skeleton`]'s; this file holds what the kind adds.
+
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -30,23 +33,23 @@ pub struct ParchedData {
 }
 
 impl ParchedData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part: Paper's `ShouldBurnInDay`.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.skeleton.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part: Paper's `ShouldBurnInDay`.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        out.insert("Paper.ShouldBurnInDay", self.skeleton.should_burn_in_day);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &[];
 
-/// `registerGoals` (or the brain of a brain mob).
+/// `AbstractSkeleton.registerGoals` and the constructor's `reassessWeaponGoal`.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+    super::skeleton::register_goals(ai, type_id);
 }
 
 /// The constructor's species draws from `E` after the goals.
@@ -54,15 +57,15 @@ pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `finalizeSpawn`: the generic finalize until the kind has its own.
+/// `AbstractSkeleton.finalizeSpawn` (the weapon goal is reassessed when the mob is added).
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,
     group: &mut SpawnGroupData,
     pos: Vec3,
     yaw: f32,
 ) {
-    let _ = (pos, yaw);
-    fin.generic(group);
+    let _ = (group, pos, yaw);
+    fin.skeleton();
 }
 
 /// The synched values the record decides.
@@ -70,7 +73,7 @@ pub fn sync_data(type_id: i32, data: &ParchedData, synched: &mut SynchedData) {
     let _ = (type_id, data, synched);
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// The monster rules and, but for a spawner, the open sky at `pos` (`Monster.checkSurfaceMonstersSpawnRules`).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -78,8 +81,11 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (world, type_id, reason, pos, l);
-    false
+    super::super::placement::monster_rule(world, type_id, reason, pos, l)
+        && (matches!(
+            reason,
+            crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
+        ) || crate::entity::ai::goal::movement::can_see_sky(world, pos))
 }
 
 /// `customServerAiStep`.
@@ -92,9 +98,11 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The species part of `aiStep`.
+/// The species part of `aiStep`: the living flags (the bow's draw pose).
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `tick` before the living tick: `true` when the mob left the level.
@@ -138,7 +146,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    super::skeleton::variant_sounds("parched")
 }
 
 /// `getBaseExperienceReward`.
@@ -152,9 +160,9 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     super::DEFAULT_MAX_HEAD_YAW
 }
 
-/// `performRangedAttack(target, power)`.
+/// `performRangedAttack(target, power)`: the bow shot with the variant's arrow.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
-    let _ = (cx, target, power);
+    super::skeleton::perform_ranged_attack(cx, target, power);
 }
 
 /// The species' own move control: whether it ran instead of the default one.

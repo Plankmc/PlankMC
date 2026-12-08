@@ -287,7 +287,8 @@ impl ServerState {
         } else {
             None
         };
-        if type_name == "minecraft:sheep" && name == "minecraft:shears" {
+        if matches!(type_name, "minecraft:sheep" | "minecraft:bogged") && name == "minecraft:shears"
+        {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }

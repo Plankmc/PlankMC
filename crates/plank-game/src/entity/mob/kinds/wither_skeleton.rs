@@ -1,24 +1,38 @@
-//! `minecraft:wither_skeleton` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. SP implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:wither_skeleton` (M11c1 SP): the fortress skeleton. Its goals are the skeleton's plus a target goal for
+//! piglins (priority 3, first); it carries a stone sword and no armour or enchantments, hits
+//! for 4 and adds wither for 200 ticks on a melee hit ([`after_hurt_target`]); it is immune to
+//! wither and to fire (the type), and its arrows burn for 100 seconds.
+//!
+//! The mob is an `AbstractSkeleton`: the goals, `reassessWeaponGoal`, the bow shot and the
+//! finalize are [`super::skeleton`]'s; this file holds what the kind adds.
+
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
 use super::super::sounds::MobSoundSet;
+use plank_items::components::equippable::EquipmentSlot;
+
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::SkeletonData;
+use super::super::species::Species;
 use super::super::{Mob, MobCtx};
+use crate::entity::EntityKind;
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
+use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal};
+use crate::entity::ai::path::types::PathType;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
+use crate::entity::players::PlayerChange;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::living::effects::MobEffectInstance;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
@@ -30,23 +44,32 @@ pub struct WitherSkeletonData {
 }
 
 impl WitherSkeletonData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part: Paper's `ShouldBurnInDay`.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.skeleton.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part: Paper's `ShouldBurnInDay`.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        out.insert("Paper.ShouldBurnInDay", self.skeleton.should_burn_in_day);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &[];
 
-/// `registerGoals` (or the brain of a brain mob).
+/// `WitherSkeleton.registerGoals`: the target goal for piglins (priority 3) is added before
+/// `AbstractSkeleton`'s; the constructor gives lava a malus of 8.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+    ai.targets.add(
+        3,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+            EntityClass::AbstractPiglin,
+            true,
+        )),
+    );
+    super::skeleton::register_goals(ai, type_id);
+    ai.navigation.set_malus(PathType::Lava, 8.0);
 }
 
 /// The constructor's species draws from `E` after the goals.
@@ -54,15 +77,24 @@ pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `finalizeSpawn`: the generic finalize until the kind has its own.
+/// `WitherSkeleton.finalizeSpawn`: `Mob`'s part, a stone sword (no armour, no enchantments),
+/// `AbstractSkeleton`'s pick-up roll, then an attack damage of 4 (the weapon goal is reassessed
+/// when the mob is added).
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,
     group: &mut SpawnGroupData,
     pos: Vec3,
     yaw: f32,
 ) {
-    let _ = (pos, yaw);
-    fin.generic(group);
+    let _ = (group, pos, yaw);
+    fin.mob_part();
+    fin.equip(EquipmentSlot::Mainhand, "minecraft:stone_sword");
+    let multiplier = fin.difficulty.special_multiplier();
+    fin.mob.mob.can_pick_up_loot = fin.l().next_float() < 0.55 * multiplier;
+    fin.mob
+        .living
+        .attributes
+        .set_base("minecraft:attack_damage", 4.0);
 }
 
 /// The synched values the record decides.
@@ -70,7 +102,8 @@ pub fn sync_data(type_id: i32, data: &WitherSkeletonData, synched: &mut SynchedD
     let _ = (type_id, data, synched);
 }
 
-/// The type's spawn rule: `Monster.checkMonsterSpawnRules`.
+/// The monster rules (`Monster::checkMonsterSpawnRules`; the fortress and the soul sand valley
+/// decide where it spawns, not the rule).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -91,9 +124,11 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The species part of `aiStep`.
+/// The species part of `aiStep`: the living flags (the bow's draw pose).
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `tick` before the living tick: `true` when the mob left the level.
@@ -137,7 +172,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    super::skeleton::variant_sounds("wither_skeleton")
 }
 
 /// `getBaseExperienceReward`.
@@ -151,9 +186,9 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     super::DEFAULT_MAX_HEAD_YAW
 }
 
-/// `performRangedAttack(target, power)`.
+/// `performRangedAttack(target, power)`: the bow shot with the variant's arrow.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
-    let _ = (cx, target, power);
+    super::skeleton::perform_ranged_attack(cx, target, power);
 }
 
 /// The species' own move control: whether it ran instead of the default one.
@@ -235,4 +270,37 @@ pub fn remove_when_far_away(
 ) -> Option<bool> {
     let _ = (species, named);
     None
+}
+
+/// `WitherSkeleton.doHurtTarget`'s part after a hit that went through: the target gets Wither
+/// for 200 ticks (the difficulty plays no part).
+pub fn after_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) {
+    if !matches!(cx.mob().species, Species::WitherSkeleton(_)) {
+        return;
+    }
+    let Some(wither) = plank_data::effects::mob_effect_id("minecraft:wither") else {
+        return;
+    };
+    let effect = MobEffectInstance::new(u32::from(wither), 200, 0);
+    match target {
+        EntityRef::Player(player) => {
+            let source = Some(EntityRef::Stored(cx.id));
+            cx.players.apply(
+                &mut *cx.world,
+                player,
+                PlayerChange::AddEffect { effect, source },
+            );
+        }
+        EntityRef::Stored(id) => {
+            let living = matches!(
+                cx.world.context_ref().entities.get(id).map(|e| &e.kind),
+                Some(EntityKind::Mob(_))
+            );
+            if living {
+                super::super::living::with_living(&mut *cx.world, id, |state, ctx| {
+                    crate::living::effects::add_effect(state, ctx, effect);
+                });
+            }
+        }
+    }
 }

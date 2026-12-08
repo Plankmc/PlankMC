@@ -74,7 +74,8 @@ impl Dying {
         let monster = mob.species.is_monster()
             || crate::entity::types::info(entity.base.type_id)
                 .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
-        let cube = super::kinds::slime::xp_reward(&mob.species);
+        let cube = super::kinds::slime::xp_reward(&mob.species)
+            .or_else(|| super::kinds::endermite::xp_reward(&mob.species));
         // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
         let animal = cube.is_none()
             && (mob.species.is_ageable()
