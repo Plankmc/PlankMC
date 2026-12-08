@@ -358,7 +358,7 @@ fn finalize_inner<'r>(
         Species::Zombie(_) => fin.zombie(group, pos, yaw),
         Species::Husk(_) => {
             fin.zombie(group, pos, yaw);
-            fin.husk(group, block);
+            fin.husk(group, block, pos, yaw);
         }
         Species::Skeleton(_) => fin.skeleton(),
         Species::Slime(_) => fin.slime(group),
@@ -748,8 +748,14 @@ impl Finalize<'_, '_> {
         }
     }
 
-    /// `Husk.finalizeSpawn` after the zombie's part.
-    pub(crate) fn husk(&mut self, group: &mut SpawnGroupData, block: BlockPos) {
+    /// `Husk.finalizeSpawn` after the zombie's part (at `pos` facing `yaw`).
+    pub(crate) fn husk(
+        &mut self,
+        group: &mut SpawnGroupData,
+        block: BlockPos,
+        pos: Vec3,
+        yaw: f32,
+    ) {
         let multiplier = self.difficulty.special_multiplier();
         if !is_conversion(self.reason) {
             self.mob.mob.can_pick_up_loot = self.l().next_float() < 0.55 * multiplier;
@@ -784,8 +790,67 @@ impl Finalize<'_, '_> {
             zombie_group.tried_camel_husk = true;
             if self.l().next_float() < 0.1 {
                 self.equip(EquipmentSlot::Mainhand, "minecraft:iron_spear");
+                self.camel_husk_jockey(pos, yaw);
             }
         }
+    }
+
+    /// The husk's camel husk (M11c1 MR): a camel husk at the husk, finalized with the husk's
+    /// reason and no group, carrying the husk (`startRiding(camel, force)`) and added with the
+    /// reason `JOCKEY`; then a parched at the husk facing its yaw, finalized the same way,
+    /// riding behind it and added with its passengers. A cancelled camel discards the husk
+    /// (Paper: no half of a jockey stays).
+    fn camel_husk_jockey(&mut self, pos: Vec3, yaw: f32) {
+        let (Some(camel_type), Some(parched_type)) = (
+            crate::entity::types::type_id("minecraft:camel_husk"),
+            crate::entity::types::type_id("minecraft:parched"),
+        ) else {
+            return;
+        };
+        let (difficulty, reason) = (self.difficulty, self.reason);
+        let mut camel = create(self.world, camel_type, pos);
+        finalize_inner(
+            self.world,
+            &mut camel,
+            reason,
+            &mut SpawnGroupData::default(),
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        camel.base.passenger_ids.push(self.id);
+        let camel_id = camel.base.id;
+        self.vehicle = Some(camel_id);
+        if add_mob(self.world, camel, SpawnReason::Jockey).is_none() {
+            self.vehicle = None;
+            self.discarded = true;
+            return;
+        }
+        let mut parched = create(self.world, parched_type, pos);
+        parched.base.yaw = yaw;
+        parched.base.pitch = 0.0;
+        finalize_inner(
+            self.world,
+            &mut parched,
+            reason,
+            &mut SpawnGroupData::default(),
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        let room = self
+            .world
+            .context_ref()
+            .entities
+            .get(camel_id)
+            .is_some_and(|camel| {
+                camel.base.passenger_ids.len() <= super::kinds::camel::MAX_PASSENGERS_BEFORE_ADD
+            });
+        if room && parched.base.removal.is_none() {
+            parched.base.vehicle = Some(camel_id);
+            if let Some(camel) = self.world.context().entities.get_mut(camel_id) {
+                camel.base.passenger_ids.push(parched.base.id);
+            }
+        }
+        add_mob(self.world, parched, SpawnReason::Jockey);
     }
 
     /// `AbstractSkeleton.finalizeSpawn` (the weapon goal is reassessed when the skeleton is

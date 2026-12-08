@@ -249,7 +249,15 @@ impl Species {
                 | Self::ZombieVillager(_)
                 | Self::ZombifiedPiglin(_)
                 | Self::Giant(_)
+                // M11c1 MR.
+                | Self::CamelHusk(_)
         )
+    }
+
+    /// `AgeableMob.canBeABaby`: false for the camel husk and the zombie nautilus (no `Age`
+    /// keys, never a baby).
+    pub const fn can_be_a_baby(&self) -> bool {
+        !matches!(self, Self::CamelHusk(_) | Self::ZombieNautilus(_))
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with

@@ -499,11 +499,207 @@ impl Navigator for RecordingNavigator {
     }
 }
 
-/// The vehicle the mob in `cx` controls (M11c1 design 3.4): its navigation, move control and
-/// path malus stand in for the rider's. `None` until MR redirects them.
+/// The vehicle the mob in `cx` controls (M11c1 design 3.4, `getControlledVehicle() instanceof
+/// Mob`): its navigation and move control stand in for the rider's (see [`with_cx`]).
 pub fn controlled_vehicle(cx: &AiCx<'_, '_>) -> Option<i32> {
-    let _ = cx;
-    None
+    controlled_vehicle_of(cx.mob.world.as_dyn(), cx.mob.id)
+}
+
+/// [`controlled_vehicle`] of the stored mob `id`: the mob vehicle it rides when it is that
+/// vehicle's controlling passenger ([`crate::entity::mount::controlling_passenger`]).
+pub fn controlled_vehicle_of(world: &dyn crate::world::BlockWorld, id: i32) -> Option<i32> {
+    let vehicle = world.context_ref().entities.get(id)?.base.vehicle?;
+    (crate::entity::mount::controlling_passenger(world, vehicle) == Some(id)).then_some(vehicle)
+}
+
+/// Runs `f` with the context of goals and behaviors for `mob` and its AI `parts` (design 4.7).
+///
+/// When the mob controls a vehicle whose AI sits in its record, the vehicle's AI is lent for
+/// the call: `getNavigation` and `getMoveControl` answer the vehicle's (the navigation through
+/// a [`VehicleNavigator`], which plans from the vehicle and keeps the rider's own path malus
+/// unless the vehicle passes its own on, `shouldPassengersInheritMalus`); the look and jump
+/// controls and the sensing stay the rider's. The vehicle's AI goes back right after, with the
+/// notes written to it meanwhile ([`crate::entity::mob::tick::give_back_ai`]). Never two
+/// `&mut` mob records at once: the lent AI is out of the vehicle's record. A block update
+/// while it is out does not reach the vehicle's path (the rider's own step is short).
+pub fn with_cx<R>(
+    parts: &mut AiParts<'_>,
+    mob: &mut MobCtx<'_>,
+    f: impl FnOnce(&mut AiCx<'_, '_>) -> R,
+) -> R {
+    let lent =
+        controlled_vehicle_of(mob.world.as_dyn(), mob.id).and_then(|vehicle| {
+            match &mut mob.world.context().entities.get_mut(vehicle)?.kind {
+                crate::entity::EntityKind::Mob(ridden) => {
+                    let inherit = passengers_inherit_malus(&ridden.species);
+                    ridden.ai.take().map(|ai| (vehicle, inherit, ai))
+                }
+                _ => None,
+            }
+        });
+    let Some((vehicle, inherit, mut lent_ai)) = lent else {
+        let mut cx = parts.cx(mob);
+        return f(&mut cx);
+    };
+    let result = {
+        let lent_ai = &mut *lent_ai;
+        let mut nav = VehicleNavigator {
+            vehicle,
+            nav: &mut lent_ai.navigation,
+            rider_malus: (!inherit).then_some(parts.navigation.maluses()),
+        };
+        let mut cx = AiCx {
+            mob: &mut *mob,
+            nav: &mut nav,
+            moves: &mut lent_ai.moves,
+            look: &mut *parts.look,
+            jump: &mut *parts.jump,
+            sensing: &mut *parts.sensing,
+        };
+        f(&mut cx)
+    };
+    crate::entity::mob::tick::give_back_ai(&mut *mob.world, &mut *mob.players, vehicle, lent_ai);
+    result
+}
+
+/// `shouldPassengersInheritMalus`: only the strider passes its path malus on to its rider.
+fn passengers_inherit_malus(species: &crate::entity::mob::species::Species) -> bool {
+    matches!(species, crate::entity::mob::species::Species::Strider(_))
+}
+
+/// A controlled vehicle's navigation seen from its rider ([`with_cx`]): every request plans
+/// and moves for the vehicle (the mob context is turned to the vehicle for the call), and
+/// [`Navigator::malus`] answers the rider's own malus unless the vehicle passes its own on.
+pub struct VehicleNavigator<'a> {
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// The vehicle's navigation.
+    pub nav: &'a mut PathNavigation,
+    /// The rider's own malus; `None` when the vehicle's stands in for it.
+    pub rider_malus: Option<&'a path::types::Malus>,
+}
+
+impl VehicleNavigator<'_> {
+    /// Runs `f` with `mob` turned to the vehicle.
+    fn as_vehicle<R>(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        f: impl FnOnce(&mut PathNavigation, &mut MobCtx<'_>) -> R,
+    ) -> R {
+        let rider = mob.id;
+        mob.id = self.vehicle;
+        let result = f(self.nav, mob);
+        mob.id = rider;
+        result
+    }
+}
+
+impl Navigator for VehicleNavigator<'_> {
+    fn move_to_pos(&mut self, mob: &mut MobCtx<'_>, x: f64, y: f64, z: f64, speed: f64) -> bool {
+        self.as_vehicle(mob, |nav, mob| nav.move_to_pos(mob, x, y, z, speed))
+    }
+
+    fn move_to_entity(&mut self, mob: &mut MobCtx<'_>, target: EntityRef, speed: f64) -> bool {
+        self.as_vehicle(mob, |nav, mob| nav.move_to_entity(mob, target, speed))
+    }
+
+    fn move_to_entity_reach(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        target: EntityRef,
+        reach: i32,
+        speed: f64,
+    ) -> bool {
+        self.as_vehicle(mob, |nav, mob| {
+            nav.move_to_entity_reach(mob, target, reach, speed)
+        })
+    }
+
+    fn create_path_to_pos(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        pos: BlockPos,
+        reach: i32,
+    ) -> Option<Path> {
+        self.as_vehicle(mob, |nav, mob| nav.create_path_to_pos(mob, pos, reach))
+    }
+
+    fn create_path_to_entity(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        target: EntityRef,
+        reach: i32,
+    ) -> Option<Path> {
+        self.as_vehicle(mob, |nav, mob| {
+            nav.create_path_to_entity(mob, target, reach)
+        })
+    }
+
+    fn move_to_path(&mut self, mob: &mut MobCtx<'_>, path: Option<Path>, speed: f64) -> bool {
+        self.as_vehicle(mob, |nav, mob| nav.move_to_path(mob, path, speed))
+    }
+
+    fn is_done(&self) -> bool {
+        Navigator::is_done(&*self.nav)
+    }
+
+    fn is_stuck(&self) -> bool {
+        Navigator::is_stuck(&*self.nav)
+    }
+
+    fn stop(&mut self) {
+        Navigator::stop(self.nav);
+    }
+
+    fn path(&self) -> Option<&Path> {
+        Navigator::path(&*self.nav)
+    }
+
+    fn target_pos(&self) -> Option<BlockPos> {
+        Navigator::target_pos(&*self.nav)
+    }
+
+    fn set_speed_modifier(&mut self, speed: f64) {
+        Navigator::set_speed_modifier(self.nav, speed);
+    }
+
+    fn set_can_float(&mut self, value: bool) {
+        Navigator::set_can_float(self.nav, value);
+    }
+
+    fn can_float(&self) -> bool {
+        Navigator::can_float(&*self.nav)
+    }
+
+    fn set_can_open_doors(&mut self, value: bool) {
+        Navigator::set_can_open_doors(self.nav, value);
+    }
+
+    fn set_avoid_sun(&mut self, value: bool) {
+        Navigator::set_avoid_sun(self.nav, value);
+    }
+
+    fn is_ground(&self) -> bool {
+        Navigator::is_ground(&*self.nav)
+    }
+
+    /// The vehicle's navigation kind decides; the answer does not depend on the mob.
+    fn is_stable_destination(&self, mob: &MobCtx<'_>, pos: BlockPos) -> bool {
+        Navigator::is_stable_destination(&*self.nav, mob, pos)
+    }
+
+    /// Only a move control asks, and a vehicle's move control ticks in the vehicle's own step
+    /// with its own navigation; this answers for the mob given.
+    fn walkable_at(&mut self, mob: &MobCtx<'_>, x: i32, y: i32, z: i32) -> bool {
+        Navigator::walkable_at(self.nav, mob, x, y, z)
+    }
+
+    fn malus(&self, path_type: PathType) -> f32 {
+        match self.rider_malus {
+            Some(malus) => malus.get(path_type),
+            None => Navigator::malus(&*self.nav, path_type),
+        }
+    }
 }
 
 /// A mob with its own AI parts for goal, control and behavior tests (GS; any AI package may

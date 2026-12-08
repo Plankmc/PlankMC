@@ -35,6 +35,7 @@ pub mod zombie;
 // M11c1 SK: the new kinds and the illager bases.
 pub mod blaze;
 pub mod bogged;
+pub mod camel;
 pub mod camel_husk;
 pub mod drowned;
 pub mod elder_guardian;
@@ -521,6 +522,8 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
     Which::of(&mob.species).is_animal()
         && breeding::can_fall_in_love(mob)
         && hoglin::allows_love(mob)
+        // M11c1 MR: the camel husk never falls in love.
+        && !matches!(mob.species, Species::CamelHusk(_))
 }
 
 /// `getMaxHeadYRot`: 75, the armadillo's own.

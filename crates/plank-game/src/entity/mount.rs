@@ -25,9 +25,11 @@
 //!   ride `0.7` lower, a baby zombie or husk `0.1875`). A chicken also turns its rider's body
 //!   to its own.
 //!
-//! Known difference: a mob rider does not steer its vehicle (vanilla's `getNavigation` and
-//! `getMoveControl` of a controlled vehicle); the vehicle's own move, jump and look goals are
-//! disabled while a mob controls it (`updateControlFlags`).
+//! * Mob-controlled vehicles (M11c1 MR): [`controlling_passenger`] is the vehicle's
+//!   `getControllingPassenger` for mob riders; the rider then steers it through
+//!   [`crate::entity::ai::with_cx`] (its goals and brain use the vehicle's navigation and move
+//!   control), and the vehicle's own move, jump and look goals are disabled
+//!   (`updateControlFlags`). Players never control a vehicle here (M11d).
 
 use plank_types::Vec3;
 
@@ -56,7 +58,7 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         }
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
-    if !ridden.base.passenger_ids.is_empty() {
+    if !can_add_passenger(ridden) {
         return false;
     }
     if rider.base.vehicle.is_some() {
@@ -222,7 +224,14 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
         .iter()
         .position(|id| *id == passenger)
         .unwrap_or(0);
-    let attach = rotate_y(passenger_attachment(ridden, index), ridden.base.yaw);
+    let animal = matches!(&rider.kind, EntityKind::Mob(mob)
+        if mob.species.is_ageable() && !matches!(mob.species, super::mob::species::Species::Slime(_)));
+    let count = ridden.base.passenger_ids.len();
+    let game_time = world.game_time();
+    let point =
+        super::mob::kinds::camel::passenger_attachment(ridden, index, count, animal, game_time)
+            .unwrap_or_else(|| passenger_attachment(ridden, index));
+    let attach = rotate_y(point, ridden.base.yaw);
     let offset = vehicle_attachment(rider);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x - offset.x,
@@ -262,6 +271,17 @@ fn is_baby(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Mob(mob) if mob.is_baby())
 }
 
+/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR).
+fn can_add_passenger(vehicle: &Entity) -> bool {
+    let camel = matches!(&vehicle.kind, EntityKind::Mob(mob)
+        if super::mob::kinds::camel::state(mob).is_some());
+    if camel {
+        vehicle.base.passenger_ids.len() <= super::mob::kinds::camel::MAX_PASSENGERS_BEFORE_ADD
+    } else {
+        vehicle.base.passenger_ids.is_empty()
+    }
+}
+
 /// The vehicle's `PASSENGER` attachment point `index` (clamped: one point each here), before
 /// the yaw rotation.
 fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
@@ -289,6 +309,7 @@ fn vehicle_attachment(passenger: &Entity) -> Vec3 {
             "minecraft:zombie"
             | "minecraft:husk"
             | "minecraft:skeleton"
+            | "minecraft:parched"
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
             | "minecraft:zombified_piglin",
@@ -315,23 +336,28 @@ fn rotate_y(point: Vec3, yaw: f32) -> Vec3 {
 }
 
 /// `getControllingPassenger() instanceof Mob` of a mob record: its first passenger is a mob
-/// and it is not `NoAI` (`updateControlFlags` then turns off its move, jump and look goals).
+/// that can control a vehicle (`canControlVehicle`: not `#non_controlling_rider`, the slimes and
+/// cubes), and the vehicle is not `NoAI` (`updateControlFlags` then turns off its move, jump and
+/// look goals). A `NoAI` rider still controls; it only runs no AI of its own.
 pub fn controlled_by_mob(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
     let EntityKind::Mob(mob) = &vehicle.kind else {
         return false;
     };
     !mob.mob.no_ai
         && vehicle.base.passenger_ids.first().is_some_and(|id| {
-            matches!(
-                world.context_ref().entities.get(*id).map(|e| &e.kind),
-                Some(EntityKind::Mob(_))
-            )
+            world.context_ref().entities.get(*id).is_some_and(|rider| {
+                matches!(rider.kind, EntityKind::Mob(_))
+                    && !super::mob::tick::type_tagged(
+                        rider.base.type_id,
+                        "minecraft:non_controlling_rider",
+                    )
+            })
         })
 }
 
 /// `getControllingPassenger()` of the stored `vehicle` when a mob controls it (M11c1 design
-/// 3.4, MR): its first passenger, a mob, while the vehicle is not `NoAI`. The kinds' own
-/// `canControlVehicle` and the player controllers (striders, nautiluses) are MR's and M11d's.
+/// 3.4, MR): its first passenger, a mob able to control, while the vehicle is not `NoAI`. The
+/// player controllers (saddled striders, pigs, nautiluses, camels) are M11d's.
 pub fn controlling_passenger(world: &dyn BlockWorld, vehicle: i32) -> Option<i32> {
     let entity = world.context_ref().entities.get(vehicle)?;
     if !controlled_by_mob(world, entity) {

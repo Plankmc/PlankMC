@@ -301,8 +301,8 @@ fn the_jockey_rolls_keep_their_draw_count() {
 
 #[test]
 fn a_natural_husk_still_draws_its_camel_husk_roll_and_spawns_no_camel() {
-    // Design §7: the camel husk stays M11c; its `< 0.1` roll is still drawn for a natural
-    // husk with room, and nothing else is created.
+    // The `< 0.1` roll is drawn for a natural husk with room; this seed misses it, so nothing
+    // else is created (M11c1 MR spawns the camel husk on a hit: `camel_husk_tests`).
     let husk_type = crate::entity::types::type_id("minecraft:husk").unwrap();
     let draws_after = |reason: SpawnReason| {
         let mut world = world();
@@ -320,4 +320,141 @@ fn a_natural_husk_still_draws_its_camel_husk_roll_and_spawns_no_camel() {
     let mut command = draws_after(SpawnReason::Command);
     command.next_float();
     assert_eq!(natural.next_long(), command.next_long());
+}
+
+// =============================================================================================
+// Mob-controlled vehicles (M11c1 MR)
+// =============================================================================================
+
+fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("a mob"),
+    }
+}
+
+/// Runs `f` in the AI context of the stored mob `id` (its AI taken out and put back).
+fn with_rider_cx<R>(
+    world: &mut MemoryWorld,
+    id: i32,
+    f: impl FnOnce(&mut crate::entity::ai::AiCx<'_, '_>) -> R,
+) -> R {
+    let mut ai = mob_mut(world, id).ai.take().expect("an AI");
+    let result = {
+        let (_, _, _, mut parts) = ai.split();
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = crate::entity::mob::MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        crate::entity::ai::with_cx(&mut parts, &mut cx, f)
+    };
+    mob_mut(world, id).ai = Some(ai);
+    result
+}
+
+#[test]
+fn a_mob_rider_controls_its_vehicle_unless_it_cannot_or_the_vehicle_has_no_ai() {
+    let mut world = world();
+    let spider = world.add_mob("minecraft:spider", AT);
+    let skeleton = world.add_mob("minecraft:skeleton", AT);
+    assert_eq!(super::controlling_passenger(&world, spider), None);
+    assert!(mount(&mut world, skeleton, spider));
+    assert_eq!(super::controlling_passenger(&world, spider), Some(skeleton));
+    assert_eq!(
+        crate::entity::ai::controlled_vehicle_of(&world, skeleton),
+        Some(spider)
+    );
+    assert_eq!(
+        crate::entity::ai::controlled_vehicle_of(&world, spider),
+        None
+    );
+    // A `NoAI` rider still controls; a `NoAI` vehicle has no controller.
+    mob_mut(&mut world, skeleton).mob.no_ai = true;
+    assert_eq!(super::controlling_passenger(&world, spider), Some(skeleton));
+    mob_mut(&mut world, spider).mob.no_ai = true;
+    assert_eq!(super::controlling_passenger(&world, spider), None);
+    assert_eq!(
+        crate::entity::ai::controlled_vehicle_of(&world, skeleton),
+        None
+    );
+    // `#non_controlling_rider`: a slime never controls.
+    let mut world = self::world();
+    let spider = world.add_mob("minecraft:spider", AT);
+    let slime = world.add_mob("minecraft:slime", AT);
+    assert!(mount(&mut world, slime, spider));
+    assert_eq!(super::controlling_passenger(&world, spider), None);
+    assert!(!super::controlled_by_mob(&world, entity(&world, spider)));
+}
+
+#[test]
+fn a_rider_steers_with_its_vehicles_navigation_and_move_control() {
+    let mut world = world();
+    let spider = world.add_mob("minecraft:spider", AT);
+    let skeleton = world.add_mob("minecraft:skeleton", AT);
+    assert!(mount(&mut world, skeleton, spider));
+    world.step(5);
+    mob_mut(&mut world, skeleton)
+        .ai
+        .as_mut()
+        .unwrap()
+        .navigation
+        .set_malus(crate::entity::ai::path::types::PathType::Water, 3.0);
+    let (moved, rider_malus) = with_rider_cx(&mut world, skeleton, |cx| {
+        assert_eq!(crate::entity::ai::controlled_vehicle(cx), Some(spider));
+        let moved = cx.nav.move_to_pos(cx.mob, 13.5, 64.0, 8.5, 1.0);
+        cx.moves.strafe(0.5, 0.0);
+        assert_eq!(cx.mob.id, skeleton, "the context stays the rider's");
+        (
+            moved,
+            cx.nav
+                .malus(crate::entity::ai::path::types::PathType::Water),
+        )
+    });
+    assert!(moved, "a path for the spider");
+    assert_eq!(rider_malus, 3.0, "the rider keeps its own malus");
+    let spider_ai = mob_mut(&mut world, spider).ai.as_ref().expect("given back");
+    assert!(
+        crate::entity::ai::Navigator::path(&spider_ai.navigation).is_some(),
+        "the spider's path"
+    );
+    assert_eq!(
+        spider_ai.moves.operation,
+        crate::entity::ai::control::MoveOperation::Strafe
+    );
+    let skeleton_ai = mob_mut(&mut world, skeleton).ai.as_ref().unwrap();
+    assert!(crate::entity::ai::Navigator::path(&skeleton_ai.navigation).is_none());
+    assert_ne!(
+        skeleton_ai.moves.operation,
+        crate::entity::ai::control::MoveOperation::Strafe
+    );
+}
+
+#[test]
+fn a_controlled_vehicle_walks_where_its_rider_sends_it() {
+    let mut world = world();
+    let spider = world.add_mob("minecraft:spider", AT);
+    let skeleton = world.add_mob("minecraft:skeleton", AT);
+    assert!(mount(&mut world, skeleton, spider));
+    world.step(5);
+    let start = entity(&world, spider).base.pos;
+    assert!(with_rider_cx(&mut world, skeleton, |cx| {
+        cx.nav.move_to_pos(cx.mob, 14.5, 64.0, start.z, 1.0)
+    }));
+    world.step(20);
+    let end = entity(&world, spider).base.pos;
+    assert!(
+        end.x > start.x + 1.0,
+        "the spider walked: {start:?} -> {end:?}"
+    );
+    assert!(carries(&world, spider, skeleton));
+    // Its own move goals are off while the skeleton controls it.
+    let flags_off = mob_mut(&mut world, spider)
+        .ai
+        .as_ref()
+        .unwrap()
+        .goals
+        .disabled;
+    assert_ne!(flags_off & crate::entity::ai::goal::MOVE, 0);
 }
