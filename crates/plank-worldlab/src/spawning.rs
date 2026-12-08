@@ -268,6 +268,55 @@ impl Category {
     }
 }
 
+/// Whether natural spawning can produce the kind (without `minecraft:`): it is named by a
+/// biome's spawn list or a structure's spawn override. Other mobs come from elsewhere (bees
+/// leave and re-enter their hives, villagers live in villages) and Paper's caps do not count
+/// them (it counts only natural and chunk-generation spawns), so the natural metrics ignore
+/// them.
+pub fn is_natural_kind(id: &str) -> bool {
+    static KINDS: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    KINDS
+        .get_or_init(|| {
+            fn collect(value: &serde_json::Value, into: &mut BTreeSet<String>) {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        if let Some(serde_json::Value::String(kind)) = map.get("type")
+                            && map.contains_key("weight")
+                        {
+                            into.insert(kind.trim_start_matches("minecraft:").to_owned());
+                        }
+                        map.values().for_each(|v| collect(v, into));
+                    }
+                    serde_json::Value::Array(items) => items.iter().for_each(|v| collect(v, into)),
+                    _ => {}
+                }
+            }
+            let mut kinds = BTreeSet::new();
+            let parse = |source: &str| serde_json::from_str::<serde_json::Value>(source).ok();
+            for (_, source) in
+                plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default()
+            {
+                if let Some(json) = parse(source) {
+                    let lists = json
+                        .get("attributes")
+                        .and_then(|a| a.get("minecraft:gameplay/natural_mob_spawns"));
+                    if let Some(lists) = lists {
+                        collect(lists, &mut kinds);
+                    }
+                }
+            }
+            for (_, source) in plank_data::worldgen::STRUCTURES {
+                if let Some(overrides) =
+                    parse(source).and_then(|j| j.get("spawn_overrides").cloned())
+                {
+                    collect(&overrides, &mut kinds);
+                }
+            }
+            kinds
+        })
+        .contains(id)
+}
+
 /// Whether Plank simulates the kind (an entity type without `minecraft:`).
 pub fn is_simulated(id: &str) -> bool {
     SIMULATED.contains(&id)
@@ -1564,7 +1613,8 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
             snap.ents
                 .iter()
                 .filter(|e| {
-                    (Category::of(&e.id).is_some() || is_simulated(&e.id))
+                    Category::of(&e.id).is_some()
+                        && is_natural_kind(&e.id)
                         && nearest(stands, e.pos) <= RANGE
                 })
                 .collect()
@@ -1941,6 +1991,13 @@ count_floor 5
         assert_eq!(Category::of("zombie_horse"), Some(Category::Monster));
         assert_eq!(Category::of("bogged"), Some(Category::Monster));
         assert_eq!(Category::of("item"), None);
+        // Natural spawning makes these, not bees (hives) or iron golems.
+        for kind in [
+            "zombie", "squid", "nautilus", "bogged", "bat", "cod", "guardian",
+        ] {
+            assert!(is_natural_kind(kind), "{kind}");
+        }
+        assert!(!is_natural_kind("bee") && !is_natural_kind("iron_golem"));
         assert!(is_simulated("pig") && !is_simulated("pillager"));
         for kind in SIMULATED {
             assert!(Category::of(kind).is_some(), "{kind}");
