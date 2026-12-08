@@ -288,7 +288,7 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     ] {
         assert!(names.contains(&expected), "{expected}");
     }
-    assert_eq!(goals.len(), 45);
+    assert_eq!(goals.len(), 46);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
         // IS, NF: the vex's, the spellcasters', the blaze's, ghast's and strider's goals are
