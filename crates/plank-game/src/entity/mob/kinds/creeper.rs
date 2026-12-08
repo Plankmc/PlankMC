@@ -558,3 +558,17 @@ impl SwellGoal {
 
 #[cfg(test)]
 mod tests;
+
+/// `Creeper.thunderHit` (M11c1 SK seam; LT implements the charge): the base
+/// `Entity.thunderHit` until then.
+pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::ThunderOutcome {
+    let _ = (cx, bolt);
+    crate::entity::lightning::ThunderOutcome::Base
+}
+
+/// `Creeper.killedEntity` with the creeper as the killer (M11c1 SK seam; LT implements the
+/// charged creeper's head drop): whether the victim's death drops go on.
+pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) -> bool {
+    let _ = (cx, victim, source);
+    true
+}

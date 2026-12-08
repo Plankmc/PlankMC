@@ -157,3 +157,10 @@ pub fn sync_variants(type_id: i32, pig: &PigData, data: &mut SynchedData) {
 
 #[cfg(test)]
 mod tests;
+
+/// `Pig.thunderHit` (M11c1 SK seam; LT implements the zombified piglin conversion): the base
+/// `Entity.thunderHit` until then.
+pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::ThunderOutcome {
+    let _ = (cx, bolt);
+    crate::entity::lightning::ThunderOutcome::Base
+}

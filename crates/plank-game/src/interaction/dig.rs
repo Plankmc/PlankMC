@@ -577,6 +577,10 @@ fn player_will_destroy(
     world
         .behaviour()
         .player_will_destroy(world, state, pos, digger.entity_id);
+    // M11c1 (design 3.9): `Block.playerWillDestroy` angers the piglins guarding the block.
+    if crate::entity::mob::kinds::piglin::is_guarded(state) {
+        crate::entity::mob::kinds::piglin::anger_nearby_piglins(world, digger.entity_id, false);
+    }
     if fire::place::spawns_destroy_particles(state) {
         world.context().events.push(WorldEvent::LevelEvent {
             event: LEVEL_EVENT_DESTROY_BLOCK,

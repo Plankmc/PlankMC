@@ -82,6 +82,8 @@ pub(super) fn release(
                 power: power * 3.0,
                 uncertainty: 1.0,
                 crit: power >= 1.0,
+                target: None,
+                source: SoundSource::Players,
             },
             &mut random,
         );
@@ -152,6 +154,10 @@ pub(super) struct Shot {
     pub uncertainty: f32,
     /// The arrows crit.
     pub crit: bool,
+    /// A mob's target (`targetOverride`): the point a third of its height up (M11c1 SK).
+    pub target: Option<Vec3>,
+    /// The shooter's sound source (PLAYERS for a player, HOSTILE for a monster).
+    pub source: SoundSource,
 }
 
 /// `ProjectileWeaponItem.shoot(level, shooter, hand, weapon, projectiles, power,
@@ -269,6 +275,8 @@ pub(crate) fn new_arrow(
     arrow.item = item;
     arrow.pickup = if intangible {
         Pickup::CreativeOnly
+    } else if archer.mob {
+        Pickup::Disallowed
     } else {
         Pickup::Allowed
     };
@@ -312,7 +320,15 @@ fn launch(
             shot.uncertainty,
         ),
         WeaponKind::Crossbow => {
-            let direction = crossbow_direction(archer.pitch, archer.yaw, angle);
+            let direction = match shot.target {
+                Some(target) => {
+                    let (xd, zd) = (target.x - archer.feet.x, target.z - archer.feet.z);
+                    let distance = xd.hypot(zd);
+                    let yd = target.y - entity.base.pos.y + distance * f64::from(0.2_f32);
+                    mob_shot_vector(Vec3::new(xd, yd, zd), archer.pitch, archer.yaw, angle)
+                }
+                None => crossbow_direction(archer.pitch, archer.yaw, angle),
+            };
             projectile_shoot::shoot(
                 &mut entity.base,
                 &mut world.context().entity_random,
@@ -324,7 +340,7 @@ fn launch(
             sound_at(
                 world,
                 CROSSBOW_SHOOT_SOUND,
-                SoundSource::Players,
+                shot.source,
                 archer.feet,
                 1.0,
                 pitch,
@@ -395,4 +411,88 @@ pub(super) fn crossbow_direction(pitch: f32, yaw: f32, angle: f32) -> Vec3 {
         (2.0 * (yz + xw) * k).mul_add(y, (zz - xx - yy + ww) * k * z),
     );
     Vec3::new(f64::from(rx), f64::from(ry), f64::from(rz))
+}
+
+/// `CrossbowItem.getProjectileShotVector(body, toTarget, angle)` (a mob's aimed shot): the
+/// direction to the target normalised in floats, turned by `angle` degrees around the axis
+/// that is the direction turned a quarter around its right vector (the body's up vector when
+/// the target is straight above or below).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "JOML's Vector3f works in floats"
+)]
+pub(crate) fn mob_shot_vector(to_target: Vec3, pitch: f32, yaw: f32, angle: f32) -> Vec3 {
+    let (x, y, z) = (to_target.x as f32, to_target.y as f32, to_target.z as f32);
+    let scale = 1.0 / (x * x + y * y + z * z).sqrt();
+    let view = [x * scale, y * scale, z * scale];
+    // `view × (0, 1, 0)`.
+    let mut right = [-view[2], 0.0, view[0]];
+    if right[0] * right[0] + right[1] * right[1] + right[2] * right[2] <= 1.0e-7 {
+        let up = view_vector(pitch - 90.0, yaw);
+        let up = [up.x as f32, up.y as f32, up.z as f32];
+        right = [
+            view[1] * up[2] - view[2] * up[1],
+            view[2] * up[0] - view[0] * up[2],
+            view[0] * up[1] - view[1] * up[0],
+        ];
+    }
+    let axis = rotate_axis(view, std::f32::consts::FRAC_PI_2, right);
+    let turned = rotate_axis(view, angle * (std::f64::consts::PI / 180.0) as f32, axis);
+    Vec3::new(
+        f64::from(turned[0]),
+        f64::from(turned[1]),
+        f64::from(turned[2]),
+    )
+}
+
+/// JOML's `Vector3f.rotateAxis(angle, ax, ay, az)`: the unit axis cases turn around one
+/// axis, the general case through the quaternion of the half angle (`cosFromSin`'s sign rule).
+fn rotate_axis(v: [f32; 3], angle: f32, axis: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = v;
+    let [ax, ay, az] = axis;
+    let one = |a: f32| a.abs().to_bits() == 1.0_f32.to_bits();
+    let sin_cos = |a: f32| {
+        let sin = a.sin();
+        (sin, cos_from_sin(sin, a))
+    };
+    if ay == 0.0 && az == 0.0 && one(ax) {
+        let (sin, cos) = sin_cos(ax * angle);
+        return [x, y * cos - z * sin, y * sin + z * cos];
+    }
+    if ax == 0.0 && az == 0.0 && one(ay) {
+        let (sin, cos) = sin_cos(ay * angle);
+        return [cos * x + sin * z, y, -sin * x + cos * z];
+    }
+    if ax == 0.0 && ay == 0.0 && one(az) {
+        let (sin, cos) = sin_cos(az * angle);
+        return [x * cos - y * sin, x * sin + y * cos, z];
+    }
+    let half = angle * 0.5;
+    let sin = half.sin();
+    let (qx, qy, qz) = (ax * sin, ay * sin, az * sin);
+    let qw = cos_from_sin(sin, half);
+    let (w2, x2, y2, z2) = (qw * qw, qx * qx, qy * qy, qz * qz);
+    let (zw, xy, xz, yw, yz, xw) = (qz * qw, qx * qy, qx * qz, qy * qw, qy * qz, qx * qw);
+    [
+        (w2 + x2 - z2 - y2) * x + (-zw + xy - zw + xy) * y + (yw + xz + xz + yw) * z,
+        (xy + zw + zw + xy) * x + (y2 - z2 + w2 - x2) * y + (yz + yz - xw - xw) * z,
+        (xz - yw + xz - yw) * x + (yz + yz + xw + xw) * y + (z2 - y2 - x2 + w2) * z,
+    ]
+}
+
+/// JOML's `Math.cosFromSin(sin, angle)`: `√(1 − sin²)` with the cosine's sign at `angle`.
+fn cos_from_sin(sin: f32, angle: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let cos = (1.0 - sin * sin).sqrt();
+    let a = angle + FRAC_PI_2;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "JOML's (int) cast of the turn count"
+    )]
+    let mut b = a - ((a / TAU) as i32) as f32 * TAU;
+    if b < 0.0 {
+        b += TAU;
+    }
+    if b >= PI { -cos } else { cos }
 }

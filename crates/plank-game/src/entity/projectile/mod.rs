@@ -37,6 +37,7 @@ pub mod nbt;
 pub mod pearl;
 pub mod potion;
 pub mod shoot;
+pub mod shulker_bullet;
 pub mod throwable;
 pub mod trident;
 pub mod wind_charge;
@@ -265,6 +266,8 @@ pub enum ProjectileKind {
     WindCharge(HurtingState),
     /// `minecraft:firework_rocket`.
     FireworkRocket(FireworkState),
+    /// `minecraft:shulker_bullet` (M11c1 SK seam; GS simulates it).
+    ShulkerBullet(shulker_bullet::ShulkerBulletState),
 }
 
 /// The `minecraft:entity_type` keys of the 13 projectile kinds, in [`ProjectileKind`] order.
@@ -334,6 +337,9 @@ impl ProjectileKind {
                 attached_to: None,
                 spawning_entity: None,
             }),
+            "minecraft:shulker_bullet" => {
+                Self::ShulkerBullet(shulker_bullet::ShulkerBulletState::default())
+            }
             _ => return None,
         })
     }
@@ -672,6 +678,7 @@ enum Family {
     Fireball,
     WindCharge,
     Firework,
+    ShulkerBullet,
 }
 
 /// One projectile's tick in the entity phase (B8): dispatches on the kind to
@@ -693,6 +700,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::SmallFireball(_) | ProjectileKind::LargeFireball(_) => Family::Fireball,
             ProjectileKind::WindCharge(_) => Family::WindCharge,
             ProjectileKind::FireworkRocket(_) => Family::Firework,
+            ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
         },
         _ => return,
     };
@@ -705,6 +713,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::Fireball => hurting::tick(world, players, id),
         Family::WindCharge => wind_charge::tick(world, players, id),
         Family::Firework => firework::tick(world, players, id),
+        Family::ShulkerBullet => shulker_bullet::tick(world, players, id),
     }
 }
 

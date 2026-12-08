@@ -40,7 +40,8 @@ fn all_supported(stack: &ItemStack) -> bool {
 }
 
 /// `Player.getProjectile(weapon)` (B33): the first stack the weapon accepts in the off hand,
-/// the main hand, then the inventory in slot order; a creative player's arrow when none.
+/// the main hand, then the inventory in slot order; a creative player's arrow when none. A
+/// mob (`Monster.getProjectile`) takes a fresh arrow when its hands hold none.
 /// `None` for a stack that is no projectile weapon (bows and crossbows) or when nothing is
 /// found.
 pub fn find_ammunition(ctx: &dyn LivingCtx, weapon: &ItemStack) -> Option<AmmoSource> {
@@ -52,6 +53,10 @@ pub fn find_ammunition(ctx: &dyn LivingCtx, weapon: &ItemStack) -> Option<AmmoSo
     }
     if held_supported(weapon, ctx.equipment(EquipmentSlot::Mainhand)) {
         return Some(AmmoSource::MainHand);
+    }
+    // M11c1 SK: `Monster.getProjectile`: a mob without held ammunition shoots a fresh arrow.
+    if !ctx.is_player() {
+        return Some(AmmoSource::Creative);
     }
     if let Some(slot) = (0..INVENTORY_SIZE).find(|slot| all_supported(ctx.inventory_item(*slot))) {
         return Some(AmmoSource::Inventory(slot));

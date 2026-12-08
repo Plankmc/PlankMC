@@ -14,6 +14,13 @@
 //! `FROZEN`), the old mob's effects copied onto the new one, and the old mob's removal
 //! (discarded).
 //!
+//! **Parameters** (M11c1 SK, [`ConversionParams`], vanilla's `ConversionParams.single`): a
+//! conversion that does not keep the equipment copies no slot (the old mob keeps its items and
+//! is discarded with them); one that does not preserve `CanPickUpLoot` leaves the new mob's
+//! own. The team is not modelled. The converting kind's callback ([`convert_to_with`], the
+//! pig's golden sword, the piglins' and hoglins' nausea) runs after the conversion's own step
+//! and before the hook. The old brain's `angry_at` memory is not carried over yet (PG).
+//!
 //! **Draw-only conversions** (design D11): a target type Plank does not simulate yet (the
 //! drowned, the stray) makes the constructor's draws and the `handleAttributes` draws of a
 //! zombie kind, then spawns nothing and keeps the old mob (a known difference): the tracker
@@ -73,14 +80,55 @@ const fn spawn_reason(reason: TransformReason) -> SpawnReason {
     match reason {
         TransformReason::Drowned => SpawnReason::Drowned,
         TransformReason::Frozen => SpawnReason::Frozen,
+        TransformReason::Lightning => SpawnReason::Lightning,
+        TransformReason::PiglinZombified => SpawnReason::PiglinZombified,
         _ => SpawnReason::Default,
     }
 }
 
-/// `convertTo(type)` of the mob in `cx`: the new mob's entity id, `None` when nothing
-/// converted (the hook cancelled it, the target type is not simulated, or the mob is gone).
-/// On success the mob in `cx` has left the store.
+/// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)` (the team is not
+/// modelled).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversionParams {
+    /// `keepEquipment`: every equipment slot moves to the new mob with its drop chance.
+    pub keep_equipment: bool,
+    /// `preserveCanPickUpLoot`: the new mob takes the old one's `CanPickUpLoot`.
+    pub preserve_can_pick_up_loot: bool,
+}
+
+impl ConversionParams {
+    /// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)`.
+    pub const fn single(keep_equipment: bool, preserve_can_pick_up_loot: bool) -> Self {
+        Self {
+            keep_equipment,
+            preserve_can_pick_up_loot,
+        }
+    }
+}
+
+/// `convertTo(type, ConversionParams.single(this, true, true))` of the mob in `cx` (the
+/// conversion trackers'): see [`convert_to_with`].
 pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) -> Option<i32> {
+    convert_to_with(
+        cx,
+        to_type,
+        reason,
+        ConversionParams::single(true, true),
+        |_, _| {},
+    )
+}
+
+/// `convertTo(type, params, afterConversion)` of the mob in `cx`: the new mob's entity id,
+/// `None` when nothing converted (the hook cancelled it, the target type is not simulated, or
+/// the mob is gone). `after` gets the old mob and the new record before the hook and the add.
+/// On success the mob in `cx` has left the store.
+pub fn convert_to_with(
+    cx: &mut MobCtx<'_>,
+    to_type: i32,
+    reason: TransformReason,
+    params: ConversionParams,
+    after: impl FnOnce(&mut MobCtx<'_>, &mut Entity),
+) -> Option<i32> {
     if cx.entity().is_none_or(|e| e.base.removal.is_some()) {
         return None;
     }
@@ -96,7 +144,7 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
         }
         return None;
     }
-    copy_over(cx, &mut converted);
+    copy_over(cx, &mut converted, params);
     if is_zombie_kind(to_name) {
         spawn::handle_attributes(cx.world, &mut converted, spawn_reason(reason));
     }
@@ -112,6 +160,7 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
             except: None,
         });
     }
+    after(cx, &mut converted);
     let from = cx.id;
     let hooks = cx.hooks();
     let scope = cx.world.context_ref().hook_scope();
@@ -146,7 +195,7 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
 
 /// `ConversionType.SINGLE.convert` and `convertCommon`: what the new mob takes over from the
 /// mob in `cx` (the old mob's equipment is cleared).
-fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
+fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionParams) {
     let old = cx.base().clone();
     let base = &mut converted.base;
     base.pos = old.pos;
@@ -178,7 +227,7 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
         }
     }
     let mut equipment = Vec::new();
-    {
+    if params.keep_equipment {
         let mob = cx.mob_mut();
         for slot in SLOTS {
             let stack = mob.mob.equipment.set(slot, ItemStack::EMPTY);
@@ -202,7 +251,9 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
     mob.living.absorption = old_mob.living.absorption;
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
-    mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
+    if params.preserve_can_pick_up_loot {
+        mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
+    }
     mob.mob.left_handed = old_mob.mob.left_handed;
     mob.mob.no_ai = old_mob.mob.no_ai;
     if old_mob.mob.persistence_required {
