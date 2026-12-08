@@ -65,6 +65,12 @@ fn goals_in_insertion_order() {
     assert_eq!(
         names(&ai.goals),
         [
+            // M11c1 IP: `PatrollingMonster`'s and `Raider`'s goals come first.
+            (4, "LongDistancePatrolGoal"),
+            (1, "ObtainRaidLeaderBannerGoal"),
+            (3, "PathfindToRaidGoal"),
+            (4, "RaiderMoveThroughVillageGoal"),
+            (5, "RaiderCelebration"),
             (1, "FloatGoal"),
             (2, "RangedAttackGoal"),
             (2, "WaterAvoidingRandomStrollGoal"),

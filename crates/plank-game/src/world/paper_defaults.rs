@@ -10,7 +10,7 @@ pub const THUNDER_CHANCE: i32 = 100_000;
 pub const SKELETON_HORSE_THUNDER_SPAWN_CHANCE: f64 = 0.01;
 
 /// `entities.behavior.pillager-patrols.spawn-chance`: the chance a due patrol attempt spawns.
-pub const PATROL_SPAWN_CHANCE: f32 = 0.2;
+pub const PATROL_SPAWN_CHANCE: f64 = 0.2;
 
 /// `entities.behavior.pillager-patrols.spawn-delay.ticks`: the fixed part of the delay between
 /// patrol attempts.

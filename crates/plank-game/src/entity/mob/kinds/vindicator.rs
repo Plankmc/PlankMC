@@ -1,19 +1,38 @@
-//! `minecraft:vindicator` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. IP implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:vindicator` (M11c1 IP): an illager with an iron axe.
+//!
+//! - **Goals** (insertion order): the raider goals, float 0, avoid creakings 1, break doors 2
+//!   (only in a raid: never without one, no draw), open doors 3 (raids only), hold ground 4
+//!   (hostile radius 10), melee 5 (speed 1); targets: hurt by (ignoring raiders, alerting the
+//!   others) 1, players 2, villagers 3, iron golems 3 (all must see), then Johnny's 4; then
+//!   stroll 0.6 8, look at players within 3 (always) 9, look at mobs within 8 10.
+//! - **Johnny** (`Johnny`, saved only when set): the Johnny goal targets any attackable living
+//!   entity it can see and reach (no interval) and resets the no-action time when it starts.
+//!   Loading reads the key after the custom name, so only a later rename to "Johnny" (name
+//!   tags and anvils, not modelled yet) would set it.
+//! - **`finalizeSpawn`**: the raider part and `Mob`'s first, then doors may open, the iron axe
+//!   (no raid) and the enchantment rolls.
+//! - **`customServerAiStep`**: a ground navigation may open doors only in a raided village:
+//!   never yet.
+
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
-use super::super::sounds::MobSoundSet;
+use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::RaiderData;
 use super::super::{Mob, MobCtx};
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
-use crate::entity::ai::goal::{Flags, TARGET};
-use crate::entity::ai::{AiCx, LivingFacts, MobAi};
+use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
+use crate::entity::ai::goal::look::LookAtPlayerGoal;
+use crate::entity::ai::goal::movement::RandomStrollGoal;
+use crate::entity::ai::goal::raider::{RaiderGoal, register_raider_goals};
+use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
+use crate::entity::ai::goal::{Flags, GoalKind, MOVE, TARGET};
+use crate::entity::ai::{AiCx, LivingFacts, MobAi, Navigator};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
@@ -28,26 +47,68 @@ use crate::world::BlockWorld;
 pub struct VindicatorData {
     /// The `PatrollingMonster` and `Raider` fields.
     pub raider: RaiderData,
+    /// `isJohnny` (`Johnny`).
+    pub johnny: bool,
 }
 
 impl VindicatorData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`: the raider fields, then `Johnny`.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.raider.load(nbt);
+        self.johnny = nbt.boolean("Johnny").unwrap_or(false);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`: the raider fields, then `Johnny` when set.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        self.raider.save(out);
+        if self.johnny {
+            out.insert("Johnny", true);
+        }
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &["Johnny"];
 
 /// `registerGoals` (or the brain of a brain mob).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+    let _ = type_id;
+    register_raider_goals(ai);
+    super::pillager::register_illager_goals(ai);
+    let goals = &mut ai.goals;
+    goals.add(2, GoalKind::Vindicator(VindicatorGoal::BreakDoor));
+    goals.add(3, GoalKind::Raider(RaiderGoal::RaiderOpenDoor));
+    super::pillager::hold_ground(ai, 4);
+    ai.goals.add(
+        5,
+        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false)),
+    );
+    super::pillager::register_illager_targets(ai, true);
+    ai.targets.add(
+        4,
+        GoalKind::Vindicator(VindicatorGoal::JohnnyAttack(Some(Box::new(johnny_goal())))),
+    );
+    let goals = &mut ai.goals;
+    goals.add(8, GoalKind::RandomStroll(RandomStrollGoal::new(0.6)));
+    goals.add(
+        9,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::with(EntityClass::Player, 3.0, 1.0, false)),
+    );
+    goals.add(
+        10,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Mob, 8.0)),
+    );
+}
+
+/// `new NearestAttackableTargetGoal(mob, LivingEntity.class, 0, true, true, attackable)`.
+fn johnny_goal() -> NearestAttackableTargetGoal {
+    NearestAttackableTargetGoal::new(
+        EntityClass::Living,
+        0,
+        true,
+        true,
+        TargetSelector::Attackable,
+    )
 }
 
 /// The constructor's species draws from `E` after the goals.
@@ -62,8 +123,14 @@ pub(crate) fn finalize(
     pos: Vec3,
     yaw: f32,
 ) {
-    let _ = (pos, yaw);
-    fin.generic(group);
+    let _ = (group, pos, yaw);
+    super::illager::raider_finalize(fin, true);
+    fin.mob_part();
+    if let Some(ai) = fin.mob.ai.as_deref_mut() {
+        ai.navigation.set_can_open_doors(true);
+    }
+    fin.equip(EquipmentSlot::Mainhand, "minecraft:iron_axe");
+    fin.enchantment_rolls();
 }
 
 /// The synched values the record decides.
@@ -83,13 +150,21 @@ pub fn check_spawn_rules(
 }
 
 /// `customServerAiStep`.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the kinds' shared hook signature"
+)]
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
-    let _ = (cx, brain);
+    let _ = brain;
+    // `level.isRaided(pos)`: no raids yet.
+    if !cx.mob.mob().mob.no_ai && cx.nav.is_ground() {
+        cx.nav.set_can_open_doors(false);
+    }
 }
 
-/// The species part of `aiStep` before `LivingEntity.aiStep`.
+/// The species part of `aiStep` before `LivingEntity.aiStep`: `Raider.updateNoActionTime`.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    super::illager::raider_no_action_time(cx);
 }
 
 /// The species part of `aiStep`.
@@ -138,7 +213,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    MobSoundSet {
+        ambient: sound_id("minecraft:entity.vindicator.ambient"),
+        hurt: sound_id("minecraft:entity.vindicator.hurt"),
+        death: sound_id("minecraft:entity.vindicator.death"),
+        step: None,
+    }
 }
 
 /// `getBaseExperienceReward`.
@@ -239,25 +319,30 @@ pub fn remove_when_far_away(
     None
 }
 
-/// The vindicator's own goals (M11c1 SK stubs that never start; IP implements them).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The vindicator's own goals.
+#[derive(Debug, Clone, PartialEq)]
 pub enum VindicatorGoal {
-    /// `VindicatorBreakDoorGoal`.
+    /// `VindicatorBreakDoorGoal`: needs an active raid (never starts yet, and the raid check
+    /// comes before its `E.nextInt` draw).
     BreakDoor,
-    /// `VindicatorJohnnyAttackGoal`.
-    JohnnyAttack,
+    /// `VindicatorJohnnyAttackGoal` (`None` only in [`Self::ALL`]; registered with its goal).
+    JohnnyAttack(Option<Box<NearestAttackableTargetGoal>>),
+}
+
+/// Whether the mob in `cx` is a Johnny vindicator.
+fn is_johnny(cx: &AiCx<'_, '_>) -> bool {
+    matches!(&cx.mob.mob().species, crate::entity::mob::species::Species::Vindicator(data) if data.johnny)
 }
 
 impl VindicatorGoal {
     /// Every goal of the enum, in declaration order.
-    pub const ALL: &'static [Self] = &[Self::BreakDoor, Self::JohnnyAttack];
+    pub const ALL: &'static [Self] = &[Self::BreakDoor, Self::JohnnyAttack(None)];
 
     /// The goal's flags.
-    #[allow(clippy::match_same_arms, reason = "one arm per vanilla goal")]
     pub fn flags(&self) -> Flags {
         match self {
-            Self::BreakDoor => 0,
-            Self::JohnnyAttack => TARGET,
+            Self::BreakDoor => MOVE,
+            Self::JohnnyAttack(_) => TARGET,
         }
     }
 
@@ -265,20 +350,29 @@ impl VindicatorGoal {
     pub fn java_name(&self) -> &'static str {
         match self {
             Self::BreakDoor => "VindicatorBreakDoorGoal",
-            Self::JohnnyAttack => "VindicatorJohnnyAttackGoal",
+            Self::JohnnyAttack(_) => "VindicatorJohnnyAttackGoal",
         }
     }
 
     /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
-        false
+        match self {
+            Self::BreakDoor => false,
+            Self::JohnnyAttack(goal) => {
+                is_johnny(cx)
+                    && goal
+                        .get_or_insert_with(|| Box::new(johnny_goal()))
+                        .can_use(cx)
+            }
+        }
     }
 
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
-        false
+        match self {
+            Self::BreakDoor | Self::JohnnyAttack(None) => false,
+            Self::JohnnyAttack(Some(goal)) => goal.can_continue(cx),
+        }
     }
 
     /// `isInterruptable`.
@@ -287,19 +381,28 @@ impl VindicatorGoal {
         true
     }
 
-    /// `start`.
+    /// `start`: Johnny's resets the no-action time.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        if let Self::JohnnyAttack(Some(goal)) = self {
+            goal.start(cx);
+            if cx.mob.entity().is_some() {
+                cx.mob.mob_mut().mob.body.no_action_time = 0;
+            }
+        }
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        if let Self::JohnnyAttack(Some(goal)) = self {
+            goal.stop(cx);
+        }
     }
 
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        if let Self::JohnnyAttack(Some(goal)) = self {
+            goal.tick(cx);
+        }
     }
 
     /// `requiresUpdateEveryTick`.

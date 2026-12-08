@@ -61,7 +61,11 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let ranges = world.context_ref().despawn_ranges;
-    let can_remove_far = remove_when_far_away(&species, named);
+    // M11c1 IP: `PatrollingMonster.removeWhenFarAway(distSqr)` reads the distance.
+    let dist_sqr =
+        components.0 * components.0 + components.1 * components.1 + components.2 * components.2;
+    let can_remove_far = remove_when_far_away(&species, named)
+        && !super::kinds::illager::patrolling_stays(&species, dist_sqr);
 
     if !persistent && can_remove_far && !within_range(ranges.shape, components, ranges.hard[index])
     {

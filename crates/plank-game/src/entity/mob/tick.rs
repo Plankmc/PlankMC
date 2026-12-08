@@ -614,7 +614,8 @@ fn ai_step(
     }
     base.motion = travel::zero_small_motion(base.motion);
     travel::apply_input_decay(body);
-    let dying = mob.living.is_dead_or_dying();
+    // `isImmobile`: dead or dying, or (M11c1 IP) a ravager attacking, stunned or roaring.
+    let dying = mob.living.is_dead_or_dying() || super::kinds::ravager::is_immobile(&mob.species);
     let no_ai = mob.mob.no_ai;
     if dying {
         body.jumping = false;
@@ -803,7 +804,7 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
-fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
     // ES: the slime's own `jumpFromGround`.
     if super::kinds::slime::jump_from_ground(world, id) {
         return;

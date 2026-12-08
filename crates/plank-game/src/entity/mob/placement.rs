@@ -146,7 +146,13 @@ pub fn check_mob_rule(
         Species::Generic => false,
         // ZF: `PathfinderMob.checkSpawnRules`, a walk target value of at least 0 at the mob's
         // block: a `Monster`'s `0.5 − light`, the giant's `light − 0.5`.
-        Species::Drowned(_) | Species::ZombieVillager(_) | Species::ZombifiedPiglin(_) => {
+        // IP: the vindicator and the ravager are `Monster`s too (the pillager's walk target
+        // value is always 0).
+        Species::Drowned(_)
+        | Species::ZombieVillager(_)
+        | Species::ZombifiedPiglin(_)
+        | Species::Vindicator(_)
+        | Species::Ravager(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
         Species::Giant(_) => {
@@ -162,6 +168,10 @@ pub fn check_mob_rule(
 /// The constructed mob's collision/obstruction gate.
 pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     let aabb = mob.base.bounding_box();
+    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
     if !no_collision(world, &aabb, &CollisionContext::empty()) {
         return false;
     }
@@ -183,8 +193,12 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
         return false;
     }
     // M11c1 GS: the shulker keeps `Mob.checkSpawnObstruction`'s liquid test too.
+    // M11c1 IP: the vindicator (no restrictions) keeps it too.
     let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
-        || crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:shulker");
+        || matches!(
+            crate::entity::types::type_name(mob.base.type_id),
+            Some("minecraft:shulker" | "minecraft:vindicator")
+        );
     !(liquid_test && contains_liquid(world, &aabb))
 }
 

@@ -142,7 +142,8 @@ fn m11c1_seam_neutral_hook_outcomes() {
         // GS: the shulker turns its head 180°, has no travel and never despawns far away.
         let shulker = name == "shulker";
         assert!(
-            shulker || (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
+            // IP: the ravager's 45°.
+            shulker || name == "ravager" || (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
             "{name}"
         );
         assert!(shulker || !kinds::overrides_travel(mob), "{name}");
@@ -276,7 +277,7 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     ] {
         assert!(names.contains(&expected), "{expected}");
     }
-    assert_eq!(goals.len(), 44);
+    assert_eq!(goals.len(), 45);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
         assert!(

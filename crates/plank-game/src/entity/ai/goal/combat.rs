@@ -74,7 +74,16 @@ pub(crate) fn within_melee_range(mob: &MobCtx<'_>, target: EntityRef) -> bool {
         _ => (f64::from(2.04_f32).sqrt() - f64::from(0.6_f32), 0.0),
     };
     let own = mob.base().bounding_box();
-    let grown = |by: f64| super::target::inflate(own, by, 0.0, by);
+    // M11c1 IP: `Ravager.getAttackBoundingBox` shrinks the grown box by 0.05 sideways.
+    let shrink = if matches!(
+        record.species,
+        crate::entity::mob::species::Species::Ravager(_)
+    ) {
+        0.05
+    } else {
+        0.0
+    };
+    let grown = |by: f64| super::target::inflate(own, by - shrink, 0.0, by - shrink);
     let hit = facts.bounding_box;
     intersects(&grown(max), &hit) && (min <= 0.0 || !intersects(&grown(min), &hit))
 }
