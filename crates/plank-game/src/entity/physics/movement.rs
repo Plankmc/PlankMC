@@ -312,7 +312,8 @@ impl MoveFacts {
             living: true,
             max_up_step,
             suppresses_bounce: false,
-            no_physics: false,
+            // M11c1 IS: a vex has no physics against blocks.
+            no_physics: crate::entity::mob::kinds::vex::is_vex(&mob.species),
             falling_block: false,
             // `LivingEntity.getEntityBounciness`: the attribute (CU: sulfur cubes bounce).
             bounciness: attributes.value("minecraft:bounciness"),

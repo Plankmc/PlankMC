@@ -554,6 +554,8 @@ pub enum TargetReason {
     TargetInvalid,
     /// `TARGET_OTHER_LEVEL` (M11c1).
     TargetOtherLevel,
+    /// `OWNER_ATTACKED_TARGET` (M11c1: a vex copying its owner's target).
+    OwnerAttackedTarget,
     /// `UNKNOWN`.
     Unknown,
 }

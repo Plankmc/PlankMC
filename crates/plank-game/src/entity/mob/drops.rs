@@ -77,7 +77,8 @@ impl Dying {
         // M11c1: a cube's size, the endermite's and the hoglin's `xpReward` replace the animal reward.
         let cube = super::kinds::slime::xp_reward(&mob.species)
             .or_else(|| super::kinds::endermite::xp_reward(&mob.species))
-            .or_else(|| super::kinds::hoglin::xp_reward(mob));
+            .or_else(|| super::kinds::hoglin::xp_reward(mob))
+            .or_else(|| super::kinds::spellcaster::xp_reward(&mob.species));
         // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
         let animal = cube.is_none()
             && (mob.species.is_ageable()

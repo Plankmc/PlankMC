@@ -258,6 +258,10 @@ impl Species {
                 | Self::Guardian(_)
                 | Self::ElderGuardian(_)
                 | Self::Shulker(_)
+                // M11c1 IS.
+                | Self::Evoker(_)
+                | Self::Vex(_)
+                | Self::Illusioner(_)
         )
     }
 
@@ -492,8 +496,8 @@ impl Species {
             | Self::Pillager(PillagerData { raider })
             | Self::Vindicator(VindicatorData { raider })
             | Self::Ravager(RavagerData { raider })
-            | Self::Evoker(EvokerData { raider })
-            | Self::Illusioner(IllusionerData { raider }) => Some(raider),
+            | Self::Evoker(EvokerData { raider, .. })
+            | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
             _ => None,
         }
     }
@@ -505,8 +509,8 @@ impl Species {
             | Self::Pillager(PillagerData { raider })
             | Self::Vindicator(VindicatorData { raider })
             | Self::Ravager(RavagerData { raider })
-            | Self::Evoker(EvokerData { raider })
-            | Self::Illusioner(IllusionerData { raider }) => Some(raider),
+            | Self::Evoker(EvokerData { raider, .. })
+            | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
             _ => None,
         }
     }

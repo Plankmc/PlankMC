@@ -43,6 +43,8 @@ pub enum EntityClass {
     AbstractPiglin,
     /// `Guardian`: the guardian and the elder guardian (M11c1 GS).
     Guardian,
+    /// `Mob`: every mob but a player (M11c1 IS: the illagers' look at mobs).
+    Mob,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
 }
@@ -104,6 +106,7 @@ impl EntityClass {
                 crate::entity::types::type_name(type_id),
                 Some("minecraft:guardian" | "minecraft:elder_guardian")
             ),
+            Self::Mob => type_id != ids.player,
             Self::Exact(id) => id == type_id,
         }
     }
