@@ -69,7 +69,7 @@ fn_ref!(
     /// `StopAttackingIfTargetInvalid.StopAttackCondition`: whether to stop attacking the
     /// (alive, same-level, attackable) target.
     StopCondition,
-    fn(&mut AiCx<'_, '_>, &LivingFacts) -> bool
+    fn(&mut AiCx<'_, '_>, &mut Memories, &LivingFacts) -> bool
 );
 fn_ref!(
     /// `StopAttackingIfTargetInvalid.TargetErasedCallback`: runs before the target is erased.
@@ -269,7 +269,9 @@ impl StopAttackingIfTargetInvalid {
         let tired = self.can_grow_tired && Self::tired(cx, memories);
         let alive = facts.as_ref().is_some_and(|f| f.alive);
         let stop = match (&facts, self.stop_when) {
-            (Some(f), Some(stop_when)) if attackable && !tired && alive => (stop_when.0)(cx, f),
+            (Some(f), Some(stop_when)) if attackable && !tired && alive => {
+                (stop_when.0)(cx, memories, f)
+            }
             _ => false,
         };
         if attackable && !tired && alive && !stop {

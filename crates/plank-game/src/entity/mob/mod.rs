@@ -89,6 +89,8 @@ impl Mob {
             // ZF: every zombie kind.
             (_, Some(data)) => data.baby,
             (Species::Zoglin(data), None) => data.baby,
+            // M11c1 PG: the piglin's own flag.
+            (Species::Piglin(data), None) => data.baby,
             // M11c1 MR: `canBeABaby` is false for the camel husk and the zombie nautilus.
             (species, None) if !species.can_be_a_baby() => false,
             _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
@@ -148,7 +150,7 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Zombie(_) | Species::Drowned(_) => (0.49, 0.98, 0.775),
         Species::Husk(_) => (0.49, 0.98, 0.825),
         Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
-        Species::ZombifiedPiglin(_) => (0.49, 0.98, 0.78),
+        Species::ZombifiedPiglin(_) | Species::Piglin(_) => (0.49, 0.98, 0.78),
         Species::Cow(_) => (0.45, 0.7, 0.69),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),

@@ -448,6 +448,10 @@ fn apply(
                 ComponentValue::PotionContents(contents),
             );
         }
+        FunctionKind::EnchantRandomly {
+            options,
+            only_compatible,
+        } => enchant_randomly(&mut drop, options.as_deref(), *only_compatible, random),
         FunctionKind::SetOminousBottleAmplifier { amplifier } => {
             let value = int(amplifier, random);
             drop.patch.set(
@@ -742,4 +746,101 @@ pub fn item_matches(matcher: &ItemMatcher, stack: &ItemStack) -> bool {
                 && e.max.is_none_or(|max| *level <= max)
         })
     })
+}
+
+/// `EnchantRandomlyFunction.run`: the candidates (the options, or every enchantment) that can
+/// enchant the stack unless it is a book or compatibility is off; one of them
+/// (`Util.getRandomSafe`: `nextInt(size)`, nothing without candidates) at a level drawn from 1
+/// to its maximum (`Mth.nextInt`); a book becomes an enchanted book holding it.
+fn enchant_randomly(
+    drop: &mut Drop,
+    options: Option<&[u32]>,
+    only_compatible: bool,
+    random: &mut dyn RandomSource,
+) {
+    use plank_items::components::records::Enchantments;
+    use plank_items::registry::{Enchantments as Registry, Ref};
+    let book = drop.item.name() == "minecraft:book";
+    let check = !book && only_compatible;
+    let all: Vec<u32>;
+    let options = if let Some(options) = options {
+        options
+    } else {
+        all = crate::enchant::registry::enchantments()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        &all
+    };
+    let candidates: Vec<u32> = options
+        .iter()
+        .copied()
+        .filter(|&id| !check || supports(id, drop.item))
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let size = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
+    let index = usize::try_from(random.next_int_bounded(size)).unwrap_or(0);
+    let id = candidates[index];
+    let max = crate::enchant::registry::enchantments()
+        .get(id)
+        .map_or(1, |e| e.max_level);
+    let level = if max <= 1 {
+        1
+    } else {
+        random.next_int_bounded(max) + 1
+    };
+    let Some(enchantment) = Ref::<Registry>::from_id(id) else {
+        return;
+    };
+    let ty = if book {
+        drop.item = ItemId::from_name("minecraft:enchanted_book").unwrap_or(drop.item);
+        drop.count = 1;
+        drop.patch = ComponentPatch::default();
+        ComponentType::STORED_ENCHANTMENTS
+    } else if drop.item.name() == "minecraft:enchanted_book" {
+        ComponentType::STORED_ENCHANTMENTS
+    } else {
+        ComponentType::ENCHANTMENTS
+    };
+    let mut levels = match drop.get(ty) {
+        Some(ComponentValue::Enchantments(e)) => e.levels.clone(),
+        _ => std::collections::BTreeMap::new(),
+    };
+    let current = levels.get(&enchantment).copied().unwrap_or(0);
+    levels.insert(enchantment, current.max(level));
+    drop.patch.set(
+        ty,
+        ComponentValue::Enchantments(std::sync::Arc::new(Enchantments { levels })),
+    );
+}
+
+/// `Enchantment.canEnchant(stack)`: the item is in the enchantment's `supported_items` (a
+/// tag, an item or a list of items).
+fn supports(enchantment: u32, item: ItemId) -> bool {
+    let Some(json) = plank_data::registry::registry_data("minecraft:enchantment")
+        .and_then(|entries| entries.get(usize::try_from(enchantment).ok()?))
+        .map(|(_, json)| *json)
+    else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return false;
+    };
+    let raw = u32::from(item.raw());
+    let matches = |name: &str| match name.strip_prefix('#') {
+        Some(tag) => {
+            plank_data::tags::registry_tag("minecraft:item", tag).is_some_and(|t| t.contains(raw))
+        }
+        None => item.name() == name || format!("minecraft:{name}") == item.name(),
+    };
+    match value.get("supported_items") {
+        Some(serde_json::Value::String(name)) => matches(name),
+        Some(serde_json::Value::Array(list)) => list
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(matches),
+        _ => false,
+    }
 }

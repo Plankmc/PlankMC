@@ -50,6 +50,8 @@ struct SpeciesKind {
     jockey: bool,
     /// ES: a slime's `xpReward` (its size); a slime is an `AgeableMob` but not an `Animal`.
     cube: Option<i32>,
+    /// M11c1 PG: the piglin's `getBaseExperienceReward` (its `xpReward`, no equipment bonus).
+    fixed: Option<i32>,
 }
 
 /// The facts of the dying mob that the drops read.
@@ -77,7 +79,8 @@ impl Dying {
         // M11c1: a cube's size, the endermite's and the hoglin's `xpReward` replace the animal reward.
         let cube = super::kinds::slime::xp_reward(&mob.species)
             .or_else(|| super::kinds::endermite::xp_reward(&mob.species))
-            .or_else(|| super::kinds::hoglin::xp_reward(mob));
+            .or_else(|| super::kinds::hoglin::xp_reward(mob))
+            .or_else(|| super::kinds::piglin_brute::xp_reward(mob));
         // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
         let animal = cube.is_none()
             && (mob.species.is_ageable()
@@ -91,6 +94,7 @@ impl Dying {
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
                 cube,
+                fixed: super::kinds::piglin::xp_reward(mob),
             },
             baby: mob.is_baby(),
             equipment: mob.mob.equipment.clone(),
@@ -245,6 +249,8 @@ pub fn capture(
     world.context().entity_random = random;
     // ES: `Enderman.dropCustomDeathLoot`'s carried block, after the equipment.
     super::kinds::enderman::capture_carried_drops(world, id, &mut out.items);
+    // M11c1 PG: `Piglin.dropCustomDeathLoot`'s inventory, after the equipment.
+    super::kinds::piglin::capture_inventory_drops(world, id, &mut out.items);
     out
 }
 
@@ -279,6 +285,9 @@ pub fn base_experience_reward(cx: &mut MobCtx<'_>) -> i32 {
 
 fn base_reward(dying: &Dying, random: &mut JavaRandom) -> i32 {
     let kind = &dying.kind;
+    if let Some(fixed) = kind.fixed {
+        return fixed;
+    }
     if kind.animal {
         return if kind.jockey {
             10

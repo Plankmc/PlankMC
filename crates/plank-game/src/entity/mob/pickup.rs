@@ -69,6 +69,9 @@ fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
                 && !item_tagged(stack, "minecraft:spears")
         }
         Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
+        // M11c1 PG: the brute takes golden axes only (the piglin asks its brain, see
+        // `tick_with`).
+        Some("minecraft:piglin_brute") => stack.item().name() == "minecraft:golden_axe",
         // CU: `canHoldItem`, for an adult sulfur cube without a body item (the caller checks
         // the rest).
         Some("minecraft:sulfur_cube") => item_tagged(stack, "minecraft:sulfur_cube_swallowable"),
@@ -78,6 +81,12 @@ fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
 
 /// The pickup part of `Mob.aiStep` for the mob in `cx` (see the module documentation).
 pub fn tick(cx: &mut MobCtx<'_>) {
+    tick_with(cx, None);
+}
+
+/// [`tick`] with the mob's detached AI (M11c1 PG: a piglin's `wantsToPickUp` and
+/// `pickUpItem` read and write its brain, and stop its navigation).
+pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::MobAi>) {
     let Some(entity) = cx.entity() else {
         return;
     };
@@ -93,6 +102,7 @@ pub fn tick(cx: &mut MobCtx<'_>) {
         return;
     }
     let type_id = entity.base.type_id;
+    let piglin = matches!(mob.species, super::species::Species::Piglin(_));
     let mut aabb = entity.base.bounding_box();
     aabb[0] -= 1.0;
     aabb[2] -= 1.0;
@@ -120,13 +130,27 @@ pub fn tick(cx: &mut MobCtx<'_>) {
                     entity.base.is_alive()
                         && !item.stack().is_empty()
                         && item.pickup_delay == 0
-                        && wants_to_pick_up(type_id, item.stack())
+                        && if piglin {
+                            ai.as_deref()
+                                .and_then(|ai| ai.brain.as_deref())
+                                .is_some_and(|brain| {
+                                    super::kinds::piglin::wants_to_pick_up(
+                                        cx,
+                                        &brain.memories,
+                                        item.stack(),
+                                    )
+                                })
+                        } else {
+                            wants_to_pick_up(type_id, item.stack())
+                        }
                 }
                 _ => false,
             },
             None => false,
         };
-        if ready {
+        if ready && piglin {
+            super::kinds::piglin::pick_up_item(cx, ai.as_deref_mut(), id);
+        } else if ready {
             pick_up_item(cx, id);
         }
         if !cx.is_alive() {
@@ -148,7 +172,7 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
         }
         return;
     }
-    let taken = equip(cx, item_entity, stack.clone());
+    let taken = equip(cx, Some(item_entity), stack.clone());
     if taken.is_empty() {
         return;
     }
@@ -157,7 +181,7 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
 
 /// `take(item, amount)`: the take animation, the pickup observation, the shrink and the
 /// discard of an emptied item.
-fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack, count: i32) {
+pub(crate) fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack, count: i32) {
     let collector = cx.id;
     cx.world
         .context()
@@ -203,7 +227,7 @@ fn item_stack(cx: &MobCtx<'_>, id: i32) -> Option<ItemStack> {
 
 /// `equipItemIfPossible` of the item entity `item_entity`: whether the mob took it.
 pub fn equip_item_if_possible(cx: &mut MobCtx<'_>, item_entity: i32) -> bool {
-    item_stack(cx, item_entity).is_some_and(|stack| !equip(cx, item_entity, stack).is_empty())
+    item_stack(cx, item_entity).is_some_and(|stack| !equip(cx, Some(item_entity), stack).is_empty())
 }
 
 /// `getEquipmentSlotForItem`: the `equippable` slot when the mob may use it, else the main
@@ -261,6 +285,14 @@ fn approximate(cx: &MobCtx<'_>, stack: &ItemStack, attribute: &str, slot: Equipm
     value
 }
 
+/// `canReplaceCurrentItem(stack)` (M11c1 PG, the piglin's): against the item in the stack's
+/// slot.
+pub(crate) fn can_replace_current_item(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
+    let slot = slot_for(stack);
+    let current = cx.mob().mob.equipment.get(slot).clone();
+    can_replace(cx, stack, &current, slot)
+}
+
 /// `canReplaceEqualItem`: more enchantments, then less damage, then a custom name.
 fn replaces_equal(new: &ItemStack, current: &ItemStack) -> bool {
     let (new_count, old_count) = (
@@ -280,6 +312,10 @@ fn replaces_equal(new: &ItemStack, current: &ItemStack) -> bool {
 #[allow(clippy::float_cmp, reason = "vanilla compares the doubles exactly")]
 fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: EquipmentSlot) -> bool {
     use crate::attribute::definitions::names;
+    // M11c1 PG: the piglin's preferences (`Piglin.canReplaceCurrentItem`).
+    if let Some(answer) = super::kinds::piglin::can_replace(cx, new, current) {
+        return answer;
+    }
     if current.is_empty() {
         return true;
     }
@@ -334,9 +370,15 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     replaces_equal(new, current)
 }
 
+/// `equipItemIfPossible(level, stack)` without an item entity (M11c1 PG: the piglin's own
+/// equips): no pickup hook. What was equipped, empty when nothing was.
+pub(crate) fn equip_stack(cx: &mut MobCtx<'_>, stack: ItemStack) -> ItemStack {
+    equip(cx, None, stack)
+}
+
 /// `equipItemIfPossible(stack, item)` (see the module documentation): what was equipped,
-/// empty when nothing was.
-fn equip(cx: &mut MobCtx<'_>, item_entity: i32, mut stack: ItemStack) -> ItemStack {
+/// empty when nothing was. Without an item entity Paper asks no hook.
+fn equip(cx: &mut MobCtx<'_>, item_entity: Option<i32>, mut stack: ItemStack) -> ItemStack {
     let type_id = cx.type_id();
     let mut slot = slot_for(&stack);
     if !equippable_in(type_id, &stack, slot) {
@@ -354,19 +396,21 @@ fn equip(cx: &mut MobCtx<'_>, item_entity: i32, mut stack: ItemStack) -> ItemSta
     }
     let me = cx.id;
     let remaining = 0;
-    let event = EntityPickupItem {
-        entity: me,
-        item_entity,
-        item: ItemRef::of(&stack),
-        remaining,
-    };
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    if matches!(
-        hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
-        Decision::Cancel
-    ) {
-        return ItemStack::EMPTY;
+    if let Some(item_entity) = item_entity {
+        let event = EntityPickupItem {
+            entity: me,
+            item_entity,
+            item: ItemRef::of(&stack),
+            remaining,
+        };
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        if matches!(
+            hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
+            Decision::Cancel
+        ) {
+            return ItemStack::EMPTY;
+        }
     }
     let chance = cx.mob().mob.drop_chances.get(slot);
     if !current.is_empty() && (cx.e().next_float() - 0.1).max(0.0) < chance {
@@ -411,7 +455,7 @@ fn sound_id(holder: &plank_items::components::records::SoundHolder) -> Option<u3
 /// `spawnAtLocation(stack)` outside a death: a new item at the mob (its id, then its UUID, yaw
 /// and motion from `E`) with the default pickup delay, through Paper's `entity.drop_item`
 /// hook (a cancel adds nothing; the draws stay made).
-fn drop_at_mob(cx: &mut MobCtx<'_>, stack: ItemStack) {
+pub(crate) fn drop_at_mob(cx: &mut MobCtx<'_>, stack: ItemStack) {
     if stack.is_empty() {
         return;
     }

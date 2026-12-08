@@ -223,6 +223,11 @@ pub enum OneShotKind {
     StrollToPoi(crate::entity::mob::kinds::piglin_brute_ai::StrollToPoi),
     /// `StrollAroundPoi` (M11c1).
     StrollAroundPoi(crate::entity::mob::kinds::piglin_brute_ai::StrollAroundPoi),
+    /// `TriggerGate.triggerOneShuffled(weighted)` (M11c1 PG): the one-shots shuffled (`G`), the
+    /// first that runs ends it; it always succeeds.
+    TriggerOneShuffled(Vec<(OneShotKind, i32)>),
+    /// `BehaviorBuilder.triggerIf(body -> true)` (M11c1 PG): always runs.
+    Always,
 }
 
 impl BehaviorKind {
@@ -438,6 +443,8 @@ impl OneShotKind {
             Self::GoToTargetLocation(_) => "GoToTargetLocation",
             Self::StrollToPoi(_) => "StrollToPoi",
             Self::StrollAroundPoi(_) => "StrollAroundPoi",
+            Self::TriggerOneShuffled(_) => "TriggerGate",
+            Self::Always => "BehaviorBuilder",
         }
     }
 
@@ -481,6 +488,16 @@ impl OneShotKind {
             Self::GoToTargetLocation(b) => b.trigger(cx, memories, time),
             Self::StrollToPoi(b) => b.trigger(cx, memories, time),
             Self::StrollAroundPoi(b) => b.trigger(cx, memories, time),
+            Self::TriggerOneShuffled(entries) => {
+                shuffle(entries, cx.mob.g());
+                for (entry, _) in entries.iter_mut() {
+                    if entry.trigger(cx, memories, time) {
+                        break;
+                    }
+                }
+                true
+            }
+            Self::Always => true,
         }
     }
 }
@@ -496,6 +513,11 @@ impl OneShotKind {
             Self::CopyMemoryWithExpiry(b) => b.register(register),
             Self::BecomePassiveIfMemoryPresent(b) => b.register(register),
             Self::TriggerIf(_, inner) => inner.required_memories(register),
+            Self::TriggerOneShuffled(entries) => {
+                for (entry, _) in entries {
+                    entry.required_memories(register);
+                }
+            }
             _ => {
                 for &memory in self.static_required() {
                     register(memory);
@@ -526,7 +548,9 @@ impl OneShotKind {
             | Self::EraseMemoryIf(_)
             | Self::CopyMemoryWithExpiry(_)
             | Self::BecomePassiveIfMemoryPresent(_)
-            | Self::TriggerIf(..) => &[],
+            | Self::TriggerIf(..)
+            | Self::TriggerOneShuffled(_)
+            | Self::Always => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
             Self::Mount(_) => behaviors::ride::Mount::REQUIRED,

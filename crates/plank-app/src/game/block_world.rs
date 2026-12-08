@@ -558,6 +558,12 @@ fn player_snapshot(
                     )),
                 hands: [equipment[0].item(), equipment[1].item()],
                 head: equipment[5].item(),
+                armor: [
+                    equipment[2].item(),
+                    equipment[3].item(),
+                    equipment[4].item(),
+                    equipment[5].item(),
+                ],
                 uuid: player.uuid().as_u128(),
             }
         })

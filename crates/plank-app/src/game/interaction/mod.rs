@@ -348,6 +348,9 @@ impl ServerState {
             self.store_hand_stack(connection, hand, stack);
         } else if type_name == "minecraft:creeper" {
             self.damage_hand_item(connection, hand, before, 1);
+        } else if type_name == "minecraft:piglin" && name == "minecraft:gold_ingot" {
+            // M11c1 PG: the piglin took one ingot to admire.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
         } else if plank_game::entity::mob::kinds::is_food(mob_type, item)

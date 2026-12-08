@@ -622,7 +622,8 @@ fn ai_step(
         body.zza = 0.0;
     }
     let mut can_float = false;
-    if let Some(ai) = ai {
+    let mut ai = ai;
+    if let Some(ai) = ai.as_deref_mut() {
         if !dying && !no_ai {
             server_ai_step(world, players, id, ai);
         }
@@ -662,7 +663,8 @@ fn ai_step(
     if cx.entity().is_none() {
         return;
     }
-    super::pickup::tick(&mut cx);
+    // M11c1 PG: the piglin's pickup reads and writes its brain.
+    super::pickup::tick_with(&mut cx, ai);
     super::kinds::ai_step(&mut cx);
     if cx.entity().is_none() {
         return;

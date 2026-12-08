@@ -199,6 +199,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if let Some(cube) = record.species.cube_mut() {
         super::kinds::slime::init_move_control(cube, yaw);
     }
+    // M11c1 PG: `AbstractPiglin`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Piglin(_) | Species::PiglinBrute(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
     if matches!(record.species, Species::ElderGuardian(_)) {
         record.mob.persistence_required = true;
