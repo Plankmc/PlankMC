@@ -480,6 +480,10 @@ const STALE_LAVA_LIST: &str = "ticks.fluid";
 /// [`RANDOM_DELAY_CATEGORY`].
 const RANDOM_DELAY_LIST: &str = "ticks.block";
 
+/// The scenario kinds whose metrics a row can excuse (the row's scope, optionally followed by
+/// `:scenario`).
+const METRIC_KINDS: [&str; 2] = ["mobs", "spawning"];
+
 /// One row of the `## World lab` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownDifference {
@@ -592,6 +596,23 @@ impl KnownDifferences {
             return None;
         }
         self.row(scope, token)
+    }
+
+    /// The row that excuses one metric of a statistical comparison (`worldlab mobs` or
+    /// `worldlab spawning`): its scope is the scenario kind (`spawning`), alone or narrowed to
+    /// one scenario (`spawning:forest_day`), and its category is the metric's exact name.
+    /// A category with a `*` never matches: a row excuses one metric, not a family.
+    pub fn metric(&self, kind: &str, scenario: &str, metric: &str) -> Option<&KnownDifference> {
+        if metric.contains('*') {
+            return None;
+        }
+        self.entries.iter().find(|e| {
+            e.category == metric
+                && match e.scope.split_once(':') {
+                    Some((k, s)) => k == kind && s.trim().eq_ignore_ascii_case(scenario),
+                    None => e.scope == kind && METRIC_KINDS.contains(&kind),
+                }
+        })
     }
 
     /// The document's row for `token` in `scope` (or scope `*`), whatever the token.
@@ -985,11 +1006,23 @@ Some text.
             assert!(known.lookup(Scope::Net, side).is_some(), "{side}");
             assert!(known.lookup(Scope::Disk, side).is_none(), "{side}");
         }
-        assert!(
-            known.entries.iter().all(|e| {
-                ["disk", "net", "*"].contains(&e.scope.as_str()) && !e.reason.is_empty()
-            })
-        );
+        // Every row is a disk, net or any-scope category row, or a metric row of a statistical
+        // comparison (`spawning:forest_day`) naming one exact metric.
+        assert!(known.entries.iter().all(|e| {
+            let kind = e.scope.split(':').next().unwrap_or_default();
+            let plain = ["disk", "net", "*"].contains(&e.scope.as_str());
+            let metric = METRIC_KINDS.contains(&kind) && !e.category.contains('*');
+            (plain || metric) && !e.reason.is_empty()
+        }));
+        for (scenario, metric) in [
+            ("forest_day", "spawn.water_creature.mean_dist"),
+            ("forest_day", "spawn_dist.water_creature"),
+        ] {
+            assert!(
+                known.metric("spawning", scenario, metric).is_some(),
+                "{metric}"
+            );
+        }
         // The saved tick lists are compared exactly (D23): no row excuses a whole list. Only
         // the stale-lava delays are known (the document's D23 row, or the pin).
         for list in EXACT_TICK_LISTS {
@@ -1004,6 +1037,32 @@ Some text.
         );
         // D3's random-delay row names the category the comparison reports.
         assert!(known.lookup(Scope::Disk, RANDOM_DELAY_CATEGORY).is_some());
+    }
+
+    #[test]
+    fn metric_rows() {
+        let known = KnownDifferences::parse(
+            "## World lab\n| Scope | Category | Reason | Status |\n|---|---|---|---|\n\
+             | spawning:Forest_Day | `spawn.water_creature.mean_dist` | nautiluses | M11d |\n\
+             | mobs | `alive` | any mobs scenario | x |\n\
+             | spawning | `spawn.*` | wildcard | x |\n\
+             | net | `spawn.cat.mean_dist` | not a metric scope | x |\n",
+        );
+        assert_eq!(known.entries.len(), 4);
+        let m = |kind, scenario, name| {
+            known
+                .metric(kind, scenario, name)
+                .map(|r| r.reason.as_str())
+        };
+        let name = "spawn.water_creature.mean_dist";
+        assert_eq!(m("spawning", "forest_day", name), Some("nautiluses"));
+        assert_eq!(m("spawning", "despawn", name), None);
+        assert_eq!(m("mobs", "forest_day", name), None);
+        assert_eq!(m("mobs", "pasture", "alive"), Some("any mobs scenario"));
+        assert_eq!(m("spawning", "pasture", "alive"), None);
+        assert_eq!(m("spawning", "forest_day", "spawn.*"), None);
+        assert_eq!(m("spawning", "forest_day", "spawn.monster.mean_dist"), None);
+        assert_eq!(m("net", "x", "spawn.cat.mean_dist"), None);
     }
 
     /// M10: the entity pins label their own categories only.

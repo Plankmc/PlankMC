@@ -111,13 +111,14 @@ use plank_testkit::tick_cases::{Kind, TickServer, saved_block_state, saved_entit
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::diff::{
-    AddedDifferences, Category, DiffReport, Example, Scope, add_category, empty_report,
+    AddedDifferences, Category, CategoryDiff, DiffReport, Example, Scope, add_category,
+    empty_report,
 };
 use crate::entities::{
     KILL, RULES, ints, mean_sd, means_agree, number, once, parse_build, refused, side_label,
     start_server,
 };
-use crate::known::KnownDifferences;
+use crate::known::{KnownDifference, KnownDifferences};
 use crate::model::ChunkCoord;
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::DiffOptions;
@@ -1581,6 +1582,7 @@ pub fn compare_mobs(
     known: &KnownDifferences,
 ) -> DiffReport {
     compare_metrics(
+        "mobs",
         &scenario.name,
         scenario.seconds,
         &scenario.tolerances,
@@ -1591,12 +1593,96 @@ pub fn compare_mobs(
     )
 }
 
+/// The differences of the metrics a document row excuses ([`KnownDifferences::metric`]), and
+/// those rows.
+#[derive(Default)]
+struct KnownMetrics {
+    found: AddedDifferences,
+    rows: Vec<KnownDifference>,
+}
+
+/// Where a failing metric's example goes: `known`'s when `row` excuses the metric, else
+/// `unknown`.
+fn means_for<'a>(
+    row: Option<&KnownDifference>,
+    unknown: &'a mut AddedDifferences,
+    known: &'a mut KnownMetrics,
+) -> &'a mut AddedDifferences {
+    if let Some(row) = row {
+        if !known.rows.contains(row) {
+            known.rows.push(row.clone());
+        }
+        &mut known.found
+    } else {
+        unknown
+    }
+}
+
+/// ` (DIFFERENT)` for a failing metric, with the reason when a row excuses it.
+fn verdict_mark(differs: bool, row: Option<&KnownDifference>) -> String {
+    match (differs, row) {
+        (false, _) => String::new(),
+        (true, None) => " (DIFFERENT)".to_owned(),
+        (true, Some(row)) => format!(" (DIFFERENT, KNOWN: {})", row.reason),
+    }
+}
+
+/// Lists the excused metrics' differences as `category` (labelled with their rows) unless an
+/// unknown difference already made that category.
+fn add_known_metrics(
+    report: &mut DiffReport,
+    category: Category,
+    known: KnownMetrics,
+    options: &DiffOptions,
+) {
+    if known.found.count == 0 || report.category(category).is_some() {
+        return;
+    }
+    let join = |field: fn(&KnownDifference) -> &str| {
+        let mut parts: Vec<&str> = Vec::new();
+        for row in &known.rows {
+            if !parts.contains(&field(row)) {
+                parts.push(field(row));
+            }
+        }
+        parts.join("; ")
+    };
+    let row = KnownDifference {
+        scope: known.rows[0].scope.clone(),
+        category: known
+            .rows
+            .iter()
+            .map(|r| r.category.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        reason: join(|r| &r.reason),
+        status: join(|r| &r.status),
+    };
+    let mut examples = known.found.examples;
+    examples.truncate(options.max_examples);
+    report.categories.push(CategoryDiff {
+        category,
+        count: known.found.count,
+        chunks_affected: 0,
+        known: Some(row),
+        examples,
+    });
+    report
+        .categories
+        .sort_by_key(|c| Category::ALL.iter().position(|a| *a == c.category));
+}
+
 /// The comparison of two servers' run metrics under `t`: the mean test, the distribution
 /// tests and the tick rate test of the module documentation. A scalar named `report.*` is
 /// only printed (a note), never judged (the natural-spawn scenarios list the kinds Plank does
 /// not simulate yet that way).
-#[allow(clippy::too_many_lines, reason = "one pass per test family")]
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one pass per test family, over everything a comparison needs"
+)]
 pub fn compare_metrics(
+    kind: &str,
     title: &str,
     seconds: u32,
     t: &Tolerances,
@@ -1631,6 +1717,7 @@ pub fn compare_metrics(
         AddedDifferences::default(),
         AddedDifferences::default(),
     );
+    let (mut known_means, mut known_dists) = (KnownMetrics::default(), KnownMetrics::default());
     let anywhere = ChunkCoord::new(0, 0);
     let example = |left: String, right: String, note: String| Example {
         chunk: anywhere,
@@ -1674,16 +1761,17 @@ pub fn compare_metrics(
         if conditional && (a.len() < MIN_DEFINED_RUNS || b.len() < MIN_DEFINED_RUNS) {
             let p = fisher_exact(a.len(), paper.len(), b.len(), plank.len());
             let differs = p < PRESENCE_ALPHA;
+            let row = known.metric(kind, title, name);
             report.notes.push(format!(
                 "{name}: defined in {}/{} Paper runs and {}/{} Plank runs, too few to compare                  values; presence p {p:.3}{}",
                 a.len(),
                 paper.len(),
                 b.len(),
                 plank.len(),
-                if differs { " (DIFFERENT)" } else { "" }
+                verdict_mark(differs, row)
             ));
             if differs {
-                means.push(example(
+                means_for(row, &mut means, &mut known_means).push(example(
                     format!("{}/{} runs", a.len(), paper.len()),
                     format!("{}/{} runs", b.len(), plank.len()),
                     format!("{name} defined in a different share of runs (presence p {p:.4})"),
@@ -1697,14 +1785,15 @@ pub fn compare_metrics(
         } else {
             means_agree(&a, &b, floor)
         };
+        let row = known.metric(kind, title, name);
         report.notes.push(format!(
             "{name}: Paper {}; Plank {}; floor {floor}{}",
             summary(&a),
             summary(&b),
-            if agree { "" } else { " (DIFFERENT)" }
+            verdict_mark(!agree, row)
         ));
         if !agree {
-            means.push(example(
+            means_for(row, &mut means, &mut known_means).push(example(
                 summary(&a),
                 summary(&b),
                 format!("{name} (three pooled standard deviations plus {floor})"),
@@ -1723,14 +1812,15 @@ pub fn compare_metrics(
         }
         let (d, limit) = (ks_distance(&a, &b), ks_limit(a.len(), b.len(), t.ks_floor));
         let fail = d > limit;
+        let row = known.metric(kind, title, name);
         report.notes.push(format!(
             "{name}: KS {d:.3} of limit {limit:.3}; Paper {}; Plank {}{}",
             summary(&a),
             summary(&b),
-            if fail { " (DIFFERENT)" } else { "" }
+            verdict_mark(fail, row)
         ));
         if fail {
-            dists.push(example(
+            means_for(row, &mut dists, &mut known_dists).push(example(
                 summary(&a),
                 summary(&b),
                 format!("{name}: KS distance {d:.3} above {limit:.3}"),
@@ -1769,15 +1859,16 @@ pub fn compare_metrics(
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        let excuse = known.metric(kind, title, name);
         report.notes.push(format!(
             "heat {name}: total variation {tv:.3} of limit {}{}; largest gap {worst}; Paper [{}]; Plank [{}]",
             t.heat_tv,
-            if fail { " (DIFFERENT)" } else { "" },
+            verdict_mark(fail, excuse),
             row(&a),
             row(&b)
         ));
         if fail {
-            dists.push(example(
+            means_for(excuse, &mut dists, &mut known_dists).push(example(
                 format!("heat map of {name}"),
                 format!("total variation {tv:.3}"),
                 format!("{name}: above {}; {worst}", t.heat_tv),
@@ -1790,6 +1881,14 @@ pub fn compare_metrics(
         (Category::MobsTps, tps),
     ] {
         add_category(&mut report, category, found, options, known);
+    }
+    // Known metrics last: they only make a category of their own when no unknown metric
+    // already did, so one unknown difference keeps the verdict DIFFERENT.
+    for (category, found) in [
+        (Category::MobsMean, known_means),
+        (Category::MobsDistribution, known_dists),
+    ] {
+        add_known_metrics(&mut report, category, found, options);
     }
     report.notes.push(format!(
         "{runs} runs per server of {} s; floors: count {}, displacement {}, travel {}, time {}, \
@@ -1990,6 +2089,78 @@ ks_floor 0.2
                 }
             })
             .collect()
+    }
+
+    /// Ten runs per side, each holding `metrics` (name, value) as scalars.
+    fn scalar_runs(metrics: &[(&str, f64)]) -> Vec<RunMetrics> {
+        (0..10)
+            .map(|i| RunMetrics {
+                scalars: metrics
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), v + f64::from(i) * 0.01))
+                    .collect(),
+                ..RunMetrics::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_known_metric_gives_known_only_and_an_unknown_one_still_fails() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let options = DiffOptions::default();
+        let known = KnownDifferences::parse(
+            "## World lab\n| Scope | Category | Reason | Status |\n|---|---|---|---|\n\
+             | mobs:x | `spawn.water.mean_dist` | nautiluses | M11d |\n",
+        );
+        let judge = |known: &KnownDifferences, scenario: &str, plank: &[(&str, f64)]| {
+            compare_metrics(
+                "mobs",
+                scenario,
+                s.seconds,
+                &s.tolerances,
+                10,
+                (
+                    &scalar_runs(&[("spawn.water.mean_dist", 50.0), ("other", 5.0)]),
+                    &scalar_runs(plank),
+                ),
+                &options,
+                known,
+            )
+        };
+        // Only the known metric differs: KNOWN_ONLY, and it is still printed with its numbers.
+        let report = judge(
+            &known,
+            "x",
+            &[("spawn.water.mean_dist", 500.0), ("other", 5.0)],
+        );
+        assert_eq!(report.verdict(), crate::diff::Verdict::KnownOnly);
+        let mean = report.category(Category::MobsMean).unwrap();
+        assert_eq!(mean.known.as_ref().unwrap().reason, "nautiluses");
+        assert!(report.notes.iter().any(|n| {
+            n.starts_with("spawn.water.mean_dist: Paper mean 50.04")
+                && n.contains("(DIFFERENT, KNOWN: nautiluses)")
+        }));
+        // An unknown metric differing as well: DIFFERENT.
+        let report = judge(
+            &known,
+            "x",
+            &[("spawn.water.mean_dist", 500.0), ("other", 900.0)],
+        );
+        assert_eq!(report.verdict(), crate::diff::Verdict::Different);
+        // The row of another scenario does not apply.
+        let report = judge(
+            &known,
+            "y",
+            &[("spawn.water.mean_dist", 500.0), ("other", 5.0)],
+        );
+        assert_eq!(report.verdict(), crate::diff::Verdict::Different);
+        // Nothing differs: EQUAL.
+        let report = judge(
+            &known,
+            "x",
+            &[("spawn.water.mean_dist", 50.0), ("other", 5.0)],
+        );
+        assert_eq!(report.verdict(), crate::diff::Verdict::Equal);
     }
 
     #[test]

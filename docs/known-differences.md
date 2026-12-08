@@ -418,6 +418,13 @@ advance: `ticks.fluid` carries D23's stale-lava rule, which the `ticks` mode app
 kind of entry, and `ticks.block.random_delay` carries M9b D3's random-delay windows (a row
 for it, or for `ticks.block`, only explains those entries).
 
+The statistical comparators (`worldlab mobs` and `worldlab spawning`) also read metric rows: the
+scope is the scenario kind (`mobs` or `spawning`), alone or narrowed to one scenario
+(`spawning:forest_day`), and the category is one metric's exact name (`spawn.water_creature.mean_dist`,
+`spawn_dist.water_creature`). Such a row excuses that metric only, with no wildcards: the metric
+is still printed with its numbers and the reason, and when only excused metrics differ the
+verdict is `KNOWN_ONLY`. Any other differing metric keeps the verdict `DIFFERENT`.
+
 Plank sends vanilla's 473-chunk view (213 at view distance 6), the same set Paper sends; the
 join differentials check that set. The `net` rows `chunk.only_left` / `chunk.only_right` below
 only cover chunks outside the squares `compare-net` awaits: which of those arrived before the
@@ -430,4 +437,6 @@ sends. A chunk of an awaited square is never excused (`chunk.missing`).
 | net | `chunk.only_right` | Same as `chunk.only_left`, for chunks only Plank had sent when the capture ended | Timing; permanent |
 | disk | `ticks.fluid` | D23: a `flowing_lava` tick left on a cell that its own fluid tick raised and whose `onPlace` then converted it (water at UP, N, S, W or E) is saved with a delay drawn from the level random, 30 or 120 (spike SP1). Only that entry's saved delay is excused; its type, position, priority and list position are compared like every other entry, and every other `fluid_ticks` difference fails | Random on both servers; permanent |
 | disk | `ticks.block.random_delay` | M9b D3: fire and soul fire (30–39, drawn again in each of its ticks), coral (60–99), frosted ice (60–120 when placed, 20–40 from its own tick) and eyeblossom cascade (5–46) ticks take their delay from the unseeded level random on both servers. Two such entries of the same type, position and priority whose saved delays differ are excused when both delays lie between 0 and the type's longest delay (a saved delay is what is left of the drawn one); a chunk's `block_ticks` list holding such an entry is compared as a multiset, since different draws reorder the saved queue. Every other `block_ticks` difference fails (`ticks.block`) | Random on both servers; permanent |
+| spawning:forest_day | `spawn.water_creature.mean_dist` | Nautiluses and dolphins have no species until M11d (see Kinds without a species): Paper's water-creature slots hold about 2.6 nautiluses and 0.4 dolphins of 5, while Plank's hold squids, which spawn where Paper's nautiluses would, further out in the ocean (Paper 50.5 against Plank 64.5 blocks). Excuses this one metric | M11d |
+| spawning:forest_day | `spawn_dist.water_creature` | Same cause as `spawn.water_creature.mean_dist`: the distribution of those distances. Excuses this one metric | M11d |
 | disk | `light.unknown` | With `[light] write-trusted` turned off (`--no-write-trusted`; on by default since the M7+M8 close), Plank writes the light it computed without Starlight states (no `isLightOn` / `starlight.light_version`), so its own Anvil worlds carry no trusted light and Paper relights such chunks on load (`run --plank-anvil --no-write-trusted`). Blocks, biomes and heightmaps are equal | Only with write-trusted off |

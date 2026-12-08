@@ -1305,6 +1305,7 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
         return Ok(report);
     }
     let diff = compare_metrics(
+        "spawning",
         &scenario.name,
         seconds,
         &scenario.tolerances,

@@ -548,6 +548,7 @@ pub fn merge_report(
     let metrics = |side: &[Shard]| side.iter().map(|s| s.metrics.clone()).collect::<Vec<_>>();
     let (paper, plank) = (metrics(&merged.paper), metrics(&merged.plank));
     let diff = compare_metrics(
+        spec.kind,
         spec.name,
         h.seconds,
         spec.tolerances,
