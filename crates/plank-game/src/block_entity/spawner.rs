@@ -355,17 +355,8 @@ pub(crate) fn containing(pos: Vec3) -> BlockPos {
 
 /// `EntityType.getSpawnAABB(x, y, z)` is free of collisions (`Level.noCollision`).
 pub(crate) fn spawn_box_free(world: &dyn BlockWorld, kind: i32, pos: Vec3) -> bool {
-    let (width, height, _) = crate::entity::mob::dimensions(kind, &Species::for_type(kind), false);
-    let half = f64::from(width) / 2.0;
-    let aabb = [
-        pos.x - half,
-        pos.y,
-        pos.z - half,
-        pos.x + half,
-        pos.y + f64::from(height),
-        pos.z + half,
-    ];
-    no_collision(world, &aabb, &CollisionContext::empty())
+    crate::entity::types::spawn_aabb(kind, pos.x, pos.y, pos.z)
+        .is_some_and(|aabb| no_collision(world, &aabb, &CollisionContext::empty()))
 }
 
 /// Whether the type's category is not `MONSTER` (`MobCategory.isFriendly`).

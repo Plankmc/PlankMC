@@ -113,7 +113,55 @@ pub fn type_id(name: &str) -> Option<i32> {
         .and_then(|id| i32::try_from(id).ok())
 }
 
+/// `EntityType.spawnDimensionsScale`: how much larger than the type's box the space that a
+/// spawn needs is. The cube mobs spawn at any size, so the space must fit their largest one:
+/// 4 for the slime and the magma cube, 2 for the sulfur cube, 1 for every other type.
+pub fn spawn_dimensions_scale(type_id: i32) -> f32 {
+    match type_name(type_id) {
+        Some("minecraft:slime" | "minecraft:magma_cube") => 4.0,
+        Some("minecraft:sulfur_cube") => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// `EntityType.getSpawnAABB(x, y, z)`: the type's box scaled by
+/// [`spawn_dimensions_scale`] (in `f32`, as vanilla), centred on `x`, `z` and standing on `y`.
+/// `None` for an unknown type.
+pub fn spawn_aabb(type_id: i32, x: f64, y: f64, z: f64) -> Option<[f64; 6]> {
+    let info = info(type_id)?;
+    let scale = spawn_dimensions_scale(type_id);
+    let half = f64::from(scale * info.width / 2.0);
+    let height = f64::from(scale * info.height);
+    Some([x - half, y, z - half, x + half, y + height, z + half])
+}
+
 /// The registry name of the type with id `type_id`.
 pub fn type_name(type_id: i32) -> Option<&'static str> {
     entity_type(u16::try_from(type_id).ok()?).map(|t| t.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the box holds f32 dimensions"
+    )]
+    fn spawn_boxes_scale_the_cube_mobs() {
+        let id = |name: &str| type_id(name).unwrap();
+        let size = |name: &str| {
+            let b = spawn_aabb(id(name), 0.5, 10.0, 0.5).unwrap();
+            ((b[3] - b[0]) as f32, (b[4] - b[1]) as f32, b[1])
+        };
+        // `EntityType.getSpawnAABB`: `spawnDimensionsScale × width` and `× height` in floats.
+        assert_eq!(size("minecraft:slime"), (4.0 * 0.52, 4.0 * 0.52, 10.0));
+        assert_eq!(size("minecraft:magma_cube"), (4.0 * 0.52, 4.0 * 0.52, 10.0));
+        assert_eq!(size("minecraft:zombie"), (0.6, 1.95, 10.0));
+        assert!((spawn_dimensions_scale(id("minecraft:cow")) - 1.0).abs() < f32::EPSILON);
+        if let Some(sulfur) = type_id("minecraft:sulfur_cube") {
+            assert!((spawn_dimensions_scale(sulfur) - 2.0).abs() < f32::EPSILON);
+        }
+    }
 }

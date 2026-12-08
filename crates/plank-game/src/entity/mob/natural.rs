@@ -413,15 +413,9 @@ fn valid_spawn_position_for_type(
     {
         return false;
     }
-    let half = f64::from(info.width / 2.0);
-    let spawn_box = [
-        at.x - half,
-        at.y,
-        at.z - half,
-        at.x + half,
-        at.y + f64::from(info.height),
-        at.z + half,
-    ];
+    let Some(spawn_box) = crate::entity::types::spawn_aabb(entry.type_id, at.x, at.y, at.z) else {
+        return false;
+    };
     crate::entity::physics::collide::no_collision(
         world,
         &spawn_box,

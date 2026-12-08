@@ -58,8 +58,15 @@
 //! of the two mean maps (half the sum of the absolute differences of the cell shares) must stay
 //! within `heat_tv`. The **tick rate test** (`mobs.tps`) is one-sided: Plank may not be slower
 //! than Paper by more than three pooled standard deviations plus `tps_floor`. A distribution
-//! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note). Every
-//! number, passing or not, is a note of the comparison.
+//! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note).
+//!
+//! A **conditional** scalar exists only in the runs where its subject showed up (the size shares
+//! of slimes, the mean interval of at least two spawner events). When either server defines it in
+//! fewer than [`MIN_DEFINED_RUNS`] runs, its values are too few to compare, and the mean test
+//! is replaced by a **presence test**: Fisher's exact test (two-sided) on how many runs of each
+//! server define it, which fails below [`PRESENCE_ALPHA`]. So a subject that one server
+//! produces in most runs and the other never is still a difference, while one slime in one run
+//! of ten against none is not. Every number, passing or not, is a note of the comparison.
 //!
 //! # Scenario files
 //!
@@ -125,6 +132,11 @@ pub const MAX_SECONDS: u32 = 3600;
 pub const MAX_STANDS: usize = 8;
 /// A distribution with fewer values than this on a side is not judged.
 pub const MIN_SAMPLES: usize = 5;
+/// A conditional scalar defined in fewer runs than this on a side gets the presence test
+/// instead of the mean test (see the module documentation).
+pub const MIN_DEFINED_RUNS: usize = 3;
+/// The two-sided level of the presence test.
+pub const PRESENCE_ALPHA: f64 = 0.01;
 /// The Kolmogorov-Smirnov critical coefficient at the 0.1 % level.
 pub const KS_COEFFICIENT: f64 = 1.95;
 /// Running time between the two kills of the flat world's own animals.
@@ -1523,6 +1535,30 @@ fn values(runs: &[RunMetrics], name: &str) -> Vec<f64> {
         .collect()
 }
 
+/// Fisher's exact test, two-sided: the probability, given `k1 + k2` successes over the two
+/// samples, of a split at most as likely as `k1` of `n1` against `k2` of `n2`.
+pub fn fisher_exact(k1: usize, n1: usize, k2: usize, n2: usize) -> f64 {
+    fn ln_choose(n: usize, k: usize) -> f64 {
+        (1..=k)
+            .map(|i| ((n + 1 - i) as f64).ln() - (i as f64).ln())
+            .sum()
+    }
+    let (total, successes) = (n1 + n2, k1 + k2);
+    if n1 == 0 || n2 == 0 || successes == 0 || successes == total {
+        return 1.0;
+    }
+    let ln_all = ln_choose(total, successes);
+    let probability = |x: usize| (ln_choose(n1, x) + ln_choose(n2, successes - x) - ln_all).exp();
+    let observed = probability(k1);
+    let low = successes.saturating_sub(n2);
+    let high = successes.min(n1);
+    let p: f64 = (low..=high)
+        .map(probability)
+        .filter(|&q| q <= observed * (1.0 + 1e-7))
+        .sum();
+    p.min(1.0)
+}
+
 fn pooled(runs: &[RunMetrics], name: &str) -> Vec<f64> {
     runs.iter()
         .filter_map(|r| r.dists.get(name))
@@ -1630,6 +1666,27 @@ pub fn compare_metrics(
                     format!("{ma:.2}"),
                     format!("{mb:.2}"),
                     format!("ticks per second, allowed gap {allowed:.2}"),
+                ));
+            }
+            continue;
+        }
+        let conditional = a.len() < paper.len() || b.len() < plank.len();
+        if conditional && (a.len() < MIN_DEFINED_RUNS || b.len() < MIN_DEFINED_RUNS) {
+            let p = fisher_exact(a.len(), paper.len(), b.len(), plank.len());
+            let differs = p < PRESENCE_ALPHA;
+            report.notes.push(format!(
+                "{name}: defined in {}/{} Paper runs and {}/{} Plank runs, too few to compare                  values; presence p {p:.3}{}",
+                a.len(),
+                paper.len(),
+                b.len(),
+                plank.len(),
+                if differs { " (DIFFERENT)" } else { "" }
+            ));
+            if differs {
+                means.push(example(
+                    format!("{}/{} runs", a.len(), paper.len()),
+                    format!("{}/{} runs", b.len(), plank.len()),
+                    format!("{name} defined in a different share of runs (presence p {p:.4})"),
                 ));
             }
             continue;
@@ -1933,6 +1990,52 @@ ks_floor 0.2
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn fisher_exact_matches_hand_computed_tables() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        // 0 of 10 against 7 of 10: 2 C(10,7) / C(20,7) = 240 / 77520.
+        assert!(close(fisher_exact(0, 10, 7, 10), 240.0 / 77_520.0));
+        // 2 of 10 against 10 of 10: 2 C(10,2) / C(20,12) = 90 / 125970.
+        assert!(close(fisher_exact(2, 10, 10, 10), 90.0 / 125_970.0));
+        assert!(close(fisher_exact(0, 10, 1, 10), 1.0));
+        assert!(close(fisher_exact(2, 10, 0, 10), 0.473_684_2));
+        assert!(close(fisher_exact(0, 10, 0, 10), 1.0));
+    }
+
+    #[test]
+    fn conditional_metrics_with_few_runs_get_the_presence_test() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let (options, known) = (DiffOptions::default(), KnownDifferences::default());
+        // `share` is defined in `k` of the ten runs, always with the value 1.
+        let with = |k: usize| -> Vec<RunMetrics> {
+            (0..10)
+                .map(|i| RunMetrics {
+                    scalars: if i < k {
+                        BTreeMap::from([("slime.size_0.share".to_owned(), 1.0)])
+                    } else {
+                        BTreeMap::new()
+                    },
+                    ..RunMetrics::default()
+                })
+                .collect()
+        };
+        let judge = |paper: usize, plank: usize| {
+            let report = compare_mobs(&s, 10, (&with(paper), &with(plank)), &options, &known);
+            report
+                .categories
+                .iter()
+                .any(|c| c.category.token() == "mobs.mean")
+        };
+        // One slime in one run of ten against none: no evidence of a difference.
+        assert!(!judge(0, 1));
+        assert!(!judge(2, 0));
+        // Slimes in seven runs of ten against none: a difference.
+        assert!(judge(0, 7));
+        assert!(judge(10, 2));
+        // Enough runs on both sides: the values are compared (and agree).
+        assert!(!judge(4, 9));
     }
 
     #[test]
