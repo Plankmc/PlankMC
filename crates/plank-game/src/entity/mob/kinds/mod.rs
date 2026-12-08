@@ -5,7 +5,7 @@
 //! [`glow_squid`]; WPS: [`witch`], [`pig`], [`sheep`]), with the generic `Mob` and `Animal` parts
 //! (the breeding core) around them. This file is SK's; the kind files are their owners'.
 //!
-//! M11c1 SK adds the 31 new kinds as one [`Which`] arm, `Which::C1`, whose hooks all go
+//! M11c1 SK adds the 31 new kinds as one `Which` arm, `Which::C1`, whose hooks all go
 //! through the `c1!` dispatch to their kind files (neutral stubs until each package fills
 //! them in), the shared [`illager`] base and the spellcasters' [`spellcaster`] base.
 

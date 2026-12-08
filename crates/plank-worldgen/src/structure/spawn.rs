@@ -1490,7 +1490,7 @@ mod tests {
                 head.string("id")
             );
             // A kind Plank does not simulate stays stored as generated.
-            let villager = mob(level, "minecraft:zombie_villager", 1, Place::Elsewhere);
+            let villager = mob(level, "minecraft:villager", 1, Place::Elsewhere);
             assert!(matches!(decode(&villager), Decoded::Opaque(stored) if stored == villager));
         });
     }

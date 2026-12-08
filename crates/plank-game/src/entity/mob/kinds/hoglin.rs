@@ -16,7 +16,7 @@
 //! walk away from it (1.3, 15), the idle movements, look around, forget it when an adult is
 //! no longer outnumbered by adult piglins. After each brain tick the activity is the first
 //! valid of FIGHT, AVOID and IDLE; a change plays the activity's sound
-//! ([`sound_for_activity`], voice pitch from `E`); the aggressive flag and the target
+//! (`sound_for_activity`, voice pitch from `E`); the aggressive flag and the target
 //! (`getTarget` is the brain's attack target) follow the attack target.
 //!
 //! **Hits** (`doHurtTarget`, from the brain's melee): attack animation 10 ticks, entity event

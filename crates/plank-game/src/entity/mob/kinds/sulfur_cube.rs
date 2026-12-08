@@ -2,7 +2,7 @@
 //! swallow one item into its body slot. It shares the slime's hopping, squish and split code
 //! ([`super::slime`]); this file is what it adds.
 //!
-//! **Archetypes** ([`archetype`]): the swallowed item selects archetypes through the
+//! **Archetypes** (`archetype`): the swallowed item selects archetypes through the
 //! `#minecraft:sulfur_cube_archetype/<name>` item tags. A change of the body slot is noticed
 //! at the start of the tick ([`refresh_body`], vanilla's `collectEquipmentChanges`): the old
 //! archetypes' attribute modifiers come off, the cube forgets its buoyancy, explosion, contact

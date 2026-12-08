@@ -519,7 +519,7 @@ pub fn controlled_vehicle_of(world: &dyn crate::world::BlockWorld, id: i32) -> O
 /// a [`VehicleNavigator`], which plans from the vehicle and keeps the rider's own path malus
 /// unless the vehicle passes its own on, `shouldPassengersInheritMalus`); the look and jump
 /// controls and the sensing stay the rider's. The vehicle's AI goes back right after, with the
-/// notes written to it meanwhile ([`crate::entity::mob::tick::give_back_ai`]). Never two
+/// notes written to it meanwhile (`give_back_ai` in the mob tick). Never two
 /// `&mut` mob records at once: the lent AI is out of the vehicle's record. A block update
 /// while it is out does not reach the vehicle's path (the rider's own step is short).
 pub fn with_cx<R>(
