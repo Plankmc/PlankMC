@@ -23,7 +23,7 @@
 use super::behaviors;
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::ai::AiCx;
-use crate::entity::mob::kinds::armadillo;
+use crate::entity::mob::kinds::{armadillo, camel};
 use crate::loot::random::RandomSource;
 
 /// `Behavior.Status`.
@@ -137,6 +137,10 @@ pub enum BehaviorKind {
     SpearRetreat(behaviors::spear::SpearRetreat),
     /// `ChargeAttack` (M11c1).
     ChargeAttack(behaviors::charge::ChargeAttack),
+    /// `CamelAi.CamelPanic` (M11c1 MR).
+    CamelPanic(camel::CamelPanic),
+    /// `CamelAi.RandomSitting` (M11c1 MR).
+    CamelRandomSitting(camel::RandomSitting),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -152,6 +156,9 @@ pub enum OneShotKind {
     SetWalkTargetFromLookTarget(behaviors::walk::SetWalkTargetFromLookTarget),
     /// The armadillo's rolling-out one-shot (CC).
     ArmadilloRollingOut,
+    /// `BehaviorBuilder.triggerIf(predicate, oneShot)` (M11c1 MR): the one-shot runs only when
+    /// the predicate holds for the body.
+    TriggerIf(behaviors::memory_ops::MobPredicate, Box<OneShotKind>),
     /// `StartAttacking` (M11c1).
     StartAttacking(behaviors::combat::StartAttacking),
     /// `StopAttackingIfTargetInvalid` (M11c1).
@@ -232,6 +239,8 @@ impl BehaviorKind {
             Self::RandomLookAround(_) => "RandomLookAround",
             Self::DoNothing(_) => "DoNothing",
             Self::ArmadilloBallUp(_) => "ArmadilloBallUp",
+            Self::CamelPanic(_) => "CamelPanic",
+            Self::CamelRandomSitting(_) => "RandomSitting",
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -253,6 +262,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.entry_condition(),
             Self::DoNothing(b) => b.entry_condition(),
             Self::ArmadilloBallUp(b) => b.entry_condition(),
+            Self::CamelPanic(b) => b.entry_condition(),
+            Self::CamelRandomSitting(b) => b.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -278,6 +289,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.check_extra_start_conditions(cx, memories),
             Self::DoNothing(b) => b.check_extra_start_conditions(cx, memories),
             Self::ArmadilloBallUp(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CamelPanic(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CamelRandomSitting(b) => b.check_extra_start_conditions(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -299,6 +312,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.start(cx, memories, time),
             Self::DoNothing(b) => b.start(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.start(cx, memories, time),
+            Self::CamelPanic(b) => b.start(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -325,6 +340,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.can_still_use(cx, memories, time),
             Self::DoNothing(b) => b.can_still_use(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.can_still_use(cx, memories, time),
+            Self::CamelPanic(b) => b.can_still_use(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -346,6 +363,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.tick(cx, memories, time),
             Self::DoNothing(b) => b.tick(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.tick(cx, memories, time),
+            Self::CamelPanic(b) => b.tick(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -367,6 +386,8 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.stop(cx, memories, time),
             Self::DoNothing(b) => b.stop(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.stop(cx, memories, time),
+            Self::CamelPanic(b) => b.stop(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),
@@ -385,6 +406,7 @@ impl OneShotKind {
             Self::RandomStroll(_) => "RandomStroll",
             Self::SetWalkTargetFromLookTarget(_) => "SetWalkTargetFromLookTarget",
             Self::ArmadilloRollingOut => "ArmadilloRollingOut",
+            Self::TriggerIf(_, inner) => inner.java_name(),
             Self::StartAttacking(_) => "StartAttacking",
             Self::StopAttackingIfTargetInvalid(_) => "StopAttackingIfTargetInvalid",
             Self::MeleeAttack(_) => "MeleeAttack",
@@ -427,6 +449,9 @@ impl OneShotKind {
             Self::RandomStroll(b) => b.trigger(cx, memories, time),
             Self::SetWalkTargetFromLookTarget(b) => b.trigger(cx, memories, time),
             Self::ArmadilloRollingOut => armadillo::rolling_out_trigger(cx, memories, time),
+            Self::TriggerIf(predicate, inner) => {
+                predicate.test(cx, memories) && inner.trigger(cx, memories, time)
+            }
             Self::StartAttacking(b) => b.trigger(cx, memories, time),
             Self::StopAttackingIfTargetInvalid(b) => b.trigger(cx, memories, time),
             Self::MeleeAttack(b) => b.trigger(cx, memories, time),
@@ -470,6 +495,7 @@ impl OneShotKind {
             Self::EraseMemoryIf(b) => b.register(register),
             Self::CopyMemoryWithExpiry(b) => b.register(register),
             Self::BecomePassiveIfMemoryPresent(b) => b.register(register),
+            Self::TriggerIf(_, inner) => inner.required_memories(register),
             _ => {
                 for &memory in self.static_required() {
                     register(memory);
@@ -499,7 +525,8 @@ impl OneShotKind {
                                                             Self::SetWalkTargetAwayFrom(_)
             | Self::EraseMemoryIf(_)
             | Self::CopyMemoryWithExpiry(_)
-            | Self::BecomePassiveIfMemoryPresent(_) => &[],
+            | Self::BecomePassiveIfMemoryPresent(_)
+            | Self::TriggerIf(..) => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
             Self::Mount(_) => behaviors::ride::Mount::REQUIRED,

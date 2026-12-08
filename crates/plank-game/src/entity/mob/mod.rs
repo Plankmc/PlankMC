@@ -87,6 +87,8 @@ impl Mob {
         match &self.species {
             Species::Zombie(data) | Species::Husk(data) => data.baby,
             Species::Zoglin(data) => data.baby,
+            // M11c1 MR: `canBeABaby` is false for the camel husk and the zombie nautilus.
+            species if !species.can_be_a_baby() => false,
             _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
         }
     }
@@ -120,6 +122,11 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Species::Slime(slime) = species {
         return kinds::slime::scaled(slime, (width, height, eye));
     }
+    // M11c1 MR: a sitting camel's box.
+    if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
+        return sitting;
+    }
+
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
         let scale = kinds::fish::dimension_scale(species);

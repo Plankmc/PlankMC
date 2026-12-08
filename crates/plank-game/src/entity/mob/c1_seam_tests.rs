@@ -128,6 +128,10 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
 #[test]
 fn m11c1_seam_neutral_hook_outcomes() {
     for name in C1_TYPES {
+        // MR: the camel husk has its own hook tests (head yaw, despawn).
+        if name == "camel_husk" {
+            continue;
+        }
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));

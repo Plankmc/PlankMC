@@ -177,10 +177,14 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     });
     state.no_ai = stored.boolean("NoAI").unwrap_or(false);
     state.aware = stored.boolean("Bukkit.Aware").unwrap_or(true);
+    // M11c1 MR: `canBeABaby` guards the age keys (the camel husk and the zombie nautilus).
+    let can_be_a_baby = mob.species.can_be_a_baby();
     if let Some(ageable) = &mut state.ageable {
-        ageable.age = stored.int("Age").unwrap_or(0);
-        ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
-        ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
+        if can_be_a_baby {
+            ageable.age = stored.int("Age").unwrap_or(0);
+            ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
+            ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
+        }
         ageable.in_love = stored.int("InLove").unwrap_or(0);
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
@@ -249,9 +253,12 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     }
     out.insert("Bukkit.Aware", state.aware);
     if let Some(ageable) = &state.ageable {
-        out.insert("Age", ageable.age);
-        out.insert("ForcedAge", ageable.forced_age);
-        out.insert("AgeLocked", ageable.age_locked);
+        if mob.species.can_be_a_baby() {
+            out.insert("Age", ageable.age);
+            out.insert("ForcedAge", ageable.forced_age);
+            out.insert("AgeLocked", ageable.age_locked);
+        }
+
         // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
         if !mob.species.is_ageable_water_creature() {
             out.insert("InLove", ageable.in_love);

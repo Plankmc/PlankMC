@@ -237,6 +237,36 @@ fn reattach(
     }
 }
 
+/// Puts the AI of the stored vehicle `id` back after its controlling rider's step borrowed it
+/// ([`crate::entity::ai::with_cx`], MR), applying the notes written to it meanwhile; it goes
+/// back only when the record is still there and the vehicle is not dying (as [`reattach`]).
+pub(crate) fn give_back_ai(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    mut ai: Box<MobAi>,
+) {
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let inbox = std::mem::take(&mut mob.mob.ai_inbox);
+    let dying = mob.living.is_dead_or_dying();
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players,
+        id,
+    };
+    for note in inbox {
+        apply_note(&mut ai, &mut cx, note);
+    }
+    if dying {
+        return;
+    }
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.ai = Some(ai);
+    }
+}
+
 /// One [`AiNote`] written while the AI was out.
 fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
     match note {
@@ -658,19 +688,19 @@ pub fn server_ai_step(
     };
     let (goals, targets, brain, mut parts) = ai.split();
     parts.sensing.clear();
-    {
-        let mut cx = parts.cx(&mut mob_cx);
-        tick_selectors(targets, goals, &mut cx, tick_count, id);
-    }
+    // MR: a controlling rider's goals and brain steer its vehicle's navigation and move control
+    // (its own navigation and move control still tick below, idle).
+    crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+        tick_selectors(targets, goals, cx, tick_count, id);
+    });
     flush_pending(parts.navigation, &mut mob_cx);
     if mob_cx.entity().is_none() {
         return;
     }
     parts.navigation.tick(&mut mob_cx, parts.moves);
-    {
-        let mut cx = parts.cx(&mut mob_cx);
-        super::kinds::custom_server_ai_step(&mut cx, brain);
-    }
+    crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+        super::kinds::custom_server_ai_step(cx, brain);
+    });
     flush_pending(parts.navigation, &mut mob_cx);
     if mob_cx.entity().is_none() {
         return;
@@ -684,7 +714,11 @@ pub fn server_ai_step(
             .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
     }
     let nav_done = parts.navigation.is_done();
-    parts.look.tick(&mut mob_cx, nav_done);
+    // M11c1 MR: `CamelLookControl` does nothing while a passenger controls the camel.
+    if !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id) {
+        parts.look.tick(&mut mob_cx, nav_done);
+    }
+
     parts.jump.tick(&mut mob_cx);
 }
 
@@ -797,6 +831,15 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
 /// distance, then TR's travel with the mob's drive; a landing with a fall hurts.
 fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
+    // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
+    // motion and input are kept.
+    let game_time = world.game_time();
+    let refuse = mob_of(world.as_dyn(), id).is_some_and(|(base, mob)| {
+        super::kinds::camel::refuse_travel(mob, base.on_ground, game_time)
+    });
+    if refuse && let Some((base, _)) = mob_mut(world, id) {
+        base.motion = Vec3::new(0.0, base.motion.y, 0.0);
+    }
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
@@ -808,9 +851,9 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
     let drive = Drive {
-        xxa: body.xxa,
+        xxa: if refuse { 0.0 } else { body.xxa },
         yya: body.yya,
-        zza: body.zza,
+        zza: if refuse { 0.0 } else { body.zza },
         speed: body.speed,
         jumping: body.jumping,
         can_float,
@@ -1110,8 +1153,9 @@ pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
                 id,
             };
             let (goals, targets, _, mut parts) = ai.split();
-            let mut cx = parts.cx(&mut mob_cx);
-            inactive_tick_selectors(goals, targets, &mut cx);
+            crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+                inactive_tick_selectors(goals, targets, cx);
+            });
         }
         reattach(world, &mut players, id, ai);
     }

@@ -1,6 +1,14 @@
-//! `minecraft:camel_husk` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. MR implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:camel_husk` (M11c1 design 4.7, MR): a camel ([`super::camel`]) of the monster
+//! category that a husk rides out of the desert.
+//!
+//! * Its brain, pose, ticks and riders are the camel base's; a husk (or any mob) riding it in
+//!   front controls it (`isMobControlled`), which also keeps it from panicking.
+//! * It never breeds or falls in love (`canMate`, `canFallInLove`), is never a baby (no `Age`
+//!   keys), eats `#camel_husk_food`, and has its own sounds.
+//! * It may despawn far away like a mob (`removeWhenFarAway` is true); a player interaction
+//!   makes it persistent (the camel's own interactions are M11d's).
+//! * Spawn rule: `checkSurfaceMonstersSpawnRules`; a natural husk's jockey roll spawns it
+//!   (`Finalize::husk`).
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -21,36 +29,41 @@ use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
-/// `CamelHusk`'s fields.
+/// `CamelHusk`'s fields: the camel base's.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct CamelHuskData {}
+pub struct CamelHuskData {
+    /// The camel state.
+    pub camel: super::camel::CamelState,
+}
 
 impl CamelHuskData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.camel.load(nbt);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        self.camel.save(out);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = super::camel::KEYS;
 
-/// `registerGoals` (or the brain of a brain mob).
+/// `registerGoals`: the camel's brain.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+    super::camel::register_goals(ai, type_id);
 }
 
-/// The constructor's species draws from `E` after the goals.
+/// The constructor's species draws from `E` after the goals: none.
 pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `finalizeSpawn`: the generic finalize until the kind has its own.
+/// `finalizeSpawn`: `Camel`'s pose tick (`initMemories` sets nothing), then
+/// `AbstractHorse`'s group (`AgeableMobGroupData(0.2)` when there is none; no attribute
+/// randomizing), `AgeableMob`'s baby roll (it never is a baby) and `Mob`'s part.
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,
     group: &mut SpawnGroupData,
@@ -58,15 +71,28 @@ pub(crate) fn finalize(
     yaw: f32,
 ) {
     let _ = (pos, yaw);
-    fin.generic(group);
+    let time = fin.world.game_time();
+    super::camel::finalize(fin.mob, time);
+    group
+        .ageable
+        .get_or_insert_with(|| super::super::spawn::AgeableGroup {
+            baby_chance: 0.2,
+            ..super::super::spawn::AgeableGroup::default()
+        });
+    fin.ageable(group);
+    // `canBeABaby` is false: a drawn baby age changes nothing that is saved or seen.
+    if let Some(ageable) = &mut fin.mob.mob.ageable {
+        ageable.age = 0;
+    }
+    fin.mob_part();
 }
 
-/// The synched values the record decides.
+/// The synched values the record decides: the camel base's.
 pub fn sync_data(type_id: i32, data: &CamelHuskData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+    super::camel::sync_data(type_id, &data.camel, synched);
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// `Monster.checkSurfaceMonstersSpawnRules` (the shared monster rule).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -74,47 +100,47 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (world, type_id, reason, pos, l);
-    false
+    super::super::placement::monster_rule(world, type_id, reason, pos, l)
 }
 
-/// `customServerAiStep`.
+/// `customServerAiStep`: the camel's.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
-    let _ = (cx, brain);
+    super::camel::custom_server_ai_step(cx, brain);
 }
 
-/// The species part of `aiStep` before `LivingEntity.aiStep`.
+/// The species part of `aiStep` before `LivingEntity.aiStep`: the camel's tail roll.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    super::camel::pre_ai_step(cx);
 }
 
-/// The species part of `aiStep`.
+/// The species part of `aiStep`: the camel's heal and eating rolls.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    super::camel::ai_step(cx);
 }
 
-/// The species part of `tick` before the living tick: `true` when the mob left the level.
+/// The species part of `tick` before the living tick: none.
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
     let _ = cx;
     false
 }
 
-/// The species part of `tick` after the living tick.
+/// The species part of `tick` after the living tick: the camel's.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    super::camel::post_tick(cx);
 }
 
-/// The species part of `actuallyHurt` after a hurt.
+/// The species part of `actuallyHurt` after a hurt: the camel stands up at once.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
-    let _ = (cx, source, outcome);
+    let _ = (source, outcome);
+    super::camel::on_hurt(cx);
 }
 
-/// The species part of `hurtServer` after the living one.
+/// The species part of `hurtServer` after the living one: none.
 pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     let _ = (cx, source, outcome);
 }
 
-/// The species part of `hurtServer` before the living one: `Some` answers the hurt.
+/// The species part of `hurtServer` before the living one: none.
 pub fn before_hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -125,49 +151,58 @@ pub fn before_hurt(
     None
 }
 
-/// `mobInteract`.
+/// `interact`: a player makes it persistent (`setPersistenceRequired`); the camel's own
+/// interactions (feeding, saddling, riding) are M11d's.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let _ = (cx, player, hand);
+    let _ = (player, hand);
+    cx.mob_mut().mob.persistence_required = true;
     InteractionResult::Pass
 }
 
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    let sound = super::super::sounds::sound_id;
+    MobSoundSet {
+        ambient: sound("minecraft:entity.camel_husk.ambient"),
+        hurt: sound("minecraft:entity.camel_husk.hurt"),
+        death: sound("minecraft:entity.camel_husk.death"),
+        step: sound("minecraft:entity.camel_husk.step"),
+    }
 }
 
-/// `getBaseExperienceReward`.
+/// `getBaseExperienceReward`: an animal's.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     super::super::drops::base_experience_reward(cx)
 }
 
-/// `getMaxHeadYRot`.
+/// `getMaxHeadYRot`: the camel's 30.
 pub fn max_head_yaw(mob: &Mob) -> f32 {
     let _ = mob;
-    super::DEFAULT_MAX_HEAD_YAW
+    super::camel::MAX_HEAD_YAW
 }
 
-/// `performRangedAttack(target, power)`.
+/// `performRangedAttack(target, power)`: none.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
     let _ = (cx, target, power);
 }
 
-/// The species' own move control: whether it ran instead of the default one.
+/// `CamelMoveControl`: the camel stands up for a wanted position, then the default move
+/// control runs (`false`).
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut JumpControl,
     nav_done: bool,
 ) -> bool {
-    let _ = (cx, moves, jump, nav_done);
+    let _ = (jump, nav_done);
+    super::camel::move_control_tick(cx, moves);
     false
 }
 
-/// `isFood`.
+/// `isFood`: `#minecraft:camel_husk_food`.
 pub fn is_food(item: ItemId) -> bool {
-    let _ = item;
-    false
+    super::cow::item_tagged(item, "minecraft:camel_husk_food")
 }
 
 /// `canAttack(target)`.
@@ -181,56 +216,61 @@ pub fn can_use_non_melee_weapon(stack: &ItemStack) -> bool {
     false
 }
 
-/// `thunderHit`: the base `Entity.thunderHit` until the kind has its own.
+/// `thunderHit`: the base `Entity.thunderHit`.
 pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
     let _ = (cx, bolt);
     ThunderOutcome::Base
 }
 
-/// `killedEntity` with this mob as the killer: whether the victim's death drops go on.
+/// `killedEntity` with this mob as the killer: the drops go on.
 pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) -> bool {
     let _ = (cx, victim, source);
     true
 }
 
-/// Whether the kind replaces the ground `travel` ([`travel`]).
+/// Whether the kind replaces the ground `travel`: no (the camel's refusal is a travel input
+/// rule, `super::camel::refuse_travel`).
 pub fn overrides_travel(mob: &Mob) -> bool {
     let _ = mob;
     false
 }
 
-/// The kind's own `travel` of the stored mob `id`; the landing with a fall it made.
+/// The kind's own `travel`: none.
 pub fn travel(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
     let _ = (world, id);
     None
 }
 
-/// `canStandOnFluid(fluid)`.
+/// `canStandOnFluid(fluid)`: no.
 pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
     let _ = (mob, fluid_state);
     false
 }
 
-/// `isSensitiveToWater`'s damage at the tail of `aiStep`.
+/// `isSensitiveToWater`'s damage: none.
 pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The kind's part of `setTarget` once the target changed.
+/// The kind's part of `setTarget`: none.
 pub fn on_target_set(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The kind's part of `remove`, before the record leaves.
+/// The kind's part of `remove`: none.
 pub fn before_remove(world: &mut dyn BlockWorld, id: i32) {
     let _ = (world, id);
 }
 
-/// `removeWhenFarAway`: `None` keeps the shared rule.
+/// `removeWhenFarAway`: always (not an animal's never).
 pub fn remove_when_far_away(
     species: &crate::entity::mob::species::Species,
     named: bool,
 ) -> Option<bool> {
     let _ = (species, named);
-    None
+    Some(true)
 }
+
+#[cfg(test)]
+#[path = "camel_husk_tests.rs"]
+mod tests;
