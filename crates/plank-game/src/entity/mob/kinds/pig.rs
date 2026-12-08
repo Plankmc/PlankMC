@@ -158,9 +158,64 @@ pub fn sync_variants(type_id: i32, pig: &PigData, data: &mut SynchedData) {
 #[cfg(test)]
 mod tests;
 
-/// `Pig.thunderHit` (M11c1 SK seam; LT implements the zombified piglin conversion): the base
-/// `Entity.thunderHit` until then.
+/// `Pig.thunderHit` (M11c1 LT): outside peaceful the pig converts into a zombified piglin
+/// (`ConversionParams.single(pig, false, true)`; the new mob gets its default equipment, a
+/// golden sword or, on `E.nextInt(20) == 0`, a golden spear, and persistence), with Paper's
+/// `PigZapEvent` ([`crate::hooks::GameHooks::entity_zap`]) in place of the transform event and
+/// the add's reason `LIGHTNING`. A cancelled zap leaves the pig unhurt; a conversion that made
+/// nothing (the type not simulated) and peaceful take the base hit.
 pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::ThunderOutcome {
-    let _ = (cx, bolt);
-    crate::entity::lightning::ThunderOutcome::Base
+    use crate::entity::lightning::ThunderOutcome;
+    use crate::entity::mob::convert::{ConversionParams, convert_to_gated};
+    use crate::hooks::{Decision, EntityZap, TransformReason};
+    const REPLACEMENT: &str = "minecraft:zombified_piglin";
+    if cx.world.context_ref().environment.difficulty == 0 {
+        return ThunderOutcome::Base;
+    }
+    let Some(to_type) = crate::entity::types::type_id(REPLACEMENT) else {
+        return ThunderOutcome::Base;
+    };
+    let mut cancelled = false;
+    let converted = convert_to_gated(
+        cx,
+        to_type,
+        TransformReason::Lightning,
+        ConversionParams::single(false, true),
+        |cx, converted| {
+            let spear = cx.e().next_int(20) == 0;
+            let item = if spear {
+                "minecraft:golden_spear"
+            } else {
+                "minecraft:golden_sword"
+            };
+            if let crate::entity::EntityKind::Mob(mob) = &mut converted.kind {
+                if let Some(id) = ItemId::from_name(item) {
+                    mob.mob.equipment.set(
+                        plank_items::components::equippable::EquipmentSlot::Mainhand,
+                        plank_items::ItemStack::of(id, 1),
+                    );
+                }
+                mob.mob.persistence_required = true;
+            }
+        },
+        |cx, _| {
+            let event = EntityZap {
+                entity: cx.id,
+                bolt,
+                replacement_type: REPLACEMENT,
+            };
+            let hooks = cx.hooks();
+            let scope = cx.world.context_ref().hook_scope();
+            cancelled = matches!(
+                hooks.ask(|hooks| hooks.entity_zap(scope, &event)),
+                Decision::Cancel
+            );
+            !cancelled
+        },
+    );
+    if converted.is_some() || cancelled {
+        ThunderOutcome::Handled
+    } else {
+        ThunderOutcome::Base
+    }
 }

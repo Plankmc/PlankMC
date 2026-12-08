@@ -309,12 +309,47 @@ pub enum EntityEffect {
     PlaySound(SoundEffect),
     /// `spawn_particles`: no particle of it is modelled (the soul particles of Soul Speed).
     SpawnParticles,
-    /// `run_function` and `summon_entity`: no-ops in M10 (known difference).
+    /// `run_function`: a no-op (known difference).
     NoOp(String),
+    /// `summon_entity` (Channeling's bolt; applied by [`super::summon`], M11c1 LT).
+    SummonEntity(SummonEntity),
     /// The M10b effects the generic appliers skip: `explode`, `apply_impulse` and
     /// `apply_exhaustion` with their fields (the post-attack and post-piercing evaluations
     /// read them), `apply_mob_effect`, `replace_block`, `set_block_properties` by name.
     Deferred(DeferredEffect),
+}
+
+/// `summon_entity`: the entity types one is drawn from and `join_team`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummonEntity {
+    /// The `minecraft:entity_type` ids of the holder set (a tag is not resolved).
+    pub entities: Vec<String>,
+    /// `join_team` (teams are not modelled).
+    pub join_team: bool,
+}
+
+impl SummonEntity {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        let entities = match object.get("entity") {
+            Some(Value::String(name)) => vec![name.clone()],
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("summon_entity entity {v}"))
+                })
+                .collect::<Result<_, _>>()?,
+            other => return Err(format!("summon_entity entity {other:?}")),
+        };
+        Ok(Self {
+            entities,
+            join_team: object
+                .get("join_team")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
 }
 
 /// An entity effect only some evaluations apply (see [`EntityEffect::Deferred`]).
@@ -737,7 +772,8 @@ impl EntityEffect {
                 pitch: FloatSample::decode(object.get("pitch").ok_or("no pitch")?)?,
             }),
             "minecraft:spawn_particles" => Self::SpawnParticles,
-            "minecraft:run_function" | "minecraft:summon_entity" => Self::NoOp(ty.to_owned()),
+            "minecraft:run_function" => Self::NoOp(ty.to_owned()),
+            "minecraft:summon_entity" => Self::SummonEntity(SummonEntity::decode(object)?),
             "minecraft:explode" => Self::Deferred(DeferredEffect::Explode(Box::new(
                 ExplodeEffect::decode(object)?,
             ))),

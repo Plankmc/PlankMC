@@ -520,8 +520,8 @@ fn hit_block(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, 
 /// `AbstractArrow.onHitBlock` (B15): the state remembered, the block's `onProjectileHit`
 /// (B38), the 0.05 back-off along the sign of each motion axis, motion 0, the hit-ground
 /// sound, in ground, shake 7, no crit, no piercing, the sound back to `entity.arrow.hit` and
-/// the pierced ids cleared. The weapon's `hit_block` enchantment effects (Channeling) are
-/// deferred with lightning.
+/// the pierced ids cleared. The weapon's `hit_block` enchantment effects (Channeling) run right
+/// after the block's own reaction (M11c1 LT).
 fn on_hit_block(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -534,6 +534,23 @@ fn on_hit_block(
     }
     let facts = projectile_facts(world.as_dyn(), &*players, id, hit.hit.pos);
     super::block_hit(world, state, &hit.hit, &facts);
+    // M11c1 LT: the weapon's `hit_block` effects (Channeling on a lightning rod); a trident's
+    // weapon is its own stack.
+    let weapon = super::get(world.as_dyn(), id).and_then(|projectile| match &projectile.kind {
+        ProjectileKind::Trident(trident) => Some(trident.arrow.item.clone()),
+        ProjectileKind::Arrow(arrow) | ProjectileKind::SpectralArrow(arrow) => arrow.weapon.clone(),
+        _ => None,
+    });
+    if let Some(weapon) = weapon {
+        crate::enchant::summon::hit_block(
+            world,
+            &weapon,
+            facts.owner,
+            id,
+            hit.hit.pos,
+            hit.hit.location,
+        );
+    }
     let back = f64::from(LANDING_BACK_OFF);
     {
         let Some((base, _)) = parts_mut(world, id) else {

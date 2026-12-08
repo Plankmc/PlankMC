@@ -74,6 +74,38 @@ pub fn next_stage(state: u16) -> Option<u16> {
     Some(with_properties_of(default, state))
 }
 
+/// `WeatheringCopper.getPrevious(state)`: the previous stage's block with the properties of
+/// `state` (M11c1 LT: lightning cleans copper); `None` at the unaffected stage and for blocks
+/// that do not weather.
+pub fn previous_stage(state: u16) -> Option<u16> {
+    static PREVIOUS: std::sync::OnceLock<std::collections::HashMap<usize, usize>> =
+        std::sync::OnceLock::new();
+    let previous = PREVIOUS.get_or_init(|| {
+        (0..plank_data::blocks::BLOCKS.len())
+            .filter_map(|index| {
+                let next = plank_data::physics::block(index)?.weathering_next_index()?;
+                Some((next, index))
+            })
+            .collect()
+    });
+    if !is_weathering(state) {
+        return None;
+    }
+    let index = previous.get(&plank_data::blocks::block_index(state)?)?;
+    let default = plank_data::blocks::BLOCKS.get(*index)?.default_state;
+    Some(with_properties_of(default, state))
+}
+
+/// `WeatheringCopper.getFirst(state)`: the unaffected stage of a weathering block with the
+/// properties of `state` (`state` itself when it is unaffected or does not weather).
+pub fn first_stage(state: u16) -> u16 {
+    let mut first = state;
+    while let Some(previous) = previous_stage(first) {
+        first = previous;
+    }
+    first
+}
+
 /// The chance of the second roll for `state` at `pos` (`getNextState` before its draw):
 /// `None` when a younger weathering block within [`SCAN_DISTANCE`] aborts it, or when `state`
 /// does not weather.

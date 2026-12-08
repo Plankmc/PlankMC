@@ -133,6 +133,10 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
             return super::projectile::nbt::decode(stored, name, type_id);
         }
         "minecraft:area_effect_cloud" => return super::cloud::decode(stored, type_id),
+        // M11c1 LT: a summoned bolt (never stored on disk).
+        "minecraft:lightning_bolt" if super::lightning::SIMULATED => {
+            return super::lightning::decode(stored, type_id, e);
+        }
         "minecraft:evoker_fangs" if super::fangs::SIMULATED => {
             return super::fangs::decode(stored, type_id);
         }

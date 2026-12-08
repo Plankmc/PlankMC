@@ -519,7 +519,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         Kind::Mob if active => mob::tick::tick(world, players, id),
         Kind::Mob => mob::tick::inactive_tick(world, id),
         // M11c1: the bolt (LT) and the fangs (IS).
-        Kind::Lightning => lightning::tick(world, id),
+        Kind::Lightning => lightning::tick(world, players, id),
         Kind::Fangs if active => fangs::tick(world, id),
         // Static entities never tick; an inactive orb, cloud or fangs does nothing
         // (`Entity.inactiveTick`, S4).

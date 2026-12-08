@@ -316,7 +316,10 @@ fn entity_effect(
                 });
             }
         }
-        EntityEffect::SpawnParticles | EntityEffect::NoOp(_) | EntityEffect::Deferred(_) => {}
+        EntityEffect::SpawnParticles
+        | EntityEffect::NoOp(_)
+        | EntityEffect::SummonEntity(_)
+        | EntityEffect::Deferred(_) => {}
     }
 }
 

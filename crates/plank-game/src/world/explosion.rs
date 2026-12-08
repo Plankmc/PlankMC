@@ -806,7 +806,7 @@ pub fn hurt_entities(
 /// `hurtServer` of a stored victim: a projectile only marks its velocity for a sync unless it
 /// is invulnerable (`Projectile.hurtServer`; fireballs and wind charges do nothing), a cloud
 /// does nothing, anything else follows [`inside::hurt_stored`].
-fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: f32) {
+pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: f32) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };

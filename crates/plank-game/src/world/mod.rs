@@ -717,6 +717,16 @@ pub trait BlockWorld {
         Vec::new()
     }
 
+    /// The lightning rods (the `lightning_rod` point of interest: every state of
+    /// `#lightning_rods`) whose X and Z lie within `radius` of `center`'s, in the sections from
+    /// `(center.y − radius) >> 4` to `(center.y + radius) >> 4` (M11c1 decision L6, Paper's
+    /// point-of-interest walk). The default reads the loaded chunks
+    /// ([`crate::blocks::lightning_rod::scan_rods`]); the server's level answers from its
+    /// point-of-interest index.
+    fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

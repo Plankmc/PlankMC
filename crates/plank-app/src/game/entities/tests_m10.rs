@@ -423,6 +423,20 @@ fn hidden_entity_saved_with_chunk() {
     assert_eq!(state.tracking.entity_viewers(id), [1]);
 }
 
+/// M11c1 LT: `/summon minecraft:lightning_bolt` adds a simulated bolt (its UUID drawn) and
+/// pairs it at once.
+#[test]
+fn summon_lightning_bolt() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = state
+        .summon_entity("minecraft:lightning_bolt", Vec3::new(1.5, -50.0, 2.5), None)
+        .unwrap();
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    assert!(matches!(entity.kind, EntityKind::Lightning(_)));
+    assert_ne!(entity.base.uuid, 0);
+    assert!(!of_entity(&recorder, id).is_empty());
+}
+
 #[test]
 fn summon_with_nbt_motion() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});

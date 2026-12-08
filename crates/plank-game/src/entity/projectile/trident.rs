@@ -13,7 +13,8 @@
 //! ([`super::arrow::abstract_tick`]); a trident finds the nearest entity only, and none once it
 //! dealt damage. A trident with Loyalty and `ALLOWED` pickup never despawns.
 //!
-//! Channeling (a `hit_block` effect summoning lightning) is deferred with lightning.
+//! Channeling (M11c1 LT) summons its bolt on a victim ([`crate::enchant::summon::post_attack`])
+//! and on a lightning rod (the arrow's block hit, [`crate::enchant::summon::hit_block`]).
 
 use plank_items::ItemStack;
 use plank_types::Vec3;
@@ -191,6 +192,8 @@ pub(super) fn on_hit_entity(
     let hurt = hurt_target(world, players, id, target, source.clone(), damage);
     if hurt {
         post_attack_effects(world, players, Some(&stack), target, &source);
+        // M11c1 LT: Channeling's bolt.
+        crate::enchant::summon::post_attack(world, &stack, target, &source);
         if alive(world.as_dyn(), id) {
             do_knockback(world, players, id, target, &source);
         }

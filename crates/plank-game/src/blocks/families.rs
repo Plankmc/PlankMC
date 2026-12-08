@@ -1055,6 +1055,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             _ if projectile_hit::is_target(state) => {
                 projectile_hit::target_on_place(world, state, pos, old);
             }
+            // M11c1 LT: a rod placed powered schedules its tick.
+            _ if super::lightning_rod::is_rod(state) => {
+                super::lightning_rod::on_place(world, state, pos, old);
+            }
             _ => {}
         }
     }
@@ -1107,6 +1111,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Tripwire => tripwire::affect_neighbors_after_removal(world, old, pos, moved),
             _ if tripwire::is_hook(old) => {
                 tripwire::hook_affect_neighbors_after_removal(world, old, pos, moved);
+            }
+            _ if super::lightning_rod::is_rod(old) => {
+                super::lightning_rod::affect_neighbors_after_removal(world, old, pos);
             }
             _ => {}
         }
@@ -1168,6 +1175,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
             _ if tripwire::is_hook(state) => tripwire::hook_tick(world, state, pos),
             _ if projectile_hit::is_target(state) => projectile_hit::target_tick(world, state, pos),
+            _ if super::lightning_rod::is_rod(state) => {
+                super::lightning_rod::tick(world, state, pos);
+            }
             _ => {}
         }
     }
@@ -1332,7 +1342,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Jukebox => jukebox::is_signal_source(state),
             R::PressurePlate(kind) => plate::is_signal_source(kind, state),
             _ if tripwire::is_hook(state) => tripwire::hook_is_signal_source(state),
-            _ => projectile_hit::is_target(state),
+            _ => projectile_hit::is_target(state) || super::lightning_rod::is_rod(state),
         }
     }
 
@@ -1360,6 +1370,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::PressurePlate(kind) => plate::signal(kind, state, direction),
             _ if tripwire::is_hook(state) => tripwire::hook_signal(state, direction),
             _ if projectile_hit::is_target(state) => projectile_hit::target_signal(state),
+            _ if super::lightning_rod::is_rod(state) => super::lightning_rod::signal(state),
             _ => 0,
         }
     }
@@ -1384,6 +1395,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lectern => lectern::direct_signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::direct_signal(kind, state, direction),
             _ if tripwire::is_hook(state) => tripwire::hook_direct_signal(state, direction),
+            _ if super::lightning_rod::is_rod(state) => {
+                super::lightning_rod::direct_signal(state, direction)
+            }
             _ => 0,
         }
     }
