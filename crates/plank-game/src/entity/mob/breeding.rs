@@ -92,6 +92,8 @@ pub fn set_age_of(entity: &mut Entity, age: i32) {
         let (width, height, _) = dimensions(type_id, &mob.species, age < 0);
         entity.base.width = width;
         entity.base.height = height;
+        // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
+        super::kinds::hoglin::age_boundary_reached(mob);
         super::spawn::sync_data(entity);
     }
 }
@@ -415,6 +417,7 @@ pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
     let mut child = super::spawn::create(cx.world, type_id, pos);
     copy_variant(cx, partner, &mut child);
     set_age_of(&mut child, BABY_START_AGE);
+    super::kinds::hoglin::breed_offspring(&mut child);
     child.base.pos = pos;
     child.base.old_pos = pos;
     child.base.yaw = 0.0;

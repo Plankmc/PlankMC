@@ -33,6 +33,27 @@ pub(crate) const BARTER: &str = include_str!("testdata/barter.digest");
 /// The fixture script of every M11c1 oracle case.
 pub(crate) const SCRIPT: &str = include_str!("testdata/c1.fx");
 
+/// The fixtures of [`SCRIPT`] whose name starts with `prefix`, as a script of their own (the
+/// oracle's `-Dfilter`), without the `biome` lines the M11a fixture parser does not know.
+pub(crate) fn script_of(prefix: &str) -> String {
+    let mut out = String::new();
+    let mut keep = false;
+    for line in SCRIPT.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("fixture ") {
+            keep = name.trim().starts_with(prefix);
+        }
+        if keep && !trimmed.starts_with("biome ") {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if trimmed == "end" {
+            keep = false;
+        }
+    }
+    out
+}
+
 /// The entries of a digest (comments skipped), keyed by the oracle line's key.
 pub(crate) fn entries(digest: &str) -> BTreeMap<String, String> {
     digest

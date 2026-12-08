@@ -462,8 +462,24 @@ impl OneShotKind {
 
 impl OneShotKind {
     /// The memories the one-shot's `BehaviorBuilder` accessors read (`getRequiredMemories`:
-    /// they are registered when the brain is built).
-    pub fn required_memories(&self) -> &'static [MemoryId] {
+    /// they are registered when the brain is built), given to `register`. M11c1 HG: the
+    /// behaviors whose memories are parameters register their own.
+    pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
+        match self {
+            Self::SetWalkTargetAwayFrom(b) => b.register(register),
+            Self::EraseMemoryIf(b) => b.register(register),
+            Self::CopyMemoryWithExpiry(b) => b.register(register),
+            Self::BecomePassiveIfMemoryPresent(b) => b.register(register),
+            _ => {
+                for &memory in self.static_required() {
+                    register(memory);
+                }
+            }
+        }
+    }
+
+    /// The fixed memories of the one-shots whose accessors name no parameter.
+    fn static_required(&self) -> &'static [MemoryId] {
         match self {
             Self::SetEntityLookTargetSometimes(_) => {
                 &[MemoryId::LookTarget, MemoryId::NearestVisibleLivingEntities]
@@ -480,10 +496,10 @@ impl OneShotKind {
             Self::StopAttackingIfTargetInvalid(_) => behaviors::combat::StopAttackingIfTargetInvalid::REQUIRED,
             Self::MeleeAttack(_) => behaviors::combat::MeleeAttack::REQUIRED,
             Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(_) => behaviors::combat::SetWalkTargetFromAttackTargetIfTargetOutOfReach::REQUIRED,
-            Self::SetWalkTargetAwayFrom(_) => behaviors::avoid::SetWalkTargetAwayFrom::REQUIRED,
-            Self::EraseMemoryIf(_) => behaviors::memory_ops::EraseMemoryIf::REQUIRED,
-            Self::CopyMemoryWithExpiry(_) => behaviors::memory_ops::CopyMemoryWithExpiry::REQUIRED,
-            Self::BecomePassiveIfMemoryPresent(_) => behaviors::passive::BecomePassiveIfMemoryPresent::REQUIRED,
+                                                            Self::SetWalkTargetAwayFrom(_)
+            | Self::EraseMemoryIf(_)
+            | Self::CopyMemoryWithExpiry(_)
+            | Self::BecomePassiveIfMemoryPresent(_) => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
             Self::Mount(_) => behaviors::ride::Mount::REQUIRED,
@@ -787,11 +803,7 @@ impl BehaviorNode {
                     register(memory);
                 }
             }
-            Self::OneShot(one_shot) => {
-                for &memory in one_shot.required_memories() {
-                    register(memory);
-                }
-            }
+            Self::OneShot(one_shot) => one_shot.required_memories(register),
             Self::Gate(gate) => {
                 for &(memory, _) in &gate.entry_condition {
                     register(memory);

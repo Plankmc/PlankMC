@@ -278,6 +278,8 @@ pub enum MemoryValue {
     Damage(DamageSource),
     /// A UUID (M11c1: `angry_at`).
     Uuid(u128),
+    /// A block position (M11c1 HG: `nearest_repellent`, `celebrate_location`).
+    Pos(BlockPos),
     /// A position in a dimension (M11c1: `home`).
     GlobalPos {
         /// The dimension key, e.g. `minecraft:overworld`.
@@ -417,6 +419,22 @@ impl Memories {
         match self.get(memory) {
             Some(MemoryValue::Entity(v)) => Some(*v),
             _ => None,
+        }
+    }
+
+    /// The block position in `memory` (`Pos` values only).
+    pub fn pos(&self, memory: MemoryId) -> Option<BlockPos> {
+        match self.get(memory) {
+            Some(MemoryValue::Pos(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The entities in `memory` (`Entities` values only; none when empty or absent).
+    pub fn entities(&self, memory: MemoryId) -> &[EntityRef] {
+        match self.get(memory) {
+            Some(MemoryValue::Entities(v)) => v,
+            _ => &[],
         }
     }
 
