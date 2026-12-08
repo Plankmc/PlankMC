@@ -516,15 +516,22 @@ impl ServerState {
             let mob_type = self.store_type(id);
             // M11b FI: the bucket a water bucket would catch this fish in, taken before the
             // fish leaves the level.
-            let caught = (before.item().name() == "minecraft:water_bucket")
-                .then(|| {
-                    self.block_changes
-                        .context
-                        .entities
-                        .get(id)
-                        .and_then(kinds::fish::bucket_stack)
-                })
-                .flatten();
+            // M11c1 CU: an empty bucket catches a sulfur cube the same way.
+            let caught = match before.item().name() {
+                "minecraft:water_bucket" => self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(kinds::fish::bucket_stack),
+                "minecraft:bucket" => self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(kinds::sulfur_cube::bucket_stack),
+                _ => None,
+            };
             let result = {
                 let (mut world, mut players) = self.entity_phase_parts();
                 let mut cx = MobCtx {

@@ -21,7 +21,8 @@
 //! Fish buckets (M11b FI) pour their water like a water bucket, with `item.bucket.empty_fish`
 //! (neutral) as the empty sound, then spawn their fish at the target block
 //! ([`crate::entity::mob::kinds::fish::spawn_from_bucket`]); the hand becomes an empty bucket.
-//! The other mob buckets (axolotls, tadpoles, sulfur cubes) still pass without doing anything
+//! The sulfur cube bucket (M11c1 CU) pours nothing and releases its cube at the block next to
+//! the clicked face. The other mob buckets (axolotls, tadpoles) still pass without doing anything
 //! (D21): emptying one without spawning its mob would lose the mob. The powder snow bucket is a
 //! block item: it places powder snow through `use_item_on` ([`super::use_on`]) and only pours
 //! from dispensers here.
@@ -74,8 +75,10 @@ enum Bucket {
     Fluid(u32),
     /// A fish's `MobBucketItem` (M11b FI): water and a fish.
     Fish,
-    /// Another `MobBucketItem` (axolotls, tadpoles, sulfur cubes): inert until its mob exists.
+    /// Another `MobBucketItem` (axolotls, tadpoles): inert until its mob exists.
     Mob,
+    /// The sulfur cube's `MobBucketItem` (M11c1 CU): no fluid, only the cube.
+    Sulfur,
     /// The `SolidBucketItem` of powder snow.
     PowderSnow,
 }
@@ -95,9 +98,8 @@ fn bucket_of(stack: &ItemStack) -> Option<Bucket> {
         | "minecraft:salmon_bucket"
         | "minecraft:cod_bucket"
         | "minecraft:tropical_fish_bucket" => Bucket::Fish,
-        "minecraft:axolotl_bucket"
-        | "minecraft:sulfur_cube_bucket"
-        | "minecraft:tadpole_bucket" => Bucket::Mob,
+        "minecraft:sulfur_cube_bucket" => Bucket::Sulfur,
+        "minecraft:axolotl_bucket" | "minecraft:tadpole_bucket" => Bucket::Mob,
         _ => return None,
     })
 }
@@ -129,6 +131,7 @@ pub fn use_item_with(
         Bucket::Fluid(content) => (content, false),
         Bucket::Fish => (WATER, true),
         Bucket::Mob => return Some(UseOutcome::of(InteractionResult::Pass)),
+        Bucket::Sulfur => return Some(use_sulfur_bucket(world, context, stack, item_use)),
         Bucket::PowderSnow => return None,
     };
     let placer = context.placer;
@@ -229,8 +232,58 @@ pub fn empty_contents(
             poured
         }
         Some(Bucket::PowderSnow) => place_powder_snow(world, user, pos),
+        // `MobBucketItem` with no fluid: the empty sound, then the cube (dispensers too).
+        Some(Bucket::Sulfur) => {
+            play_sound(
+                world,
+                "minecraft:item.bucket.empty_sulfur_cube",
+                SoundSource::Neutral,
+                center(pos),
+                1.0,
+                1.0,
+                user.map(|u| u.entity_id),
+            );
+            crate::entity::mob::kinds::sulfur_cube::spawn_from_bucket(world, bucket, pos);
+            true
+        }
         _ => false,
     }
+}
+
+/// `BucketItem.use` for the sulfur cube bucket (M11c1 CU): no fluid is clipped, the cube
+/// appears at the block next to the clicked face with `item.bucket.empty_sulfur_cube`
+/// (neutral), and the hand becomes an empty bucket.
+fn use_sulfur_bucket(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    stack: &mut ItemStack,
+    item_use: &mut ItemUse,
+) -> UseOutcome {
+    let placer = context.placer;
+    let (from, to) = clip::hand_ray(placer, item_use.range);
+    let Some(hit) = clip::clip(world.as_dyn(), from, to, ClipFluid::None) else {
+        return UseOutcome::of(InteractionResult::Pass);
+    };
+    let pos = hit.pos;
+    let may_use = placer.may_build() || can_place_on(stack, world.as_dyn(), pos);
+    if !may_interact(item_use.protection.as_ref(), pos) || !may_use {
+        return UseOutcome::of(InteractionResult::Fail);
+    }
+    let target = relative(pos, hit.face);
+    play_sound(
+        world,
+        "minecraft:item.bucket.empty_sulfur_cube",
+        SoundSource::Neutral,
+        center(target),
+        1.0,
+        1.0,
+        Some(placer.entity_id),
+    );
+    crate::entity::mob::kinds::sulfur_cube::spawn_from_bucket(world, stack, target);
+    if !placer.infinite_materials() {
+        filled_result(stack, placer, one("minecraft:bucket"), item_use);
+    }
+    UseOutcome::of(InteractionResult::Success(SwingSource::Client))
 }
 
 /// `BucketItem.emptyContents` for water or lava (`content`); see the module documentation. A

@@ -190,12 +190,14 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     match &mut record.species {
         Species::Chicken(chicken) => chicken.egg_time = e.next_int(6000) + 6000,
         Species::Armadillo(armadillo) => armadillo.scute_time = e.next_int(6000) + 6000,
-        // ES: `CubeMobMoveControl`'s yaw from the constructor's (no draw).
-        Species::Slime(slime) => super::kinds::slime::init_move_control(slime, yaw),
         Species::Squid(squid) | Species::GlowSquid(GlowSquidData { squid, .. }) => {
             squid.tentacle_speed = super::kinds::squid::tentacle_speed(e);
         }
         _ => {}
+    }
+    // ES, CU: `CubeMobMoveControl`'s yaw from the constructor's (no draw), for every cube.
+    if let Some(cube) = record.species.cube_mut() {
+        super::kinds::slime::init_move_control(cube, yaw);
     }
     let mut entity = Entity {
         base,
@@ -400,7 +402,7 @@ fn finalize_inner<'r>(
         _ => return,
     };
     if let EntityKind::Mob(mob) = &entity.kind
-        && (baby || matches!(mob.species, Species::Slime(_)))
+        && (baby || mob.species.cube().is_some())
     {
         let (width, height, _) = dimensions(type_id, &mob.species, baby);
         entity.base.width = width;
@@ -475,8 +477,12 @@ impl Finalize<'_, '_> {
             should_spawn_baby: false,
             ..AgeableGroup::default()
         });
+        // CU: the attribute instances are created in the order Paper saves them (a hash order:
+        // attack damage, follow range, movement speed, maximum health, armor).
+        self.mob.living.attributes.touch("minecraft:attack_damage");
         self.ageable(group);
         self.mob_part();
+        self.mob.living.attributes.touch("minecraft:movement_speed");
         let difficulty = self.difficulty;
         let (level, mob) = self.level_and_mob();
         super::kinds::slime::set_spawn_size(level, mob, difficulty);

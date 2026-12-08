@@ -370,12 +370,25 @@ pub struct Body {
 /// places 2–3 cobwebs around the body, wind charged bursts (a `TRIGGER` explosion of radius
 /// `3 + 2 × nextFloat()` at half height with `AbstractWindCharge`'s calculator: no damage,
 /// knockback × 1, the wind-immune blocks; the gust particles, no block particles and
-/// `entity.breeze.wind_burst`; the body is its source, so it sets no impulse), oozing's slimes
-/// are M11.
+/// `entity.breeze.wind_burst`; the body is its source, so it sets no impulse), oozing's two
+/// slimes ([`super::oozing`]).
 pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, body: Body) {
     match effect_name(instance.effect) {
         names_of::WEAVING if body.player || ctx.world().context_ref().rules.mob_griefing => {
             spawn_cobwebs(ctx, body.feet);
+        }
+        names_of::OOZING => {
+            let feet = body.feet;
+            let bounds = [
+                feet.x - 0.3,
+                feet.y,
+                feet.z - 0.3,
+                feet.x + 0.3,
+                feet.y + body.height,
+                feet.z + 0.3,
+            ];
+            let victim = ctx.entity_id();
+            super::oozing::on_mob_removed(ctx.world(), victim, feet, bounds);
         }
         names_of::WIND_CHARGED => {
             let world = ctx.world();

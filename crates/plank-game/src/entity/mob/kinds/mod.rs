@@ -403,12 +403,14 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
 
 /// `setItemSlot`'s species part: the skeleton's `reassessWeaponGoal`.
 pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot) {
-    // `AbstractSkeleton.reassessWeaponGoal`: the skeleton and its variants (M11c1).
-    if matches!(
-        Which::of(&cx.mob().species),
-        Which::Skeleton | Which::C1(C1::Stray | C1::Bogged | C1::Parched | C1::WitherSkeleton)
-    ) {
-        skeleton::on_equip(ai, cx, slot);
+    match Which::of(&cx.mob().species) {
+        // `AbstractSkeleton.reassessWeaponGoal`: the skeleton and its variants (M11c1).
+        Which::Skeleton | Which::C1(C1::Stray | C1::Bogged | C1::Parched | C1::WitherSkeleton) => {
+            skeleton::on_equip(ai, cx, slot);
+        }
+        // M11c1 CU: the sulfur cube's body slot rebuilds its goals.
+        Which::C1(C1::SulfurCube) => sulfur_cube::on_equip(ai, cx, slot),
+        _ => {}
     }
 }
 
@@ -706,7 +708,7 @@ pub fn before_hurt(
 pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
     let is_slime = matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),
-        Some(crate::entity::EntityKind::Mob(mob)) if matches!(mob.species, Species::Slime(_))
+        Some(crate::entity::EntityKind::Mob(mob)) if mob.species.cube().is_some()
     );
     if is_slime {
         slime::split_on_remove(world, id);
