@@ -88,7 +88,7 @@ fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut Mob {
 }
 
 /// The kinds a package implemented: their codecs and hooks are no longer the seam's (ZF).
-const IMPLEMENTED: [&str; 7] = [
+const IMPLEMENTED: [&str; 10] = [
     "drowned",
     "zombie_villager",
     "zombified_piglin",
