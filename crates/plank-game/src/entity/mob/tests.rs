@@ -197,7 +197,7 @@ fn category_name(category: plank_data::entities::MobCategory) -> &'static str {
 }
 
 /// The `A` line of mob type `path` (`MobDataGolden.attrs`).
-fn a_line(path: &str) -> String {
+pub(super) fn a_line(path: &str) -> String {
     let id = type_id(path);
     let info = crate::entity::types::info(id).unwrap_or_else(|| panic!("no info for {path}"));
     let state = crate::living::LivingState::new_mob(id);
@@ -267,6 +267,18 @@ fn vanilla_save(entity: &Entity) -> Compound {
 
 /// The `S` line of `path` at `difficulty` and `seed` (`MobDataGolden.spawn`).
 pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
+    spawn_line("S", path, difficulty, seed, SpawnReason::Natural)
+}
+
+/// The `S` line (or M11c1's `P` line, reason `STRUCTURE`) of `path` at `difficulty` and
+/// `seed` with the reason `reason`, headed `tag`.
+pub(super) fn spawn_line(
+    tag: &str,
+    path: &str,
+    difficulty: (&str, i32),
+    seed: i64,
+    reason: SpawnReason,
+) -> String {
     let mut world = oracle_world(difficulty.1);
     let mut entity = oracle_mob(&mut world, path);
     world.context().random = LegacyRandom::new(seed);
@@ -275,14 +287,14 @@ pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
     spawn::finalize_with(
         &mut world,
         &mut entity,
-        SpawnReason::Natural,
+        reason,
         &mut SpawnGroupData::default(),
         local,
     );
     let lr = world.context().random.next_long();
     let mr = world.context().entity_random.next_long();
     format!(
-        "S {path} {} {seed} eff={} lr={:x} mr={:x} nbt={}",
+        "{tag} {path} {} {seed} eff={} lr={:x} mr={:x} nbt={}",
         difficulty.0,
         hex_f32(local.effective_difficulty()),
         lr,

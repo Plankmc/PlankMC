@@ -86,13 +86,15 @@ impl Mob {
     pub fn is_baby(&self) -> bool {
         match &self.species {
             Species::Zombie(data) | Species::Husk(data) => data.baby,
+            Species::Zoglin(data) => data.baby,
             _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
         }
     }
 
     /// `getSoundSource`: hostile for monsters, neutral for every other mob.
     pub const fn sound_source(&self) -> SoundSource {
-        if self.species.is_monster() {
+        // M11c1 HG: the hoglin's `getSoundSource` is hostile too.
+        if self.species.is_monster() || matches!(self.species, Species::Hoglin(_)) {
             SoundSource::Hostile
         } else {
             SoundSource::Neutral
@@ -135,6 +137,7 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
         Species::Pig(_) => (0.45, 0.45, 0.406_25),
         Species::Sheep(_) => (0.45, 0.65, 0.656_25),
+        Species::Hoglin(_) | Species::Zoglin(_) => (0.75, 0.85, 0.625),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

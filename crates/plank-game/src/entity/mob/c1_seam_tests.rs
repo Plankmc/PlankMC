@@ -94,6 +94,10 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
     for name in C1_TYPES {
         let species = Species::for_type(type_of(name));
         assert!(species.is_c1(), "{name}");
+        // M11c1 HG: the hoglin and the zoglin have their codec.
+        if matches!(name, "hoglin" | "zoglin") {
+            continue;
+        }
         assert!(
             !species.has_runtime_codec(),
             "{name} is opaque until its package"
@@ -134,7 +138,9 @@ fn m11c1_seam_neutral_hook_outcomes() {
         );
         assert!(!kinds::overrides_travel(mob), "{name}");
         assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
-        assert_eq!(kinds::remove_when_far_away(&mob.species, false), None);
+        if name != "hoglin" {
+            assert_eq!(kinds::remove_when_far_away(&mob.species, false), None);
+        }
         assert!(!kinds::is_food(
             type_of(name),
             item("minecraft:wheat").item()
@@ -280,10 +286,23 @@ fn m11c1_seam_new_behaviors_and_sensors_report_their_vanilla_names() {
     };
     use crate::entity::mob::kinds::{piglin_ai, piglin_brute_ai};
     let nodes = [
-        avoid::SetWalkTargetAwayFrom::node(),
-        memory_ops::EraseMemoryIf::node(),
-        memory_ops::CopyMemoryWithExpiry::node(),
-        passive::BecomePassiveIfMemoryPresent::node(),
+        avoid::SetWalkTargetAwayFrom::node(avoid::SetWalkTargetAwayFrom::pos(
+            MemoryId::NearestRepellent,
+            1.0,
+            8,
+            true,
+        )),
+        memory_ops::EraseMemoryIf::node(
+            memory_ops::MobPredicate(memory_ops::is_baby),
+            MemoryId::AttackTarget,
+        ),
+        memory_ops::CopyMemoryWithExpiry::node(
+            memory_ops::MobPredicate(memory_ops::is_baby),
+            MemoryId::NearestVisibleAdultPiglin,
+            MemoryId::AvoidTarget,
+            (100, 400),
+        ),
+        passive::BecomePassiveIfMemoryPresent::node(MemoryId::NearestRepellent, 200),
         anger::StopBeingAngryIfTargetDead::node(),
         items::GoToWantedItem::node(),
         ride::Mount::node(),

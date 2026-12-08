@@ -54,6 +54,10 @@ pub fn light_cost(world: &dyn BlockWorld, pos: BlockPos) -> f32 {
 /// `getWalkTargetValue(pos)`: monsters prefer the dark (minus the light cost), animals grass
 /// (10 over a grass block) and then light; other mobs value every position at 0.
 pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> f32 {
+    // M11c1 HG: the hoglin's own (its repellent, crimson nylium).
+    if let Some(value) = crate::entity::mob::kinds::hoglin::walk_target_value(cx, pos) {
+        return value;
+    }
     let world = cx.world.as_dyn();
     let species = &cx.mob().species;
     // ES: the enderman's `getWalkTargetValue` is 0; the slime is no `Animal`.

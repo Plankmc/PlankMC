@@ -518,7 +518,9 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
 
 /// `canFallInLove`: animals through the breeding core.
 pub fn can_fall_in_love(mob: &Mob) -> bool {
-    Which::of(&mob.species).is_animal() && breeding::can_fall_in_love(mob)
+    Which::of(&mob.species).is_animal()
+        && breeding::can_fall_in_love(mob)
+        && hoglin::allows_love(mob)
 }
 
 /// `getMaxHeadYRot`: 75, the armadillo's own.

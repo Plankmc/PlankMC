@@ -376,7 +376,8 @@ impl MeleeAttack {
             MemoryId::LookTarget,
             MemoryValue::Look(PositionTracker::Entity(target, true)),
         );
-        crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+        // M11c1 HG: the hoglin's and the zoglin's own `doHurtTarget` read the brain.
+        kinds::hoglin::brain_hurt_target(cx, memories, target);
         memories.set_with_expiry(
             MemoryId::AttackCoolingDown,
             MemoryValue::Bool(true),

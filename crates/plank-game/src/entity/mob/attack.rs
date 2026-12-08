@@ -166,7 +166,12 @@ fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
 /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by
 /// the attacker (Fire Aspect) and the victim's equipment's (Thorns), applied to whom they
 /// name. Wind Burst's explosion and item damage are not applied to mob attackers.
-fn post_attack(cx: &mut MobCtx<'_>, target: EntityRef, weapon: &ItemStack, source: &DamageSource) {
+pub(crate) fn post_attack(
+    cx: &mut MobCtx<'_>,
+    target: EntityRef,
+    weapon: &ItemStack,
+    source: &DamageSource,
+) {
     let me = EntityRef::Stored(cx.id);
     let attacker = facts_from_world(cx.world.as_dyn(), me);
     let victim = facts_from_world(cx.world.as_dyn(), target);

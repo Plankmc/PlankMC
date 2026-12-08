@@ -235,6 +235,9 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
+                // M11c1 HG.
+                | Self::Hoglin(_)
+                | Self::Zoglin(_)
         )
     }
 

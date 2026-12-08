@@ -354,6 +354,8 @@ pub struct Rules {
     // M11a (design §2).
     /// `universal_anger` (default off).
     pub universal_anger: bool,
+    /// `forgive_dead_players` (default on; M11c1 HG: `StopBeingAngryIfTargetDead`).
+    pub forgive_dead_players: bool,
     /// `doMobSpawning` (default on).
     pub spawn_mobs: bool,
     /// Whether hostile spawning is enabled for this level.
@@ -393,6 +395,7 @@ impl Default for Rules {
             mob_drops: true,
             ender_pearls_vanish_on_death: true,
             universal_anger: false,
+            forgive_dead_players: true,
             spawn_mobs: true,
             spawn_monsters: true,
             spawner_blocks_work: true,
@@ -486,6 +489,9 @@ pub struct Environment {
     pub moon_brightness: f32,
     /// `gameplay/monsters_burn`: monsters of `#minecraft:burn_in_daylight` burn in daylight.
     pub monsters_burn: bool,
+    /// `gameplay/piglins_zombify` (M11c1 HG): piglins and hoglins zombify here (on outside
+    /// the nether).
+    pub piglins_zombify: bool,
 }
 
 impl Default for Environment {
@@ -510,6 +516,7 @@ impl Default for Environment {
             day_time: 0,
             moon_brightness: 0.0,
             monsters_burn: false,
+            piglins_zombify: true,
         }
     }
 }

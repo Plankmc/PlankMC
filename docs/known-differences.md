@@ -317,6 +317,14 @@ say so. Rows from the M11a section that M11b resolved are updated there.
 | Zombie family placement | The spawn rules accept or refuse floors by their block definitions | Known floors are refused or accepted by block name, the rest by a sturdy top face and light emission below 14 | Later |
 | Generation details | Structure mob rolls draw from per-entity randoms; a hit enchantment roll enchants; a drowned may come with a zombie nautilus; a husk may come on a camel husk | The zombie family's per-entity values come from a position-seeded random; a hit enchantment roll enchants nothing and its draws are missing; the nautilus mount is rolled but not spawned; the camel husk is neither drawn for nor spawned | Later; M11c |
 
+## Mobs (M11c1)
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Hoglin and zoglin throw | The hoglin base hit pushes its target with Paper's `EntityKnockbackByEntityEvent`; a player's knockback resistance (netherite armour) reduces the throw; a shield's partial block makes the attacker throw the defender (`blockedByItem`) | No knockback event; a player's resistance reads 0, as for arrows; no throw on a shield block | Later |
+| Hoglin hurt during its own tick | `wasHurtBy` reads and writes the hoglin's brain directly | When the hoglin is hurt during its own tick (thorns on its hit, fire), its AI is detached: the memories are written through the AI inbox when the tick ends, its attack target is read from the mob's target and its avoid target is not read (a baby retreats from the attacker or its attack target only) | Later |
+| Hoglin idle trace | The move control turns the body yaw in float steps | The yaw of a strolling hoglin differs by two ulps from its fifth walking tick (`trace_c1` `c1t_flat:3` matches ticks 0 to 42), the move control's shared M11a difference | Later |
+
 ## Recipes
 
 Crafting and the recipe book (M7).
