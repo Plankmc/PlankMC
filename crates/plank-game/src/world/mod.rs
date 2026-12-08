@@ -354,7 +354,7 @@ pub struct Rules {
     // M11a (design §2).
     /// `universal_anger` (default off).
     pub universal_anger: bool,
-    /// `forgive_dead_players` (default on; M11c1 HG: `StopBeingAngryIfTargetDead`).
+    /// `forgive_dead_players` (default on; M11c1 HG `StopBeingAngryIfTargetDead`, ZF neutral anger).
     pub forgive_dead_players: bool,
     /// `doMobSpawning` (default on).
     pub spawn_mobs: bool,

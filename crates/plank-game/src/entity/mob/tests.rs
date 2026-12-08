@@ -92,7 +92,7 @@ fn canon(tag: &Tag) -> String {
     }
 }
 
-fn canon_compound(compound: &Compound) -> String {
+pub(super) fn canon_compound(compound: &Compound) -> String {
     let mut keys: Vec<&str> = compound.iter().map(|(k, _)| k).collect();
     keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     let parts: Vec<String> = keys
@@ -257,7 +257,7 @@ fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
 
 /// The saved compound as `saveWithoutId` writes it, without the oracle's removed `UUID` and
 /// without Paper's keys.
-fn vanilla_save(entity: &Entity) -> Compound {
+pub(super) fn vanilla_save(entity: &Entity) -> Compound {
     let mut nbt = encode(entity).unwrap_or_default();
     nbt.remove("id");
     nbt.remove("UUID");

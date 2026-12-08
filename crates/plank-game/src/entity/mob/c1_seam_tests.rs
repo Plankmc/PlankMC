@@ -87,6 +87,9 @@ fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut Mob {
     }
 }
 
+/// The kinds a package implemented: their codecs and hooks are no longer the seam's (ZF).
+const IMPLEMENTED: [&str; 4] = ["drowned", "zombie_villager", "zombified_piglin", "giant"];
+
 // ---- species and kinds ----
 
 #[test]
@@ -128,6 +131,9 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
 #[test]
 fn m11c1_seam_neutral_hook_outcomes() {
     for name in C1_TYPES {
+        if IMPLEMENTED.contains(&name) {
+            continue;
+        }
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));

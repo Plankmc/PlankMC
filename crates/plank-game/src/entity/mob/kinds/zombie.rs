@@ -34,7 +34,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::super::convert::{self, TrackerSpec};
 use super::super::sounds::MobSoundSet;
-use super::super::species::Species;
+use super::super::species::{Species, ZombieData};
 use super::super::{Mob, MobCtx, dimensions, spawn};
 use crate::attribute::{AttributeModifier, Operation};
 use crate::entity::ai::goal::GoalKind;
@@ -81,22 +81,12 @@ pub const DROWNING: TrackerSpec = TrackerSpec {
     reason: TransformReason::Drowned,
 };
 
-/// `registerGoals` of a zombie (also the husk's): see the module documentation.
+/// `registerGoals` of a zombie (also the husk's and the zombie villager's): see the module
+/// documentation.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
+    register_base_goals(ai);
     let goals = &mut ai.goals;
-    goals.add(
-        4,
-        GoalKind::RemoveBlock(RemoveBlockGoal::zombie_turtle_egg(1.0, 3)),
-    );
-    goals.add(
-        8,
-        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0)),
-    );
-    goals.add(
-        8,
-        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
-    );
     goals.add(
         2,
         GoalKind::SpearUse(SpearUseGoal::new(1.0, 1.0, 10.0, 2.0)),
@@ -152,6 +142,42 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
             TargetSelector::TurtleBabyOnLand,
         )),
     );
+}
+
+/// `Zombie.registerGoals` before `addBehaviourGoals` (every zombie kind's): the turtle egg
+/// attack 4, look at player 8, random look 8.
+pub fn register_base_goals(ai: &mut MobAi) {
+    let goals = &mut ai.goals;
+    goals.add(
+        4,
+        GoalKind::RemoveBlock(RemoveBlockGoal::zombie_turtle_egg(1.0, 3)),
+    );
+    goals.add(
+        8,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0)),
+    );
+    goals.add(
+        8,
+        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+}
+
+/// `Zombie.readAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) into `data`.
+pub fn load_data(data: &mut ZombieData, nbt: &plank_nbt::Compound) {
+    data.baby = nbt.boolean("IsBaby").unwrap_or(false);
+    data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
+    data.drowning
+        .load(nbt, "InWaterTime", "DrownedConversionTime");
+    data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
+}
+
+/// `Zombie.addAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) of `data`.
+pub fn save_data(data: &ZombieData, out: &mut plank_nbt::Compound) {
+    out.insert("IsBaby", data.baby);
+    out.insert("CanBreakDoors", data.can_break_doors);
+    data.drowning
+        .save(out, "InWaterTime", "DrownedConversionTime");
+    out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
 }
 
 /// Removes the goals matching `pred` from a selector none of whose goals runs (a mob being
@@ -315,19 +341,19 @@ fn reinforcements(cx: &mut MobCtx<'_>, source: &DamageSource) {
             (x + offset(), y + offset(), z + offset())
         };
         let spot = BlockPos::new(xt, yt, zt);
-        if !spawn_position_ok(cx.world.as_dyn(), type_id, spot)
-            || !check_monster_spawn_rules(cx.world, type_id, spot)
-        {
+        if !reinforcement_spot_ok(cx.world, type_id, spot) {
             continue;
         }
         let at = Vec3::new(f64::from(xt), f64::from(yt), f64::from(zt));
         reinforcement.base.pos = at;
         reinforcement.base.old_pos = at;
         let aabb = reinforcement.base.bounding_box();
+        // ZF: the drowned `canSpawnInLiquids`.
+        let liquids_ok = matches!(reinforcement.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Drowned(_)));
         if near_live_player(cx.world.as_dyn(), at, 7.0)
             || obstructed(cx.world.as_dyn(), &aabb)
             || !no_collision(cx.world.as_dyn(), &aabb, &CollisionContext::empty())
-            || contains_any_liquid(cx.world.as_dyn(), &aabb)
+            || (!liquids_ok && contains_any_liquid(cx.world.as_dyn(), &aabb))
         {
             continue;
         }
@@ -360,6 +386,37 @@ fn reinforcements(cx: &mut MobCtx<'_>, source: &DamageSource) {
             );
         }
         return;
+    }
+}
+
+/// `SpawnPlacements.isSpawnPositionOk` and `checkSpawnRules(REINFORCEMENT)` of a reinforcement
+/// of type `type_id` at `spot`: the zombie's and husk's ground rule, the drowned's water
+/// placement and rule (ZF), the monster rule of the other zombie kinds; `L` draws.
+fn reinforcement_spot_ok(world: &mut dyn BlockWorld, type_id: i32, spot: BlockPos) -> bool {
+    use super::super::placement;
+    if let Some("minecraft:zombie" | "minecraft:husk") = crate::entity::types::type_name(type_id) {
+        spawn_position_ok(world.as_dyn(), type_id, spot)
+            && check_monster_spawn_rules(world, type_id, spot)
+    } else {
+        {
+            let place = placement::placement_for(type_id);
+            if !placement::check_position(world.as_dyn(), type_id, place, spot) {
+                return false;
+            }
+            let mut l = std::mem::replace(
+                &mut world.context().random,
+                crate::loot::random::LegacyRandom::new(0),
+            );
+            let ok = placement::check_type_rule(
+                world.as_dyn(),
+                type_id,
+                SpawnReason::Reinforcements,
+                spot,
+                &mut l,
+            );
+            world.context().random = l;
+            ok
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! ZS's zombie and husk suite: goal wiring, doors, babies, reinforcements, hunger and the
-//! drowning conversions.
+//! drowning conversions (the zombie to drowned end to end is in ZF's `zf_tests`).
 
 use std::sync::Arc;
 
@@ -461,41 +461,6 @@ fn cancelled_transform_resets_the_timer() {
             .drowning
             .conversion_time,
         300
-    );
-}
-
-/// Design D11: the zombie's drowned conversion draws (the drowned's constructor and
-/// `handleAttributes`) and spawns nothing; the zombie stays and the timer resets.
-#[test]
-fn drowned_conversion_draws_and_spawns_nothing() {
-    let mut world = MemoryWorld::new();
-    put_water(&mut world);
-    let zombie = world.add_mob("minecraft:zombie", AT);
-    for _ in 0..900 {
-        with_cx(&mut world, zombie, ai_step);
-    }
-    world.seed_randoms(9, 9, 9);
-    with_cx(&mut world, zombie, ai_step);
-    assert_eq!(mobs(&world), vec![zombie]);
-    assert_eq!(
-        mob(&world, zombie)
-            .species
-            .zombie()
-            .unwrap()
-            .drowning
-            .conversion_time,
-        300
-    );
-    let mut expected = JavaRandom::new(9);
-    insecure_uuid(&mut expected);
-    expected.next_float();
-    expected.next_double();
-    expected.next_double();
-    expected.next_double();
-    expected.next_float();
-    assert_eq!(
-        world.context().entity_random.next_long(),
-        expected.next_long()
     );
 }
 

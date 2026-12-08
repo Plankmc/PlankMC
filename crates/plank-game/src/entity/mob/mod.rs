@@ -15,6 +15,7 @@
 //! [`drops`], [`attack`] (DR); [`pickup`], [`convert`] (ZS); [`kinds`] (SK dispatch, one file
 //! per species).
 
+pub mod anger;
 pub mod attack;
 pub mod breeding;
 #[cfg(test)]
@@ -84,9 +85,10 @@ pub struct Mob {
 impl Mob {
     /// `isBaby`: a zombie's baby flag, or an ageable mob's negative age.
     pub fn is_baby(&self) -> bool {
-        match &self.species {
-            Species::Zombie(data) | Species::Husk(data) => data.baby,
-            Species::Zoglin(data) => data.baby,
+        match (&self.species, self.species.zombie()) {
+            // ZF: every zombie kind.
+            (_, Some(data)) => data.baby,
+            (Species::Zoglin(data), None) => data.baby,
             _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
         }
     }
@@ -129,8 +131,11 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         return (width, height, eye);
     }
     match species {
-        Species::Zombie(_) => (0.49, 0.98, 0.775),
+        // ZF: the drowned's too.
+        Species::Zombie(_) | Species::Drowned(_) => (0.49, 0.98, 0.775),
         Species::Husk(_) => (0.49, 0.98, 0.825),
+        Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
+        Species::ZombifiedPiglin(_) => (0.49, 0.98, 0.78),
         Species::Cow(_) => (0.45, 0.7, 0.69),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),

@@ -166,6 +166,8 @@ impl ServerState {
                 overlay: false,
             });
         }
+        // M11c1 ZF: `tellNeutralMobsThatIDied` with `forgive_dead_players`.
+        plank_game::entity::mob::anger::tell_player_died(&mut self.level_blocks(), who.uuid, pos);
         // 5. The experience orbs.
         let points = experience;
         if points > 0 {

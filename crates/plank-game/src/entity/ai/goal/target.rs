@@ -112,13 +112,27 @@ pub enum TargetSelector {
     /// `Turtle.BABY_ON_LAND_SELECTOR`: a baby (the "not in water" half needs a fact the AI
     /// snapshot does not carry; turtles are not simulated yet).
     TurtleBabyOnLand,
+    /// ZF: `Drowned.okTarget` (at night or in water), tested with the mob.
+    DrownedOkTarget,
+    /// ZF: `NeutralMob.isAngryAt`, tested with the mob.
+    AngryAt,
 }
 
 impl TargetSelector {
     fn function(self) -> Option<fn(&LivingFacts) -> bool> {
         match self {
-            Self::None => None,
+            Self::None | Self::DrownedOkTarget | Self::AngryAt => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
+        }
+    }
+
+    /// The part of the selector that needs the mob (pure: no draws), applied to the
+    /// candidates before the search.
+    fn test_with_mob(self, mob: &MobCtx<'_>, facts: &LivingFacts) -> bool {
+        match self {
+            Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
+            Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
+            Self::None | Self::TurtleBabyOnLand => true,
         }
     }
 }
@@ -602,6 +616,11 @@ impl NearestAttackableTargetGoal {
                 &mut |_| true,
             )
         };
+        let selector = self.selector;
+        let candidates: Vec<LivingFacts> = candidates
+            .into_iter()
+            .filter(|facts| selector.test_with_mob(cx.mob, facts))
+            .collect();
         self.target = nearest(cx, &candidates, &conditions, from).map(|facts| facts.entity);
     }
 

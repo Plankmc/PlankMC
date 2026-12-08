@@ -277,12 +277,23 @@ fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
 /// a vertical point).
 fn vehicle_attachment(passenger: &Entity) -> Vec3 {
     match super::types::type_name(passenger.base.type_id) {
-        Some("minecraft:zombie" | "minecraft:husk") if is_baby(passenger) => {
-            Vec3::new(0.0, 0.1875, 0.0)
-        }
-        Some("minecraft:zombie" | "minecraft:husk" | "minecraft:skeleton") => {
-            Vec3::new(0.0, f64::from(0.7_f32), 0.0)
-        }
+        Some(
+            "minecraft:zombie"
+            | "minecraft:husk"
+            | "minecraft:drowned"
+            | "minecraft:zombified_piglin",
+        ) if is_baby(passenger) => Vec3::new(0.0, 0.1875, 0.0),
+        // ZF: the zombie villager's baby, the zombie kinds and the giant.
+        Some("minecraft:zombie_villager") if is_baby(passenger) => Vec3::new(0.0, 0.125, 0.0),
+        Some(
+            "minecraft:zombie"
+            | "minecraft:husk"
+            | "minecraft:skeleton"
+            | "minecraft:drowned"
+            | "minecraft:zombie_villager"
+            | "minecraft:zombified_piglin",
+        ) => Vec3::new(0.0, f64::from(0.7_f32), 0.0),
+        Some("minecraft:giant") => Vec3::new(0.0, f64::from(3.75_f32), 0.0),
         _ => Vec3::default(),
     }
 }

@@ -1,6 +1,8 @@
-//! `minecraft:giant` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. ZF implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:giant` (M11c1 ZF): a `Monster` without any goal (summon only). Its attributes
+//! (health 100, attack 50, speed 0.5, camera distance 16) come from the data; its walk target
+//! value is the light cost itself (`getPathfindingCostFromLightLevels`), so its spawn check
+//! wants a bright spot ([`super::super::placement::check_mob_rule`]); the shared monster spawn
+//! rule wants a dark one. It saves nothing of its own.
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
