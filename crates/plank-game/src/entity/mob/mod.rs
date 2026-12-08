@@ -128,6 +128,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(eye) = kinds::shulker::eye_height(species, eye) {
         return (width, height, eye);
     }
+    // M11c1 PH: a phantom's box scales with its size.
+    if let Some(scaled) = kinds::phantom::scaled(species, (width, height, eye)) {
+        return scaled;
+    }
     // ES, CU: a cube's dimensions scale with its size (`getDefaultDimensions`).
     if let Some(cube) = species.cube() {
         return kinds::slime::scaled(cube, (width, height, eye));

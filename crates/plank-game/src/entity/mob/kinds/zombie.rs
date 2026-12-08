@@ -569,7 +569,7 @@ fn dangerous(state: u16) -> bool {
 }
 
 /// `NaturalSpawner.isValidEmptySpawnBlock` at `pos`.
-pub(crate) fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+pub fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let state = world.state(pos);
     let prevents =
         crate::blocks::families::state::in_tag(state, "minecraft:prevent_mob_spawning_inside");

@@ -269,6 +269,8 @@ impl Species {
                 | Self::Pillager(_)
                 | Self::Vindicator(_)
                 | Self::Ravager(_)
+                // M11c1 PH.
+                | Self::Phantom(_)
         )
     }
 

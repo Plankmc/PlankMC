@@ -117,6 +117,8 @@ impl ServerState {
             return;
         }
         player.living.dead = true;
+        // `ServerPlayer.die` resets TIME_SINCE_REST.
+        player.rest.reset();
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
         let victim = crate::game::chat::display_name(player.name(), player.uuid());
