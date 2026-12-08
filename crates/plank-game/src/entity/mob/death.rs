@@ -3,7 +3,8 @@
 //!
 //! [`die`] runs Paper's `LivingEntity.die` for a stored mob (research M2.6), in this order:
 //!
-//! 1. the drops are captured, not spawned: the loot table's, then the equipment's
+//! 1. the drops are captured, not spawned: a charged creeper killer's head (Paper's
+//!    `killedEntityPreEvent`, M11c1 LT), the loot table's, then the equipment's
 //!    (`super::drops::capture_death_drops`; their draws happen here);
 //! 2. the experience draws (`super::drops::experience`, 0 when none is awarded);
 //! 3. the death sound's pitch (`getVoicePitch`, two `nextFloat` of the entity random, drawn
@@ -73,11 +74,20 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
-    // (1) and (2): the drops and the experience, captured.
+    // (1) and (2): the drops and the experience, captured. Paper's `killedEntityPreEvent`
+    // first: a charged creeper's head (M11c1 LT) is the first captured drop.
+    let killer = match source.causing {
+        Some(crate::entity::EntityRef::Stored(killer)) if killer != id => Some(killer),
+        _ => None,
+    };
+    let skull = killer.and_then(|k| super::kinds::creeper::charged_skull(world.as_dyn(), k, id));
     let weapon = killer_weapon(world.as_dyn(), source);
     let captured = super::drops::capture(world, id, source, weapon.as_ref());
     super::drops::clear_slots(world, id, &captured.cleared);
-    let drops = captured.items;
+    let mut drops = captured.items;
+    if let Some(skull) = &skull {
+        drops.insert(0, skull.clone());
+    }
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
@@ -139,8 +149,12 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         }
         _ => true,
     };
-    // (7) The queue: the orbs, then the items.
+    // (7) The queue: the orbs, then the items (Paper's post-death-event tasks: the creeper's
+    // `droppedSkulls` first).
     if drop_loot {
+        if let (Some(killer), Some(_)) = (killer, &skull) {
+            super::kinds::creeper::mark_dropped_skulls(world, killer);
+        }
         if experience > 0 {
             crate::entity::orb::award(world, pos, experience);
         }

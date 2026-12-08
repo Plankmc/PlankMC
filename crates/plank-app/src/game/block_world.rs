@@ -292,6 +292,13 @@ impl BlockWorld for LevelBlocks<'_> {
         self
     }
 
+    /// M11c1 L6: the rods of the level's point-of-interest index.
+    fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        self.chunks
+            .portals
+            .in_square_of(crate::game::portal::PoiKind::LightningRod, center, radius)
+    }
+
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
     }

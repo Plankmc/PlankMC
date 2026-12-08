@@ -129,6 +129,34 @@ pub fn convert_to_with(
     params: ConversionParams,
     after: impl FnOnce(&mut MobCtx<'_>, &mut Entity),
 ) -> Option<i32> {
+    convert_to_gated(cx, to_type, reason, params, after, |cx, to_name| {
+        let from = cx.id;
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        let event = EntityTransform {
+            from,
+            to_type: to_name,
+            reason,
+        };
+        !matches!(
+            hooks.ask(|hooks| hooks.entity_transform(scope, &event)),
+            Decision::Cancel
+        )
+    })
+}
+
+/// Paper's `convertTo(type, params, after, null, null)` followed by the caller's own event
+/// (M11c1 LT: the pig's `PigZapEvent`): [`convert_to_with`] with `gate` asked instead of the
+/// `entity.transform` hook (`false` keeps the old mob, the draws made). The add's spawn reason
+/// still follows `reason`.
+pub fn convert_to_gated(
+    cx: &mut MobCtx<'_>,
+    to_type: i32,
+    reason: TransformReason,
+    params: ConversionParams,
+    after: impl FnOnce(&mut MobCtx<'_>, &mut Entity),
+    gate: impl FnOnce(&mut MobCtx<'_>, &'static str) -> bool,
+) -> Option<i32> {
     if cx.entity().is_none_or(|e| e.base.removal.is_some()) {
         return None;
     }
@@ -162,17 +190,7 @@ pub fn convert_to_with(
     }
     after(cx, &mut converted);
     let from = cx.id;
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    let event = EntityTransform {
-        from,
-        to_type: to_name,
-        reason,
-    };
-    if matches!(
-        hooks.ask(|hooks| hooks.entity_transform(scope, &event)),
-        Decision::Cancel
-    ) {
+    if !gate(cx, to_name) {
         return None;
     }
     let effects: Vec<_> = cx.mob().living.effects.iter().cloned().collect();
