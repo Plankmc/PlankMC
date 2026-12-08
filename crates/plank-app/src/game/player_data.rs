@@ -121,6 +121,8 @@ pub(crate) struct PlayerSpawn {
     /// No position was stored: vanilla's `PrepareSpawnTask` searches the player's first
     /// position around the world spawn (`PlayerSpawnFinder.findSpawn`).
     pub search_spawn: bool,
+    /// The ticks since rest the player starts with (M11c1 PH: Paper's statistics file).
+    pub time_since_rest: i32,
 }
 
 /// Places a joining player from the result of loading their data (R61-R63).
@@ -171,6 +173,7 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         login_ms: at_ms,
         items: LoadedItems::default(),
         search_spawn: true,
+        time_since_rest: 0,
     }
 }
 
@@ -214,6 +217,7 @@ fn loaded(
         login_ms: at_ms,
         items: load_items(stored, selected_slot, &ctx.name),
         search_spawn: stored.pos.is_none(),
+        time_since_rest: stored.time_since_rest.unwrap_or(0),
     };
     (spawn.yaw, spawn.pitch) = sanitize_rotation(stored.rotation, &ctx.spawn);
 
@@ -229,6 +233,8 @@ fn loaded(
         (spawn.yaw, spawn.pitch) = sanitize_rotation(None, &ctx.spawn);
         spawn.motion = [0.0; 3];
         spawn.on_ground = false;
+        // Dying reset the statistic.
+        spawn.time_since_rest = 0;
     }
     Ok(spawn)
 }

@@ -92,7 +92,7 @@ pub fn load_player(
         let (file, content) = read_candidate(&dir, request, suffix);
         match content {
             Ok(None) => {}
-            Ok(Some(root)) => return accept(root, &file, request),
+            Ok(Some(root)) => return with_stats(accept(root, &file, request), paths, request),
             Err(error) if error.is_corrupt() => {
                 if let Err(unavailable) = back_up(&file, &error, request, now) {
                     return unavailable;
@@ -150,6 +150,7 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
         ender_items: compounds(raw, ENDER_ITEMS),
         equipment: raw.compound(EQUIPMENT).cloned(),
         recipe_book: raw.compound(RECIPE_BOOK).cloned(),
+        time_since_rest: None,
     }
 }
 
@@ -336,6 +337,22 @@ fn read_candidate(
 }
 
 /// Gates the first document that parsed (steps 3 and 4 of R60).
+/// Adds the statistic Plank reads from Paper's statistics file (M11c1 PH) to a loaded player.
+fn with_stats(
+    result: PlayerLoadResult,
+    paths: &WorldPaths,
+    request: &PlayerLoadRequest,
+) -> PlayerLoadResult {
+    match result {
+        PlayerLoadResult::Loaded(mut data) => {
+            data.stored.time_since_rest =
+                crate::stats::time_since_rest(&paths.stats_file(&request.uuid));
+            PlayerLoadResult::Loaded(data)
+        }
+        other => other,
+    }
+}
+
 fn accept(root: Compound, file: &PlayerFile, request: &PlayerLoadRequest) -> PlayerLoadResult {
     match gate::gate(DataKind::Player, gate::data_version(&root)) {
         Gate::Refuse { found } => {

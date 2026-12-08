@@ -50,6 +50,7 @@ pub(in crate::game) mod living;
 mod pearls;
 mod respawn;
 mod respawn_hold;
+mod rest;
 mod using;
 
 use movement::Movement;
@@ -139,6 +140,8 @@ pub(crate) struct Player {
     living: plank_game::living::LivingState,
     /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
     pearls: pearls::PlayerPearls,
+    /// The time since rest (M11c1 PH, decision L4; `player/rest.rs`).
+    rest: rest::PlayerRest,
 }
 
 impl Player {
@@ -234,6 +237,7 @@ impl Player {
             main_hand,
             living: plank_game::living::LivingState::new_player(),
             pearls: pearls::PlayerPearls::default(),
+            rest: rest::PlayerRest::seeded(spawn.time_since_rest),
         }
     }
 
@@ -253,6 +257,11 @@ impl Player {
 
     pub fn uuid(&self) -> Uuid {
         self.profile.id
+    }
+
+    /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH).
+    pub(in crate::game) fn time_since_rest(&self) -> i32 {
+        self.rest.ticks()
     }
 
     pub fn pos(&self) -> Vec3 {

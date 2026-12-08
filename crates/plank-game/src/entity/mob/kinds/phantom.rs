@@ -1,82 +1,298 @@
-//! `minecraft:phantom` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. PH implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:phantom` (M11c1 PH): the flying insomnia mob.
+//!
+//! **Record.** `size` (0 to 64; the box scales by `1 + 0.15 × size` and the attack damage is
+//! `6 + size` once the size changed), `anchor_pos` (a block int array, absent when unset) and
+//! Paper's `Paper.SpawningEntity` (the player whose insomnia spawned it) and
+//! `Paper.ShouldBurnInDay`. The move target, the attack phase and the move control's speed
+//! are not saved. `finalizeSpawn` sets the anchor 5 blocks above its block and size 0.
+//!
+//! **Goals** ([`register_goals`]): the attack strategy (1), the sweep attack (2, `MOVE`), the
+//! circle around the anchor (3, `MOVE`); target: the highest-player scan (1). With a target
+//! the strategy starts in the circle phase with the anchor 20 to 39 above the target (never
+//! below the sea level), counts 5 ticks (`adjustedTickDelay(10)` halves, as the goal does not update every tick), then swoops: the anchor is moved again, the phase
+//! becomes swoop for `reducedTickDelay((8 + E.nextInt(4)) × 20)` ticks and the swoop sound plays. The sweep
+//! goal flies at the target's middle and hits it on contact (box inflated by 0.2), then
+//! returns to circling (also after a collision or a recent hurt). The circle goal orbits the
+//! anchor at a distance of 5 to 15 and a height of −4 to 5 around it, redrawing them with
+//! chances 1/175, 1/125 and 1/225 a tick (`adjustedTickDelay` halves them). Cats are not simulated yet, so none scares it.
+//!
+//! **Controls**: the move control ([`move_control_tick`]) turns at most 4° a tick towards the
+//! move target and eases its speed (0.1 to 1.8 while it faces the target, towards 0.2
+//! otherwise); the look control does nothing; the body control copies the yaw to the body and
+//! the body to the head; it travels like a flier (the motion alone, ×0.91 in air).
+//!
+//! **Spawn rule**: a spawner or a valid floor below (`Mob.checkMobSpawnRules`). The phantom
+//! spawner is the application's (`game/spawning/phantom.rs`).
 use plank_items::{ItemId, ItemStack};
-use plank_nbt::Compound;
-use plank_types::Vec3;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
-use super::super::sounds::MobSoundSet;
+use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::EntityRef;
+use crate::blocks::families::state::is_air;
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::control::{JumpControl, MoveControl};
-use crate::entity::ai::goal::{Flags, MOVE};
+use crate::entity::ai::control::{JumpControl, MoveControl, degrees_difference, wrap_degrees};
+use crate::entity::ai::goal::target::{block_of, inflate};
+use crate::entity::ai::goal::{Flags, GoalKind, MOVE, reduced_tick_delay};
+use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
-use crate::entity::data::SynchedData;
+use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::item::{mth_cos, mth_sin, uuid_tag};
 use crate::entity::lightning::ThunderOutcome;
-use crate::entity::physics::movement::Landing;
+use crate::entity::physics::movement::{self, Landing, MoveFacts, MoverType};
+use crate::entity::{Entity, EntityKind, EntityRef};
+use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::events::WorldEvent;
+
+/// `(float) Math.PI`.
+const PI_F: f32 = std::f32::consts::PI;
+/// `(float) (Math.PI / 180.0)`.
+#[allow(clippy::cast_possible_truncation, reason = "vanilla's float constant")]
+const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
+/// The level event of a phantom's swoop hit (`levelEvent(1039, pos, 0)`).
+pub const SWOOP_HIT_LEVEL_EVENT: i32 = 1039;
+
+/// `Phantom.AttackPhase`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AttackPhase {
+    /// Orbit the anchor.
+    #[default]
+    Circle,
+    /// Dive at the target.
+    Swoop,
+}
 
 /// `Phantom`'s fields.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PhantomData {}
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhantomData {
+    /// `ID_SIZE` (0 to 64).
+    pub size: i32,
+    /// `anchorPoint`.
+    pub anchor: Option<BlockPos>,
+    /// `moveTargetPoint`.
+    pub move_target: Vec3,
+    /// `attackPhase`.
+    pub phase: AttackPhase,
+    /// `PhantomMoveControl.speed`.
+    pub move_speed: f32,
+    /// Paper's `spawningEntity`: the player whose insomnia spawned it.
+    pub spawning_entity: Option<u128>,
+    /// Paper's `shouldBurnInDay`.
+    pub should_burn_in_day: bool,
+}
+
+impl Default for PhantomData {
+    fn default() -> Self {
+        Self {
+            size: 0,
+            anchor: None,
+            move_target: Vec3::ZERO,
+            phase: AttackPhase::Circle,
+            move_speed: 0.1,
+            spawning_entity: None,
+            should_burn_in_day: true,
+        }
+    }
+}
 
 impl PhantomData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part but the size ([`after_load`] sets it): the
+    /// anchor and Paper's keys.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.anchor = match nbt.int_array("anchor_pos") {
+            Some(&[x, y, z]) => Some(BlockPos::new(x, y, z)),
+            _ => None,
+        };
+        self.spawning_entity = match nbt.int_array("Paper.SpawningEntity") {
+            Some(parts @ [_, _, _, _]) => Some(parts.iter().fold(0u128, |acc, part| {
+                (acc << 32) | u128::from(part.cast_unsigned())
+            })),
+            _ => None,
+        };
+        self.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part: the anchor, the size and Paper's keys.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        if let Some(anchor) = self.anchor {
+            out.insert(
+                "anchor_pos",
+                Tag::IntArray(vec![anchor.x, anchor.y, anchor.z]),
+            );
+        }
+        out.insert("size", self.size);
+        if let Some(uuid) = self.spawning_entity {
+            out.insert("Paper.SpawningEntity", uuid_tag(uuid));
+        }
+        out.insert("Paper.ShouldBurnInDay", self.should_burn_in_day);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &[
+    "anchor_pos",
+    "size",
+    "Paper.SpawningEntity",
+    "Paper.ShouldBurnInDay",
+];
 
-/// `registerGoals` (or the brain of a brain mob).
-pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+/// The phantom fields of `species`, if it is a phantom.
+pub const fn data(species: &Species) -> Option<&PhantomData> {
+    match species {
+        Species::Phantom(data) => Some(data),
+        _ => None,
+    }
 }
 
-/// The constructor's species draws from `E` after the goals.
+/// The phantom fields of `species`, mutably.
+pub const fn data_mut(species: &mut Species) -> Option<&mut PhantomData> {
+    match species {
+        Species::Phantom(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// Whether `species` is a phantom.
+pub const fn is_phantom(species: &Species) -> bool {
+    matches!(species, Species::Phantom(_))
+}
+
+/// `Mth.clamp(size, 0, 64)`'s upper bound.
+pub const MAX_SIZE: i32 = 64;
+
+/// `setPhantomSize(size)` on the record: the clamped size and, when it changed, the attack
+/// damage (`updatePhantomSizeInfo`: `6 + size`). The caller refreshes the box
+/// ([`set_size_entity`]).
+pub fn set_size(mob: &mut Mob, size: i32) {
+    let size = size.clamp(0, MAX_SIZE);
+    let Some(data) = data_mut(&mut mob.species) else {
+        return;
+    };
+    if data.size == size {
+        return;
+    }
+    data.size = size;
+    mob.living
+        .attributes
+        .set_base("minecraft:attack_damage", f64::from(6 + size));
+}
+
+/// [`set_size`] on a whole entity: also its box and synched size.
+pub fn set_size_entity(entity: &mut Entity, size: i32) {
+    let type_id = entity.base.type_id;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    set_size(mob, size);
+    let (width, height, _) = super::super::dimensions(type_id, &mob.species, false);
+    entity.base.width = width;
+    entity.base.height = height;
+    super::super::spawn::sync_data(entity);
+}
+
+/// `readAdditionalSaveData`'s `setPhantomSize(size)`, after the living keys.
+pub fn after_load(mob: &mut Mob, stored: &Compound) {
+    if data(&mob.species).is_some() {
+        set_size(mob, stored.int("size").unwrap_or(0));
+    }
+}
+
+/// `getDefaultDimensions`: the type's box scaled by `1 + 0.15 × size`.
+pub fn scaled(species: &Species, dimensions: (f32, f32, f32)) -> Option<(f32, f32, f32)> {
+    let size = data(species)?.size;
+    #[allow(clippy::cast_precision_loss, reason = "a size of at most 64")]
+    let scale = 1.0_f32 + 0.15_f32 * size as f32;
+    let (width, height, eye) = dimensions;
+    Some((width * scale, height * scale, eye * scale))
+}
+
+/// The phantom fields of the mob in `cx`.
+fn phantom_of<'a>(cx: &'a mut MobCtx<'_>) -> Option<&'a mut PhantomData> {
+    data_mut(&mut cx.mob_mut().species)
+}
+
+/// `registerGoals`: see the module documentation.
+pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let _ = type_id;
+    ai.goals.add(
+        1,
+        GoalKind::Phantom(PhantomGoal::AttackStrategy { next_sweep_tick: 0 }),
+    );
+    ai.goals.add(
+        2,
+        GoalKind::Phantom(PhantomGoal::SweepAttack {
+            is_scared_of_cat: false,
+            cat_search_tick: 0,
+        }),
+    );
+    ai.goals.add(
+        3,
+        GoalKind::Phantom(PhantomGoal::CircleAroundAnchor {
+            angle: 0.0,
+            distance: 0.0,
+            height: 0.0,
+            clockwise: 0.0,
+        }),
+    );
+    ai.targets.add(
+        1,
+        GoalKind::Phantom(PhantomGoal::AttackPlayerTarget {
+            next_scan_tick: reduced_tick_delay(20),
+        }),
+    );
+}
+
+/// The constructor's species draws from `E` after the goals (none).
 pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `finalizeSpawn`: the generic finalize until the kind has its own.
+/// `finalizeSpawn`: the anchor 5 blocks above the mob's block, size 0, then the generic one.
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,
     group: &mut SpawnGroupData,
     pos: Vec3,
     yaw: f32,
 ) {
-    let _ = (pos, yaw);
+    let _ = yaw;
+    let block = block_of(pos);
+    if let Some(data) = data_mut(&mut fin.mob.species) {
+        data.anchor = Some(BlockPos::new(block.x, block.y + 5, block.z));
+    }
+    set_size(fin.mob, 0);
     fin.generic(group);
 }
 
-/// The synched values the record decides.
+/// The synched values the record decides: the size.
 pub fn sync_data(type_id: i32, data: &PhantomData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+    if let Some(slot) = index(type_id, "ID_SIZE") {
+        synched.set(slot, DataValue::Int(data.size));
+    }
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// The type's spawn rule (`Mob.checkMobSpawnRules`): a spawner, or a valid spawn floor below.
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
     reason: crate::hooks::SpawnReason,
-    pos: plank_types::BlockPos,
+    pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (world, type_id, reason, pos, l);
-    false
+    let _ = (type_id, l);
+    if matches!(
+        reason,
+        crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
+    ) {
+        return true;
+    }
+    super::zombie::valid_spawn_floor(world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)))
 }
 
 /// `customServerAiStep`.
@@ -135,7 +351,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    MobSoundSet {
+        ambient: sound_id("minecraft:entity.phantom.ambient"),
+        hurt: sound_id("minecraft:entity.phantom.hurt"),
+        death: sound_id("minecraft:entity.phantom.death"),
+        step: None,
+    }
 }
 
 /// `getBaseExperienceReward`.
@@ -154,15 +375,103 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     let _ = (cx, target, power);
 }
 
-/// The species' own move control: whether it ran instead of the default one.
+/// `Mth.approach(current, target, increment)`.
+fn approach(current: f32, target: f32, increment: f32) -> f32 {
+    let increment = increment.abs();
+    if current < target {
+        (current + increment).min(target)
+    } else {
+        (current - increment).max(target)
+    }
+}
+
+/// `Mth.approachDegrees(current, target, increment)`.
+fn approach_degrees(current: f32, target: f32, increment: f32) -> f32 {
+    approach(
+        current,
+        current + degrees_difference(current, target),
+        increment,
+    )
+}
+
+/// The species' own move control (`PhantomMoveControl.tick`): it always runs instead of the
+/// default one.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut JumpControl,
     nav_done: bool,
 ) -> bool {
-    let _ = (cx, moves, jump, nav_done);
-    false
+    let _ = (moves, jump, nav_done);
+    if !is_phantom(&cx.mob().species) {
+        return false;
+    }
+    let base = cx.base();
+    let (pos, motion, collided, mut yaw) =
+        (base.pos, base.motion, base.horizontal_collision, base.yaw);
+    let Some(fields) = phantom_of(cx) else {
+        return false;
+    };
+    let (target, mut speed) = (fields.move_target, fields.move_speed);
+    if collided {
+        yaw += 180.0;
+        speed = 0.1;
+    }
+    let mut tdx = target.x - pos.x;
+    let tdy = target.y - pos.y;
+    let mut tdz = target.z - pos.z;
+    let mut sd = (tdx * tdx + tdz * tdz).sqrt();
+    let mut new_motion = None;
+    let mut pitch = None;
+    let mut body_yaw = None;
+    if sd.abs() > f64::from(1.0e-5_f32) {
+        let y_relative_scale = 1.0 - (tdy * f64::from(0.7_f32)).abs() / sd;
+        tdx *= y_relative_scale;
+        tdz *= y_relative_scale;
+        sd = (tdx * tdx + tdz * tdz).sqrt();
+        let sd2 = (tdx * tdx + tdz * tdz + tdy * tdy).sqrt();
+        let prev = yaw;
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let angle = crate::util::mth::atan2(tdz, tdx) as f32;
+        let a = wrap_degrees(yaw + 90.0);
+        let b = wrap_degrees(angle * (180.0_f32 / PI_F));
+        yaw = approach_degrees(a, b, 4.0) - 90.0;
+        body_yaw = Some(yaw);
+        if degrees_difference(prev, yaw).abs() < 3.0 {
+            speed = approach(speed, 1.8, 0.005 * (1.8 / speed));
+        } else {
+            speed = approach(speed, 0.2, 0.025);
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`).
+        let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
+        pitch = Some(x_rot_d);
+        let move_angle = yaw + 90.0;
+        let txd = f64::from(speed * mth_cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
+        let tzd = f64::from(speed * mth_sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
+        let tyd = f64::from(speed * mth_sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
+        new_motion = Some(Vec3::new(
+            motion.x + (txd - motion.x) * 0.2,
+            motion.y + (tyd - motion.y) * 0.2,
+            motion.z + (tzd - motion.z) * 0.2,
+        ));
+    }
+    if let Some(fields) = phantom_of(cx) {
+        fields.move_speed = speed;
+    }
+    if yaw.is_finite() {
+        cx.base_mut().yaw = yaw;
+    }
+    if let Some(body_yaw) = body_yaw.filter(|yaw| yaw.is_finite()) {
+        cx.mob_mut().mob.body.body_yaw = body_yaw;
+    }
+    if let Some(pitch) = pitch.filter(|pitch| pitch.is_finite()) {
+        cx.base_mut().pitch = pitch;
+    }
+    if let Some(motion) = new_motion {
+        cx.base_mut().motion = motion;
+    }
+    true
 }
 
 /// `isFood`.
@@ -194,15 +503,37 @@ pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) ->
     true
 }
 
-/// Whether the kind replaces the ground `travel` ([`travel`]).
+/// Whether the kind replaces the ground `travel` ([`travel`]): the phantom flies.
 pub fn overrides_travel(mob: &Mob) -> bool {
-    let _ = mob;
-    false
+    is_phantom(&mob.species)
 }
 
-/// The kind's own `travel` of the stored mob `id`; the landing with a fall it made.
+/// `travelFlying(input, 0.2)` of the stored phantom `id` (the input is zero: nothing rides
+/// it): `move(SELF, deltaMovement)`, then the motion scaled by 0.8 in water, 0.5 in lava and
+/// 0.91 in air. `checkFallDamage` does nothing, so no landing comes back.
 pub fn travel(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
-    let _ = (world, id);
+    let entity = world.context().entities.get_mut(id)?;
+    let facts = MoveFacts::of(entity);
+    let motion = entity.base.motion;
+    let mut state = std::mem::take(&mut entity.base.physics);
+    let in_water = state.in_water;
+    let _ = movement::move_with(world, id, &mut state, &facts, MoverType::SelfMove, motion);
+    let feet = {
+        let entity = world.context().entities.get_mut(id)?;
+        entity.base.physics = state;
+        entity.base.block_pos()
+    };
+    let in_lava = crate::fluids::state::fluid_state(world.state(feet)).is_lava();
+    let factor = if in_water {
+        f64::from(0.8_f32)
+    } else if in_lava {
+        0.5
+    } else {
+        f64::from(0.91_f32)
+    };
+    let entity = world.context().entities.get_mut(id)?;
+    let current = entity.base.motion;
+    entity.base.motion = Vec3::new(current.x * factor, current.y * factor, current.z * factor);
     None
 }
 
@@ -236,59 +567,237 @@ pub fn remove_when_far_away(
     None
 }
 
-/// The kind's own goals (stubs that never start; PH implements them).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Level.getHeightmapPos(MOTION_BLOCKING, pos)`: the block over the column's highest
+/// motion-blocking block.
+fn motion_blocking_pos(world: &dyn BlockWorld, pos: BlockPos) -> BlockPos {
+    use plank_world::HeightmapKind;
+
+    let Some(chunk) = world.chunk_at(ChunkPos::new(pos.x >> 4, pos.z >> 4)) else {
+        return BlockPos::new(pos.x, world.min_y(), pos.z);
+    };
+    #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+    let index = ((pos.x & 15) | ((pos.z & 15) << 4)) as usize;
+    let stored = match chunk.heightmaps().get(HeightmapKind::MotionBlocking) {
+        Some(map) if !chunk.heightmaps_stale() => map.get(index),
+        _ => chunk
+            .primed_heightmap(HeightmapKind::MotionBlocking)
+            .get(index),
+    };
+    BlockPos::new(
+        pos.x,
+        chunk.min_y() + i32::try_from(stored).unwrap_or(0),
+        pos.z,
+    )
+}
+
+/// The kind's own goals.
+#[derive(Debug, Clone, PartialEq)]
 pub enum PhantomGoal {
     /// `PhantomAttackStrategyGoal`.
-    AttackStrategy,
+    AttackStrategy {
+        /// `nextSweepTick`.
+        next_sweep_tick: i32,
+    },
     /// `PhantomSweepAttackGoal`.
-    SweepAttack,
+    SweepAttack {
+        /// `isScaredOfCat`.
+        is_scared_of_cat: bool,
+        /// `catSearchTick`.
+        cat_search_tick: i32,
+    },
     /// `PhantomCircleAroundAnchorGoal`.
-    CircleAroundAnchor,
+    CircleAroundAnchor {
+        /// `angle`.
+        angle: f32,
+        /// `distance`.
+        distance: f32,
+        /// `height`.
+        height: f32,
+        /// `clockwise`.
+        clockwise: f32,
+    },
     /// `PhantomAttackPlayerTargetGoal`.
-    AttackPlayerTarget,
+    AttackPlayerTarget {
+        /// `nextScanTick`.
+        next_scan_tick: i32,
+    },
+}
+
+/// `canAttack(level, target, DEFAULT)`: the combat conditions with the line of sight.
+fn can_attack_target(cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
+    let Some(facts) = cx.mob.living(target) else {
+        return false;
+    };
+    TargetingConditions::combat().test(&mut *cx.mob, Some(&mut *cx.sensing), &facts)
+}
+
+/// `PhantomMoveTargetGoal.touchingTarget`.
+fn touching_target(cx: &mut AiCx<'_, '_>) -> bool {
+    let pos = cx.mob.base().pos;
+    let Some(fields) = phantom_of(cx.mob) else {
+        return false;
+    };
+    let t = fields.move_target;
+    let (dx, dy, dz) = (t.x - pos.x, t.y - pos.y, t.z - pos.z);
+    dx * dx + dy * dy + dz * dz < 4.0
+}
+
+/// `PhantomAttackStrategyGoal.setAnchorAboveTarget`.
+fn set_anchor_above_target(cx: &mut AiCx<'_, '_>) {
+    if phantom_of(cx.mob).is_none_or(|fields| fields.anchor.is_none()) {
+        return;
+    }
+    let Some(target) = cx.mob.target().and_then(|target| cx.mob.living(target)) else {
+        return;
+    };
+    let block = block_of(target.pos);
+    let above = 20 + cx.mob.e().next_int(20);
+    let sea = cx.mob.environment().sea_level;
+    let mut anchor = BlockPos::new(block.x, block.y + above, block.z);
+    if anchor.y < sea {
+        anchor = BlockPos::new(anchor.x, sea + 1, anchor.z);
+    }
+    if let Some(fields) = phantom_of(cx.mob) {
+        fields.anchor = Some(anchor);
+    }
+}
+
+/// `PhantomCircleAroundAnchorGoal.selectNext`.
+fn select_next(cx: &mut AiCx<'_, '_>, angle: &mut f32, distance: f32, height: f32, clockwise: f32) {
+    let here = cx.mob.base().block_pos();
+    let Some(fields) = phantom_of(cx.mob) else {
+        return;
+    };
+    let anchor = *fields.anchor.get_or_insert(here);
+    *angle += clockwise * 15.0 * DEG_TO_RAD;
+    fields.move_target = Vec3::new(
+        f64::from(anchor.x) + f64::from(distance * mth_cos(*angle)),
+        f64::from(anchor.y) + f64::from(-4.0_f32 + height),
+        f64::from(anchor.z) + f64::from(distance * mth_sin(*angle)),
+    );
 }
 
 impl PhantomGoal {
     /// Every goal of the enum, in declaration order.
     pub const ALL: &'static [Self] = &[
-        Self::AttackStrategy,
-        Self::SweepAttack,
-        Self::CircleAroundAnchor,
-        Self::AttackPlayerTarget,
+        Self::AttackStrategy { next_sweep_tick: 0 },
+        Self::SweepAttack {
+            is_scared_of_cat: false,
+            cat_search_tick: 0,
+        },
+        Self::CircleAroundAnchor {
+            angle: 0.0,
+            distance: 0.0,
+            height: 0.0,
+            clockwise: 0.0,
+        },
+        Self::AttackPlayerTarget { next_scan_tick: 10 },
     ];
 
     /// The goal's flags.
-    #[allow(clippy::match_same_arms, reason = "one arm per vanilla goal")]
     pub fn flags(&self) -> Flags {
         match self {
-            Self::AttackStrategy => 0,
-            Self::SweepAttack => MOVE,
-            Self::CircleAroundAnchor => MOVE,
-            Self::AttackPlayerTarget => 0,
+            Self::AttackStrategy { .. } | Self::AttackPlayerTarget { .. } => 0,
+            Self::SweepAttack { .. } | Self::CircleAroundAnchor { .. } => MOVE,
         }
     }
 
     /// The Java class name.
     pub fn java_name(&self) -> &'static str {
         match self {
-            Self::AttackStrategy => "PhantomAttackStrategyGoal",
-            Self::SweepAttack => "PhantomSweepAttackGoal",
-            Self::CircleAroundAnchor => "PhantomCircleAroundAnchorGoal",
-            Self::AttackPlayerTarget => "PhantomAttackPlayerTargetGoal",
+            Self::AttackStrategy { .. } => "PhantomAttackStrategyGoal",
+            Self::SweepAttack { .. } => "PhantomSweepAttackGoal",
+            Self::CircleAroundAnchor { .. } => "PhantomCircleAroundAnchorGoal",
+            Self::AttackPlayerTarget { .. } => "PhantomAttackPlayerTargetGoal",
         }
     }
 
     /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
+        let Some(phase) = data(&cx.mob.mob().species).map(|fields| fields.phase) else {
+            return false;
+        };
+        match self {
+            Self::AttackStrategy { .. } => cx
+                .mob
+                .target()
+                .is_some_and(|target| can_attack_target(cx, target)),
+            Self::SweepAttack { .. } => cx.mob.target().is_some() && phase == AttackPhase::Swoop,
+            Self::CircleAroundAnchor { .. } => {
+                cx.mob.target().is_none() || phase == AttackPhase::Circle
+            }
+            Self::AttackPlayerTarget { next_scan_tick } => {
+                if *next_scan_tick > 0 {
+                    *next_scan_tick -= 1;
+                    return false;
+                }
+                *next_scan_tick = reduced_tick_delay(60);
+                Self::scan_players(cx)
+            }
+        }
+    }
+
+    /// `PhantomAttackPlayerTargetGoal.canUse` past the scan delay: the players in the
+    /// attack range, the highest first, the first the phantom can attack becomes the target.
+    fn scan_players(cx: &mut AiCx<'_, '_>) -> bool {
+        let attack_targeting = TargetingConditions::combat().range(64.0);
+        let area = inflate(cx.mob.base().bounding_box(), 16.0, 64.0, 16.0);
+        let nearby = cx
+            .mob
+            .living_in_of(&area, &|_, is_player| is_player, &mut |_| true);
+        let mut players = Vec::new();
+        for facts in nearby {
+            if attack_targeting.test(&mut *cx.mob, Some(&mut *cx.sensing), &facts) {
+                players.push(facts);
+            }
+        }
+        if players.is_empty() {
+            return false;
+        }
+        players.sort_by(|a, b| b.pos.y.total_cmp(&a.pos.y));
+        for facts in players {
+            if TargetingConditions::combat().test(&mut *cx.mob, Some(&mut *cx.sensing), &facts) {
+                cx.mob
+                    .set_target(Some(facts.entity), TargetReason::ClosestPlayer);
+                return true;
+            }
+        }
         false
     }
 
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
-        false
+        match self {
+            Self::AttackStrategy { .. } | Self::AttackPlayerTarget { .. } => cx
+                .mob
+                .target()
+                .is_some_and(|target| can_attack_target(cx, target)),
+            Self::SweepAttack {
+                is_scared_of_cat,
+                cat_search_tick,
+            } => {
+                let Some(target) = cx.mob.target() else {
+                    return false;
+                };
+                let Some(facts) = cx.mob.living(target) else {
+                    return false;
+                };
+                if !facts.alive || facts.spectator || (facts.is_player && facts.creative) {
+                    return false;
+                }
+                let swooping = data(&cx.mob.mob().species)
+                    .is_some_and(|fields| fields.phase == AttackPhase::Swoop);
+                if !swooping {
+                    return false;
+                }
+                let _ = cat_search_tick;
+                !*is_scared_of_cat
+            }
+            Self::CircleAroundAnchor { .. } => {
+                let phase = data(&cx.mob.mob().species).map(|fields| fields.phase);
+                cx.mob.target().is_none() || phase == Some(AttackPhase::Circle)
+            }
+        }
     }
 
     /// `isInterruptable`.
@@ -299,17 +808,181 @@ impl PhantomGoal {
 
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        match self {
+            Self::AttackStrategy { next_sweep_tick } => {
+                *next_sweep_tick = reduced_tick_delay(10);
+                if let Some(fields) = phantom_of(cx.mob) {
+                    fields.phase = AttackPhase::Circle;
+                }
+                set_anchor_above_target(cx);
+            }
+            Self::CircleAroundAnchor {
+                angle,
+                distance,
+                height,
+                clockwise,
+            } => {
+                *distance = 5.0 + cx.mob.e().next_float() * 10.0;
+                *height = -4.0 + cx.mob.e().next_float() * 9.0;
+                *clockwise = if cx.mob.e().next_boolean() { 1.0 } else { -1.0 };
+                select_next(cx, angle, *distance, *height, *clockwise);
+            }
+            Self::SweepAttack { .. } | Self::AttackPlayerTarget { .. } => {}
+        }
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        match self {
+            Self::AttackStrategy { .. } => {
+                let Some(anchor) = phantom_of(cx.mob).and_then(|fields| fields.anchor) else {
+                    return;
+                };
+                let top = motion_blocking_pos(cx.mob.world.as_dyn(), anchor);
+                let above = 10 + cx.mob.e().next_int(20);
+                if let Some(fields) = phantom_of(cx.mob) {
+                    fields.anchor = Some(BlockPos::new(top.x, top.y + above, top.z));
+                }
+            }
+            Self::SweepAttack { .. } => {
+                cx.mob.set_target(None, TargetReason::Unknown);
+                if let Some(fields) = phantom_of(cx.mob) {
+                    fields.phase = AttackPhase::Circle;
+                }
+            }
+            Self::CircleAroundAnchor { .. } | Self::AttackPlayerTarget { .. } => {}
+        }
     }
 
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
+        match self {
+            Self::AttackStrategy { next_sweep_tick } => Self::tick_strategy(next_sweep_tick, cx),
+            Self::SweepAttack { .. } => Self::tick_sweep(cx),
+            Self::CircleAroundAnchor {
+                angle,
+                distance,
+                height,
+                clockwise,
+            } => Self::tick_circle(cx, angle, distance, height, clockwise),
+            Self::AttackPlayerTarget { .. } => {}
+        }
+    }
+
+    /// `PhantomAttackStrategyGoal.tick`.
+    fn tick_strategy(next_sweep_tick: &mut i32, cx: &mut AiCx<'_, '_>) {
+        let circling =
+            data(&cx.mob.mob().species).is_some_and(|fields| fields.phase == AttackPhase::Circle);
+        if !circling {
+            return;
+        }
+        *next_sweep_tick -= 1;
+        if *next_sweep_tick > 0 {
+            return;
+        }
+        if let Some(fields) = phantom_of(cx.mob) {
+            fields.phase = AttackPhase::Swoop;
+        }
+        set_anchor_above_target(cx);
+        *next_sweep_tick = reduced_tick_delay((8 + cx.mob.e().next_int(4)) * 20);
+        let pitch = 0.95 + cx.mob.e().next_float() * 0.1;
+        if let Some(sound) = sound_id("minecraft:entity.phantom.swoop") {
+            cx.mob.sound(sound, 10.0, pitch);
+        }
+    }
+
+    /// `PhantomSweepAttackGoal.tick`.
+    fn tick_sweep(cx: &mut AiCx<'_, '_>) {
+        let Some(target) = cx.mob.target() else {
+            return;
+        };
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        let middle = Vec3::new(
+            facts.pos.x,
+            facts.pos.y + (facts.bounding_box[4] - facts.bounding_box[1]) * 0.5,
+            facts.pos.z,
+        );
+        if let Some(fields) = phantom_of(cx.mob) {
+            fields.move_target = middle;
+        }
+        let mine = inflate(cx.mob.base().bounding_box(), 0.2, 0.2, 0.2);
+        let theirs = facts.bounding_box;
+        let intersects = mine[0] < theirs[3]
+            && mine[3] > theirs[0]
+            && mine[1] < theirs[4]
+            && mine[4] > theirs[1]
+            && mine[2] < theirs[5]
+            && mine[5] > theirs[2];
+        if intersects {
+            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+            if cx.mob.entity().is_none() {
+                return;
+            }
+            if let Some(fields) = phantom_of(cx.mob) {
+                fields.phase = AttackPhase::Circle;
+            }
+            if !cx.mob.base().silent {
+                let pos = cx.mob.base().block_pos();
+                cx.mob.world.context().events.push(WorldEvent::LevelEvent {
+                    event: SWOOP_HIT_LEVEL_EVENT,
+                    pos,
+                    data: 0,
+                    global: false,
+                    except: None,
+                });
+            }
+        } else if (cx.mob.base().horizontal_collision || cx.mob.mob().living.hurt_time > 0)
+            && let Some(fields) = phantom_of(cx.mob)
+        {
+            fields.phase = AttackPhase::Circle;
+        }
+    }
+
+    /// `PhantomCircleAroundAnchorGoal.tick`.
+    fn tick_circle(
+        cx: &mut AiCx<'_, '_>,
+        angle: &mut f32,
+        distance: &mut f32,
+        height: &mut f32,
+        clockwise: &mut f32,
+    ) {
+        if cx.mob.e().next_int(reduced_tick_delay(350)) == 0 {
+            *height = -4.0 + cx.mob.e().next_float() * 9.0;
+        }
+        if cx.mob.e().next_int(reduced_tick_delay(250)) == 0 {
+            *distance += 1.0;
+            if *distance > 15.0 {
+                *distance = 5.0;
+                *clockwise = -*clockwise;
+            }
+        }
+        if cx.mob.e().next_int(reduced_tick_delay(450)) == 0 {
+            *angle = cx.mob.e().next_float() * 2.0 * PI_F;
+            select_next(cx, angle, *distance, *height, *clockwise);
+        }
+        if touching_target(cx) {
+            select_next(cx, angle, *distance, *height, *clockwise);
+        }
+        let here = cx.mob.base().block_pos();
+        let y = cx.mob.base().pos.y;
+        let target_y = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
+        if target_y < y {
+            let below = BlockPos::new(here.x, here.y - 1, here.z);
+            if !is_air(cx.mob.world.state(below)) {
+                *height = height.max(1.0);
+                select_next(cx, angle, *distance, *height, *clockwise);
+            }
+        }
+        let target_y = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
+        if target_y > y {
+            let above = BlockPos::new(here.x, here.y + 1, here.z);
+            if !is_air(cx.mob.world.state(above)) {
+                *height = height.min(-1.0);
+                select_next(cx, angle, *distance, *height, *clockwise);
+            }
+        }
     }
 
     /// `requiresUpdateEveryTick`.
@@ -318,3 +991,7 @@ impl PhantomGoal {
         false
     }
 }
+
+#[cfg(test)]
+#[path = "ph_tests.rs"]
+mod ph_tests;

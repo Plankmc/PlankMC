@@ -117,6 +117,18 @@ pub fn run_case(fx: &str, idx: usize) -> Vec<String> {
 /// [`run_case`] over the fixture scripts `scripts` (M11c1: the `c1t_` fixtures of
 /// `oracle_c1::trace_script`, which the oracle ran on their own).
 pub(crate) fn run_case_in(scripts: &[&str], fx: &str, idx: usize) -> Vec<String> {
+    run_case_with_ids(scripts, fx, idx, 0)
+}
+
+/// [`run_case_in`] with `extra_ids` more entity ids taken before the case's mob: the oracle's
+/// projectiles (a blaze's fireballs) took ids Plank's earlier cases do not create, which flips
+/// the parity of `tickCount + id` for the mobs after them.
+pub(crate) fn run_case_with_ids(
+    scripts: &[&str],
+    fx: &str,
+    idx: usize,
+    extra_ids: u32,
+) -> Vec<String> {
     let mut bench = Bench::new();
     let (mut elapsed, mut created) = (0, 0);
     for script in scripts {
@@ -130,7 +142,7 @@ pub(crate) fn run_case_in(scripts: &[&str], fx: &str, idx: usize) -> Vec<String>
                 world.set_game_time(ORACLE_START_TIME + elapsed);
                 // The oracle's entity ids follow every mob it created before: the parity of
                 // `tickCount + id` decides the alternate goal ticks.
-                for _ in 0..created {
+                for _ in 0..created + extra_ids {
                     world.context_ref().entity_ids.next();
                 }
                 return run_in(world, &fixture, idx);

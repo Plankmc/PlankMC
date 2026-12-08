@@ -354,7 +354,12 @@ fn run(
         let mut body = mob.mob.body;
         // A scared armadillo's body control does nothing (CC); a shulker's never does
         // (M11c1 GS: `ShulkerBodyRotationControl`).
-        if !super::kinds::armadillo::body_rotation_frozen(mob)
+        if super::kinds::phantom::is_phantom(&mob.species) {
+            // M11c1 PH: `PhantomBodyRotationControl`: the head takes the body's yaw, the body
+            // the mob's.
+            body.head_yaw = body.body_yaw;
+            body.body_yaw = yaw;
+        } else if !super::kinds::armadillo::body_rotation_frozen(mob)
             && !super::kinds::shulker::is_shulker(&mob.species)
         {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
@@ -732,7 +737,9 @@ pub fn server_ai_step(
     );
     if shulker {
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
-    } else if !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id) {
+    } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
+        && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
+    {
         parts.look.tick(&mut mob_cx, nav_done);
     }
 
@@ -1131,6 +1138,10 @@ pub fn sunburn(cx: &mut MobCtx<'_>) {
 fn should_burn_in_day(mob: &super::Mob) -> bool {
     if let Some(zombie) = mob.species.zombie() {
         return zombie.should_burn_in_day;
+    }
+    // M11c1 PH: the phantom's Paper flag.
+    if let Some(phantom) = super::kinds::phantom::data(&mob.species) {
+        return phantom.should_burn_in_day;
     }
     mob.species
         .skeleton()

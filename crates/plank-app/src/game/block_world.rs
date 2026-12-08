@@ -273,6 +273,7 @@ fn rules(rules: &GameRules) -> Rules {
         forgive_dead_players: rules.get_bool("forgive_dead_players"),
         spawn_mobs: rules.get_bool("spawn_mobs"),
         spawn_monsters: rules.get_bool("spawn_monsters"),
+        spawn_phantoms: rules.get_bool("spawn_phantoms"),
         spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
     }
 }
@@ -559,6 +560,7 @@ fn player_snapshot(
                 hands: [equipment[0].item(), equipment[1].item()],
                 head: equipment[5].item(),
                 uuid: player.uuid().as_u128(),
+                time_since_rest: player.time_since_rest(),
             }
         })
         .collect()

@@ -1328,6 +1328,7 @@ impl Player {
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
             uuid: self.uuid().as_u128(),
+            time_since_rest: self.rest.ticks(),
         }
     }
 

@@ -119,6 +119,15 @@ impl WorldPaths {
         self.root.join("players").join("data")
     }
 
+    /// A player's statistics file, `players/stats/<uuid>.json` (written by Paper, only read
+    /// here).
+    pub fn stats_file(&self, uuid: &uuid::Uuid) -> PathBuf {
+        self.root
+            .join("players")
+            .join("stats")
+            .join(format!("{uuid}.json"))
+    }
+
     /// The legacy `uid.dat` of pre-26 Paper worlds (two big-endian longs: the world UUID).
     pub fn uid_dat(&self) -> PathBuf {
         self.root.join("uid.dat")

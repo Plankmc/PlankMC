@@ -182,9 +182,13 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     {
         return false;
     }
-    // M11c1 GS: the shulker keeps `Mob.checkSpawnObstruction`'s liquid test too.
+    // M11c1 GS, PH: the shulker and the phantom keep `Mob.checkSpawnObstruction`'s liquid
+    // test too.
     let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
-        || crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:shulker");
+        || matches!(
+            crate::entity::types::type_name(mob.base.type_id),
+            Some("minecraft:shulker" | "minecraft:phantom")
+        );
     !(liquid_test && contains_liquid(world, &aabb))
 }
 

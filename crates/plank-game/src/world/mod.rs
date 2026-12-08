@@ -360,6 +360,8 @@ pub struct Rules {
     pub spawn_mobs: bool,
     /// Whether hostile spawning is enabled for this level.
     pub spawn_monsters: bool,
+    /// `spawn_phantoms` (default on; M11c1 PH).
+    pub spawn_phantoms: bool,
     /// Whether normal and trial spawner block entities work.
     pub spawner_blocks_work: bool,
 }
@@ -398,6 +400,7 @@ impl Default for Rules {
             forgive_dead_players: true,
             spawn_mobs: true,
             spawn_monsters: true,
+            spawn_phantoms: true,
             spawner_blocks_work: true,
         }
     }
@@ -561,6 +564,8 @@ pub struct PlayerFacts {
     pub head: plank_items::ItemId,
     /// The player's UUID (M11b: trial spawners save the players they detected).
     pub uuid: u128,
+    /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
+    pub time_since_rest: i32,
 }
 
 impl PlayerFacts {
@@ -590,6 +595,7 @@ impl PlayerFacts {
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
             uuid: u128::from(entity_id.cast_unsigned()),
+            time_since_rest: 0,
         }
     }
 }

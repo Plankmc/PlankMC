@@ -12,12 +12,12 @@ fn m11c1_seam_custom_spawners_tick_in_vanilla_order_and_draw_nothing() {
     let mut world = MemoryWorld::new();
     world.seed_randoms(1, 2, 3);
     let mut spawners = CustomSpawners::default();
-    let ticked = spawners.tick(&mut world, &[], true);
+    let ticked = spawners.tick(&mut world, &[], false);
     assert_eq!(
         ticked,
         [(CustomSpawner::Phantom, 0), (CustomSpawner::Patrol, 0)]
     );
-    // Neither spawner drew from the level or the entity random.
+    // Without enemies to spawn neither spawner drew from the level or the entity random.
     let context = world.context();
     assert_eq!(
         context.random.next_long(),

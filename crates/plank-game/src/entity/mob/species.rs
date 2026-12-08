@@ -258,6 +258,8 @@ impl Species {
                 | Self::Guardian(_)
                 | Self::ElderGuardian(_)
                 | Self::Shulker(_)
+                // M11c1 PH.
+                | Self::Phantom(_)
         )
     }
 

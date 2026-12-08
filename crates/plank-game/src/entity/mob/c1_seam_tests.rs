@@ -132,7 +132,7 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
 fn m11c1_seam_neutral_hook_outcomes() {
     for name in C1_TYPES {
         // MR: the camel husk has its own hook tests (head yaw, despawn).
-        if IMPLEMENTED.contains(&name) || name == "camel_husk" {
+        if IMPLEMENTED.contains(&name) || name == "camel_husk" || name == "phantom" {
             continue;
         }
         let mut world = MemoryWorld::new();
