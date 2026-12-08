@@ -1264,6 +1264,7 @@ impl Player {
             falling_block: false,
             holds_scaffolding,
             fall_distance: self.living.fall_distance,
+            stands_on_lava: false,
         }
     }
 

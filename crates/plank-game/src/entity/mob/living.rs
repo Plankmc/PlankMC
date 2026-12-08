@@ -502,6 +502,8 @@ pub fn sound_volume(type_id: i32) -> f32 {
     match crate::entity::types::type_name(type_id) {
         Some("minecraft:cow" | "minecraft:squid" | "minecraft:glow_squid") => 0.4,
         Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
+        // M11c1 NF: `Ghast.getSoundVolume`.
+        Some("minecraft:ghast") => 5.0,
         _ => 1.0,
     }
 }

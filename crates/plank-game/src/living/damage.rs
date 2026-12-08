@@ -652,8 +652,14 @@ fn is_invulnerable_to(
     {
         return true;
     }
+    // M11c1 NF: a fireball a player reflected reaches a ghast through its fire immunity.
     if source.is_tagged(tags::IS_FIRE)
         && plank_data::entities::entity_type_named(entity_type).is_some_and(|t| t.fire_immune)
+        && !crate::entity::mob::kinds::ghast::reflected_against(
+            ctx.world().as_dyn(),
+            entity_type,
+            source,
+        )
     {
         return true;
     }

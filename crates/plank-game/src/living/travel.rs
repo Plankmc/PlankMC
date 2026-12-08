@@ -865,7 +865,13 @@ impl TravelBody for MobTravelBody<'_> {
 
     fn context(&self) -> CollisionContext {
         match self.base() {
-            Some(base) => CollisionContext::of_entity(EntityRef::Stored(self.id), base, false),
+            Some(base) => CollisionContext {
+                stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava(
+                    self.world.as_dyn(),
+                    self.id,
+                ),
+                ..CollisionContext::of_entity(EntityRef::Stored(self.id), base, false)
+            },
             None => CollisionContext::empty(),
         }
     }

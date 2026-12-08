@@ -122,12 +122,14 @@ pub enum TargetSelector {
     DrownedOkTarget,
     /// ZF: `NeutralMob.isAngryAt`, tested with the mob.
     AngryAt,
+    /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
+    WithinHeight4,
 }
 
 impl TargetSelector {
     fn function(self) -> Option<fn(&LivingFacts) -> bool> {
         match self {
-            Self::None | Self::DrownedOkTarget | Self::AngryAt => None,
+            Self::None | Self::DrownedOkTarget | Self::AngryAt | Self::WithinHeight4 => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
         }
     }
@@ -138,6 +140,7 @@ impl TargetSelector {
         match self {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
+            Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
             Self::None | Self::TurtleBabyOnLand => true,
         }
     }

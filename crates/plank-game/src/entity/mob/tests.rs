@@ -164,7 +164,7 @@ fn key(line: &str) -> Option<String> {
     }
 }
 
-fn hex_f32(v: f32) -> String {
+pub(super) fn hex_f32(v: f32) -> String {
     format!("{:x}", v.to_bits())
 }
 
@@ -227,7 +227,7 @@ pub(super) fn a_line(path: &str) -> String {
 }
 
 /// A world like the oracle's: plains, time 18000, the difficulty, the origin chunk loaded.
-fn oracle_world(difficulty: i32) -> MemoryWorld {
+pub(super) fn oracle_world(difficulty: i32) -> MemoryWorld {
     let mut world = MemoryWorld::new();
     let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap_or(0);
     world.fill_biome(plains);
@@ -244,7 +244,7 @@ fn oracle_world(difficulty: i32) -> MemoryWorld {
 }
 
 /// The mob of type `path` as the oracle makes it: created at (64.5, 64, 64.5) with yaw 0.
-fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
+pub(super) fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
     let mut entity = spawn::create(world, type_id(path), Vec3::new(64.5, 64.0, 64.5));
     entity.base.yaw = 0.0;
     entity.base.old_yaw = 0.0;

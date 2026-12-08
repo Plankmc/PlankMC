@@ -88,7 +88,15 @@ fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut Mob {
 }
 
 /// The kinds a package implemented: their codecs and hooks are no longer the seam's (ZF).
-const IMPLEMENTED: [&str; 4] = ["drowned", "zombie_villager", "zombified_piglin", "giant"];
+const IMPLEMENTED: [&str; 7] = [
+    "drowned",
+    "zombie_villager",
+    "zombified_piglin",
+    "giant",
+    "blaze",
+    "ghast",
+    "strider",
+];
 
 // ---- species and kinds ----
 
@@ -276,9 +284,16 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     ] {
         assert!(names.contains(&expected), "{expected}");
     }
-    assert_eq!(goals.len(), 44);
+    assert_eq!(goals.len(), 45);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
+        // NF: the blaze's, ghast's and strider's goals are implemented (their own tests).
+        if matches!(
+            goal,
+            GoalKind::Blaze(_) | GoalKind::Ghast(_) | GoalKind::Strider(_)
+        ) {
+            continue;
+        }
         assert!(
             !h.run(|cx| goal.can_use(cx)),
             "{} is a stub",

@@ -397,7 +397,7 @@ pub fn move_with(
 ) -> MoveOutcome {
     let mut outcome = MoveOutcome::default();
     // What the move reads of the base before it (not a clone: the base holds heap data).
-    let Some((start, aabb, context)) = base(world, id).map(|base| {
+    let Some((start, aabb, mut context)) = base(world, id).map(|base| {
         (
             StartFacts {
                 pos: base.pos,
@@ -412,6 +412,8 @@ pub fn move_with(
     }) else {
         return outcome;
     };
+    // M11c1 NF: the strider's `canStandOnFluid(lava)`.
+    context.stands_on_lava = crate::entity::mob::kinds::strider::stands_on_lava(world, id);
     if facts.no_physics {
         let pos = add(start.pos, delta);
         set_pos(world, id, pos);

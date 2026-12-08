@@ -146,7 +146,10 @@ pub fn check_mob_rule(
         Species::Generic => false,
         // ZF: `PathfinderMob.checkSpawnRules`, a walk target value of at least 0 at the mob's
         // block: a `Monster`'s `0.5 − light`, the giant's `light − 0.5`.
-        Species::Drowned(_) | Species::ZombieVillager(_) | Species::ZombifiedPiglin(_) => {
+        Species::Drowned(_)
+        | Species::ZombieVillager(_)
+        | Species::ZombifiedPiglin(_)
+        | Species::Blaze(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
         Species::Giant(_) => {

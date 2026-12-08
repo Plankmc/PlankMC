@@ -911,6 +911,10 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     }
     // M11c1 GS: a guardian's own `travelInWater`.
     input.guardian_swim = super::kinds::guardian::travel_swim(world.as_dyn(), id, mob);
+    // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
+    if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
+        input.fluids.in_lava = false;
+    }
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;
@@ -924,6 +928,8 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
         };
         outcome.landing
     };
+    // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
+    let landing = landing.filter(|_| !super::kinds::strider::voids_landing(world, id));
     if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
         super::kinds::on_fall(

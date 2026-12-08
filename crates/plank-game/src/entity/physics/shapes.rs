@@ -15,6 +15,10 @@
 //!   head for the piston's own part), plus the extended base's shape while a base retracts
 //!   (`PistonMovingBlockEntity.getCollisionShape`).
 //!
+//! * **lava**: for an entity that stands on lava (the strider: `canStandOnFluid`) a source block
+//!   is a 0.5-high slab (`getLiquidCollisionShape`) when the entity's bottom is above it and no
+//!   lava lies above; empty otherwise.
+//!
 //! Big dripleaf tilt shapes depend on the state only, so the extracted table already has them.
 //! [`crate::blocks::BlockBehaviour::collision_shape_for`] routes here.
 
@@ -66,6 +70,8 @@ pub struct CollisionContext {
     pub holds_scaffolding: bool,
     /// The entity's `fallDistance` (powder snow catches a fall of more than 2.5 blocks).
     pub fall_distance: f64,
+    /// `canStandOnFluid(lava)` (M11c1 NF: the strider).
+    pub stands_on_lava: bool,
 }
 
 impl CollisionContext {
@@ -79,6 +85,7 @@ impl CollisionContext {
             falling_block: false,
             holds_scaffolding: false,
             fall_distance: 0.0,
+            stands_on_lava: false,
         }
     }
 
@@ -93,6 +100,7 @@ impl CollisionContext {
             falling_block,
             holds_scaffolding: false,
             fall_distance: base.fall_distance,
+            stands_on_lava: false,
         }
     }
 
@@ -129,8 +137,34 @@ pub fn collision_shape_for(
         Some("minecraft:powder_snow") => Cow::Borrowed(powder_snow(pos, context)),
         Some("minecraft:scaffolding") => Cow::Borrowed(scaffolding(state, pos, context)),
         Some("minecraft:moving_piston") => moving_piston(world, pos, context),
+        Some("minecraft:lava") if context.stands_on_lava => {
+            Cow::Borrowed(lava(world, state, pos, context))
+        }
         _ => Cow::Borrowed(default_collision_shape(state)),
     }
+}
+
+/// The strider's liquid collision shape (`Block.column(16, 0, 8)`).
+const LAVA_STABLE: [Aabb; 1] = [[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]];
+
+/// `LiquidBlock.getCollisionShape` for an entity that can stand on lava: a source block whose
+/// top the entity is above, with no lava above it.
+fn lava(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    context: &CollisionContext,
+) -> &'static [Aabb] {
+    if context.entity.is_none() || get_int(state, "level").is_some_and(|level| level != 0) {
+        return &[];
+    }
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    if context.is_above(0.5, pos, true)
+        && !crate::fluids::state::fluid_state(world.state(above)).is_lava()
+    {
+        return &LAVA_STABLE;
+    }
+    &[]
 }
 
 /// `PowderSnowBlock.getCollisionShape`.

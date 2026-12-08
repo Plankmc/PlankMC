@@ -48,6 +48,8 @@ pub struct PathMob {
     pub in_lava: bool,
     /// In a fluid it floats in.
     pub in_floatable: bool,
+    /// `canStandOnFluid(lava)` (M11c1 NF: the strider).
+    pub stands_on_lava: bool,
     /// `maxUpStep`.
     pub step_height: f32,
     /// The maluses.

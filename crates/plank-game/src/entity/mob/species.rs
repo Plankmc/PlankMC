@@ -258,6 +258,10 @@ impl Species {
                 | Self::Guardian(_)
                 | Self::ElderGuardian(_)
                 | Self::Shulker(_)
+                // M11c1 NF.
+                | Self::Blaze(_)
+                | Self::Ghast(_)
+                | Self::Strider(_)
         )
     }
 
