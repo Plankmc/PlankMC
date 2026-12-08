@@ -1,16 +1,35 @@
-//! `minecraft:endermite` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. SP implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
+//! `minecraft:endermite` (M11c1 SP): the pearl pest.
+//!
+//! **Goals** ([`register_goals`], insertion order): float 1, climb on top of powder snow 1 (the
+//! silverfish's goal), melee 1.0 (2), water-avoiding stroll 1.0 (3), look at players within 8
+//! (7), random look around (8); targets: hurt by (alerting others) 1, players 2.
+//!
+//! **Life**: `Lifetime` counts up on every `aiStep` unless persistence is required, and at 2400
+//! the endermite is discarded (Paper's cause `DESPAWN`). Experience reward 3. Body rotation
+//! follows the yaw.
+//!
+//! **Pearls** ([`spawn_from_pearl`]): a pearl that teleports a player may roll 5% for an
+//! endermite at the player's position before the teleport (reason `ENDER_PEARL`, no
+//! `finalizeSpawn`); endermen target endermites (the enderman's goal).
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
 use super::super::sounds::MobSoundSet;
 use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::species::Species;
 use super::super::{Mob, MobCtx};
+use super::silverfish::SilverfishGoal;
+use super::zombie::sound;
 use crate::entity::EntityRef;
+use crate::entity::RemovalReason;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
+use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
+use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
+use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::target::{EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal};
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
@@ -23,26 +42,72 @@ use crate::world::BlockWorld;
 
 /// `Endermite`'s fields.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct EndermiteData {}
+pub struct EndermiteData {
+    /// `life` (saved as `Lifetime`).
+    pub life: i32,
+}
 
 impl EndermiteData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part: `Lifetime`.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.life = nbt.int("Lifetime").unwrap_or(0);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part: `Lifetime`.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        out.insert("Lifetime", self.life);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &["Lifetime"];
 
-/// `registerGoals` (or the brain of a brain mob).
+/// `MAX_LIFE`.
+const MAX_LIFE: i32 = 2400;
+
+/// `xpReward` of an endermite (a monster's 5 otherwise).
+pub const fn xp_reward(species: &Species) -> Option<i32> {
+    match species {
+        Species::Endermite(_) => Some(3),
+        _ => None,
+    }
+}
+
+/// `Endermite.registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+    let _ = type_id;
+    let float = FloatGoal::new(&mut ai.navigation);
+    let goals = &mut ai.goals;
+    goals.add(1, GoalKind::Float(float));
+    goals.add(1, GoalKind::Silverfish(SilverfishGoal::ClimbOnPowderSnow));
+    goals.add(
+        2,
+        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false)),
+    );
+    goals.add(
+        3,
+        GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0)),
+    );
+    goals.add(
+        7,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0)),
+    );
+    goals.add(
+        8,
+        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::HurtByTarget(HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new())),
+    );
+    targets.add(
+        2,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+            EntityClass::Player,
+            true,
+        )),
+    );
 }
 
 /// The constructor's species draws from `E` after the goals.
@@ -66,7 +131,7 @@ pub fn sync_data(type_id: i32, data: &EndermiteData, synched: &mut SynchedData) 
     let _ = (type_id, data, synched);
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// `Endermite.checkEndermiteSpawnRules`: the silverfish's rule.
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -74,8 +139,8 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (world, type_id, reason, pos, l);
-    false
+    let _ = (type_id, l);
+    super::silverfish::any_light_rule(world, reason, pos)
 }
 
 /// `customServerAiStep`.
@@ -88,14 +153,29 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The species part of `aiStep`.
+/// The species part of `aiStep`: the lifetime, and the removal at 2400 (not while persistence
+/// is required, which stops the count).
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_none() {
+        return;
+    }
+    let persistent = cx.mob().mob.persistence_required;
+    let mut expired = false;
+    if let Species::Endermite(data) = &mut cx.mob_mut().species {
+        if !persistent {
+            data.life += 1;
+        }
+        expired = data.life >= MAX_LIFE;
+    }
+    if expired {
+        super::super::remove_mob(cx.world, cx.id, RemovalReason::Despawn);
+    }
 }
 
-/// The species part of `tick` before the living tick: `true` when the mob left the level.
+/// `Endermite.tick` before the living tick: `yBodyRot = getYRot()`.
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
-    let _ = cx;
+    let yaw = cx.base().yaw;
+    cx.mob_mut().mob.body.body_yaw = yaw;
     false
 }
 
@@ -134,7 +214,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// The mob's sound events.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
     let _ = (mob, type_id);
-    MobSoundSet::default()
+    MobSoundSet {
+        ambient: sound("minecraft:entity.endermite.ambient"),
+        hurt: sound("minecraft:entity.endermite.hurt"),
+        death: sound("minecraft:entity.endermite.death"),
+        step: sound("minecraft:entity.endermite.step"),
+    }
 }
 
 /// `getBaseExperienceReward`.
@@ -233,4 +318,20 @@ pub fn remove_when_far_away(
 ) -> Option<bool> {
     let _ = (species, named);
     None
+}
+
+/// Paper's pearl endermite: one at `feet` with the owner's rotation (reason `ENDER_PEARL`, not
+/// finalized) when the level spawns monsters (the rule on and the difficulty not peaceful).
+pub fn spawn_from_pearl(world: &mut dyn BlockWorld, feet: Vec3, yaw: f32, pitch: f32) {
+    let rules = world.context_ref().rules;
+    if !rules.spawn_monsters || world.context_ref().environment.difficulty == 0 {
+        return;
+    }
+    let Some(type_id) = crate::entity::types::type_id("minecraft:endermite") else {
+        return;
+    };
+    let mut mob = super::super::spawn::create(world, type_id, feet);
+    mob.base.yaw = yaw;
+    mob.base.pitch = pitch;
+    super::super::spawn::add_mob(world, mob, crate::hooks::SpawnReason::EnderPearl);
 }

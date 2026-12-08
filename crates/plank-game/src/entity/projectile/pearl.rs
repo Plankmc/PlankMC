@@ -42,6 +42,7 @@ use super::motion::THROWABLE_GRAVITY;
 use super::throwable::{alive, flight, hit_target};
 use super::{get, resolve_uuid};
 use crate::entity::events::EntityEvent;
+use crate::entity::mob::kinds::endermite;
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerElsewhere, PlayerHit, PlayerPort};
 use crate::entity::{EntityRef, RemovalReason, remove_entity};
 use crate::living::damage::DamageSource;
@@ -132,7 +133,7 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     let owner = super::owner(world.as_dyn(), players, id);
     match owner {
         Some(EntityRef::Player(player)) => {
-            if players.living(player).is_some_and(|living| living.alive) {
+            if let Some(before) = players.living(player).filter(|living| living.alive) {
                 players.apply(
                     world,
                     player,
@@ -141,8 +142,11 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                         keep_rotation: true,
                     },
                 );
-                // Paper rolls for an endermite after the teleport (M11 spawns it).
-                let _endermite = world.context().entity_random.next_float() < 0.05;
+                // Paper rolls for an endermite after the teleport and spawns it at the owner's
+                // position before it (reason `ENDER_PEARL`).
+                if world.context().entity_random.next_float() < 0.05 {
+                    endermite::spawn_from_pearl(world, before.feet, before.yaw, before.pitch);
+                }
                 if cooldown {
                     players.apply(world, player, PlayerChange::SetPortalCooldown);
                 }

@@ -23,6 +23,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_types::Vec3;
 
+use super::arrow::potion_contents;
 use super::shoot::{shoot, spawn_projectile};
 use super::{Pickup, ProjectileKind};
 use crate::enchant::condition::{EffectContext, requirements_met};
@@ -89,10 +90,56 @@ fn target_body(cx: &MobCtx<'_>, target: EntityRef) -> Option<(Vec3, f64)> {
     }
 }
 
+/// What a skeleton variant's `getArrow` adds to the arrow it shoots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArrowExtra {
+    /// Nothing (a skeleton).
+    None,
+    /// `Arrow.addEffect(new MobEffectInstance(effect, duration))` on a plain or tipped arrow
+    /// (a spectral arrow takes nothing): stray, bogged and parched.
+    Effect(&'static str, i32),
+    /// `igniteForSeconds(seconds)`: the wither skeleton's arrows.
+    Ignite(f32),
+}
+
+/// `Arrow.addEffect`: the pickup stack's potion contents get one more custom effect.
+fn add_effect(stack: &mut ItemStack, effect: &str, duration: i32) {
+    let Some(effect) =
+        plank_items::registry::Ref::<plank_items::registry::MobEffects>::from_name(effect)
+    else {
+        return;
+    };
+    let mut contents = potion_contents(stack);
+    contents
+        .custom_effects
+        .push(plank_items::components::potion::MobEffectInstance {
+            effect,
+            details: plank_items::components::potion::EffectDetails {
+                duration,
+                ..plank_items::components::potion::EffectDetails::default()
+            },
+        });
+    stack.set(
+        ComponentType::POTION_CONTENTS,
+        plank_items::ComponentValue::PotionContents(std::sync::Arc::new(contents)),
+    );
+}
+
 /// Shoots an arrow from the mob in `cx` at `target` with draw `power` (see the module
 /// documentation); the arrow's entity id, `None` when nothing was added (a hook cancelled it,
 /// or the target is gone).
 pub fn shoot_arrow(cx: &mut MobCtx<'_>, target: EntityRef, power: f32) -> Option<i32> {
+    shoot_arrow_with(cx, target, power, ArrowExtra::None)
+}
+
+/// [`shoot_arrow`] with the `getArrow` override of a skeleton variant (`extra`).
+#[allow(clippy::too_many_lines, reason = "one shot in vanilla's order")]
+pub fn shoot_arrow_with(
+    cx: &mut MobCtx<'_>,
+    target: EntityRef,
+    power: f32,
+    extra: ArrowExtra,
+) -> Option<i32> {
     let (target_pos, target_height) = target_body(cx, target)?;
     let bow = ItemId::from_name("minecraft:bow").unwrap_or(ItemId::AIR);
     let record = cx.mob();
@@ -140,6 +187,18 @@ pub fn shoot_arrow(cx: &mut MobCtx<'_>, target: EntityRef, power: f32) -> Option
             arrow.weapon = Some(weapon.clone());
         }
         arrow.base_damage = f64::from(power * 2.0) + damage_spread;
+        if let ArrowExtra::Effect(effect, duration) = extra
+            && name == "minecraft:arrow"
+        {
+            add_effect(&mut arrow.item, effect, duration);
+        }
+    }
+    if let ArrowExtra::Ignite(seconds) = extra {
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+        let ticks = (seconds * 20.0).floor() as i32;
+        if entity.base.remaining_fire_ticks < ticks {
+            entity.base.remaining_fire_ticks = ticks;
+        }
     }
     let dx = target_pos.x - pos.x;
     let dy = target_pos.y + target_height * 0.333_333_333_333_333_3 - start.y;

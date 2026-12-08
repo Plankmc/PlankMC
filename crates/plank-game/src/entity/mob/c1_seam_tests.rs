@@ -94,6 +94,10 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
     for name in C1_TYPES {
         let species = Species::for_type(type_of(name));
         assert!(species.is_c1(), "{name}");
+        // The simulated kinds (SP) have their own codec tests.
+        if species.has_runtime_codec() {
+            continue;
+        }
         assert!(
             !species.has_runtime_codec(),
             "{name} is opaque until its package"
@@ -261,7 +265,7 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     ] {
         assert!(names.contains(&expected), "{expected}");
     }
-    assert_eq!(goals.len(), 40);
+    assert_eq!(goals.len(), 41);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
         assert!(

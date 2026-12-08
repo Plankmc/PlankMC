@@ -340,7 +340,8 @@ pub fn remove_attribute_modifiers(map: &mut AttributeMap, effect: u32) {
     }
 }
 
-/// `MobEffect.onMobHurt`: infested's silverfish are M11, so nothing happens in M10.
+/// `MobEffect.onMobHurt`: infested lets silverfish out ([`super::infested`], M11c1 SP);
+/// oozing's slimes are the cubes' (CU).
 pub fn on_mob_hurt(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -348,7 +349,10 @@ pub fn on_mob_hurt(
     source: &DamageSource,
     amount: f32,
 ) {
-    let _ = (state, ctx, instance, source, amount);
+    let _ = (state, source, amount);
+    if effect_name(instance.effect) == names_of::INFESTED {
+        super::infested::on_mob_hurt(ctx, instance);
+    }
 }
 
 /// Where a removed body was: its feet and its height (wind charged bursts at half height).

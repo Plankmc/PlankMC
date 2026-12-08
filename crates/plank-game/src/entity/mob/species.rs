@@ -217,6 +217,12 @@ impl Species {
             Self::Zombie(_)
                 | Self::Husk(_)
                 | Self::Skeleton(_)
+                | Self::Stray(_)
+                | Self::Bogged(_)
+                | Self::Parched(_)
+                | Self::WitherSkeleton(_)
+                | Self::Silverfish(_)
+                | Self::Endermite(_)
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
@@ -436,7 +442,7 @@ impl Species {
         match self {
             Self::Skeleton(data)
             | Self::Stray(StrayData { skeleton: data })
-            | Self::Bogged(BoggedData { skeleton: data })
+            | Self::Bogged(BoggedData { skeleton: data, .. })
             | Self::Parched(ParchedData { skeleton: data })
             | Self::WitherSkeleton(WitherSkeletonData { skeleton: data }) => Some(data),
             _ => None,
@@ -448,7 +454,7 @@ impl Species {
         match self {
             Self::Skeleton(data)
             | Self::Stray(StrayData { skeleton: data })
-            | Self::Bogged(BoggedData { skeleton: data })
+            | Self::Bogged(BoggedData { skeleton: data, .. })
             | Self::Parched(ParchedData { skeleton: data })
             | Self::WitherSkeleton(WitherSkeletonData { skeleton: data }) => Some(data),
             _ => None,
