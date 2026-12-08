@@ -74,7 +74,7 @@ pub fn decode(
     e: &mut JavaRandom,
 ) -> Option<Box<Entity>> {
     let _ = name;
-    if matches!(Species::for_type(type_id), Species::Generic) {
+    if !Species::for_type(type_id).has_runtime_codec() {
         return None;
     }
     let owned: Vec<&str> = MOB_KEYS.iter().chain(SPECIES_KEYS).copied().collect();
@@ -96,11 +96,11 @@ pub fn decode(
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
-    if mob.is_baby() {
-        let (width, height, _) = super::dimensions(type_id, &mob.species, true);
-        entity.base.width = width;
-        entity.base.height = height;
-    }
+    // A baby's box, or a species' scaled one (ES: the slime's size; FI: the salmon's size, the
+    // pufferfish's puff).
+    let (width, height, _) = super::dimensions(type_id, &mob.species, mob.is_baby());
+    entity.base.width = width;
+    entity.base.height = height;
     Some(Box::new(entity))
 }
 
@@ -108,6 +108,8 @@ pub fn decode(
 /// key rebuilds the brain from scratch (new behaviors, new sensor delays drawn from `e`, design
 /// D5 and research A6.1) before its memories are restored.
 fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
+    // ES: `AbstractCubeMob.readAdditionalSaveData` sets the size before the living keys.
+    super::kinds::slime::read_size(mob, stored);
     let living = &mut mob.living;
     living.absorption = stored
         .float("AbsorptionAmount")
@@ -244,9 +246,12 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
         out.insert("Age", ageable.age);
         out.insert("ForcedAge", ageable.forced_age);
         out.insert("AgeLocked", ageable.age_locked);
-        out.insert("InLove", ageable.in_love);
-        if let Some(cause) = ageable.love_cause {
-            out.insert("LoveCause", uuid_tag(cause));
+        // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
+        if !mob.species.is_ageable_water_creature() {
+            out.insert("InLove", ageable.in_love);
+            if let Some(cause) = ageable.love_cause {
+                out.insert("LoveCause", uuid_tag(cause));
+            }
         }
     }
     mob.species.save(out);

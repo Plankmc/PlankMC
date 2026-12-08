@@ -244,6 +244,42 @@ impl ChunkManager {
         self.generation_pool = Some(queue);
     }
 
+    /// The server's view distance in chunks (the load radius less its two-chunk margin).
+    pub fn view_distance(&self) -> i32 {
+        self.radius - 2
+    }
+
+    /// Takes the generation creature pass of the chunk at `pos` once: `true` the first time it
+    /// is asked for a newly generated chunk that is `Ready` and lit with its 8 neighbours
+    /// `Ready` (the pass reads the biome around the chunk's corner, as vanilla's region does).
+    pub fn take_generation_spawn(&mut self, pos: ChunkPos) -> bool {
+        let neighbours_ready = (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                self.holders
+                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
+                    .is_some_and(ChunkHolder::is_ready)
+            })
+        });
+        if !neighbours_ready {
+            return false;
+        }
+        let Some(holder) = self
+            .holders
+            .get_mut(&pos)
+            .filter(|holder| holder.is_ready() && holder.light.lit)
+        else {
+            return false;
+        };
+        if !std::mem::take(&mut holder.generation_spawn_pending) {
+            return false;
+        }
+        // The chunk reaches `SPAWN`: it is stored FULL from now on.
+        if let HolderState::Ready { chunk, .. } = &mut holder.state {
+            chunk.set_creature_pass_pending(false);
+        }
+        true
+    }
+
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
     pub fn take_transitions(&mut self) -> Vec<ChunkTransition> {
         std::mem::take(&mut self.transitions)
@@ -387,10 +423,17 @@ impl ChunkManager {
             intent,
             carry,
         };
+        // M11b: a stored chunk still owing its creature pass (a vanilla or Paper chunk at
+        // `light`, Plank's own runtime edge chunks included) takes it once ready, and the entities
+        // its proto form kept join its entity slot.
+        let mut generated = Vec::new();
+        let mut creature_pass = false;
         holder.state = match result {
             ChunkLoadResult::Loaded(mut chunk) => HolderState::Ready {
                 chunk: {
                     chunk.set_debug_blocks(self.debug);
+                    generated = chunk.take_generated_entities();
+                    creature_pass = chunk.creature_pass_pending();
                     chunk
                 },
                 persistence: Persistence::Persistent,
@@ -416,6 +459,10 @@ impl ChunkManager {
             ),
         };
         holder.entities = Some(EntitySlot::from_load(entities));
+        if let Some(slot) = holder.entities.as_mut() {
+            slot.adopt_generated(generated);
+        }
+        holder.generation_spawn_pending = creature_pass;
         if let Some(chunk) = holder.chunk() {
             self.portals.scan(chunk);
         }
@@ -620,6 +667,10 @@ impl ChunkManager {
         }
         chunk.set_debug_blocks(self.debug);
         self.portals.scan(&chunk);
+        // Vanilla's `SPAWN` status runs for generated chunks only, and for a stored chunk that
+        // never reached it; until it runs the chunk is stored at `light`, as vanilla does (R25).
+        chunk.set_creature_pass_pending(true);
+        holder.generation_spawn_pending = true;
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,

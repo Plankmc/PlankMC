@@ -26,6 +26,10 @@
 //! transform, combust, mob drops and pickups, door breaking, turtle-egg trampling, bow shots,
 //! projectile launches, pathfinding, jumps, player-entity interaction, milking and egg
 //! hatching, with their post-events. Each owner package wires its rows.
+//!
+//! M11b WPS adds the witch's potion hooks (ready, consume, throw), a mob's block change
+//! (`EntityChangeBlockEvent`, a sheep's grazing, an enderman's pick-up and placement),
+//! shearing, and the sheep's dye and regrowth.
 
 pub mod recording;
 
@@ -135,6 +139,8 @@ pub enum HookId {
     // M11a (design §4).
     /// `entity.spawn`: `CreatureSpawnEvent`.
     EntitySpawn,
+    /// `entity.pre_spawn`: Paper's pre-spawn event.
+    PreEntitySpawn,
     /// `entity.target`: `EntityTargetLivingEntityEvent`.
     EntityTarget,
     /// `entity.death`: `EntityDeathEvent` (non-player).
@@ -171,6 +177,46 @@ pub enum HookId {
     BucketFill,
     /// `player.egg_throw`: `PlayerEggThrowEvent`.
     EggThrow,
+    // M11b ES (enderman and slime).
+    /// `entity.teleport`: `EntityTeleportEvent` (a mob's random teleport).
+    EntityTeleport,
+    /// `entity.change_block`: `EntityChangeBlockEvent` (an enderman's pick-up and placement).
+    EntityChangeBlock,
+    /// `entity.enderman_escape`: Paper's `EndermanEscapeEvent`.
+    EndermanEscape,
+    /// `entity.enderman_attack_player`: Paper's `EndermanAttackPlayerEvent`.
+    EndermanAttackPlayer,
+    /// `entity.slime_split`: `SlimeSplitEvent`.
+    SlimeSplit,
+    /// `entity.slime_pathfind`: Paper's slime pathfinder events (`SlimeTargetLivingEntityEvent`,
+    /// `SlimeSwimEvent`, `SlimeWanderEvent`, `SlimeChangeDirectionEvent`).
+    SlimePathfind,
+    // M11b (CS).
+    /// `entity.explosion_prime`: `ExplosionPrimeEvent` (a creeper about to explode).
+    ExplosionPrime,
+    /// `entity.creeper_ignite`: Paper's `CreeperIgniteEvent`.
+    CreeperIgnite,
+    // M11b (BJ).
+    /// `entity.bat_toggle_sleep`: `BatToggleSleepEvent`.
+    BatToggleSleep,
+    // M11b FI.
+    /// `player.bucket_entity`: `PlayerBucketEntityEvent` (`PlayerBucketFishEvent`).
+    BucketEntity,
+    /// `entity.puffer_fish_state_change`: `PufferFishStateChangeEvent`.
+    PufferFishStateChange,
+    // M11b WPS.
+    /// `player.shear_entity`: `PlayerShearEntityEvent`.
+    ShearEntity,
+    /// `entity.sheep_dye_wool`: `SheepDyeWoolEvent`.
+    SheepDyeWool,
+    /// `entity.sheep_regrow_wool`: `SheepRegrowWoolEvent`.
+    SheepRegrowWool,
+    /// `entity.witch_ready_potion`: `WitchReadyPotionEvent`.
+    WitchReadyPotion,
+    /// `entity.witch_consume_potion`: `WitchConsumePotionEvent`.
+    WitchConsumePotion,
+    /// `entity.witch_throw_potion`: `WitchThrowPotionEvent`.
+    WitchThrowPotion,
 }
 
 impl HookId {
@@ -190,6 +236,7 @@ impl HookId {
             Self::DropItem => "player.drop_item",
             Self::PickupItem => "player.pickup_item",
             Self::EntitySpawn => "entity.spawn",
+            Self::PreEntitySpawn => "entity.pre_spawn",
             Self::EntityTarget => "entity.target",
             Self::EntityDeath => "entity.death",
             Self::EntityBreed => "entity.breed",
@@ -208,6 +255,23 @@ impl HookId {
             Self::InteractEntity => "player.interact_entity",
             Self::BucketFill => "player.bucket_fill",
             Self::EggThrow => "player.egg_throw",
+            Self::EntityTeleport => "entity.teleport",
+            Self::EntityChangeBlock => "entity.change_block",
+            Self::EndermanEscape => "entity.enderman_escape",
+            Self::EndermanAttackPlayer => "entity.enderman_attack_player",
+            Self::SlimeSplit => "entity.slime_split",
+            Self::SlimePathfind => "entity.slime_pathfind",
+            Self::ExplosionPrime => "entity.explosion_prime",
+            Self::CreeperIgnite => "entity.creeper_ignite",
+            Self::BatToggleSleep => "entity.bat_toggle_sleep",
+            Self::BucketEntity => "player.bucket_entity",
+            Self::PufferFishStateChange => "entity.puffer_fish_state_change",
+            Self::ShearEntity => "player.shear_entity",
+            Self::SheepDyeWool => "entity.sheep_dye_wool",
+            Self::SheepRegrowWool => "entity.sheep_regrow_wool",
+            Self::WitchReadyPotion => "entity.witch_ready_potion",
+            Self::WitchConsumePotion => "entity.witch_consume_potion",
+            Self::WitchThrowPotion => "entity.witch_throw_potion",
         }
     }
 }
@@ -415,6 +479,37 @@ pub enum SpawnReason {
     Command,
     /// `DEFAULT`.
     Default,
+    /// `TRIAL_SPAWNER`.
+    TrialSpawner,
+    /// `SLIME_SPLIT`.
+    SlimeSplit,
+    /// `EXPLOSION`.
+    Explosion,
+    /// `BUCKET` (a fish emptied from its bucket; M11b FI).
+    Bucket,
+}
+
+/// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreEntitySpawn {
+    /// The candidate type, e.g. `minecraft:zombie`.
+    pub entity_type: &'static str,
+    /// The candidate position.
+    pub pos: Vec3,
+    /// Why it would spawn.
+    pub reason: SpawnReason,
+}
+
+/// The outcome of a pre-construction spawn hook.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PreSpawnDecision {
+    /// Continue with construction.
+    #[default]
+    Allow,
+    /// Cancel this candidate and continue the group.
+    Cancel,
+    /// Abort the rest of this group.
+    Abort,
 }
 
 /// Why a mob's target changes (Paper's `EntityTargetEvent.TargetReason`, the reasons M11a
@@ -457,6 +552,8 @@ pub enum TransformReason {
     Infection,
     /// `DROWNED` (a husk to a zombie, a zombie to a drowned).
     Drowned,
+    /// `SPLIT` (a slime's children).
+    Split,
     /// `UNKNOWN`.
     Unknown,
 }
@@ -549,6 +646,15 @@ pub struct ToggleAgeLock {
     pub lock: bool,
 }
 
+/// `entity.bat_toggle_sleep`: a bat is about to wake up or to start resting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatToggleSleep {
+    /// The bat.
+    pub entity: i32,
+    /// Whether it wakes up (`true`) or starts resting (`false`).
+    pub awake: bool,
+}
+
 /// `entity.transform`: an entity is about to turn into another type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityTransform {
@@ -569,6 +675,27 @@ pub struct EntityCombust {
     pub combuster: Option<EntityRef>,
     /// The fire duration in seconds.
     pub seconds: f32,
+}
+
+/// `entity.explosion_prime`: an entity is about to explode (a creeper whose fuse ran out).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExplosionPrime {
+    /// The exploding entity.
+    pub entity: i32,
+    /// The explosion radius.
+    pub radius: f32,
+    /// Whether the explosion sets fires.
+    pub fire: bool,
+}
+
+/// `entity.creeper_ignite`: a creeper's ignited flag is about to change (flint and steel,
+/// fire charges).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreeperIgnite {
+    /// The creeper.
+    pub entity: i32,
+    /// The new value of the flag.
+    pub ignited: bool,
 }
 
 /// `entity.drop_item`: a mob drops an item (an egg, a scute, a swapped-out pickup); the item
@@ -605,6 +732,98 @@ pub struct EntityBreakDoor {
     pub pos: BlockPos,
     /// Its state.
     pub state: u16,
+}
+
+/// `entity.teleport`: a mob is about to teleport (`randomTeleport`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityTeleport {
+    /// The mob.
+    pub entity: i32,
+    /// Where it is.
+    pub from: Vec3,
+    /// Where it goes.
+    pub to: Vec3,
+}
+
+/// `entity.change_block`: a mob is about to change a block (a sheep eating grass, an enderman's
+/// pick-up and placement). Paper
+/// calls it even when the rule forbids the change, as an event that starts cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityChangeBlock {
+    /// The mob.
+    pub entity: i32,
+    /// The block.
+    pub pos: BlockPos,
+    /// The state it becomes.
+    pub to: u16,
+    /// Whether the event starts cancelled (`mob_griefing` off).
+    pub cancelled: bool,
+}
+
+/// Why an enderman escapes (Paper's `EndermanEscapeEvent.Reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EscapeReason {
+    /// `RUNAWAY`: daylight.
+    Runaway,
+    /// `INDIRECT`: a projectile or a thrown potion.
+    Indirect,
+    /// `CRITICAL_HIT`: a hurt without a living attacker.
+    CriticalHit,
+    /// `STARE`: a staring player close by.
+    Stare,
+    /// `DROWN`: water.
+    Drown,
+}
+
+/// `entity.enderman_escape`: an enderman is about to teleport away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndermanEscape {
+    /// The enderman.
+    pub entity: i32,
+    /// Why.
+    pub reason: EscapeReason,
+}
+
+/// `entity.enderman_attack_player`: whether a player's stare angers an enderman.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndermanAttackPlayer {
+    /// The enderman.
+    pub entity: i32,
+    /// The player's entity id.
+    pub player: i32,
+    /// Whether the player stares at it without a disguise (vanilla's answer).
+    pub stared: bool,
+}
+
+/// `entity.slime_split`: a dying slime is about to split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlimeSplit {
+    /// The slime.
+    pub entity: i32,
+    /// The number of children.
+    pub count: i32,
+}
+
+/// What a slime's goal is about to do (Paper's four slime pathfinder events).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SlimeAction {
+    /// `SlimeTargetLivingEntityEvent`: keep attacking the target.
+    Target(EntityRef),
+    /// `SlimeSwimEvent`: float in a liquid.
+    Swim,
+    /// `SlimeWanderEvent`: keep on jumping.
+    Wander,
+    /// `SlimeChangeDirectionEvent`: turn to the yaw.
+    ChangeDirection(f32),
+}
+
+/// `entity.slime_pathfind`: a slime's goal is about to run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlimePathfind {
+    /// The slime.
+    pub entity: i32,
+    /// What it does.
+    pub action: SlimeAction,
 }
 
 /// `entity.interact`: a mob is about to physically interact with a block (a turtle egg).
@@ -701,6 +920,87 @@ pub struct EggThrow {
     pub count: i32,
     /// The type that hatches.
     pub entity_type: &'static str,
+}
+
+/// `player.bucket_entity`: a player is about to catch a fish in a water bucket; the fish is
+/// still in the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BucketEntity {
+    /// The player.
+    pub player: PlayerRef,
+    /// The fish.
+    pub entity: i32,
+    /// Its type.
+    pub entity_type: &'static str,
+    /// The water bucket.
+    pub bucket: ItemRef,
+    /// The filled bucket.
+    pub result: ItemRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `entity.puffer_fish_state_change`: a pufferfish is about to puff up or down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PufferFishStateChange {
+    /// The pufferfish.
+    pub entity: i32,
+    /// The new puff state (0 small, 1 mid, 2 full).
+    pub new_state: i32,
+}
+
+/// `player.shear_entity`: a player is about to shear a mob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShearEntity {
+    /// The player.
+    pub player: PlayerRef,
+    /// The mob.
+    pub entity: i32,
+    /// The shears.
+    pub item: ItemRef,
+    /// The main hand (else the off hand).
+    pub main_hand: bool,
+}
+
+/// `entity.sheep_dye_wool`: a player is about to dye a sheep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheepDyeWool {
+    /// The sheep.
+    pub entity: i32,
+    /// The player.
+    pub player: Option<PlayerRef>,
+    /// The new dye id (0 white to 15 black).
+    pub color: u8,
+}
+
+/// `entity.sheep_regrow_wool`: a sheep that ate is about to regrow its wool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheepRegrowWool {
+    /// The sheep.
+    pub entity: i32,
+}
+
+/// `entity.witch_ready_potion`, `entity.witch_consume_potion`: a witch is about to start or
+/// finish drinking a potion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WitchPotion {
+    /// The witch.
+    pub entity: i32,
+    /// The potion item.
+    pub item: ItemRef,
+    /// The base potion, e.g. `minecraft:healing`.
+    pub potion: Option<&'static str>,
+}
+
+/// `entity.witch_throw_potion`: a witch is about to throw a splash potion at its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WitchThrowPotion {
+    /// The witch.
+    pub entity: i32,
+    /// The target.
+    pub target: EntityRef,
+    /// The base potion of the splash potion.
+    pub potion: &'static str,
 }
 
 /// What a `player.egg_throw` hook may change.
@@ -979,6 +1279,13 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
 
     // M11a (design §4): mobs. The owner package of each hook wires its call.
 
+    /// `entity.pre_spawn`: [`PreSpawnDecision::Cancel`] skips one candidate and
+    /// [`PreSpawnDecision::Abort`] stops the current pack.
+    fn pre_entity_spawn(&self, scope: Scope, event: &PreEntitySpawn) -> PreSpawnDecision {
+        let _ = (scope, event);
+        PreSpawnDecision::Allow
+    }
+
     /// `entity.spawn` (cancellable): [`Decision::Cancel`] discards the entity and its
     /// passengers before they are added. [`Decision::Modify`] is ignored.
     fn entity_spawn(&self, scope: Scope, event: &EntitySpawn) -> Decision {
@@ -1032,6 +1339,21 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.combust` (cancellable): [`Decision::Cancel`] sets no fire;
     /// [`Decision::Modify`] changes the seconds.
     fn entity_combust(&self, scope: Scope, event: &EntityCombust) -> Decision<f32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.explosion_prime` (cancellable): [`Decision::Cancel`] keeps the entity (a
+    /// creeper's fuse restarts and it is no longer ignited); [`Decision::Modify`] changes the
+    /// radius and the fire flag.
+    fn explosion_prime(&self, scope: Scope, event: &ExplosionPrime) -> Decision<(f32, bool)> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.creeper_ignite` (cancellable): [`Decision::Cancel`] leaves the flag;
+    /// [`Decision::Modify`] sets the given value instead.
+    fn creeper_ignite(&self, scope: Scope, event: &CreeperIgnite) -> Decision<bool> {
         let _ = (scope, event);
         Decision::Allow
     }
@@ -1108,6 +1430,126 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
 
     /// `player.egg_throw` (not cancellable): [`Decision::Modify`] changes the hatching.
     fn egg_throw(&self, scope: Scope, event: &EggThrow) -> Decision<HatchChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b ES: enderman and slime.
+
+    /// `entity.teleport` (cancellable): [`Decision::Cancel`] keeps the mob where it is (the
+    /// teleport fails); [`Decision::Modify`] moves it to another destination.
+    fn entity_teleport(&self, scope: Scope, event: &EntityTeleport) -> Decision<Vec3> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.change_block` (cancellable, may start cancelled): [`Decision::Allow`] keeps
+    /// the starting state ([`EntityChangeBlock::cancelled`]), [`Decision::Cancel`] stops the
+    /// change and [`Decision::Modify`] sets whether it happens (`setCancelled(!value)`). A
+    /// cancelled change still counts as eaten for a sheep.
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.enderman_escape` (cancellable): [`Decision::Cancel`] keeps the enderman from
+    /// teleporting away. [`Decision::Modify`] is ignored.
+    fn enderman_escape(&self, scope: Scope, event: &EndermanEscape) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.enderman_attack_player`: whether the player angers the enderman. The event
+    /// starts cancelled when the player does not stare ([`EndermanAttackPlayer::stared`]):
+    /// [`Decision::Allow`] keeps that answer, [`Decision::Cancel`] refuses and
+    /// [`Decision::Modify`] answers the value.
+    fn enderman_attack_player(&self, scope: Scope, event: &EndermanAttackPlayer) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.slime_split` (cancellable): [`Decision::Cancel`] (or a count of 0 or less)
+    /// splits nothing; [`Decision::Modify`] changes the number of children.
+    fn slime_split(&self, scope: Scope, event: &SlimeSplit) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.slime_pathfind` (cancellable): [`Decision::Cancel`] stops the goal (or, for a
+    /// new direction, keeps the old one); [`Decision::Modify`] sets the new direction's yaw.
+    fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b BJ: the bat.
+
+    /// `entity.bat_toggle_sleep` (cancellable): [`Decision::Cancel`] keeps the bat as it is
+    /// (the wake-up sound is not played). [`Decision::Modify`] is ignored.
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b FI: the fish.
+
+    /// `player.bucket_entity` (cancellable): [`Decision::Cancel`] keeps the fish and the water
+    /// bucket (the use fails; the application resends the hand and the fish).
+    /// [`Decision::Modify`] is ignored.
+    fn bucket_entity(&self, scope: Scope, event: &BucketEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.puffer_fish_state_change` (cancellable): [`Decision::Cancel`] keeps the state
+    /// and holds the inflate counter or deflate timer for the tick. [`Decision::Modify`] is
+    /// ignored.
+    fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11b WPS: the witch and the sheep.
+
+    /// `player.shear_entity` (cancellable): [`Decision::Cancel`] leaves the mob unsheared, the
+    /// shears undamaged and the interaction passing. Changing the drops is not supported.
+    fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.sheep_dye_wool` (cancellable): [`Decision::Cancel`] keeps the colour and the
+    /// dye (the dye sound already played); [`Decision::Modify`] sets another dye id.
+    fn sheep_dye_wool(&self, scope: Scope, event: &SheepDyeWool) -> Decision<u8> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.sheep_regrow_wool` (cancellable): [`Decision::Cancel`] skips the whole of
+    /// `ate` (the wool stays sheared and a lamb does not grow).
+    fn sheep_regrow_wool(&self, scope: Scope, event: &SheepRegrowWool) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_ready_potion` (cancellable): [`Decision::Cancel`] puts an empty hand in
+    /// place of the potion (the witch still "drinks" for 0 ticks, with its sound and slowdown,
+    /// as Paper's empty stack does). Changing the potion is not supported.
+    fn witch_ready_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_consume_potion` (cancellable): [`Decision::Cancel`] drinks no effect (the
+    /// potion is still gone). Changing the potion is not supported.
+    fn witch_consume_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.witch_throw_potion` (cancellable): [`Decision::Cancel`] throws nothing and plays
+    /// no sound. Changing the potion is not supported.
+    fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

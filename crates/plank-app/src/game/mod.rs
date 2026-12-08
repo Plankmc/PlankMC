@@ -37,6 +37,7 @@ mod portal;
 mod recipes;
 mod secure_chat;
 mod spawn_prep;
+mod spawning;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,
@@ -74,6 +75,8 @@ use tick_rate::{TickRateManager, TickSamples};
 use world::World;
 
 pub use chunk_packet::encode_chunk;
+pub use spawning::chunk_gen::PregenLevel;
+pub(crate) use spawning::chunk_gen::pregenerated_creatures;
 
 /// Vanilla's tick length at the default rate (`/tick rate` changes the loop's period).
 pub const TICK: Duration = Duration::from_millis(50);
@@ -378,6 +381,8 @@ pub(crate) struct ServerState {
     block_changes: block_world::BlockChanges,
     /// Item entity state outside the chunks: the drop limits (M7 D26).
     entities: entities::Entities,
+    /// Natural-spawn cadence, nearby-player buckets and cancellation backoff (M11b).
+    spawning: spawning::SpawnScheduler,
     /// Digging states and the drop random (M7 D12, D16).
     interaction: interaction::InteractionState,
     /// Open containers: decoded contents, viewers and lids (M7 D22).
@@ -473,6 +478,7 @@ impl ServerState {
                 changes
             },
             entities: entities::Entities::default(),
+            spawning: spawning::SpawnScheduler::default(),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
@@ -1341,7 +1347,17 @@ impl ServerState {
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
-        // 5. Unloads, loads, generation and autosave.
+        // 5. Unloads, loads, generation and autosave. Generation reads this tick's level facts
+        // (M11b D8: structure mobs' difficulty, clocks and moon).
+        let environment = self.block_changes.context.environment;
+        self.world
+            .generator
+            .set_generation_facts(plank_ports::GenerationFacts {
+                difficulty: environment.difficulty,
+                day_time: environment.day_time,
+                game_time: self.game_time(),
+                moon_brightness: environment.moon_brightness,
+            });
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
@@ -1361,6 +1377,18 @@ impl ServerState {
         self.update_ticking_levels();
         // M12 (D3): the end's fight, without the dragon.
         self.tick_end_fight();
+        if runs {
+            let players = self.player_facts();
+            let level_spawn = self.world.level_state.spawn().pos;
+            let game_time = self.game_time();
+            self.spawning.tick(
+                &mut self.world.chunks,
+                &mut self.block_changes.context,
+                &players,
+                level_spawn,
+                game_time,
+            );
+        }
         if ticks_blocks {
             self.tick_random();
         }

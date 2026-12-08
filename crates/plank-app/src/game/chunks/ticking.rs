@@ -18,8 +18,12 @@
 //!
 //! The entity-ticking chunks form a list in Paper's order: a reference list that appends and
 //! removes by moving its last entry into the hole. One update first removes the chunks that
-//! left, then appends the new ones, each group in ascending packed-key order
-//! ([`ChunkPos::pack`]). Random ticks and the precipitation trigger walk the list (step 5c);
+//! left, in ascending packed-key order ([`ChunkPos::pack`]), then appends the new ones nearest
+//! first: Paper's player chunk loader hands out its tick tickets in the order of the squared
+//! Euclidean distance between a chunk and the player's chunk, so the chunks around a player
+//! join its list from the centre outwards (ties in packed-key order). Natural spawning walks
+//! the list in that order under per-player caps, so the order decides where mobs appear.
+//! Random ticks and the precipitation trigger walk the list (step 5c);
 //! item entities tick in entity-ticking chunks (this replaces M7's "3×3 Ready" rule). Block
 //! ticking gates scheduled ticks, block events and block-entity tickers.
 //!
@@ -144,7 +148,7 @@ impl TickingAreas {
         let mut simulated = entity.clone();
         simulated.extend(ticket_entity.iter().copied());
         self.block_ticking = block_ticking_set(&simulated);
-        self.update_entity_list(&entity);
+        self.update_entity_list(&entity, &inputs.1);
         self.ticket_entity = ticket_entity;
         self.inputs = Some(inputs);
         let mut started: Vec<ChunkPos> = self
@@ -158,9 +162,11 @@ impl TickingAreas {
         started
     }
 
-    /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed, then
-    /// the new ones appended, each group in ascending packed-key order.
-    fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>) {
+    /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed in
+    /// ascending packed-key order, then the new ones appended in the order of their squared
+    /// Euclidean distance to the nearest player centre in `centers` (Paper's loader queue
+    /// order), ties in ascending packed-key order.
+    fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>, centers: &[ChunkPos]) {
         let mut left: Vec<ChunkPos> = self
             .entity_ticking
             .iter()
@@ -182,12 +188,26 @@ impl TickingAreas {
             .filter(|pos| !self.entity_index.contains_key(pos))
             .copied()
             .collect();
-        joined.sort_unstable_by_key(|pos| pos.pack());
+        joined.sort_unstable_by_key(|pos| (loader_distance(*pos, centers), pos.pack()));
         for pos in joined {
             self.entity_index.insert(pos, self.entity_ticking.len());
             self.entity_ticking.push(pos);
         }
     }
+}
+
+/// The squared Euclidean distance in chunks from `pos` to the nearest of `centers` (the key of
+/// Paper's player chunk loader queues); `i64::MAX` without centres.
+fn loader_distance(pos: ChunkPos, centers: &[ChunkPos]) -> i64 {
+    centers
+        .iter()
+        .map(|center| {
+            let dx = i64::from(pos.x) - i64::from(center.x);
+            let dz = i64::from(pos.z) - i64::from(center.z);
+            dx * dx + dz * dz
+        })
+        .min()
+        .unwrap_or(i64::MAX)
 }
 
 /// Whether the holder at `pos` is `Ready`.
@@ -417,23 +437,49 @@ mod tests {
         assert_eq!(areas.block_ticking.len(), 40);
     }
 
+    /// The chunks of one update in Paper's loader order: nearest to a player centre first
+    /// (squared Euclidean distance in chunks), ties in packed-key order.
+    fn by_loader(mut chunks: Vec<ChunkPos>, centers: &[ChunkPos]) -> Vec<ChunkPos> {
+        chunks.sort_unstable_by_key(|pos| {
+            let nearest = centers
+                .iter()
+                .map(|c| {
+                    let (dx, dz) = (i64::from(pos.x - c.x), i64::from(pos.z - c.z));
+                    dx * dx + dz * dz
+                })
+                .min()
+                .unwrap();
+            (nearest, pos.pack())
+        });
+        chunks
+    }
+
     #[test]
-    fn entity_list_swap_removes_then_appends_in_key_order() {
+    fn entity_list_swap_removes_then_appends_nearest_first() {
         let mut areas = TickingAreas::default();
         let all = |_| true;
-        areas.update(vec![ChunkPos::new(0, 0)], 1, true, all);
-        let first = by_key(square(ChunkPos::new(0, 0), 1));
+        let origin = ChunkPos::new(0, 0);
+        areas.update(vec![origin], 1, true, all);
+        let first = by_loader(square(origin, 1), &[origin]);
+        // The player's own chunk first, then its four sides, then the corners.
+        assert_eq!(first[0], origin);
+        assert!(first[1..5].iter().all(|p| (p.x - p.z).abs() == 1));
         assert_eq!(areas.entity_ticking(), first.as_slice());
 
         // One chunk east: the column x = −1 leaves (in key order, each hole filled by the
-        // last entry), then the column x = 2 joins (in key order).
-        areas.update(vec![ChunkPos::new(1, 0)], 1, false, all);
+        // last entry), then the column x = 2 joins (nearest to the new centre first).
+        let east = ChunkPos::new(1, 0);
+        areas.update(vec![east], 1, false, all);
         let mut expected = first.clone();
         for pos in by_key(first.iter().filter(|p| p.x == -1).copied().collect()) {
             let index = expected.iter().position(|p| *p == pos).unwrap();
             expected.swap_remove(index);
         }
-        expected.extend(by_key((-1..=1).map(|z| ChunkPos::new(2, z)).collect()));
+        expected.extend(by_loader(
+            (-1..=1).map(|z| ChunkPos::new(2, z)).collect(),
+            &[east],
+        ));
+        assert_eq!(expected[expected.len() - 3], ChunkPos::new(2, 0));
         assert_eq!(areas.entity_ticking(), expected.as_slice());
         // The index follows the list.
         for (index, pos) in areas.entity_ticking().iter().enumerate() {
@@ -576,6 +622,147 @@ mod tests {
         chunks.update_ticking(2, false);
         assert!(chunks.ticking.entity_ticking().is_empty());
         assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
+    }
+
+    /// The M11b inhabited-time fixture: the view-distance-2 manager, its 9×9 loaded and lit,
+    /// ticking distance 1 (the 3×3 around the origin entity ticks).
+    fn inhabited_fixture() -> ChunkManager {
+        let (mut chunks, _storage) = manager();
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        chunks
+    }
+
+    fn inhabited(chunks: &ChunkManager, pos: ChunkPos) -> i64 {
+        chunks.get(pos).unwrap().inhabited_time()
+    }
+
+    fn standing(id: i32, x: f64, z: f64) -> plank_game::world::PlayerFacts {
+        plank_game::world::PlayerFacts::standing(id, plank_types::Vec3::new(x, 64.0, z))
+    }
+
+    /// M11b FX: the creature category is due when the level's *game time* is a multiple of
+    /// 400 (Paper's `ticks-per.animal-spawns`), whatever the day time: a daylight cycle
+    /// stopped at midnight (18000, itself a multiple of 400) does not make every tick a
+    /// creature tick. The creature attempts show in the level random's draws.
+    #[test]
+    fn m11b_creature_cadence_follows_the_game_time_not_the_day_time() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let draw_after = |day_time: i64, game_time: i64| -> i64 {
+            let mut chunks = inhabited_fixture();
+            let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+            let mut changes = BlockChanges::default();
+            changes.context.environment.day_time = day_time;
+            changes.context.random = LegacyRandom::new(42);
+            scheduler.tick(
+                &mut chunks,
+                &mut changes.context,
+                &[standing(7, 8.0, 8.0)],
+                plank_types::BlockPos::new(0, 64, 0),
+                game_time,
+            );
+            changes.context.random.next_long()
+        };
+        // The day time does not pace the creatures.
+        assert_eq!(draw_after(18_000, 401), draw_after(18_001, 401));
+        // The game time does: tick 400 draws creature starts that tick 401 does not.
+        assert_ne!(draw_after(18_001, 400), draw_after(18_001, 401));
+    }
+
+    /// M11b D8: every spawning chunk (entity ticking, its centre within a non-spectator
+    /// player's spawn radius: min(8, view distance) chunks) gains one inhabited tick per
+    /// spawn phase; loaded chunks that do not tick and chunks out of range do not. Local
+    /// difficulty reads the new value.
+    #[test]
+    fn m11b_spawning_chunks_gain_one_inhabited_tick_per_step() {
+        use plank_game::world::difficulty::DifficultyInstance;
+
+        use crate::game::block_world::{BlockChanges, LevelBlocks};
+
+        let mut chunks = inhabited_fixture();
+        let origin = ChunkPos::new(0, 0);
+        let corner = ChunkPos::new(1, 1);
+        let loaded_only = ChunkPos::new(4, 4);
+        assert!(chunks.is_entity_ticking(corner));
+        assert!(!chunks.is_entity_ticking(loaded_only));
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let mut changes = BlockChanges::default();
+        changes.context.environment.difficulty = 3;
+        changes.context.environment.day_time = 2_000_000;
+        // Radius 2 chunks (view distance 2) is 32 blocks: the origin chunk's centre is 18.4
+        // blocks away, the south-east corner's 41.0.
+        let players = [standing(7, -5.0, -5.0)];
+        let at = plank_types::BlockPos::new(0, 64, 0);
+        let before = DifficultyInstance::at(
+            &LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new()),
+            at,
+        );
+        for elapsed in 1..=3 {
+            scheduler.tick(&mut chunks, &mut changes.context, &players, at, 0);
+            assert_eq!(inhabited(&chunks, origin), elapsed);
+            assert_eq!(inhabited(&chunks, ChunkPos::new(-1, 0)), elapsed);
+            assert_eq!(inhabited(&chunks, corner), 0);
+            assert_eq!(inhabited(&chunks, loaded_only), 0);
+        }
+        let after = DifficultyInstance::at(
+            &LevelBlocks::new(&mut chunks, &mut changes, 3, Vec::new()),
+            at,
+        );
+        assert!(after.effective_difficulty() > before.effective_difficulty());
+        assert!(chunks.get(origin).unwrap().is_unsaved());
+    }
+
+    /// M11b D8: spectators own no spawning chunk; with `spawn_mobs` off from the start nobody
+    /// has a spawn radius (Paper refreshes it only on spawning ticks), so nothing ages, while
+    /// radii from an earlier spawning tick stay. The level random gives one long every phase.
+    #[test]
+    fn m11b_inhabited_time_follows_paper_spawn_radii() {
+        use plank_game::loot::random::{LegacyRandom, RandomSource};
+
+        use crate::game::block_world::BlockChanges;
+
+        let mut chunks = inhabited_fixture();
+        let origin = ChunkPos::new(0, 0);
+        let mut scheduler = crate::game::spawning::SpawnScheduler::default();
+        let mut changes = BlockChanges::default();
+        let at = plank_types::BlockPos::new(0, 64, 0);
+        let mut spectator = standing(7, 8.0, 8.0);
+        spectator.spectator = true;
+        scheduler.tick(&mut chunks, &mut changes.context, &[spectator], at, 0);
+        assert_eq!(inhabited(&chunks, origin), 0);
+
+        changes.context.rules.spawn_mobs = false;
+        changes.context.random = LegacyRandom::new(5);
+        let mut expected = LegacyRandom::new(5);
+        let mut fresh = crate::game::spawning::SpawnScheduler::default();
+        fresh.tick(
+            &mut chunks,
+            &mut changes.context,
+            &[standing(8, 8.0, 8.0)],
+            at,
+            0,
+        );
+        assert_eq!(inhabited(&chunks, origin), 0);
+        let _ = expected.next_long();
+        assert_eq!(changes.context.random.next_long(), expected.next_long());
+
+        // The spectator tick gave player 7 a radius; it stays while spawning is off.
+        scheduler.tick(
+            &mut chunks,
+            &mut changes.context,
+            &[standing(7, 8.0, 8.0)],
+            at,
+            0,
+        );
+        assert_eq!(inhabited(&chunks, origin), 1);
+        fresh.tick(&mut chunks, &mut changes.context, &[], at, 0);
+        assert_eq!(inhabited(&chunks, origin), 1);
     }
 
     /// A player whose dead body was removed simulates nothing until the respawn; its chunks

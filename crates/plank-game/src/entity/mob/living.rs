@@ -235,6 +235,10 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
+    // ES: the enderman's `hurtServer` before the living one (projectile evasion).
+    if let Some(outcome) = super::kinds::before_hurt(world, id, source, amount) {
+        return outcome;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return HurtOutcome::default();
     };
@@ -242,12 +246,20 @@ pub fn hurt_stored(
         return HurtOutcome::default();
     };
     let bypasses = source.is_tagged("minecraft:bypasses_invulnerability");
-    if entity.base.is_alive()
-        && !mob.living.is_dead_or_dying()
-        && (!entity.base.invulnerable || bypasses)
-    {
+    let vulnerable = entity.base.is_alive() && (!entity.base.invulnerable || bypasses);
+    if vulnerable && !mob.living.is_dead_or_dying() {
         mob.mob.body.no_action_time = 0;
     }
+    // `Bat.hurtServer`: a resting bat wakes before the living hurt (M11b BJ).
+    if super::kinds::bat::mob_resting(mob) {
+        super::kinds::bat::wake_on_hurt(world, id, vulnerable);
+    }
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return HurtOutcome::default();
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return HurtOutcome::default();
+    };
     // `Armadillo.hurtServer`: a scared armadillo takes `(amount - 1) / 2`.
     let amount = super::kinds::armadillo::scared_damage(mob, amount);
     let Some((outcome, events)) = run_living(world, id, |state, ctx| {
@@ -413,12 +425,11 @@ fn apply_event(
             pitch,
             ..
         } if hurt && Some(sound) == generic_hurt => {
-            let interval = if mob.species.is_ageable() { 120 } else { 80 };
-            mob.mob.body.ambient_sound_time = -interval;
+            mob.mob.body.ambient_sound_time = -super::sounds::ambient_interval(mob);
             let own = species_sound(mob, type_id, SoundKind::Hurt)?;
             let _ = volume;
             let pitch = if mob.is_baby() { pitch + 0.5 } else { pitch };
-            (own, sound_volume(type_id), pitch)
+            (own, sound_volume(type_id), pitch * pitch_factor(type_id))
         }
         LivingEvent::Sound {
             sound,
@@ -485,10 +496,19 @@ pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
     })
 }
 
-/// `getSoundVolume`: 0.4 for the cow, 1 otherwise.
+/// `getSoundVolume`: 0.4 for the cow and the squids, 1 otherwise.
 pub fn sound_volume(type_id: i32) -> f32 {
-    if crate::entity::types::type_name(type_id) == Some("minecraft:cow") {
-        0.4
+    match crate::entity::types::type_name(type_id) {
+        Some("minecraft:cow" | "minecraft:squid" | "minecraft:glow_squid") => 0.4,
+        Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
+        _ => 1.0,
+    }
+}
+
+/// The factor a species' `getVoicePitch` applies to the living one (the bat's 0.95).
+pub fn pitch_factor(type_id: i32) -> f32 {
+    if crate::entity::types::type_name(type_id) == Some("minecraft:bat") {
+        super::kinds::bat::PITCH_FACTOR
     } else {
         1.0
     }

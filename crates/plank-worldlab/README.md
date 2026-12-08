@@ -422,6 +422,53 @@ second, `damage_floor` 4 health points. The report folder also holds `metrics.tx
 derived metrics of every run. With fewer than three runs the standard deviations are
 unreliable and only the floors judge.
 
+#### Sharding the statistical scenarios
+
+The runs of `mobs` and `spawning` are independent, so a ten-run scenario can be spread over many machines:
+
+```
+worldlab mobs --scenario S.txt --server paper|plank|both --run-range 3..5 --emit-shards --out DIR
+worldlab mobs merge --scenario S.txt DIR...        # the same for `spawning`
+```
+
+A process executes only the selected `(server, run)` pairs; a run keeps its number from the full sequence, so a
+run gives the same result alone or inside the full sequence. Every executed run writes `shard-<server>-<run>.txt`
+(its raw metrics, floats written exactly) to `--out`, and `--emit-shards` also prints it as a
+`WLSHARD-BEGIN <name>` / `WLSHARD-END` log block (gzip and base64 on one line). `merge` loads every shard file
+of the given directories, refuses a mix (another scenario, game seconds, view distance or build; a repeated run;
+a server without all of runs `1..=N`) and runs the ordinary comparison, so `metrics.txt`, the report and the
+verdict equal those of an unsharded run over the same runs. A shard's build identity is `WORLDLAB_BUILD` or the
+git tree id of its checkout.
+
+### `spawning`: natural spawning, despawn, slime chunks and spawners (M11b)
+
+```sh
+worldlab spawning --scenario crates/plank-worldlab/scenarios/spawning/plains_night.txt --out target/worldlab/docker-spawning-plains_night
+worldlab spawning --scenario crates/plank-worldlab/scenarios/spawning/spawner.txt --runs 1 --seconds 60   # smoke
+```
+
+Both servers run on one Paper-generated normal world with a fixed seed (structures off). The
+builder starts a fresh Paper on the seed, asks it where the scenario's biome is (`locate biome`),
+pregenerates a square around that point, deletes the animals generation placed, puts the stands
+on dry land there and, for `despawn` and `spawner`, builds what the mode needs on a frozen Paper
+(zombies in distance bands, a walled room with a spawner). The world stays in `--out` and is
+reused when the same folder is given again. Runs are interleaved, each on a fresh copy of the
+world: Paper in a throwaway container, `plank` as a child process (built with cargo next to
+`worldlab` when missing; `--plank-bin` overrides). Creative bot players join and are teleported
+onto their stands. Metrics, comparators and floors are described in the module documentation of
+`src/spawning.rs`; kinds Plank does not simulate yet are reported as notes, never judged.
+
+| Scenario | Setup | Compared |
+|---|---|---|
+| `plains_night` (300 s) | two players 192 blocks apart on plains at midnight, natural spawning only | census per category and kind, caps, spawn distances, lifetimes |
+| `forest_day` (600 s) | one pacing player in a forest at midday | the same |
+| `despawn` (240 s) | 30 zombies in each of three bands (near, soft, hard range) around a still player, spawning off | survivors per band over time, lifetimes |
+| `slime_chunks` (600 s) | one player in a swamp at midnight under a full moon | slime count, size shares and distribution, in-slime-chunk share (reported) |
+| `spawner` (600 s) | a default zombie spawner in a closed room, a player 12 blocks away, the room cleared every 100 s | events, first event, bursts, intervals |
+
+Each scenario file explains its floors. Like `bench`, it needs Docker and release builds
+(`cargo run --release -p plank-worldlab -- spawning ...`).
+
 ### `bench`: tick time of Plank and Paper with many mobs (M11a)
 
 ```sh

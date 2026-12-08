@@ -17,7 +17,6 @@
 //! (design D1).
 
 use plank_data::entities::{entity_type_id, entity_type_named};
-use plank_game::blocks::support::collision_shape;
 use plank_game::entity::mob::Mob;
 use plank_game::entity::mob::spawn::{self as mob_spawn, SpawnGroupData};
 use plank_game::entity::mob::species::Species;
@@ -26,7 +25,6 @@ use plank_game::entity::static_entity::{StaticEntity, StaticKind};
 use plank_game::entity::{Entity, EntityBase, EntityKind};
 use plank_game::hooks::SpawnReason;
 use plank_game::interaction::place_context::Hand;
-use plank_game::loot::random::RandomSource;
 use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::BlockWorld;
 use plank_items::ItemStack;
@@ -134,56 +132,6 @@ fn make_baby(mob: &mut Mob) -> bool {
     }
 }
 
-/// `Mth.wrapDegrees` for a float.
-fn wrap_degrees(degrees: f32) -> f32 {
-    let mut wrapped = degrees % 360.0;
-    if wrapped >= 180.0 {
-        wrapped -= 360.0;
-    }
-    if wrapped < -180.0 {
-        wrapped += 360.0;
-    }
-    wrapped
-}
-
-/// `EntityType.getYOffset`: with the entity's box one block above `spawn_pos`, `1 +` its
-/// move down (at most 1, or 2 when `moved_up`) onto the collision boxes of `spawn_pos` (and
-/// the block below it when `moved_up`) under its box.
-fn egg_y_offset(
-    world: &dyn BlockWorld,
-    spawn_pos: BlockPos,
-    moved_up: bool,
-    entity: &Entity,
-) -> f64 {
-    let half = f64::from(entity.base.width) / 2.0;
-    let (x, z) = (f64::from(spawn_pos.x) + 0.5, f64::from(spawn_pos.z) + 0.5);
-    let bottom = f64::from(spawn_pos.y) + 1.0;
-    let reach: f64 = if moved_up { 2.0 } else { 1.0 };
-    let mut movement = -reach;
-    let blocks = if moved_up {
-        vec![
-            spawn_pos,
-            BlockPos::new(spawn_pos.x, spawn_pos.y - 1, spawn_pos.z),
-        ]
-    } else {
-        vec![spawn_pos]
-    };
-    for block in blocks {
-        let (bx, by, bz) = (f64::from(block.x), f64::from(block.y), f64::from(block.z));
-        for shape in collision_shape(world.state(block)) {
-            let overlaps = shape[0] + bx < x + half
-                && shape[3] + bx > x - half
-                && shape[2] + bz < z + half
-                && shape[5] + bz > z - half;
-            let top = shape[4] + by;
-            if overlaps && top <= bottom + 1.0E-7 {
-                movement = movement.max(top - bottom);
-            }
-        }
-    }
-    1.0 + movement
-}
-
 impl ServerState {
     /// Summons an entity of type `type_name` at `pos` with `nbt`; its entity id.
     pub(crate) fn summon_entity(
@@ -263,9 +211,19 @@ impl ServerState {
         if entity.base.uuid != 0 && self.uuid_in_use(entity.base.uuid) {
             return Err(SummonError::DuplicateUuid);
         }
+        // M11b (design D11): `loadEntityRecursive`'s simulated passengers, made right after
+        // the vehicle (their constructor draws), at the command's position.
+        let mut riders =
+            nbt::take_passenger_records(&mut entity, &mut self.block_changes.context.entity_random);
         let added = {
             let mut world = self.level_blocks();
             entity.base.id = world.context().entity_ids.next();
+            for rider in &mut riders {
+                rider.base.id = world.context().entity_ids.next();
+                rider.base.pos = pos;
+                rider.base.old_pos = pos;
+                plank_game::entity::mount::link(rider, &mut entity);
+            }
             if finalize {
                 let mut group = SpawnGroupData::default();
                 mob_spawn::finalize_spawn(
@@ -275,54 +233,44 @@ impl ServerState {
                     &mut group,
                 );
             }
-            mob_spawn::add_mob(&mut world, entity, SpawnReason::Command)
+            let added = mob_spawn::add_mob(&mut world, entity, SpawnReason::Command);
+            // `addFreshEntityWithPassengers`: a refused vehicle leaves its riders out too.
+            if added.is_some() {
+                for rider in riders {
+                    if matches!(rider.kind, EntityKind::Mob(_)) {
+                        mob_spawn::add_mob(&mut world, rider, SpawnReason::Command);
+                    } else {
+                        plank_game::entity::add_fresh_entity(&mut world, rider);
+                    }
+                }
+            }
+            added
         };
         self.push_chunk_levels();
         self.drain_entity_events();
         added.ok_or(SummonError::DuplicateUuid)
     }
 
-    /// M11a: `SpawnEggItem.useOn`'s spawn (`EntityType.spawn` with `tryMoveDown`): the mob of
-    /// type `type_id` at the centre of `spawn_pos`, moved down onto what it stands on
-    /// (`getYOffset`, looking one block further down when `moved_up`), its yaw from the level
-    /// random, finalized for `SPAWNER_EGG`, added through the `entity.spawn` hook, then its
-    /// ambient sound; its events go out at once. `None` when nothing was added (a type that is
-    /// not a simulated mob, a cancelled spawn).
+    /// M11a: `SpawnEggItem`'s spawn (`EntityType.spawn`, [`mob_spawn::spawn_from_egg`]) of the
+    /// mob of type `type_id` at `spawn_pos` for `SPAWNER_EGG`: moved down onto what it stands on
+    /// when `try_move_down` (looking one block further down when `moved_up`); its events go out
+    /// at once. `None` when nothing was added (a type that is not a simulated mob, a cancelled
+    /// spawn).
     pub(crate) fn spawn_from_egg(
         &mut self,
         type_id: i32,
         spawn_pos: BlockPos,
+        try_move_down: bool,
         moved_up: bool,
     ) -> Option<i32> {
-        let mut world = self.level_blocks();
-        let center = Vec3::new(
-            f64::from(spawn_pos.x) + 0.5,
-            f64::from(spawn_pos.y),
-            f64::from(spawn_pos.z) + 0.5,
+        let added = mob_spawn::spawn_from_egg(
+            &mut self.level_blocks(),
+            type_id,
+            spawn_pos,
+            try_move_down,
+            moved_up,
+            SpawnReason::SpawnerEgg,
         );
-        let mut entity = mob_spawn::create(&mut world, type_id, center);
-        if !matches!(entity.kind, EntityKind::Mob(_)) {
-            return None;
-        }
-        let y_offset = egg_y_offset(&world, spawn_pos, moved_up, &entity);
-        let pos = Vec3::new(center.x, center.y + y_offset, center.z);
-        let yaw = wrap_degrees(world.context().random.next_float() * 360.0);
-        entity.base.pos = pos;
-        entity.base.old_pos = pos;
-        entity.base.yaw = yaw;
-        entity.base.old_yaw = yaw;
-        entity.base.pitch = 0.0;
-        if let EntityKind::Mob(mob) = &mut entity.kind {
-            mob.mob.body.head_yaw = yaw;
-            mob.mob.body.body_yaw = yaw;
-        }
-        let mut group = SpawnGroupData::default();
-        mob_spawn::finalize_spawn(&mut world, &mut entity, SpawnReason::SpawnerEgg, &mut group);
-        let added = mob_spawn::add_mob(&mut world, entity, SpawnReason::SpawnerEgg);
-        if let Some(id) = added {
-            mob_spawn::play_ambient_sound(&mut world, id);
-        }
-        drop(world);
         self.push_chunk_levels();
         self.drain_entity_events();
         added

@@ -4,6 +4,8 @@
 //!   memories, and they keep running afterwards;
 //! * `/summon` with NBT writes the fields the compound names and reads them back from disk;
 //! * a spawn egg used on a block spawns its mob there and is consumed in survival.
+//! * M11b: spawn eggs configure normal and trial spawners and spawn in water, dispensers spawn
+//!   egg mobs, and spawners keep their delay and trial state across a restart;
 //! * summoned mobs near a player keep wandering past their first 300 ticks (`checkDespawn`'s
 //!   `noActionTime` reset).
 //!
@@ -16,7 +18,10 @@
 
 use anyhow::{Context, Result, ensure};
 use plank_nbt::Compound;
-use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup, entity_tags};
+use plank_protocol::packets::play::block::InteractionHand;
+use plank_testkit::tick_cases::{
+    Kind, TickScript, TickServer, TickSetup, entity_tags, saved_block_entity, saved_block_state,
+};
 use plank_types::{BlockPos, ChunkPos};
 
 const ALPHA: &str = "Alpha";
@@ -37,6 +42,16 @@ fn chunks() -> Vec<ChunkPos> {
     let mut out = Vec::new();
     for x in -1..=0 {
         for z in -1..=0 {
+            out.push(ChunkPos::new(x, z));
+        }
+    }
+    out
+}
+
+fn spawning_chunks() -> Vec<ChunkPos> {
+    let mut out = Vec::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
             out.push(ChunkPos::new(x, z));
         }
     }
@@ -253,6 +268,119 @@ fn summon_with_nbt_keeps_its_fields() {
     drop(server.stop());
 }
 
+#[test]
+fn natural_spawning_needs_a_real_player_and_keeps_the_24_block_exclusion() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamerule spawn_mobs true",
+                    "gamerule spawn_monsters true",
+                    "gamemode spectator Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    "time set 18000",
+                ])
+                .await?;
+            script.run_ticks("no eligible player", 80).await?;
+            let without_player = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(
+                without_player.is_empty(),
+                "spectator spawned {} entities",
+                without_player.len()
+            );
+
+            script.command("gamemode survival Alpha").await?;
+            script.run_ticks("natural capacity", 1).await?;
+            let spawned = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(!spawned.is_empty(), "no natural mob spawned with capacity");
+            ensure!(
+                spawned.len() <= 70,
+                "monster cap exceeded: {}",
+                spawned.len()
+            );
+            for entity in &spawned {
+                let [x, y, z] = pos(entity)?;
+                let distance_sq = (x - 0.5).powi(2) + (y + 60.0).powi(2) + (z - 0.5).powi(2);
+                ensure!(
+                    distance_sq > 24.0 * 24.0,
+                    "natural mob spawned inside 24 blocks at {x},{y},{z}"
+                );
+            }
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
+#[test]
+fn despawn_hard_range_and_peaceful_removal_run_with_a_real_player() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                ])
+                .await?;
+            script
+                .summon(
+                    "hard-range zombie",
+                    "zombie",
+                    [0.5, 69.0, 0.5],
+                    "{Tags:[\"hard\"],NoAI:1b,NoGravity:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "persistent hard-range control",
+                    "zombie",
+                    [2.5, 69.0, 0.5],
+                    "{Tags:[\"control\"],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+                )
+                .await?;
+            script.run_ticks("hard despawn", 1).await?;
+            let after_hard = script.saved_entity_list(&spawning_chunks()).await?;
+            find(&after_hard, "control").context("hard-range chunk was not saved")?;
+            ensure!(
+                find(&after_hard, "hard").is_err(),
+                "zombie beyond 128 blocks survived"
+            );
+
+            script
+                .summon(
+                    "persistent peaceful zombie",
+                    "zombie",
+                    [3.5, -60.0, 0.5],
+                    "{Tags:[\"peaceful\"],PersistenceRequired:1b}",
+                )
+                .await?;
+            let before_peaceful = script.saved_entity_list(&chunks()).await?;
+            find(&before_peaceful, "peaceful")?;
+            script.command("difficulty peaceful").await?;
+            script.run_ticks("peaceful despawn", 1).await?;
+            let after_peaceful = script.saved_entity_list(&spawning_chunks()).await?;
+            ensure!(
+                find(&after_peaceful, "peaceful").is_err(),
+                "persistent monster survived peaceful"
+            );
+            ensure!(
+                find(&after_peaceful, "control").is_err(),
+                "persistent hard-range control survived peaceful"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
 /// `/summon` refuses a type that is not summonable and a duplicate UUID, and says so.
 #[test]
 fn summon_refusals_are_reported() {
@@ -419,4 +547,354 @@ fn summoned_mobs_keep_strolling() {
             "only {moved} of 8 {kind}s moved more than a block in 600 ticks (mean {mean:.2})"
         );
     }
+}
+
+/// M11b BJ (design D11): with a real player, a bat under a ceiling wakes when Alpha is within
+/// 4 blocks and keeps resting farther away; a summoned chicken jockey saves its rider inside
+/// itself, and the pair comes back linked after a restart.
+#[test]
+fn bats_wake_near_a_player_and_jockeys_survive_a_restart() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let before = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    "setblock 3 -57 0 minecraft:stone",
+                    "setblock 12 -57 0 minecraft:stone",
+                ])
+                .await?;
+            script
+                .summon(
+                    "near bat",
+                    "bat",
+                    [3.5, -58.0, 0.5],
+                    "{Tags:[\"near\"],BatFlags:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "far bat",
+                    "bat",
+                    [12.5, -58.0, 0.5],
+                    "{Tags:[\"far\"],BatFlags:1b}",
+                )
+                .await?;
+            script
+                .summon(
+                    "chicken jockey",
+                    "chicken",
+                    [6.5, -60.0, 4.5],
+                    "{Tags:[\"mount\"],Passengers:[{id:\"minecraft:zombie\",IsBaby:1b,\
+                     PersistenceRequired:1b,Tags:[\"rider\"]}]}",
+                )
+                .await?;
+            script.run_ticks("bats and jockey", 3).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    assert_eq!(find(&before, "near").unwrap().byte("BatFlags"), Some(0));
+    assert_eq!(find(&before, "far").unwrap().byte("BatFlags"), Some(1));
+    let mount = find(&before, "mount").unwrap();
+    assert_eq!(mount.boolean("IsChickenJockey"), Some(false));
+    let riders = mount
+        .list("Passengers")
+        .expect("the rider is saved in its vehicle");
+    let rider = riders[0].as_compound().unwrap();
+    assert_eq!(rider.string("id"), Some("minecraft:zombie"));
+    assert!(
+        find(&before, "rider").is_err(),
+        "the rider is not saved alone"
+    );
+
+    let world = server.stop().unwrap();
+    let server = TickServer::start(Kind::Plank, &setup().with_world(world.path())).unwrap();
+    let after = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script.run_ticks("after restart", 5).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(saved)
+        })
+        .unwrap();
+    let mount = find(&after, "mount").unwrap();
+    let riders = mount
+        .list("Passengers")
+        .expect("the rider still rides after the restart");
+    assert_eq!(
+        riders[0].as_compound().unwrap().string("id"),
+        Some("minecraft:zombie")
+    );
+    assert!(find(&after, "rider").is_err());
+    assert_eq!(find(&after, "far").unwrap().byte("BatFlags"), Some(1));
+    drop(server.stop());
+    drop(world);
+}
+
+/// M11b BT: a spawn egg sets a normal spawner's entity (clearing its potentials) and a trial
+/// spawner's configs (back to `inactive`), and one aimed at a water source spawns its mob in
+/// the water; each use takes one egg in survival.
+#[test]
+fn spawn_eggs_configure_spawners_and_spawn_in_water() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "difficulty normal",
+                    SPAWNER_FOR_EGGS,
+                    TRIAL_SPAWNER_FOR_EGGS,
+                    "setblock 0 -61 2 minecraft:water",
+                    "give Alpha minecraft:cow_spawn_egg 3",
+                ])
+                .await?;
+            script.steps("settle", 2).await?;
+            script
+                .use_on_step("egg on spawner", ALPHA, BlockPos::new(2, -60, -2), 1)
+                .await?;
+            let spawner = saved_be(&mut script, BlockPos::new(2, -60, -2))
+                .await?
+                .context("no spawner data")?;
+            println!("spawner: {spawner:?}");
+            ensure!(
+                spawner
+                    .compound("SpawnData")
+                    .and_then(|d| d.compound("entity"))
+                    .and_then(|e| e.string("id"))
+                    == Some("minecraft:cow"),
+                "the spawner should spawn cows: {spawner:?}"
+            );
+            // An operator's egg (`setEntityData`) writes into the spawn data, which is the
+            // one-entry list's entry: the list follows the egg.
+            ensure!(
+                spawner.list("SpawnPotentials").is_some_and(|list| {
+                    list.len() == 1
+                        && matches!(&list[0], plank_nbt::Tag::Compound(entry)
+                            if entry.compound("data").and_then(|d| d.compound("entity"))
+                                .and_then(|e| e.string("id")) == Some("minecraft:cow"))
+                }),
+                "the potentials should hold the cow: {spawner:?}"
+            );
+            script
+                .use_on_step("egg on trial spawner", ALPHA, BlockPos::new(-2, -60, -2), 1)
+                .await?;
+            let trial = saved_be(&mut script, BlockPos::new(-2, -60, -2))
+                .await?
+                .context("no trial spawner data")?;
+            println!("trial spawner: {trial:?}");
+            let normal = trial
+                .compound("normal_config")
+                .context("an inline config")?;
+            let ids: Vec<&str> = normal
+                .list("spawn_potentials")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|t| t.as_compound())
+                .filter_map(|e| e.compound("data")?.compound("entity")?.string("id"))
+                .collect();
+            ensure!(ids == ["minecraft:cow"], "trial potentials {ids:?}");
+            let inactive = saved_state(&mut script, BlockPos::new(-2, -60, -2)).await?;
+            ensure!(
+                inactive.contains("trial_spawner_state=inactive"),
+                "trial state: {inactive}"
+            );
+
+            // Aimed 45 degrees down to the south: the ray meets the water source at z 2.
+            let marks = script.begin();
+            script
+                .session(ALPHA)?
+                .use_item(InteractionHand::MainHand, 0.0, 45.0)
+                .await?;
+            script.end("egg in water", &marks).await?;
+            script.steps("after", 2).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            let cow = saved
+                .iter()
+                .find(|e| e.string("id") == Some("minecraft:cow"))
+                .context("no cow spawned in the water")?;
+            let p = pos(cow)?;
+            ensure!(
+                (p[0] - 0.5).abs() < 0.6 && (p[2] - 2.5).abs() < 0.6 && (p[1] + 61.0).abs() < 1.0,
+                "the cow is at {p:?}"
+            );
+            let left = script
+                .command("clear Alpha minecraft:cow_spawn_egg 0")
+                .await?;
+            println!("clear: {left}");
+            ensure!(
+                !left.contains('1') && !left.contains('2') && !left.contains('3'),
+                "every egg was used: {left:?}"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
+const SPAWNER_FOR_EGGS: &str =
+    "setblock 2 -60 -2 minecraft:spawner{Delay:300s,SpawnData:{entity:{id:\"minecraft:pig\"}}}";
+const TRIAL_SPAWNER_FOR_EGGS: &str = "setblock -2 -60 -2 minecraft:trial_spawner[trial_spawner_state=waiting_for_players]{normal_config:\"minecraft:trial_chamber/breeze/normal\"}";
+
+/// M11b BT: a dispenser shoots a spawn egg's mob into the block in front and uses one egg.
+#[test]
+fn dispensers_spawn_spawn_egg_mobs() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode creative Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    DISPENSER_WITH_EGGS,
+                    "setblock 4 -59 4 minecraft:redstone_block",
+                ])
+                .await?;
+            script.run_ticks("fire", 6).await?;
+            let saved = script.saved_entity_list(&chunks()).await?;
+            let cow = saved
+                .iter()
+                .find(|e| e.string("id") == Some("minecraft:cow"))
+                .context("the dispenser spawned no cow")?;
+            let p = pos(cow)?;
+            ensure!(
+                (p[0] - 5.5).abs() < 0.6 && (p[2] - 4.5).abs() < 0.6,
+                "the cow is at {p:?}"
+            );
+            let records = script.saved(&chunks()).await?;
+            let dispenser = saved_block_entity(&records, BlockPos::new(4, -60, 4))
+                .context("no saved dispenser")?;
+            let count = dispenser
+                .list("Items")
+                .and_then(|items| items.first())
+                .and_then(|item| item.as_compound())
+                .and_then(|item| item.int("count"));
+            ensure!(count == Some(1), "one egg left: {dispenser:?}");
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+}
+
+const DISPENSER_WITH_EGGS: &str = "setblock 4 -60 4 minecraft:dispenser[facing=east]{Items:[{Slot:0b,id:\"minecraft:cow_spawn_egg\",count:2}]}";
+
+const TRIAL_SPAWNER: &str = "setblock 4 -60 0 minecraft:trial_spawner[trial_spawner_state=waiting_for_players]{normal_config:{total_mobs:1f,simultaneous_mobs:1f,total_mobs_added_per_player:0f,simultaneous_mobs_added_per_player:0f,ticks_between_spawn:5,spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:zombie\"}}}]}}";
+
+/// M11b BT: a spawner keeps its delay and a trial spawner its detected players, spawned count,
+/// config and state across a restart taken mid-delay and mid-trial.
+#[test]
+fn spawners_survive_a_restart_mid_delay_and_mid_trial() {
+    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let (delay, trial) = runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            script
+                .commands(&[
+                    "gamemode survival Alpha",
+                    "tp Alpha 0.5 -60 0.5 -90 0",
+                    "difficulty normal",
+                    "time set 18000",
+                    // Trial spawners need `spawn_mobs`, which the tick setup turns off.
+                    "gamerule spawn_mobs true",
+                    "setblock -4 -60 0 minecraft:spawner{Delay:600s,SpawnData:{entity:{id:\"minecraft:cow\"}}}",
+                    TRIAL_SPAWNER,
+                ])
+                .await?;
+            script.run_ticks("run", 100).await?;
+            let spawner = saved_be(&mut script, BlockPos::new(-4, -60, 0))
+                .await?
+                .context("no spawner data")?;
+            let delay = i32::from(spawner.short("Delay").context("no Delay")?);
+            ensure!(
+                delay < 600 && delay > 400,
+                "the spawner counted down to {delay}"
+            );
+            let trial = saved_be(&mut script, BlockPos::new(4, -60, 0))
+                .await?
+                .context("no trial spawner data")?;
+            println!("trial before: {trial:?}");
+            let active = saved_state(&mut script, BlockPos::new(4, -60, 0)).await?;
+            ensure!(active.contains("trial_spawner_state=active"), "trial state: {active}");
+            ensure!(
+                trial
+                    .list("registered_players")
+                    .is_some_and(|l| l.len() == 1),
+                "Alpha was detected: {trial:?}"
+            );
+            ensure!(
+                trial.int("total_mobs_spawned") == Some(1),
+                "one zombie spawned: {trial:?}"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>((delay, trial))
+        })
+        .unwrap();
+
+    let world = server.stop().unwrap();
+    let server = TickServer::start(Kind::Plank, &setup().with_world(world.path())).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            let spawner = saved_be(&mut script, BlockPos::new(-4, -60, 0))
+                .await?
+                .context("no spawner data after the restart")?;
+            let loaded = i32::from(spawner.short("Delay").context("no Delay")?);
+            ensure!(
+                loaded <= delay && loaded > delay - 60,
+                "the delay went from {delay} to {loaded}"
+            );
+            let reloaded = saved_be(&mut script, BlockPos::new(4, -60, 0))
+                .await?
+                .context("no trial spawner data after the restart")?;
+            println!("trial after: {reloaded:?}");
+            ensure!(
+                reloaded.list("registered_players") == trial.list("registered_players"),
+                "detected players changed: {trial:?} -> {reloaded:?}"
+            );
+            ensure!(
+                reloaded.int("total_mobs_spawned") == Some(1),
+                "spawned count changed: {reloaded:?}"
+            );
+            ensure!(
+                reloaded.compound("normal_config") == trial.compound("normal_config"),
+                "config changed: {reloaded:?}"
+            );
+            let active = saved_state(&mut script, BlockPos::new(4, -60, 0)).await?;
+            ensure!(
+                active.contains("trial_spawner_state=active"),
+                "trial state after the restart: {active}"
+            );
+            script.finish().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    drop(server.stop());
+    drop(world);
+}
+
+/// The saved block entity at `pos` (the server saves first).
+async fn saved_be(script: &mut TickScript<'_>, pos: BlockPos) -> Result<Option<Compound>> {
+    let records = script.saved(&chunks_of_pos(pos)).await?;
+    Ok(saved_block_entity(&records, pos).cloned())
+}
+
+fn chunks_of_pos(pos: BlockPos) -> Vec<ChunkPos> {
+    vec![ChunkPos::new(pos.x >> 4, pos.z >> 4)]
+}
+
+/// The saved block state at `pos` (the server saves first).
+async fn saved_state(script: &mut TickScript<'_>, pos: BlockPos) -> Result<String> {
+    let records = script.saved(&chunks_of_pos(pos)).await?;
+    Ok(saved_block_state(&records, pos))
 }

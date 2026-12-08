@@ -35,7 +35,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use plank_data::dimension::DimensionType;
-use plank_ports::ChunkGenerator;
+use plank_ports::{ChunkGenerator, GenerationFacts, RegionRandomSeed};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -148,6 +148,64 @@ pub struct NoiseChunkGenerator {
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
     decoration: Decorations,
+    /// The settings' random algorithm (`true`: legacy) when they spawn creatures in new chunks
+    /// (no `disable_mob_generation`), `None` otherwise.
+    creature_pass: Option<bool>,
+    /// The level facts decorations read ([`ChunkGenerator::set_generation_facts`]).
+    facts: GenerationFactsCell,
+}
+
+/// The level facts a generator's decorations read, published by the server between ticks.
+#[derive(Debug, Default)]
+pub(crate) struct GenerationFactsCell(std::sync::RwLock<GenerationFacts>);
+
+impl GenerationFactsCell {
+    /// The current facts.
+    pub(crate) fn get(&self) -> GenerationFacts {
+        self.0
+            .read()
+            .map_or_else(|_| GenerationFacts::default(), |facts| *facts)
+    }
+
+    /// Replaces the facts.
+    pub(crate) fn set(&self, facts: GenerationFacts) {
+        if let Ok(mut current) = self.0.write() {
+            *current = facts;
+        }
+    }
+}
+
+/// The seed of `WorldGenRegion.getRandom()` for the region centred on `chunk` (the settings'
+/// random state's `minecraft:worldgen_region_random` factory at the chunk's corner), with the
+/// algorithm the settings select.
+pub fn region_random_seed(seed: i64, legacy: bool, chunk: ChunkPos) -> RegionRandomSeed {
+    use crate::random::{PositionalRandomFactory, Random, positional_seed};
+    let mut root = if legacy {
+        Random::legacy(seed)
+    } else {
+        Random::xoroshiro(seed)
+    };
+    let factory = root
+        .fork_positional()
+        .from_hash_of("minecraft:worldgen_region_random")
+        .fork_positional();
+    let at = positional_seed(chunk.x * 16, 0, chunk.z * 16);
+    match factory {
+        PositionalRandomFactory::Xoroshiro { lo, hi } => RegionRandomSeed::Xoroshiro {
+            lo: at.cast_unsigned() ^ lo,
+            hi,
+        },
+        PositionalRandomFactory::Legacy { seed } => RegionRandomSeed::Legacy(at ^ seed),
+    }
+}
+
+/// Whether the noise settings `settings_id` spawn creatures in new chunks (vanilla
+/// `NoiseGeneratorSettings.disableMobGeneration` is false).
+fn mob_generation(settings_id: &str) -> bool {
+    plank_data::worldgen::noise_settings(settings_id)
+        .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok())
+        .and_then(|root| root.get("disable_mob_generation")?.as_bool())
+        .is_some_and(|disabled| !disabled)
 }
 
 /// How many finished chunks are kept to answer a repeated request identically.
@@ -399,6 +457,7 @@ impl NoiseChunkGenerator {
         let features = FeatureCompiler::builtin().map_err(error)?;
         let decorator = Decorator::new(&features, &possible).map_err(error)?;
         let structure_registry = StructureRegistry::builtin().map_err(error)?;
+        let creature_pass = mob_generation(&settings_id).then(|| settings.legacy_random_source());
         Ok(Self {
             seed,
             settings_id,
@@ -419,6 +478,8 @@ impl NoiseChunkGenerator {
             terrain: Mutex::new(TerrainCache::default()),
             biome_cells: Mutex::new(HashMap::new()),
             decoration: Decorations::default(),
+            creature_pass,
+            facts: GenerationFactsCell::default(),
         })
     }
 
@@ -719,7 +780,8 @@ impl NoiseChunkGenerator {
                     self.settings.sea_level(),
                     &fallback,
                 )
-                .in_dimension(self.dimension.name);
+                .in_dimension(self.dimension.name)
+                .with_facts(self.facts.get());
                 if let Some(trace) = trace.as_deref_mut() {
                     level = level.with_trace(trace);
                 }
@@ -782,7 +844,8 @@ impl NoiseChunkGenerator {
                     self.settings.sea_level(),
                     &fallback,
                 )
-                .in_dimension(self.dimension.name);
+                .in_dimension(self.dimension.name)
+                .with_facts(self.facts.get());
                 let mut placer = self.structure_placer(target);
                 self.decorator.decorate_with_structures(
                     &mut level,
@@ -1086,6 +1149,15 @@ impl ChunkGenerator for NoiseChunkGenerator {
     fn persistent(&self) -> bool {
         true
     }
+
+    fn creature_spawn_random(&self, chunk: ChunkPos) -> Option<RegionRandomSeed> {
+        self.creature_pass
+            .map(|legacy| region_random_seed(self.seed, legacy, chunk))
+    }
+
+    fn set_generation_facts(&self, facts: GenerationFacts) {
+        self.facts.set(facts);
+    }
 }
 
 /// The vanilla overworld generator (`minecraft:overworld` settings and multi-noise preset): a
@@ -1177,6 +1249,14 @@ impl ChunkGenerator for OverworldGenerator {
     fn persistent(&self) -> bool {
         self.0.persistent()
     }
+
+    fn creature_spawn_random(&self, chunk: ChunkPos) -> Option<RegionRandomSeed> {
+        self.0.creature_spawn_random(chunk)
+    }
+
+    fn set_generation_facts(&self, facts: GenerationFacts) {
+        self.0.set_generation_facts(facts);
+    }
 }
 
 /// The surface rule (`material_rule`) the noise settings `settings_id` name.
@@ -1218,4 +1298,61 @@ pub fn heightmap_hash(chunk: &Chunk, kind: HeightmapKind) -> i64 {
         hash = mix(hash, value);
     }
     hash.cast_signed()
+}
+
+#[cfg(test)]
+mod m11b_tests {
+    use plank_game::loot::random::{LegacyRandom, RandomSource, Seed128, Xoroshiro};
+
+    use super::*;
+    use crate::random::{Random, positional_seed};
+
+    /// M11b CG: the creature pass's region random is `WorldGenRegion.getRandom()` of the
+    /// chunk: the settings' algorithm, `minecraft:worldgen_region_random`, the chunk's corner.
+    #[test]
+    fn m11b_region_random_seed_follows_the_settings_algorithm() {
+        let chunk = ChunkPos::new(-5, 9);
+        let RegionRandomSeed::Xoroshiro { lo, hi } = region_random_seed(42, false, chunk) else {
+            panic!("xoroshiro settings");
+        };
+        let mut expected = Random::xoroshiro(42)
+            .fork_positional()
+            .from_hash_of("minecraft:worldgen_region_random")
+            .fork_positional()
+            .at(-80, 0, 144);
+        let mut actual = Xoroshiro::from_seed128(Seed128 { lo, hi });
+        for _ in 0..4 {
+            assert_eq!(actual.next_long(), expected.next_long());
+        }
+        let RegionRandomSeed::Legacy(seed) = region_random_seed(42, true, chunk) else {
+            panic!("legacy settings");
+        };
+        let mut expected = Random::legacy(42)
+            .fork_positional()
+            .from_hash_of("minecraft:worldgen_region_random")
+            .fork_positional()
+            .at(-80, 0, 144);
+        let mut actual = LegacyRandom::new(seed);
+        for _ in 0..4 {
+            assert_eq!(actual.next_long(), expected.next_long());
+        }
+        assert_ne!(positional_seed(-80, 0, 144), 0);
+    }
+
+    /// M11b CG: only the end's noise settings disable mob generation.
+    #[test]
+    fn m11b_mob_generation_follows_the_noise_settings() {
+        for id in [
+            "minecraft:overworld",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:nether",
+            "minecraft:caves",
+            "minecraft:floating_islands",
+        ] {
+            assert!(mob_generation(id), "{id}");
+        }
+        assert!(!mob_generation("minecraft:end"));
+        assert!(!mob_generation("plank_test:unknown"));
+    }
 }

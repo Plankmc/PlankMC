@@ -85,6 +85,40 @@ fn records(world: &Path) -> BTreeMap<ChunkPos, ChunkRecord> {
     world_scan::chunk_records(&region_dir(world)).unwrap()
 }
 
+fn assert_only_tick_metadata_advanced(before: &ChunkRecord, after: &ChunkRecord, message: &str) {
+    let mut before_nbt = before.nbt().expect("before chunk NBT").clone();
+    let mut after_nbt = after.nbt().expect("after chunk NBT").clone();
+    let before_time = before_nbt
+        .remove("InhabitedTime")
+        .and_then(|tag| tag.as_i64())
+        .expect("before InhabitedTime");
+    let after_time = after_nbt
+        .remove("InhabitedTime")
+        .and_then(|tag| tag.as_i64())
+        .expect("after InhabitedTime");
+    let before_update = before_nbt
+        .remove("LastUpdate")
+        .and_then(|tag| tag.as_i64())
+        .expect("before LastUpdate");
+    let after_update = after_nbt
+        .remove("LastUpdate")
+        .and_then(|tag| tag.as_i64())
+        .expect("after LastUpdate");
+
+    assert!(
+        after_time > before_time,
+        "{message}: InhabitedTime did not advance ({before_time} -> {after_time})"
+    );
+    assert!(
+        after_update > before_update,
+        "{message}: LastUpdate did not advance ({before_update} -> {after_update})"
+    );
+    assert_eq!(
+        after_nbt, before_nbt,
+        "{message}: a field other than InhabitedTime or LastUpdate changed"
+    );
+}
+
 fn player_file(world: &Path, name: &str) -> PathBuf {
     world
         .join("players/data")
@@ -189,9 +223,9 @@ fn the_flat_fixture_serves_its_players_edits_and_light() {
     );
 }
 
-/// e2e 3: a visit rewrites nothing Paper stored that the player did not change.
+/// e2e 3: a visit only advances `InhabitedTime` in Paper's stored spawning chunks.
 #[test]
-fn a_visit_leaves_stored_chunks_and_foreign_files_untouched() {
+fn a_visit_only_advances_inhabited_time_and_leaves_foreign_files_untouched() {
     let world = TempWorld::from_fixture("flat").unwrap();
     let before = world_scan::snapshot(world.path()).unwrap();
     let full_before: BTreeMap<_, _> = records(world.path())
@@ -205,16 +239,17 @@ fn a_visit_leaves_stored_chunks_and_foreign_files_untouched() {
     let world = plank.shutdown();
 
     let after_records = records(world.path());
+    let mut advanced = 0;
     for (pos, record) in &full_before {
-        assert_eq!(
-            after_records[pos].raw, record.raw,
-            "FULL chunk {pos} changed"
-        );
-        assert_eq!(
-            after_records[pos].timestamp, record.timestamp,
-            "{pos} rewritten"
-        );
+        let after = &after_records[pos];
+        if after.raw == record.raw {
+            assert_eq!(after.timestamp, record.timestamp, "{pos} rewritten");
+        } else {
+            assert_only_tick_metadata_advanced(record, after, &format!("FULL chunk {pos}"));
+            advanced += 1;
+        }
     }
+    assert!(advanced > 0, "no spawning chunk advanced InhabitedTime");
     let after = world_scan::snapshot(world.path()).unwrap();
     let mut kept = FOREIGN.to_vec();
     // `game_rules` and `weather` are owned since M6 (rewritten on save, like the overworld's
@@ -475,9 +510,9 @@ fn a_duplicate_login_kicks_the_first_session_after_saving_it() {
     plank.shutdown();
 }
 
-/// e2e 10: pregenerated chunks are served from disk without being rewritten.
+/// e2e 10: pregenerated spawning chunks only advance their saved `InhabitedTime`.
 #[test]
-fn pregenerated_chunks_are_served_without_rewrites() {
+fn pregenerated_spawning_chunks_only_advance_inhabited_time() {
     let world = start(TempWorld::empty().unwrap(), reference_settings(), 3).shutdown();
     let pregenerated = records(world.path());
     assert_eq!(pregenerated.len(), 49);
@@ -488,11 +523,11 @@ fn pregenerated_chunks_are_served_without_rewrites() {
     let world = plank.shutdown();
     let after = records(world.path());
     for (pos, before) in &pregenerated {
-        assert_eq!(
-            after[pos].timestamp, before.timestamp,
-            "{pos} was rewritten"
+        assert!(
+            after[pos].timestamp > before.timestamp,
+            "{pos} was not rewritten"
         );
-        assert_eq!(after[pos].raw, before.raw, "{pos} changed");
+        assert_only_tick_metadata_advanced(before, &after[pos], &pos.to_string());
     }
 }
 

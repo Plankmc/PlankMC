@@ -277,10 +277,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let current = age(cx.mob());
         if current == 0 && super::kinds::can_fall_in_love(cx.mob()) {
             set_in_love(cx, Some(player));
+            super::kinds::play_eating_sound(cx);
             return InteractionResult::Success(SwingSource::Server);
         }
         if can_age_up(cx.mob()) {
             age_up(cx, speed_up_seconds_when_feeding(-current), true);
+            super::kinds::play_eating_sound(cx);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
@@ -478,13 +480,42 @@ pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
     Some(id)
 }
 
-/// `getBreedOffspring`'s variant: a cow or chicken child takes this parent's variant when
-/// `E.nextBoolean()`, else the partner's.
+/// `getBreedOffspring`'s variant: a cow, chicken or pig child takes this parent's variant
+/// when `E.nextBoolean()`, else the partner's; a lamb takes the parents' mixed colour
+/// ([`super::kinds::sheep::mixed_color`]: a crafted mix, else `L.nextBoolean()`).
 fn copy_variant(cx: &mut MobCtx<'_>, partner: i32, child: &mut Entity) {
     use super::species::Species;
+    if let Species::Sheep(own) = &cx.mob().species {
+        let own = own.color;
+        let theirs = match cx
+            .world
+            .context_ref()
+            .entities
+            .get(partner)
+            .map(|e| &e.kind)
+        {
+            Some(EntityKind::Mob(other)) => match &other.species {
+                Species::Sheep(data) => Some(data.color),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(theirs) = theirs else {
+            return;
+        };
+        let color = super::kinds::sheep::mixed_color(own, theirs, cx.l());
+        if let EntityKind::Mob(mob) = &mut child.kind
+            && let Species::Sheep(data) = &mut mob.species
+        {
+            data.color = color;
+        }
+        super::spawn::sync_data(child);
+        return;
+    }
     let own = match &cx.mob().species {
         Species::Cow(data) => Some(data.variant),
         Species::Chicken(data) => Some(data.variant),
+        Species::Pig(data) => Some(data.variant),
         _ => None,
     };
     let Some(own) = own else {
@@ -500,6 +531,7 @@ fn copy_variant(cx: &mut MobCtx<'_>, partner: i32, child: &mut Entity) {
         Some(EntityKind::Mob(other)) => match &other.species {
             Species::Cow(data) => Some(data.variant),
             Species::Chicken(data) => Some(data.variant),
+            Species::Pig(data) => Some(data.variant),
             _ => None,
         },
         _ => None,
@@ -512,6 +544,7 @@ fn copy_variant(cx: &mut MobCtx<'_>, partner: i32, child: &mut Entity) {
         match &mut mob.species {
             Species::Cow(data) => data.variant = variant,
             Species::Chicken(data) => data.variant = variant,
+            Species::Pig(data) => data.variant = variant,
             _ => {}
         }
     }

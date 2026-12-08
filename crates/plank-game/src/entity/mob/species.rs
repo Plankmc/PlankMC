@@ -10,7 +10,18 @@
 //!   `Paper.ShouldBurnInDay`;
 //! * cow: `variant`, `sound_variant`;
 //! * chicken: `IsChickenJockey`, `EggLayTime`, `variant`, `sound_variant`;
-//! * armadillo: `state`, `scute_time`.
+//! * armadillo: `state`, `scute_time`;
+//! * creeper: `powered`, `Fuse` (a short), `ExplosionRadius` (a byte), `ignited` (read without
+//!   Paper's ignite event);
+//! * bat: `BatFlags`;
+//! * fish (FI): `FromBucket`, then salmon `type`, pufferfish `PuffState`, tropical fish
+//!   `Variant`;
+//! * squid: nothing of its own; glow squid: `DarkTicksRemaining`;
+//! * witch (`PatrollingMonster`, then `Raider`): `patrol_target` (when set), `PatrolLeader`,
+//!   `Patrolling`, `Wave`, `CanJoinRaid` (`RaidId` stays an unknown key: raids are not
+//!   simulated);
+//! * pig: `variant`, `sound_variant`;
+//! * sheep: `Sheared`, `Color` (the dye id as a byte).
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -35,6 +46,36 @@ pub enum Species {
     Chicken(ChickenData),
     /// `minecraft:armadillo`.
     Armadillo(ArmadilloData),
+    /// `minecraft:creeper`.
+    Creeper(CreeperData),
+    /// `minecraft:spider`.
+    Spider(SpiderData),
+    /// `minecraft:cave_spider`.
+    CaveSpider(CaveSpiderData),
+    /// `minecraft:enderman`.
+    Enderman(EndermanData),
+    /// `minecraft:slime`.
+    Slime(SlimeData),
+    /// `minecraft:witch`.
+    Witch(WitchData),
+    /// `minecraft:pig`.
+    Pig(PigData),
+    /// `minecraft:sheep`.
+    Sheep(SheepData),
+    /// `minecraft:squid`.
+    Squid(SquidData),
+    /// `minecraft:glow_squid`.
+    GlowSquid(GlowSquidData),
+    /// `minecraft:cod`.
+    Cod(CodData),
+    /// `minecraft:salmon`.
+    Salmon(SalmonData),
+    /// `minecraft:pufferfish`.
+    Pufferfish(PufferfishData),
+    /// `minecraft:tropical_fish`.
+    TropicalFish(TropicalFishData),
+    /// `minecraft:bat`.
+    Bat(BatData),
 }
 
 impl Species {
@@ -48,18 +89,132 @@ impl Species {
             Some("minecraft:cow") => Self::Cow(CowData::default()),
             Some("minecraft:chicken") => Self::Chicken(ChickenData::default()),
             Some("minecraft:armadillo") => Self::Armadillo(ArmadilloData::default()),
+            Some("minecraft:creeper") => Self::Creeper(CreeperData::default()),
+            Some("minecraft:spider") => Self::Spider(SpiderData::default()),
+            Some("minecraft:cave_spider") => Self::CaveSpider(CaveSpiderData::default()),
+            Some("minecraft:enderman") => Self::Enderman(EndermanData::default()),
+            Some("minecraft:slime") => Self::Slime(SlimeData::default()),
+            Some("minecraft:witch") => Self::Witch(WitchData::default()),
+            Some("minecraft:pig") => Self::Pig(PigData::default()),
+            Some("minecraft:sheep") => Self::Sheep(SheepData::default()),
+            Some("minecraft:squid") => Self::Squid(SquidData::default()),
+            Some("minecraft:glow_squid") => Self::GlowSquid(GlowSquidData::default()),
+            Some("minecraft:cod") => Self::Cod(CodData::default()),
+            Some("minecraft:salmon") => Self::Salmon(SalmonData::default()),
+            Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData::default()),
+            Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData::default()),
+            Some("minecraft:bat") => Self::Bat(BatData::default()),
             _ => Self::Generic,
         }
     }
 
+    /// Whether this species' runtime codec is implemented. The fifteen M11b variants stay
+    /// typed but opaque on disk until their owner packages supply their fields and behavior.
+    pub const fn has_runtime_codec(&self) -> bool {
+        matches!(
+            self,
+            Self::Zombie(_)
+                | Self::Husk(_)
+                | Self::Skeleton(_)
+                | Self::Cow(_)
+                | Self::Chicken(_)
+                | Self::Armadillo(_)
+                | Self::Witch(_)
+                | Self::Pig(_)
+                | Self::Sheep(_)
+                | Self::Enderman(_)
+                | Self::Slime(_)
+                | Self::Creeper(_)
+                | Self::Spider(_)
+                | Self::CaveSpider(_)
+                | Self::Bat(_)
+                | Self::Squid(_)
+                | Self::GlowSquid(_)
+                | Self::Cod(_)
+                | Self::Salmon(_)
+                | Self::Pufferfish(_)
+                | Self::TropicalFish(_)
+        )
+    }
+
+    /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
+    /// [`super::state::AgeableState`] that is not an `Animal`.
+    pub const fn is_ageable_water_creature(&self) -> bool {
+        matches!(self, Self::Squid(_) | Self::GlowSquid(_))
+    }
+
+    /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
+    /// push it and its ambient sound interval is 120.
+    pub const fn is_water_creature(&self) -> bool {
+        matches!(
+            self,
+            Self::Squid(_)
+                | Self::GlowSquid(_)
+                | Self::Cod(_)
+                | Self::Salmon(_)
+                | Self::Pufferfish(_)
+                | Self::TropicalFish(_)
+        )
+    }
+
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
     pub const fn is_ageable(&self) -> bool {
-        matches!(self, Self::Cow(_) | Self::Chicken(_) | Self::Armadillo(_))
+        matches!(
+            self,
+            Self::Cow(_)
+                | Self::Chicken(_)
+                | Self::Armadillo(_)
+                | Self::Pig(_)
+                | Self::Sheep(_)
+                | Self::Slime(_)
+        )
     }
 
     /// Whether the species is a `Monster`.
     pub const fn is_monster(&self) -> bool {
-        matches!(self, Self::Zombie(_) | Self::Husk(_) | Self::Skeleton(_))
+        matches!(
+            self,
+            Self::Zombie(_)
+                | Self::Husk(_)
+                | Self::Skeleton(_)
+                | Self::Creeper(_)
+                | Self::Spider(_)
+                | Self::CaveSpider(_)
+                | Self::Enderman(_)
+                | Self::Slime(_)
+                | Self::Witch(_)
+        )
+    }
+
+    /// A fish's `FromBucket`, `None` for any other species.
+    pub const fn from_bucket(&self) -> Option<bool> {
+        match self {
+            Self::Cod(data) => Some(data.from_bucket),
+            Self::Salmon(data) => Some(data.from_bucket),
+            Self::Pufferfish(data) => Some(data.from_bucket),
+            Self::TropicalFish(data) => Some(data.from_bucket),
+            _ => None,
+        }
+    }
+
+    /// The school of a schooling fish (cod, salmon, tropical fish).
+    pub const fn school(&self) -> Option<&School> {
+        match self {
+            Self::Cod(CodData { school, .. })
+            | Self::Salmon(SalmonData { school, .. })
+            | Self::TropicalFish(TropicalFishData { school, .. }) => Some(school),
+            _ => None,
+        }
+    }
+
+    /// The school of a schooling fish, mutable.
+    pub const fn school_mut(&mut self) -> Option<&mut School> {
+        match self {
+            Self::Cod(CodData { school, .. })
+            | Self::Salmon(SalmonData { school, .. })
+            | Self::TropicalFish(TropicalFishData { school, .. }) => Some(school),
+            _ => None,
+        }
     }
 
     /// The zombie fields of a zombie or a husk.
@@ -78,10 +233,64 @@ impl Species {
         }
     }
 
+    /// The spider fields of a spider or a cave spider.
+    pub const fn spider(&self) -> Option<&SpiderData> {
+        match self {
+            Self::Spider(data) | Self::CaveSpider(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The spider fields of a spider or a cave spider, mutable.
+    pub const fn spider_mut(&mut self) -> Option<&mut SpiderData> {
+        match self {
+            Self::Spider(data) | Self::CaveSpider(data) => Some(data),
+            _ => None,
+        }
+    }
+
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
     pub fn load(&mut self, nbt: &Compound) {
         match self {
-            Self::Generic => {}
+            Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}
+            Self::GlowSquid(data) => {
+                data.dark_ticks = nbt.int("DarkTicksRemaining").unwrap_or(0);
+            }
+            Self::Enderman(data) => data.load(nbt),
+            Self::Slime(data) => data.load(nbt),
+            Self::Bat(data) => {
+                data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
+            }
+            Self::Cod(data) => data.from_bucket = from_bucket(nbt),
+            Self::Salmon(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.size = nbt
+                    .string("type")
+                    .and_then(SalmonSize::from_name)
+                    .unwrap_or_default();
+            }
+            Self::Pufferfish(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.puff_state = nbt.int("PuffState").unwrap_or(0).min(2);
+            }
+            Self::TropicalFish(data) => {
+                data.from_bucket = from_bucket(nbt);
+                data.variant = nbt.int("Variant").unwrap_or(0);
+            }
+            Self::Witch(data) => data.raider.load(nbt),
+            Self::Pig(data) => {
+                read_variant(nbt, "variant", PIG_VARIANTS, &mut data.variant);
+                read_variant(
+                    nbt,
+                    "sound_variant",
+                    PIG_SOUND_VARIANTS,
+                    &mut data.sound_variant,
+                );
+            }
+            Self::Sheep(data) => {
+                data.sheared = nbt.boolean("Sheared").unwrap_or(false);
+                data.color = read_dye_byte(nbt.get("Color"));
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 data.baby = nbt.boolean("IsBaby").unwrap_or(false);
                 data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
@@ -116,6 +325,16 @@ impl Species {
                     &mut data.sound_variant,
                 );
             }
+            Self::Creeper(data) => {
+                data.powered = nbt.boolean("powered").unwrap_or(false);
+                data.max_swell = nbt.short("Fuse").unwrap_or(DEFAULT_MAX_SWELL);
+                data.explosion_radius = nbt
+                    .byte("ExplosionRadius")
+                    .unwrap_or(DEFAULT_EXPLOSION_RADIUS);
+                if nbt.boolean("ignited").unwrap_or(false) {
+                    data.ignited = true;
+                }
+            }
             Self::Armadillo(data) => {
                 data.state = nbt
                     .string("state")
@@ -133,7 +352,40 @@ impl Species {
     /// writes them).
     pub fn save(&self, out: &mut Compound) {
         match self {
-            Self::Generic => {}
+            Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}
+            Self::GlowSquid(data) => {
+                out.insert("DarkTicksRemaining", data.dark_ticks);
+            }
+            Self::Enderman(data) => data.save(out),
+            Self::Slime(data) => data.save(out),
+            Self::Bat(data) => {
+                out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
+            }
+            Self::Cod(data) => {
+                out.insert("FromBucket", data.from_bucket);
+            }
+            Self::Salmon(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("type", Tag::String(data.size.name().to_owned()));
+            }
+            Self::Pufferfish(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("PuffState", data.puff_state);
+            }
+            Self::TropicalFish(data) => {
+                out.insert("FromBucket", data.from_bucket);
+                out.insert("Variant", data.variant);
+            }
+            Self::Witch(data) => data.raider.save(out),
+            Self::Pig(data) => {
+                out.insert("variant", data.variant);
+                out.insert("sound_variant", data.sound_variant);
+            }
+            Self::Sheep(data) => {
+                out.insert("Sheared", data.sheared);
+                #[allow(clippy::cast_possible_wrap, reason = "a dye id below 16")]
+                out.insert("Color", data.color as i8);
+            }
             Self::Zombie(data) | Self::Husk(data) => {
                 out.insert("IsBaby", data.baby);
                 out.insert("CanBreakDoors", data.can_break_doors);
@@ -160,6 +412,12 @@ impl Species {
                 out.insert("state", Tag::String(data.state.name().to_owned()));
                 out.insert("scute_time", data.scute_time);
             }
+            Self::Creeper(data) => {
+                out.insert("powered", data.powered);
+                out.insert("Fuse", data.max_swell);
+                out.insert("ExplosionRadius", data.explosion_radius);
+                out.insert("ignited", data.ignited);
+            }
         }
     }
 }
@@ -179,7 +437,155 @@ pub const SPECIES_KEYS: &[&str] = &[
     "EggLayTime",
     "state",
     "scute_time",
+    // M11b ES: the enderman (`carriedBlockState`, `NeutralMob`'s anger keys and the legacy
+    // `AngerTime`) and the slime (`Size`, `wasOnGround`, Paper's `Paper.canWander`).
+    "carriedBlockState",
+    "anger_end_time",
+    "angry_at",
+    "AngerTime",
+    "Size",
+    "wasOnGround",
+    "Paper.canWander",
+    // M11b CS: the creeper.
+    "powered",
+    "Fuse",
+    "ExplosionRadius",
+    "ignited",
+    // M11b BJ: the bat.
+    "BatFlags",
+    // M11b FI: the fish.
+    "FromBucket",
+    "type",
+    "PuffState",
+    "Variant",
+    // M11b AQ: the glow squid.
+    "DarkTicksRemaining",
+    // M11b WPS: the witch (`PatrollingMonster`, `Raider`) and the sheep.
+    "patrol_target",
+    "PatrolLeader",
+    "Patrolling",
+    "Wave",
+    "CanJoinRaid",
+    "Sheared",
+    "Color",
 ];
+
+pub use super::kinds::enderman::EndermanData;
+pub use super::kinds::slime::SlimeData;
+
+/// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
+pub const DEFAULT_MAX_SWELL: i16 = 30;
+/// `Creeper.DEFAULT_EXPLOSION_RADIUS`.
+pub const DEFAULT_EXPLOSION_RADIUS: i8 = 3;
+
+/// `Creeper`'s fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreeperData {
+    /// `swell`: ticks of the fuse so far (not saved).
+    pub swell: i32,
+    /// `oldSwell` (not saved).
+    pub old_swell: i32,
+    /// `maxSwell` (`Fuse`).
+    pub max_swell: i16,
+    /// `explosionRadius` (`ExplosionRadius`).
+    pub explosion_radius: i8,
+    /// The swell direction (synched `DATA_SWELL_DIR`, −1 or 1; not saved).
+    pub swell_dir: i32,
+    /// `powered` (synched `DATA_IS_POWERED`).
+    pub powered: bool,
+    /// `ignited` (synched `DATA_IS_IGNITED`).
+    pub ignited: bool,
+    /// `droppedSkulls` (not saved).
+    pub dropped_skulls: bool,
+}
+
+impl Default for CreeperData {
+    fn default() -> Self {
+        Self {
+            swell: 0,
+            old_swell: 0,
+            max_swell: DEFAULT_MAX_SWELL,
+            explosion_radius: DEFAULT_EXPLOSION_RADIUS,
+            swell_dir: -1,
+            powered: false,
+            ignited: false,
+            dropped_skulls: false,
+        }
+    }
+}
+
+/// `Bat`'s fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatData {
+    /// `DATA_ID_FLAGS` (`BatFlags`): bit 0 is resting.
+    pub flags: u8,
+    /// `targetPosition`: where a flying bat heads (not saved).
+    pub target: Option<plank_types::BlockPos>,
+}
+
+impl Default for BatData {
+    /// The constructor's `setResting(true)` (a loaded bat then reads `BatFlags`, 0 when
+    /// missing).
+    fn default() -> Self {
+        Self {
+            flags: 1,
+            target: None,
+        }
+    }
+}
+
+/// `Spider`'s fields (also the cave spider's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpiderData {
+    /// The synched flags (`DATA_FLAGS_ID`; bit 0 climbing; not saved).
+    pub flags: u8,
+}
+
+impl SpiderData {
+    /// `isClimbing`.
+    pub const fn climbing(self) -> bool {
+        self.flags & 1 != 0
+    }
+}
+
+/// `CaveSpider`'s fields: the spider's.
+pub type CaveSpiderData = SpiderData;
+
+/// `Squid`'s fields (none saved; the body angles are the client's, kept for the ink).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SquidData {
+    /// `xBodyRot`: the body pitch.
+    pub x_body_rot: f32,
+    /// `xBodyRotO`.
+    pub x_body_rot_o: f32,
+    /// `zBodyRot`: the body roll.
+    pub z_body_rot: f32,
+    /// `zBodyRotO`.
+    pub z_body_rot_o: f32,
+    /// `tentacleMovement`: the stroke's phase, 0 to 2π.
+    pub tentacle_movement: f32,
+    /// `oldTentacleMovement`.
+    pub old_tentacle_movement: f32,
+    /// `tentacleAngle`.
+    pub tentacle_angle: f32,
+    /// `oldTentacleAngle`.
+    pub old_tentacle_angle: f32,
+    /// `tentacleSpeed` (drawn by the constructor).
+    pub tentacle_speed: f32,
+    /// `rotateSpeed`.
+    pub rotate_speed: f32,
+    /// `movementVector`: the motion a stroke sets.
+    pub movement_vector: plank_types::Vec3,
+}
+
+/// `GlowSquid`'s fields.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlowSquidData {
+    /// The squid's fields.
+    pub squid: SquidData,
+    /// `DarkTicksRemaining` (synched `DATA_DARK_TICKS_REMAINING`).
+    pub dark_ticks: i32,
+}
 
 /// `minecraft:cow_variant` in registry order.
 pub const COW_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
@@ -189,6 +595,10 @@ pub const COW_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:moody"
 pub const CHICKEN_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
 /// `minecraft:chicken_sound_variant` in registry order.
 pub const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:picky"];
+/// `minecraft:pig_variant` in registry order.
+pub const PIG_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
+/// `minecraft:pig_sound_variant` in registry order.
+pub const PIG_SOUND_VARIANTS: &[&str] = &["minecraft:big", "minecraft:classic", "minecraft:mini"];
 
 /// The default farm animal variant (`TEMPERATE`).
 pub const TEMPERATE: &str = "minecraft:temperate";
@@ -412,4 +822,248 @@ pub struct ArmadilloData {
     pub in_state_ticks: i64,
     /// `scuteTime` (`scute_time`): ticks to the next shed scute.
     pub scute_time: i32,
+}
+
+/// `FromBucket` (absent: false).
+fn from_bucket(nbt: &Compound) -> bool {
+    nbt.boolean("FromBucket").unwrap_or(false)
+}
+
+/// `AbstractSchoolingFish`'s school (not saved): the leader it follows and the size of the
+/// school it leads (itself included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct School {
+    /// `leader`: the entity id of the fish it follows.
+    pub leader: Option<i32>,
+    /// `schoolSize` (1: alone).
+    pub size: i32,
+}
+
+impl Default for School {
+    fn default() -> Self {
+        Self {
+            leader: None,
+            size: 1,
+        }
+    }
+}
+
+/// `Cod`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+}
+
+/// `Salmon.Variant`: the size, saved by name and synched by id (`DATA_TYPE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SalmonSize {
+    /// `small` (id 0, box scale 0.5).
+    Small,
+    /// `medium` (id 1, box scale 1; the default).
+    #[default]
+    Medium,
+    /// `large` (id 2, box scale 1.5).
+    Large,
+}
+
+impl SalmonSize {
+    /// The serialised name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// The size named `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "small" => Some(Self::Small),
+            "medium" => Some(Self::Medium),
+            "large" => Some(Self::Large),
+            _ => None,
+        }
+    }
+
+    /// The synched id.
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
+
+    /// The size of id `id` (`ByIdMap.continuous` with `CLAMP`).
+    pub const fn from_id(id: i32) -> Self {
+        match id {
+            i32::MIN..=0 => Self::Small,
+            1 => Self::Medium,
+            _ => Self::Large,
+        }
+    }
+
+    /// `boundingBoxScale`.
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.5,
+            Self::Medium => 1.0,
+            Self::Large => 1.5,
+        }
+    }
+}
+
+/// `Salmon`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SalmonData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+    /// The size (`type`).
+    pub size: SalmonSize,
+}
+
+/// `Pufferfish`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PufferfishData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// `PuffState` (synched `PUFF_STATE`): 0 small, 1 mid, 2 full.
+    pub puff_state: i32,
+    /// `inflateCounter` (not saved).
+    pub inflate_counter: i32,
+    /// `deflateTimer` (not saved).
+    pub deflate_timer: i32,
+}
+
+/// `TropicalFish`'s fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TropicalFishData {
+    /// `FromBucket` (synched `FROM_BUCKET`).
+    pub from_bucket: bool,
+    /// The school.
+    pub school: School,
+    /// The packed variant (`Variant`, synched `DATA_ID_TYPE_VARIANT`): the pattern's packed
+    /// id in the low 16 bits, the base colour in bits 16 to 23, the pattern colour above.
+    pub variant: i32,
+    /// `isSchool` (not saved): false for a rare variant, whose group stops at one.
+    pub is_school: bool,
+}
+
+impl Default for TropicalFishData {
+    fn default() -> Self {
+        Self {
+            from_bucket: false,
+            school: School::default(),
+            variant: 0,
+            is_school: true,
+        }
+    }
+}
+
+/// A dye id read from a `Color` byte (`DyeColor.LEGACY_ID_CODEC`): out of range reads as white
+/// (`byId`'s zero strategy), as does a missing or non-numeric tag.
+fn read_dye_byte(tag: Option<&Tag>) -> u8 {
+    #[allow(clippy::cast_possible_truncation, reason = "the codec reads a byte")]
+    let byte = match tag {
+        Some(Tag::Byte(v)) => *v,
+        Some(Tag::Short(v)) => *v as i8,
+        Some(Tag::Int(v)) => *v as i8,
+        Some(Tag::Long(v)) => *v as i8,
+        _ => 0,
+    };
+    u8::try_from(byte).ok().filter(|id| *id < 16).unwrap_or(0)
+}
+
+/// `PatrollingMonster` and `Raider`'s saved fields (raids themselves are not simulated).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RaiderData {
+    /// `patrolTarget` (`patrol_target`, omitted when unset).
+    pub patrol_target: Option<plank_types::BlockPos>,
+    /// `patrolLeader` (`PatrolLeader`).
+    pub patrol_leader: bool,
+    /// `patrolling` (`Patrolling`).
+    pub patrolling: bool,
+    /// `wave` (`Wave`).
+    pub wave: i32,
+    /// `canJoinRaid` (`CanJoinRaid`).
+    pub can_join_raid: bool,
+}
+
+impl RaiderData {
+    /// `readAdditionalSaveData` of `PatrollingMonster` then `Raider`.
+    pub fn load(&mut self, nbt: &Compound) {
+        self.patrol_target = match nbt.get("patrol_target") {
+            Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
+                Some(plank_types::BlockPos::new(xyz[0], xyz[1], xyz[2]))
+            }
+            _ => None,
+        };
+        self.patrol_leader = nbt.boolean("PatrolLeader").unwrap_or(false);
+        self.patrolling = nbt.boolean("Patrolling").unwrap_or(false);
+        self.wave = nbt.int("Wave").unwrap_or(0);
+        self.can_join_raid = nbt.boolean("CanJoinRaid").unwrap_or(false);
+    }
+
+    /// `addAdditionalSaveData` of `PatrollingMonster` then `Raider`.
+    pub fn save(&self, out: &mut Compound) {
+        if let Some(pos) = self.patrol_target {
+            out.insert("patrol_target", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+        }
+        out.insert("PatrolLeader", self.patrol_leader);
+        out.insert("Patrolling", self.patrolling);
+        out.insert("Wave", self.wave);
+        out.insert("CanJoinRaid", self.can_join_raid);
+    }
+}
+
+/// `Witch`'s fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WitchData {
+    /// The raider fields.
+    pub raider: RaiderData,
+    /// `DATA_USING_ITEM` (`isDrinkingPotion`; not saved).
+    pub drinking: bool,
+    /// `usingTime`: ticks left of the drink (not saved).
+    pub using_time: i32,
+    /// The healing goal's `cooldown` (`NearestHealableRaiderTargetGoal`; counts down every
+    /// `aiStep`, below zero without a raid).
+    pub heal_cooldown: i32,
+    /// The player goal's `canAttack` (`NearestAttackableWitchTargetGoal`; set every `aiStep`).
+    pub can_attack: bool,
+}
+
+/// `Pig`'s fields (the saddle is the `saddle` equipment slot; riding and the boost are M11d).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PigData {
+    /// The `minecraft:pig_variant` entry.
+    pub variant: &'static str,
+    /// The `minecraft:pig_sound_variant` entry.
+    pub sound_variant: &'static str,
+}
+
+impl Default for PigData {
+    fn default() -> Self {
+        Self {
+            variant: TEMPERATE,
+            sound_variant: CLASSIC,
+        }
+    }
+}
+
+/// `Sheep`'s fields (`DATA_WOOL_ID`: the colour in the low four bits, bit 4 sheared).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SheepData {
+    /// The dye id of the wool (0 white to 15 black).
+    pub color: u8,
+    /// `isSheared`.
+    pub sheared: bool,
+}
+
+impl SheepData {
+    /// The synched `DATA_WOOL_ID` byte.
+    pub const fn wool_byte(self) -> u8 {
+        (self.color & 15) | if self.sheared { 16 } else { 0 }
+    }
 }

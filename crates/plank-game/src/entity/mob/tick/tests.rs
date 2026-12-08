@@ -84,8 +84,8 @@ fn no_ai_mob_rolls_the_ambient_timer_every_tick_and_stays_put() {
         reference.next_long()
     );
     assert_eq!(pos(&world, id), start);
-    // `serverAiStep` never ran.
-    assert_eq!(mob(&world, id).mob.body.no_action_time, 0);
+    // `serverAiStep` never ran; `Monster.aiStep` still adds 2 per tick in the light.
+    assert_eq!(mob(&world, id).mob.body.no_action_time, 2 * 199);
 }
 
 /// A mob with AI falls, lands on the floor, and counts `noActionTime` in `serverAiStep`.
@@ -101,7 +101,8 @@ fn a_mob_falls_and_lands() {
     let base = &world.context_ref().entities.get(id).unwrap().base;
     assert!(base.on_ground);
     assert_eq!(base.pos.y, 64.0);
-    assert_eq!(mob(&world, id).mob.body.no_action_time, 2);
+    // 1 per `serverAiStep`, plus `Monster`'s 2 in the light.
+    assert_eq!(mob(&world, id).mob.body.no_action_time, 6);
     // The AI is back in the record after each tick.
     assert!(mob(&world, id).ai.is_some());
     assert_eq!(world.context_ref().mob_tick.detached, None);
@@ -306,7 +307,8 @@ fn an_unaware_mob_runs_no_selector() {
         inactive_tick(&mut world, id);
     }
     assert!(log.lock().unwrap().is_empty());
-    assert_eq!(mob(&world, id).mob.body.no_action_time, 6);
+    // 3 per active tick (1, plus `Monster`'s 2 in the light), 1 per inactive one.
+    assert_eq!(mob(&world, id).mob.body.no_action_time, 12);
 }
 
 /// A mob dying in its own tick loses its AI; the record keeps ticking its death.

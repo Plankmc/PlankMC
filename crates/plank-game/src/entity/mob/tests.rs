@@ -37,9 +37,15 @@ use crate::world::memory::MemoryWorld;
 
 /// The committed digest of the mobdata golden.
 const DIGEST: &str = include_str!("../ai/testdata/mobdata.digest");
+/// The committed digest of the M11b placement and single-position spawn golden.
+const SPAWN_DIGEST: &str = include_str!("../ai/testdata/spawn.digest");
 
 /// The six reference mobs.
 const SIX: [&str; 6] = ["armadillo", "chicken", "cow", "husk", "skeleton", "zombie"];
+/// The M11b fish whose `S` lines are checked too (FI).
+const FISH: [&str; 4] = ["cod", "salmon", "pufferfish", "tropical_fish"];
+/// M11b WPS's mobs, whose `S` lines are checked too.
+const WPS: [&str; 3] = ["pig", "sheep", "witch"];
 const DIFFICULTIES: [(&str, i32); 3] = [("easy", 1), ("normal", 2), ("hard", 3)];
 
 // =============================================================================================
@@ -134,7 +140,7 @@ fn normalise(line: &str) -> String {
 }
 
 /// The digest of one golden line.
-fn digest(line: &str) -> String {
+pub(super) fn digest(line: &str) -> String {
     let hash = Sha256::digest(normalise(line).as_bytes());
     hash[..8].iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -147,7 +153,13 @@ fn key(line: &str) -> Option<String> {
     let parts: Vec<&str> = line.split(' ').collect();
     match parts.first() {
         Some(&"A") => Some(parts.get(..2)?.join(" ")),
-        Some(&"S") if SIX.contains(parts.get(1)?) => Some(parts.get(..4)?.join(" ")),
+        Some(&"S")
+            if SIX.contains(parts.get(1)?)
+                || FISH.contains(parts.get(1)?)
+                || WPS.contains(parts.get(1)?) =>
+        {
+            Some(parts.get(..4)?.join(" "))
+        }
         _ => None,
     }
 }
@@ -189,12 +201,14 @@ fn a_line(path: &str) -> String {
     let id = type_id(path);
     let info = crate::entity::types::info(id).unwrap_or_else(|| panic!("no info for {path}"));
     let state = crate::living::LivingState::new_mob(id);
+    // The fresh mob's dimensions (a species may scale the type's: the pufferfish's puff).
+    let (width, height, eye) = super::dimensions(id, &super::species::Species::for_type(id), false);
     let mut line = format!(
         "A {path} cat={} w={} h={} eye={}",
         category_name(info.category),
-        hex_f32(info.width),
-        hex_f32(info.height),
-        hex_f32(info.eye_height)
+        hex_f32(width),
+        hex_f32(height),
+        hex_f32(eye)
     );
     for attribute in plank_data::attributes::ATTRIBUTES {
         if state.attributes.has_attribute(attribute.name) {
@@ -252,7 +266,7 @@ fn vanilla_save(entity: &Entity) -> Compound {
 }
 
 /// The `S` line of `path` at `difficulty` and `seed` (`MobDataGolden.spawn`).
-fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
+pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
     let mut world = oracle_world(difficulty.1);
     let mut entity = oracle_mob(&mut world, path);
     world.context().random = LegacyRandom::new(seed);
@@ -304,9 +318,9 @@ fn plank_line(key: &str) -> String {
     }
 }
 
-/// `A` lines that differ for reasons outside MB: the pufferfish's box is its puff state's
-/// (0.5 × the type's at state 0), a class rule of a type M11a does not simulate.
-const KNOWN_A_DIFFERENCES: [(&str, &str); 1] = [("pufferfish", "w")];
+/// `A` lines that differ for reasons outside MB (none since FI: the pufferfish's box is its
+/// puff state's, 0.5 × the type's at state 0).
+const KNOWN_A_DIFFERENCES: [(&str, &str); 0] = [];
 
 /// Whether `key`'s line is a known difference (its oracle digest is not checked; the line
 /// must still be produced).
@@ -335,7 +349,10 @@ fn mobdata_digest_matches() {
             failures.push(report);
         }
     }
-    assert!(count >= 90 + 108, "digest too short: {count} lines");
+    assert!(
+        count >= 90 + 108 + 72 + 54,
+        "digest too short: {count} lines"
+    );
     assert!(
         failures.is_empty(),
         "{} of {count} lines differ:\n{}",
@@ -381,6 +398,139 @@ fn normalise_masks_constructor_timers() {
         "x EggLayTime:*,a:1,scute_time:*,b:2"
     );
     assert_eq!(normalise("S cow"), "S cow");
+}
+
+/// M11b OR: every canonical spawn-oracle line has one unique, well-formed digest entry.
+#[test]
+fn spawn_oracle_digest_is_canonical() {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut count = 0;
+    for entry in SPAWN_DIGEST
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        let (key, hash) = entry
+            .rsplit_once(' ')
+            .unwrap_or_else(|| panic!("missing hash: {entry}"));
+        assert_eq!(hash.len(), 16, "hash width: {entry}");
+        assert!(
+            hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "non-hex hash: {entry}"
+        );
+        assert!(keys.insert(key), "duplicate key: {key}");
+        assert!(
+            key.starts_with("R ") || key.starts_with("C "),
+            "unknown record: {entry}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 115, "spawn oracle digest is incomplete");
+}
+
+/// M11b SK: every shared domain seam exists, maps the 21 simulated species and starts neutral.
+#[test]
+fn m11b_seam_domain_types_defaults_and_mappings() {
+    use crate::block_entity::{spawner::Spawner, trial_spawner::TrialSpawner};
+    use crate::entity::mob::natural::{SpawnEntry, SpawnOutcome, SpawnState};
+    use crate::entity::mob::placement::Placement;
+    use crate::entity::mob::species::{
+        ArmadilloData, BatData, CaveSpiderData, ChickenData, CodData, CowData, CreeperData,
+        EndermanData, GlowSquidData, PigData, PufferfishData, SalmonData, SheepData, SkeletonData,
+        SlimeData, Species, SpiderData, SquidData, TropicalFishData, WitchData, ZombieData,
+    };
+    use crate::hooks::{GameHooks, NoHooks, PreEntitySpawn, PreSpawnDecision, Scope, SpawnReason};
+    use crate::world::{DespawnRanges, DespawnShape, Rules};
+
+    let _ = SpawnState::default();
+    let _ = SpawnEntry::default();
+    assert_eq!(SpawnOutcome::default(), SpawnOutcome::default());
+    let _ = [
+        Placement::NoRestrictions,
+        Placement::InWater,
+        Placement::InLava,
+        Placement::OnGround,
+    ];
+    let _ = Spawner::default();
+    let _ = TrialSpawner::default();
+    let _ = (
+        CreeperData::default(),
+        SpiderData::default(),
+        CaveSpiderData::default(),
+        EndermanData::default(),
+        SlimeData::default(),
+        WitchData::default(),
+        PigData::default(),
+        SheepData::default(),
+        SquidData::default(),
+        GlowSquidData::default(),
+        CodData::default(),
+        SalmonData::default(),
+        PufferfishData::default(),
+        TropicalFishData::default(),
+        BatData::default(),
+    );
+
+    let rules = Rules::default();
+    assert!(rules.spawn_mobs);
+    assert!(rules.spawn_monsters);
+    assert!(rules.spawner_blocks_work);
+    let ranges = DespawnRanges::default();
+    assert_eq!(ranges.soft, [32; 8]);
+    assert_eq!(ranges.hard, [128; 8]);
+    assert_eq!(ranges.shape, DespawnShape::Sphere);
+
+    let event = PreEntitySpawn {
+        entity_type: "minecraft:zombie",
+        pos: Vec3::new(1.0, 2.0, 3.0),
+        reason: SpawnReason::Natural,
+    };
+    assert_eq!(
+        NoHooks.pre_entity_spawn(Scope::level("minecraft:overworld"), &event),
+        PreSpawnDecision::Allow
+    );
+    let _ = [
+        SpawnReason::TrialSpawner,
+        SpawnReason::SlimeSplit,
+        SpawnReason::Explosion,
+    ];
+
+    let expected = [
+        ("zombie", Species::Zombie(ZombieData::default())),
+        ("husk", Species::Husk(ZombieData::default())),
+        ("skeleton", Species::Skeleton(SkeletonData::default())),
+        ("cow", Species::Cow(CowData::default())),
+        ("chicken", Species::Chicken(ChickenData::default())),
+        ("armadillo", Species::Armadillo(ArmadilloData::default())),
+        ("creeper", Species::Creeper(CreeperData::default())),
+        ("spider", Species::Spider(SpiderData::default())),
+        (
+            "cave_spider",
+            Species::CaveSpider(CaveSpiderData::default()),
+        ),
+        ("enderman", Species::Enderman(EndermanData::default())),
+        ("slime", Species::Slime(SlimeData::default())),
+        ("witch", Species::Witch(WitchData::default())),
+        ("pig", Species::Pig(PigData::default())),
+        ("sheep", Species::Sheep(SheepData::default())),
+        ("squid", Species::Squid(SquidData::default())),
+        ("glow_squid", Species::GlowSquid(GlowSquidData::default())),
+        ("cod", Species::Cod(CodData::default())),
+        ("salmon", Species::Salmon(SalmonData::default())),
+        ("pufferfish", Species::Pufferfish(PufferfishData::default())),
+        (
+            "tropical_fish",
+            Species::TropicalFish(TropicalFishData::default()),
+        ),
+        ("bat", Species::Bat(BatData::default())),
+    ];
+    for (name, expected) in expected {
+        let actual = Species::for_type(type_id(name));
+        assert_eq!(
+            std::mem::discriminant(&actual),
+            std::mem::discriminant(&expected),
+            "{name}"
+        );
+    }
 }
 
 // =============================================================================================
@@ -521,7 +671,7 @@ fn unknown_keys_round_trip() {
 /// Other mob types stay static entities.
 #[test]
 fn other_mobs_stay_static() {
-    let stored = Compound::new().with("id", "minecraft:pig").with(
+    let stored = Compound::new().with("id", "minecraft:goat").with(
         "Pos",
         Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
     );

@@ -71,6 +71,16 @@ pub struct RemoveEntities {
     pub entity_ids: Vec<VarInt>,
 }
 
+/// `minecraft:set_passengers`: the passengers of a vehicle (all of them, in order).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_PASSENGERS)]
+pub struct SetPassengers {
+    /// The vehicle's entity id.
+    pub vehicle: VarInt,
+    /// The passengers' entity ids.
+    pub passengers: Vec<VarInt>,
+}
+
 // =============================================================================================
 // Movement
 // =============================================================================================

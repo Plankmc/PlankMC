@@ -10,7 +10,8 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::sections::{self, SECTIONS};
 use super::{
-    CodecContext, FULL_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, light, parse_identifier, split_off,
+    CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, SPAWN_STATUS, light,
+    parse_identifier, split_off,
 };
 use crate::gate::{self, DataKind, Gate};
 
@@ -51,9 +52,13 @@ pub(super) fn decode(
             };
         }
     };
-    let full = match parse_identifier(&status) {
-        Some(id) if id == FULL_STATUS => true,
-        Some(id) if PROTO_STATUSES.contains(&id.as_str()) => false,
+    // M11b: a `light` or `spawn` chunk (saved by vanilla, Paper or Plank) is complete terrain
+    // (features and light done); it loads as a full chunk, a `light` one still owing its
+    // creature pass.
+    let (full, creature_pass) = match parse_identifier(&status) {
+        Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
+        Some(id) if id == LIGHT_STATUS => (true, true),
+        Some(id) if PROTO_STATUSES.contains(&id.as_str()) => (false, false),
         _ => {
             return ChunkLoadResult::Corrupt {
                 reason: format!("unknown chunk status '{status}'"),
@@ -81,8 +86,28 @@ pub(super) fn decode(
             keep,
         }));
     }
+    // A proto chunk keeps the entities generated with it in its root (`ProtoChunk.addEntity`).
+    let generated = if parse_identifier(&status).as_deref() == Some(FULL_STATUS) {
+        Vec::new()
+    } else {
+        match root.remove("entities") {
+            Some(Tag::List(entities)) => entities
+                .into_iter()
+                .filter_map(|entity| match entity {
+                    Tag::Compound(entity) => Some(entity),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     match decode_full(root, slot, inhabited_time, ctx) {
-        Ok(chunk) => ChunkLoadResult::Loaded(Box::new(chunk)),
+        Ok(mut chunk) => {
+            chunk.set_generated_entities(generated);
+            chunk.set_creature_pass_pending(creature_pass);
+            chunk.mark_saved();
+            ChunkLoadResult::Loaded(Box::new(chunk))
+        }
         Err(reason) => ChunkLoadResult::Corrupt { reason },
     }
 }

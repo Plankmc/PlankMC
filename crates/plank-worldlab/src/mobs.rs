@@ -58,8 +58,15 @@
 //! of the two mean maps (half the sum of the absolute differences of the cell shares) must stay
 //! within `heat_tv`. The **tick rate test** (`mobs.tps`) is one-sided: Plank may not be slower
 //! than Paper by more than three pooled standard deviations plus `tps_floor`. A distribution
-//! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note). Every
-//! number, passing or not, is a note of the comparison.
+//! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note).
+//!
+//! A **conditional** scalar exists only in the runs where its subject showed up (the size shares
+//! of slimes, the mean interval of at least two spawner events). When either server defines it in
+//! fewer than [`MIN_DEFINED_RUNS`] runs, its values are too few to compare, and the mean test
+//! is replaced by a **presence test**: Fisher's exact test (two-sided) on how many runs of each
+//! server define it, which fails below [`PRESENCE_ALPHA`]. So a subject that one server
+//! produces in most runs and the other never is still a difference, while one slime in one run
+//! of ten against none is not. Every number, passing or not, is a note of the comparison.
 //!
 //! # Scenario files
 //!
@@ -114,6 +121,7 @@ use crate::known::KnownDifferences;
 use crate::model::ChunkCoord;
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::DiffOptions;
+use crate::shard::{self, Header, Selection, Shard};
 use crate::ticks::{Build, Weather, parse_game_time};
 
 /// The most runs per server.
@@ -124,6 +132,11 @@ pub const MAX_SECONDS: u32 = 3600;
 pub const MAX_STANDS: usize = 8;
 /// A distribution with fewer values than this on a side is not judged.
 pub const MIN_SAMPLES: usize = 5;
+/// A conditional scalar defined in fewer runs than this on a side gets the presence test
+/// instead of the mean test (see the module documentation).
+pub const MIN_DEFINED_RUNS: usize = 3;
+/// The two-sided level of the presence test.
+pub const PRESENCE_ALPHA: f64 = 0.01;
 /// The Kolmogorov-Smirnov critical coefficient at the 0.1 % level.
 pub const KS_COEFFICIENT: f64 = 1.95;
 /// Running time between the two kills of the flat world's own animals.
@@ -847,6 +860,8 @@ pub struct MobsOptions {
     pub seconds: Option<u32>,
     /// Where the report and the raw metrics go.
     pub out_dir: PathBuf,
+    /// Which servers and runs this process executes (see [`crate::shard`]).
+    pub selection: Selection,
 }
 
 /// `worldlab mobs` (see the module documentation).
@@ -869,9 +884,15 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
     let runtime = crate::util::runtime()?;
     let mut sides: [Vec<RunMetrics>; 2] = [Vec::new(), Vec::new()];
     let mut raw = String::new();
-    for run in 1..=runs {
+    let selection = &options.selection;
+    let range = selection.runs(runs)?;
+    let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
+    for run in range {
         for (slot, kind) in [Kind::Paper, Kind::Plank].into_iter().enumerate() {
             let label = side_label(kind);
+            if !selection.server.includes(label) {
+                continue;
+            }
             println!(
                 "[mobs] {}: run {run}/{runs} on {label}, {seconds} s",
                 scenario.name
@@ -894,9 +915,35 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
             let text = metrics.render(&format!("{label} run {run}"));
             println!("{text}");
             raw.push_str(&text);
+            shard::write(
+                &out,
+                &Shard {
+                    header: Header {
+                        kind: "mobs".to_owned(),
+                        name: scenario.name.clone(),
+                        scenario: fingerprint.clone(),
+                        seconds,
+                        view_distance: u32::from(options.view_distance),
+                        build: build.clone(),
+                        server: label.to_owned(),
+                        run,
+                        wall: started.elapsed().as_secs_f64(),
+                        detail: data.describe(),
+                        failures: data.failures.clone(),
+                    },
+                    metrics: metrics.clone(),
+                },
+                selection.emit,
+            )?;
             sides[slot].push(metrics);
         }
         std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
+    }
+    if !selection.is_full(runs) {
+        println!(
+            "[mobs] partial run: shard files written; combine them with `worldlab mobs merge`"
+        );
+        return Ok(report);
     }
     let diff = compare_mobs(scenario, runs, (&sides[0], &sides[1]), &options.diff, known);
     for note in &diff.notes {
@@ -907,6 +954,33 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
         diff,
     });
     Ok(report)
+}
+
+/// `worldlab mobs merge`: the comparison of the shards in `dirs` (see [`crate::shard`]).
+///
+/// # Errors
+///
+/// See [`shard::merge_report`].
+pub fn merge_mobs(
+    scenario: &MobScenario,
+    dirs: &[PathBuf],
+    out: &Path,
+    diff: &DiffOptions,
+    known: &KnownDifferences,
+) -> Result<(RunReport, String)> {
+    let fingerprint = shard::fingerprint(scenario);
+    shard::merge_report(
+        &shard::MergeSpec {
+            kind: "mobs",
+            name: &scenario.name,
+            scenario: &fingerprint,
+            tolerances: &scenario.tolerances,
+            out,
+        },
+        dirs,
+        diff,
+        known,
+    )
 }
 
 /// One server's run (see the module documentation).
@@ -1418,15 +1492,22 @@ pub fn total_variation(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The floor of a scalar metric's mean test.
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "metric names, not files"
+)]
 fn floor_of(name: &str, t: &Tolerances) -> f64 {
-    if name.ends_with(".arrived") {
+    if name.ends_with(".arrived") || name.ends_with(".share") {
         t.share_floor
-    } else if name.ends_with(".mean_displacement") {
+    } else if name.ends_with(".mean_interval")
+        || name.ends_with(".first_event")
+        || name.ends_with(".mean_time_to_target")
+    {
+        t.time_floor
+    } else if name.ends_with(".mean_dist") || name.ends_with(".mean_displacement") {
         t.disp_floor
     } else if name.ends_with(".mean_travel") {
         t.travel_floor
-    } else if name.ends_with(".mean_time_to_target") {
-        t.time_floor
     } else if name.starts_with("player.") && name.ends_with(".damage") {
         t.damage_floor
     } else {
@@ -1454,6 +1535,30 @@ fn values(runs: &[RunMetrics], name: &str) -> Vec<f64> {
         .collect()
 }
 
+/// Fisher's exact test, two-sided: the probability, given `k1 + k2` successes over the two
+/// samples, of a split at most as likely as `k1` of `n1` against `k2` of `n2`.
+pub fn fisher_exact(k1: usize, n1: usize, k2: usize, n2: usize) -> f64 {
+    fn ln_choose(n: usize, k: usize) -> f64 {
+        (1..=k)
+            .map(|i| ((n + 1 - i) as f64).ln() - (i as f64).ln())
+            .sum()
+    }
+    let (total, successes) = (n1 + n2, k1 + k2);
+    if n1 == 0 || n2 == 0 || successes == 0 || successes == total {
+        return 1.0;
+    }
+    let ln_all = ln_choose(total, successes);
+    let probability = |x: usize| (ln_choose(n1, x) + ln_choose(n2, successes - x) - ln_all).exp();
+    let observed = probability(k1);
+    let low = successes.saturating_sub(n2);
+    let high = successes.min(n1);
+    let p: f64 = (low..=high)
+        .map(probability)
+        .filter(|&q| q <= observed * (1.0 + 1e-7))
+        .sum();
+    p.min(1.0)
+}
+
 fn pooled(runs: &[RunMetrics], name: &str) -> Vec<f64> {
     runs.iter()
         .filter_map(|r| r.dists.get(name))
@@ -1468,15 +1573,38 @@ fn summary(values: &[f64]) -> String {
 }
 
 /// The mobs comparison (see the module documentation).
-#[allow(clippy::too_many_lines, reason = "one pass per test family")]
 pub fn compare_mobs(
     scenario: &MobScenario,
+    runs: u32,
+    sides: (&[RunMetrics], &[RunMetrics]),
+    options: &DiffOptions,
+    known: &KnownDifferences,
+) -> DiffReport {
+    compare_metrics(
+        &scenario.name,
+        scenario.seconds,
+        &scenario.tolerances,
+        runs,
+        sides,
+        options,
+        known,
+    )
+}
+
+/// The comparison of two servers' run metrics under `t`: the mean test, the distribution
+/// tests and the tick rate test of the module documentation. A scalar named `report.*` is
+/// only printed (a note), never judged (the natural-spawn scenarios list the kinds Plank does
+/// not simulate yet that way).
+#[allow(clippy::too_many_lines, reason = "one pass per test family")]
+pub fn compare_metrics(
+    title: &str,
+    seconds: u32,
+    t: &Tolerances,
     runs: u32,
     (paper, plank): (&[RunMetrics], &[RunMetrics]),
     options: &DiffOptions,
     known: &KnownDifferences,
 ) -> DiffReport {
-    let t = &scenario.tolerances;
     let names: BTreeSet<&String> = paper
         .iter()
         .chain(plank)
@@ -1494,7 +1622,7 @@ pub fn compare_mobs(
         .collect();
     let mut report = empty_report(
         Scope::Net,
-        &format!("Mobs after `{}`: Paper vs Plank", scenario.name),
+        &format!("Mobs after `{title}`: Paper vs Plank"),
         ("paper", "plank"),
         names.len() + dist_names.len() + heat_names.len(),
     );
@@ -1514,6 +1642,14 @@ pub fn compare_mobs(
     };
     for name in names {
         let (a, b) = (values(paper, name), values(plank, name));
+        if name.starts_with("report.") {
+            report.notes.push(format!(
+                "{name} (reported, not judged): Paper {}; Plank {}",
+                summary(&a),
+                summary(&b)
+            ));
+            continue;
+        }
         if name == "perf.tps" {
             let ((ma, sa), (mb, sb)) = (mean_sd(&a), mean_sd(&b));
             let pooled_sd = f64::midpoint(sa * sa, sb * sb).sqrt();
@@ -1530,6 +1666,27 @@ pub fn compare_mobs(
                     format!("{ma:.2}"),
                     format!("{mb:.2}"),
                     format!("ticks per second, allowed gap {allowed:.2}"),
+                ));
+            }
+            continue;
+        }
+        let conditional = a.len() < paper.len() || b.len() < plank.len();
+        if conditional && (a.len() < MIN_DEFINED_RUNS || b.len() < MIN_DEFINED_RUNS) {
+            let p = fisher_exact(a.len(), paper.len(), b.len(), plank.len());
+            let differs = p < PRESENCE_ALPHA;
+            report.notes.push(format!(
+                "{name}: defined in {}/{} Paper runs and {}/{} Plank runs, too few to compare                  values; presence p {p:.3}{}",
+                a.len(),
+                paper.len(),
+                b.len(),
+                plank.len(),
+                if differs { " (DIFFERENT)" } else { "" }
+            ));
+            if differs {
+                means.push(example(
+                    format!("{}/{} runs", a.len(), paper.len()),
+                    format!("{}/{} runs", b.len(), plank.len()),
+                    format!("{name} defined in a different share of runs (presence p {p:.4})"),
                 ));
             }
             continue;
@@ -1637,7 +1794,7 @@ pub fn compare_mobs(
     report.notes.push(format!(
         "{runs} runs per server of {} s; floors: count {}, displacement {}, travel {}, time {}, \
          share {}, ks {}, heat tv {}, tps {}, damage {}",
-        scenario.seconds,
+        seconds,
         t.count_floor,
         t.disp_floor,
         t.travel_floor,
@@ -1836,6 +1993,52 @@ ks_floor 0.2
     }
 
     #[test]
+    fn fisher_exact_matches_hand_computed_tables() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        // 0 of 10 against 7 of 10: 2 C(10,7) / C(20,7) = 240 / 77520.
+        assert!(close(fisher_exact(0, 10, 7, 10), 240.0 / 77_520.0));
+        // 2 of 10 against 10 of 10: 2 C(10,2) / C(20,12) = 90 / 125970.
+        assert!(close(fisher_exact(2, 10, 10, 10), 90.0 / 125_970.0));
+        assert!(close(fisher_exact(0, 10, 1, 10), 1.0));
+        assert!(close(fisher_exact(2, 10, 0, 10), 0.473_684_2));
+        assert!(close(fisher_exact(0, 10, 0, 10), 1.0));
+    }
+
+    #[test]
+    fn conditional_metrics_with_few_runs_get_the_presence_test() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let (options, known) = (DiffOptions::default(), KnownDifferences::default());
+        // `share` is defined in `k` of the ten runs, always with the value 1.
+        let with = |k: usize| -> Vec<RunMetrics> {
+            (0..10)
+                .map(|i| RunMetrics {
+                    scalars: if i < k {
+                        BTreeMap::from([("slime.size_0.share".to_owned(), 1.0)])
+                    } else {
+                        BTreeMap::new()
+                    },
+                    ..RunMetrics::default()
+                })
+                .collect()
+        };
+        let judge = |paper: usize, plank: usize| {
+            let report = compare_mobs(&s, 10, (&with(paper), &with(plank)), &options, &known);
+            report
+                .categories
+                .iter()
+                .any(|c| c.category.token() == "mobs.mean")
+        };
+        // One slime in one run of ten against none: no evidence of a difference.
+        assert!(!judge(0, 1));
+        assert!(!judge(2, 0));
+        // Slimes in seven runs of ten against none: a difference.
+        assert!(judge(0, 7));
+        assert!(judge(10, 2));
+        // Enough runs on both sides: the values are compared (and agree).
+        assert!(!judge(4, 9));
+    }
+
+    #[test]
     fn comparison_passes_equal_runs_and_flags_shifted_ones() {
         let s = MobScenario::parse(SCENARIO, "x").unwrap();
         let (options, known) = (DiffOptions::default(), KnownDifferences::default());
@@ -1846,5 +2049,84 @@ ks_floor 0.2
         assert!(tokens.contains(&"mobs.mean"), "{tokens:?}");
         assert!(tokens.contains(&"mobs.distribution"), "{tokens:?}");
         assert!(tokens.contains(&"mobs.tps"), "{tokens:?}");
+    }
+
+    fn shard_dir(tag: &str, server: &str, runs: &[RunMetrics], s: &MobScenario) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wl-shard-test-{}-{tag}-{server}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, metrics) in runs.iter().enumerate() {
+            let shard = Shard {
+                header: Header {
+                    kind: "mobs".to_owned(),
+                    name: s.name.clone(),
+                    scenario: shard::fingerprint(s),
+                    seconds: s.seconds,
+                    view_distance: 6,
+                    build: "b".to_owned(),
+                    server: server.to_owned(),
+                    run: u32::try_from(i + 1).unwrap(),
+                    wall: 1.0,
+                    detail: String::new(),
+                    failures: Vec::new(),
+                },
+                metrics: metrics.clone(),
+            };
+            shard::write(&dir, &shard, false).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn merged_shards_judge_like_an_unsharded_run() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let (options, known) = (DiffOptions::default(), KnownDifferences::default());
+        for (tag, shift) in [("same", 0.0), ("far", 5.0)] {
+            let (paper, plank) = (runs(0.0, 6), runs(shift, 6));
+            let direct = compare_mobs(&s, 6, (&paper, &plank), &options, &known);
+            let dirs = [
+                shard_dir(tag, "paper", &paper, &s),
+                shard_dir(tag, "plank", &plank, &s),
+            ];
+            let out =
+                std::env::temp_dir().join(format!("wl-shard-out-{}-{tag}", std::process::id()));
+            let (report, raw) = merge_mobs(&s, &dirs, &out, &options, &known).unwrap();
+            let merged = &report.extra[0].diff;
+            assert_eq!(merged.notes, direct.notes);
+            assert_eq!(merged.verdict().token(), direct.verdict().token());
+            assert_eq!(report.has_failures(), shift > 0.0);
+            assert_eq!(
+                std::fs::read_to_string(out.join("metrics.txt")).unwrap(),
+                raw
+            );
+            for d in dirs.iter().chain([&out]) {
+                std::fs::remove_dir_all(d).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn merge_refuses_another_scenario() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        let other = MobScenario::parse(&SCENARIO.replace("runs 3", "runs 4"), "x").unwrap();
+        let dirs = [
+            shard_dir("other-a", "paper", &runs(0.0, 2), &s),
+            shard_dir("other-b", "plank", &runs(0.0, 2), &s),
+        ];
+        let out = std::env::temp_dir().join(format!("wl-shard-out-{}-other", std::process::id()));
+        let err = merge_mobs(
+            &other,
+            &dirs,
+            &out,
+            &DiffOptions::default(),
+            &KnownDifferences::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not of the given"), "{err}");
+        for d in dirs.iter().chain([&out]) {
+            std::fs::remove_dir_all(d).ok();
+        }
     }
 }

@@ -82,11 +82,54 @@ planned.
 | `PlayerEggThrowEvent` | `player.egg_throw` | no | `HatchChange { hatching, count, entity_type }` | none | Wired | CC, the egg hit (`entity/projectile/throwable.rs`) |
 | `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Wired | MB, `remove_entity` for mobs |
 
+## M11b WPS: witch, pig and sheep
+
+| Paper event | Hook id | Cancel | Modify | Post-event | Status | Owner, point |
+|---|---|---|---|---|---|---|
+| `EntityChangeBlockEvent` (sheep grazing) | `entity.change_block` | yes; asked even with `mob_griefing` off, starting cancelled (`EntityChangeBlock::cancelled`) | `bool`: whether the block changes | none | Wired | WPS, `EatBlockGoal::tick` (`entity/ai/goal/eat_block.rs`); the sheep eats either way |
+| `PlayerShearEntityEvent` (sheep) | `player.shear_entity` | yes: the interaction passes, nothing sheared, shears undamaged | none (custom drops are a gap) | none | Wired | WPS, `kinds/sheep.rs` `interact`, after the drops are rolled |
+| `SheepDyeWoolEvent` | `entity.sheep_dye_wool` | yes: passes (the dye sound already played), the dye is kept | dye id | none | Wired | WPS, `kinds/sheep.rs` `dye` |
+| `SheepRegrowWoolEvent` | `entity.sheep_regrow_wool` | yes: `ate` does nothing (no regrowth, no lamb growth) | none | none | Wired | WPS, `kinds/sheep.rs` `ate` |
+| `WitchReadyPotionEvent` | `entity.witch_ready_potion` | yes: an empty hand is "drunk" for 0 ticks (sound and slowdown kept) | none (another potion is a gap) | none | Wired | WPS, `kinds/witch.rs` `start_drinking` |
+| `WitchConsumePotionEvent` | `entity.witch_consume_potion` | yes: no effect (the potion is gone) | none | none | Wired | WPS, `kinds/witch.rs` `finish_drinking` |
+| `WitchThrowPotionEvent` | `entity.witch_throw_potion` | yes: no potion, no throw sound | none | none | Wired | WPS, `kinds/witch.rs` `perform_ranged_attack`, before `projectile.launch` |
+
 Planned with their points written down (the hook lands with the next package that touches the
 mechanic): `entity.move` (the end of `aiStep`, LT's travel call; only with subscribers),
 `entity.potion_effect` (husk hunger at the `living/effects` add), `entity.knockback`
 (`living/knockback.rs`), `entity.resurrect` (mob totems, `check_totem`),
 `entity.regain_health`, `entity.air_change`.
+
+## M11b: spawning and the new species
+
+The spawn hooks of [ADR 0024](adr/0024-natural-spawning-and-despawning.md) and those of the
+fifteen M11b species. Each call site was checked against the code at the M11b close. Cancels
+roll back what Paper rolls back; draws already made stay made. Spawn reasons stay distinct:
+`Natural`, `ChunkGen`, `Spawner`, `TrialSpawner`, `SpawnerEgg`, `DispenseEgg`, `Mount`,
+`SlimeSplit`, `Explosion`, `Bucket`.
+
+| Paper event | Hook id | Cancel | Modify | Post-event | Status | Owner, point |
+|---|---|---|---|---|---|---|
+| `PreCreatureSpawnEvent` | `entity.pre_spawn` | yes, as `PreSpawnDecision`: cancel skips the candidate (the pack goes on), abort ends the position; both charge the owners' backoff | none | none | Wired | NP, `entity/mob/natural.rs` `spawn_category_for_position`, after the pack's entry is drawn and before any check or construction; SP, `block_entity/spawner.rs` `run_batch` (cancel skips the member and resets the delay, abort ends the batch) |
+| `CreatureSpawnEvent`, `SpawnerSpawnEvent`, `TrialSpawnerSpawnEvent` | `entity.spawn` | yes: the entity and its passengers are discarded | none | `EntitySpawned` | Wired | the M11a point (`entity/mob/spawn.rs` `add_mob`), now reached with reasons `Natural`, `ChunkGen` (`game/spawning/chunk_gen.rs`), `Spawner`, `TrialSpawner`, `SpawnerEgg`, `DispenseEgg`, `Mount` (jockeys), `SlimeSplit` and `Bucket` |
+| `EntityRemoveEvent` (cause `DESPAWN`) | (no hook) | n/a | n/a | `EntityRemoved` | Wired | DS, `entity/mob/despawn.rs` `check_despawn` through `remove_mob`; not cancellable, as in Paper |
+| `EntityTeleportEvent` | `entity.teleport` | yes: the teleport fails | the destination (not validated again) | none | Wired | ES, `kinds/enderman.rs` `teleport_to` |
+| `EntityChangeBlockEvent` (enderman) | `entity.change_block` | yes; starts cancelled with `mob_griefing` off | `bool`: whether the block changes | none | Wired | ES, `kinds/enderman.rs` `change_block` (pick-up and placement); the sheep's point is above |
+| `EndermanEscapeEvent` | `entity.enderman_escape` | yes: the enderman stays | none | none | Wired | ES, `kinds/enderman.rs` `try_escape` (reasons runaway, indirect, critical hit, stare, drown) |
+| `EndermanAttackPlayerEvent` | `entity.enderman_attack_player` | yes: refuses; starts cancelled when the player does not stare | `bool`: whether the player angers it | none | Wired | ES, `kinds/enderman.rs` `is_being_stared_by` |
+| `SlimeSplitEvent` | `entity.slime_split` | yes (or a count of 0 or less): no children | the number of children | none | Wired | ES, `kinds/slime.rs` `split_on_remove`; the children's adds then ask `entity.spawn` with `SlimeSplit` |
+| `SlimeTargetLivingEntityEvent`, `SlimeSwimEvent`, `SlimeWanderEvent`, `SlimeChangeDirectionEvent` | `entity.slime_pathfind` | yes: the goal stops (a new direction keeps the old one) | the new direction's yaw | none | Wired | ES, `kinds/slime.rs` (the goals' `ask` and `ask_value`) |
+| `ExplosionPrimeEvent` (creeper) | `entity.explosion_prime` | yes: the fuse restarts and the creeper is no longer ignited | the radius and the fire flag | none | Wired | CS, `kinds/creeper.rs` `explode` |
+| `CreeperIgniteEvent` | `entity.creeper_ignite` | yes: the flag stays | `bool`: the value to set | none | Wired | CS, `kinds/creeper.rs` `ignite` |
+| `BatToggleSleepEvent` | `entity.bat_toggle_sleep` | yes: the bat stays as it is (no wake-up sound) | none | none | Wired | BJ, `kinds/bat.rs` `toggle_allowed` |
+| `PlayerBucketEntityEvent` | `player.bucket_entity` | yes: fish and bucket kept, the hand and the fish are resent | none (the bucket item cannot be replaced) | none | Wired | FI, `kinds/fish.rs` `bucket_pickup` |
+| `PufferFishStateChangeEvent` | `entity.puffer_fish_state_change` | yes: the state stays, the inflate counter or deflate timer is held for the tick | none | none | Wired | FI, `kinds/pufferfish.rs` `change_state` |
+
+The witch, shear and sheep rows (`entity.witch_ready_potion`, `entity.witch_consume_potion`,
+`entity.witch_throw_potion`, `player.shear_entity`, `entity.sheep_dye_wool`,
+`entity.sheep_regrow_wool`) are in [M11b WPS](#m11b-wps-witch-pig-and-sheep) above.
+Not wired: `CreeperPowerEvent` (lightning is M11c), Paper's `EntityDismountEvent` (the mount
+seam has no events) and the spawner and trial spawner events that are not spawns.
 
 ## Planned
 

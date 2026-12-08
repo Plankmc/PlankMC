@@ -118,8 +118,17 @@ impl LiveFeatures {
         let placed = {
             let view = world.as_dyn();
             let fallback = |x: i32, y: i32, z: i32| noise_biome(view, x, y, z);
+            // The live level's own facts (one source with the generation regions').
+            let environment = view.context_ref().environment;
+            let facts = plank_ports::GenerationFacts {
+                difficulty: environment.difficulty,
+                day_time: environment.day_time,
+                game_time: view.game_time(),
+                moon_brightness: environment.moon_brightness,
+            };
             let mut level =
                 FeatureLevel::new(&mut chunks, origin.chunk(), 0, heights.sea_level, &fallback)
+                    .with_facts(facts)
                     .live(&mut writes, zoom_seed, region_random.clone());
             let mut context = FeatureContext {
                 level: &mut level,

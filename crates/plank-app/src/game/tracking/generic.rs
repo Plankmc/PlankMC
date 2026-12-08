@@ -41,7 +41,9 @@
 )]
 use super::*;
 use plank_game::attribute::map::AttributeMap;
-use plank_protocol::packets::play::{PositionMoveRotation, ProjectilePower, TeleportEntity};
+use plank_protocol::packets::play::{
+    PositionMoveRotation, ProjectilePower, SetPassengers, TeleportEntity,
+};
 
 // =============================================================================================
 // Non-player entities (M7 D26)
@@ -129,6 +131,13 @@ pub(in crate::game) struct Pairing {
     /// the last one sent, and an update sends `rotate_head` when its packed value moved by at
     /// least one step. `None` for entities without a head (0 in `add_entity`).
     pub head_yaw: Option<f32>,
+    /// M11b (design D11): the vehicle the entity rides: its updates send only the rotation
+    /// (`ServerEntity.sendChanges`' passenger branch), and the first move after riding is a
+    /// position sync (`wasRiding`).
+    pub vehicle: Option<i32>,
+    /// M11b (design D11): the entity's passengers: a change sends `set_passengers` to the
+    /// viewers at the start of the next tracker pass.
+    pub passengers: Vec<i32>,
 }
 
 impl Pairing {
@@ -196,6 +205,10 @@ fn interval_due(tick: u32, period: Option<u32>) -> bool {
 
 /// `ServerEntity` and `seenBy` of a non-player entity, with Paper patch 0031.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "ServerEntity's independent flags"
+)]
 pub(in crate::game) struct EntityTracker {
     /// The entity's level: only its players can see it.
     pub(super) level: LevelId,
@@ -220,6 +233,11 @@ pub(in crate::game) struct EntityTracker {
     pub(super) kind_values: Option<Vec<EntityDataItem>>,
     /// M11a: `lastSentYHeadRot` ([`Pairing::head_yaw`]).
     pub(super) last_head_yaw: i8,
+    /// M11b: `lastPassengers` (empty at first, so a vehicle's first pass sends its passengers
+    /// again).
+    pub(super) last_passengers: Vec<i32>,
+    /// M11b: `wasRiding`.
+    pub(super) was_riding: bool,
 }
 
 /// `getOwner` of a projectile for its `add_entity` data: the entity id of the player with
@@ -288,6 +306,8 @@ impl EntityTracker {
             loaded_dirty: view.pairing.dirty_on_add,
             kind_values: None,
             last_head_yaw: view.pairing.head_yaw.map_or(0, pack_degrees),
+            last_passengers: Vec::new(),
+            was_riding: false,
         }
     }
 
@@ -435,6 +455,20 @@ impl EntityTracker {
     ) -> bool {
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut updated = false;
+        // M11b: `set_passengers` when the passengers changed.
+        if view.pairing.passengers != self.last_passengers {
+            outgoing.extend(encode(&SetPassengers {
+                vehicle: VarInt(view.id),
+                passengers: view
+                    .pairing
+                    .passengers
+                    .iter()
+                    .copied()
+                    .map(VarInt)
+                    .collect(),
+            }));
+            self.last_passengers.clone_from(&view.pairing.passengers);
+        }
         if extras.sync_position {
             self.tick_count = next_interval(self.tick_count, extras.update_interval);
         }
@@ -463,6 +497,28 @@ impl EntityTracker {
                 >= TOLERANCE_LEVEL_ROTATION
                 || (i32::from(pitch) - i32::from(self.last_pitch)).abs()
                     >= TOLERANCE_LEVEL_ROTATION;
+            if view.pairing.vehicle.is_some() {
+                // M11b: the passenger branch: the rotation only, the base follows the rider.
+                if should_send_rotation {
+                    outgoing.extend(encode(&MoveEntityRot {
+                        entity_id: VarInt(view.id),
+                        on_ground: view.on_ground,
+                        yaw,
+                        pitch,
+                    }));
+                    self.last_yaw = yaw;
+                    self.last_pitch = pitch;
+                }
+                self.base = view.pos;
+                if data_dirty {
+                    self.dirty_data_packets(view, extras, kind_dirty.as_deref(), &mut outgoing);
+                }
+                self.was_riding = true;
+                self.finish_update(view, extras, &mut outgoing);
+                self.tick_count = self.tick_count.wrapping_add(1);
+                self.send_velocity_and_flush(view, extras, outgoing, players);
+                return true;
+            }
             self.teleport_delay += 1;
             let path = PositionPath::Linear(view.pos);
             let d = Vec3::new(
@@ -484,6 +540,7 @@ impl EntityTracker {
             let packet: Option<(Option<Bytes>, bool, bool)> = if extras.requires_precise_position
                 || view.pairing.precise_position
                 || self.force_resync
+                || self.was_riding
                 || self.teleport_delay > FORCED_TELEPORT_PERIOD
                 || self.was_on_ground != view.on_ground
             {
@@ -578,27 +635,49 @@ impl EntityTracker {
             if data_dirty {
                 self.dirty_data_packets(view, extras, kind_dirty.as_deref(), &mut outgoing);
             }
-            // M11a: its living part, the attributes to sync.
-            outgoing.extend(extras.dirty_attributes.iter().cloned());
-            // M11a: `rotate_head` when the packed head yaw moved.
-            if let Some(head_yaw) = view.pairing.head_yaw {
-                let packed = pack_degrees(head_yaw);
-                if (i32::from(packed) - i32::from(self.last_head_yaw)).abs()
-                    >= TOLERANCE_LEVEL_ROTATION
-                {
-                    outgoing.extend(encode(&RotateHead {
-                        entity_id: VarInt(view.id),
-                        head_yaw: packed,
-                    }));
-                    self.last_head_yaw = packed;
-                }
-            }
-            self.force_resync = false;
+            self.was_riding = false;
+            self.finish_update(view, extras, &mut outgoing);
             updated = true;
         }
         self.tick_count = self.tick_count.wrapping_add(1);
-        // `hurtMarked`: the current motion, after the update (`sendToTrackingPlayersAndSelf`;
-        // a non-player entity has no self).
+        self.send_velocity_and_flush(view, extras, outgoing, players);
+        updated
+    }
+
+    /// The common tail of an update that ran: the attributes to sync (M11a), `rotate_head`
+    /// when the packed head yaw moved (M11a), and the forced resync done.
+    fn finish_update(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        outgoing: &mut Vec<Bytes>,
+    ) {
+        // M11a: its living part, the attributes to sync.
+        outgoing.extend(extras.dirty_attributes.iter().cloned());
+        // M11a: `rotate_head` when the packed head yaw moved.
+        if let Some(head_yaw) = view.pairing.head_yaw {
+            let packed = pack_degrees(head_yaw);
+            if (i32::from(packed) - i32::from(self.last_head_yaw)).abs() >= TOLERANCE_LEVEL_ROTATION
+            {
+                outgoing.extend(encode(&RotateHead {
+                    entity_id: VarInt(view.id),
+                    head_yaw: packed,
+                }));
+                self.last_head_yaw = packed;
+            }
+        }
+        self.force_resync = false;
+    }
+
+    /// `hurtMarked`: the current motion, after the update (`sendToTrackingPlayersAndSelf`; a
+    /// non-player entity has no self); then everything goes to the viewers.
+    fn send_velocity_and_flush(
+        &self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        mut outgoing: Vec<Bytes>,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
         if extras.sync_velocity {
             outgoing.extend(encode(&SetEntityMotion {
                 entity_id: VarInt(view.id),
@@ -610,7 +689,6 @@ impl EntityTracker {
                 send_to(players, *viewer, packet);
             }
         }
-        updated
     }
 }
 

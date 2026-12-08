@@ -438,6 +438,13 @@ impl MemoryWorld {
         }
     }
 
+    /// Installs the saved structure metadata of the chunk containing `pos` (test setup).
+    pub fn put_structures(&mut self, pos: BlockPos, structures: plank_nbt::Compound) {
+        if let Some(chunk) = self.chunk_mut(pos) {
+            chunk.set_structures(structures);
+        }
+    }
+
     /// Positions queued for clients, in order (duplicates kept).
     pub fn changed(&self) -> &[BlockPos] {
         &self.changed
@@ -587,6 +594,8 @@ impl PlayerPort for MemoryPlayers {
             motion: player.motion,
             yaw: player.yaw,
             pitch: player.pitch,
+            health: player.state.health,
+            effects: player.state.effects.active.keys().copied().collect(),
         })
     }
 

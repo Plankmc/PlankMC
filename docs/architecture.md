@@ -513,6 +513,48 @@ opaque stored compound until its kind lands.
                                         └─ ai_inbox, mob_tick.pending ◀── other rules, set_block
 ```
 
+
+### Natural spawning and despawning
+
+Since M11b ([ADR 0024](adr/0024-natural-spawning-and-despawning.md)) mobs spawn and despawn
+like Paper's, and fifteen more kinds are simulated (creeper, spider, cave spider, enderman,
+slime, witch, pig, sheep, squid, glow squid, cod, salmon, pufferfish, tropical fish, bat).
+
+- **Application scheduling, domain rules.** `plank-app::game::spawning` holds the per-level
+  `SpawnScheduler` (called in chunk phase 5, after the spawning-chunk collection and before
+  random block ticks), the `NearbyPlayers` index (a sorted player list per chunk of the 17 by 17
+  square around each non-spectator player, with per-player category counts and backoff, so a
+  chunk's allowance is the minimum remaining capacity of its owners) and the chunk-generation
+  creature pass. `plank-game::entity::mob::natural` holds `SpawnState` (one entity-store pass
+  per cycle), `spawn_category_for_chunk` and the exact three-pack loop, and the spawn lists
+  with their structure overrides. The domain sees players only through `NearbyPlayerAccess`.
+- **Placement** (`entity::mob::placement`) is one service for natural spawning, the generation
+  pass, spawners and reinforcements; every call passes the spawn reason and an explicit level
+  random. Biome spawn lists, spawn costs and structure overrides come from
+  `entity::mob::spawn_data`, decoded from the generated registries;
+  `plank_world::structure_bounds` answers "inside a structure?" from the saved starts.
+- **Despawn** (`entity::mob::despawn`) is Paper's `checkDespawn` at the mob tick's position:
+  peaceful removal, persistence, the nearest affecting player, the hard and soft ranges of
+  `WorldContext::despawn_ranges`, and the random soft removal after 600 idle ticks.
+- **Chunks.** Each spawning chunk stores `InhabitedTime` (`Chunk::increment_inhabited_time`);
+  a newly generated chunk gets the creature pass on first light with the generation random
+  and the region random. World generation reads one `GenerationFacts` value (difficulty,
+  clock, game time, moon brightness) that the application publishes each tick.
+- **Spawners.** `block_entity::{spawner, trial_spawner}` are block-entity state machines
+  ticked by `be_tickers`; both add mobs through the ordinary construct, finalize and add path
+  with their own spawn reasons. Spawn eggs configure them.
+- **Mounts.** `entity::mount` is a mob-on-mob relation only (chicken and spider jockeys):
+  vehicle and passenger ids on `EntityBase`, positioning, recursive save and load, atomic
+  add and remove. Vehicles for players and steering belong to M11d.
+
+```
+ level tick ─▶ chunk phase 5 ─▶ SpawnScheduler::tick
+                                 ├─ spawning chunks (entity-ticking, near a player) ─▶ +InhabitedTime
+                                 ├─ NearbyPlayers::rebuild ─▶ SpawnState::build (one store pass)
+                                 └─ per chunk, per category: allowance > 0 ─▶ spawn_category_for_chunk
+                                       3 packs ─▶ pre_spawn hook ─▶ placement ─▶ finalize ─▶ spawn hook ─▶ add
+ 6b entity phase ─▶ mob: check_despawn ─▶ (detached AI tick as above)
+```
 ## Storage threads
 
 The game thread never touches the disk while ticking ([ADR 0008](adr/0008-storage-and-io-threads.md)):
@@ -522,7 +564,9 @@ The game thread never touches the disk while ticking ([ADR 0008](adr/0008-storag
   and returns the `WorldInfo` the game starts from. A world created by this start then runs the spawn
   search; with `plank-pregen-radius` above 0 (off by default, as vanilla prepares no spawn
   chunks) it is also pregenerated (`plank_app::pregen`) on generator threads, before the
-  network binds. Both run
+  network binds, as FULL chunks with their creature pass run (R25; only a runtime chunk saved
+  before its pass could run is stored at `light`, as vanilla does,
+  [ADR 0009](adr/0009-persistence-safety.md)). Both run
   on a dedicated thread with an 8 MiB stack.
 - **Chunk workers** (`Plank Chunk IO #i`, `clamp(cpus/2, 1, 4)` threads). A chunk is routed by
   its region, so each worker exclusively owns its region files. Workers coalesce saves per

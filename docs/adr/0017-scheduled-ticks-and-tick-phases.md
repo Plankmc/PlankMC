@@ -87,7 +87,9 @@ contradicted the design, the decision below carries the amended rule.
   exactly in the entity-ticking set. M3 already loads the square Chebyshev ≤ view distance + 2,
   Paper's FULL area, so the 5×5 test never cuts a corner and the load area did not change.
 - The entity-ticking chunks are an ordered list in Paper's order (appended, removed by moving
-  the last entry into the hole, the chunks that join in one update added in packed-key order);
+  the last entry into the hole, the chunks that join in one update added nearest to a player's
+  chunk first, by squared Euclidean distance as Paper's player chunk loader queues them, ties in
+  packed-key order; amended in M11b, where natural spawning walks this list);
   block ticking is a set. Both are recomputed in step 5b when a player joins, leaves or changes
   chunk, the tick distance changes, or a holder becomes Ready, is lit or unloads.
 - Transitions: a chunk's two tick containers register with the runners when it becomes Ready;

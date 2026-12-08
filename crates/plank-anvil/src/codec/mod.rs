@@ -50,8 +50,14 @@ use plank_world::Chunk;
 
 use crate::error::EncodeError;
 
-/// The `Status` of a FULL chunk, the only status Plank writes (R25).
+/// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
+/// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
+/// only other status Plank writes, for a chunk generated at runtime and saved before its
+/// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).
+const LIGHT_STATUS: &str = "minecraft:light";
+/// The `Status` of a chunk whose creature pass ran but that is not FULL yet.
+const SPAWN_STATUS: &str = "minecraft:spawn";
 
 /// Root keys the codec owns (R18): it reads them into the domain chunk and writes them from
 /// it. Every other root key is carried verbatim.

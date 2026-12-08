@@ -22,6 +22,8 @@ mod debug_level;
 mod dimension;
 /// The end's dragon fight without the dragon (M12, D3).
 mod end;
+/// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
+mod generation_spawn;
 /// The nether and the end beside the overworld (M12).
 mod levels;
 /// Movement validation through the game loop (M4 W1-B).
@@ -889,6 +891,25 @@ fn shutdown_saves_players_then_chunks_then_the_level_then_stops_storage() {
     assert!(storage.player(uuid_of("Notch")).is_none());
     assert!(storage.player(uuid_of("Alex")).is_some());
     assert!(storage.level().is_some());
+}
+
+/// The players' facts the mobs read follow `isAlive`: a dead player is no longer alive there
+/// (no target, pusher or despawn anchor).
+#[test]
+fn a_dead_player_is_not_alive_in_the_level_facts() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let alive = |state: &mut ServerState| -> Vec<bool> {
+        state
+            .level_inputs()
+            .players
+            .iter()
+            .map(|p| p.alive)
+            .collect()
+    };
+    assert_eq!(alive(&mut state), vec![true]);
+    state.players.get_mut(&1).unwrap().living_mut().health = 0.0;
+    assert_eq!(alive(&mut state), vec![false]);
 }
 
 mod chat;

@@ -316,6 +316,9 @@ pub struct Chunk {
     /// the server has not moved into the chunk's entity slot yet. They are not part of the
     /// terrain record: a full chunk's entities live in its entity chunk.
     generated_entities: Arc<Vec<plank_nbt::Compound>>,
+    /// The chunk was generated but its generation creature pass (vanilla's `SPAWN` status)
+    /// has not run yet: it is stored at `light`, as vanilla does, until it has.
+    creature_pass_pending: bool,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
     /// The debug world's fixed view of the blocks, when the level is one ([`Chunk::set_debug_blocks`]).
@@ -359,6 +362,7 @@ impl Chunk {
             inhabited_time: 0,
             carried: CarriedData::default(),
             generated_entities: Arc::default(),
+            creature_pass_pending: false,
             unsaved: true,
             debug_blocks: None,
         }
@@ -407,6 +411,7 @@ impl Chunk {
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
             generated_entities: Arc::default(),
+            creature_pass_pending: false,
             unsaved: false,
             debug_blocks: None,
         };
@@ -843,9 +848,15 @@ impl Chunk {
         self
     }
 
-    /// `InhabitedTime`, in ticks (kept as loaded; Plank does not advance it yet).
+    /// `InhabitedTime`, in ticks.
     pub fn inhabited_time(&self) -> i64 {
         self.inhabited_time
+    }
+
+    /// Advances `InhabitedTime` by one tick without wrapping.
+    pub fn increment_inhabited_time(&mut self) {
+        self.inhabited_time = self.inhabited_time.saturating_add(1);
+        self.unsaved = true;
     }
 
     /// NBT kept verbatim for the next save.
@@ -875,6 +886,22 @@ impl Chunk {
     /// Replaces the entities generated with the chunk (what the generator spawned into it).
     pub fn set_generated_entities(&mut self, entities: Vec<plank_nbt::Compound>) {
         self.generated_entities = Arc::new(entities);
+    }
+
+    /// Whether the chunk still owes its generation creature pass (vanilla's `SPAWN` status):
+    /// set when it is generated or loaded from a chunk stored before `SPAWN`, cleared when the
+    /// server runs the pass. Storage writes such a chunk at the `light` status, as vanilla and
+    /// Paper do, so whichever server loads it next runs the pass (R25's exception).
+    pub fn creature_pass_pending(&self) -> bool {
+        self.creature_pass_pending
+    }
+
+    /// Sets [`Chunk::creature_pass_pending`]; a change is a change of the stored status.
+    pub fn set_creature_pass_pending(&mut self, pending: bool) {
+        if self.creature_pass_pending != pending {
+            self.creature_pass_pending = pending;
+            self.unsaved = true;
+        }
     }
 
     /// Takes the entities generated with the chunk, leaving none: the server moves them into
@@ -920,6 +947,17 @@ mod tests {
         assert!(!chunk.is_unsaved());
         // A clone taken before keeps its own list.
         assert_eq!(copy.generated_entities(), [villager]);
+    }
+
+    #[test]
+    fn m11b_seam_inhabited_time_increment_saturates() {
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        assert_eq!(chunk.inhabited_time(), 0);
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), 1);
+        chunk.inhabited_time = i64::MAX;
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
     }
 
     /// Classic flat terrain (bedrock, 2 dirt, grass block) built block by block, then primed
@@ -1630,6 +1668,24 @@ mod tests {
             carried: chunk.carried().clone(),
             post_processing: chunk.post_processing().clone(),
         }
+    }
+
+    /// M11b D8: one spawning tick adds one tick of `InhabitedTime`, marks the chunk unsaved
+    /// and saturates instead of wrapping.
+    #[test]
+    fn m11b_inhabited_time_increments_once_and_saturates() {
+        let mut parts = parts_of(&classic_flat());
+        parts.inhabited_time = i64::MAX - 1;
+        let mut chunk = Chunk::from_parts(parts).unwrap();
+        assert!(!chunk.is_unsaved());
+        chunk.increment_inhabited_time();
+        assert!(chunk.is_unsaved());
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
+        chunk.increment_inhabited_time();
+        assert_eq!(chunk.inhabited_time(), i64::MAX);
+        let mut fresh = Chunk::from_parts(parts_of(&classic_flat())).unwrap();
+        fresh.increment_inhabited_time();
+        assert_eq!(fresh.inhabited_time(), 1);
     }
 
     #[test]

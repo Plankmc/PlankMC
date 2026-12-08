@@ -19,6 +19,7 @@
 //!   (never tick counts: Paper's clock is the loop counter, X0 finding 1), read from saved data.
 //! * [`seeded_lockstep`]: a cow and a zombie on a Paper that has the seeded-random plugin
 //!   (spike X1), frozen and stepped, against plank-game's in-memory replay with the same seeds.
+//! * [`fish_summons`] (M11b FI): the four fish with NBT in a closed pool.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -63,16 +64,16 @@ use plank_testkit::tick_cases::{
 };
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
-const ALPHA: &str = "Alpha";
+pub(crate) const ALPHA: &str = "Alpha";
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-fn setup() -> TickSetup {
+pub(crate) fn setup() -> TickSetup {
     TickSetup::default().with_operators(&[ALPHA])
 }
 
@@ -82,30 +83,30 @@ fn setup() -> TickSetup {
 
 /// How a record's packets are rendered.
 #[derive(Clone, Copy)]
-struct Style {
-    entities: EntityRender,
+pub(crate) struct Style {
+    pub(crate) entities: EntityRender,
     /// Hide movement, head turns and ambient sounds (what a mob's own wandering decides).
-    quiet: bool,
+    pub(crate) quiet: bool,
     /// Show data values (metadata, attribute bases and modifiers); off for bare summons whose
     /// `finalizeSpawn` draws random values.
-    values: bool,
+    pub(crate) values: bool,
 }
 
 impl Style {
     /// Everything, motion included.
-    const FULL: Self = Self {
+    pub(crate) const FULL: Self = Self {
         entities: EntityRender::PROJECTILES,
         quiet: false,
         values: true,
     };
     /// Everything deterministic: no motion values, no wandering.
-    const QUIET: Self = Self {
+    pub(crate) const QUIET: Self = Self {
         entities: EntityRender::PROJECTILES_NO_MOTION,
         quiet: true,
         values: true,
     };
     /// Packet kinds only.
-    const SHAPE: Self = Self {
+    pub(crate) const SHAPE: Self = Self {
         entities: EntityRender {
             entities: true,
             motion: false,
@@ -117,11 +118,11 @@ impl Style {
     };
 }
 
-fn decode<T: Decode>(body: &[u8]) -> Option<T> {
+pub(crate) fn decode<T: Decode>(body: &[u8]) -> Option<T> {
     decode_exact::<T>(body).ok()
 }
 
-fn attribute_name(id: i32) -> String {
+pub(crate) fn attribute_name(id: i32) -> String {
     u32::try_from(id)
         .ok()
         .and_then(|id| plank_items::registry::entry_of("minecraft:attribute", id))
@@ -162,7 +163,7 @@ fn is_noise(name: &str) -> bool {
 }
 
 /// One packet as a line (`None`: not shown).
-fn packet_line(
+pub(crate) fn packet_line(
     packet: &plank_testkit::client::Captured,
     labels: &mut EntityLabels,
     style: Style,
@@ -268,32 +269,32 @@ fn packet_line(
 // The lab
 // =============================================================================================
 
-struct Lab<'a> {
-    s: TickScript<'a>,
+pub(crate) struct Lab<'a> {
+    pub(crate) s: TickScript<'a>,
     /// The lines the scenario produced (what both servers must agree on).
-    out: Vec<String>,
+    pub(crate) out: Vec<String>,
 }
 
 impl<'a> Lab<'a> {
-    fn new(s: TickScript<'a>) -> Self {
+    pub(crate) fn new(s: TickScript<'a>) -> Self {
         Self {
             s: s.with_entities(EntityRender::PROJECTILES),
             out: Vec::new(),
         }
     }
 
-    async fn cmd(&mut self, command: &str) -> Result<String> {
+    pub(crate) async fn cmd(&mut self, command: &str) -> Result<String> {
         self.s.command(command).await
     }
 
-    async fn cmds(&mut self, commands: &[&str]) -> Result<()> {
+    pub(crate) async fn cmds(&mut self, commands: &[&str]) -> Result<()> {
         for command in commands {
             self.cmd(command).await?;
         }
         Ok(())
     }
 
-    async fn summon(
+    pub(crate) async fn summon(
         &mut self,
         label: &str,
         entity: &str,
@@ -306,11 +307,11 @@ impl<'a> Lab<'a> {
             .with_context(|| format!("{label}: Alpha saw no spawn"))
     }
 
-    async fn steps(&mut self, label: &str, n: u32) -> Result<()> {
+    pub(crate) async fn steps(&mut self, label: &str, n: u32) -> Result<()> {
         self.s.steps(label, n).await
     }
 
-    fn entity_id(&self, label: &str) -> Result<i32> {
+    pub(crate) fn entity_id(&self, label: &str) -> Result<i32> {
         self.s
             .labels()
             .id_of(label)
@@ -318,7 +319,7 @@ impl<'a> Lab<'a> {
     }
 
     /// Alpha attacks `target`, recorded as an action.
-    async fn attack(&mut self, label: &str, target: &str) -> Result<()> {
+    pub(crate) async fn attack(&mut self, label: &str, target: &str) -> Result<()> {
         let id = self.entity_id(target)?;
         let marks = self.s.begin();
         let session = self.s.session(ALPHA)?;
@@ -333,7 +334,7 @@ impl<'a> Lab<'a> {
     }
 
     /// Alpha uses its main hand on `target`, recorded as an action.
-    async fn interact(&mut self, label: &str, target: &str) -> Result<()> {
+    pub(crate) async fn interact(&mut self, label: &str, target: &str) -> Result<()> {
         let id = self.entity_id(target)?;
         let marks = self.s.begin();
         self.s
@@ -350,7 +351,7 @@ impl<'a> Lab<'a> {
     }
 
     /// The lines of record `index` for Alpha in `style`.
-    fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
+    pub(crate) fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
         let record = &self.s.records()[index];
         let Some(step) = record.players.iter().find(|p| p.name == ALPHA) else {
             return Vec::new();
@@ -372,7 +373,7 @@ impl<'a> Lab<'a> {
 
     /// Writes records `from..` under `title`: each record's lines (after `map`, which may drop
     /// or rewrite them) under `[label]`; records with no lines but ticks are left out.
-    fn section(
+    pub(crate) fn section(
         &mut self,
         title: &str,
         from: usize,
@@ -398,7 +399,7 @@ impl<'a> Lab<'a> {
     /// Writes the lines of records `from..` as one sorted set under `title` (after `map`;
     /// ticks and bundle delimiters left out): for what a server may send in the spawn action or
     /// a tick later, in any order and any number of times.
-    fn window(
+    pub(crate) fn window(
         &mut self,
         title: &str,
         from: usize,
@@ -417,10 +418,11 @@ impl<'a> Lab<'a> {
     }
 }
 
-type Body = for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
+pub(crate) type Body =
+    for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
 /// Starts a server of `kind`, joins Alpha, runs `body` and returns its lines.
-fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<String> {
+pub(crate) fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<String> {
     let server =
         TickServer::start(kind, &setup()).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
     if let Some(started) = started {
@@ -441,7 +443,7 @@ fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<String> {
 }
 
 /// Runs `body` on Paper and, beside it, on Plank, and fails with every differing line.
-fn differential(test: &str, body: Body) {
+pub(crate) fn differential(test: &str, body: Body) {
     let (paper, plank) = side_by_side(
         |started| run(Kind::Paper, body, Some(&|| started.now())),
         || run(Kind::Plank, body, None),
@@ -469,7 +471,7 @@ fn differential(test: &str, body: Body) {
 }
 
 /// The lines that differ, by position, with the section they are in.
-fn diff(paper: &[String], plank: &[String]) -> Vec<String> {
+pub(crate) fn diff(paper: &[String], plank: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     let mut section = String::new();
     for i in 0..paper.len().max(plank.len()) {
@@ -496,7 +498,7 @@ fn diff(paper: &[String], plank: &[String]) -> Vec<String> {
 
 /// Every entity label but `victim` replaced by `<e>`; the victim becomes `E1` (labels are
 /// spawn order, which differs from scenario to scenario).
-fn norm_labels(l: &str, victim: &str) -> String {
+pub(crate) fn norm_labels(l: &str, victim: &str) -> String {
     let mut out = String::new();
     let mut rest = l;
     while let Some(i) = rest.find('E') {
@@ -524,7 +526,7 @@ fn norm_labels(l: &str, victim: &str) -> String {
 
 /// Alpha picking up drops (timing follows the drops' random motion) and Alpha's own
 /// bookkeeping packets.
-fn is_pickup(l: &str) -> bool {
+pub(crate) fn is_pickup(l: &str) -> bool {
     l.starts_with("take ")
         || l.starts_with("set_experience")
         || l.starts_with("entity_data @Alpha")
@@ -535,7 +537,7 @@ fn is_pickup(l: &str) -> bool {
 }
 
 /// Replaces the text between the first `from` and the next `to` with `<mask>`.
-fn mask(l: &str, from: &str, to: &str) -> String {
+pub(crate) fn mask(l: &str, from: &str, to: &str) -> String {
     match l.find(from) {
         Some(i) => {
             let start = i + from.len();
@@ -579,7 +581,7 @@ fn pinned(l: &str) -> Option<String> {
 }
 
 /// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
-async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
+pub(crate) async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
@@ -602,7 +604,7 @@ fn summons() {
 }
 
 /// Bare summons draw random parts (`finalizeSpawn`): keep the packet kinds.
-fn shape_only(l: &str) -> Option<String> {
+pub(crate) fn shape_only(l: &str) -> Option<String> {
     match l.split(' ').next().unwrap_or("") {
         "bundle" | "add_entity" | "~tick~" => Some(l.to_owned()),
         "entity_data" | "attributes" | "equipment" => {
@@ -654,6 +656,56 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("bare tick", 3).await?;
     lab.window("bare summons (shape only)", from_bare, Style::SHAPE, &|l| {
         shape_only(l)
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// M11b FI: fish
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn fish_summons() {
+    differential("fish_summons", |lab| Box::pin(fish_body(lab)));
+}
+
+/// The four fish summoned with NBT and no AI into a closed pool (no flow): their pairing data
+/// (`FROM_BUCKET`, the salmon's size, the puff state, the tropical variant, the scaled boxes'
+/// positions) and three quiet ticks in water (the air stays full, nothing flops). The
+/// attribute lines are left out (the summons' pinned timing of the attribute sync).
+async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "fill 1 -60 -3 15 -57 3 minecraft:glass",
+        "fill 2 -60 -2 14 -57 2 minecraft:water",
+    ])
+    .await?;
+    lab.steps("pool", 5).await?;
+    let from = lab.s.records().len();
+    let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b";
+    let cases: [(&str, &str, String); 5] = [
+        ("cod", "cod", format!("{nbt}}}")),
+        ("salmon large", "salmon", format!("{nbt},type:\"large\"}}")),
+        (
+            "pufferfish full",
+            "pufferfish",
+            format!("{nbt},PuffState:2}}"),
+        ),
+        (
+            "tropical betty",
+            "tropical_fish",
+            format!("{nbt},Variant:118293505}}"),
+        ),
+        ("cod from bucket", "cod", format!("{nbt},FromBucket:1b}}")),
+    ];
+    for (i, (label, kind, tag)) in cases.iter().enumerate() {
+        let x = 3.5 + 2.5 * i as f64;
+        lab.summon(label, kind, [x, -59.0, 0.5], tag).await?;
+    }
+    lab.steps("fish ticks", 3).await?;
+    lab.window("fish nbt summons (no AI)", from, Style::QUIET, &|l| {
+        (!l.starts_with("attributes ")).then(|| l.replace(", 16=false", ""))
     });
     Ok(())
 }

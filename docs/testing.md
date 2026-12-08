@@ -673,6 +673,70 @@ cargo nextest run -p plank-testkit --features docker --test docker --ignore-defa
     --run-ignored only -E 'test(/^paper_m11a\w*::/)'
 ```
 
+## Spawning (M11b)
+
+M11b ([ADR 0024](adr/0024-natural-spawning-and-despawning.md)) keeps M11a's layers and adds the
+player-dependent ones. Natural spawning, caps, despawn and chunk ticking depend on real
+players, so none of them is accepted from a player-less unit test alone: every rule has an
+in-process case with a real bot player.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Spawn oracle digests (no Docker) | `plank-game` `entity::ai::testdata/spawn.digest` | Below |
+| Chunk-generation golden (no Docker) | `plank-app` `game::spawning/testdata/chunkgen.txt` | Vanilla's creature pass per generation seed: the mobs as IEEE bits and both randoms' next longs |
+| Domain (no Docker) | `plank-game` (`entity::mob::{natural, placement, despawn, mount}`, `block_entity::{spawner, trial_spawner}`, `entity::mob::kinds`) | The pack loop on a `MemoryWorld` with a fake `NearbyPlayerAccess`, pre-spawn cancel and abort with backoff, unsupported picks consuming their draws, structure overrides on hand-built saved starts, despawn bands and persistence, both spawners' saved state and ticks, the mount seam, each species |
+| App (no Docker) | `plank-app` `game::{spawning, chunks, entities}` | `NearbyPlayers` buckets and allowances, the scaled-cap and 400-tick cadence arithmetic, `InhabitedTime` of spawning chunks only and its save round trip, the creature pass on a fixture world against the golden |
+| End to end (no Docker) | `spawning_e2e.rs` (in `tests/inprocess.rs`) | Below |
+| Differential (Docker) | `differential_spawning.rs` | Below |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` `spawning` | [Natural-spawn scenarios](#natural-spawn-scenarios) |
+
+### The spawn oracle digest
+
+The official 26.3 jar runs the single-position loop and the placement rules headless on
+fixture columns (plains at night on normal difficulty, a grass column, a water column, lava
+and solid floors, with one real player or none). As for M11a, the repository keeps one digest
+line per case: the key and the first 8 bytes of the SHA-256 of the canonical oracle line.
+`spawn.digest` holds 46 `C` lines (the pack loop) and 69 `R` lines (placement rules for every
+kind). A `C` line lists the candidates that passed the type checks, the mobs added (type,
+position and yaw bits) and the level random's next long, so positions, pack picks, budgets and
+caps are compared together. `m11b_natural_single_position_matches_the_spawn_oracle` replays the
+cases and matches 44 of 46; the two that pick a kind Plank does not simulate (a donkey and a
+zombie villager) are listed in the test as known differences. With `PLANK_M11_ORACLE_DIR` set a
+mismatch prints both lines; the ignored writers regenerate digests with
+`PLANK_M11_WRITE_DIGEST=1`.
+
+### `differential_spawning`
+
+Structural scenarios run the same script on a throwaway Paper and an in-process Plank and
+compare the normalised packets (the lab of `differential_mobs`): `new_kinds_summons` (the
+fifteen new kinds with and without NBT), `creeper_explosion`, `slime_split`,
+`sheep_shear_and_dye`, `spawner_spawns`, `trial_spawner_spawns`, `spawn_egg_on_spawner` and
+`despawn_ranges` (which mobs a hard range removes and which stay). Natural cases cannot be
+exact (the randoms are separate) and compare numbers: `natural_spawning_one_player` and
+`natural_spawning_two_players` count what a bot has around it per kind after N ticks and check
+the per-player cap, `soft_despawn_rate` compares the share of far mobs that vanish after 1300
+ticks, and `inhabited_time_follows_players` compares the chunk field. Five strict variants stay
+`#[ignore]` with the reason as a known difference (the creeper's block list with
+`mob_griefing` off, the sheep shear sound, the spawner's `SpawnPotentials` after placement and
+after an egg, a trial spawner's default-valued fields, and a named mob beyond 128 blocks); each
+is listed in [Mobs (M11b)](known-differences.md#mobs-m11b).
+
+### `spawning_e2e`
+
+Real bot players on an in-process Plank: per-player caps (two players far apart each get their
+own monsters under the cap), spectators get no spawns, despawn (the hard range, persistence, a
+name tag, animals, bats and the peaceful sweep), peaceful difficulty spawns no monsters,
+`InhabitedTime` of the chunks around a player advances while far chunks stay at zero and the
+value survives a restart (also with `spawn_mobs` off), a spider jockey keeps its rider through a
+restart, and slimes spawn naturally only in slime chunks.
+
+```sh
+cargo nextest run -p plank-game -E 'test(/entity::mob::(natural|placement|despawn)|block_entity::(trial_)?spawner|entity::mount/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^spawning_e2e::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all \
+    -E 'test(/^differential_spawning::/)'
+```
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
@@ -849,6 +913,22 @@ Kolmogorov-Smirnov limit, heat maps within a total variation limit, and Plank's 
 not be below Paper's by more than a floor; the thresholds are in each scenario file and in the
 README. It runs once at milestone close, sharded by scenario; a smoke version is
 `--runs 1 --seconds 30`.
+
+### Natural-spawn scenarios
+
+`worldlab spawning --scenario <file>` (M11b, `crates/plank-worldlab/src/spawning.rs`, scenarios
+in `crates/plank-worldlab/scenarios/spawning/`) compares emergent spawning as distributions,
+because Paper and Plank do not share randoms. Paper generates one normal world on a fixed
+seed, a frozen throwaway Paper prepares it (the stands, and for the `despawn` and `spawner`
+modes the zombies or the walled room), and every run of either server starts on a fresh copy,
+interleaved. Five scenarios: `plains_night` (two players 192 blocks apart: census per category
+and kind, per-player caps, spawn distances, lifetimes), `forest_day`, `despawn` (zombies in
+near, soft and hard bands around a still player: survivors per band over time, lifetimes),
+`slime_chunks` (slime count, size shares, in-slime-chunk share) and `spawner` (a default zombie
+spawner in a closed room: events, first event, bursts, intervals). Kinds Plank does not
+simulate are reported as notes and never judged. Thresholds are in each scenario file. Like the
+other world lab modes it runs once at milestone close, sharded by scenario; a smoke is
+`--runs 1 --seconds 60`.
 
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.

@@ -21,6 +21,15 @@
 //! Pregeneration never resumes on a later start: a cancelled run leaves the world partly
 //! pregenerated and the rest is generated on demand.
 //!
+//! **Creatures (M11b, R25).** Plank stores FULL chunks only, so pregeneration runs each chunk's
+//! creature pass (vanilla's `SPAWN` status) itself, as Paper does under Chunky: for a generator
+//! with a pass, each worker generates its region plus a one-chunk margin, lights them (the
+//! animal rule reads the light), runs the pass of every region chunk with the runtime pass's
+//! seeding ([`crate::game::PregenLevel`]: the world seed, difficulty, `spawn_mobs` and sea level
+//! of the new level) and writes the region's chunks FULL with the mobs in their entity record.
+//! The margin chunks are only neighbours and are never written. The light is then written as
+//! the `[light]` settings say (unlit by default).
+//!
 //! **Light (M8 D34, D36).** By default chunks are written unlit (no light keys): the server
 //! lights them when it loads them, and Paper relights them at their LIGHT step. With
 //! `[light] write-trusted` ([`pregenerate_with_light`]) each worker generates its region plus
@@ -36,12 +45,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use plank_data::dimension::DimensionType;
+use plank_nbt::Compound;
 use plank_ports::{ChunkGenerator, ChunkKey, ChunkSave, LevelId, SaveIntent, WorldStorage};
 use plank_types::ChunkPos;
 use plank_world::light::LightEngine;
 use plank_world::{Chunk, ChunkLight, LightOrigin};
 use tracing::{debug, error, info, warn};
 
+pub use crate::game::PregenLevel;
 use crate::game::light::{LightSettings, light_in_order};
 
 /// How long workers sleep while storage is over its write backlog (R83).
@@ -80,6 +91,8 @@ pub struct PregenRequest {
     pub max_pending_writes: usize,
     /// Set (by Ctrl-C or `stop`) to stop submitting chunks.
     pub cancel: Arc<AtomicBool>,
+    /// What the creature pass of the chunks reads of the new level (M11b).
+    pub creatures: PregenLevel,
 }
 
 /// How a pregeneration run ended.
@@ -224,7 +237,7 @@ impl Shared<'_> {
             let Some(region) = next else {
                 return;
             };
-            let done = if self.write_trusted {
+            let done = if self.write_trusted || self.has_creature_pass(region) {
                 self.save_lit_region(region, &mut engine)
             } else {
                 self.save_unlit_region(region)
@@ -233,6 +246,15 @@ impl Shared<'_> {
                 return;
             }
         }
+    }
+
+    /// Whether the generator runs a creature pass in `region`'s chunks (one per generator:
+    /// its noise settings decide).
+    fn has_creature_pass(&self, region: Region) -> bool {
+        region
+            .chunks()
+            .next()
+            .is_some_and(|pos| self.generator.creature_spawn_random(pos).is_some())
     }
 
     /// Generates and submits the chunks of `region` without light. Returns `false` when the
@@ -250,8 +272,9 @@ impl Shared<'_> {
         true
     }
 
-    /// Generates `region` and a one-chunk margin, lights them row by row and submits the
-    /// region's chunks with trusted light. Returns `false` when the run must stop.
+    /// Generates `region` and a one-chunk margin, lights them row by row, runs the creature
+    /// pass of the region's chunks and submits them, with trusted light under `write-trusted`
+    /// and unlit otherwise. Returns `false` when the run must stop.
     fn save_lit_region(&self, region: Region, engine: &mut LightEngine) -> bool {
         let dimension = self.request.dimension;
         let margin = Region {
@@ -271,6 +294,25 @@ impl Shared<'_> {
             chunks.insert(pos, chunk);
         }
         light_in_order(engine, &mut chunks, dimension, &order);
+        // Every pass first: a pass reads its neighbours, which must still be in the map.
+        let mut creatures: HashMap<ChunkPos, Vec<Compound>> = HashMap::new();
+        for pos in region.chunks() {
+            if self.stopping() {
+                return false;
+            }
+            if let Some(seed) = self.generator.creature_spawn_random(pos) {
+                let mobs = crate::game::pregenerated_creatures(
+                    &chunks,
+                    dimension,
+                    pos,
+                    self.request.creatures,
+                    seed,
+                );
+                if !mobs.is_empty() {
+                    creatures.insert(pos, mobs);
+                }
+            }
+        }
         for pos in region.chunks() {
             if !self.wait_for_room() {
                 return false;
@@ -278,14 +320,24 @@ impl Shared<'_> {
             let Some(mut chunk) = chunks.remove(&pos) else {
                 continue;
             };
+            if let Some(mobs) = creatures.remove(&pos) {
+                // After the entities its structures placed, as the `SPAWN` status comes last.
+                let mut entities = chunk.take_generated_entities();
+                entities.extend(mobs);
+                chunk.set_generated_entities(entities);
+            }
             let light = chunk.take_light();
-            chunk.put_light(light.with_origin(LightOrigin::Trusted));
+            if self.write_trusted {
+                chunk.put_light(light.with_origin(LightOrigin::Trusted));
+            } else {
+                chunk.put_light(ChunkLight::null(dimension.section_count() + 2));
+            }
             self.submit(pos, chunk);
         }
         true
     }
 
-    /// Hands one chunk to storage.
+    /// Hands one chunk to storage (FULL, its creature pass done).
     fn submit(&self, pos: ChunkPos, chunk: Chunk) {
         self.storage.save_chunk(
             ChunkKey::new(self.request.level, pos),
@@ -592,6 +644,12 @@ mod tests {
             threads,
             max_pending_writes: 8,
             cancel: Arc::new(AtomicBool::new(false)),
+            creatures: PregenLevel {
+                seed: 0,
+                difficulty: 1,
+                spawn_mobs: true,
+                sea_level: 63,
+            },
         }
     }
 
@@ -601,6 +659,8 @@ mod tests {
         generated: AtomicUsize,
         cancel_after: Option<(usize, Arc<AtomicBool>)>,
         panic_at: Option<usize>,
+        /// The generator has a creature pass.
+        creatures: bool,
     }
 
     impl TestGenerator {
@@ -610,6 +670,7 @@ mod tests {
                 generated: AtomicUsize::new(0),
                 cancel_after: None,
                 panic_at: None,
+                creatures: false,
             }
         }
     }
@@ -624,6 +685,11 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             }
             Chunk::empty(pos, dimension, 0)
+        }
+
+        fn creature_spawn_random(&self, _chunk: ChunkPos) -> Option<plank_ports::RegionRandomSeed> {
+            self.creatures
+                .then_some(plank_ports::RegionRandomSeed::Legacy(0))
         }
 
         fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
@@ -642,6 +708,8 @@ mod tests {
         saves: Mutex<Vec<(ChunkKey, SaveIntent, i64)>>,
         /// Per save: the light origin and whether any light section has data.
         lights: Mutex<Vec<(LightOrigin, bool)>>,
+        /// Per save: whether the chunk still owes its creature pass.
+        creature_pass: Mutex<Vec<bool>>,
         backlog: Mutex<StorageBacklog>,
         queue_writes: bool,
         /// Report a dead worker once this many saves arrived.
@@ -678,6 +746,10 @@ mod tests {
                 .chain(light.block())
                 .any(|n| !n.is_null());
             self.lights.lock().unwrap().push((light.origin(), has_data));
+            self.creature_pass
+                .lock()
+                .unwrap()
+                .push(save.chunk.creature_pass_pending());
             let mut backlog = self.backlog.lock().unwrap();
             if self.queue_writes {
                 backlog.writes += 1;
@@ -742,6 +814,28 @@ mod tests {
         expected.extend(rows(-2..=-1, 0..=2));
         expected.extend(rows(-2..=-1, -2..=-1));
         assert_eq!(positions(&saves), expected);
+    }
+
+    /// M11b, R25: a generator with a creature pass has it run during pregeneration (on the
+    /// region plus a margin that is generated but never written), so every chunk is handed
+    /// over FULL, owing nothing, and still unlit by default.
+    #[test]
+    fn chunks_of_a_generator_with_creatures_are_full_and_owe_nothing() {
+        for creatures in [false, true] {
+            let storage = TestStorage::default();
+            let mut generator = TestGenerator::new();
+            generator.creatures = creatures;
+            let report = pregenerate(&request(1, 1), &generator, &storage);
+            assert_eq!(report.submitted, 9);
+            let pending = storage.creature_pass.lock().unwrap().clone();
+            assert_eq!(pending, vec![false; 9]);
+            let generated = generator.generated.load(Ordering::SeqCst);
+            // The square crosses region borders at 0: regions of 1 and 2 chunks a side, each
+            // with its own margin, (3 + 4)² chunks.
+            assert_eq!(generated, if creatures { 49 } else { 9 });
+            let lights = storage.lights.lock().unwrap().clone();
+            assert!(lights.iter().all(|(_, has_data)| !has_data), "{lights:?}");
+        }
     }
 
     #[test]

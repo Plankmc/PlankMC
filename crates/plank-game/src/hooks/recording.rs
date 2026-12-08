@@ -7,12 +7,18 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use plank_types::TextComponent;
 
 use super::{
-    BlockBreak, BlockPlace, BreakChange, BucketFill, Chat, Command, Damage, Death, DeathChange,
-    Decision, DropItem, EggThrow, EnterLoveMode, EntityBreakDoor, EntityBreed, EntityCombust,
-    EntityDeath, EntityDeathChange, EntityDropItem, EntityInteract, EntityJump, EntityPathfind,
-    EntityPickupItem, EntityShootBow, EntitySpawn, EntityTarget, EntityTransform, GameHooks,
-    HatchChange, HookId, Interact, InteractEntity, Join, Observed, PickupItem, PreLogin,
-    ProjectileLaunch, Quit, Scope, ToggleAgeLock,
+    BatToggleSleep, BlockBreak, BlockPlace, BreakChange, BucketEntity, BucketFill, Chat, Command,
+    CreeperIgnite, Damage, Death, DeathChange, Decision, DropItem, EggThrow, EnterLoveMode,
+    EntityBreakDoor, EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem,
+    EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
+    EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
+    InteractEntity, Join, Observed, PickupItem, PreLogin, ProjectileLaunch, PufferFishStateChange,
+    Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock, WitchPotion,
+    WitchThrowPotion,
+};
+use super::{
+    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
+    SlimeSplit,
 };
 use crate::entity::EntityRef;
 
@@ -56,6 +62,8 @@ pub enum Call {
     EnterLoveMode(Scope, EnterLoveMode),
     /// `player.toggle_age_lock`.
     ToggleAgeLock(Scope, ToggleAgeLock),
+    /// `entity.bat_toggle_sleep`.
+    BatToggleSleep(Scope, BatToggleSleep),
     /// `entity.transform`.
     EntityTransform(Scope, EntityTransform),
     /// `entity.combust`.
@@ -82,6 +90,42 @@ pub enum Call {
     BucketFill(Scope, BucketFill),
     /// `player.egg_throw`.
     EggThrow(Scope, EggThrow),
+    // M11b ES.
+    /// `entity.teleport`.
+    EntityTeleport(Scope, EntityTeleport),
+    /// `entity.change_block`.
+    EntityChangeBlock(Scope, EntityChangeBlock),
+    /// `entity.enderman_escape`.
+    EndermanEscape(Scope, EndermanEscape),
+    /// `entity.enderman_attack_player`.
+    EndermanAttackPlayer(Scope, EndermanAttackPlayer),
+    /// `entity.slime_split`.
+    SlimeSplit(Scope, SlimeSplit),
+    /// `entity.slime_pathfind`.
+    SlimePathfind(Scope, SlimePathfind),
+    // M11b CS.
+    /// `entity.explosion_prime`.
+    ExplosionPrime(Scope, ExplosionPrime),
+    /// `entity.creeper_ignite`.
+    CreeperIgnite(Scope, CreeperIgnite),
+    // M11b FI.
+    /// `player.bucket_entity`.
+    BucketEntity(Scope, BucketEntity),
+    /// `entity.puffer_fish_state_change`.
+    PufferFishStateChange(Scope, PufferFishStateChange),
+    // M11b WPS.
+    /// `player.shear_entity`.
+    ShearEntity(Scope, ShearEntity),
+    /// `entity.sheep_dye_wool`.
+    SheepDyeWool(Scope, SheepDyeWool),
+    /// `entity.sheep_regrow_wool`.
+    SheepRegrowWool(Scope, SheepRegrowWool),
+    /// `entity.witch_ready_potion`.
+    WitchReadyPotion(Scope, WitchPotion),
+    /// `entity.witch_consume_potion`.
+    WitchConsumePotion(Scope, WitchPotion),
+    /// `entity.witch_throw_potion`.
+    WitchThrowPotion(Scope, WitchThrowPotion),
 }
 
 impl Call {
@@ -119,6 +163,23 @@ impl Call {
             Self::InteractEntity(..) => HookId::InteractEntity,
             Self::BucketFill(..) => HookId::BucketFill,
             Self::EggThrow(..) => HookId::EggThrow,
+            Self::EntityTeleport(..) => HookId::EntityTeleport,
+            Self::EntityChangeBlock(..) => HookId::EntityChangeBlock,
+            Self::EndermanEscape(..) => HookId::EndermanEscape,
+            Self::EndermanAttackPlayer(..) => HookId::EndermanAttackPlayer,
+            Self::SlimeSplit(..) => HookId::SlimeSplit,
+            Self::SlimePathfind(..) => HookId::SlimePathfind,
+            Self::ExplosionPrime(..) => HookId::ExplosionPrime,
+            Self::CreeperIgnite(..) => HookId::CreeperIgnite,
+            Self::BatToggleSleep(..) => HookId::BatToggleSleep,
+            Self::BucketEntity(..) => HookId::BucketEntity,
+            Self::PufferFishStateChange(..) => HookId::PufferFishStateChange,
+            Self::ShearEntity(..) => HookId::ShearEntity,
+            Self::SheepDyeWool(..) => HookId::SheepDyeWool,
+            Self::SheepRegrowWool(..) => HookId::SheepRegrowWool,
+            Self::WitchReadyPotion(..) => HookId::WitchReadyPotion,
+            Self::WitchConsumePotion(..) => HookId::WitchConsumePotion,
+            Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
         }
     }
 }
@@ -149,6 +210,16 @@ pub enum Answer {
     EntityDeath(EntityDeathChange),
     /// `Modify` of an egg's hatching (`player.egg_throw`).
     Hatch(HatchChange),
+    // M11b ES and CS.
+    /// `Modify` with a position (`entity.teleport`).
+    Pos(plank_types::Vec3),
+    /// `Modify` with a flag (`entity.enderman_attack_player`, `entity.creeper_ignite`,
+    /// `entity.change_block`: whether the change happens).
+    Bool(bool),
+    /// `Modify` of an explosion's radius and fire flag (`entity.explosion_prime`).
+    Explosion(f32, bool),
+    /// `Modify` with a dye id (`entity.sheep_dye_wool`).
+    Dye(u8),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -395,6 +466,104 @@ impl GameHooks for RecordingHooks {
             Answer::Hatch(change) => Some(change),
             _ => None,
         })
+    }
+
+    fn entity_teleport(&self, scope: Scope, event: &EntityTeleport) -> Decision<plank_types::Vec3> {
+        self.record(Call::EntityTeleport(scope, *event), |answer| match answer {
+            Answer::Pos(pos) => Some(pos),
+            _ => None,
+        })
+    }
+
+    fn entity_change_block(&self, scope: Scope, event: &EntityChangeBlock) -> Decision<bool> {
+        self.record(
+            Call::EntityChangeBlock(scope, *event),
+            |answer| match answer {
+                Answer::Bool(value) => Some(value),
+                _ => None,
+            },
+        )
+    }
+
+    fn enderman_escape(&self, scope: Scope, event: &EndermanEscape) -> Decision {
+        self.record(Call::EndermanEscape(scope, *event), |_| None)
+    }
+
+    fn enderman_attack_player(&self, scope: Scope, event: &EndermanAttackPlayer) -> Decision<bool> {
+        self.record(
+            Call::EndermanAttackPlayer(scope, *event),
+            |answer| match answer {
+                Answer::Bool(value) => Some(value),
+                _ => None,
+            },
+        )
+    }
+
+    fn slime_split(&self, scope: Scope, event: &SlimeSplit) -> Decision<i32> {
+        self.record(Call::SlimeSplit(scope, *event), |answer| match answer {
+            Answer::Int(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn slime_pathfind(&self, scope: Scope, event: &SlimePathfind) -> Decision<f32> {
+        self.record(Call::SlimePathfind(scope, *event), |answer| match answer {
+            Answer::Amount(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn explosion_prime(&self, scope: Scope, event: &ExplosionPrime) -> Decision<(f32, bool)> {
+        self.record(Call::ExplosionPrime(scope, *event), |answer| match answer {
+            Answer::Explosion(radius, fire) => Some((radius, fire)),
+            _ => None,
+        })
+    }
+
+    fn creeper_ignite(&self, scope: Scope, event: &CreeperIgnite) -> Decision<bool> {
+        self.record(Call::CreeperIgnite(scope, *event), |answer| match answer {
+            Answer::Bool(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn bat_toggle_sleep(&self, scope: Scope, event: &BatToggleSleep) -> Decision {
+        self.record(Call::BatToggleSleep(scope, *event), |_| None)
+    }
+
+    fn bucket_entity(&self, scope: Scope, event: &BucketEntity) -> Decision {
+        self.record(Call::BucketEntity(scope, *event), |_| None)
+    }
+
+    fn puffer_fish_state_change(&self, scope: Scope, event: &PufferFishStateChange) -> Decision {
+        self.record(Call::PufferFishStateChange(scope, *event), |_| None)
+    }
+
+    fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
+        self.record(Call::ShearEntity(scope, *event), |_| None)
+    }
+
+    fn sheep_dye_wool(&self, scope: Scope, event: &SheepDyeWool) -> Decision<u8> {
+        self.record(Call::SheepDyeWool(scope, *event), |answer| match answer {
+            Answer::Dye(color) => Some(color),
+            _ => None,
+        })
+    }
+
+    fn sheep_regrow_wool(&self, scope: Scope, event: &SheepRegrowWool) -> Decision {
+        self.record(Call::SheepRegrowWool(scope, *event), |_| None)
+    }
+
+    fn witch_ready_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        self.record(Call::WitchReadyPotion(scope, *event), |_| None)
+    }
+
+    fn witch_consume_potion(&self, scope: Scope, event: &WitchPotion) -> Decision {
+        self.record(Call::WitchConsumePotion(scope, *event), |_| None)
+    }
+
+    fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
+        self.record(Call::WitchThrowPotion(scope, *event), |_| None)
     }
 }
 

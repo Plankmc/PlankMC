@@ -220,6 +220,64 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
     Some(out)
 }
 
+/// `Entity.save` of a stored record with its riders (M11b design D11): `None` for a passenger
+/// whose vehicle is in `lookup` (it is saved inside the vehicle); otherwise [`encode`] with
+/// `Passengers` holding every stored passenger (recursively, `saveAsPassenger`) followed by the
+/// opaque ones.
+pub fn encode_root<'a>(
+    entity: &'a Entity,
+    lookup: &dyn Fn(i32) -> Option<&'a Entity>,
+) -> Option<Compound> {
+    if entity
+        .base
+        .vehicle
+        .is_some_and(|vehicle| lookup(vehicle).is_some())
+    {
+        return None;
+    }
+    encode_tree(entity, lookup)
+}
+
+/// [`encode`] with the stored passengers in `Passengers`.
+fn encode_tree<'a>(
+    entity: &'a Entity,
+    lookup: &dyn Fn(i32) -> Option<&'a Entity>,
+) -> Option<Compound> {
+    let mut out = encode(entity)?;
+    if entity.base.passenger_ids.is_empty() {
+        return Some(out);
+    }
+    let mut list: Vec<Tag> = entity
+        .base
+        .passenger_ids
+        .iter()
+        .filter_map(|id| lookup(*id))
+        .filter_map(|passenger| encode_tree(passenger, lookup))
+        .map(Tag::Compound)
+        .collect();
+    list.extend(entity.base.passengers.iter().cloned().map(Tag::Compound));
+    if !list.is_empty() {
+        out.insert("Passengers", Tag::List(list));
+    }
+    Some(out)
+}
+
+/// The simulated passengers of a decoded record (`loadEntityRecursive`'s passengers): each
+/// compound of its opaque `Passengers` that decodes into a record (its constructor draws from
+/// `e`, in order) is taken out; the others stay opaque. The caller adds them and links them
+/// ([`super::mount::link`]).
+pub fn take_passenger_records(entity: &mut Entity, e: &mut JavaRandom) -> Vec<Entity> {
+    let stored = std::mem::take(&mut entity.base.passengers);
+    let mut records = Vec::new();
+    for compound in stored {
+        match decode_with(&compound, e) {
+            Decoded::Record(record) => records.push(*record),
+            Decoded::Opaque(kept) => entity.base.passengers.push(kept),
+        }
+    }
+    records
+}
+
 // =============================================================================================
 // Common keys
 // =============================================================================================

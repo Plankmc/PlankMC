@@ -208,6 +208,8 @@ pub struct WorldContext {
     /// What the tick of one mob keeps aside (the detached mob, its pending block updates, the
     /// reusable path node arena; design §3.1).
     pub mob_tick: crate::entity::mob::MobTickScratch,
+    /// Paper's per-category despawn distances and distance shape.
+    pub despawn_ranges: DespawnRanges,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -262,6 +264,7 @@ impl WorldContext {
             // Drawn after the entity random, so the earlier seeds stay as they were.
             shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
+            despawn_ranges: DespawnRanges::default(),
         }
     }
 
@@ -346,6 +349,12 @@ pub struct Rules {
     // M11a (design §2).
     /// `universal_anger` (default off).
     pub universal_anger: bool,
+    /// `doMobSpawning` (default on).
+    pub spawn_mobs: bool,
+    /// Whether hostile spawning is enabled for this level.
+    pub spawn_monsters: bool,
+    /// Whether normal and trial spawner block entities work.
+    pub spawner_blocks_work: bool,
 }
 
 impl Default for Rules {
@@ -379,6 +388,40 @@ impl Default for Rules {
             mob_drops: true,
             ender_pearls_vanish_on_death: true,
             universal_anger: false,
+            spawn_mobs: true,
+            spawn_monsters: true,
+            spawner_blocks_work: true,
+        }
+    }
+}
+
+/// The distance shape used by Paper's despawn ranges.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DespawnShape {
+    /// Euclidean distance in all three axes.
+    #[default]
+    Sphere,
+    /// Horizontal distance plus an independent vertical component.
+    Cylinder,
+}
+
+/// Paper's soft and hard despawn ranges, indexed by mob category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DespawnRanges {
+    /// Soft ranges: beyond this, an idle mob may randomly despawn.
+    pub soft: [i32; 8],
+    /// Hard ranges: beyond this, an eligible mob despawns immediately.
+    pub hard: [i32; 8],
+    /// How the range components are compared.
+    pub shape: DespawnShape,
+}
+
+impl Default for DespawnRanges {
+    fn default() -> Self {
+        Self {
+            soft: [32; 8],
+            hard: [128; 8],
+            shape: DespawnShape::Sphere,
         }
     }
 }
@@ -504,6 +547,8 @@ pub struct PlayerFacts {
     pub hands: [plank_items::ItemId; 2],
     /// The item id in the head slot.
     pub head: plank_items::ItemId,
+    /// The player's UUID (M11b: trial spawners save the players they detected).
+    pub uuid: u128,
 }
 
 impl PlayerFacts {
@@ -532,6 +577,7 @@ impl PlayerFacts {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            uuid: u128::from(entity_id.cast_unsigned()),
         }
     }
 }

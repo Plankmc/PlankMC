@@ -24,11 +24,14 @@ pub mod drops;
 pub mod equipment;
 pub mod kinds;
 pub mod living;
+pub mod natural;
 pub mod nbt;
 pub mod pickup;
+pub mod placement;
 pub mod push;
 pub mod sounds;
 pub mod spawn;
+pub mod spawn_data;
 pub mod species;
 pub mod state;
 #[cfg(test)]
@@ -101,13 +104,23 @@ impl Mob {
 
 /// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
 /// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
-/// chicken 0.3 × 0.4, armadillo the adult's × 0.6; other ageable types the adult's × 0.5).
+/// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5, pig 0.45 × 0.45, sheep
+/// 0.45 × 0.65; other ageable types the adult's × 0.5).
 pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
     let (width, height, eye) = crate::entity::types::info(type_id)
         .map_or((0.0, 0.0, 0.0), |info| {
             (info.width, info.height, info.eye_height)
         });
+    // ES: a slime's dimensions scale with its size (`getDefaultDimensions`).
+    if let Species::Slime(slime) = species {
+        return kinds::slime::scaled(slime, (width, height, eye));
+    }
     if !baby {
+        // FI: the salmon's size and the pufferfish's puff scale the type's box.
+        let scale = kinds::fish::dimension_scale(species);
+        if (scale - 1.0).abs() > f32::EPSILON {
+            return (width * scale, height * scale, eye * scale);
+        }
         return (width, height, eye);
     }
     match species {
@@ -116,6 +129,9 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Cow(_) => (0.45, 0.7, 0.69),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
+        Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
+        Species::Pig(_) => (0.45, 0.45, 0.406_25),
+        Species::Sheep(_) => (0.45, 0.65, 0.656_25),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }
@@ -147,6 +163,8 @@ pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
 /// ([`crate::hooks::Observed::EntityRemoved`], design §4): every removal of a mob goes through
 /// here. Returns the removed record.
 pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    // ES: a dying slime splits first (`AbstractCubeMob.remove`).
+    kinds::before_remove(world, id);
     let removed = remove_entity(world, id, reason)?;
     world
         .context()
@@ -236,6 +254,10 @@ pub struct MobTickScratch {
     /// mob: the world facts hold only item ids, so the application sets it around the hurt
     /// and a death in that hurt reads it as the killer's weapon (Looting, `smelts_loot`).
     pub killer_weapon: Option<(i32, plank_items::ItemStack)>,
+    /// M11b (design D11): riders a `finalizeSpawn` made for a vehicle that is not in the store
+    /// yet (the spider's skeleton jockey), each linked to its vehicle; [`spawn::add_mob`] of
+    /// the vehicle adds them after it (`addFreshEntityWithPassengers`) or drops them with it.
+    pub jockey_riders: Vec<crate::entity::Entity>,
 }
 
 /// The context of a mob during its own tick (design §3.1): the world, the players and the

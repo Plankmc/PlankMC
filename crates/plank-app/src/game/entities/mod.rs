@@ -57,6 +57,7 @@ mod mob_view;
 mod orb;
 mod player_port;
 mod projectile_view;
+mod pufferfish;
 mod static_view;
 mod summon;
 
@@ -275,6 +276,10 @@ impl ItemStore {
     /// so a save before it already writes the record (a stale map gets it from the store).
     pub fn record_added(&mut self, entity: &Entity) {
         self.built_at = None;
+        // M11b: a passenger is saved inside its vehicle (the next refresh writes it there).
+        if entity.base.vehicle.is_some() {
+            return;
+        }
         #[cfg(debug_assertions)]
         if let Some(compound) = disk_form(entity) {
             self.eager
@@ -326,7 +331,9 @@ fn disk_map(store: &EntityStore, skip: &[ChunkPos]) -> FxHashMap<ChunkPos, Vec<C
         if skip.contains(&chunk) {
             continue;
         }
-        if let Some(compound) = disk_form(entity) {
+        // M11b (design D11): a vehicle carries its stored passengers; a passenger is not saved
+        // on its own.
+        if let Some(compound) = nbt::encode_root(entity, &|id| store.get(id)) {
             map.entry(chunk).or_default().push(compound);
         }
     }
@@ -816,7 +823,13 @@ impl ServerState {
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);
             let mob = matches!(record.kind, EntityKind::Mob(_));
-            let id = self.add_store_entity(record);
+            // M11b (design D11): the vehicle and its simulated passengers join together and
+            // pair once linked.
+            let mut added = Vec::new();
+            let id = self.add_with_passengers(record, None, &mut added);
+            for joined in added {
+                self.pair_store_entity(joined);
+            }
             if mob {
                 // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
                 // weapon goal).
@@ -842,6 +855,35 @@ impl ServerState {
             nbt::Decoded::Record(decoded) => *decoded,
             nbt::Decoded::Opaque(_) => record,
         }
+    }
+
+    /// Adds `record` unpaired (riding `vehicle`, when given), then its simulated passengers
+    /// (`loadEntityRecursive`: their constructor draws after the vehicle's), recursively; the
+    /// ids join `added` in that order. Returns the record's id.
+    fn add_with_passengers(
+        &mut self,
+        mut record: Entity,
+        vehicle: Option<i32>,
+        added: &mut Vec<i32>,
+    ) -> i32 {
+        let riders =
+            nbt::take_passenger_records(&mut record, &mut self.block_changes.context.entity_random);
+        let id = self.add_store_entity_unpaired(record);
+        added.push(id);
+        if let Some(vehicle) = vehicle {
+            let store = &mut self.block_changes.context.entities;
+            if let Some(rider) = store.get_mut(id) {
+                rider.base.vehicle = Some(vehicle);
+            }
+            if let Some(ridden) = store.get_mut(vehicle) {
+                ridden.base.passenger_ids.push(id);
+            }
+        }
+        for rider in riders {
+            let rider_id = self.add_with_passengers(rider, Some(id), added);
+            plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), rider_id);
+        }
+        id
     }
 
     /// Pushes the level of every chunk holding an entry of the store (D7): HIDDEN with no
@@ -1285,3 +1327,5 @@ mod tests;
 mod tests_m10;
 #[cfg(test)]
 mod tests_m11a;
+#[cfg(test)]
+mod tests_mount;

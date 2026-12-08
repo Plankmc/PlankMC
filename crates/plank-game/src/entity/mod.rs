@@ -38,6 +38,7 @@ pub mod falling_block;
 pub mod index;
 pub mod item;
 pub mod mob;
+pub mod mount;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
@@ -93,6 +94,8 @@ pub enum RemovalReason {
     Killed,
     /// Discarded (`DISCARDED`): not saved.
     Discarded,
+    /// Despawned (`DESPAWN`): not saved.
+    Despawn,
     /// Its chunk unloaded (`UNLOADED_TO_CHUNK`): saved with the chunk.
     UnloadedToChunk,
     /// Left with a player (`UNLOADED_WITH_PLAYER`, ender pearls in M10b).
@@ -104,7 +107,7 @@ pub enum RemovalReason {
 impl RemovalReason {
     /// `shouldDestroy`: the entity is gone for good.
     pub const fn should_destroy(self) -> bool {
-        matches!(self, Self::Killed | Self::Discarded)
+        matches!(self, Self::Killed | Self::Discarded | Self::Despawn)
     }
 
     /// `shouldSave`: the entity is written with its chunk.
@@ -228,8 +231,12 @@ pub struct EntityBase {
     pub requires_precise_position: bool,
     /// The synched data values and their dirty bits (D12).
     pub data: data::SynchedData,
-    /// The `Passengers` list, kept opaque (D9).
+    /// The `Passengers` list, kept opaque (D9): the passengers no codec reads.
     pub passengers: Vec<Compound>,
+    /// M11b (design D11): the stored vehicle this entity rides ([`mount`]).
+    pub vehicle: Option<i32>,
+    /// M11b (design D11): the stored passengers riding it, in order ([`mount`]).
+    pub passenger_ids: Vec<i32>,
     /// Keys Plank does not own (Paper's `Paper.*`, `Bukkit.*`), written back unchanged (D9).
     pub unknown: Compound,
     /// What `Entity.move` remembers between calls (stuck speed, supporting block, piston
@@ -284,6 +291,8 @@ impl EntityBase {
             requires_precise_position: false,
             data: data::SynchedData::default(),
             passengers: Vec::new(),
+            vehicle: None,
+            passenger_ids: Vec::new(),
             unknown: Compound::new(),
             physics: physics::movement::MoveState::default(),
         }
@@ -451,6 +460,19 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     if is_mob {
         mob::despawn::check_despawn(world, id);
     }
+    // M11b (design D11): a passenger ticks with its vehicle; one whose vehicle left stops
+    // riding and ticks on its own.
+    if let Some(vehicle) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|e| e.base.vehicle)
+    {
+        if mount::carries(world.as_dyn(), vehicle, id) {
+            return;
+        }
+        mount::dismount(world, id);
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
@@ -465,18 +487,24 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
         EntityKind::Mob(_) => Kind::Mob,
     };
+    // Paper's activation check, made once (falling blocks, TNT and projectiles are never
+    // throttled; static entities never tick).
+    let active = match kind {
+        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static => true,
+        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob => activation::is_active(world, id),
+    };
     match kind {
         // Never throttled (D7, S4).
         Kind::Falling => falling_block::tick(world, id),
         Kind::Tnt => tnt::tick(world, id),
         // Never throttled (M10b B8, X1 S3).
         Kind::Projectile => projectile::tick(world, players, id),
-        Kind::Cloud if activation::is_active(world, id) => cloud::tick(world, players, id),
-        Kind::Item if activation::is_active(world, id) => item::tick(world, id),
+        Kind::Cloud if active => cloud::tick(world, players, id),
+        Kind::Item if active => item::tick(world, id),
         Kind::Item => item::inactive_tick(world, id),
-        Kind::Orb if activation::is_active(world, id) => orb::tick(world, id),
+        Kind::Orb if active => orb::tick(world, id),
         // M11a: the mob tick, or Paper's inactive mob tick (design D12).
-        Kind::Mob if activation::is_active(world, id) => mob::tick::tick(world, players, id),
+        Kind::Mob if active => mob::tick::tick(world, players, id),
         Kind::Mob => mob::tick::inactive_tick(world, id),
         // Static entities never tick; an inactive orb or cloud does nothing
         // (`Entity.inactiveTick`, S4).
@@ -486,6 +514,10 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     // simulated and keep their stored portal state.
     if !matches!(kind, Kind::Static) {
         post_tick_portal(world, id);
+    }
+    // M11b (design D11): `tickPassenger` for each passenger.
+    if matches!(kind, Kind::Mob) {
+        mount::tick_passengers(world, players, id, active);
     }
 }
 
@@ -564,6 +596,14 @@ pub fn add_fresh_entity(world: &mut dyn BlockWorld, entity: Entity) -> i32 {
 /// `Entity.remove(reason)`: takes the entity `id` out of the store and, when it was visible,
 /// queues [`events::EntityEvent::Removed`]. Returns the removed record.
 pub fn remove_entity(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    // M11b (design D11): `setRemoved`'s riding part (the unload paths keep the relation, which
+    // the vehicle's save carries).
+    if !matches!(
+        reason,
+        RemovalReason::UnloadedToChunk | RemovalReason::UnloadedWithPlayer
+    ) {
+        mount::on_removing(world, id, reason.should_destroy());
+    }
     let context = world.context();
     let visible = context
         .entities

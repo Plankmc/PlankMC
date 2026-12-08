@@ -270,6 +270,9 @@ fn rules(rules: &GameRules) -> Rules {
         mob_drops: rules.get_bool("mob_drops"),
         ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
         universal_anger: rules.get_bool("universal_anger"),
+        spawn_mobs: rules.get_bool("spawn_mobs"),
+        spawn_monsters: rules.get_bool("spawn_monsters"),
+        spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
     }
 }
 
@@ -531,8 +534,8 @@ fn player_snapshot(
                 ],
                 eyes: plank_types::Vec3::new(feet.x, feet.y + eye, feet.z),
                 game_mode,
-                // Players do not die before M10's damage pipeline (W2 fills it).
-                alive: true,
+                // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
+                alive: !player.is_dead(),
                 sneaking: crouching,
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
@@ -547,6 +550,7 @@ fn player_snapshot(
                     )),
                 hands: [equipment[0].item(), equipment[1].item()],
                 head: equipment[5].item(),
+                uuid: player.uuid().as_u128(),
             }
         })
         .collect()
@@ -608,9 +612,17 @@ mod tests {
         state
             .set_game_rule("water_source_conversion", RuleValue::Bool(false))
             .unwrap();
+        state
+            .set_game_rule("spawn_mobs", RuleValue::Bool(false))
+            .unwrap();
+        state
+            .set_game_rule("spawn_monsters", RuleValue::Bool(false))
+            .unwrap();
         // The snapshot follows each change at once.
         assert_eq!(state.block_changes.context.rules.random_tick_speed, 7);
         assert!(!state.block_changes.context.rules.water_source_conversion);
+        assert!(!state.block_changes.context.rules.spawn_mobs);
+        assert!(!state.block_changes.context.rules.spawn_monsters);
         let world = state.level_blocks();
         assert_eq!(
             world.context_ref().rules,
@@ -618,6 +630,8 @@ mod tests {
                 random_tick_speed: 7,
                 water_source_conversion: false,
                 lava_source_conversion: false,
+                spawn_mobs: false,
+                spawn_monsters: false,
                 ..Rules::default()
             }
         );

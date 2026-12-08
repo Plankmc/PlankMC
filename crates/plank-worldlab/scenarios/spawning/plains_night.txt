@@ -1,0 +1,42 @@
+# M11b world lab: natural spawning on plains at night (M11B-DESIGN.md section 5, wave 3).
+#
+# A Paper-generated normal world (fixed seed, structures off), the same files for both
+# servers. Two creative players stand 192 blocks apart on plains, so their mob caps are
+# independent. Time stands still at midnight under a clear sky. Nothing is placed: mobs
+# appear by natural spawning only, for 300 game seconds (every 10 s a snapshot of the saved
+# entities within 160 blocks of a player). Compared over ten runs per server (spawning.rs
+# documents every metric):
+#  * census.cat.<category>.mean and .end: the mobs of every kind of the category (the cap's
+#    occupancy; the counts per kind and each category's simulated share are `report.*`
+#    notes, since kinds Plank does not simulate yet spawn nothing there);
+#  * cap.<category>.over_limit: snapshot x player pairs above the category cap plus a pack;
+#  * spawn_dist.<category> (distance of a mob of any kind to the nearest player when first
+#    seen) and lifetime.<category> (seconds until it disappears), Kolmogorov-Smirnov.
+#
+# Thresholds. The per-run mean of a category is a count that varies by about 15 % of the cap
+# between runs of one server (spawn attempts are random and clustered in packs), so the mean
+# test allows three pooled standard deviations plus 8 mobs (count_floor). Spawn distances
+# are bounded by the spawn ring (24 to 128 blocks) and a mob walks up to one snapshot away
+# before it is seen; the distributions come from many mobs of correlated snapshots, so the
+# Kolmogorov-Smirnov limit gets 0.15 on top of the 0.1 % critical value (ks_floor).
+# tps_floor is the world lab default.
+
+name    plains_night
+mode    natural
+seed    2024
+biome   minecraft:plains
+radius  26
+players 2
+spacing 192
+runs    10
+seconds 300
+snapshot 10
+view_distance 10
+simulation_distance 8
+time    18000
+weather clear
+difficulty normal
+
+count_floor 8
+ks_floor    0.15
+tps_floor   2

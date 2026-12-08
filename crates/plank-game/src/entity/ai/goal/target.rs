@@ -37,6 +37,8 @@ pub enum EntityClass {
     Wolf,
     /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
     Zombie,
+    /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
+    Raider,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
 }
@@ -90,6 +92,7 @@ impl EntityClass {
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
             Self::Zombie => ids.zombies.contains(&type_id),
+            Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Exact(id) => id == type_id,
         }
     }
@@ -508,6 +511,9 @@ pub struct NearestAttackableTargetGoal {
     pub selector: TargetSelector,
     /// `target`: the one found by `canUse`.
     pub target: Option<EntityRef>,
+    /// `Spider.SpiderTargetGoal` (M11b CS): `canUse` fails at a light magic value of 0.5 or
+    /// more, before the interval draw.
+    pub dark_only: bool,
 }
 
 impl NearestAttackableTargetGoal {
@@ -526,6 +532,16 @@ impl NearestAttackableTargetGoal {
             random_interval: reduced_tick_delay(random_interval),
             selector,
             target: None,
+            dark_only: false,
+        }
+    }
+
+    /// `new Spider.SpiderTargetGoal(spider, type)`: [`Self::simple`] that only searches in
+    /// the dark (light magic value below 0.5).
+    pub fn spider(class: EntityClass) -> Self {
+        Self {
+            dark_only: true,
+            ..Self::simple(class, true)
         }
     }
 
@@ -542,11 +558,19 @@ impl NearestAttackableTargetGoal {
 
     /// The Java class name (trace lines).
     pub fn java_name(&self) -> &'static str {
-        "NearestAttackableTargetGoal"
+        if self.dark_only {
+            "SpiderTargetGoal"
+        } else {
+            "NearestAttackableTargetGoal"
+        }
     }
 
-    /// `canUse`: `E.nextInt(randomInterval) != 0` fails first, then the search.
+    /// `canUse`: `E.nextInt(randomInterval) != 0` fails first, then the search. The spider's
+    /// variant fails in the light before the draw.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.dark_only && crate::entity::mob::kinds::spider::light_magic_value(cx.mob) >= 0.5 {
+            return false;
+        }
         if self.random_interval > 0 && cx.mob.e().next_int(self.random_interval) != 0 {
             return false;
         }

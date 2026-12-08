@@ -16,7 +16,8 @@
 //!    and body yaw; then `Mob.baseTick`'s ambient roll ([`super::sounds::tick_ambient`]);
 //!    then `LivingEntity.tick`'s item use update
 //!    ([`crate::inventory::use_state::updating_using_item`]: a bow's draw counts down);
-//! 2. `aiStep`: the jump delay, the small-motion cut, the input decay; `serverAiStep` when
+//! 2. `aiStep`: the species' early part ([`super::kinds::pre_ai_step`]: the witch's drinking),
+//!    the jump delay, the small-motion cut, the input decay; `serverAiStep` when
 //!    alive and not `NoAI` ([`server_ai_step`]); the jump (with Paper's `entity.jump` hook);
 //!    the travel through TR's [`crate::living::travel::travel_stored`] (not for `NoAI`) with
 //!    its landing's fall damage; the block effects; freezing; pushing
@@ -254,6 +255,7 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
         }
         AiNote::BlockUpdated(pos) => recompute_for(&mut ai.navigation, cx, pos),
         AiNote::Equipped(slot) => super::kinds::on_equip(Some(ai), cx, slot),
+        AiNote::StopNavigation => crate::entity::ai::Navigator::stop(&mut ai.navigation),
     }
 }
 
@@ -264,10 +266,26 @@ fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
 /// One tick of the active mob `id` (after its `commonTick`), in the order of A1; see the
 /// module documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    // The species' own tick before the living tick (M11b: the creeper's swell, which may
+    // explode it; the slime's squish step; the pufferfish's puff).
+    if super::kinds::pre_tick(&mut MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    }) {
+        return;
+    }
     let Some(mut ai) = detach(world, id) else {
         return;
     };
     run(world, players, id, ai.as_deref_mut());
+    // The species' own tick after the living tick (M11b: the spider's climbing flag, the
+    // slime's landing squish, the bat's tail, a schooling fish's school check).
+    super::kinds::post_tick(&mut MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    });
     reattach(world, players, id, ai);
 }
 
@@ -314,9 +332,13 @@ fn run(
             // `Armadillo.tick` after the living tick: the head back on the body while scared.
             super::kinds::armadillo::clamp_head_rotation_to_body(mob);
         }
-        // `Mob.tick`'s tail: `updateControlFlags` (no controlling mob passenger, no boat).
+        // `Mob.tick`'s tail: `updateControlFlags` (M11b: a mob passenger controls it; no
+        // boat).
         if tick_count % 5 == 0 {
-            ai.goals.enable_flag(MOVE | JUMP | LOOK);
+            let free = world.context_ref().entities.get(id).is_none_or(|entity| {
+                !crate::entity::mount::controlled_by_mob(world.as_dyn(), entity)
+            });
+            ai.goals.set_flag(MOVE | JUMP | LOOK, free);
         }
     }
 }
@@ -324,7 +346,7 @@ fn run(
 /// The living base tick of the stored mob `id` (see the module documentation). Returns the
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
-    mob_of(world.as_dyn(), id)?;
+    let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
     // `Entity.baseTick`.
     let fluids = fluid::update_fluid_state(world, EntityRef::Stored(id));
     let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
@@ -379,6 +401,8 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     body.old_body_yaw = body.body_yaw;
     // `Mob.baseTick`.
     super::sounds::tick_ambient(world, id);
+    // `WaterAnimal.baseTick`'s and `AgeableWaterCreature.baseTick`'s air supply (FI, AQ).
+    super::kinds::after_base_tick(world, id, pre_tick_air, fluids.in_water);
     mob_of(world.as_dyn(), id)?;
     Some(fluids)
 }
@@ -539,6 +563,15 @@ fn ai_step(
     ai: Option<&mut MobAi>,
     fluids: FluidHeights,
 ) {
+    // The species' part before `LivingEntity.aiStep` (ES: the enderman's jump reset and
+    // persistent anger; WPS: the witch's drinking; FI: `AbstractFish.aiStep`'s flop).
+    if mob_of(world.as_dyn(), id).is_some() {
+        super::kinds::pre_ai_step(&mut MobCtx {
+            world: &mut *world,
+            players: &mut *players,
+            id,
+        });
+    }
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
     };
@@ -580,6 +613,12 @@ fn ai_step(
         id,
     };
     super::push::push_entities(&mut cx);
+    // ES: `LivingEntity.aiStep`'s tail: a water-sensitive mob in water or rain takes 1 drown
+    // damage.
+    super::kinds::hurt_by_water(&mut cx);
+    if cx.entity().is_none() {
+        return;
+    }
     // `Mob.aiStep`.
     if !cx.entity().is_some_and(|e| e.base.is_alive()) {
         return;
@@ -636,9 +675,14 @@ pub fn server_ai_step(
     if mob_cx.entity().is_none() {
         return;
     }
-    parts
-        .moves
-        .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
+    // The species' own move control (ES: the slime's `CubeMobMoveControl`; FI: the fish's)
+    // replaces the default one.
+    let nav_before = parts.navigation.is_done();
+    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
+        parts
+            .moves
+            .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
+    }
     let nav_done = parts.navigation.is_done();
     parts.look.tick(&mut mob_cx, nav_done);
     parts.jump.tick(&mut mob_cx);
@@ -700,6 +744,10 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
 fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+    // ES: the slime's own `jumpFromGround`.
+    if super::kinds::slime::jump_from_ground(world, id) {
+        return;
+    }
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -756,6 +804,7 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
         return;
     };
     let body = mob.mob.body;
+    let own_travel = super::kinds::overrides_travel(mob);
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
     let drive = Drive {
@@ -768,15 +817,33 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;
+    // FI: a fish's own `travelInWater`.
+    if super::kinds::fish::is_fish(&mob.species) {
+        input.fish_swim = Some(mob.mob.target.is_some());
+    }
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;
     }
-    let Some(outcome) = travel::travel_stored(world, id, &input) else {
-        return;
+    // The squids' own `travel` (AQ): a move by the motion alone.
+    let landing = if own_travel {
+        super::kinds::travel(world, id)
+    } else {
+        let Some(outcome) = travel::travel_stored(world, id, &input) else {
+            return;
+        };
+        outcome.landing
     };
-    if let Some(landing) = outcome.landing {
+    if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
+        super::kinds::on_fall(
+            &mut MobCtx {
+                world,
+                players: &mut NoPlayers,
+                id,
+            },
+            landing.damage.distance,
+        );
     }
 }
 

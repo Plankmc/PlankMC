@@ -9,11 +9,11 @@ use plank_types::{BlockPos, Vec3};
 
 use super::target::{EntityClass, block_of, dist_sqr, inflate};
 use super::{Flags, JUMP, MOVE, reduced_tick_delay};
-use crate::entity::EntityRef;
 use crate::entity::ai::path::path::Path;
 use crate::entity::ai::targeting::TargetingConditions;
-use crate::entity::ai::{AiCx, Navigator, random_pos};
+use crate::entity::ai::{AiCx, LivingFacts, Navigator, random_pos};
 use crate::entity::mob::MobCtx;
+use crate::entity::{EntityKind, EntityRef};
 use crate::world::BlockWorld;
 
 /// `Level.isBrightOutside()`: a dimension with a day cycle whose sky darkening is under 4.
@@ -50,7 +50,14 @@ pub(crate) fn light_cost(world: &dyn BlockWorld, pos: BlockPos) -> f32 {
 /// animals grass (10 above a grass block, else the light cost), other mobs 0.
 pub(crate) fn walk_target_value(mob: &MobCtx<'_>, pos: BlockPos) -> f32 {
     let species = &mob.mob().species;
-    if species.is_monster() {
+    // ES: the enderman's `getWalkTargetValue` is 0; the slime is no `Animal`.
+    if matches!(
+        species,
+        crate::entity::mob::species::Species::Enderman(_)
+            | crate::entity::mob::species::Species::Slime(_)
+    ) {
+        0.0
+    } else if species.is_monster() {
         -light_cost(&*mob.world, pos)
     } else if species.is_ageable() {
         let below = mob.world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
@@ -497,6 +504,18 @@ pub struct AvoidEntityGoal {
     pub to_avoid: Option<EntityRef>,
     /// `path`.
     pub path: Option<Path>,
+    /// `predicateOnAvoidEntity` (M11b CS).
+    pub predicate: AvoidPredicate,
+}
+
+/// The extra test an [`AvoidEntityGoal`] puts on the entity to avoid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AvoidPredicate {
+    /// None (`EntitySelector.NO_SPECTATORS`' default only).
+    #[default]
+    None,
+    /// The spider's: an armadillo that is not scared.
+    NotScaredArmadillo,
 }
 
 impl AvoidEntityGoal {
@@ -509,7 +528,15 @@ impl AvoidEntityGoal {
             sprint_speed,
             to_avoid: None,
             path: None,
+            predicate: AvoidPredicate::None,
         }
+    }
+
+    /// The goal with the extra test `predicate`.
+    #[must_use]
+    pub const fn with_predicate(mut self, predicate: AvoidPredicate) -> Self {
+        self.predicate = predicate;
+        self
     }
 
     /// The goal's flags.
@@ -529,11 +556,13 @@ impl AvoidEntityGoal {
         let max = f64::from(self.max_dist);
         let area = inflate(cx.mob.base().bounding_box(), max, 3.0, max);
         let class = self.class;
+        let predicate = self.predicate;
+        let mob = &*cx.mob;
         let candidates =
-            cx.mob
-                .living_in_of(&area, &|type_id, _| class.matches(type_id), &mut |facts| {
-                    !(facts.is_player && (facts.creative || facts.spectator))
-                });
+            mob.living_in_of(&area, &|type_id, _| class.matches(type_id), &mut |facts| {
+                !(facts.is_player && (facts.creative || facts.spectator))
+                    && avoid_predicate(mob, predicate, facts)
+            });
         let conditions = TargetingConditions::combat().range(max);
         let from = cx.mob.base().pos;
         let Some(avoid) = super::target::nearest(cx, &candidates, &conditions, from) else {
@@ -588,6 +617,21 @@ impl AvoidEntityGoal {
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         false
+    }
+}
+
+/// Whether `facts` passes the avoid goal's extra test `predicate`.
+fn avoid_predicate(mob: &MobCtx<'_>, predicate: AvoidPredicate, facts: &LivingFacts) -> bool {
+    match predicate {
+        AvoidPredicate::None => true,
+        AvoidPredicate::NotScaredArmadillo => match facts.entity {
+            EntityRef::Stored(id) => !matches!(
+                mob.world.context_ref().entities.get(id).map(|e| &e.kind),
+                Some(EntityKind::Mob(record))
+                    if crate::entity::mob::kinds::armadillo::is_scared(record)
+            ),
+            EntityRef::Player(_) => true,
+        },
     }
 }
 
