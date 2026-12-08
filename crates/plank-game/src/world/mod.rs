@@ -171,6 +171,8 @@ pub struct WorldContext {
     pub redstone: RedstoneState,
     /// The entity store: records, tick list and spatial index (M10 D5, D6).
     pub entities: EntityStore,
+    /// Mob IDs whose last player attacker still needs its persistent UUID.
+    pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -250,6 +252,7 @@ impl WorldContext {
             environment: Environment::default(),
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
+            pending_hurt_by_player: std::collections::BTreeSet::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()),
             entity_ids: EntityIds::new(),
@@ -743,12 +746,16 @@ pub fn for_each_chunk_state<'c>(
     mut chunk_of: impl FnMut(ChunkPos) -> Option<Option<&'c Chunk>>,
     visit: &mut dyn FnMut(BlockPos, u16),
 ) {
+    if min.x > max.x {
+        return;
+    }
     let mut cached: Option<(ChunkPos, Option<Option<&'c Chunk>>)> = None;
     for y in min.y..=max.y {
         for z in min.z..=max.z {
-            for x in min.x..=max.x {
-                let pos = BlockPos::new(x, y, z);
-                let chunk_pos = pos.chunk();
+            let mut start = min.x;
+            loop {
+                let end = max.x.min(start | 15);
+                let chunk_pos = BlockPos::new(start, y, z).chunk();
                 let chunk = match cached {
                     Some((at, chunk)) if at == chunk_pos => chunk,
                     _ => {
@@ -757,25 +764,45 @@ pub fn for_each_chunk_state<'c>(
                         chunk
                     }
                 };
-                let Some(chunk) = chunk else {
-                    continue;
-                };
-                // `& 15` keeps 0..=15.
-                #[allow(clippy::cast_sign_loss)]
-                let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
-                let state = chunk.map_or(0, |chunk| {
-                    if chunk.has_debug_blocks() {
-                        return chunk.block(lx, y, lz);
+                if let Some(chunk) = chunk {
+                    // `& 15` keeps each local coordinate in 0..=15.
+                    #[allow(clippy::cast_sign_loss)]
+                    let (lx, lz) = ((start & 15) as usize, (z & 15) as usize);
+                    let row = (start..=end).map(|x| BlockPos::new(x, y, z));
+                    match chunk {
+                        Some(chunk) if chunk.has_debug_blocks() => {
+                            for (x, pos) in (lx..).zip(row) {
+                                visit(pos, chunk.block(x, y, lz));
+                            }
+                        }
+                        Some(chunk) => {
+                            #[cfg(test)]
+                            tests::SECTION_SELECTIONS.with(|n| n.set(n.get() + 1));
+                            let offset = i64::from(y) - i64::from(chunk.min_y());
+                            let section = usize::try_from(offset).ok().and_then(|offset| {
+                                Some((chunk.sections().get(offset >> 4)?, offset & 15))
+                            });
+                            if let Some((section, ly)) = section {
+                                for (x, pos) in (lx..).zip(row) {
+                                    visit(pos, section.block(x, ly, lz));
+                                }
+                            } else {
+                                for pos in row {
+                                    visit(pos, 0);
+                                }
+                            }
+                        }
+                        None => {
+                            for pos in row {
+                                visit(pos, 0);
+                            }
+                        }
                     }
-                    // `Chunk::block` without its per-call checks: the section straight away.
-                    let offset = i64::from(y) - i64::from(chunk.min_y());
-                    let sections = chunk.sections();
-                    usize::try_from(offset)
-                        .ok()
-                        .and_then(|offset| Some((sections.get(offset >> 4)?, offset & 15)))
-                        .map_or(0, |(section, ly)| section.block(lx, ly, lz))
-                });
-                visit(pos, state);
+                }
+                if end == max.x {
+                    break;
+                }
+                start = end + 1;
             }
         }
     }

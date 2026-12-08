@@ -183,3 +183,47 @@ fn climate_search_previous_result_is_isolated_per_thread() {
     .unwrap();
     assert_eq!(selected, biome_id("minecraft:river").unwrap());
 }
+
+/// A chunk's biome fill samples the climate through one column-memoizing sampler; every cell
+/// must get bit for bit the climate the per-point sampler gives, for every built-in setting
+/// (including the Y-dependent depth) at negative, far and ordinary columns.
+#[test]
+fn the_column_climate_sampler_matches_the_point_sampler() {
+    let settings_ids = [
+        "minecraft:overworld",
+        "minecraft:large_biomes",
+        "minecraft:amplified",
+        "minecraft:nether",
+        "minecraft:end",
+        "minecraft:caves",
+        "minecraft:floating_islands",
+    ];
+    let chunks = [
+        (0, 0),
+        (-1, -1),
+        (17, -42),
+        (-1_000, 3_333),
+        (250_000, -250_000),
+    ];
+    for id in settings_ids {
+        for seed in [1_234_567_i64, -42] {
+            let settings = DensityCompiler::new(seed).compile_settings(id).unwrap();
+            let router = settings.router();
+            for (chunk_x, chunk_z) in chunks {
+                let climate = router.climate_sampler();
+                for x in 0..4 {
+                    for quart_y in -16..80 {
+                        for z in 0..4 {
+                            let (qx, qz) = (chunk_x * 4 + x, chunk_z * 4 + z);
+                            assert_eq!(
+                                climate.target(qx, quart_y, qz),
+                                router.climate_target(qx, quart_y, qz),
+                                "{id} seed {seed} quart {qx},{quart_y},{qz}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

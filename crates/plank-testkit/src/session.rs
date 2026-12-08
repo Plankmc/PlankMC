@@ -146,6 +146,26 @@ impl PlaySession {
         bail!("did not reach ({x}, {y}, {z}) within {MAX_WALK_STEPS} steps")
     }
 
+    /// Sends `client_information` again in play with `view_distance`, as a vanilla client does
+    /// when its render distance option changes; the other settings are the join's.
+    pub async fn set_view_distance(&mut self, view_distance: u8) -> Result<()> {
+        use plank_protocol::packets::configuration::ClientInformation;
+        use plank_protocol::types::{BoundedString, VarInt};
+        self.client
+            .send(&play::ClientInformationPacket(ClientInformation {
+                language: BoundedString("en_us".into()),
+                view_distance: i8::try_from(view_distance).unwrap_or(i8::MAX),
+                chat_visibility: VarInt(0),
+                chat_colors: true,
+                skin_parts: 0x7F,
+                main_hand: VarInt(1),
+                text_filtering: false,
+                allows_listing: true,
+                particle_status: VarInt(0),
+            }))
+            .await
+    }
+
     /// Where the client stands: its last move, or the last server teleport after it.
     pub fn position(&self) -> Option<[f64; 3]> {
         self.position

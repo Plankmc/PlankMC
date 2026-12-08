@@ -1,7 +1,7 @@
 //! Path nodes (M11a design §3.5 PF, P1): the lossy node hash, the arena keyed by it and
 //! the target node.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::types::PathType;
 
@@ -106,7 +106,11 @@ pub struct NodeArena {
     /// The nodes.
     pub nodes: Vec<Node>,
     /// The node of each hash.
-    pub by_hash: HashMap<i32, NodeId>,
+    pub by_hash: FxHashMap<i32, NodeId>,
+    /// The walk evaluator's floor level per position (`BlockPos.asLong`) for the search: the
+    /// level does not change during a search, so each floor is read once. It lives here, with
+    /// the nodes, rather than on every mob's evaluator.
+    pub floors: FxHashMap<i64, f64>,
 }
 
 impl NodeArena {
@@ -130,10 +134,11 @@ impl NodeArena {
         &mut self.nodes[id as usize]
     }
 
-    /// Forgets every node (the storage stays).
+    /// Forgets every node and floor level (the storage stays).
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.by_hash.clear();
+        self.floors.clear();
     }
 }
 

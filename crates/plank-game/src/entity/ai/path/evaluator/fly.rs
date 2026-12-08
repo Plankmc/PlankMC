@@ -12,7 +12,7 @@
     reason = "Mth.floor of coordinates and sizes, as vanilla"
 )]
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
@@ -70,7 +70,7 @@ pub struct FlyNodeEvaluator {
     /// The walk evaluator this one extends (mob size, box combination, hazard scan).
     walk: WalkNodeEvaluator,
     /// `pathTypeByPosCache`: the mob-sized type per packed position, for one search.
-    cache: HashMap<i64, PathType>,
+    cache: FxHashMap<i64, PathType>,
 }
 
 impl FlyNodeEvaluator {

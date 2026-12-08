@@ -30,9 +30,9 @@
 //! structures before its features, clipped to the decorated chunk's writable area, and every
 //! finished chunk carries its own starts and `References` in its `structures` compound.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, GenerationFacts, RegionRandomSeed};
@@ -57,12 +57,45 @@ use crate::structure::{
     BaseTerrain, BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure,
     StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
-/// How many terrain chunks the generator keeps for reuse.
-const TERRAIN_CACHE: usize = 1024;
+/// The fewest undecorated terrain chunks a generator keeps for reuse, and how many it keeps
+/// unless it is told otherwise ([`NoiseChunkGenerator::with_terrain_cache`]).
+pub const MIN_TERRAIN_CACHE: usize = 1024;
+
+/// The most undecorated terrain chunks [`terrain_cache_for_radius`] asks a generator to keep:
+/// the terrain read around the largest view distance (32 chunks).
+pub const MAX_TERRAIN_CACHE: usize = terrain_window_chunks(32);
+
+/// How many biome-cell grids the generator keeps for reuse.
+const BIOME_CELL_CACHE: usize = 4096;
 
 /// How far (in chunks) from a chunk the terrain its decoration may read reaches.
 const TERRAIN_WINDOW: i32 = 3;
+
+/// The terrain chunks the decorations of a square of `radius` chunks around a centre read:
+/// the square widened by [`TERRAIN_WINDOW`] on every side.
+const fn terrain_window_chunks(radius: u32) -> usize {
+    let side = 2 * (radius as usize + TERRAIN_WINDOW.unsigned_abs() as usize) + 1;
+    side * side
+}
+
+/// How many terrain chunks a generator should keep when chunks are generated up to `radius`
+/// chunks around a centre (the view distance, or a pregeneration radius): the whole terrain
+/// window of that square, so the generation rings moving outwards reread the terrain of the
+/// rings behind them instead of rebuilding it. At least [`MIN_TERRAIN_CACHE`] and at most
+/// [`MAX_TERRAIN_CACHE`]. The cache only saves work: the chunks generated are the same at
+/// any size.
+#[must_use]
+pub const fn terrain_cache_for_radius(radius: u32) -> usize {
+    let radius = if radius > 32 { 32 } else { radius };
+    let chunks = terrain_window_chunks(radius);
+    if chunks < MIN_TERRAIN_CACHE {
+        MIN_TERRAIN_CACHE
+    } else {
+        chunks
+    }
+}
 
 /// How many chunks' `References` the generator keeps for reuse.
 const REFERENCES_CACHE: usize = 4096;
@@ -144,9 +177,9 @@ pub struct NoiseChunkGenerator {
     structures: bool,
     structure_registry: StructureRegistry,
     starts: StartCache,
-    references: Mutex<HashMap<ChunkPos, Arc<ChunkReferences>>>,
+    references: Mutex<FxHashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
-    biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
+    biome_cells: Mutex<FxHashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
     decoration: Decorations,
     /// The settings' random algorithm (`true`: legacy) when they spawn creatures in new chunks
     /// (no `disable_mob_generation`), `None` otherwise.
@@ -215,12 +248,12 @@ const FINISHED_CACHE: usize = 1024;
 /// decorated, which were handed out, and recently finished chunks.
 #[derive(Default)]
 struct DecorationState {
-    protos: HashMap<ChunkPos, ProtoChunk>,
-    decorated: HashSet<ChunkPos>,
+    protos: FxHashMap<ChunkPos, ProtoChunk>,
+    decorated: FxHashSet<ChunkPos>,
     /// Every chunk handed out as finished. Its proto chunk left `protos` then, so once its
     /// copy leaves `finished` it can only be rebuilt ([`Decorations::rebuild`]).
-    handed_out: HashSet<ChunkPos>,
-    finished: HashMap<ChunkPos, ProtoChunk>,
+    handed_out: FxHashSet<ChunkPos>,
+    finished: FxHashMap<ChunkPos, ProtoChunk>,
     finished_order: VecDeque<ChunkPos>,
 }
 
@@ -228,17 +261,79 @@ struct DecorationState {
 struct Steps<'a> {
     dimension: &'static DimensionType,
     terrain: &'a dyn Fn(ChunkPos) -> Chunk,
-    decorate: &'a dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+    decorate: &'a dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
     finish: &'a dyn Fn(&mut Chunk),
 }
 
 /// A generator's decorations (see the module docs): every chunk is decorated exactly once,
 /// into shared proto chunks, and a finished chunk is handed out once its 3×3 is decorated.
 /// Shared by the noise and the flat generators.
+///
+/// A request reads and writes only the shared state of the 7×7 chunks around it (the 5×5
+/// windows of its 3×3), so each request first claims that area ([`Claims`]): requests whose
+/// areas overlap run one after the other, and the others run at the same time. The state's
+/// lock is held only to take chunks out of the state and put them back; the decorations and
+/// rebuilds themselves run outside it. One thread alone performs exactly the steps of one
+/// request after the other.
 pub(crate) struct Decorations {
     state: Mutex<DecorationState>,
+    claims: Claims,
     /// How many finished chunks are kept ([`FINISHED_CACHE`] by default).
     capacity: usize,
+}
+
+/// The areas of the requests in progress: the centres of their 7×7 squares.
+#[derive(Default)]
+struct Claims {
+    centres: Mutex<Vec<ChunkPos>>,
+    released: Condvar,
+}
+
+/// How far (in chunks, per axis) a request's claimed area reaches from its centre.
+const CLAIM_REACH: i32 = 3;
+
+impl Claims {
+    /// Waits until no request in progress claims a chunk of the 7×7 around `centre`, then
+    /// claims it until the returned guard is dropped.
+    fn claim(&self, centre: ChunkPos) -> Claim<'_> {
+        let overlaps = |other: &ChunkPos| {
+            (other.x - centre.x).abs() <= 2 * CLAIM_REACH
+                && (other.z - centre.z).abs() <= 2 * CLAIM_REACH
+        };
+        let mut centres = self.centres.lock().unwrap_or_else(PoisonError::into_inner);
+        while centres.iter().any(overlaps) {
+            centres = self
+                .released
+                .wait(centres)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        centres.push(centre);
+        Claim {
+            claims: self,
+            centre,
+        }
+    }
+}
+
+/// A claimed area, released on drop.
+struct Claim<'a> {
+    claims: &'a Claims,
+    centre: ChunkPos,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut centres = self
+            .claims
+            .centres
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = centres.iter().position(|centre| *centre == self.centre) {
+            centres.swap_remove(index);
+        }
+        drop(centres);
+        self.claims.released.notify_all();
+    }
 }
 
 impl Default for Decorations {
@@ -252,6 +347,7 @@ impl Decorations {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             state: Mutex::default(),
+            claims: Claims::default(),
             capacity: capacity.max(1),
         }
     }
@@ -259,6 +355,11 @@ impl Decorations {
     /// The finished chunk at `pos` if it was handed out recently.
     pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
         self.state.lock().ok()?.finished.get(&pos).cloned()
+    }
+
+    /// Locks the shared state (a poisoned lock is taken over).
+    fn lock(&self) -> MutexGuard<'_, DecorationState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Decorates every chunk of the 3×3 around `pos` not decorated yet (rows north to south,
@@ -276,32 +377,37 @@ impl Decorations {
         pos: ChunkPos,
         dimension: &'static DimensionType,
         terrain: &dyn Fn(ChunkPos) -> Chunk,
-        decorate: &dyn Fn(&mut HashMap<ChunkPos, ProtoChunk>, ChunkPos),
+        decorate: &dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
         finish: &dyn Fn(&mut Chunk),
     ) -> ProtoChunk {
-        let Ok(mut guard) = self.state.lock() else {
-            return ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()));
-        };
-        let state = &mut *guard;
-        if let Some(proto) = state.finished.get(&pos) {
-            return proto.clone();
-        }
         let steps = Steps {
             dimension,
             terrain,
             decorate,
             finish,
         };
-        let proto = if state.handed_out.contains(&pos) {
-            Self::rebuild(pos, &steps)
+        let _claim = self.claims.claim(pos);
+        let mut guard = self.lock();
+        if let Some(proto) = guard.finished.get(&pos) {
+            return proto.clone();
+        }
+        let proto = if guard.handed_out.contains(&pos) {
+            drop(guard);
+            let proto = Self::rebuild(pos, &steps);
+            guard = self.lock();
+            proto
         } else {
-            self.decorate_neighbourhood(state, pos, &steps);
-            let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+            guard = self.decorate_neighbourhood(&self.state, guard, pos, &steps);
+            let proto = guard.protos.remove(&pos);
+            drop(guard);
+            let mut proto = proto.unwrap_or_else(|| {
                 ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()))
             });
             finish(&mut proto.chunk);
+            guard = self.lock();
             proto
         };
+        let state = &mut *guard;
         // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
         // plain terrain, rebuilt from the terrain when needed again.
         let decorated = &state.decorated;
@@ -316,35 +422,42 @@ impl Decorations {
     }
 
     /// Decorates the chunks of the 3×3 around `pos` that are not decorated yet, into the
-    /// proto chunks of `state`.
-    fn decorate_neighbourhood(
+    /// proto chunks of the state behind `lock` (locked as `guard`). The lock is released while
+    /// a decoration or a rebuild runs and the guard taken again is returned; the caller's
+    /// claim keeps every other request away from the chunks read and written here.
+    fn decorate_neighbourhood<'s>(
         &self,
-        state: &mut DecorationState,
+        lock: &'s Mutex<DecorationState>,
+        mut guard: MutexGuard<'s, DecorationState>,
         pos: ChunkPos,
         steps: &Steps<'_>,
-    ) {
+    ) -> MutexGuard<'s, DecorationState> {
+        let relock = || lock.lock().unwrap_or_else(PoisonError::into_inner);
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let target = ChunkPos::new(pos.x + dx, pos.z + dz);
-                if state.decorated.contains(&target) {
+                if guard.decorated.contains(&target) {
                     continue;
                 }
                 // The decoration sees the 5×5 around it as it stands now, like the oracle.
-                let mut window = HashMap::new();
+                let mut window = FxHashMap::default();
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
-                        if !state.finished.contains_key(&at) && state.handed_out.contains(&at) {
+                        if !guard.finished.contains_key(&at) && guard.handed_out.contains(&at) {
                             // Handed out and no longer cached: it is read rebuilt.
+                            drop(guard);
                             let rebuilt = Self::rebuild(at, steps);
-                            self.keep_finished(state, at, rebuilt);
+                            guard = relock();
+                            self.keep_finished(&mut guard, at, rebuilt);
                         }
-                        if let Some(done) = state.finished.get(&at) {
+                        if let Some(done) = guard.finished.get(&at) {
                             // Finished chunks are only read (no decoration left can reach
                             // them).
                             window.insert(at, done.clone());
                             continue;
                         }
+                        let state = &mut *guard;
                         let proto = state.protos.remove(&at).unwrap_or_else(|| {
                             let mut proto = ProtoChunk::new((steps.terrain)(at));
                             proto.decorated = state.decorated.contains(&at);
@@ -353,10 +466,13 @@ impl Decorations {
                         window.insert(at, proto);
                     }
                 }
+                drop(guard);
                 (steps.decorate)(&mut window, target);
                 if let Some(proto) = window.get_mut(&target) {
                     proto.decorated = true;
                 }
+                guard = relock();
+                let state = &mut *guard;
                 state.decorated.insert(target);
                 for (at, proto) in window {
                     if !state.handed_out.contains(&at) {
@@ -365,15 +481,18 @@ impl Decorations {
                 }
             }
         }
+        guard
     }
 
     /// The finished chunk at `pos` as a fresh generator builds it: its 3×3 decorated in order
     /// from terrain alone, in a scratch state; the shared state is not touched.
     fn rebuild(pos: ChunkPos, steps: &Steps<'_>) -> ProtoChunk {
         let scratch = Self::with_capacity(1);
-        let mut state = DecorationState::default();
-        scratch.decorate_neighbourhood(&mut state, pos, steps);
-        let mut proto = state.protos.remove(&pos).unwrap_or_else(|| {
+        let guard = scratch.lock();
+        let mut guard = scratch.decorate_neighbourhood(&scratch.state, guard, pos, steps);
+        let proto = guard.protos.remove(&pos);
+        drop(guard);
+        let mut proto = proto.unwrap_or_else(|| {
             ProtoChunk::new(Chunk::empty(pos, steps.dimension, plains_biome_id()))
         });
         (steps.finish)(&mut proto.chunk);
@@ -408,11 +527,118 @@ impl std::fmt::Debug for NoiseChunkGenerator {
 
 /// Terrain chunks by position. Each cell is filled once, by the first thread that needs it
 /// (the others wait for it), so threads working on neighbouring chunks share the 49 terrain
-/// chunks of a window instead of each computing them.
-#[derive(Default)]
+/// chunks of a window instead of each computing them. The oldest cell is dropped first once
+/// `capacity` cells are kept.
 struct TerrainCache {
-    chunks: HashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
+    chunks: FxHashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
     order: VecDeque<ChunkPos>,
+    capacity: usize,
+}
+
+impl TerrainCache {
+    /// An empty cache keeping `capacity` cells (at least one).
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            chunks: FxHashMap::default(),
+            order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A request waits while another request's 7×7 area overlaps its own (centres at most 6
+    /// chunks apart on both axes) and runs at once next to it.
+    #[test]
+    fn overlapping_claims_wait_and_separate_claims_do_not() {
+        let claims = Claims::default();
+        let held = claims.claim(ChunkPos::new(0, 0));
+        std::thread::scope(|scope| {
+            let (done, finished) = mpsc::channel();
+            let claims = &claims;
+            let separate = done.clone();
+            scope.spawn(move || {
+                let _claim = claims.claim(ChunkPos::new(7, -3));
+                separate.send("separate").unwrap();
+            });
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "separate"
+            );
+            scope.spawn(move || {
+                let _claim = claims.claim(ChunkPos::new(6, -6));
+                done.send("overlapping").unwrap();
+            });
+            assert!(finished.recv_timeout(Duration::from_millis(200)).is_err());
+            drop(held);
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "overlapping"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod terrain_cache_tests {
+    use super::*;
+
+    /// Fills `generator`'s terrain cache with `count` empty cells in a row west of x = 0.
+    fn fill(generator: &NoiseChunkGenerator, count: i32) {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let mut cache = generator.terrain.lock().unwrap();
+        for x in -count..0 {
+            let pos = ChunkPos::new(x, 0);
+            cache.chunks.insert(pos, Arc::clone(&cell));
+            cache.order.push_back(pos);
+        }
+    }
+
+    #[test]
+    fn the_cache_follows_the_terrain_window_of_the_radius() {
+        assert_eq!(terrain_cache_for_radius(0), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(10), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(12), MIN_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(13), 33 * 33);
+        assert_eq!(terrain_cache_for_radius(16), 39 * 39);
+        assert_eq!(terrain_cache_for_radius(32), 71 * 71);
+        assert_eq!(terrain_cache_for_radius(32), MAX_TERRAIN_CACHE);
+        assert_eq!(terrain_cache_for_radius(1_000), MAX_TERRAIN_CACHE);
+    }
+
+    #[test]
+    fn a_default_generator_drops_the_oldest_cell_past_1024_chunks() {
+        let generator =
+            NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap()).unwrap();
+        fill(&generator, 1024);
+
+        generator.terrain_chunk(ChunkPos::new(0, 0), generator.dimension());
+
+        let cache = generator.terrain.lock().unwrap();
+        assert!(!cache.chunks.contains_key(&ChunkPos::new(-1024, 0)));
+        assert!(cache.chunks.contains_key(&ChunkPos::new(0, 0)));
+        assert_eq!(cache.chunks.len(), MIN_TERRAIN_CACHE);
+    }
+
+    #[test]
+    fn a_view_sized_cache_keeps_a_working_set_larger_than_1024_chunks() {
+        let generator = NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap())
+            .unwrap()
+            .with_terrain_cache(terrain_cache_for_radius(32));
+        fill(&generator, 1024);
+
+        generator.terrain_chunk(ChunkPos::new(0, 0), generator.dimension());
+
+        let cache = generator.terrain.lock().unwrap();
+        assert!(cache.chunks.contains_key(&ChunkPos::new(-1024, 0)));
+        assert_eq!(cache.chunks.len(), 1025);
+    }
 }
 
 /// Why a noise generator could not be built from the built-in data.
@@ -474,9 +700,9 @@ impl NoiseChunkGenerator {
             structures: false,
             structure_registry,
             starts: StartCache::new(),
-            references: Mutex::new(HashMap::new()),
-            terrain: Mutex::new(TerrainCache::default()),
-            biome_cells: Mutex::new(HashMap::new()),
+            references: Mutex::new(FxHashMap::default()),
+            terrain: Mutex::new(TerrainCache::with_capacity(MIN_TERRAIN_CACHE)),
+            biome_cells: Mutex::new(FxHashMap::default()),
             decoration: Decorations::default(),
             creature_pass,
             facts: GenerationFactsCell::default(),
@@ -520,6 +746,16 @@ impl NoiseChunkGenerator {
     #[must_use]
     pub fn with_finished_cache(mut self, chunks: usize) -> Self {
         self.decoration = Decorations::with_capacity(chunks);
+        self
+    }
+
+    /// Keeps `chunks` undecorated terrain chunks (at least one; [`MIN_TERRAIN_CACHE`] by
+    /// default) for the decorations of neighbouring chunks to reuse. A server sizes it from
+    /// its view distance with [`terrain_cache_for_radius`]; the chunks generated are the same
+    /// at any size. Call it before generating anything.
+    #[must_use]
+    pub fn with_terrain_cache(mut self, chunks: usize) -> Self {
+        self.terrain = Mutex::new(TerrainCache::with_capacity(chunks));
         self
     }
 
@@ -622,7 +858,7 @@ impl NoiseChunkGenerator {
                 if let Some(cell) = cache.chunks.get(&pos) {
                     std::sync::Arc::clone(cell)
                 } else {
-                    if cache.chunks.len() >= TERRAIN_CACHE
+                    if cache.chunks.len() >= cache.capacity
                         && let Some(oldest) = cache.order.pop_front()
                     {
                         cache.chunks.remove(&oldest);
@@ -722,7 +958,7 @@ impl NoiseChunkGenerator {
             }
             let cells = std::sync::Arc::new(cells);
             if let Ok(mut cache) = self.biome_cells.lock() {
-                if cache.len() >= TERRAIN_CACHE * 4 {
+                if cache.len() >= BIOME_CELL_CACHE {
                     cache.clear();
                 }
                 cache.insert(pos, std::sync::Arc::clone(&cells));
@@ -757,8 +993,8 @@ impl NoiseChunkGenerator {
         mut trace: Option<&mut Trace>,
         case: &str,
         filter: Option<&dyn Fn(&str) -> bool>,
-    ) -> HashMap<ChunkPos, ProtoChunk> {
-        let mut chunks = HashMap::new();
+    ) -> FxHashMap<ChunkPos, ProtoChunk> {
+        let mut chunks = FxHashMap::default();
         for dz in -2..=2 {
             for dx in -2..=2 {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
@@ -819,7 +1055,7 @@ impl NoiseChunkGenerator {
         }
         // Terrain needs no shared state: build the 7×7 the pending decorations may read
         // before taking the lock (the terrain cache keeps them).
-        let mut terrain = HashMap::new();
+        let mut terrain = FxHashMap::default();
         for dz in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
             for dx in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
                 let at = ChunkPos::new(pos.x + dx, pos.z + dz);
@@ -1181,6 +1417,12 @@ impl OverworldGenerator {
     #[must_use]
     pub fn with_finished_cache(self, chunks: usize) -> Self {
         Self(self.0.with_finished_cache(chunks))
+    }
+
+    /// See [`NoiseChunkGenerator::with_terrain_cache`].
+    #[must_use]
+    pub fn with_terrain_cache(self, chunks: usize) -> Self {
+        Self(self.0.with_terrain_cache(chunks))
     }
 
     /// See [`NoiseChunkGenerator::without_features`].

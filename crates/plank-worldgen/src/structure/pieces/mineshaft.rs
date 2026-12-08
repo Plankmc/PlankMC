@@ -1589,7 +1589,7 @@ mod tests {
     #[test]
     fn places_the_room_over_terrain() {
         use crate::feature::level::ProtoChunk;
-        use std::collections::HashMap;
+        use rustc_hash::FxHashMap;
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
@@ -1597,7 +1597,7 @@ mod tests {
         let mut start = structure.generate(&env, ChunkPos::new(-14, -127), 0);
         let room = start.pieces[0].bbox();
         let center = ChunkPos::new(room.min_x >> 4, room.min_z >> 4);
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         chunks.insert(
             center,
             ProtoChunk::new(generator.terrain_chunk(center, dimension)),

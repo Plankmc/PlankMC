@@ -815,7 +815,12 @@ impl Default for CacheCell {
 pub struct SamplerContext<'a> {
     beardifier: Option<&'a Beardifier>,
     caches: Option<RefCell<Vec<CacheCell>>>,
+    /// With [`SamplerContext::by_column`]: the value of each `SliceY` sampler per block column.
+    columns: Option<RefCell<ColumnValues>>,
 }
+
+/// The values of `SliceY` samplers by column, keyed by the sampler's address and the column.
+type ColumnValues = FxHashMap<(usize, i32, i32), f32>;
 
 impl<'a> SamplerContext<'a> {
     /// A context without caches (`EMPTY_UNCACHED` with the given inputs).
@@ -823,6 +828,7 @@ impl<'a> SamplerContext<'a> {
         Self {
             beardifier: context.beardifier(),
             caches: None,
+            columns: None,
         }
     }
 
@@ -831,7 +837,40 @@ impl<'a> SamplerContext<'a> {
         Self {
             beardifier: context.beardifier(),
             caches: Some(RefCell::new(Vec::new())),
+            columns: None,
         }
+    }
+
+    /// A context without caches that samples each `SliceY` sampler once per block column.
+    ///
+    /// A `SliceY` sampler evaluates its input at a fixed Y, so its value at a column is the
+    /// same at every Y: point samples through this context give exactly the values of
+    /// [`SamplerContext::uncached`], with the Y-independent parts (the compiler slices every
+    /// sub-function that does not depend on Y) computed once per column instead of once per
+    /// sample. Meant for many point samples over a few columns, like a chunk's biome cells.
+    pub fn by_column(context: DensityContext<'a>) -> Self {
+        Self {
+            beardifier: context.beardifier(),
+            caches: None,
+            columns: Some(RefCell::new(FxHashMap::default())),
+        }
+    }
+
+    /// The value of the `SliceY` sampler `slice` (input `input`, at `slice_y`) at column
+    /// `(x, z)`: computed once per column with [`SamplerContext::by_column`], otherwise every
+    /// time.
+    fn sliced_y(&self, slice: &Sampler, input: &Sampler, x: i32, slice_y: i32, z: i32) -> f32 {
+        let Some(columns) = &self.columns else {
+            return input.value(self, x, slice_y, z);
+        };
+        let key = (std::ptr::from_ref(slice).addr(), x, z);
+        let known = columns.borrow().get(&key).copied();
+        if let Some(value) = known {
+            return value;
+        }
+        let value = input.value(self, x, slice_y, z);
+        columns.borrow_mut().insert(key, value);
+        value
     }
 
     fn value_cached(&self, id: usize, input: &Sampler, x: i32, y: i32, z: i32) -> f32 {
@@ -1103,7 +1142,7 @@ impl Sampler {
                 })
             }
             Self::SliceX(input, slice_x) => input.value(cx, *slice_x, y, z),
-            Self::SliceY(input, slice_y) => input.value(cx, x, *slice_y, z),
+            Self::SliceY(input, slice_y) => cx.sliced_y(self, input, x, *slice_y, z),
             Self::SliceZ(input, slice_z) => input.value(cx, x, y, *slice_z),
             Self::SliceXz(input, slice_x, slice_z) => input.value(cx, *slice_x, y, *slice_z),
             Self::Distance { metric, point } => {

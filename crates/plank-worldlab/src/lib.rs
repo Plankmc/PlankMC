@@ -83,6 +83,7 @@
 
 pub mod anvil;
 pub mod bench;
+pub mod chunkgen;
 pub mod diff;
 pub mod disk;
 pub mod dump;

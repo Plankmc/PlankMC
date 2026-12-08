@@ -6,18 +6,22 @@
 //! Each level submits through its own [`GenerationQueue`], and every job carries the
 //! generator of its level. Requests are numbered per level in the order the game thread
 //! submits them. A worker first runs [`ChunkGenerator::prepare`] (the part that may run in
-//! parallel), then waits until every earlier request of the same level has finished its
-//! [`ChunkGenerator::generate`] and runs its own, so what generation shares between the
-//! chunks of a level (decoration into shared proto chunks) is built in request order, exactly
-//! as when the tick thread generated one chunk after another, whatever the number of workers
-//! or their timing. Levels do not wait for each other. A holder that unloads before its
+//! parallel), then hands the request over to its level's turn order and takes the next
+//! request. [`ChunkGenerator::generate`] runs for one request after another in request order:
+//! whichever worker hands over the request whose turn it is runs it, and every later request
+//! already handed over, until it reaches one still being prepared. So what generation shares
+//! between the chunks of a level (decoration into shared proto chunks) is built in request
+//! order, exactly as when the tick thread generated one chunk after another, whatever the
+//! number of workers or their timing, and no worker sits idle while an earlier request is
+//! still being prepared. Levels do not wait for each other. A holder that unloads before its
 //! request runs cancels it ([`CancelFlag`]); a cancelled request still takes its turn but
 //! makes nothing.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, ChunkKey, IoCompletion, IoCompletionSink};
@@ -44,27 +48,47 @@ impl PartialEq for CancelFlag {
     }
 }
 
-/// Whose turn it is to run the ordered part of a level's generation.
-#[derive(Debug, Default)]
+/// The turn order of a level's ordered part: the requests prepared and handed over, waiting
+/// for their turn, and whose turn it is.
+#[derive(Default)]
 struct Turn {
-    current: Mutex<u64>,
-    changed: Condvar,
+    state: Mutex<TurnState>,
+}
+
+#[derive(Default)]
+struct TurnState {
+    /// The ticket whose ordered part runs next.
+    next: u64,
+    /// Prepared requests waiting for their turn, by ticket, with whether the preparation
+    /// succeeded.
+    ready: BTreeMap<u64, (Job, bool)>,
+    /// A worker is running the ordered parts of this level now.
+    running: bool,
 }
 
 impl Turn {
-    fn wait_for(&self, ticket: u64) {
-        let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(
-            self.changed
-                .wait_while(guard, |current| *current != ticket)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-    }
-
-    fn finish(&self, ticket: u64) {
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        *current = ticket + 1;
-        self.changed.notify_all();
+    /// Hands over a prepared request. Unless another worker is running this level's ordered
+    /// parts, runs every handed-over request whose turn it is, in ticket order, reporting each
+    /// to `sink`; that worker picks up requests handed over meanwhile, so none waits for a
+    /// worker.
+    fn hand_over(&self, sink: &dyn IoCompletionSink, job: Job, prepared: bool) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.ready.insert(job.ticket, (job, prepared));
+        if state.running {
+            return;
+        }
+        state.running = true;
+        loop {
+            let ticket = state.next;
+            let Some((job, prepared)) = state.ready.remove(&ticket) else {
+                state.running = false;
+                return;
+            };
+            drop(state);
+            run_ordered(sink, &job, prepared);
+            state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.next = ticket + 1;
+        }
     }
 }
 
@@ -103,7 +127,7 @@ impl GenerationPool {
                 .name(format!("plank-generation-{index}"))
                 .spawn(move || {
                     while let Ok(job) = queue.recv() {
-                        run(&*sink, &job);
+                        run(&*sink, job);
                     }
                 });
             if let Err(cause) = spawned {
@@ -161,13 +185,22 @@ impl GenerationQueue {
     }
 }
 
-/// One request on a worker.
-fn run(sink: &dyn IoCompletionSink, job: &Job) {
-    let pos = job.key.pos;
+/// One request on a worker: its preparation, then its hand-over to the level's turn order.
+fn run(sink: &dyn IoCompletionSink, job: Job) {
     let generator = job.generator.as_ref();
     let prepared = job.cancel.is_cancelled()
-        || catch_unwind(AssertUnwindSafe(|| generator.prepare(pos, job.dimension))).is_ok();
-    job.turn.wait_for(job.ticket);
+        || catch_unwind(AssertUnwindSafe(|| {
+            generator.prepare(job.key.pos, job.dimension);
+        }))
+        .is_ok();
+    let turn = Arc::clone(&job.turn);
+    turn.hand_over(sink, job, prepared);
+}
+
+/// The ordered part of one request, on its turn: its generation, reported to `sink`.
+fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
+    let pos = job.key.pos;
+    let generator = job.generator.as_ref();
     let result: Option<Result<_, Box<dyn Any + Send>>> = if job.cancel.is_cancelled() {
         None
     } else if prepared {
@@ -177,7 +210,6 @@ fn run(sink: &dyn IoCompletionSink, job: &Job) {
     } else {
         Some(Err(Box::new("the preparation failed")))
     };
-    job.turn.finish(job.ticket);
     match result {
         None => {}
         Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
@@ -291,6 +323,67 @@ mod tests {
             .collect();
         keys.sort_unstable();
         assert_eq!(keys, (0..8).collect::<Vec<_>>());
+    }
+
+    /// The first request prepares slowly; the others prepare at once and record how many
+    /// preparations had finished when the first ordered part ran.
+    struct SlowFirst {
+        prepared: AtomicUsize,
+        prepared_at_first_generate: Mutex<Option<usize>>,
+        order: Mutex<Vec<i32>>,
+    }
+
+    impl ChunkGenerator for SlowFirst {
+        fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+            self.prepared_at_first_generate
+                .lock()
+                .unwrap()
+                .get_or_insert(self.prepared.load(Ordering::SeqCst));
+            self.order.lock().unwrap().push(pos.x);
+            Chunk::empty(pos, dimension, 0)
+        }
+
+        fn offload(&self) -> bool {
+            true
+        }
+
+        fn prepare(&self, pos: ChunkPos, _dimension: &'static DimensionType) {
+            if pos.x == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            self.prepared.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+            0
+        }
+    }
+
+    /// A worker that finished preparing does not wait for an earlier request still being
+    /// prepared: it goes on with the next requests, and the ordered parts still run in request
+    /// order once the first is prepared.
+    #[test]
+    fn workers_prepare_ahead_while_an_earlier_request_is_prepared() {
+        let generator = Arc::new(SlowFirst {
+            prepared: AtomicUsize::new(0),
+            prepared_at_first_generate: Mutex::new(None),
+            order: Mutex::new(Vec::new()),
+        });
+        let sink = CollectingSink::new();
+        let pool = GenerationPool::new(&(sink.clone() as Arc<dyn IoCompletionSink>), 2);
+        let mut queue = pool.queue(&(generator.clone() as Arc<dyn ChunkGenerator>));
+        for x in 0..10 {
+            queue.submit(ChunkKey::overworld(ChunkPos::new(x, 0)), overworld());
+        }
+        wait_for(&sink, 10);
+        assert_eq!(
+            *generator.order.lock().unwrap(),
+            (0..10).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *generator.prepared_at_first_generate.lock().unwrap(),
+            Some(10)
+        );
     }
 
     #[test]

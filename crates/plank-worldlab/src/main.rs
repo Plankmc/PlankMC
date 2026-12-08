@@ -17,6 +17,12 @@
 //! worldlab bench world --scenario FILE --out DIR
 //! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
 //! worldlab bench report PATH...
+//! worldlab chunkgen view --rcon ADDR --game ADDR --view-distance R [--spawn x,z] --out FILE ...
+//! worldlab chunkgen chunky --rcon ADDR --radius R --out FILE ...
+//! worldlab chunkgen plank-pregen --log FILE --out FILE ...
+//! worldlab chunkgen scan --world DIR --result FILE [--square-radius R]
+//! worldlab chunkgen report PATH...
+//! worldlab chunkgen rcon --rcon-password P COMMAND...
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -50,7 +56,9 @@ use plank_worldlab::shard::{self, Selection, ServerSel};
 use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
-use plank_worldlab::{bench, disk, dump, interrupt, net, paper, plank_source, run, stats};
+use plank_worldlab::{
+    bench, chunkgen, disk, dump, interrupt, net, paper, plank_source, run, stats,
+};
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
 #[derive(Debug, Parser)]
@@ -97,6 +105,9 @@ enum Command {
     /// Tick-time benchmark of Plank and Paper with many mobs on the same world.
     #[command(subcommand)]
     Bench(BenchCommand),
+    /// Chunk generation timing of a running server (Plank or Paper) on this machine.
+    #[command(subcommand)]
+    Chunkgen(ChunkgenCommand),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
 }
@@ -109,6 +120,143 @@ enum BenchCommand {
     Run(BenchRunArgs),
     /// Aggregate result files per machine and server.
     Report(BenchReportArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum ChunkgenCommand {
+    /// Join with a test client at view distance R and time the chunks generated for it.
+    View(ChunkgenViewArgs),
+    /// Time Paper's Chunky over the square of radius R around the spawn chunk.
+    Chunky(ChunkgenChunkyArgs),
+    /// Read Plank's start-up pregeneration time from a time-stamped log.
+    PlankPregen(ChunkgenPregenArgs),
+    /// Add what the stopped server stored to a result file.
+    Scan(ChunkgenScanArgs),
+    /// Aggregate result files (mean and standard deviation, ratios, equivalence).
+    Report(BenchReportArgs),
+    /// Wait for RCON and run commands, printing the replies (`stop` may get none).
+    Rcon(ChunkgenRconArgs),
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenRconArgs {
+    #[command(flatten)]
+    target: ChunkgenTargetArgs,
+    /// Commands, run in order.
+    #[arg(required = true)]
+    commands: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenLabels {
+    /// `plank` or `paper`.
+    #[arg(long)]
+    server: String,
+    /// Machine label.
+    #[arg(long)]
+    machine: String,
+    /// Workload label.
+    #[arg(long)]
+    workload: String,
+    /// Repetition number.
+    #[arg(long, default_value_t = 1)]
+    rep: u32,
+    /// Result file to write.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+impl ChunkgenLabels {
+    fn labels(&self) -> chunkgen::Labels {
+        chunkgen::Labels {
+            server: self.server.clone(),
+            machine: self.machine.clone(),
+            workload: self.workload.clone(),
+            rep: self.rep,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenTargetArgs {
+    /// RCON address.
+    #[arg(long, default_value = "127.0.0.1:25575")]
+    rcon: std::net::SocketAddr,
+    /// RCON password.
+    #[arg(long)]
+    rcon_password: String,
+    /// Server process id (for its CPU time).
+    #[arg(long)]
+    pid: Option<u32>,
+}
+
+impl ChunkgenTargetArgs {
+    fn target(&self) -> chunkgen::Target {
+        chunkgen::Target {
+            rcon: self.rcon,
+            password: self.rcon_password.clone(),
+            pid: self.pid,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenViewArgs {
+    #[command(flatten)]
+    target: ChunkgenTargetArgs,
+    #[command(flatten)]
+    labels: ChunkgenLabels,
+    /// Game address.
+    #[arg(long, default_value = "127.0.0.1:25565")]
+    game: std::net::SocketAddr,
+    /// Move the world spawn to this block column `x,z` first.
+    #[arg(long, value_parser = parse_column, allow_hyphen_values = true)]
+    spawn: Option<ColumnPos>,
+    /// View distance the client asks for.
+    #[arg(long)]
+    view_distance: u8,
+    /// Seconds without a new chunk that end the stream.
+    #[arg(long, default_value_t = 5)]
+    quiet: u64,
+    /// Seconds after which the stream is cut.
+    #[arg(long, default_value_t = 900)]
+    limit: u64,
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenChunkyArgs {
+    #[command(flatten)]
+    target: ChunkgenTargetArgs,
+    #[command(flatten)]
+    labels: ChunkgenLabels,
+    /// Square radius in chunks.
+    #[arg(long)]
+    radius: u32,
+    /// The server's console log (Chunky writes the end of its task there).
+    #[arg(long)]
+    log: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenPregenArgs {
+    #[command(flatten)]
+    labels: ChunkgenLabels,
+    /// Plank's log, each line prefixed with its Unix time in seconds.
+    #[arg(long)]
+    log: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct ChunkgenScanArgs {
+    /// The stopped server's world folder.
+    #[arg(long)]
+    world: PathBuf,
+    /// The result file to complete (rewritten in place).
+    #[arg(long)]
+    result: PathBuf,
+    /// Also count the full chunks of the square of this radius around the result's centre.
+    #[arg(long)]
+    square_radius: Option<u32>,
 }
 
 #[derive(Debug, Args)]
@@ -925,6 +1073,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::Mobs(args) => run_mobs(args),
         Command::Spawning(args) => run_spawning(args),
         Command::Bench(command) => run_bench(command),
+        Command::Chunkgen(command) => run_chunkgen(command),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
 }
@@ -952,6 +1101,51 @@ fn run_bench(command: BenchCommand) -> Result<ExitCode> {
             })?;
         }
         BenchCommand::Report(args) => println!("{}", bench::report(&args.paths)?),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_chunkgen(command: ChunkgenCommand) -> Result<ExitCode> {
+    match command {
+        ChunkgenCommand::View(args) => {
+            let result = chunkgen::view(
+                &chunkgen::ViewOptions {
+                    target: args.target.target(),
+                    game: args.game,
+                    spawn: args.spawn.map(|c| [c.x, c.z]),
+                    view_distance: args.view_distance,
+                    quiet: Duration::from_secs(args.quiet),
+                    limit: Duration::from_secs(args.limit),
+                },
+                &args.labels.labels(),
+            )?;
+            chunkgen::save(&args.labels.out, &result)?;
+        }
+        ChunkgenCommand::Chunky(args) => {
+            let result = chunkgen::chunky(
+                &args.target.target(),
+                args.radius,
+                &args.log,
+                &args.labels.labels(),
+            )?;
+            chunkgen::save(&args.labels.out, &result)?;
+        }
+        ChunkgenCommand::PlankPregen(args) => {
+            let result = chunkgen::plank_pregen(&args.log, &args.labels.labels())?;
+            chunkgen::save(&args.labels.out, &result)?;
+        }
+        ChunkgenCommand::Scan(args) => {
+            let mut result = chunkgen::load(&args.result)?;
+            chunkgen::scan(&args.world, &mut result, args.square_radius)?;
+            chunkgen::save(&args.result, &result)?;
+        }
+        ChunkgenCommand::Rcon(args) => {
+            let commands: Vec<&str> = args.commands.iter().map(String::as_str).collect();
+            chunkgen::rcon(&args.target.target(), &commands)?;
+        }
+        ChunkgenCommand::Report(args) => {
+            println!("{}", chunkgen::report(&chunkgen::collect(&args.paths)?));
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -2372,7 +2372,7 @@ mod tests {
     /// Places a building into empty chunks, one chunk at a time as decoration does.
     #[test]
     fn placement_builds_the_treasure_and_three_elders() {
-        use std::collections::HashMap;
+        use rustc_hash::FxHashMap;
 
         use crate::feature::level::ProtoChunk;
         use plank_world::Chunk;
@@ -2380,7 +2380,7 @@ mod tests {
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
-        let mut chunks = HashMap::new();
+        let mut chunks = FxHashMap::default();
         for z in -3..=2 {
             for x in -3..=2 {
                 let pos = ChunkPos::new(x, z);

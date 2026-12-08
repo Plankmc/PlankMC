@@ -69,9 +69,9 @@ fn fiddle(rval: i64) -> f64 {
     (uniform - 0.5) * 0.9
 }
 
-/// `BiomeManager.getFiddledDistance`: the squared distance to the jittered corner of cell
-/// (`x`, `y`, `z`) from the block at (`dx`, `dy`, `dz`) relative to that corner.
-fn fiddled_distance(seed: i64, (x, y, z): (i32, i32, i32), (dx, dy, dz): (f64, f64, f64)) -> f64 {
+/// The three fiddles (`getFiddle`) of cell (`x`, `y`, `z`): how far its corner is jittered on
+/// each axis, from the cell's linear congruential hash of the seed.
+fn cell_fiddles(seed: i64, (x, y, z): (i32, i32, i32)) -> [f64; 3] {
     let (x, y, z) = (i64::from(x), i64::from(y), i64::from(z));
     let mut rval = lcg(seed, x);
     rval = lcg(rval, y);
@@ -84,16 +84,37 @@ fn fiddled_distance(seed: i64, (x, y, z): (i32, i32, i32), (dx, dy, dz): (f64, f
     let fiddle_y = fiddle(rval);
     rval = lcg(rval, seed);
     let fiddle_z = fiddle(rval);
+    [fiddle_x, fiddle_y, fiddle_z]
+}
+
+/// `BiomeManager.getFiddledDistance`: the squared distance to the jittered corner of a cell
+/// with fiddles `[fiddle_x, fiddle_y, fiddle_z]` from the block at (`dx`, `dy`, `dz`) relative
+/// to that corner.
+fn fiddled_distance(
+    [fiddle_x, fiddle_y, fiddle_z]: [f64; 3],
+    (dx, dy, dz): (f64, f64, f64),
+) -> f64 {
     let square = |v: f64| v * v;
     square(dz + fiddle_z) + square(dy + fiddle_y) + square(dx + fiddle_x)
 }
 
-/// The quart cell `BiomeManager.getBiome(x, y, z)` reads for the hashed seed `seed`.
-pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+/// The block shifted by −2, split into its parent cell and its offset in it (in quarters).
+fn parent_and_fract(x: i32, y: i32, z: i32) -> ((i32, i32, i32), (f64, f64, f64)) {
     let (abs_x, abs_y, abs_z) = (x.wrapping_sub(2), y.wrapping_sub(2), z.wrapping_sub(2));
-    let (parent_x, parent_y, parent_z) = (abs_x >> 2, abs_y >> 2, abs_z >> 2);
     let fract = |v: i32| f64::from(v & 3) / 4.0;
-    let (fract_x, fract_y, fract_z) = (fract(abs_x), fract(abs_y), fract(abs_z));
+    (
+        (abs_x >> 2, abs_y >> 2, abs_z >> 2),
+        (fract(abs_x), fract(abs_y), fract(abs_z)),
+    )
+}
+
+/// The zoom's corner search: of the eight cells around the parent, the first (x-major, then
+/// y, then z) whose fiddled distance (`fiddles` gives each cell's) is the smallest.
+fn pick_cell(
+    (parent_x, parent_y, parent_z): (i32, i32, i32),
+    (fract_x, fract_y, fract_z): (f64, f64, f64),
+    mut fiddles: impl FnMut((i32, i32, i32)) -> [f64; 3],
+) -> (i32, i32, i32) {
     let mut best = 0;
     let mut best_distance = f64::INFINITY;
     for corner in 0..8 {
@@ -108,7 +129,7 @@ pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
             if y_even { fract_y } else { fract_y - 1.0 },
             if z_even { fract_z } else { fract_z - 1.0 },
         );
-        let distance = fiddled_distance(seed, cell, offset);
+        let distance = fiddled_distance(fiddles(cell), offset);
         if best_distance > distance {
             best = corner;
             best_distance = distance;
@@ -133,6 +154,64 @@ pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
     )
 }
 
+/// The quart cell `BiomeManager.getBiome(x, y, z)` reads for the hashed seed `seed`.
+pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let (parent, fract) = parent_and_fract(x, y, z);
+    pick_cell(parent, fract, |cell| cell_fiddles(seed, cell))
+}
+
+/// [`zoomed_cell`] for many blocks of one block column: each cell's fiddles are hashed once
+/// and reused by every block of the column that reads that cell. Gives exactly the cells
+/// [`zoomed_cell`] gives.
+#[derive(Debug)]
+pub struct ColumnZoom {
+    seed: i64,
+    x: i32,
+    z: i32,
+    /// The fiddles of the four cells (x then z, parent or parent + 1) of a cell Y, in the slot
+    /// `cell_y & 31`, tagged with that cell Y (`i32::MIN`: empty). Reading a column up or down
+    /// needs two neighbouring rows at a time.
+    rows: [(i32, [[f64; 3]; 4]); 32],
+}
+
+impl ColumnZoom {
+    /// A zoom for the column at block (`x`, `z`) with the hashed seed `seed`.
+    pub fn new(seed: i64, x: i32, z: i32) -> Self {
+        Self {
+            seed,
+            x,
+            z,
+            rows: [(i32::MIN, [[0.0; 3]; 4]); 32],
+        }
+    }
+
+    /// The quart cell the block at `y` of the column reads ([`zoomed_cell`]).
+    pub fn cell(&mut self, y: i32) -> (i32, i32, i32) {
+        let (parent, fract) = parent_and_fract(self.x, y, self.z);
+        let (parent_x, _, parent_z) = parent;
+        let seed = self.seed;
+        let rows = &mut self.rows;
+        pick_cell(parent, fract, |(cell_x, cell_y, cell_z)| {
+            // The slot is the low five bits of the cell Y.
+            #[allow(clippy::cast_sign_loss)]
+            let slot = &mut rows[(cell_y & 31) as usize];
+            if slot.0 != cell_y {
+                *slot = (
+                    cell_y,
+                    [
+                        cell_fiddles(seed, (parent_x, cell_y, parent_z)),
+                        cell_fiddles(seed, (parent_x, cell_y, parent_z + 1)),
+                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z)),
+                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z + 1)),
+                    ],
+                );
+            }
+            let index = usize::from(cell_x != parent_x) * 2 + usize::from(cell_z != parent_z);
+            slot.1[index]
+        })
+    }
+}
+
 /// `BiomeManager.getBiome(pos)`: the biome at a block position, the noise biome of the cell
 /// the zoom picks with the level's hashed seed.
 pub fn biome_at(world: &dyn BlockWorld, pos: BlockPos) -> u32 {
@@ -153,6 +232,19 @@ mod tests {
             hashed_seed(0),
             i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
         );
+    }
+
+    #[test]
+    fn the_column_zoom_reads_the_cells_of_the_block_zoom() {
+        for seed in [hashed_seed(1_234_567), hashed_seed(-42), 0] {
+            for (x, z) in [(0, 0), (-1, -1), (15, -16), (-1_000_003, 999_999), (7, 300)] {
+                let mut column = ColumnZoom::new(seed, x, z);
+                // Downwards, like the surface pass, then a few repeated and upward reads.
+                for y in (-70..330).rev().chain([5, 5, 64, -64, 319]) {
+                    assert_eq!(column.cell(y), zoomed_cell(seed, x, y, z), "{x} {y} {z}");
+                }
+            }
+        }
     }
 
     #[test]
