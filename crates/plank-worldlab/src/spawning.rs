@@ -43,9 +43,12 @@
 //!
 //! * `natural` (`plains_night`, `forest_day`, `slime_chunks`): per category `C` (monster,
 //!   creature, ambient, `water_creature`, `water_ambient`, `underground_water_creature`, axolotls)
-//!   and per kind `K`: `census.cat.C.mean` and `.end` (mobs of simulated kinds, mean over the
-//!   snapshots and at the end), `census.kind.K.mean` and `.end`; `report.cat.C.mean` and
-//!   `report.kind.K.mean` count every kind. Caps: `cap.C.over_limit` (snapshot x player pairs
+//!   and per kind `K`: `census.cat.C.mean` and `.end` (mobs of every kind of the category,
+//!   mean over the snapshots and at the end: the cap's occupancy, which natural spawning
+//!   controls whichever kinds fill it), `census.kind.K.mean` and `.end` for the simulated
+//!   kinds; `report.cat_simulated.C.mean` and `.end` (the simulated kinds of the category:
+//!   Plank spawns nothing for a kind it does not simulate yet, so Paper's slots of such kinds
+//!   go to simulated ones on Plank) and `report.kind.K.mean` for the other kinds. Caps: `cap.C.over_limit` (snapshot x player pairs
 //!   whose count within 128 blocks exceeds the category's cap plus [`CAP_SLACK`]: a pack may
 //!   overshoot) and `report.cap.C.max_near_player`. Where mobs appear: the distribution
 //!   `spawn_dist.C` (distance to the nearest player of every mob of the category at the first
@@ -1583,17 +1586,23 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
         let name = category.name();
         let in_cat = |e: &Ent| Category::of(&e.id) == Some(category);
         let sim_cat = |e: &Ent| in_cat(e) && is_simulated(&e.id);
-        let sim = series(&sim_cat);
-        m.scalars
-            .insert(format!("census.cat.{name}.mean"), mean(&sim));
-        m.scalars.insert(
-            format!("census.cat.{name}.end"),
-            per_snap
-                .get(last)
-                .map_or(0.0, |e| count_of(e, &sim_cat) as f64),
-        );
-        m.scalars
-            .insert(format!("report.cat.{name}.mean"), mean(&series(&in_cat)));
+        // The category's census counts every kind: natural spawning controls how full a
+        // category's cap is, whichever kinds fill it. A kind Plank does not simulate yet takes
+        // no slot on Plank (its pick spawns nothing) but one on Paper, so the simulated kinds'
+        // share of a category is only reported (the per-kind census stays judged).
+        for (prefix, filter) in [
+            ("census.cat", &in_cat as &dyn Fn(&Ent) -> bool),
+            ("report.cat_simulated", &sim_cat),
+        ] {
+            m.scalars
+                .insert(format!("{prefix}.{name}.mean"), mean(&series(filter)));
+            m.scalars.insert(
+                format!("{prefix}.{name}.end"),
+                per_snap
+                    .get(last)
+                    .map_or(0.0, |e| count_of(e, filter) as f64),
+            );
+        }
         // Caps: the most of the category within the cap range of one player, and the
         // snapshot-player pairs above the cap.
         let (mut most, mut over) = (0_usize, 0_usize);
@@ -1990,8 +1999,11 @@ count_floor 5
             failures: Vec::new(),
         };
         let m = derive(&s, &plan(), &data);
-        assert!((m.scalars["census.cat.monster.mean"] - 2.0).abs() < 1e-9);
-        assert!((m.scalars["report.cat.monster.mean"] - 2.5).abs() < 1e-9);
+        // The pillager (not simulated) counts toward the monster census, not the simulated
+        // share.
+        assert!((m.scalars["census.cat.monster.mean"] - 2.5).abs() < 1e-9);
+        assert_eq!(m.scalars["census.cat.monster.end"], 1.0);
+        assert!((m.scalars["report.cat_simulated.monster.mean"] - 2.0).abs() < 1e-9);
         assert!((m.scalars["census.kind.zombie.mean"] - 1.5).abs() < 1e-9);
         assert!((m.scalars["report.kind.pillager.mean"] - 0.5).abs() < 1e-9);
         assert_eq!(m.scalars["census.kind.cow.end"], 1.0);

@@ -6,8 +6,9 @@
 # appear by natural spawning only, for 300 game seconds (every 10 s a snapshot of the saved
 # entities within 160 blocks of a player). Compared over ten runs per server (spawning.rs
 # documents every metric):
-#  * census.cat.<category>.mean and .end, census.kind.<kind>.mean and .end: the mobs of the
-#    kinds Plank simulates (the others are `report.*` notes);
+#  * census.cat.<category>.mean and .end: the mobs of every kind of the category (the cap's
+#    occupancy); census.kind.<kind>.mean and .end: the kinds Plank simulates (the others,
+#    and each category's simulated share, are `report.*` notes);
 #  * cap.<category>.over_limit: snapshot x player pairs above the category cap plus a pack;
 #  * spawn_dist.<category> (distance of a mob to the nearest player when first seen) and
 #    lifetime.<category> (seconds until a mob disappears), Kolmogorov-Smirnov.
