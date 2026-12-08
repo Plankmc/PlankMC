@@ -262,6 +262,10 @@ impl Species {
                 | Self::Evoker(_)
                 | Self::Vex(_)
                 | Self::Illusioner(_)
+                // M11c1 IP.
+                | Self::Pillager(_)
+                | Self::Vindicator(_)
+                | Self::Ravager(_)
         )
     }
 
@@ -493,9 +497,9 @@ impl Species {
     pub const fn raider(&self) -> Option<&RaiderData> {
         match self {
             Self::Witch(WitchData { raider, .. })
-            | Self::Pillager(PillagerData { raider })
-            | Self::Vindicator(VindicatorData { raider })
-            | Self::Ravager(RavagerData { raider })
+            | Self::Pillager(PillagerData { raider, .. })
+            | Self::Vindicator(VindicatorData { raider, .. })
+            | Self::Ravager(RavagerData { raider, .. })
             | Self::Evoker(EvokerData { raider, .. })
             | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
             _ => None,
@@ -506,9 +510,9 @@ impl Species {
     pub const fn raider_mut(&mut self) -> Option<&mut RaiderData> {
         match self {
             Self::Witch(WitchData { raider, .. })
-            | Self::Pillager(PillagerData { raider })
-            | Self::Vindicator(VindicatorData { raider })
-            | Self::Ravager(RavagerData { raider })
+            | Self::Pillager(PillagerData { raider, .. })
+            | Self::Vindicator(VindicatorData { raider, .. })
+            | Self::Ravager(RavagerData { raider, .. })
             | Self::Evoker(EvokerData { raider, .. })
             | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
             _ => None,

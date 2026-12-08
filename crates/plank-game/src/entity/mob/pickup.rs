@@ -148,6 +148,12 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
         }
         return;
     }
+    // M11c1 IP: without a raid a pillager only picks up banners (`Pillager.pickUpItem`).
+    if matches!(cx.mob().species, super::species::Species::Pillager(_))
+        && !super::kinds::pillager::picks_up(&stack)
+    {
+        return;
+    }
     let taken = equip(cx, item_entity, stack.clone());
     if taken.is_empty() {
         return;
@@ -315,6 +321,7 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     let preferred = match type_name {
         Some("minecraft:skeleton") => Some("minecraft:skeleton_preferred_weapons"),
         Some("minecraft:drowned") => Some("minecraft:drowned_preferred_weapons"),
+        Some("minecraft:pillager") => Some("minecraft:pillager_preferred_weapons"),
         _ => None,
     };
     if let Some(tag) = preferred {

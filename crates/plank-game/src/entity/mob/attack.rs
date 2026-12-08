@@ -36,6 +36,11 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     if !super::kinds::creeper::hurts_target(cx.mob()) {
         return true;
     }
+    // M11c1 IP: `Ravager.doHurtTarget`'s attack ticks, event and sound first.
+    super::kinds::ravager::before_hurt_target(cx);
+    if cx.entity().is_none() {
+        return false;
+    }
     let me = EntityRef::Stored(cx.id);
     let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
     let mut source = DamageSource::of("minecraft:mob_attack");

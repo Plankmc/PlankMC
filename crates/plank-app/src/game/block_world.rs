@@ -274,6 +274,7 @@ fn rules(rules: &GameRules) -> Rules {
         spawn_mobs: rules.get_bool("spawn_mobs"),
         spawn_monsters: rules.get_bool("spawn_monsters"),
         spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
+        spawn_patrols: rules.get_bool("spawn_patrols"),
     }
 }
 

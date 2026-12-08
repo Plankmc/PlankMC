@@ -47,6 +47,10 @@ pub enum EntityClass {
     Mob,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
+    /// `Mob` (M11c1 IP): every living entity but players and armor stands.
+    Mob,
+    /// `LivingEntity` (M11c1 IP): every living entity.
+    Living,
 }
 
 impl EntityClass {
@@ -108,6 +112,11 @@ impl EntityClass {
             ),
             Self::Mob => type_id != ids.player,
             Self::Exact(id) => id == type_id,
+            Self::Mob => {
+                type_id != ids.player
+                    && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
+            }
+            Self::Living => true,
         }
     }
 }
@@ -125,6 +134,10 @@ pub enum TargetSelector {
     DrownedOkTarget,
     /// ZF: `NeutralMob.isAngryAt`, tested with the mob.
     AngryAt,
+    /// IP: not a baby (the ravager's villager goal).
+    NotBaby,
+    /// IP: `LivingEntity.attackable()` (the vindicator's Johnny goal): not an armor stand.
+    Attackable,
 }
 
 impl TargetSelector {
@@ -132,6 +145,10 @@ impl TargetSelector {
         match self {
             Self::None | Self::DrownedOkTarget | Self::AngryAt => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
+            Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
+            Self::Attackable => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
+            }),
         }
     }
 
@@ -141,7 +158,7 @@ impl TargetSelector {
         match self {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
-            Self::None | Self::TurtleBabyOnLand => true,
+            Self::None | Self::TurtleBabyOnLand | Self::NotBaby | Self::Attackable => true,
         }
     }
 }

@@ -1,7 +1,9 @@
-//! The pillager patrol spawner (M11c1 SK seam: neutral; IP implements it): `PatrolSpawner`
-//! with Paper's chance, delay and start day. The constants are
-//! `plank_game::world::paper_defaults`'s.
+//! The pillager patrol spawner (M11c1 IP): `PatrolSpawner` with Paper's chance, delay and
+//! start day. The rules are `plank_game::entity::mob::kinds::pillager`'s
+//! (`patrol_spawner_tick`); the constants are `plank_game::world::paper_defaults`'s. The delay
+//! is the level's (Paper's `spawn-delay.per-player` is off) and lives in memory.
 
+use plank_game::entity::mob::kinds::pillager::patrol_spawner_tick;
 use plank_game::world::{BlockWorld, PlayerFacts};
 
 /// `PatrolSpawner`'s state.
@@ -12,14 +14,13 @@ pub(crate) struct PatrolSpawner {
 }
 
 impl PatrolSpawner {
-    /// `tick(level, spawnEnemies)`: the mobs it spawned (none yet; no draws).
+    /// `tick(level, spawnEnemies)`: the mobs it spawned.
     pub(crate) fn tick(
         &mut self,
         world: &mut dyn BlockWorld,
         players: &[PlayerFacts],
         spawn_enemies: bool,
     ) -> i32 {
-        let _ = (&mut self.next_tick, world, players, spawn_enemies);
-        0
+        patrol_spawner_tick(world, players, &mut self.next_tick, spawn_enemies)
     }
 }

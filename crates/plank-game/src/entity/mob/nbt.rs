@@ -189,6 +189,10 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
     mob.species.load(stored);
+    // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.
+    if matches!(mob.species, Species::Pillager(_)) {
+        mob.mob.can_pick_up_loot = true;
+    }
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
     // up and removes the baby bonus before adding it back for a baby: an adult's speed instance
     // exists too, so its pairing sends it.

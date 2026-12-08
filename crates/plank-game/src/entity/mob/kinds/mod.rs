@@ -764,6 +764,10 @@ pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) 
 
 /// `getMaxSpawnClusterSize`: the fish's, else the mob's 4.
 pub fn max_spawn_cluster_size(species: &Species) -> i32 {
+    // M11c1 IP: `Pillager.getMaxSpawnClusterSize`.
+    if matches!(species, Species::Pillager(_)) {
+        return 1;
+    }
     fish::max_spawn_cluster_size(species).unwrap_or(4)
 }
 

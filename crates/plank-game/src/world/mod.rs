@@ -362,6 +362,8 @@ pub struct Rules {
     pub spawn_monsters: bool,
     /// Whether normal and trial spawner block entities work.
     pub spawner_blocks_work: bool,
+    /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
+    pub spawn_patrols: bool,
 }
 
 impl Default for Rules {
@@ -399,6 +401,7 @@ impl Default for Rules {
             spawn_mobs: true,
             spawn_monsters: true,
             spawner_blocks_work: true,
+            spawn_patrols: true,
         }
     }
 }
