@@ -1,0 +1,32 @@
+# M11c1 conversion oracle (Paper jar, shared entity random): `V <fx> <idx> <case> <seed>`, the converted mob's
+# NBT without UUID and the level and entity random fingerprints; hash = sha16 of the line.
+V c1c_flat 0 zombie_drowned 0 899c7742e621ad1e
+V c1c_flat 0 zombie_drowned 1 1ca1ac1ff46ace3e
+V c1c_flat 0 zombie_drowned 2 b85ab44269bb571b
+V c1c_flat 0 zombie_drowned 3 7e69d2acb54ebcd8
+V c1c_flat 0 zombie_drowned 4 ff0da5042b997438
+V c1c_flat 0 zombie_drowned 5 a099109938544a3a
+V c1c_flat 1 skeleton_stray 0 633afe368563f1b8
+V c1c_flat 1 skeleton_stray 1 9e2ffd7963447925
+V c1c_flat 1 skeleton_stray 2 4ad82067b8c5c6c0
+V c1c_flat 1 skeleton_stray 3 a976f4b3a920a54b
+V c1c_flat 1 skeleton_stray 4 2a37b93437029519
+V c1c_flat 1 skeleton_stray 5 900f00353fc9239b
+V c1c_flat 2 pig_zombified 0 2433b1ee3f120e9c
+V c1c_flat 2 pig_zombified 1 c8d7d642321369bf
+V c1c_flat 2 pig_zombified 2 d56ca6f81de8d0ce
+V c1c_flat 2 pig_zombified 3 4d4adb525a9622ed
+V c1c_flat 2 pig_zombified 4 be4616af8af2771a
+V c1c_flat 2 pig_zombified 5 cd06ab063a292145
+V c1c_flat 3 piglin_zombified 0 f560354b799f048c
+V c1c_flat 3 piglin_zombified 1 79ba33076233ab8f
+V c1c_flat 3 piglin_zombified 2 cc8bd1f6dcbc4d23
+V c1c_flat 3 piglin_zombified 3 fb97ee43a1ce197a
+V c1c_flat 3 piglin_zombified 4 c17bb70500added7
+V c1c_flat 3 piglin_zombified 5 f2c44e7c0b1f0c2e
+V c1c_flat 4 hoglin_zoglin 0 31c9a2130792e5f7
+V c1c_flat 4 hoglin_zoglin 1 f144e580cbf1dff6
+V c1c_flat 4 hoglin_zoglin 2 cd0de05a6cc5ae4e
+V c1c_flat 4 hoglin_zoglin 3 fa3cd64d231c2a99
+V c1c_flat 4 hoglin_zoglin 4 200f0c8fb5132427
+V c1c_flat 4 hoglin_zoglin 5 71e70faf0e58220a
