@@ -478,7 +478,11 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
                     EntityKind::PrimedTnt(_) | EntityKind::FallingBlock(_) | EntityKind::Mob(_) => {
                         entity.base.is_alive()
                     }
-                    EntityKind::Projectile(projectile) => projectile.kind.is_redirectable(),
+                    // M11c1 GS: shulker bullets are pickable too.
+                    EntityKind::Projectile(projectile) => {
+                        projectile.kind.is_redirectable()
+                            || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
+                    }
                     _ => false,
                 })
         }

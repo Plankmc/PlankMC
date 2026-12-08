@@ -182,10 +182,10 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     {
         return false;
     }
-    if placement_for(mob.base.type_id) == Placement::OnGround && contains_liquid(world, &aabb) {
-        return false;
-    }
-    true
+    // M11c1 GS: the shulker keeps `Mob.checkSpawnObstruction`'s liquid test too.
+    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
+        || crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:shulker");
+    !(liquid_test && contains_liquid(world, &aabb))
 }
 
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):

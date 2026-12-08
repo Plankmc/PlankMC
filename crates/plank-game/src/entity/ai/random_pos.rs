@@ -58,6 +58,10 @@ pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> f32 {
     if let Some(value) = crate::entity::mob::kinds::hoglin::walk_target_value(cx, pos) {
         return value;
     }
+    // M11c1 GS: the guardians' (10 plus the light cost in water).
+    if let Some(value) = crate::entity::mob::kinds::guardian::walk_target_value(cx, pos) {
+        return value;
+    }
     let world = cx.world.as_dyn();
     let species = &cx.mob().species;
     // ES: the enderman's `getWalkTargetValue` is 0; the cubes are no `Animal`.

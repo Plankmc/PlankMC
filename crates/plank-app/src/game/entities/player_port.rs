@@ -128,6 +128,12 @@ impl PlayerPort for GamePlayers<'_> {
             pitch: p.pitch(),
             health: living.health,
             effects: living.effects.active.keys().copied().collect(),
+            effect_levels: living
+                .effects
+                .active
+                .values()
+                .map(|e| (e.effect, e.amplifier, e.duration))
+                .collect(),
         })
     }
 

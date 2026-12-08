@@ -152,6 +152,8 @@ enum TargetKind {
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
+    /// M11c1 GS: a shulker bullet, which any hurt destroys.
+    ShulkerBullet,
 }
 
 impl TargetKind {
@@ -334,6 +336,20 @@ impl ServerState {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
                 self.redirect_projectile(connection, target.entity.id());
+            }
+            // M11c1 GS: the hurt destroys the bullet (`ShulkerBullet.hurtServer`).
+            TargetKind::ShulkerBullet => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                let facts = self.player_facts();
+                {
+                    let mut world = self.level_blocks().with_players(facts);
+                    plank_game::entity::projectile::shulker_bullet::hurt_server(
+                        &mut world,
+                        target.entity.id(),
+                    );
+                }
+                self.drain_entity_events();
             }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
@@ -741,6 +757,14 @@ impl ServerState {
             EntityKind::Projectile(projectile) if projectile.kind.is_arrow() => TargetKind::Invalid,
             EntityKind::Projectile(projectile) if projectile.kind.is_redirectable() => {
                 TargetKind::Redirectable
+            }
+            EntityKind::Projectile(projectile)
+                if matches!(
+                    projectile.kind,
+                    plank_game::entity::projectile::ProjectileKind::ShulkerBullet(_)
+                ) =>
+            {
+                TargetKind::ShulkerBullet
             }
             EntityKind::PrimedTnt(_)
             | EntityKind::Static(_)

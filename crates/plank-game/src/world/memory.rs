@@ -596,6 +596,13 @@ impl PlayerPort for MemoryPlayers {
             pitch: player.pitch,
             health: player.state.health,
             effects: player.state.effects.active.keys().copied().collect(),
+            effect_levels: player
+                .state
+                .effects
+                .active
+                .values()
+                .map(|e| (e.effect, e.amplifier, e.duration))
+                .collect(),
         })
     }
 
