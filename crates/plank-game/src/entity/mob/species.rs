@@ -244,6 +244,10 @@ impl Species {
                 // M11c1 HG.
                 | Self::Hoglin(_)
                 | Self::Zoglin(_)
+                // M11c1 GS.
+                | Self::Guardian(_)
+                | Self::ElderGuardian(_)
+                | Self::Shulker(_)
         )
     }
 
@@ -542,8 +546,7 @@ impl Species {
             Self::SulfurCube(data) => data.load(nbt),
             Self::Hoglin(data) => data.load(nbt),
             Self::Zoglin(data) => data.load(nbt),
-            Self::Guardian(data) => data.load(nbt),
-            Self::ElderGuardian(data) => data.load(nbt),
+            Self::Guardian(data) | Self::ElderGuardian(data) => data.load(nbt),
             Self::Shulker(data) => data.load(nbt),
             Self::CamelHusk(data) => data.load(nbt),
             Self::ZombieNautilus(data) => data.load(nbt),
@@ -673,8 +676,7 @@ impl Species {
             Self::SulfurCube(data) => data.save(out),
             Self::Hoglin(data) => data.save(out),
             Self::Zoglin(data) => data.save(out),
-            Self::Guardian(data) => data.save(out),
-            Self::ElderGuardian(data) => data.save(out),
+            Self::Guardian(data) | Self::ElderGuardian(data) => data.save(out),
             Self::Shulker(data) => data.save(out),
             Self::CamelHusk(data) => data.save(out),
             Self::ZombieNautilus(data) => data.save(out),

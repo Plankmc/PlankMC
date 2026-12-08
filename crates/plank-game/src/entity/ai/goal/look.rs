@@ -137,7 +137,15 @@ impl LookAtPlayerGoal {
         } else {
             facts.eye_pos.y
         };
-        cx.look.set_look_at_default(facts.pos.x, y, facts.pos.z);
+        // `setLookAt(x, y, z)`: the mob's head speed and `getMaxHeadXRot` (M11c1 GS).
+        let x_max = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
+        cx.look.set_look_at(
+            facts.pos.x,
+            y,
+            facts.pos.z,
+            crate::entity::ai::control::DEFAULT_HEAD_ROT_SPEED,
+            x_max,
+        );
         self.look_time -= 1;
     }
 
@@ -200,8 +208,14 @@ impl RandomLookAroundGoal {
         self.look_time -= 1;
         let pos = cx.mob.base().pos;
         let eye = cx.mob.eye_pos().y;
-        cx.look
-            .set_look_at_default(pos.x + self.rel_x, eye, pos.z + self.rel_z);
+        let x_max = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
+        cx.look.set_look_at(
+            pos.x + self.rel_x,
+            eye,
+            pos.z + self.rel_z,
+            crate::entity::ai::control::DEFAULT_HEAD_ROT_SPEED,
+            x_max,
+        );
     }
 
     /// `requiresUpdateEveryTick`.

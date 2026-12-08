@@ -1,57 +1,713 @@
-//! `minecraft:shulker` (M11c1 SK seam): the species fields and every species hook as a
-//! neutral stub. GS implements the kind here (the record's codec, goals or brain,
-//! `finalizeSpawn`, the hooks) and flips `Species::has_runtime_codec` when it is done.
-use plank_items::{ItemId, ItemStack};
-use plank_nbt::Compound;
-use plank_types::Vec3;
+//! `minecraft:shulker` (M11c1 GS): an `AbstractGolem` and `Enemy` attached to a block face.
+//!
+//! **Record**: `AttachFace` (a byte, the legacy 3D direction id; down by default), `Peek` (a
+//! byte, 0 to 100) and `Color` (a byte; 16 is none), each mirrored in its synched value. The
+//! eased peek (`currentPeekAmount`) is not saved.
+//!
+//! **Goals** ([`register_goals`], insertion order): look at players within 8 horizontally (1),
+//! the attack (4), the peek (7), random look around (8); targets: hurt by (not by other
+//! shulkers, alerting others) 1, the nearest player when not peaceful (2), the nearest enemy
+//! when the shulker is in a team (3; no teams are modelled, so it never runs).
+//!
+//! * The **peek** goal: with no target, `E.nextInt(reducedTickDelay(40)) == 0` and the shulker
+//!   able to stay where it is, it opens to 30 for `reducedTickDelay(20 × (1 + E.nextInt(3)))`
+//!   ticks, then closes unless it has a target.
+//! * The **attack** goal (not in peaceful): opens to 100 with 20 ticks to the first shot; each
+//!   tick it looks at its target (180°), and within 20 blocks shoots a bullet every
+//!   `20 + E.nextInt(10) × 10` ticks (sound `shulker.shoot`, volume 2), farther away it loses
+//!   the target; it closes when it stops.
+//!
+//! **Peek** ([`set_raw_peek`]): a change replaces the `covered` armor modifier (+20 while
+//! closed) and plays the open or close sound; the eased peek moves by 0.05 a tick toward the
+//! raw value. On the floor the box grows to `1 + 0.5 − sin((0.5 + peek) × π) × 0.5` blocks.
+//!
+//! **Movement**: none of its own (no travel, the motion is always zero, the position snaps to
+//! the block centre); its look control turns the head in the frame of the attached face with
+//! no pitch and no clamp to the body, and its body never turns. Each tick it checks that it can
+//! still stay on its face (the block free, the face's neighbour full on that face, room to
+//! open fully): else it takes the first face it can stay on, or teleports.
+//!
+//! **Teleport** ([`teleport_somewhere`]): up to 5 tries at a random offset within 8 per axis
+//! (`E.nextInt(17) − 8`, x, y, z) above the bottom of the world, an air block inside the
+//! border with no collision, with a face to stay on whose block is not in
+//! `#shulker_does_not_teleport_to`; Paper's `entity.teleport` hook may cancel or move it. Then
+//! the face, the teleport sound, the position, level event 2016 with the packed offset, a
+//! closed peek (no armor change) and no target.
+//!
+//! **Hurts**: closed, it refuses arrows (they bounce off). After a hurt that went through it
+//! teleports with 1 chance in 4 below half health; else a shulker bullet's hit on an open
+//! shulker teleports it and may duplicate it: with `n` live shulkers within 8 of the old box,
+//! `L.nextFloat() < (n − 1) / 5` stops it; otherwise a new shulker of its colour appears at the
+//! old position (reason `BREEDING`; Paper's `ShulkerDuplicateEvent` has no hook).
+//!
+//! Not modelled (known differences): the shulker is no hard collider (decision L3), its peek
+//! does not push entities, its box on a wall or the ceiling stays a cube, a shulker box lid does
+//! not teleport it, the game events.
 
-use super::super::sounds::MobSoundSet;
+use plank_data::shapes::Aabb;
+use plank_items::{ItemId, ItemStack};
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+
+use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::EntityRef;
+use crate::attribute::{AttributeModifier, Operation};
+use crate::blocks::families::state::{in_tag, is_air};
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::control::{JumpControl, MoveControl};
-use crate::entity::ai::goal::{Flags, LOOK, MOVE, TARGET};
+use crate::entity::ai::control::{JumpControl, LookControl, MoveControl, rotate_towards};
+use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
+use crate::entity::ai::goal::target::{
+    EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetBase, TargetSelector,
+};
+use crate::entity::ai::goal::{Flags, GoalKind, LOOK, MOVE, TARGET, reduced_tick_delay};
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
-use crate::entity::data::SynchedData;
+use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::lightning::ThunderOutcome;
+use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::movement::Landing;
+use crate::entity::physics::shapes::CollisionContext;
+use crate::entity::projectile::shulker_bullet;
+use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::{Decision, EntityTeleport, SpawnReason, TargetReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
-use crate::world::BlockWorld;
+use crate::world::events::WorldEvent;
+use crate::world::{BlockWorld, Direction, relative};
 
 /// `Shulker`'s fields.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ShulkerData {}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShulkerData {
+    /// `DATA_ATTACH_FACE_ID` (`AttachFace`).
+    pub attach_face: Direction,
+    /// `DATA_PEEK_ID` (`Peek`): the raw peek, 0 to 100.
+    pub peek: i8,
+    /// `DATA_COLOR_ID` (`Color`): a dye id, 16 for none.
+    pub color: i8,
+    /// `currentPeekAmount`.
+    pub current_peek: f32,
+    /// `currentPeekAmountO`.
+    pub current_peek_old: f32,
+}
+
+impl Default for ShulkerData {
+    fn default() -> Self {
+        Self {
+            attach_face: Direction::Down,
+            peek: 0,
+            color: NO_COLOR,
+            current_peek: 0.0,
+            current_peek_old: 0.0,
+        }
+    }
+}
 
 impl ShulkerData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part: `AttachFace`, `Peek`, `Color`.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.attach_face = nbt.byte("AttachFace").map_or(Direction::Down, face_of);
+        self.peek = nbt.byte("Peek").unwrap_or(0);
+        self.color = nbt.byte("Color").unwrap_or(NO_COLOR);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part: `AttachFace`, `Peek`, `Color` (bytes).
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        #[allow(clippy::cast_possible_truncation, reason = "a direction id, 0 to 5")]
+        out.insert("AttachFace", Tag::Byte(self.attach_face.ordinal() as i8));
+        out.insert("Peek", Tag::Byte(self.peek));
+        out.insert("Color", Tag::Byte(self.color));
+    }
+
+    /// `isClosed()`: the raw peek is 0.
+    pub const fn is_closed(&self) -> bool {
+        self.peek == 0
+    }
+
+    /// `getColor()`: the dye id, `None` for 16 or an id above 15.
+    pub fn dye(&self) -> Option<i8> {
+        (0..=15).contains(&self.color).then_some(self.color)
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &["AttachFace", "Peek", "Color"];
 
-/// `registerGoals` (or the brain of a brain mob).
-pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = (ai, type_id);
+/// `NO_COLOR`.
+pub const NO_COLOR: i8 = 16;
+/// `COVERED_ARMOR_MODIFIER_ID`.
+pub const COVERED_ARMOR_MODIFIER: &str = "minecraft:covered";
+/// The armor a closed shell adds.
+pub const COVERED_ARMOR: f64 = 20.0;
+/// `PEEK_PER_TICK`.
+const PEEK_PER_TICK: f32 = 0.05;
+/// `MAX_TELEPORT_DISTANCE`.
+pub const MAX_TELEPORT_DISTANCE: i32 = 8;
+/// The level event of a shulker's teleport (`levelEvent(2016, oldPos, packedDiff)`).
+pub const TELEPORT_LEVEL_EVENT: i32 = 2016;
+/// The range at which the attack goal shoots (squared).
+const SHOOT_RANGE_SQR: f64 = 400.0;
+
+/// The face of a legacy 3D id (`Direction.from3DDataValue`: `abs(id % 6)`).
+pub fn face_of(id: i8) -> Direction {
+    Direction::ALL[usize::from((id % 6).unsigned_abs())]
 }
 
-/// The constructor's species draws from `E` after the goals.
+/// The shulker fields of `species`, if it is a shulker.
+pub fn data(species: &Species) -> Option<&ShulkerData> {
+    match species {
+        Species::Shulker(data) => Some(data),
+        _ => None,
+    }
+}
+
+fn data_mut(species: &mut Species) -> Option<&mut ShulkerData> {
+    match species {
+        Species::Shulker(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// Whether `species` is a shulker.
+pub const fn is_shulker(species: &Species) -> bool {
+    matches!(species, Species::Shulker(_))
+}
+
+/// Whether the mob is a closed shulker (its ambient sound is muted).
+pub fn is_closed(mob: &Mob) -> bool {
+    data(&mob.species).is_some_and(ShulkerData::is_closed)
+}
+
+/// The shulker's fields during its tick (a default when it is not one).
+fn shulker(cx: &MobCtx<'_>) -> ShulkerData {
+    data(&cx.mob().species).cloned().unwrap_or_default()
+}
+
+// =============================================================================================
+// Synched data
+// =============================================================================================
+
+/// The synched values the record decides: the face, the peek and the colour (a default value
+/// is left unset).
+pub fn sync_data(type_id: i32, data: &ShulkerData, synched: &mut SynchedData) {
+    if let Some(slot) = index(type_id, "DATA_ATTACH_FACE_ID") {
+        if data.attach_face == Direction::Down {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, face_value(data.attach_face));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_PEEK_ID") {
+        if data.peek == 0 {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, DataValue::Byte(data.peek.cast_unsigned()));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_COLOR_ID") {
+        if data.color == NO_COLOR {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, DataValue::Byte(data.color.cast_unsigned()));
+        }
+    }
+}
+
+/// The wire value of a direction (`DIRECTION`: its 3D id as a var int).
+fn face_value(face: Direction) -> DataValue {
+    #[allow(clippy::cast_possible_truncation, reason = "a direction id, 0 to 5")]
+    DataValue::Encoded(vec![face.ordinal() as u8])
+}
+
+/// Writes synched value `name` of the mob at once.
+fn set_synched(cx: &mut MobCtx<'_>, name: &str, value: DataValue) {
+    let type_id = cx.base().type_id;
+    if let Some(slot) = index(type_id, name) {
+        cx.base_mut().data.set(slot, value);
+    }
+}
+
+/// `setAttachFace(face)`.
+fn set_attach_face(cx: &mut MobCtx<'_>, face: Direction) {
+    if let Some(data) = data_mut(&mut cx.mob_mut().species) {
+        data.attach_face = face;
+    }
+    set_synched(cx, "DATA_ATTACH_FACE_ID", face_value(face));
+}
+
+/// `entityData.set(DATA_PEEK_ID, amount)` without the armor and sounds.
+fn set_peek_data(cx: &mut MobCtx<'_>, amount: i8) {
+    if let Some(data) = data_mut(&mut cx.mob_mut().species) {
+        data.peek = amount;
+    }
+    set_synched(cx, "DATA_PEEK_ID", DataValue::Byte(amount.cast_unsigned()));
+}
+
+/// `setRawPeekAmount(amount)`: the `covered` armor modifier replaced (added at 0), the close
+/// or open sound, then the raw peek.
+pub fn set_raw_peek(cx: &mut MobCtx<'_>, amount: i8) {
+    let armor = crate::attribute::definitions::names::ARMOR;
+    let attributes = &mut cx.mob_mut().living.attributes;
+    attributes.remove_modifier(armor, COVERED_ARMOR_MODIFIER);
+    let sound = if amount == 0 {
+        attributes.add_modifier(
+            armor,
+            AttributeModifier::new(COVERED_ARMOR_MODIFIER, COVERED_ARMOR, Operation::AddValue),
+            true,
+        );
+        "minecraft:entity.shulker.close"
+    } else {
+        "minecraft:entity.shulker.open"
+    };
+    if let Some(sound) = sound_id(sound) {
+        cx.sound(sound, 1.0, 1.0);
+    }
+    set_peek_data(cx, amount);
+}
+
+// =============================================================================================
+// Goals
+// =============================================================================================
+
+/// `Shulker.registerGoals` (see the module documentation).
+pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let goals = &mut ai.goals;
+    goals.add(
+        1,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::with(EntityClass::Player, 8.0, 0.02, true)),
+    );
+    goals.add(
+        4,
+        GoalKind::Shulker(ShulkerGoal::Attack(ShulkerAttack::NEW)),
+    );
+    goals.add(7, GoalKind::Shulker(ShulkerGoal::Peek(ShulkerPeek::NEW)));
+    goals.add(
+        8,
+        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::HurtByTarget(
+            HurtByTargetGoal::new(vec![EntityClass::Exact(type_id)]).alert_others(Vec::new()),
+        ),
+    );
+    targets.add(
+        2,
+        GoalKind::Shulker(ShulkerGoal::NearestAttack(PLAYER_TARGET)),
+    );
+    targets.add(3, GoalKind::Shulker(ShulkerGoal::DefenseAttack));
+}
+
+/// `new NearestAttackableTargetGoal(shulker, Player.class, true)`.
+const PLAYER_TARGET: NearestAttackableTargetGoal = NearestAttackableTargetGoal {
+    base: TargetBase::new(true, false),
+    class: EntityClass::Player,
+    random_interval: 5,
+    selector: TargetSelector::None,
+    target: None,
+    dark_only: false,
+};
+
+/// The constructor's species draws from `E` after the goals (none).
 pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `finalizeSpawn`: the generic finalize until the kind has its own.
+/// The shulker's own goals.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShulkerGoal {
+    /// `ShulkerAttackGoal`.
+    Attack(ShulkerAttack),
+    /// `ShulkerPeekGoal`.
+    Peek(ShulkerPeek),
+    /// `ShulkerNearestAttackGoal`: the nearest player, not in peaceful (players are found by
+    /// distance, so its search box never matters).
+    NearestAttack(NearestAttackableTargetGoal),
+    /// `ShulkerDefenseAttackGoal`: needs a team (none are modelled), so it never starts.
+    DefenseAttack,
+}
+
+impl ShulkerGoal {
+    /// Every goal of the enum, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::Attack(ShulkerAttack::NEW),
+        Self::Peek(ShulkerPeek::NEW),
+        Self::NearestAttack(PLAYER_TARGET),
+        Self::DefenseAttack,
+    ];
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        match self {
+            Self::Attack(_) => MOVE | LOOK,
+            Self::Peek(_) => 0,
+            Self::NearestAttack(_) | Self::DefenseAttack => TARGET,
+        }
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        match self {
+            Self::Attack(_) => "ShulkerAttackGoal",
+            Self::Peek(_) => "ShulkerPeekGoal",
+            Self::NearestAttack(_) => "ShulkerNearestAttackGoal",
+            Self::DefenseAttack => "ShulkerDefenseAttackGoal",
+        }
+    }
+
+    /// `canUse`.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if !is_shulker(&cx.mob.mob().species) {
+            return false;
+        }
+        match self {
+            Self::Attack(_) => ShulkerAttack::can_use(cx),
+            Self::Peek(_) => ShulkerPeek::can_use(cx),
+            Self::NearestAttack(goal) => cx.mob.environment().difficulty != 0 && goal.can_use(cx),
+            Self::DefenseAttack => false,
+        }
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        match self {
+            Self::Attack(_) => ShulkerAttack::can_use(cx),
+            Self::Peek(goal) => cx.mob.target().is_none() && goal.peek_time > 0,
+            Self::NearestAttack(goal) => goal.can_continue(cx),
+            Self::DefenseAttack => false,
+        }
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Attack(goal) => {
+                goal.attack_time = 20;
+                set_raw_peek(cx.mob, 100);
+            }
+            Self::Peek(goal) => {
+                let time = 20 * (1 + cx.mob.e().next_int(3));
+                goal.peek_time = reduced_tick_delay(time);
+                set_raw_peek(cx.mob, 30);
+            }
+            Self::NearestAttack(goal) => goal.start(cx),
+            Self::DefenseAttack => {}
+        }
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Attack(_) => set_raw_peek(cx.mob, 0),
+            Self::Peek(_) => {
+                if cx.mob.mob().mob.target.is_none() {
+                    set_raw_peek(cx.mob, 0);
+                }
+            }
+            Self::NearestAttack(goal) => goal.stop(cx),
+            Self::DefenseAttack => {}
+        }
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::Attack(goal) => goal.tick(cx),
+            Self::Peek(goal) => goal.peek_time -= 1,
+            Self::NearestAttack(_) | Self::DefenseAttack => {}
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        matches!(self, Self::Attack(_))
+    }
+}
+
+/// `ShulkerAttackGoal`'s fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShulkerAttack {
+    /// `attackTime`.
+    pub attack_time: i32,
+}
+
+impl ShulkerAttack {
+    /// A fresh goal.
+    pub const NEW: Self = Self { attack_time: 0 };
+
+    /// `canUse`: a live target, not in peaceful.
+    fn can_use(cx: &mut AiCx<'_, '_>) -> bool {
+        let live = cx
+            .mob
+            .target()
+            .and_then(|target| cx.mob.living(target))
+            .is_some_and(|facts| facts.alive);
+        live && cx.mob.environment().difficulty != 0
+    }
+
+    /// `tick` (see the module documentation).
+    fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        if cx.mob.environment().difficulty == 0 {
+            return;
+        }
+        self.attack_time -= 1;
+        let Some(target) = cx.mob.target() else {
+            return;
+        };
+        cx.look.set_look_at_entity(cx.mob, target, 180.0, 180.0);
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        let pos = cx.mob.base().pos;
+        let (dx, dy, dz) = (
+            facts.pos.x - pos.x,
+            facts.pos.y - pos.y,
+            facts.pos.z - pos.z,
+        );
+        if dx * dx + dy * dy + dz * dz >= SHOOT_RANGE_SQR {
+            cx.mob.set_target(None, TargetReason::Unknown);
+            return;
+        }
+        if self.attack_time > 0 {
+            return;
+        }
+        self.attack_time = 20 + cx.mob.e().next_int(10) * 20 / 2;
+        let axis = shulker_bullet::axis_of(shulker(cx.mob).attach_face);
+        shulker_bullet::shoot(cx.mob, target, axis);
+        let pitch = (cx.mob.e().next_float() - cx.mob.e().next_float()) * 0.2 + 1.0;
+        if let Some(sound) = sound_id("minecraft:entity.shulker.shoot") {
+            cx.mob.sound(sound, 2.0, pitch);
+        }
+    }
+}
+
+/// `ShulkerPeekGoal`'s fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShulkerPeek {
+    /// `peekTime`.
+    pub peek_time: i32,
+}
+
+impl ShulkerPeek {
+    /// A fresh goal.
+    pub const NEW: Self = Self { peek_time: 0 };
+
+    /// `canUse`: no target, `E.nextInt(reducedTickDelay(40)) == 0`, able to stay.
+    fn can_use(cx: &mut AiCx<'_, '_>) -> bool {
+        if cx.mob.mob().mob.target.is_some() {
+            return false;
+        }
+        if cx.mob.e().next_int(reduced_tick_delay(40)) != 0 {
+            return false;
+        }
+        let block = cx.mob.base().block_pos();
+        let face = shulker(cx.mob).attach_face;
+        can_stay_at(cx.mob, block, face)
+    }
+}
+
+// =============================================================================================
+// Attachment and teleports
+// =============================================================================================
+
+/// The unit step of a face.
+fn step_of(face: Direction) -> (f64, f64, f64) {
+    let step = relative(BlockPos::new(0, 0, 0), face);
+    (f64::from(step.x), f64::from(step.y), f64::from(step.z))
+}
+
+/// `Shulker.getProgressAabb(1, direction, progress, position)`: the unit box at `position`'s
+/// bottom centre, stretched `progress` blocks toward `direction`.
+pub fn progress_aabb(direction: Direction, progress: f64, position: Vec3) -> Aabb {
+    let (sx, sy, sz) = step_of(direction);
+    let mut aabb = [-0.5, 0.0, -0.5, 0.5, 1.0, 0.5];
+    let max = progress.max(-1.0);
+    for (axis, step) in [sx, sy, sz].into_iter().enumerate() {
+        let grow = step * max;
+        if grow < 0.0 {
+            aabb[axis] += grow;
+        } else {
+            aabb[axis + 3] += grow;
+        }
+    }
+    [
+        aabb[0] + position.x,
+        aabb[1] + position.y,
+        aabb[2] + position.z,
+        aabb[3] + position.x,
+        aabb[4] + position.y,
+        aabb[5] + position.z,
+    ]
+}
+
+/// `getPhysicalPeek(amount)`.
+pub fn physical_peek(amount: f32) -> f32 {
+    0.5 - ((0.5 + amount) * std::f32::consts::PI).sin() * 0.5
+}
+
+/// `canStayAt(pos, face)`: the block free (air, or the moving piston at the shulker's own
+/// block), the neighbour on `face` loaded with a full face toward the shulker, and room for
+/// the fully open shell (block collisions only: decision L3).
+pub fn can_stay_at(cx: &MobCtx<'_>, pos: BlockPos, face: Direction) -> bool {
+    let world = cx.world.as_dyn();
+    let state = world.state(pos);
+    if !is_air(state) {
+        let piston = plank_data::blocks::block_of_state(state)
+            .is_some_and(|block| block.name == "minecraft:moving_piston");
+        if !(piston && pos == cx.base().block_pos()) {
+            return false;
+        }
+    }
+    let opposite = face.opposite();
+    let neighbour = relative(pos, face);
+    if !world.is_loaded(neighbour)
+        || !crate::blocks::support::is_face_full(
+            crate::blocks::support::collision_shape(world.state(neighbour)),
+            opposite,
+        )
+    {
+        return false;
+    }
+    let bottom = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    );
+    let open = deflate(&progress_aabb(opposite, 1.0, bottom), 1.0e-6);
+    no_collision(world, &open, &CollisionContext::empty())
+}
+
+fn deflate(aabb: &Aabb, by: f64) -> Aabb {
+    [
+        aabb[0] + by,
+        aabb[1] + by,
+        aabb[2] + by,
+        aabb[3] - by,
+        aabb[4] - by,
+        aabb[5] - by,
+    ]
+}
+
+/// `findAttachableSurface(pos)`: the first face (vanilla's order) the shulker can stay on.
+pub fn find_attachable_surface(cx: &MobCtx<'_>, pos: BlockPos) -> Option<Direction> {
+    Direction::ALL
+        .into_iter()
+        .find(|&face| can_stay_at(cx, pos, face))
+}
+
+/// `teleportSomewhere()` (see the module documentation): whether the shulker moved.
+pub fn teleport_somewhere(cx: &mut MobCtx<'_>) -> bool {
+    if cx.mob().mob.no_ai || !cx.is_alive() || cx.mob().living.is_dead_or_dying() {
+        return false;
+    }
+    let old = cx.base().block_pos();
+    for _ in 0..5 {
+        let dx = cx.e().next_int(17) - MAX_TELEPORT_DISTANCE;
+        let dy = cx.e().next_int(17) - MAX_TELEPORT_DISTANCE;
+        let dz = cx.e().next_int(17) - MAX_TELEPORT_DISTANCE;
+        let target = BlockPos::new(old.x + dx, old.y + dy, old.z + dz);
+        if target.y <= cx.world.min_y()
+            || !is_air(cx.world.state(target))
+            || !crate::fire::portal::forcer::within_border(f64::from(target.x), f64::from(target.z))
+        {
+            continue;
+        }
+        let cell = [
+            f64::from(target.x),
+            f64::from(target.y),
+            f64::from(target.z),
+            f64::from(target.x) + 1.0,
+            f64::from(target.y) + 1.0,
+            f64::from(target.z) + 1.0,
+        ];
+        if !no_collision(
+            cx.world.as_dyn(),
+            &deflate(&cell, 1.0e-6),
+            &CollisionContext::empty(),
+        ) {
+            continue;
+        }
+        let Some(face) = find_attachable_surface(cx, target) else {
+            continue;
+        };
+        if in_tag(
+            cx.world.state(relative(target, face)),
+            "minecraft:shulker_does_not_teleport_to",
+        ) {
+            continue;
+        }
+        let corner = Vec3::new(
+            f64::from(target.x),
+            f64::from(target.y),
+            f64::from(target.z),
+        );
+        let event = EntityTeleport {
+            entity: cx.id,
+            from: cx.base().pos,
+            to: corner,
+        };
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        let target = match hooks.ask(|hooks| hooks.entity_teleport(scope, &event)) {
+            Decision::Cancel => return false,
+            Decision::Modify(to) => crate::entity::ai::goal::target::block_of(to),
+            Decision::Allow => target,
+        };
+        set_attach_face(cx, face);
+        if let Some(sound) = sound_id("minecraft:entity.shulker.teleport") {
+            cx.sound(sound, 1.0, 1.0);
+        }
+        let id = cx.id;
+        cx.base_mut().pos = Vec3::new(
+            f64::from(target.x) + 0.5,
+            f64::from(target.y),
+            f64::from(target.z) + 0.5,
+        );
+        cx.world.context().entities.moved(id);
+        let new = cx.base().block_pos();
+        let pack = |d: i32| (d + MAX_TELEPORT_DISTANCE) & 0xFF;
+        let data = pack(new.x - old.x) << 16 | pack(new.y - old.y) << 8 | pack(new.z - old.z);
+        cx.world.context().events.push(WorldEvent::LevelEvent {
+            event: TELEPORT_LEVEL_EVENT,
+            pos: old,
+            data,
+            global: false,
+            except: None,
+        });
+        set_peek_data(cx, 0);
+        cx.base_mut().needs_sync = true;
+        cx.set_target(None, TargetReason::Unknown);
+        return true;
+    }
+    false
+}
+
+/// `findNewAttachment()`: the first face it can stay on at its block, else a teleport.
+fn find_new_attachment(cx: &mut MobCtx<'_>) {
+    let block = cx.base().block_pos();
+    match find_attachable_surface(cx, block) {
+        Some(face) => set_attach_face(cx, face),
+        None => {
+            teleport_somewhere(cx);
+        }
+    }
+}
+
+// =============================================================================================
+// Spawning
+// =============================================================================================
+
+/// `Shulker.finalizeSpawn`: the yaw to 0 (the spawn applies it, [`reset_rotation`]) and the
+/// generic part.
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,
     group: &mut SpawnGroupData,
@@ -62,31 +718,53 @@ pub(crate) fn finalize(
     fin.generic(group);
 }
 
-/// The synched values the record decides.
-pub fn sync_data(type_id: i32, data: &ShulkerData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+/// `setYRot(0)`, `yHeadRot = getYRot()`, `setOldPosAndRot()` of a finalized shulker.
+pub fn reset_rotation(entity: &mut crate::entity::Entity) {
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if !is_shulker(&mob.species) {
+        return;
+    }
+    mob.mob.body.head_yaw = 0.0;
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    entity.base.old_pitch = entity.base.pitch;
+    entity.base.old_pos = entity.base.pos;
 }
 
-/// The type's spawn rule (its own; none until the kind's package fills it in).
+/// The shulker's spawn rule (`Mob.checkMobSpawnRules`): a spawner, or a valid spawn floor
+/// below for a fire-immune type (magma blocks too).
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
-    reason: crate::hooks::SpawnReason,
-    pos: plank_types::BlockPos,
+    reason: SpawnReason,
+    pos: BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
-    let _ = (world, type_id, reason, pos, l);
-    false
+    let _ = (type_id, l);
+    if matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner) {
+        return true;
+    }
+    let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    plank_data::blocks::block_of_state(below).is_some_and(|b| b.name == "minecraft:magma_block")
+        || super::zombie::valid_spawn_floor(below)
 }
+
+// =============================================================================================
+// Tick
+// =============================================================================================
 
 /// `customServerAiStep`.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     let _ = (cx, brain);
 }
 
-/// The species part of `aiStep` before `LivingEntity.aiStep`.
+/// The species part of `aiStep` before `LivingEntity.aiStep`: no motion.
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        cx.base_mut().motion = Vec3::ZERO;
+    }
 }
 
 /// The species part of `aiStep`.
@@ -94,37 +772,249 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// The species part of `tick` before the living tick: `true` when the mob left the level.
+/// `Shulker.tick` before the living tick: no motion, and `setPos`'s snap to the block centre
+/// (a block change closes the raw peek).
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
-    let _ = cx;
+    let id = cx.id;
+    let base = cx.base_mut();
+    base.motion = Vec3::ZERO;
+    if base.vehicle.is_some() {
+        return false;
+    }
+    let pos = base.pos;
+    let snapped = Vec3::new(
+        pos.x.floor() + 0.5,
+        (pos.y + 0.5).floor(),
+        pos.z.floor() + 0.5,
+    );
+    if snapped == pos {
+        return false;
+    }
+    let old = base.block_pos();
+    base.pos = snapped;
+    let moved = base.block_pos() != old && base.tick_count != 0;
+    cx.world.context().entities.moved(id);
+    if moved {
+        set_peek_data(cx, 0);
+        cx.base_mut().needs_sync = true;
+    }
     false
 }
 
-/// The species part of `tick` after the living tick.
+/// `Shulker.tick` after the living tick: the attachment check, then the eased peek.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_none() || !is_shulker(&cx.mob().species) {
+        return;
+    }
+    let block = cx.base().block_pos();
+    let face = shulker(cx).attach_face;
+    if cx.base().vehicle.is_none() && !can_stay_at(cx, block, face) {
+        find_new_attachment(cx);
+    }
+    if cx.entity().is_none() {
+        return;
+    }
+    if update_peek_amount(cx) {
+        on_peek_amount_change(cx);
+    }
 }
+
+/// `updatePeekAmount()`: whether the eased peek moved.
+fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
+    let Some(data) = data_mut(&mut cx.mob_mut().species) else {
+        return false;
+    };
+    data.current_peek_old = data.current_peek;
+    let target = f32::from(data.peek) * 0.01;
+    #[allow(clippy::float_cmp, reason = "vanilla's exact compare")]
+    if data.current_peek == target {
+        return false;
+    }
+    data.current_peek = if data.current_peek > target {
+        (data.current_peek - PEEK_PER_TICK).clamp(target, 1.0)
+    } else {
+        (data.current_peek + PEEK_PER_TICK).clamp(0.0, target)
+    };
+    true
+}
+
+/// `onPeekAmountChange()`: the box on the floor follows the physical peek (the pushes of
+/// entities are not modelled).
+fn on_peek_amount_change(cx: &mut MobCtx<'_>) {
+    let data = shulker(cx);
+    let height = if data.attach_face == Direction::Down {
+        1.0 + physical_peek(data.current_peek)
+    } else {
+        1.0
+    };
+    let id = cx.id;
+    cx.base_mut().height = height;
+    cx.world.context().entities.moved(id);
+}
+
+/// The eye height of a shulker (`getDefaultDimensions` scaled by `1 + peek` on the floor);
+/// `None` for another mob.
+pub fn eye_height(species: &Species, eye: f32) -> Option<f32> {
+    let data = data(species)?;
+    Some(
+        if data.attach_face == Direction::Down && data.current_peek > 0.0 {
+            eye * (1.0 + data.current_peek)
+        } else {
+            eye
+        },
+    )
+}
+
+/// `ShulkerLookControl.tick` (see the module documentation).
+pub fn look_tick(cx: &mut MobCtx<'_>, look: &mut LookControl) {
+    let face = shulker(cx).attach_face.opposite();
+    let pos = cx.base().pos;
+    let eye_y = cx.eye_pos().y;
+    cx.base_mut().pitch = 0.0;
+    let mut head = cx.mob().mob.body.head_yaw;
+    if look.look_at_cooldown > 0 {
+        look.look_at_cooldown -= 1;
+        if let Some(yaw) = wanted_yaw(face, look.wanted, pos, eye_y) {
+            head = rotate_towards(head, yaw, look.y_max_rot_speed);
+        }
+        let pitch = rotate_towards(0.0, 0.0, look.x_max_rot_angle);
+        cx.base_mut().pitch = pitch;
+    } else {
+        let body = cx.mob().mob.body.body_yaw;
+        head = rotate_towards(head, body, 10.0);
+    }
+    cx.mob_mut().mob.body.head_yaw = head;
+}
+
+/// `ShulkerLookControl.getYRotD()`: the wanted point in the frame of the face the shulker
+/// points to (`forward` is south turned by the face's rotation, `right` its normal crossed with
+/// it; the rotations' float residues are left out).
+pub fn wanted_yaw(face: Direction, wanted: Vec3, pos: Vec3, eye_y: f64) -> Option<f32> {
+    let (forward, right): ([f32; 3], [f32; 3]) = match face {
+        Direction::Up => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Direction::Down => ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        Direction::South => ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        Direction::North => ([0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]),
+        Direction::West => ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        Direction::East => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
+    let out = [
+        (wanted.x - pos.x) as f32,
+        (wanted.y - eye_y) as f32,
+        (wanted.z - pos.z) as f32,
+    ];
+    let dot = |v: [f32; 3]| v[0] * out[0] + v[1] * out[1] + v[2] * out[2];
+    let (delta_right, delta_forward) = (dot(right), dot(forward));
+    if delta_right.abs() <= 1.0e-5 && delta_forward.abs() <= 1.0e-5 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+    let yaw = (crate::util::mth::atan2(f64::from(-delta_right), f64::from(delta_forward)) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32;
+    Some(yaw)
+}
+
+// =============================================================================================
+// Hurts
+// =============================================================================================
 
 /// The species part of `actuallyHurt` after a hurt.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     let _ = (cx, source, outcome);
 }
 
-/// The species part of `hurtServer` after the living one.
+/// `Shulker.hurtServer` after the living one (see the module documentation).
 pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
-    let _ = (cx, source, outcome);
+    if !outcome.hurt || !is_shulker(&cx.mob().species) {
+        return;
+    }
+    let max = cx.attribute("minecraft:max_health");
+    let health = f64::from(cx.mob().living.health);
+    if health < max * 0.5 && cx.e().next_int(4) == 0 {
+        teleport_somewhere(cx);
+    } else if source.is_tagged("minecraft:is_projectile")
+        && let Some(EntityRef::Stored(direct)) = source.direct
+        && shulker_bullet::is_bullet(cx.world.as_dyn(), direct)
+    {
+        hit_by_shulker_bullet(cx);
+    }
 }
 
-/// The species part of `hurtServer` before the living one: `Some` answers the hurt.
+/// `hitByShulkerBullet()` (see the module documentation).
+fn hit_by_shulker_bullet(cx: &mut MobCtx<'_>) {
+    let old_pos = cx.base().pos;
+    let old_box = cx.base().bounding_box();
+    if shulker(cx).is_closed() || !teleport_somewhere(cx) {
+        return;
+    }
+    let area = [
+        old_box[0] - 8.0,
+        old_box[1] - 8.0,
+        old_box[2] - 8.0,
+        old_box[3] + 8.0,
+        old_box[4] + 8.0,
+        old_box[5] + 8.0,
+    ];
+    let type_id = cx.base().type_id;
+    let count = {
+        let entities = &cx.world.context_ref().entities;
+        entities
+            .query(&area, |_| true)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                crate::entity::index::IndexEntry::Entity(id) => entities.get(id),
+                crate::entity::index::IndexEntry::Player(_) => None,
+            })
+            .filter(|entity| {
+                entity.base.type_id == type_id
+                    && entity.base.is_alive()
+                    && matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health > 0.0)
+            })
+            .count()
+    };
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a small count as vanilla's float"
+    )]
+    let failure = (count as f32 - 1.0) / 5.0;
+    if cx.world.context().random.next_float() < failure {
+        return;
+    }
+    let color = shulker(cx).color;
+    let mut baby = super::super::spawn::create(cx.world, type_id, old_pos);
+    if let EntityKind::Mob(mob) = &mut baby.kind
+        && let Some(data) = data_mut(&mut mob.species)
+    {
+        data.color = color;
+    }
+    super::super::spawn::sync_data(&mut baby);
+    super::super::spawn::add_mob(cx.world, baby, SpawnReason::Breeding);
+}
+
+/// `Shulker.hurtServer` before the living one: a closed shell refuses arrows.
 pub fn before_hurt(
     world: &mut dyn BlockWorld,
     id: i32,
     source: &DamageSource,
     amount: f32,
 ) -> Option<HurtOutcome> {
-    let _ = (world, id, source, amount);
-    None
+    let _ = amount;
+    let closed = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => is_closed(mob),
+        _ => false,
+    };
+    let arrow = match source.direct {
+        Some(EntityRef::Stored(direct)) => crate::entity::projectile::get(world.as_dyn(), direct)
+            .is_some_and(|p| p.kind.is_arrow()),
+        _ => false,
+    };
+    (closed && arrow).then(HurtOutcome::default)
 }
+
+// =============================================================================================
+// The rest
+// =============================================================================================
 
 /// `mobInteract`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
@@ -132,21 +1022,31 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     InteractionResult::Pass
 }
 
-/// The mob's sound events.
+/// The shulker's sounds: the closed hurt sound while closed.
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
-    let _ = (mob, type_id);
-    MobSoundSet::default()
+    let _ = type_id;
+    let hurt = if is_closed(mob) {
+        "minecraft:entity.shulker.hurt_closed"
+    } else {
+        "minecraft:entity.shulker.hurt"
+    };
+    MobSoundSet {
+        ambient: sound_id("minecraft:entity.shulker.ambient"),
+        hurt: sound_id(hurt),
+        death: sound_id("minecraft:entity.shulker.death"),
+        step: None,
+    }
 }
 
-/// `getBaseExperienceReward`.
+/// `getBaseExperienceReward`: `xpReward` 5 and the worn items.
 pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     super::super::drops::base_experience_reward(cx)
 }
 
-/// `getMaxHeadYRot`.
+/// `getMaxHeadYRot`: 180.
 pub fn max_head_yaw(mob: &Mob) -> f32 {
     let _ = mob;
-    super::DEFAULT_MAX_HEAD_YAW
+    180.0
 }
 
 /// `performRangedAttack(target, power)`.
@@ -154,7 +1054,7 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     let _ = (cx, target, power);
 }
 
-/// The species' own move control: whether it ran instead of the default one.
+/// The species' own move control: none (the default one has nothing to move).
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
@@ -182,7 +1082,7 @@ pub fn can_use_non_melee_weapon(stack: &ItemStack) -> bool {
     false
 }
 
-/// `thunderHit`: the base `Entity.thunderHit` until the kind has its own.
+/// `thunderHit`: the base `Entity.thunderHit`.
 pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
     let _ = (cx, bolt);
     ThunderOutcome::Base
@@ -194,15 +1094,16 @@ pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) ->
     true
 }
 
-/// Whether the kind replaces the ground `travel` ([`travel`]).
+/// Whether the kind replaces the ground `travel`: a shulker never moves by itself.
 pub fn overrides_travel(mob: &Mob) -> bool {
-    let _ = mob;
-    false
+    is_shulker(&mob.species)
 }
 
-/// The kind's own `travel` of the stored mob `id`; the landing with a fall it made.
+/// The shulker's `travel`: nothing (its motion is always zero).
 pub fn travel(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
-    let _ = (world, id);
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.motion = Vec3::ZERO;
+    }
     None
 }
 
@@ -227,94 +1128,11 @@ pub fn before_remove(world: &mut dyn BlockWorld, id: i32) {
     let _ = (world, id);
 }
 
-/// `removeWhenFarAway`: `None` keeps the shared rule.
+/// `removeWhenFarAway`: an `AbstractGolem` never despawns far away.
 pub fn remove_when_far_away(
     species: &crate::entity::mob::species::Species,
     named: bool,
 ) -> Option<bool> {
-    let _ = (species, named);
-    None
-}
-
-/// The kind's own goals (stubs that never start; GS implements them).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShulkerGoal {
-    /// `ShulkerAttackGoal`.
-    Attack,
-    /// `ShulkerPeekGoal`.
-    Peek,
-    /// `ShulkerNearestAttackGoal`.
-    NearestAttack,
-    /// `ShulkerDefenseAttackGoal`.
-    DefenseAttack,
-}
-
-impl ShulkerGoal {
-    /// Every goal of the enum, in declaration order.
-    pub const ALL: &'static [Self] = &[
-        Self::Attack,
-        Self::Peek,
-        Self::NearestAttack,
-        Self::DefenseAttack,
-    ];
-
-    /// The goal's flags.
-    #[allow(clippy::match_same_arms, reason = "one arm per vanilla goal")]
-    pub fn flags(&self) -> Flags {
-        match self {
-            Self::Attack => MOVE | LOOK,
-            Self::Peek => 0,
-            Self::NearestAttack => TARGET,
-            Self::DefenseAttack => TARGET,
-        }
-    }
-
-    /// The Java class name.
-    pub fn java_name(&self) -> &'static str {
-        match self {
-            Self::Attack => "ShulkerAttackGoal",
-            Self::Peek => "ShulkerPeekGoal",
-            Self::NearestAttack => "ShulkerNearestAttackGoal",
-            Self::DefenseAttack => "ShulkerDefenseAttackGoal",
-        }
-    }
-
-    /// `canUse`.
-    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
-        false
-    }
-
-    /// `canContinueToUse`.
-    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let _ = (self, cx);
-        false
-    }
-
-    /// `isInterruptable`.
-    pub fn is_interruptable(&self) -> bool {
-        let _ = self;
-        true
-    }
-
-    /// `start`.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
-    }
-
-    /// `stop`.
-    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
-    }
-
-    /// `tick`.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = (self, cx);
-    }
-
-    /// `requiresUpdateEveryTick`.
-    pub fn requires_update_every_tick(&self) -> bool {
-        let _ = self;
-        false
-    }
+    let _ = named;
+    is_shulker(species).then_some(false)
 }

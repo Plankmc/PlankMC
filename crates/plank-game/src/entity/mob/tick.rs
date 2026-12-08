@@ -322,8 +322,11 @@ fn run(
         let yaw = base.yaw;
         let tick_count = base.tick_count;
         let mut body = mob.mob.body;
-        // A scared armadillo's body control does nothing (CC).
-        if !super::kinds::armadillo::body_rotation_frozen(mob) {
+        // A scared armadillo's body control does nothing (CC); a shulker's never does
+        // (M11c1 GS: `ShulkerBodyRotationControl`).
+        if !super::kinds::armadillo::body_rotation_frozen(mob)
+            && !super::kinds::shulker::is_shulker(&mob.species)
+        {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }
         if let Some((_, mob)) = mob_mut(world, id) {
@@ -678,13 +681,27 @@ pub fn server_ai_step(
     // The species' own move control (ES: the slime's `CubeMobMoveControl`; FI: the fish's)
     // replaces the default one.
     let nav_before = parts.navigation.is_done();
-    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
+    // M11c1 GS: `GuardianMoveControl` eases the look control too.
+    let guardian = mob_cx
+        .entity()
+        .is_some_and(|e| matches!(&e.kind, EntityKind::Mob(m) if super::kinds::guardian::is_guardian(&m.species)));
+    if guardian {
+        super::kinds::guardian::move_control(&mut mob_cx, parts.moves, parts.look, nav_before);
+    } else if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
         parts
             .moves
             .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
     }
     let nav_done = parts.navigation.is_done();
-    parts.look.tick(&mut mob_cx, nav_done);
+    // M11c1 GS: `ShulkerLookControl`.
+    let shulker = mob_cx.entity().is_some_and(
+        |e| matches!(&e.kind, EntityKind::Mob(m) if super::kinds::shulker::is_shulker(&m.species)),
+    );
+    if shulker {
+        super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
+    } else {
+        parts.look.tick(&mut mob_cx, nav_done);
+    }
     parts.jump.tick(&mut mob_cx);
 }
 
@@ -821,6 +838,8 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     if super::kinds::fish::is_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
     }
+    // M11c1 GS: a guardian's own `travelInWater`.
+    input.guardian_swim = super::kinds::guardian::travel_swim(world.as_dyn(), id, mob);
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;

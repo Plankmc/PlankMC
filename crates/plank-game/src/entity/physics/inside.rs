@@ -589,6 +589,10 @@ pub fn hurt_stored(
     ) {
         return crate::entity::item::hurt(world, id, source, amount);
     }
+    // M11c1 GS: any hurt destroys a shulker bullet (`ShulkerBullet.hurtServer`).
+    if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
+        return crate::entity::projectile::shulker_bullet::hurt_server(world, id);
+    }
     // M11a: mobs take the living damage pipeline (MB, design §3.2).
     if matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),

@@ -192,6 +192,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
         }
         _ => {}
     }
+    // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
+    if matches!(record.species, Species::ElderGuardian(_)) {
+        record.mob.persistence_required = true;
+    }
     let mut entity = Entity {
         base,
         kind: EntityKind::Mob(Box::new(record)),
@@ -374,6 +378,8 @@ fn finalize_inner<'r>(
     }
     // M11b (design D11): the jockey's vehicle, or its discard by a cancelled vehicle.
     let (vehicle, discarded) = (fin.vehicle, fin.discarded);
+    // M11c1 GS: `Shulker.finalizeSpawn` turns it to yaw 0 first.
+    super::kinds::shulker::reset_rotation(entity);
     if let Some(vehicle) = vehicle {
         entity.base.vehicle = Some(vehicle);
     }
@@ -1106,6 +1112,10 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let type_id = entity.base.type_id;
+    // A closed shulker plays nothing (M11c1 GS: `Shulker.playAmbientSound`).
+    if super::kinds::shulker::is_closed(mob) {
+        return;
+    }
     // A resting bat's `getAmbientSound` draws first (M11b BJ).
     let resting_bat = super::kinds::bat::mob_resting(mob);
     let Some(sound) = super::living::species_sound(mob, type_id, SoundKind::Ambient) else {

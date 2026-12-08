@@ -41,6 +41,8 @@ pub enum EntityClass {
     Raider,
     /// `AbstractPiglin`: the piglin and the piglin brute (a zombified piglin is a `Zombie`).
     AbstractPiglin,
+    /// `Guardian`: the guardian and the elder guardian (M11c1 GS).
+    Guardian,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
 }
@@ -98,6 +100,10 @@ impl EntityClass {
             Self::Zombie => ids.zombies.contains(&type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
+            Self::Guardian => matches!(
+                crate::entity::types::type_name(type_id),
+                Some("minecraft:guardian" | "minecraft:elder_guardian")
+            ),
             Self::Exact(id) => id == type_id,
         }
     }

@@ -132,13 +132,15 @@ fn m11c1_seam_neutral_hook_outcomes() {
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));
         let mob = mob_of(&world, id);
+        // GS: the shulker turns its head 180°, has no travel and never despawns far away.
+        let shulker = name == "shulker";
         assert!(
-            (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
+            shulker || (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
             "{name}"
         );
-        assert!(!kinds::overrides_travel(mob), "{name}");
+        assert!(shulker || !kinds::overrides_travel(mob), "{name}");
         assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
-        if name != "hoglin" {
+        if name != "hoglin" && !shulker {
             assert_eq!(kinds::remove_when_far_away(&mob.species, false), None);
         }
         assert!(!kinds::is_food(
@@ -267,7 +269,7 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     ] {
         assert!(names.contains(&expected), "{expected}");
     }
-    assert_eq!(goals.len(), 41);
+    assert_eq!(goals.len(), 44);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
         assert!(

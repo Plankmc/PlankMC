@@ -116,6 +116,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         .map_or((0.0, 0.0, 0.0), |info| {
             (info.width, info.height, info.eye_height)
         });
+    // M11c1 GS: a shulker's eyes rise with its peek on the floor.
+    if let Some(eye) = kinds::shulker::eye_height(species, eye) {
+        return (width, height, eye);
+    }
     // ES: a slime's dimensions scale with its size (`getDefaultDimensions`).
     if let Species::Slime(slime) = species {
         return kinds::slime::scaled(slime, (width, height, eye));
