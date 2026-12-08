@@ -1224,8 +1224,10 @@ pub struct EntityPredicate {
     pub sheep_color: Option<u8>,
     /// `minecraft:type_specific/sheep`'s `sheared` (M11b WPS).
     pub sheep_sheared: Option<bool>,
-    /// A sub-predicate of a species or component the game does not simulate yet (sheep
-    /// colour, slime size, raider captain): the predicate never matches.
+    /// `minecraft:type_specific/cube_mob`'s `size`: the inclusive `(min, max)` bounds (M11c1 CU).
+    pub cube_size: Option<(Option<i32>, Option<i32>)>,
+    /// A sub-predicate of a species or component the game does not simulate yet (raider
+    /// captain): the predicate never matches.
     pub unsupported: bool,
 }
 
@@ -1572,6 +1574,24 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                 }
                 if object.keys().any(|key| key != "sheared") {
                     predicate.unsupported = true;
+                }
+            }
+            "type_specific/cube_mob" => {
+                let object = obj(part, "cube mob predicate")?;
+                if object.keys().any(|key| key != "size") {
+                    predicate.unsupported = true;
+                }
+                if let Some(size) = object.get("size") {
+                    let bound = |key: &str| {
+                        size.get(key)
+                            .and_then(Value::as_i64)
+                            .and_then(|n| i32::try_from(n).ok())
+                    };
+                    predicate.cube_size =
+                        Some(match size.as_i64().and_then(|n| i32::try_from(n).ok()) {
+                            Some(exact) => (Some(exact), Some(exact)),
+                            None => (bound("min"), bound("max")),
+                        });
                 }
             }
             "components" if lenient => {

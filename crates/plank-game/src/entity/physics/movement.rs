@@ -292,7 +292,12 @@ impl MoveFacts {
             clippy::cast_possible_truncation,
             reason = "vanilla's step height is a float"
         )]
-        let max_up_step = attributes.value("minecraft:step_height") as f32;
+        let max_up_step = if crate::entity::mob::kinds::sulfur_cube::has_body(mob) {
+            // CU: `SulfurCube.maxUpStep` is 0 while it holds an item.
+            0.0
+        } else {
+            attributes.value("minecraft:step_height") as f32
+        };
         Self {
             gravity: if entity.base.no_gravity {
                 0.0
@@ -309,7 +314,8 @@ impl MoveFacts {
             suppresses_bounce: false,
             no_physics: false,
             falling_block: false,
-            bounciness: 0.0,
+            // `LivingEntity.getEntityBounciness`: the attribute (CU: sulfur cubes bounce).
+            bounciness: attributes.value("minecraft:bounciness"),
         }
     }
 }

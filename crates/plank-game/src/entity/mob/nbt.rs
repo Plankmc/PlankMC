@@ -253,7 +253,9 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
         out.insert("ForcedAge", ageable.forced_age);
         out.insert("AgeLocked", ageable.age_locked);
         // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
-        if !mob.species.is_ageable_water_creature() {
+        if !mob.species.is_ageable_water_creature()
+            && !matches!(mob.species, Species::SulfurCube(_))
+        {
             out.insert("InLove", ageable.in_love);
             if let Some(cause) = ageable.love_cause {
                 out.insert("LoveCause", uuid_tag(cause));

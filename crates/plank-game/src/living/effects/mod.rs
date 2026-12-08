@@ -31,6 +31,7 @@
 pub mod behaviour;
 pub mod infested;
 pub mod instance;
+pub mod oozing;
 #[cfg(test)]
 mod tests;
 

@@ -663,6 +663,44 @@ mod tests {
         assert_eq!(experience(&mut world, jockey), 10);
     }
 
+    /// CU: the `cube_mob` size predicate. A magma cube of size 2 or more can drop magma cream
+    /// (a player's kill), a tiny one never does; a slime drops slimeballs only at size 1.
+    #[test]
+    fn cube_loot_follows_the_size() {
+        let mut cream = (0, 0);
+        let mut balls = (0, 0);
+        for seed in 0..60 {
+            for (size, slot) in [(1, 0), (4, 1)] {
+                let mut w = world(seed);
+                let id = w.add_mob("minecraft:magma_cube", AT);
+                crate::entity::mob::kinds::slime::set_size(mob(&mut w, id), size, true);
+                hurt_by_player(&mut w, id);
+                let drops = capture(&mut w, id, &by_player(), None);
+                let n = count_of(&drops.items, "minecraft:magma_cream");
+                if slot == 0 {
+                    cream.0 += n;
+                } else {
+                    cream.1 += n;
+                }
+                let mut w = world(seed);
+                let id = w.add_mob("minecraft:slime", AT);
+                crate::entity::mob::kinds::slime::set_size(mob(&mut w, id), size, true);
+                hurt_by_player(&mut w, id);
+                let drops = capture(&mut w, id, &by_player(), None);
+                let n = count_of(&drops.items, "minecraft:slime_ball");
+                if slot == 0 {
+                    balls.0 += n;
+                } else {
+                    balls.1 += n;
+                }
+            }
+        }
+        assert_eq!(cream.0, 0, "no cream from a tiny magma cube");
+        assert!(cream.1 > 0, "a big one drops cream");
+        assert!(balls.0 > 0, "a tiny slime drops slimeballs");
+        assert_eq!(balls.1, 0, "no slimeballs from a big slime");
+    }
+
     /// Every entity and gift table decodes (unsupported species predicates never match).
     #[test]
     fn every_entity_table_decodes() {

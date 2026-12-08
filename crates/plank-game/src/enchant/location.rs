@@ -446,6 +446,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 if let crate::entity::mob::species::Species::Sheep(sheep) = &mob.species {
                     facts.sheep = Some((sheep.color, sheep.sheared));
                 }
+                facts.cube_size = mob.species.cube().map(|cube| cube.size);
                 facts.equipment = super::EQUIPMENT_ORDER
                     .iter()
                     .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))

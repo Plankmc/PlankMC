@@ -64,6 +64,9 @@ fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
             stack.item().name() != "minecraft:glow_ink_sac"
         }
         Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
+        // CU: `canHoldItem`, for an adult sulfur cube without a body item (the caller checks
+        // the rest).
+        Some("minecraft:sulfur_cube") => item_tagged(stack, "minecraft:sulfur_cube_swallowable"),
         _ => true,
     }
 }
@@ -76,7 +79,12 @@ pub fn tick(cx: &mut MobCtx<'_>) {
     let EntityKind::Mob(mob) = &entity.kind else {
         return;
     };
-    if !mob.mob.can_pick_up_loot || !cx.is_alive() || mob.living.dead || !cx.rules().mob_griefing {
+    // CU: a sulfur cube's `canPickUpLoot` is "no body item", whatever the flag.
+    let can_pick_up = match &mob.species {
+        super::species::Species::SulfurCube(data) => !data.has_body,
+        _ => mob.mob.can_pick_up_loot,
+    };
+    if !can_pick_up || !cx.is_alive() || mob.living.dead || !cx.rules().mob_griefing {
         return;
     }
     let type_id = entity.base.type_id;
@@ -128,10 +136,23 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
     let Some(stack) = item_stack(cx, item_entity) else {
         return;
     };
+    // CU: `SulfurCube.pickUpItem` swallows one item instead of equipping.
+    if matches!(cx.mob().species, super::species::Species::SulfurCube(_)) {
+        if super::kinds::sulfur_cube::pick_up_item(cx, item_entity, &stack) {
+            finish_take(cx, item_entity, &stack, 1);
+        }
+        return;
+    }
     let taken = equip(cx, item_entity, stack.clone());
     if taken.is_empty() {
         return;
     }
+    finish_take(cx, item_entity, &stack, taken.count());
+}
+
+/// `take(item, amount)`: the take animation, the pickup observation, the shrink and the
+/// discard of an emptied item.
+fn finish_take(cx: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack, count: i32) {
     let collector = cx.id;
     cx.world
         .context()
@@ -140,14 +161,14 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
         .push(EntityEvent::TakeItem {
             item: item_entity,
             collector,
-            amount: taken.count(),
+            amount: count,
         });
     cx.world
         .context()
         .observe(|| Observed::ItemPickedUpByEntity {
             entity: collector,
             item_entity,
-            item: ItemRef::of(&stack),
+            item: ItemRef::of(stack),
         });
     let emptied = match cx
         .world
@@ -157,7 +178,7 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
         .map(|e| &mut e.kind)
     {
         Some(EntityKind::Item(item)) => {
-            item.stack_mut().shrink(taken.count());
+            item.stack_mut().shrink(count);
             item.stack().is_empty()
         }
         _ => false,

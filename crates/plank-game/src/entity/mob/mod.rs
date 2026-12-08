@@ -94,7 +94,9 @@ impl Mob {
     /// `getSoundSource`: hostile for monsters, neutral for every other mob.
     pub const fn sound_source(&self) -> SoundSource {
         // M11c1 HG: the hoglin's `getSoundSource` is hostile too.
-        if self.species.is_monster() || matches!(self.species, Species::Hoglin(_)) {
+        if self.species.is_monster()
+            || matches!(self.species, Species::Hoglin(_) | Species::MagmaCube(_))
+        {
             SoundSource::Hostile
         } else {
             SoundSource::Neutral
@@ -116,9 +118,9 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         .map_or((0.0, 0.0, 0.0), |info| {
             (info.width, info.height, info.eye_height)
         });
-    // ES: a slime's dimensions scale with its size (`getDefaultDimensions`).
-    if let Species::Slime(slime) = species {
-        return kinds::slime::scaled(slime, (width, height, eye));
+    // ES, CU: a cube's dimensions scale with its size (`getDefaultDimensions`).
+    if let Some(cube) = species.cube() {
+        return kinds::slime::scaled(cube, (width, height, eye));
     }
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
@@ -171,6 +173,10 @@ pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
 pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
     // ES: a dying slime splits first (`AbstractCubeMob.remove`).
     kinds::before_remove(world, id);
+    // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
+    if reason == RemovalReason::Killed {
+        oozing_on_removed(world, id);
+    }
     let removed = remove_entity(world, id, reason)?;
     world
         .context()
@@ -179,6 +185,23 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
             cause: reason,
         });
     Some(removed)
+}
+
+/// `OozingMobEffect.onMobRemoved` of the stored mob `id` when it has the effect.
+fn oozing_on_removed(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let oozing = plank_data::effects::mob_effect_id("minecraft:oozing")
+        .is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
+    if !oozing {
+        return;
+    }
+    let (feet, bounds) = (entity.base.pos, entity.base.bounding_box());
+    crate::living::effects::oozing::on_mob_removed(world, id, feet, bounds);
 }
 
 /// The `minecraft:invisibility` effect id (looked up once).

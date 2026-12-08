@@ -93,6 +93,8 @@ fn requires_custom_persistence(species: &Species) -> bool {
         Species::Skeleton(data) => data.freezing.converting,
         // ES: an enderman carrying a block.
         Species::Enderman(data) => data.carried.is_some(),
+        // CU: a sulfur cube with a body item or from a bucket.
+        Species::SulfurCube(data) => data.has_body || data.from_bucket,
         // FI: a fish from a bucket.
         species => super::kinds::fish::requires_custom_persistence(species),
     }
@@ -109,8 +111,9 @@ pub(super) fn remove_when_far_away(species: &Species, named: bool) -> bool {
     }
     match species {
         Species::Chicken(data) => data.jockey,
-        // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default.
-        Species::Slime(_) => true,
+        // ES: the slime is an `AgeableMob` but not an `Animal`: it keeps `Mob`'s default (so
+        // do the magma cube and the sulfur cube).
+        Species::Slime(_) | Species::MagmaCube(_) | Species::SulfurCube(_) => true,
         _ => !species.is_ageable(),
     }
 }

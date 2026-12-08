@@ -172,6 +172,8 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     if mob_pushable(cx.world.as_dyn(), id).is_some() {
         add_push(cx.world, id, share);
     }
+    // CU: `SulfurCube.doPush` applies its archetype's contact damage to what it pushed.
+    super::kinds::sulfur_cube::contact_damage(cx, other.entity);
 }
 
 #[cfg(test)]

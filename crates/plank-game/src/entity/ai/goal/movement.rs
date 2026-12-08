@@ -57,12 +57,10 @@ pub(crate) fn walk_target_value(mob: &MobCtx<'_>, pos: BlockPos) -> f32 {
             return 10.0;
         }
     }
-    // ES: the enderman's `getWalkTargetValue` is 0; the slime is no `Animal`.
-    if matches!(
-        species,
-        crate::entity::mob::species::Species::Enderman(_)
-            | crate::entity::mob::species::Species::Slime(_)
-    ) {
+    // ES: the enderman's `getWalkTargetValue` is 0; the cubes are no `Animal`.
+    if matches!(species, crate::entity::mob::species::Species::Enderman(_))
+        || species.cube().is_some()
+    {
         0.0
     } else if species.is_monster() {
         -light_cost(&*mob.world, pos)

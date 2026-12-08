@@ -244,6 +244,9 @@ impl Species {
                 // M11c1 HG.
                 | Self::Hoglin(_)
                 | Self::Zoglin(_)
+                // M11c1 CU.
+                | Self::MagmaCube(_)
+                | Self::SulfurCube(_)
         )
     }
 
@@ -277,6 +280,7 @@ impl Species {
                 | Self::Pig(_)
                 | Self::Sheep(_)
                 | Self::Slime(_)
+                | Self::SulfurCube(_)
                 | Self::Hoglin(_)
                 | Self::Strider(_)
                 | Self::CamelHusk(_)
@@ -503,7 +507,7 @@ impl Species {
         match self {
             Self::Slime(data)
             | Self::MagmaCube(MagmaCubeData { cube: data })
-            | Self::SulfurCube(SulfurCubeData { cube: data }) => Some(data),
+            | Self::SulfurCube(SulfurCubeData { cube: data, .. }) => Some(data),
             _ => None,
         }
     }
@@ -513,7 +517,7 @@ impl Species {
         match self {
             Self::Slime(data)
             | Self::MagmaCube(MagmaCubeData { cube: data })
-            | Self::SulfurCube(SulfurCubeData { cube: data }) => Some(data),
+            | Self::SulfurCube(SulfurCubeData { cube: data, .. }) => Some(data),
             _ => None,
         }
     }

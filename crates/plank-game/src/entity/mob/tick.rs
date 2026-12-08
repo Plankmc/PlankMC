@@ -601,6 +601,8 @@ fn ai_step(
     jump(world, id, fluids, can_float);
     if !no_ai {
         travel_mob(world, id, fluids, can_float);
+        // CU: the sulfur cube's buoyancy (`travelInFluid`).
+        super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
     inside::apply_recorded_effects(world, id);
     freezing(world, id);
@@ -717,7 +719,16 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
         return;
     }
     if fluids.in_lava && !(on_ground && fluids.lava <= threshold) {
-        set_motion(world, id, travel::jump_in_liquid(motion, can_float));
+        // CU: `MagmaCube.jumpInLiquid` sets the motion in lava.
+        let moved = match magma_size(world.as_dyn(), id) {
+            Some(size) => Vec3::new(
+                motion.x,
+                super::kinds::magma_cube::lava_swim_speed(size),
+                motion.z,
+            ),
+            None => travel::jump_in_liquid(motion, can_float),
+        };
+        set_motion(world, id, moved);
         return;
     }
     if !((on_ground || (in_water_with_height && height <= threshold)) && body.no_jump_delay == 0) {
@@ -780,11 +791,23 @@ fn is_sprinting(base: &crate::entity::EntityBase) -> bool {
         .is_some_and(|value| matches!(value, DataValue::Byte(flags) if flags & 8 != 0))
 }
 
-/// `getFluidJumpThreshold`: 0.4, or 0 when the eyes (a baby's included) are lower than 0.4.
+/// The size of the stored mob `id` when it is a magma cube.
+fn magma_size(world: &dyn BlockWorld, id: i32) -> Option<i32> {
+    match &mob_of(world, id)?.1.species {
+        super::species::Species::MagmaCube(data) => Some(data.cube.size),
+        _ => None,
+    }
+}
+
+/// `getFluidJumpThreshold`: 0.4, or 0 when the eyes (a baby's included) are lower than 0.4; a
+/// sulfur cube's is a fifth of its height (CU).
 fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     let Some((base, mob)) = mob_of(world, id) else {
         return travel::FLUID_JUMP_THRESHOLD;
     };
+    if matches!(mob.species, super::species::Species::SulfurCube(_)) {
+        return f64::from(base.height) * 0.2;
+    }
     let (_, _, eye) = super::dimensions(base.type_id, &mob.species, mob.is_baby());
     if eye < 0.4 {
         0.0

@@ -234,6 +234,12 @@ pub fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
 /// block above the sheep (its id, then the UUID, yaw and default motion from `E`, the default
 /// pickup delay); a cancel adds nothing. Its id once added.
 fn spawn_above(cx: &mut MobCtx<'_>, stack: ItemStack) -> Option<i32> {
+    spawn_with_offset(cx, stack, 1.0)
+}
+
+/// `spawnAtLocation(stack, offset)`: [`spawn_above`] with the vertical offset `dy` (CU: the
+/// sulfur cube's item).
+pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) -> Option<i32> {
     if stack.is_empty() {
         return None;
     }
@@ -245,7 +251,7 @@ fn spawn_above(cx: &mut MobCtx<'_>, stack: ItemStack) -> Option<i32> {
     let yaw = random.next_float() * 360.0;
     let motion = item::default_motion(random);
     let spec = SpawnSpec {
-        pos: [pos.x, pos.y + 1.0, pos.z],
+        pos: [pos.x, pos.y + dy, pos.z],
         motion,
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
