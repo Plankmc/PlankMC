@@ -4,14 +4,14 @@
 //! **State** ([`EndermanData`]): the carried block (`DATA_CARRY_STATE`, NBT
 //! `carriedBlockState`; an air state reads as none), the synched `DATA_CREEPY` and
 //! `DATA_STARED_AT` flags, `targetChangeTime`, the last stare sound tick, and `NeutralMob`'s
-//! persistent anger (`anger_end_time`, `angry_at`; the legacy `AngerTime` is read as an end
-//! time of −1, a known difference). Carrying a block makes the enderman persistent
+//! persistent anger (ZF's [`super::super::anger`]: `anger_end_time`, `angry_at`, the legacy
+//! relative `AngerTime`). Carrying a block makes the enderman persistent
 //! (`requiresCustomPersistence`).
 //!
 //! **Goals** (insertion order): float 0, freeze when looked at 1 (`JUMP`, `MOVE`), melee 2,
 //! water-avoiding stroll 7 (probability 0), look at players within 8 (8), random look around
 //! 8, leave block 10, take block 11; targets: look for player 1, hurt by 2, endermites 3 (must
-//! see), reset universal anger 4 (inactive: Plank has no `universal_anger` rule).
+//! see), reset universal anger 4 (`universal_anger`, without alerting others).
 //!
 //! **Staring** ([`is_being_stared_by`]): a player without a `#gaze_disguise_equipment` helmet
 //! whose view vector points at the enderman's eyes (`dot > 1 − 0.025 / distance`) with a clear
@@ -50,9 +50,10 @@
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
-use plank_nbt::{Compound, Tag};
+use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
+use super::super::anger::{self, NeutralAnger, ResetUniversalAngerGoal};
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::Species;
 use super::super::state::AiNote;
@@ -66,7 +67,7 @@ use crate::entity::ai::goal::target::{
     EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetBase,
 };
 use crate::entity::ai::goal::{Flags, GoalKind, JUMP, MOVE, TARGET, reduced_tick_delay};
-use crate::entity::ai::targeting::{TargetingConditions, can_attack};
+use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi, Navigator};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::physics::collide::no_collision;
@@ -92,11 +93,6 @@ pub const TELEPORT_EVENT: i8 = 46;
 pub const TELEPORT_LEVEL_EVENT: i32 = 2018;
 /// `MIN_DEAGGRESSION_TIME`: daylight leaves a target alone for 600 ticks.
 const MIN_DEAGGRESSION_TIME: i32 = 600;
-/// `PERSISTENT_ANGER_TIME`: 20 to 39 seconds.
-const ANGER_MIN: i32 = 400;
-/// See [`ANGER_MIN`].
-const ANGER_MAX: i32 = 780;
-
 /// `Enderman`'s fields (with `NeutralMob`'s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndermanData {
@@ -110,12 +106,8 @@ pub struct EndermanData {
     pub target_change_time: i32,
     /// `lastStareSound`.
     pub last_stare_sound: i32,
-    /// `persistentAngerEndTime` (`anger_end_time`).
-    pub anger_end_time: i64,
-    /// `persistentAngerTarget` (`angry_at`), by UUID.
-    pub angry_at: Option<u128>,
-    /// Paper's `tickInitialPersistentAnger`: a loaded anger target is set on the first tick.
-    pub initial_anger_pending: bool,
+    /// `NeutralMob`'s persistent anger.
+    pub anger: NeutralAnger,
 }
 
 impl Default for EndermanData {
@@ -126,9 +118,7 @@ impl Default for EndermanData {
             stared_at: false,
             target_change_time: 0,
             last_stare_sound: i32::MIN,
-            anger_end_time: 0,
-            angry_at: None,
-            initial_anger_pending: false,
+            anger: NeutralAnger::default(),
         }
     }
 }
@@ -140,12 +130,7 @@ impl EndermanData {
             .get("carriedBlockState")
             .and_then(crate::entity::nbt::read_state_tag)
             .filter(|state| !crate::blocks::families::state::is_air(*state));
-        self.anger_end_time = nbt.long("anger_end_time").unwrap_or(-1);
-        self.angry_at = match nbt.int_array("angry_at") {
-            Some([a, b, c, d]) => Some(uuid_from_ints([*a, *b, *c, *d])),
-            _ => None,
-        };
-        self.initial_anger_pending = self.angry_at.is_some();
+        self.anger.load(nbt);
     }
 
     /// `addAdditionalSaveData`'s enderman part.
@@ -153,28 +138,8 @@ impl EndermanData {
         if let Some(state) = self.carried {
             out.insert("carriedBlockState", crate::entity::nbt::state_tag(state));
         }
-        out.insert("anger_end_time", Tag::Long(self.anger_end_time));
-        if let Some(uuid) = self.angry_at {
-            out.insert("angry_at", Tag::IntArray(uuid_to_ints(uuid).to_vec()));
-        }
+        self.anger.save(out);
     }
-}
-
-/// A UUID from its four big-endian ints.
-fn uuid_from_ints(ints: [i32; 4]) -> u128 {
-    ints.iter()
-        .fold(0u128, |acc, i| (acc << 32) | u128::from(i.cast_unsigned()))
-}
-
-/// A UUID as its four big-endian ints.
-#[allow(clippy::cast_possible_truncation, reason = "the 32-bit quarters")]
-fn uuid_to_ints(uuid: u128) -> [i32; 4] {
-    [
-        ((uuid >> 96) as u32).cast_signed(),
-        ((uuid >> 64) as u32).cast_signed(),
-        ((uuid >> 32) as u32).cast_signed(),
-        (uuid as u32).cast_signed(),
-    ]
 }
 
 /// The enderman fields of `mob`.
@@ -288,7 +253,12 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
             )),
         );
     }
-    targets.add(4, GoalKind::Enderman(EndermanGoal::ResetUniversalAnger));
+    targets.add(
+        4,
+        GoalKind::Enderman(EndermanGoal::ResetUniversalAnger(
+            ResetUniversalAngerGoal::new(false),
+        )),
+    );
 }
 
 // =============================================================================================
@@ -331,135 +301,8 @@ pub fn on_target_set(cx: &mut MobCtx<'_>) {
 /// of a loaded enderman and `updatePersistentAnger(level, true)`.
 pub fn before_ai_step(cx: &mut MobCtx<'_>) {
     cx.mob_mut().mob.body.jumping = false;
-    let pending = data_mut(cx).is_some_and(|data| std::mem::take(&mut data.initial_anger_pending));
-    if pending {
-        let angry_at = data(cx.mob()).and_then(|data| data.angry_at);
-        if let Some(target) = angry_at.and_then(|uuid| resolve(cx, uuid)) {
-            cx.set_target(Some(target), TargetReason::Unknown);
-        }
-    }
-    update_persistent_anger(cx, true);
-}
-
-/// The UUID of a living entity (`EntityReference.matches`).
-fn uuid_of(cx: &MobCtx<'_>, entity: EntityRef) -> Option<u128> {
-    match entity {
-        EntityRef::Player(id) => cx.players.living(id).map(|living| living.uuid),
-        EntityRef::Stored(id) => cx
-            .world
-            .context_ref()
-            .entities
-            .get(id)
-            .map(|entity| entity.base.uuid),
-    }
-}
-
-/// `EntityReference.getLivingEntity`: the living entity with `uuid` (players first).
-fn resolve(cx: &MobCtx<'_>, uuid: u128) -> Option<EntityRef> {
-    if let Some(player) = cx.world.players().iter().find(|player| {
-        cx.players
-            .living(player.entity_id)
-            .is_some_and(|l| l.uuid == uuid)
-    }) {
-        return Some(EntityRef::Player(player.entity_id));
-    }
-    cx.world
-        .context_ref()
-        .entities
-        .iter()
-        .find(|entity| entity.base.uuid == uuid && matches!(entity.kind, EntityKind::Mob(_)))
-        .map(|entity| EntityRef::Stored(entity.base.id))
-}
-
-/// `NeutralMob.isAngry`.
-fn is_angry(cx: &MobCtx<'_>) -> bool {
-    let end = data(cx.mob()).map_or(0, |data| data.anger_end_time);
-    end > 0 && end - cx.game_time() > 0
-}
-
-/// `NeutralMob.isValidPlayerTarget`.
-fn valid_player_target(cx: &MobCtx<'_>, target: EntityRef) -> bool {
-    target.is_player()
-        && cx.environment().difficulty != 0
-        && cx
-            .living(target)
-            .is_some_and(|facts| !facts.creative && !facts.spectator)
-}
-
-/// `startPersistentAngerTimer`: 20 to 39 seconds from now (`E.nextInt(381) + 400`).
-fn start_anger_timer(cx: &mut MobCtx<'_>) {
-    let ticks = cx.e().next_int(ANGER_MAX - ANGER_MIN + 1) + ANGER_MIN;
-    let end = cx.game_time() + i64::from(ticks);
-    if let Some(data) = data_mut(cx) {
-        data.anger_end_time = end;
-    }
-}
-
-/// `NeutralMob.stopBeingAngry` (Paper: the target is forgotten with `FORGOT_TARGET`).
-fn stop_being_angry(cx: &mut MobCtx<'_>) {
-    cx.mob_mut().mob.last_hurt_by_mob = None;
-    if let Some(data) = data_mut(cx) {
-        data.angry_at = None;
-    }
-    cx.set_target(None, TargetReason::ForgotTarget);
-    if let Some(data) = data_mut(cx) {
-        data.anger_end_time = -1;
-    }
-}
-
-/// `NeutralMob.updatePersistentAnger(level, stayAngryIfTargetPresent)`.
-pub fn update_persistent_anger(cx: &mut MobCtx<'_>, stay: bool) {
-    let previous = cx.mob().mob.target;
-    let anger = data(cx.mob()).and_then(|data| data.angry_at);
-    if let (Some(EntityRef::Stored(prev)), Some(uuid)) = (previous, anger) {
-        let dying_mob =
-            cx.world
-                .context_ref()
-                .entities
-                .get(prev)
-                .is_some_and(|entity| match &entity.kind {
-                    EntityKind::Mob(mob) => mob.living.is_dead_or_dying(),
-                    _ => false,
-                });
-        if dying_mob && uuid_of(cx, EntityRef::Stored(prev)) == Some(uuid) {
-            stop_being_angry(cx);
-            return;
-        }
-    }
-    let target = cx.target();
-    if let Some(target) = target {
-        let target_uuid = uuid_of(cx, target);
-        let new_target = anger.is_none() || target_uuid != anger;
-        if new_target && let Some(data) = data_mut(cx) {
-            data.angry_at = target_uuid;
-        }
-        if new_target || stay {
-            start_anger_timer(cx);
-        }
-    }
-    if anger.is_some()
-        && !is_angry(cx)
-        && (target.is_none_or(|target| !valid_player_target(cx, target)) || !stay)
-    {
-        stop_being_angry(cx);
-    }
-    if let Some(uuid) = anger
-        && let Some(EntityRef::Player(player)) = resolve(cx, uuid)
-    {
-        let facts = cx.living(EntityRef::Player(player));
-        if facts.is_some_and(|f| f.creative || f.spectator) || cx.environment().difficulty == 0 {
-            stop_being_angry(cx);
-        }
-    }
-}
-
-/// `NeutralMob.isAngryAt(entity)` (no universal anger in Plank).
-fn is_angry_at(cx: &MobCtx<'_>, facts: &LivingFacts) -> bool {
-    if !can_attack(cx, facts) {
-        return false;
-    }
-    let anger = data(cx.mob()).and_then(|data| data.angry_at);
-    anger.is_some() && uuid_of(cx, facts.entity) == anger
+    anger::tick_initial(cx);
+    anger::update_persistent_anger(cx, true);
 }
 
 /// `Enderman.customServerAiStep`: in daylight, 600 ticks after the last target change, a
@@ -962,8 +805,8 @@ pub enum EndermanGoal {
     TakeBlock,
     /// `EndermanLookForPlayerGoal`.
     LookForPlayer(LookForPlayer),
-    /// `ResetUniversalAngerTargetGoal` (never runs: no `universal_anger` rule).
-    ResetUniversalAnger,
+    /// `ResetUniversalAngerTargetGoal` (ZF).
+    ResetUniversalAnger(ResetUniversalAngerGoal),
 }
 
 impl EndermanGoal {
@@ -972,7 +815,7 @@ impl EndermanGoal {
         match self {
             Self::Freeze(_) => JUMP | MOVE,
             Self::LookForPlayer(_) => TARGET,
-            Self::LeaveBlock | Self::TakeBlock | Self::ResetUniversalAnger => 0,
+            Self::LeaveBlock | Self::TakeBlock | Self::ResetUniversalAnger(_) => 0,
         }
     }
 
@@ -983,7 +826,7 @@ impl EndermanGoal {
             Self::LeaveBlock => "EndermanLeaveBlockGoal",
             Self::TakeBlock => "EndermanTakeBlockGoal",
             Self::LookForPlayer(_) => "EndermanLookForPlayerGoal",
-            Self::ResetUniversalAnger => "ResetUniversalAngerTargetGoal",
+            Self::ResetUniversalAnger(goal) => goal.java_name(),
         }
     }
 
@@ -1002,7 +845,7 @@ impl EndermanGoal {
                     && cx.mob.e().next_int(reduced_tick_delay(20)) == 0
             }
             Self::LookForPlayer(goal) => goal.can_use(cx),
-            Self::ResetUniversalAnger => false,
+            Self::ResetUniversalAnger(goal) => goal.can_use(cx),
         }
     }
 
@@ -1024,6 +867,7 @@ impl EndermanGoal {
         match self {
             Self::Freeze(_) => cx.nav.stop(),
             Self::LookForPlayer(goal) => goal.start(cx),
+            Self::ResetUniversalAnger(goal) => goal.start(cx),
             _ => {}
         }
     }
@@ -1042,7 +886,7 @@ impl EndermanGoal {
             Self::LeaveBlock => leave_block_tick(cx),
             Self::TakeBlock => take_block_tick(cx),
             Self::LookForPlayer(goal) => goal.tick(cx),
-            Self::ResetUniversalAnger => {}
+            Self::ResetUniversalAnger(_) => {}
         }
     }
 
@@ -1121,7 +965,7 @@ impl LookForPlayer {
         let EntityRef::Player(player) = facts.entity else {
             return false;
         };
-        is_being_stared_by(cx, player) || is_angry_at(cx, facts)
+        is_being_stared_by(cx, player) || anger::is_angry_at(cx, facts)
     }
 
     /// `canUse`: the nearest player (by feet) passing the combat conditions within the follow

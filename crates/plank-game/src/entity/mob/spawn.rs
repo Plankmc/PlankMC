@@ -152,8 +152,13 @@ impl SpawnGroupData {
 /// D5): see the module documentation. Not added to the level.
 pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity {
     let uuid = insecure_uuid(e);
+    // ZF: `ZombieVillager.defineSynchedData` draws a profession in `Entity`'s constructor,
+    // before `LivingEntity`'s yaw.
+    let mut species = Species::for_type(type_id);
+    if let Species::ZombieVillager(data) = &mut species {
+        data.villager.profession = super::kinds::zombie_villager::random_profession(e);
+    }
     let yaw = e.next_float() * TAU;
-    let species = Species::for_type(type_id);
     let (width, height, _) = dimensions(type_id, &species, false);
     let mut base = EntityBase::new(id, uuid, type_id, pos, width, height);
     base.yaw = yaw;
@@ -624,15 +629,25 @@ impl Finalize<'_, '_> {
             zombie.can_break_doors = doors;
         }
         if !is_conversion(self.reason) {
-            self.armour();
-            let chance = if self.hard { 0.05 } else { 0.01 };
-            if self.l().next_float() < chance {
-                let weapon = match self.l().next_int_bounded(6) {
-                    0 => "minecraft:iron_sword",
-                    1 => "minecraft:iron_spear",
-                    _ => "minecraft:iron_shovel",
-                };
-                self.equip(EquipmentSlot::Mainhand, weapon);
+            match self.mob.species {
+                // ZF: the drowned's and the zombified piglin's own
+                // `populateDefaultEquipmentSlots` (no armour).
+                Species::Drowned(_) => super::kinds::drowned::populate_equipment(self),
+                Species::ZombifiedPiglin(_) => {
+                    super::kinds::zombified_piglin::populate_equipment(self);
+                }
+                _ => {
+                    self.armour();
+                    let chance = if self.hard { 0.05 } else { 0.01 };
+                    if self.l().next_float() < chance {
+                        let weapon = match self.l().next_int_bounded(6) {
+                            0 => "minecraft:iron_sword",
+                            1 => "minecraft:iron_spear",
+                            _ => "minecraft:iron_shovel",
+                        };
+                        self.equip(EquipmentSlot::Mainhand, weapon);
+                    }
+                }
             }
             self.enchantment_rolls();
         }
@@ -837,7 +852,12 @@ impl Finalize<'_, '_> {
 
     /// `Zombie.handleAttributes`, from the entity random.
     pub(crate) fn handle_attributes(&mut self, multiplier: f32) {
-        let reinforcements = self.e().next_double() * f64::from(0.1_f32);
+        // ZF: the zombified piglin's `randomizeReinforcementsChance` sets 0 without a draw.
+        let reinforcements = if matches!(self.mob.species, Species::ZombifiedPiglin(_)) {
+            0.0
+        } else {
+            self.e().next_double() * f64::from(0.1_f32)
+        };
         let attributes = &mut self.mob.living.attributes;
         attributes.set_base(SPAWN_REINFORCEMENTS, reinforcements);
         let knockback = self.e().next_double() * f64::from(0.05_f32);

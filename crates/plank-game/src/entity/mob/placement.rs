@@ -144,6 +144,14 @@ pub fn check_mob_rule(
         | Species::Pig(_)
         | Species::Sheep(_) => animal_rule(world, reason, mob.base.block_pos()),
         Species::Generic => false,
+        // ZF: `PathfinderMob.checkSpawnRules`, a walk target value of at least 0 at the mob's
+        // block: a `Monster`'s `0.5 − light`, the giant's `light − 0.5`.
+        Species::Drowned(_) | Species::ZombieVillager(_) | Species::ZombifiedPiglin(_) => {
+            -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
+        }
+        Species::Giant(_) => {
+            crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
+        }
         _ => {
             let _ = (reason, l);
             true
@@ -275,7 +283,7 @@ pub(crate) fn monster_rule(
 }
 
 /// `Monster.isDarkEnoughToSpawn` (its `L` draws).
-fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
+pub(crate) fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
     let sky = light::sky_light(world, pos);
     if sky > l.next_int_bounded(32) {
         return false;

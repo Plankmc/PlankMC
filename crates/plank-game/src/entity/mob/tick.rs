@@ -821,6 +821,13 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     if super::kinds::fish::is_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
     }
+    // ZF: the drowned's own `travelInWater` under water while it wants to swim (the fish's
+    // swim with a target: 0.01 of the input, the move, ×0.9).
+    if matches!(mob.species, super::species::Species::Drowned(_))
+        && super::kinds::drowned::swims(world.as_dyn(), id)
+    {
+        input.fish_swim = Some(true);
+    }
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
         base.fall_distance = 0.0;
@@ -1039,10 +1046,10 @@ pub fn sunburn(cx: &mut MobCtx<'_>) {
 
 /// Paper's `ShouldBurnInDay` (zombies and skeletons; other types always).
 fn should_burn_in_day(mob: &super::Mob) -> bool {
+    if let Some(zombie) = mob.species.zombie() {
+        return zombie.should_burn_in_day;
+    }
     match &mob.species {
-        super::species::Species::Zombie(data) | super::species::Species::Husk(data) => {
-            data.should_burn_in_day
-        }
         super::species::Species::Skeleton(data) => data.should_burn_in_day,
         _ => true,
     }

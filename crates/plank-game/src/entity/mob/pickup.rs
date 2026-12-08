@@ -60,8 +60,13 @@ fn item_tagged(stack: &ItemStack, tag: &str) -> bool {
 /// `wantsToPickUp` (and `canHoldItem`) of a mob of type `type_id`.
 fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
     match crate::entity::types::type_name(type_id) {
-        Some("minecraft:zombie" | "minecraft:husk") => {
+        Some("minecraft:zombie" | "minecraft:husk" | "minecraft:zombie_villager") => {
             stack.item().name() != "minecraft:glow_ink_sac"
+        }
+        // ZF: the drowned refuses spears too; the zombified piglin takes what it can hold.
+        Some("minecraft:drowned") => {
+            stack.item().name() != "minecraft:glow_ink_sac"
+                && !item_tagged(stack, "minecraft:spears")
         }
         Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
         _ => true,
@@ -257,6 +262,12 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     if current.is_empty() {
         return true;
     }
+    // ZF: a drowned keeps its nautilus shell.
+    let type_name = crate::entity::types::type_name(cx.type_id());
+    if type_name == Some("minecraft:drowned") && current.item().name() == "minecraft:nautilus_shell"
+    {
+        return false;
+    }
     if is_armor(slot) {
         if crate::enchant::prevents_armor_change(current) {
             return false;
@@ -280,8 +291,12 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     if slot != EquipmentSlot::Mainhand {
         return false;
     }
-    if crate::entity::types::type_name(cx.type_id()) == Some("minecraft:skeleton") {
-        let tag = "minecraft:skeleton_preferred_weapons";
+    let preferred = match type_name {
+        Some("minecraft:skeleton") => Some("minecraft:skeleton_preferred_weapons"),
+        Some("minecraft:drowned") => Some("minecraft:drowned_preferred_weapons"),
+        _ => None,
+    };
+    if let Some(tag) = preferred {
         match (item_tagged(current, tag), item_tagged(new, tag)) {
             (true, false) => return false,
             (false, true) => return true,

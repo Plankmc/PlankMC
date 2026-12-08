@@ -15,7 +15,6 @@
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 
-use super::species::Species;
 use super::{MobCtx, living};
 use crate::attribute::definitions::names;
 use crate::combat::attack::{weapon_damage, yaw_direction};
@@ -218,12 +217,12 @@ fn post_attack(cx: &mut MobCtx<'_>, target: EntityRef, weapon: &ItemStack, sourc
     }
 }
 
-/// `Zombie.doHurtTarget`'s tail (a husk inherits it): with an empty main hand, on fire and
+/// `Zombie.doHurtTarget`'s tail (every zombie kind inherits it): with an empty main hand, on fire and
 /// `nextFloat < effective difficulty × 0.3`, the target burns for `2 × (int) effective`
 /// seconds (the `entity.combust` hook).
 fn ignite_if_burning_zombie(cx: &mut MobCtx<'_>, target: EntityRef) {
     let mob = cx.mob();
-    if !matches!(mob.species, Species::Zombie(_) | Species::Husk(_))
+    if mob.species.zombie().is_none()
         || !mob.mob.equipment.get(EquipmentSlot::Mainhand).is_empty()
         || cx.base().remaining_fire_ticks <= 0
     {

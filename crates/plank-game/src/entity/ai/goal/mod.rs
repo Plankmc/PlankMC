@@ -661,6 +661,8 @@ fn set_target_with(
     if current == target {
         return false;
     }
+    // ZF: `ZombifiedPiglin.setTarget`'s draws before the change (and its hook).
+    crate::entity::mob::kinds::zombified_piglin::before_target_set(cx, target);
     let validated = valid_target(cx, target, living);
     let current_facts = current.and_then(|entity| living(cx, entity));
     let reason = if validated != target {

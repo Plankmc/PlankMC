@@ -44,6 +44,8 @@ pub(crate) struct Fixture {
     pub size: (i32, i32, i32),
     /// The base layer's block, or `none`.
     pub base: String,
+    /// M11c1: the `biome` of the fixture's chunks (`None`: plains).
+    pub biome: Option<String>,
     /// The `fill` and `set` operations, as tokens.
     pub ops: Vec<Vec<String>>,
     /// The `case` lines, as tokens.
@@ -66,6 +68,7 @@ pub(crate) fn parse(text: &str) -> Vec<Fixture> {
                     name: tokens[1].clone(),
                     size: (24, 12, 24),
                     base: "stone".to_owned(),
+                    biome: None,
                     ops: Vec::new(),
                     cases: Vec::new(),
                 });
@@ -79,6 +82,11 @@ pub(crate) fn parse(text: &str) -> Vec<Fixture> {
             "base" => {
                 if let Some(f) = current.as_mut() {
                     f.base.clone_from(&tokens[1]);
+                }
+            }
+            "biome" => {
+                if let Some(f) = current.as_mut() {
+                    f.biome = Some(tokens[1].clone());
                 }
             }
             "fill" | "set" => {

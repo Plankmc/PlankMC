@@ -1045,10 +1045,9 @@ mod oracle {
     }
 
     /// Cases whose pick is a kind Plank does not simulate (design D4: the pack stops after its
-    /// selection and count, so the rest of the position diverges): a donkey (grass 0) and a
-    /// zombie villager (grass 18, the first pack's pick).
-    const KNOWN_DIFFERENCES: [&str; 2] =
-        ["C spawn_grass 0 creature 0", "C spawn_grass 18 monster 18"];
+    /// selection and count, so the rest of the position diverges): a donkey (grass 0). (M11c1
+    /// ZF: the zombie villager of grass 18 is simulated now.)
+    const KNOWN_DIFFERENCES: [&str; 1] = ["C spawn_grass 0 creature 0"];
 
     #[test]
     fn m11b_natural_single_position_matches_the_spawn_oracle() {

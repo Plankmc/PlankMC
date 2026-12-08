@@ -140,8 +140,8 @@ fn carried_block_and_anger_round_trip_and_sync() {
         let Species::Enderman(data) = &mut mob_mut(&mut world, id).species else {
             unreachable!()
         };
-        data.anger_end_time = 1234;
-        data.angry_at = Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+        data.anger.end_time = 1234;
+        data.anger.angry_at = Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
     }
     let type_id = world.context_ref().entities.get(id).unwrap().base.type_id;
     let slot = index(type_id, "DATA_CARRY_STATE").unwrap();
@@ -172,17 +172,17 @@ fn carried_block_and_anger_round_trip_and_sync() {
     let mut loaded = EndermanData::default();
     loaded.load(&out);
     assert_eq!(loaded.carried, Some(grass));
-    assert_eq!(loaded.anger_end_time, 1234);
-    assert_eq!(loaded.angry_at, enderman(&world, id).angry_at);
-    assert!(loaded.initial_anger_pending);
+    assert_eq!(loaded.anger.end_time, 1234);
+    assert_eq!(loaded.anger.angry_at, enderman(&world, id).anger.angry_at);
+    assert!(loaded.anger.initial_pending);
     // An air state reads as nothing carried; no anger keys read as −1 and none.
     let mut air = Compound::new();
     air.insert("carriedBlockState", Tag::String("minecraft:air".into()));
     let mut loaded = EndermanData::default();
     loaded.load(&air);
     assert_eq!(loaded.carried, None);
-    assert_eq!(loaded.anger_end_time, -1);
-    assert_eq!(loaded.angry_at, None);
+    assert_eq!(loaded.anger.end_time, -1);
+    assert_eq!(loaded.anger.angry_at, None);
     // Carrying a block keeps it from despawning far away.
     assert!(requires_custom_persistence_of(mob(&world, id)));
 }

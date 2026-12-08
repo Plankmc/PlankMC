@@ -354,6 +354,8 @@ pub struct Rules {
     // M11a (design §2).
     /// `universal_anger` (default off).
     pub universal_anger: bool,
+    /// `forgive_dead_players` (default on, M11c1 ZF).
+    pub forgive_dead_players: bool,
     /// `doMobSpawning` (default on).
     pub spawn_mobs: bool,
     /// Whether hostile spawning is enabled for this level.
@@ -393,6 +395,7 @@ impl Default for Rules {
             mob_drops: true,
             ender_pearls_vanish_on_death: true,
             universal_anger: false,
+            forgive_dead_players: true,
             spawn_mobs: true,
             spawn_monsters: true,
             spawner_blocks_work: true,
