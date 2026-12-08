@@ -251,6 +251,9 @@ impl Species {
                 | Self::Giant(_)
                 // M11c1 MR.
                 | Self::CamelHusk(_)
+                // M11c1 PG.
+                | Self::Piglin(_)
+                | Self::PiglinBrute(_)
                 // M11c1 CU.
                 | Self::MagmaCube(_)
                 | Self::SulfurCube(_)

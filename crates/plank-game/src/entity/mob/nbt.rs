@@ -193,6 +193,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     if matches!(mob.species, Species::Pillager(_)) {
         mob.mob.can_pick_up_loot = true;
     }
+    // M11c1 PG: the piglins' `CanPickUpLoot` default and the baby's speed bonus.
+    super::kinds::piglin::after_load(mob, stored);
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
     // up and removes the baby bonus before adding it back for a baby: an adult's speed instance
     // exists too, so its pairing sends it.

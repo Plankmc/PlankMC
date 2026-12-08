@@ -562,6 +562,8 @@ pub struct PlayerFacts {
     pub hands: [plank_items::ItemId; 2],
     /// The item id in the head slot.
     pub head: plank_items::ItemId,
+    /// The item ids in the armour slots, feet to head (M11c1 PG: the gold rule).
+    pub armor: [plank_items::ItemId; 4],
     /// The player's UUID (M11b: trial spawners save the players they detected).
     pub uuid: u128,
 }
@@ -592,6 +594,7 @@ impl PlayerFacts {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
         }
     }

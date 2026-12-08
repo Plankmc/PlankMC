@@ -1327,6 +1327,7 @@ impl Player {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            armor: [plank_items::ItemId::AIR; 4],
             uuid: self.uuid().as_u128(),
         }
     }

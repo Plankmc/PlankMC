@@ -21,7 +21,7 @@ use crate::world::BlockWorld;
 
 /// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
 /// are `minecraft:gift` tables of one pool and one item each).
-const GIFT_TABLES: [(&str, &str); 3] = [
+const GIFT_TABLES: [(&str, &str); 4] = [
     (
         "minecraft:gameplay/chicken_lay",
         r#""#,
@@ -32,6 +32,11 @@ const GIFT_TABLES: [(&str, &str); 3] = [
     ),
     (
         "minecraft:brush/armadillo",
+        r#""#,
+    ),
+    // M11c1 PG: the piglin's bartering.
+    (
+        "minecraft:gameplay/piglin_bartering",
         r#""#,
     ),
 ];

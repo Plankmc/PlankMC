@@ -19,7 +19,9 @@
 //! is discarded with them); one that does not preserve `CanPickUpLoot` leaves the new mob's
 //! own. The team is not modelled. The converting kind's callback ([`convert_to_with`], the
 //! pig's golden sword, the piglins' and hoglins' nausea) runs after the conversion's own step
-//! and before the hook. The old brain's `angry_at` memory is not carried over yet (PG).
+//! and before the hook. The old brain's `angry_at` goes to the new brain when the new one has
+//! that memory, without an expiry (M11c1 PG, [`copy_angry_at`]; a mob converting during its own
+//! AI step passes it through its callback).
 //!
 //! **Draw-only conversions** (design D11): a target type Plank does not simulate yet (the
 //! drowned, the stray) makes the constructor's draws and the `handleAttributes` draws of a
@@ -63,7 +65,8 @@ fn conversion_event(from: &str, to: &str) -> Option<i32> {
     }
 }
 
-/// Whether type `name` is a `Zombie` subclass (its conversions run `handleAttributes`).
+/// Whether type `name` is a `Zombie` subclass (a zombie's own conversions, from and to one,
+/// run `handleAttributes`; M11c1 PG: a pig's or a piglin's zombified piglin does not).
 fn is_zombie_kind(name: &str) -> bool {
     matches!(
         name,
@@ -167,13 +170,13 @@ pub fn convert_to_gated(
     let simulated = Species::for_type(to_type).has_runtime_codec();
     if !simulated {
         // Design D11: the draws, nothing spawned.
-        if is_zombie_kind(to_name) {
+        if is_zombie_kind(from_name) && is_zombie_kind(to_name) {
             spawn::handle_attributes(cx.world, &mut converted, SpawnReason::Drowned);
         }
         return None;
     }
     copy_over(cx, &mut converted, params);
-    if is_zombie_kind(to_name) {
+    if is_zombie_kind(from_name) && is_zombie_kind(to_name) {
         spawn::handle_attributes(cx.world, &mut converted, spawn_reason(reason));
     }
     if !converted.base.silent
@@ -255,6 +258,16 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
         }
     }
     let old_mob = cx.mob();
+    let angry_at = old_mob
+        .ai
+        .as_deref()
+        .and_then(|ai| ai.brain.as_deref())
+        .and_then(|brain| {
+            brain
+                .memories
+                .get(crate::entity::ai::brain::memory::MemoryId::AngryAt)
+        })
+        .cloned();
     let baby = old_mob.is_baby();
     let doors = old_mob.species.zombie().is_some_and(|z| z.can_break_doors);
     let EntityKind::Mob(mob) = &mut converted.kind else {
@@ -282,6 +295,7 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
         ageable.0.forced_age = ageable.1.forced_age;
         ageable.0.forced_age_timer = ageable.1.forced_age_timer;
     }
+    copy_angry_at(mob, angry_at);
     if doors && let Some(zombie) = mob.species.zombie_mut() {
         zombie.can_break_doors = true;
     }
@@ -289,6 +303,22 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
         super::kinds::zombie::set_baby(converted, true);
     }
     spawn::sync_data(converted);
+}
+
+/// `ConversionType`'s `angry_at` copy onto the converted mob: set without an expiry when its
+/// brain has the memory (nothing for `None`).
+pub fn copy_angry_at(
+    mob: &mut super::Mob,
+    angry_at: Option<crate::entity::ai::brain::memory::MemoryValue>,
+) {
+    let Some(value) = angry_at else {
+        return;
+    };
+    if let Some(brain) = mob.ai.as_deref_mut().and_then(|ai| ai.brain.as_deref_mut()) {
+        brain
+            .memories
+            .set(crate::entity::ai::brain::memory::MemoryId::AngryAt, value);
+    }
 }
 
 /// Which tracker of a species [`tick_tracker`] runs.

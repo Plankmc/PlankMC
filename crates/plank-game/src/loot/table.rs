@@ -294,6 +294,15 @@ pub enum FunctionKind {
         /// `minecraft:potion` id.
         potion: u32,
     },
+    /// `enchant_randomly` (M11c1 PG: the bartering table's soul speed book and boots): one of
+    /// the options (every enchantment when absent) that can enchant the stack (a book takes
+    /// any; `only_compatible`), at a random level up to its maximum.
+    EnchantRandomly {
+        /// `options` (`minecraft:enchantment` ids), `None` for the whole registry.
+        options: Option<Vec<u32>>,
+        /// `only_compatible`.
+        only_compatible: bool,
+    },
     /// `set_ominous_bottle_amplifier`.
     SetOminousBottleAmplifier {
         /// The amplifier.
@@ -763,6 +772,26 @@ impl Decoder<'_> {
                     potion: registry_id("minecraft:potion", string(object.get("id"), "id")?)?,
                 },
                 &["id"],
+            ),
+            "minecraft:enchant_randomly" if self.lenient => (
+                FunctionKind::EnchantRandomly {
+                    options: match object.get("options") {
+                        None => None,
+                        Some(value) => Some(match id_set(value, "minecraft:enchantment")? {
+                            IdSet::Tag(tag) => tag.ids.to_vec(),
+                            IdSet::Ids(ids) => ids,
+                        }),
+                    },
+                    only_compatible: object
+                        .get("only_compatible")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                },
+                &[
+                    "options",
+                    "only_compatible",
+                    "include_additional_cost_component",
+                ],
             ),
             "minecraft:set_ominous_bottle_amplifier" if self.lenient => (
                 FunctionKind::SetOminousBottleAmplifier {
