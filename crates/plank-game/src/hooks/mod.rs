@@ -487,6 +487,22 @@ pub enum SpawnReason {
     Explosion,
     /// `BUCKET` (a fish emptied from its bucket; M11b FI).
     Bucket,
+    /// `LIGHTNING` (M11c1: a struck pig's zombified piglin).
+    Lightning,
+    /// `PATROL` (M11c1: the patrol spawner).
+    Patrol,
+    /// `JOCKEY` (M11c1: a camel husk or a zombie nautilus under its rider).
+    Jockey,
+    /// `SILVERFISH_BLOCK` (M11c1: an infested block's silverfish).
+    SilverfishBlock,
+    /// `ENDER_PEARL` (M11c1: a pearl's endermite).
+    EnderPearl,
+    /// `SPELL` (M11c1: an evoker's vexes).
+    Spell,
+    /// `POTION_EFFECT` (M11c1: the oozing and infested effects).
+    PotionEffect,
+    /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
+    PiglinZombified,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -536,6 +552,8 @@ pub enum TargetReason {
     TargetDied,
     /// `TARGET_INVALID`.
     TargetInvalid,
+    /// `TARGET_OTHER_LEVEL` (M11c1).
+    TargetOtherLevel,
     /// `UNKNOWN`.
     Unknown,
 }
@@ -554,6 +572,10 @@ pub enum TransformReason {
     Drowned,
     /// `SPLIT` (a slime's children).
     Split,
+    /// `LIGHTNING` (M11c1: a struck pig or villager).
+    Lightning,
+    /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin or a hoglin outside the nether).
+    PiglinZombified,
     /// `UNKNOWN`.
     Unknown,
 }
@@ -653,6 +675,153 @@ pub struct BatToggleSleep {
     pub entity: i32,
     /// Whether it wakes up (`true`) or starts resting (`false`).
     pub awake: bool,
+}
+
+// M11c1 SK: lightning, piglins, phantoms and spellcasters (design 3.8).
+
+/// Why lightning struck (Paper's `LightningStrikeEvent.Cause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LightningCause {
+    /// `WEATHER`: a thunderstorm's strike.
+    Weather,
+    /// `TRIDENT`: a Channeling trident.
+    Trident,
+    /// `COMMAND`: `/summon`.
+    Command,
+    /// `ENCHANTMENT`: an enchantment effect.
+    Enchantment,
+    /// `TRAP`: a skeleton horse trap.
+    Trap,
+    /// `CUSTOM`: a plugin.
+    Custom,
+    /// `UNKNOWN`.
+    Unknown,
+}
+
+/// `weather.lightning_strike`: a bolt is about to be added to the level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightningStrike {
+    /// The bolt's entity id.
+    pub bolt: i32,
+    /// Where it strikes.
+    pub pos: Vec3,
+    /// Whether it is only a visual effect (no fire, no damage).
+    pub visual_only: bool,
+    /// Why.
+    pub cause: LightningCause,
+}
+
+/// Why a creeper's power changes (Paper's `CreeperPowerEvent.PowerCause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PowerCause {
+    /// `LIGHTNING`.
+    Lightning,
+    /// `SET_ON`.
+    SetOn,
+    /// `SET_OFF`.
+    SetOff,
+}
+
+/// `entity.creeper_power`: a creeper is about to be charged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreeperPower {
+    /// The creeper.
+    pub entity: i32,
+    /// The bolt that struck it, if any.
+    pub bolt: Option<i32>,
+    /// Why.
+    pub cause: PowerCause,
+}
+
+/// `entity.zap` (`EntityZapEvent`, `PigZapEvent` for a pig): a struck entity is about to turn
+/// into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityZap {
+    /// The struck entity.
+    pub entity: i32,
+    /// The bolt.
+    pub bolt: i32,
+    /// The type it turns into, e.g. `minecraft:zombified_piglin`.
+    pub replacement_type: &'static str,
+}
+
+/// Why a block catches fire (Paper's `BlockIgniteEvent.IgniteCause`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IgniteCause {
+    /// `LIGHTNING`.
+    Lightning,
+    /// `SPREAD`.
+    Spread,
+    /// `LAVA`.
+    Lava,
+    /// `FLINT_AND_STEEL`.
+    FlintAndSteel,
+    /// `FIREBALL`.
+    Fireball,
+    /// `EXPLOSION`.
+    Explosion,
+    /// `ARROW`.
+    Arrow,
+    /// `ENDER_CRYSTAL`.
+    EnderCrystal,
+}
+
+/// `block.ignite`: a block is about to be set on fire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockIgnite {
+    /// The block that catches fire.
+    pub pos: BlockPos,
+    /// Why.
+    pub cause: IgniteCause,
+    /// The entity behind it (the bolt for lightning), if any.
+    pub entity: Option<EntityRef>,
+}
+
+/// `entity.piglin_barter`: a piglin is about to throw its barter's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiglinBarter {
+    /// The piglin.
+    pub entity: i32,
+    /// The item it admired.
+    pub input: ItemRef,
+    /// The outcome it rolled.
+    pub outcome: Vec<ItemRef>,
+}
+
+/// `entity.phantom_pre_spawn` (`PhantomPreSpawnEvent`): a phantom passed the spawner's checks
+/// and is about to be created.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhantomPreSpawn {
+    /// Where it would spawn.
+    pub pos: Vec3,
+    /// The player whose insomnia spawns it.
+    pub player: i32,
+}
+
+/// A spellcaster's spell (Paper's `Spellcaster.Spell`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Spell {
+    /// `NONE`.
+    None,
+    /// `SUMMON_VEX`.
+    SummonVex,
+    /// `FANGS`.
+    Fangs,
+    /// `WOLOLO`.
+    Wololo,
+    /// `DISAPPEAR`.
+    Disappear,
+    /// `BLINDNESS`.
+    Blindness,
+}
+
+/// `entity.spell_cast`: a spellcaster is about to cast a spell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellCast {
+    /// The spellcaster.
+    pub entity: i32,
+    /// The spell.
+    pub spell: Spell,
 }
 
 /// `entity.transform`: an entity is about to turn into another type.
@@ -1550,6 +1719,57 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.witch_throw_potion` (cancellable): [`Decision::Cancel`] throws nothing and plays
     /// no sound. Changing the potion is not supported.
     fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11c1 SK: lightning, piglins, phantoms and spellcasters.
+
+    /// `weather.lightning_strike` (cancellable): [`Decision::Cancel`] adds no bolt.
+    /// [`Decision::Modify`] is ignored.
+    fn weather_lightning_strike(&self, scope: Scope, event: &LightningStrike) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.creeper_power` (cancellable): [`Decision::Cancel`] leaves the creeper
+    /// uncharged. [`Decision::Modify`] is ignored.
+    fn creeper_power(&self, scope: Scope, event: &CreeperPower) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.zap` (cancellable): [`Decision::Cancel`] keeps the struck entity as it is.
+    /// [`Decision::Modify`] is ignored.
+    fn entity_zap(&self, scope: Scope, event: &EntityZap) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `block.ignite` (cancellable): [`Decision::Cancel`] places no fire. [`Decision::Modify`]
+    /// is ignored.
+    fn block_ignite(&self, scope: Scope, event: &BlockIgnite) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.piglin_barter` (cancellable): [`Decision::Cancel`] throws nothing (the admired
+    /// item is gone). Changing the outcome is not supported.
+    fn piglin_barter(&self, scope: Scope, event: &PiglinBarter) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.phantom_pre_spawn`: [`PreSpawnDecision::Cancel`] skips one phantom and
+    /// [`PreSpawnDecision::Abort`] stops the player's group.
+    fn phantom_pre_spawn(&self, scope: Scope, event: &PhantomPreSpawn) -> PreSpawnDecision {
+        let _ = (scope, event);
+        PreSpawnDecision::Allow
+    }
+
+    /// `entity.spell_cast` (cancellable): [`Decision::Cancel`] casts nothing.
+    /// [`Decision::Modify`] is ignored.
+    fn spell_cast(&self, scope: Scope, event: &SpellCast) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

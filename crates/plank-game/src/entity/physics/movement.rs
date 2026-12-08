@@ -257,7 +257,11 @@ impl MoveFacts {
             // M11a: mobs move with the living facts (TR).
             EntityKind::Mob(_) => return Self::for_living(entity),
             // Projectiles move by their own rules (M10b B2); clouds do not move.
-            EntityKind::Static(_) | EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
+            EntityKind::Static(_)
+            | EntityKind::Projectile(_)
+            | EntityKind::AreaEffectCloud(_)
+            | EntityKind::Lightning(_)
+            | EntityKind::Fangs(_) => {
                 return Self {
                     gravity: 0.0,
                     below_offset: support::BELOW_OFFSET,

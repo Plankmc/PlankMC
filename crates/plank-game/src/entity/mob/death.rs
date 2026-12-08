@@ -13,14 +13,16 @@
 //!    experience, which captured drops stay, and whether the sound plays;
 //! 5. the death sound (not for a silent mob), the killing blow (`dead`), the `EntityDied`
 //!    post-event;
-//! 6. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
+//! 6. the killer's `killedEntity` (M11c1 design 3.5: the mob behind the source's causing
+//!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued;
+//! 7. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
 //!    item entity at the mob's feet with its constructor draws and the default pickup delay);
-//! 7. entity event 3 and pose `DYING`.
+//! 8. entity event 3 and pose `DYING`.
 //!
 //! [`tick_death`] (`tickDeath`, from the base tick while dying) counts `deathTime` up; at 20 the
 //! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
 //!
-//! Left to other owners: the kill score and `killedEntity` of the killer (TK, M11e), the
+//! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), the
 //! `entity_die` game event (no listener in M11a), the wither rose (no wither), Paper's
 //! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
 //! reach here; the sound always plays).
@@ -130,16 +132,25 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         entity_type,
         cause: source.kind.clone(),
     });
-    // (6) The queue: the orbs, then the items.
-    if experience > 0 {
-        crate::entity::orb::award(world, pos, experience);
-    }
-    for (stack, kept) in drops.into_iter().zip(keep) {
-        if kept {
-            spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+    // (6) The killer's part (Paper runs `killedEntity` after the death event).
+    let drop_loot = match source.causing {
+        Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {
+            super::kinds::killed_entity(world, killer, id, source)
+        }
+        _ => true,
+    };
+    // (7) The queue: the orbs, then the items.
+    if drop_loot {
+        if experience > 0 {
+            crate::entity::orb::award(world, pos, experience);
+        }
+        for (stack, kept) in drops.into_iter().zip(keep) {
+            if kept {
+                spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+            }
         }
     }
-    // (7) Entity event 3 and the dying pose.
+    // (8) Entity event 3 and the dying pose.
     world
         .context()
         .events

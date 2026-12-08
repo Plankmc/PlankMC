@@ -162,7 +162,7 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball) => {
                 vec![(super::item::stack_value(&fireball.stack), false)]
             }
-            ProjectileKind::WindCharge(_) => Vec::new(),
+            ProjectileKind::WindCharge(_) | ProjectileKind::ShulkerBullet(_) => Vec::new(),
             ProjectileKind::FireworkRocket(firework) => {
                 let attached = firework.attached_to.and_then(|id| u32::try_from(id).ok());
                 vec![

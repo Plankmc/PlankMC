@@ -30,7 +30,7 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     let pos = entity.base.pos;
     let category =
         crate::entity::types::info(type_id).map_or(MobCategory::Unset, |info| info.category);
-    if world.context_ref().environment.difficulty == 0 && mob.species.is_monster() {
+    if world.context_ref().environment.difficulty == 0 && mob.species.despawns_in_peaceful() {
         remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
@@ -102,6 +102,9 @@ fn requires_custom_persistence(species: &Species) -> bool {
 /// it came from a bucket or carries a custom name (`named`).
 pub(super) fn remove_when_far_away(species: &Species, named: bool) -> bool {
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
+        return remove;
+    }
+    if let Some(remove) = super::kinds::remove_when_far_away(species, named) {
         return remove;
     }
     match species {

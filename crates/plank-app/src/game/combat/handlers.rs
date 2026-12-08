@@ -738,7 +738,9 @@ impl ServerState {
             EntityKind::PrimedTnt(_)
             | EntityKind::Static(_)
             | EntityKind::Projectile(_)
-            | EntityKind::AreaEffectCloud(_) => TargetKind::Inert,
+            | EntityKind::AreaEffectCloud(_)
+            | EntityKind::Lightning(_)
+            | EntityKind::Fangs(_) => TargetKind::Inert,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
         };

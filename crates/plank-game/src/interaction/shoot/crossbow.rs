@@ -100,7 +100,13 @@ pub(super) fn use_tick(
             let random = &mut ctx.world().context().random;
             1.0 / (random.next_float() * 0.5 + 1.0) + 0.2
         };
-        sound_at(ctx.world(), end, SoundSource::Players, feet, 1.0, pitch);
+        // The end sound is in the shooter's own source (HOSTILE for a monster).
+        let source = if ctx.is_player() {
+            SoundSource::Players
+        } else {
+            SoundSource::Hostile
+        };
+        sound_at(ctx.world(), end, source, feet, 1.0, pitch);
     }
 }
 
@@ -177,6 +183,8 @@ pub(super) fn use_charged(
         power: shooting_power(&projectiles),
         uncertainty: 1.0,
         crit: true,
+        target: None,
+        source: SoundSource::Players,
     };
     let broke = bow::shoot(
         world,
@@ -195,4 +203,40 @@ pub(super) fn use_charged(
         result: InteractionResult::Consume,
         replies,
     })
+}
+
+/// `CrossbowItem.performShooting` for a mob (`CrossbowAttackMob.performCrossbowAttack`, M11c1
+/// SK): the charged projectiles are cleared and shot ([`bow::shoot`], never crit) at `target`
+/// (the point a third of the target's height up) with `power` and `uncertainty`, the shoot
+/// sound in the mob's `source`; the durability from the level random. Whether the crossbow
+/// broke. Nothing happens for a crossbow that is not charged.
+pub(crate) fn perform_mob_shooting(
+    world: &mut dyn BlockWorld,
+    archer: &Archer,
+    weapon: &mut ItemStack,
+    shot: (f32, f32),
+    target: Option<plank_types::Vec3>,
+    source: SoundSource,
+) -> bool {
+    if !is_charged(weapon) {
+        return false;
+    }
+    let projectiles = charged_projectiles(weapon);
+    weapon.set(
+        ComponentType::CHARGED_PROJECTILES,
+        ComponentValue::ChargedProjectiles(Arc::new(Vec::new())),
+    );
+    let (power, uncertainty) = shot;
+    let shot = Shot {
+        kind: WeaponKind::Crossbow,
+        power,
+        uncertainty,
+        crit: false,
+        target,
+        source,
+    };
+    let mut random = world.context().random.clone();
+    let broke = bow::shoot(world, archer, weapon, &projectiles, &shot, &mut random);
+    world.context().random = random;
+    broke
 }

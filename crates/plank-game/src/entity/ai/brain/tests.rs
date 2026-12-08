@@ -758,7 +758,10 @@ fn brain_nbt_read_failures_leave_the_brain_unchanged() {
                 "minecraft:temptation_cooldown_ticks",
                 entry(Tag::Short(9)).with("ttl", Tag::String("x".into())),
             )
-            .with("minecraft:home", entry(Tag::Compound(Compound::new()))),
+            .with(
+                "minecraft:visited_block_positions",
+                entry(Tag::Compound(Compound::new())),
+            ),
     );
     assert!(ok);
     assert_eq!(brain.memories.bool(IsPanicking), Some(true));

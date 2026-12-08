@@ -36,7 +36,12 @@ pub(crate) struct SpawnScheduler {
     /// refreshed only on ticks that spawn: with `spawn_mobs` off the last radii stay, and a
     /// player who never had one counts for no chunk.
     spawn_radii: Vec<(i32, i32)>,
+    /// The level's custom spawners (M11c1: phantoms and patrols).
+    custom: super::custom::CustomSpawners,
 }
+
+/// The dimension type of the level that ticks the custom spawners.
+const OVERWORLD: &str = "minecraft:overworld";
 
 /// Spigot's default `mob-spawn-range` and its cap, in chunks.
 const MAX_SPAWN_RADIUS: i32 = 8;
@@ -76,17 +81,24 @@ impl SpawnScheduler {
         // Paper seeds its chunk-shuffle random from the level random every chunk tick, then
         // keeps the list order under per-player caps.
         let _ = context.random.next_long();
-        if !spawning || self.nearby.is_empty() || spawnable.is_empty() {
-            return;
-        }
         let mut world = SpawnWorld {
             chunks,
             context,
             players,
             game_time,
         };
-        let mut state = SpawnState::build(&mut world, &spawnable, &self.nearby);
+        let categories = spawning && !self.nearby.is_empty() && !spawnable.is_empty();
+        let mut state = if categories {
+            Some(SpawnState::build(&mut world, &spawnable, &self.nearby))
+        } else {
+            None
+        };
         for chunk in spawnable {
+            // M11c1 (design 3.7): `tickThunder` of every spawning chunk, before its categories.
+            plank_game::world::thunder::tick_chunk(&mut world, chunk);
+            let Some(state) = state.as_mut() else {
+                continue;
+            };
             for category in CATEGORIES {
                 if category == MobCategory::Monster && !world.context_ref().rules.spawn_monsters {
                     continue;
@@ -96,12 +108,20 @@ impl SpawnScheduler {
                         &mut world,
                         chunk,
                         category,
-                        &mut state,
+                        state,
                         &mut self.nearby,
                         level_spawn,
                     );
                 }
             }
+        }
+        // M11c1 (design 3.7): `tickCustomSpawners(spawnEnemies)` after the chunk pass, with
+        // `spawn_mobs` on, in the overworld only.
+        let rules = world.context_ref().rules;
+        if rules.spawn_mobs && world.context_ref().environment.dimension == OVERWORLD {
+            let spawn_enemies =
+                world.context_ref().environment.difficulty != 0 && rules.spawn_monsters;
+            let _ = self.custom.tick(&mut world, players, spawn_enemies);
         }
     }
 

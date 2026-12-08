@@ -823,7 +823,7 @@ fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amoun
             }
             return;
         }
-        EntityKind::AreaEffectCloud(_) => return,
+        EntityKind::AreaEffectCloud(_) | EntityKind::Lightning(_) | EntityKind::Fangs(_) => return,
         // M11a: mobs take the living damage pipeline (MB).
         EntityKind::Mob(_) => {
             crate::entity::mob::living::hurt_stored(world, id, source, amount);

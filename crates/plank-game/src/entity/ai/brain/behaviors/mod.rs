@@ -27,6 +27,21 @@ pub mod swim;
 pub mod temptation;
 pub mod walk;
 
+// M11c1 SK: the shared combat behaviors (implemented) and the stubs of HG, PG and MR.
+pub mod anger;
+pub mod avoid;
+pub mod back_up;
+pub mod charge;
+pub mod combat;
+pub mod crossbow_attack;
+pub mod door;
+pub mod interact;
+pub mod items;
+pub mod memory_ops;
+pub mod passive;
+pub mod ride;
+pub mod spear;
+
 #[cfg(test)]
 mod tests;
 

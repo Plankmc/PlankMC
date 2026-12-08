@@ -2,8 +2,11 @@
 #![allow(dead_code, reason = "the seam is wired by M11b packages NP and CG")]
 
 pub(super) mod chunk_gen;
+mod custom;
 mod natural;
 mod nearby_players;
+mod patrol;
+mod phantom;
 
 #[allow(unused_imports, reason = "the public seam is wired by package NP")]
 pub(crate) use natural::SpawnScheduler;

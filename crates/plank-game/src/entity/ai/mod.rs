@@ -499,6 +499,13 @@ impl Navigator for RecordingNavigator {
     }
 }
 
+/// The vehicle the mob in `cx` controls (M11c1 design 3.4): its navigation, move control and
+/// path malus stand in for the rider's. `None` until MR redirects them.
+pub fn controlled_vehicle(cx: &AiCx<'_, '_>) -> Option<i32> {
+    let _ = cx;
+    None
+}
+
 /// A mob with its own AI parts for goal, control and behavior tests (GS; any AI package may
 /// use it).
 #[cfg(test)]

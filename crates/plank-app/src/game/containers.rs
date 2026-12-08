@@ -960,6 +960,19 @@ pub(crate) fn close_previous_menu(
 /// at once, the lid event at the block-event phase), the previous menu closes without
 /// `container_close` (M7 spike S4), then `open_screen` and the full content.
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
+    // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
+    // shulker box) angers the piglins that see the player.
+    if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
+        let mut world = state.level_blocks();
+        let guarded = request
+            .target
+            .positions()
+            .into_iter()
+            .any(|pos| plank_game::entity::mob::kinds::piglin::is_guarded(world.state(pos)));
+        if guarded {
+            plank_game::entity::mob::kinds::piglin::anger_nearby_piglins(&mut world, player, true);
+        }
+    }
     let mut generations = [0; 2];
     // A crafter's keys (its menu's data slots) and grid (its menu's preview).
     let mut crafter_keys = None;

@@ -74,10 +74,16 @@ pub fn decode(
     e: &mut JavaRandom,
 ) -> Option<Box<Entity>> {
     let _ = name;
-    if !Species::for_type(type_id).has_runtime_codec() {
+    let species = Species::for_type(type_id);
+    if !species.has_runtime_codec() {
         return None;
     }
-    let owned: Vec<&str> = MOB_KEYS.iter().chain(SPECIES_KEYS).copied().collect();
+    let owned: Vec<&str> = MOB_KEYS
+        .iter()
+        .chain(SPECIES_KEYS)
+        .chain(super::kinds::species_keys(&species))
+        .copied()
+        .collect();
     let mut base = crate::entity::nbt::decode_common(stored, type_id, &owned)?;
     let mut entity = super::spawn::construct(0, type_id, base.pos, e);
     if !stored.contains_key("UUID") {

@@ -71,6 +71,7 @@ pub const TRIDENT_HIT_GROUND_SOUND: &str = "minecraft:item.trident.hit_ground";
 /// Whether `name` (a `minecraft:entity_type` key) is one of the 13 projectile types.
 pub fn is_projectile_type(name: &str) -> bool {
     PROJECTILE_TYPES.contains(&name)
+        || (super::shulker_bullet::SIMULATED && name == "minecraft:shulker_bullet")
 }
 
 /// Decodes a stored projectile of type `name` (`type_id`, one of [`PROJECTILE_TYPES`]) into a
@@ -138,6 +139,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
                 out.insert("SpawningEntity", uuid_tag(spawning));
             }
         }
+        ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::encode(out, bullet),
     }
 }
 
@@ -157,6 +159,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         ProjectileKind::LargeFireball(_) => (LARGE_FIREBALL_KEYS, &[]),
         ProjectileKind::WindCharge(_) => (HURTING_KEYS, &[]),
         ProjectileKind::FireworkRocket(_) => (FIREWORK_KEYS, &[]),
+        ProjectileKind::ShulkerBullet(_) => (super::shulker_bullet::KEYS, &[]),
     };
     first.iter().chain(second.iter())
 }
@@ -218,6 +221,7 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             *shot_at_angle = stored.boolean("ShotAtAngle").unwrap_or(false);
             *spawning_entity = read_uuid(stored, "SpawningEntity");
         }
+        ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::decode(stored, bullet),
     }
 }
 

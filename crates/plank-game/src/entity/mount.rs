@@ -318,6 +318,17 @@ pub fn controlled_by_mob(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
         })
 }
 
+/// `getControllingPassenger()` of the stored `vehicle` when a mob controls it (M11c1 design
+/// 3.4, MR): its first passenger, a mob, while the vehicle is not `NoAI`. The kinds' own
+/// `canControlVehicle` and the player controllers (striders, nautiluses) are MR's and M11d's.
+pub fn controlling_passenger(world: &dyn BlockWorld, vehicle: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(vehicle)?;
+    if !controlled_by_mob(world, entity) {
+        return None;
+    }
+    entity.base.passenger_ids.first().copied()
+}
+
 /// `Entity.setRemoved`'s riding part for the stored `id` about to leave the level: a
 /// destroyed entity (`destroy`) stops riding, and every passenger stops riding it.
 pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {

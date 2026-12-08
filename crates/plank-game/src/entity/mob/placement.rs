@@ -38,9 +38,35 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:cod"
             | "minecraft:salmon"
             | "minecraft:pufferfish"
-            | "minecraft:tropical_fish",
+            | "minecraft:tropical_fish"
+            // M11c1 SK: the new kinds' registered placement types.
+            | "minecraft:drowned"
+            | "minecraft:guardian"
+            | "minecraft:elder_guardian",
         ) => Placement::InWater,
+        Some("minecraft:strider") => Placement::InLava,
+        Some(
+            "minecraft:evoker"
+            | "minecraft:illusioner"
+            | "minecraft:phantom"
+            | "minecraft:shulker"
+            | "minecraft:vex"
+            | "minecraft:vindicator",
+        ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
+    }
+}
+
+/// The heightmap a type's natural candidates start from: `OCEAN_FLOOR` for the fish and the
+/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned and the guardians
+/// included, although they spawn in water).
+pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
+    match crate::entity::types::type_name(type_id) {
+        Some("minecraft:drowned" | "minecraft:guardian" | "minecraft:elder_guardian") => {
+            HeightmapKind::MotionBlockingNoLeaves
+        }
+        _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
+        _ => HeightmapKind::MotionBlockingNoLeaves,
     }
 }
 
@@ -96,6 +122,8 @@ pub fn check_type_rule(
             surface_water_rule(world, pos)
         }
         Species::TropicalFish(_) => tropical_fish_rule(world, pos),
+        // M11c1 SK: each new kind's rule in its kind file.
+        species => super::kinds::check_spawn_rules(&species, world, type_id, reason, pos, l),
     }
 }
 
@@ -159,7 +187,7 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
 /// the block below is passable on land, such as thin snow or a carpet).
 pub fn top_position(
     world: &dyn BlockWorld,
-    _type_id: i32,
+    type_id: i32,
     placement: Placement,
     x: i32,
     z: i32,
@@ -172,10 +200,7 @@ pub fn top_position(
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {
         return BlockPos::new(x, world.min_y(), z);
     };
-    let kind = match placement {
-        Placement::InWater => HeightmapKind::OceanFloor,
-        _ => HeightmapKind::MotionBlockingNoLeaves,
-    };
+    let kind = heightmap_for(type_id, placement);
     #[allow(clippy::cast_sign_loss)]
     let index = ((x & 15) | ((z & 15) << 4)) as usize;
     let stored = match chunk.heightmaps().get(kind) {
@@ -225,7 +250,7 @@ const fn ignores_light(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::TrialSpawner)
 }
 
-fn monster_rule(
+pub(crate) fn monster_rule(
     world: &dyn BlockWorld,
     type_id: i32,
     reason: SpawnReason,

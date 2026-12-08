@@ -8,7 +8,7 @@
 //! it down from 0), every `canUse` draws `E.nextBoolean()` before the raid check fails.
 
 use super::target::{NearestAttackableTargetGoal, TargetBase};
-use super::{Flags, TARGET};
+use super::{Flags, MOVE, TARGET};
 use crate::entity::ai::AiCx;
 use crate::entity::mob::species::{Species, WitchData};
 
@@ -146,6 +146,94 @@ impl NearestAttackableWitchTargetGoal {
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `Raider`'s and `AbstractIllager`'s goals (M11c1 SK stubs that never start; IP implements them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RaiderGoal {
+    /// `HoldGroundAttackGoal`.
+    HoldGroundAttack,
+    /// `ObtainRaidLeaderBannerGoal`.
+    ObtainRaidLeaderBanner,
+    /// `RaiderMoveThroughVillageGoal`.
+    RaiderMoveThroughVillage,
+    /// `RaiderCelebration`.
+    RaiderCelebration,
+    /// `RaiderOpenDoorGoal`.
+    RaiderOpenDoor,
+}
+
+impl RaiderGoal {
+    /// Every goal of the enum, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::HoldGroundAttack,
+        Self::ObtainRaidLeaderBanner,
+        Self::RaiderMoveThroughVillage,
+        Self::RaiderCelebration,
+        Self::RaiderOpenDoor,
+    ];
+
+    /// The goal's flags.
+    #[allow(clippy::match_same_arms, reason = "one arm per vanilla goal")]
+    pub fn flags(&self) -> Flags {
+        match self {
+            Self::HoldGroundAttack => 0,
+            Self::ObtainRaidLeaderBanner => MOVE,
+            Self::RaiderMoveThroughVillage => MOVE,
+            Self::RaiderCelebration => MOVE,
+            Self::RaiderOpenDoor => 0,
+        }
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        match self {
+            Self::HoldGroundAttack => "HoldGroundAttackGoal",
+            Self::ObtainRaidLeaderBanner => "ObtainRaidLeaderBannerGoal",
+            Self::RaiderMoveThroughVillage => "RaiderMoveThroughVillageGoal",
+            Self::RaiderCelebration => "RaiderCelebration",
+            Self::RaiderOpenDoor => "RaiderOpenDoorGoal",
+        }
+    }
+
+    /// `canUse`.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let _ = (self, cx);
+        false
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let _ = (self, cx);
+        false
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        let _ = self;
+        true
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        let _ = (self, cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        let _ = (self, cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        let _ = (self, cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        let _ = self;
         false
     }
 }

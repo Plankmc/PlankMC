@@ -230,3 +230,8 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
 #[cfg(test)]
 #[path = "skeleton_tests.rs"]
 mod tests;
+
+/// `AbstractSkeleton.canUseNonMeleeWeapon(stack)`: a bow.
+pub fn can_use_non_melee_weapon(stack: &plank_items::ItemStack) -> bool {
+    stack.item().name() == "minecraft:bow"
+}

@@ -4,6 +4,10 @@
 //! [`fish`], [`cod`], [`salmon`], [`pufferfish`], [`tropical_fish`]; AQ: [`squid`],
 //! [`glow_squid`]; WPS: [`witch`], [`pig`], [`sheep`]), with the generic `Mob` and `Animal` parts
 //! (the breeding core) around them. This file is SK's; the kind files are their owners'.
+//!
+//! M11c1 SK adds the 31 new kinds as one [`Which`] arm, `Which::C1`, whose hooks all go
+//! through the `c1!` dispatch to their kind files (neutral stubs until each package fills
+//! them in), the shared [`illager`] base and the spellcasters' [`spellcaster`] base.
 
 pub mod armadillo;
 pub mod bat;
@@ -28,26 +32,69 @@ pub mod tropical_fish;
 pub mod witch;
 pub mod zombie;
 
+// M11c1 SK: the new kinds and the illager bases.
+pub mod blaze;
+pub mod bogged;
+pub mod camel_husk;
+pub mod drowned;
+pub mod elder_guardian;
+pub mod endermite;
+pub mod evoker;
+pub mod ghast;
+pub mod giant;
+pub mod guardian;
+pub mod hoglin;
+pub mod illager;
+pub mod illusioner;
+pub mod magma_cube;
+pub mod parched;
+pub mod phantom;
+pub mod piglin;
+pub mod piglin_ai;
+pub mod piglin_brute;
+pub mod piglin_brute_ai;
+pub mod pillager;
+pub mod ravager;
+pub mod shulker;
+pub mod silverfish;
+pub mod spellcaster;
+pub mod stray;
+pub mod strider;
+pub mod sulfur_cube;
+pub mod vex;
+pub mod vindicator;
+pub mod wither_skeleton;
+pub mod zoglin;
+pub mod zombie_nautilus;
+pub mod zombie_villager;
+pub mod zombified_piglin;
+
 use plank_items::ItemId;
 use plank_items::components::equippable::EquipmentSlot;
 
 use super::breeding;
 use super::sounds::MobSoundSet;
+use super::spawn::{Finalize, SpawnGroupData};
 use super::species::Species;
 use super::{Mob, MobCtx};
 use crate::entity::EntityRef;
+use crate::entity::ai::LivingFacts;
 use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::MoveControl;
 use crate::entity::ai::{AiCx, MobAi};
+use crate::entity::data::SynchedData;
+use crate::entity::lightning::ThunderOutcome;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use plank_items::ItemStack;
+use plank_types::Vec3;
 
 /// `Mob.getMaxHeadYRot`'s default.
-const DEFAULT_MAX_HEAD_YAW: f32 = 75.0;
+pub const DEFAULT_MAX_HEAD_YAW: f32 = 75.0;
 
 /// The species of a record, without its fields.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +121,83 @@ enum Which {
     Pufferfish,
     TropicalFish,
     Bat,
+    /// An M11c1 kind.
+    C1(C1),
+}
+
+/// The M11c1 kinds, without their fields.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum C1 {
+    Drowned,
+    ZombieVillager,
+    ZombifiedPiglin,
+    Giant,
+    Stray,
+    Bogged,
+    Parched,
+    WitherSkeleton,
+    Silverfish,
+    Endermite,
+    MagmaCube,
+    SulfurCube,
+    Hoglin,
+    Zoglin,
+    Guardian,
+    ElderGuardian,
+    Shulker,
+    CamelHusk,
+    ZombieNautilus,
+    Piglin,
+    PiglinBrute,
+    Blaze,
+    Ghast,
+    Strider,
+    Pillager,
+    Vindicator,
+    Ravager,
+    Evoker,
+    Vex,
+    Illusioner,
+    Phantom,
+}
+
+/// Calls `<kind file>::$hook(args)` for an M11c1 kind.
+macro_rules! c1 {
+    ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
+        match $kind {
+            C1::Drowned => drowned::$hook($($arg),*),
+            C1::ZombieVillager => zombie_villager::$hook($($arg),*),
+            C1::ZombifiedPiglin => zombified_piglin::$hook($($arg),*),
+            C1::Giant => giant::$hook($($arg),*),
+            C1::Stray => stray::$hook($($arg),*),
+            C1::Bogged => bogged::$hook($($arg),*),
+            C1::Parched => parched::$hook($($arg),*),
+            C1::WitherSkeleton => wither_skeleton::$hook($($arg),*),
+            C1::Silverfish => silverfish::$hook($($arg),*),
+            C1::Endermite => endermite::$hook($($arg),*),
+            C1::MagmaCube => magma_cube::$hook($($arg),*),
+            C1::SulfurCube => sulfur_cube::$hook($($arg),*),
+            C1::Hoglin => hoglin::$hook($($arg),*),
+            C1::Zoglin => zoglin::$hook($($arg),*),
+            C1::Guardian => guardian::$hook($($arg),*),
+            C1::ElderGuardian => elder_guardian::$hook($($arg),*),
+            C1::Shulker => shulker::$hook($($arg),*),
+            C1::CamelHusk => camel_husk::$hook($($arg),*),
+            C1::ZombieNautilus => zombie_nautilus::$hook($($arg),*),
+            C1::Piglin => piglin::$hook($($arg),*),
+            C1::PiglinBrute => piglin_brute::$hook($($arg),*),
+            C1::Blaze => blaze::$hook($($arg),*),
+            C1::Ghast => ghast::$hook($($arg),*),
+            C1::Strider => strider::$hook($($arg),*),
+            C1::Pillager => pillager::$hook($($arg),*),
+            C1::Vindicator => vindicator::$hook($($arg),*),
+            C1::Ravager => ravager::$hook($($arg),*),
+            C1::Evoker => evoker::$hook($($arg),*),
+            C1::Vex => vex::$hook($($arg),*),
+            C1::Illusioner => illusioner::$hook($($arg),*),
+            C1::Phantom => phantom::$hook($($arg),*),
+        }
+    };
 }
 
 impl Which {
@@ -101,6 +225,37 @@ impl Which {
             Species::Pufferfish(_) => Self::Pufferfish,
             Species::TropicalFish(_) => Self::TropicalFish,
             Species::Bat(_) => Self::Bat,
+            Species::Drowned(_) => Self::C1(C1::Drowned),
+            Species::ZombieVillager(_) => Self::C1(C1::ZombieVillager),
+            Species::ZombifiedPiglin(_) => Self::C1(C1::ZombifiedPiglin),
+            Species::Giant(_) => Self::C1(C1::Giant),
+            Species::Stray(_) => Self::C1(C1::Stray),
+            Species::Bogged(_) => Self::C1(C1::Bogged),
+            Species::Parched(_) => Self::C1(C1::Parched),
+            Species::WitherSkeleton(_) => Self::C1(C1::WitherSkeleton),
+            Species::Silverfish(_) => Self::C1(C1::Silverfish),
+            Species::Endermite(_) => Self::C1(C1::Endermite),
+            Species::MagmaCube(_) => Self::C1(C1::MagmaCube),
+            Species::SulfurCube(_) => Self::C1(C1::SulfurCube),
+            Species::Hoglin(_) => Self::C1(C1::Hoglin),
+            Species::Zoglin(_) => Self::C1(C1::Zoglin),
+            Species::Guardian(_) => Self::C1(C1::Guardian),
+            Species::ElderGuardian(_) => Self::C1(C1::ElderGuardian),
+            Species::Shulker(_) => Self::C1(C1::Shulker),
+            Species::CamelHusk(_) => Self::C1(C1::CamelHusk),
+            Species::ZombieNautilus(_) => Self::C1(C1::ZombieNautilus),
+            Species::Piglin(_) => Self::C1(C1::Piglin),
+            Species::PiglinBrute(_) => Self::C1(C1::PiglinBrute),
+            Species::Blaze(_) => Self::C1(C1::Blaze),
+            Species::Ghast(_) => Self::C1(C1::Ghast),
+            Species::Strider(_) => Self::C1(C1::Strider),
+            Species::Pillager(_) => Self::C1(C1::Pillager),
+            Species::Vindicator(_) => Self::C1(C1::Vindicator),
+            Species::Ravager(_) => Self::C1(C1::Ravager),
+            Species::Evoker(_) => Self::C1(C1::Evoker),
+            Species::Vex(_) => Self::C1(C1::Vex),
+            Species::Illusioner(_) => Self::C1(C1::Illusioner),
+            Species::Phantom(_) => Self::C1(C1::Phantom),
         }
     }
 
@@ -108,7 +263,12 @@ impl Which {
     const fn is_animal(self) -> bool {
         matches!(
             self,
-            Self::Cow | Self::Chicken | Self::Armadillo | Self::Pig | Self::Sheep
+            Self::Cow
+                | Self::Chicken
+                | Self::Armadillo
+                | Self::Pig
+                | Self::Sheep
+                | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
 }
@@ -135,6 +295,7 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Witch => witch::register_goals(ai, type_id),
         Which::Pig => pig::register_goals(ai, type_id),
         Which::Sheep => sheep::register_goals(ai, type_id),
+        Which::C1(kind) => c1!(kind, register_goals(ai, type_id)),
         Which::Generic | Which::Bat => {}
     }
 }
@@ -143,14 +304,12 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
 /// love clear.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     let which = Which::of(&cx.mob.mob().species);
-    if which == Which::Armadillo {
-        armadillo::custom_server_ai_step(cx, brain);
-    }
-    if which == Which::Enderman {
-        enderman::custom_server_ai_step(cx);
-    }
-    if which == Which::Bat {
-        bat::custom_server_ai_step(cx);
+    match which {
+        Which::Armadillo => armadillo::custom_server_ai_step(cx, brain),
+        Which::Enderman => enderman::custom_server_ai_step(cx),
+        Which::Bat => bat::custom_server_ai_step(cx),
+        Which::C1(kind) => c1!(kind, custom_server_ai_step(cx, brain)),
+        _ => {}
     }
     if which.is_animal() {
         breeding::custom_server_ai_step(cx);
@@ -207,6 +366,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::Salmon
         | Which::TropicalFish
         | Which::Bat => {}
+        Which::C1(kind) => c1!(kind, ai_step(cx)),
     }
 }
 
@@ -220,6 +380,9 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     if which == Which::Armadillo {
         armadillo::on_hurt(cx, source, outcome);
     }
+    if let Which::C1(kind) = which {
+        c1!(kind, on_hurt(cx, source, outcome));
+    }
 }
 
 /// The species part of `hurtServer` once the living `hurtServer` returned, so after a killing
@@ -232,13 +395,18 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
         Which::Enderman => enderman::after_hurt(cx, source, outcome),
         Which::Squid => squid::after_hurt(cx, source, outcome),
         Which::GlowSquid => glow_squid::after_hurt(cx, source, outcome),
+        Which::C1(kind) => c1!(kind, after_hurt(cx, source, outcome)),
         _ => {}
     }
 }
 
 /// `setItemSlot`'s species part: the skeleton's `reassessWeaponGoal`.
 pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot) {
-    if Which::of(&cx.mob().species) == Which::Skeleton {
+    // `AbstractSkeleton.reassessWeaponGoal`: the skeleton and its variants (M11c1).
+    if matches!(
+        Which::of(&cx.mob().species),
+        Which::Skeleton | Which::C1(C1::Stray | C1::Bogged | C1::Parched | C1::WitherSkeleton)
+    ) {
         skeleton::on_equip(ai, cx, slot);
     }
 }
@@ -268,6 +436,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::Squid
         | Which::GlowSquid
         | Which::Bat => InteractionResult::Pass,
+        Which::C1(kind) => c1!(kind, interact(cx, player, hand)),
     };
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
@@ -303,6 +472,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Pig => pig::sounds(mob, type_id),
         Which::Sheep => sheep::sounds(mob, type_id),
         Which::Generic | Which::Squid | Which::GlowSquid => MobSoundSet::default(),
+        Which::C1(kind) => c1!(kind, sounds(mob, type_id)),
     }
 }
 
@@ -314,7 +484,10 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
         Some("minecraft:armadillo") => armadillo::is_food(item),
         Some("minecraft:pig") => pig::is_food(item),
         Some("minecraft:sheep") => sheep::is_food(item),
-        _ => false,
+        _ => match Which::of(&Species::for_type(type_id)) {
+            Which::C1(kind) => c1!(kind, is_food(item)),
+            _ => false,
+        },
     }
 }
 
@@ -339,6 +512,7 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Pig => pig::experience_reward(cx),
         Which::Sheep => sheep::experience_reward(cx),
         Which::Generic | Which::Bat => 0,
+        Which::C1(kind) => c1!(kind, experience_reward(cx)),
     }
 }
 
@@ -351,6 +525,7 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
 pub fn max_head_yaw(mob: &Mob) -> f32 {
     match Which::of(&mob.species) {
         Which::Armadillo => armadillo::max_head_yaw(mob),
+        Which::C1(kind) => c1!(kind, max_head_yaw(mob)),
         _ => DEFAULT_MAX_HEAD_YAW,
     }
 }
@@ -363,6 +538,7 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
         Which::Witch => {
             let _ = witch::perform_ranged_attack(cx, target, power);
         }
+        Which::C1(kind) => c1!(kind, perform_ranged_attack(cx, target, power)),
         _ => {}
     }
 }
@@ -393,6 +569,7 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
             pufferfish::pre_tick(cx);
             false
         }
+        Some(Which::C1(kind)) => c1!(kind, pre_tick(cx)),
         _ => false,
     }
 }
@@ -408,6 +585,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         Some(Which::Cod | Which::Salmon | Which::Pufferfish | Which::TropicalFish) => {
             fish::post_tick(cx.world, cx.id);
         }
+        Some(Which::C1(kind)) => c1!(kind, post_tick(cx)),
         _ => {}
     }
 }
@@ -439,9 +617,14 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     match which {
         Which::Enderman => enderman::before_ai_step(cx),
         Which::Witch => witch::ai_step_pre(cx),
+        Which::C1(kind) => c1!(kind, pre_ai_step(cx)),
         _ if fish::is_fish(&cx.mob().species) => fish::flop(cx),
         _ => {}
     }
+    if cx.entity().is_none() {
+        return;
+    }
+    // M11c1: every new `Monster` but the raiders, whose `Raider.aiStep` adds its own (IP).
     let monster = matches!(
         which,
         Which::Zombie
@@ -451,7 +634,9 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
             | Which::Spider
             | Which::CaveSpider
             | Which::Enderman
-    );
+    ) || (matches!(which, Which::C1(_))
+        && cx.mob().species.is_monster()
+        && cx.mob().species.raider().is_none());
     if monster && cx.entity().is_some() && spider::light_magic_value(cx) > 0.5 {
         let body = &mut cx.mob_mut().mob.body;
         body.no_action_time = body.no_action_time.wrapping_add(2);
@@ -461,8 +646,10 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
 /// `LivingEntity.aiStep`'s tail for a water-sensitive mob (`isSensitiveToWater`: the
 /// enderman): 1 drown damage in water or rain.
 pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
-    if Which::of(&cx.mob().species) == Which::Enderman {
-        enderman::hurt_by_water(cx);
+    match Which::of(&cx.mob().species) {
+        Which::Enderman => enderman::hurt_by_water(cx),
+        Which::C1(kind) => c1!(kind, hurt_by_water(cx)),
+        _ => {}
     }
 }
 
@@ -474,6 +661,9 @@ pub fn move_control_tick(
     jump: &mut crate::entity::ai::control::JumpControl,
     nav_done: bool,
 ) -> bool {
+    if let Which::C1(kind) = Which::of(&cx.mob().species) {
+        return c1!(kind, move_control_tick(cx, moves, jump, nav_done));
+    }
     let species = &cx.mob().species;
     if Which::of(species) == Which::Slime {
         slime::move_control_tick(cx, moves, jump);
@@ -499,6 +689,10 @@ pub fn before_hurt(
         crate::entity::EntityKind::Mob(mob) if matches!(mob.species, Species::Enderman(_)) => {
             enderman::before_hurt(world, id, source, amount)
         }
+        crate::entity::EntityKind::Mob(mob) => match Which::of(&mob.species) {
+            Which::C1(kind) => c1!(kind, before_hurt(world, id, source, amount)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -512,12 +706,24 @@ pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
     if is_slime {
         slime::split_on_remove(world, id);
     }
+    let which = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),
+        _ => Which::Generic,
+    };
+    if let Which::C1(kind) = which {
+        c1!(kind, before_remove(world, id));
+    }
 }
 
 /// The species' part of `setTarget` once the target changed (the enderman's).
 pub fn on_target_set(cx: &mut MobCtx<'_>) {
-    if cx.entity().is_some() && Which::of(&cx.mob().species) == Which::Enderman {
-        enderman::on_target_set(cx);
+    if cx.entity().is_none() {
+        return;
+    }
+    match Which::of(&cx.mob().species) {
+        Which::Enderman => enderman::on_target_set(cx),
+        Which::C1(kind) => c1!(kind, on_target_set(cx)),
+        _ => {}
     }
 }
 
@@ -535,6 +741,9 @@ pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) 
     if species.school().is_some() {
         fish::constructor_draws(ai, e);
     }
+    if let Which::C1(kind) = Which::of(species) {
+        c1!(kind, constructor_draws(ai, e));
+    }
 }
 
 /// `getMaxSpawnClusterSize`: the fish's, else the mob's 4.
@@ -550,14 +759,211 @@ pub fn is_max_group_size_reached(species: &Species, group_size: i32) -> bool {
 
 /// Whether the species overrides `travel` ([`travel`]).
 pub fn overrides_travel(mob: &Mob) -> bool {
-    matches!(Which::of(&mob.species), Which::Squid | Which::GlowSquid)
+    match Which::of(&mob.species) {
+        Which::Squid | Which::GlowSquid => true,
+        Which::C1(kind) => c1!(kind, overrides_travel(mob)),
+        _ => false,
+    }
 }
 
-/// The species' own `travel` of the stored mob `id` (the squids': [`squid::travel`]); the
-/// landing with a fall it made.
+/// The species' own `travel` of the stored mob `id` (the squids': [`squid::travel`]; an
+/// M11c1 kind's own); the landing with a fall it made.
 pub fn travel(
     world: &mut dyn crate::world::BlockWorld,
     id: i32,
 ) -> Option<crate::entity::physics::movement::Landing> {
-    squid::travel(world, id)
+    let which = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),
+        _ => return None,
+    };
+    match which {
+        Which::C1(kind) => c1!(kind, travel(world, id)),
+        _ => squid::travel(world, id),
+    }
+}
+
+// =============================================================================================
+// M11c1 SK: the new hook points (one dispatch each)
+// =============================================================================================
+
+/// Whether `species` is an M11c1 kind (its hooks live in its kind file).
+pub const fn is_c1(species: &Species) -> bool {
+    species.is_c1()
+}
+
+/// `finalizeSpawn` of an M11c1 kind (its kind file's), the generic one for any other mob.
+pub(crate) fn finalize(
+    fin: &mut Finalize<'_, '_>,
+    group: &mut SpawnGroupData,
+    pos: Vec3,
+    yaw: f32,
+) {
+    match Which::of(&fin.mob.species) {
+        Which::C1(kind) => c1!(kind, finalize(fin, group, pos, yaw)),
+        _ => fin.generic(group),
+    }
+}
+
+/// The synched values an M11c1 kind's record decides.
+pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
+    match species {
+        Species::Drowned(inner) => drowned::sync_data(type_id, inner, data),
+        Species::ZombieVillager(inner) => zombie_villager::sync_data(type_id, inner, data),
+        Species::ZombifiedPiglin(inner) => zombified_piglin::sync_data(type_id, inner, data),
+        Species::Giant(inner) => giant::sync_data(type_id, inner, data),
+        Species::Stray(inner) => stray::sync_data(type_id, inner, data),
+        Species::Bogged(inner) => bogged::sync_data(type_id, inner, data),
+        Species::Parched(inner) => parched::sync_data(type_id, inner, data),
+        Species::WitherSkeleton(inner) => wither_skeleton::sync_data(type_id, inner, data),
+        Species::Silverfish(inner) => silverfish::sync_data(type_id, inner, data),
+        Species::Endermite(inner) => endermite::sync_data(type_id, inner, data),
+        Species::MagmaCube(inner) => magma_cube::sync_data(type_id, inner, data),
+        Species::SulfurCube(inner) => sulfur_cube::sync_data(type_id, inner, data),
+        Species::Hoglin(inner) => hoglin::sync_data(type_id, inner, data),
+        Species::Zoglin(inner) => zoglin::sync_data(type_id, inner, data),
+        Species::Guardian(inner) => guardian::sync_data(type_id, inner, data),
+        Species::ElderGuardian(inner) => elder_guardian::sync_data(type_id, inner, data),
+        Species::Shulker(inner) => shulker::sync_data(type_id, inner, data),
+        Species::CamelHusk(inner) => camel_husk::sync_data(type_id, inner, data),
+        Species::ZombieNautilus(inner) => zombie_nautilus::sync_data(type_id, inner, data),
+        Species::Piglin(inner) => piglin::sync_data(type_id, inner, data),
+        Species::PiglinBrute(inner) => piglin_brute::sync_data(type_id, inner, data),
+        Species::Blaze(inner) => blaze::sync_data(type_id, inner, data),
+        Species::Ghast(inner) => ghast::sync_data(type_id, inner, data),
+        Species::Strider(inner) => strider::sync_data(type_id, inner, data),
+        Species::Pillager(inner) => pillager::sync_data(type_id, inner, data),
+        Species::Vindicator(inner) => vindicator::sync_data(type_id, inner, data),
+        Species::Ravager(inner) => ravager::sync_data(type_id, inner, data),
+        Species::Evoker(inner) => evoker::sync_data(type_id, inner, data),
+        Species::Vex(inner) => vex::sync_data(type_id, inner, data),
+        Species::Illusioner(inner) => illusioner::sync_data(type_id, inner, data),
+        Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
+        _ => {}
+    }
+}
+
+/// The NBT keys an M11c1 kind's codec owns (none for the other species: theirs are in
+/// [`super::species::SPECIES_KEYS`]).
+pub fn species_keys(species: &Species) -> &'static [&'static str] {
+    match Which::of(species) {
+        Which::C1(kind) => match kind {
+            C1::Drowned => drowned::KEYS,
+            C1::ZombieVillager => zombie_villager::KEYS,
+            C1::ZombifiedPiglin => zombified_piglin::KEYS,
+            C1::Giant => giant::KEYS,
+            C1::Stray => stray::KEYS,
+            C1::Bogged => bogged::KEYS,
+            C1::Parched => parched::KEYS,
+            C1::WitherSkeleton => wither_skeleton::KEYS,
+            C1::Silverfish => silverfish::KEYS,
+            C1::Endermite => endermite::KEYS,
+            C1::MagmaCube => magma_cube::KEYS,
+            C1::SulfurCube => sulfur_cube::KEYS,
+            C1::Hoglin => hoglin::KEYS,
+            C1::Zoglin => zoglin::KEYS,
+            C1::Guardian => guardian::KEYS,
+            C1::ElderGuardian => elder_guardian::KEYS,
+            C1::Shulker => shulker::KEYS,
+            C1::CamelHusk => camel_husk::KEYS,
+            C1::ZombieNautilus => zombie_nautilus::KEYS,
+            C1::Piglin => piglin::KEYS,
+            C1::PiglinBrute => piglin_brute::KEYS,
+            C1::Blaze => blaze::KEYS,
+            C1::Ghast => ghast::KEYS,
+            C1::Strider => strider::KEYS,
+            C1::Pillager => pillager::KEYS,
+            C1::Vindicator => vindicator::KEYS,
+            C1::Ravager => ravager::KEYS,
+            C1::Evoker => evoker::KEYS,
+            C1::Vex => vex::KEYS,
+            C1::Illusioner => illusioner::KEYS,
+            C1::Phantom => phantom::KEYS,
+        },
+        _ => &[],
+    }
+}
+
+/// `Mob.canAttack(target)` with the species' override (the illagers' baby villager rule, the
+/// M11c1 kinds' own).
+pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
+    match Which::of(&cx.mob().species) {
+        Which::C1(kind) => c1!(kind, can_attack(cx, target)),
+        _ => crate::entity::ai::targeting::can_attack(cx, target),
+    }
+}
+
+/// `canUseNonMeleeWeapon(stack)`: the skeletons' bow, the pillager's and the piglin's
+/// crossbow; false for any other mob.
+pub fn can_use_non_melee_weapon(mob: &Mob, stack: &ItemStack) -> bool {
+    match Which::of(&mob.species) {
+        Which::Skeleton => skeleton::can_use_non_melee_weapon(stack),
+        Which::C1(kind) => c1!(kind, can_use_non_melee_weapon(stack)),
+        _ => false,
+    }
+}
+
+/// `thunderHit` of the stored mob in `cx` struck by the bolt `bolt`: the species' own (the
+/// creeper's charge and the pig's conversion are LT's) or [`ThunderOutcome::Base`], the base
+/// `Entity.thunderHit` (LT runs it).
+pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
+    match stored_which(cx) {
+        Some(Which::Creeper) => creeper::thunder_hit(cx, bolt),
+        Some(Which::Pig) => pig::thunder_hit(cx, bolt),
+        Some(Which::C1(kind)) => c1!(kind, thunder_hit(cx, bolt)),
+        _ => ThunderOutcome::Base,
+    }
+}
+
+/// `killedEntity(level, victim, source)` of the stored mob `killer` (design 3.5): the killer's
+/// part of a death; whether the victim's drops go on. True for every mob without its own (the
+/// charged creeper's head drop is LT's).
+pub fn killed_entity(
+    world: &mut dyn BlockWorld,
+    killer: i32,
+    victim: i32,
+    source: &DamageSource,
+) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id: killer,
+    };
+    match stored_which(&cx) {
+        Some(Which::Creeper) => creeper::killed_entity(&mut cx, victim, source),
+        Some(Which::C1(kind)) => c1!(kind, killed_entity(&mut cx, victim, source)),
+        _ => true,
+    }
+}
+
+/// `canStandOnFluid(fluid)` (the strider's lava; NF wires it into the collision context).
+pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
+    match Which::of(&mob.species) {
+        Which::C1(kind) => c1!(kind, can_stand_on_fluid(mob, fluid_state)),
+        _ => false,
+    }
+}
+
+/// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule.
+pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
+    match Which::of(species) {
+        Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
+        _ => None,
+    }
+}
+
+/// An M11c1 kind's registered spawn rule (false for any other species: theirs are in
+/// [`super::placement`]).
+pub fn check_spawn_rules(
+    species: &Species,
+    world: &dyn BlockWorld,
+    type_id: i32,
+    reason: crate::hooks::SpawnReason,
+    pos: plank_types::BlockPos,
+    l: &mut dyn crate::loot::random::RandomSource,
+) -> bool {
+    match Which::of(species) {
+        Which::C1(kind) => c1!(kind, check_spawn_rules(world, type_id, reason, pos, l)),
+        _ => false,
+    }
 }

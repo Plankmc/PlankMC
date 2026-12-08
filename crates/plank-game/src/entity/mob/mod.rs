@@ -17,7 +17,10 @@
 
 pub mod attack;
 pub mod breeding;
+#[cfg(test)]
+mod c1_seam_tests;
 pub mod convert;
+pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
