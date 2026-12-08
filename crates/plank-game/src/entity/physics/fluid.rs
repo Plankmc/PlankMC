@@ -116,6 +116,14 @@ pub fn update_body(
     heights
 }
 
+/// The height of the lava over the box bottom of the stored entity `id` (`None` when it is not
+/// touching lava), without pushing it: `Entity.getFluidHeight(LAVA)` as an update would set it
+/// (M11c1 NF: the strider's shivering, its `isInLava`).
+pub fn lava_height(world: &dyn BlockWorld, id: i32) -> Option<f64> {
+    let body = ContactBody::of_stored(world, id)?;
+    scan(world, &body, false).map(|(height, _, _)| height)
+}
+
 /// `updateFluidHeightAndDoFluidPushing(fluid, scale)`: the height when touching the fluid
 /// (`None` otherwise), the push added to the body's motion.
 fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64) -> Option<f64> {

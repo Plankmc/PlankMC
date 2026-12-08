@@ -467,6 +467,7 @@ pub(crate) fn path_mob(facts: &MobFacts, pos: Vec3) -> PathMob {
         in_water: false,
         in_lava: false,
         in_floatable: false,
+        stands_on_lava: false,
         step_height: facts.step,
         malus: facts.profile.malus,
         fall: FallFacts {

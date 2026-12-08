@@ -96,6 +96,9 @@ const IMPLEMENTED: [&str; 7] = [
     "evoker",
     "vex",
     "illusioner",
+    "blaze",
+    "ghast",
+    "strider",
 ];
 
 // ---- species and kinds ----
@@ -288,8 +291,16 @@ fn m11c1_seam_new_goals_report_their_vanilla_names() {
     assert_eq!(goals.len(), 45);
     let mut h = Harness::new("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
     for goal in &mut goals {
-        // IS: the vex's and the spellcasters' goals are implemented (their own tests).
-        if matches!(goal, GoalKind::Vex(_) | GoalKind::Spellcaster(_)) {
+        // IS, NF: the vex's, the spellcasters', the blaze's, ghast's and strider's goals are
+        // implemented (their own tests).
+        if matches!(
+            goal,
+            GoalKind::Vex(_)
+                | GoalKind::Spellcaster(_)
+                | GoalKind::Blaze(_)
+                | GoalKind::Ghast(_)
+                | GoalKind::Strider(_)
+        ) {
             continue;
         }
         assert!(

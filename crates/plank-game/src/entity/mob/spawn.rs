@@ -931,6 +931,38 @@ impl Finalize<'_, '_> {
         }
     }
 
+    /// `Strider.spawnJockey` (M11c1 NF): the rider `rider` (created, not added) is placed at
+    /// `pos` facing `yaw` with pitch 0 and finalized with the reason `JOCKEY` and `group` on
+    /// the same level accessor (and random) as the mount, then `startRiding(mount)`: it waits
+    /// in the mob scratch until [`add_mob`] adds it after the mount, which it carries. The rider
+    /// is handed to `configure` between the two (the equipment vanilla sets after riding).
+    pub(crate) fn finalize_jockey(
+        &mut self,
+        mut rider: Entity,
+        group: &mut SpawnGroupData,
+        (pos, yaw): (Vec3, f32),
+        configure: impl FnOnce(&mut Entity),
+    ) {
+        rider.base.pos = pos;
+        rider.base.old_pos = pos;
+        rider.base.yaw = yaw;
+        rider.base.pitch = 0.0;
+        let difficulty = self.difficulty;
+        finalize_inner(
+            self.world,
+            &mut rider,
+            SpawnReason::Jockey,
+            group,
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        configure(&mut rider);
+        if rider.base.removal.is_none() {
+            rider.base.vehicle = Some(self.id);
+            self.world.context().mob_tick.jockey_riders.push(rider);
+        }
+    }
+
     /// `Zombie.handleAttributes`, from the entity random.
     pub(crate) fn handle_attributes(&mut self, multiplier: f32) {
         // ZF: the zombified piglin's `randomizeReinforcementsChance` sets 0 without a draw.

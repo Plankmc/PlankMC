@@ -488,7 +488,7 @@ impl MoveTowardsRestriction {
 
     /// `canUse`: outside its home, a default random position towards the home's bottom
     /// centre (16, 7, within π/2).
-    fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+    pub(crate) fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let block = cx.mob.base().block_pos();
         if random_pos::is_within_home(cx.mob, block) {
             return false;

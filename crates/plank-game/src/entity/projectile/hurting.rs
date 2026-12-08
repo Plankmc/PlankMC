@@ -29,8 +29,8 @@
 //! the fireball, causing the owner; `unattributed_fireball` without an owner, the fireball
 //! both direct and causing); a refused hurt restores the victim's fire ticks. A block hit runs
 //! the block's `onProjectileHit`, then puts fire on the hit face's neighbour when it is empty
-//! (`BaseFireBlock.getState`, flags 3): Paper's `isIncendiary` is true for every fireball not
-//! shot by a mob (M11), so `mob_griefing` never matters in M10b. Any hit discards it.
+//! (`BaseFireBlock.getState`, flags 3): a fireball shot by a mob (a blaze's, M11c1) sets fire
+//! only while `mob_griefing` is on; any other fireball always does. Any hit discards it.
 //!
 //! # Large fireballs (`LargeFireball`, `/summon` only in M10b)
 //!
@@ -156,7 +156,14 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
         MoveHit::Block(block) => {
             hit_block(world, &*players, id, block);
             let pos = relative(block.hit.pos, block.hit.face);
-            if world.is_loaded(pos) && is_air(world.state(pos)) {
+            // M11c1 NF: a mob's fireball sets fire only while `mob_griefing` is on.
+            let owner_is_mob = matches!(
+                owner(world.as_dyn(), &*players, id),
+                Some(EntityRef::Stored(owner)) if world.context_ref().entities.get(owner)
+                    .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+            );
+            let griefing = !owner_is_mob || world.context_ref().rules.mob_griefing;
+            if griefing && world.is_loaded(pos) && is_air(world.state(pos)) {
                 let fire = crate::fire::place::get_state(world.as_dyn(), pos);
                 world.set_block_default(pos, fire, UpdateFlags::ALL);
             }
@@ -227,6 +234,60 @@ pub fn explosion_source(id: i32, owner: Option<EntityRef>) -> Option<DamageSourc
         }),
         _ => None,
     }
+}
+
+/// A mob's fireball (M11c1 NF): `new SmallFireball(level, mob, direction)` (`name`
+/// `minecraft:small_fireball`) or `new LargeFireball(level, mob, direction, power)`
+/// (`minecraft:fireball`), moved to `pos`, with Paper's `projectile.launch` hook then
+/// `addFreshEntity`. The fireball is created at the mob (its UUID from the entity random, the
+/// mob's yaw and pitch) and its motion is `direction` normalized times the acceleration power.
+/// Its id, `None` when the hook cancelled it.
+pub fn launch_from_mob(
+    cx: &mut crate::entity::mob::MobCtx<'_>,
+    name: &'static str,
+    pos: Vec3,
+    direction: Vec3,
+    explosion_power: i8,
+) -> Option<i32> {
+    let (owner, mob_pos, yaw, pitch) = {
+        let base = cx.base();
+        (base.uuid, base.pos, base.yaw, base.pitch)
+    };
+    let mut entity = crate::interaction::shoot::fresh_projectile(cx.world, name, mob_pos, owner)?;
+    entity.base.yaw = yaw;
+    entity.base.old_yaw = yaw;
+    entity.base.pitch = pitch;
+    entity.base.old_pitch = pitch;
+    entity.base.pos = pos;
+    entity.base.old_pos = pos;
+    let mut acceleration = super::DEFAULT_ACCELERATION_POWER;
+    if let EntityKind::Projectile(projectile) = &mut entity.kind {
+        match &mut projectile.kind {
+            ProjectileKind::SmallFireball(fireball) => acceleration = fireball.acceleration_power,
+            ProjectileKind::LargeFireball(fireball) => {
+                acceleration = fireball.acceleration_power;
+                fireball.explosion_power = explosion_power;
+            }
+            _ => {}
+        }
+    }
+    entity.base.motion = super::motion::scale(super::motion::normalize(direction), acceleration);
+    entity.base.needs_sync = true;
+    let id = entity.base.id;
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    let launch = crate::hooks::ProjectileLaunch {
+        projectile: id,
+        projectile_type: name,
+        shooter: Some(EntityRef::Stored(cx.id)),
+    };
+    if matches!(
+        hooks.ask(|hooks| hooks.projectile_launch(scope, &launch)),
+        crate::hooks::Decision::Cancel
+    ) {
+        return None;
+    }
+    Some(crate::entity::add_fresh_entity(cx.world, entity))
 }
 
 /// `damageSources().fireball(fireball, owner)`: `fireball` (direct the fireball, causing the

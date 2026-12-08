@@ -555,6 +555,7 @@ impl PathNavigation {
             in_water: base.physics.in_water,
             in_lava: lava_at(&*mob.world, block_pos),
             in_floatable: base.physics.in_water,
+            stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava_kind(record),
             step_height: mob.attribute(STEP_HEIGHT) as f32,
             malus: self.malus,
             fall: FallFacts {
@@ -1189,6 +1190,14 @@ impl Navigator for PathNavigation {
     fn is_stable_destination(&self, mob: &MobCtx<'_>, pos: BlockPos) -> bool {
         let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
         let world = mob.world.as_dyn();
+        // M11c1 NF: `Strider.StriderPathNavigation.isStableDestination` also accepts lava.
+        if crate::entity::mob::kinds::strider::stands_on_lava_kind(mob.mob())
+            && matches!(self.kind, NavKind::Ground { .. })
+            && plank_data::blocks::block_of_state(world.state(pos))
+                .is_some_and(|block| block.name == "minecraft:lava")
+        {
+            return true;
+        }
         match self.kind {
             NavKind::Ground { .. } | NavKind::WallClimber { .. } => solid_render_at(world, below),
             NavKind::Water => !solid_render_at(world, pos),

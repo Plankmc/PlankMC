@@ -271,6 +271,10 @@ impl Species {
                 | Self::Ravager(_)
                 // M11c1 PH.
                 | Self::Phantom(_)
+                // M11c1 NF.
+                | Self::Blaze(_)
+                | Self::Ghast(_)
+                | Self::Strider(_)
         )
     }
 

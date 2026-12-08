@@ -328,6 +328,8 @@ pub fn ate(cx: &mut MobCtx<'_>) {
 pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     if Which::of(&cx.mob().species) == Which::Pig {
         pig::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Strider(_)) {
+        strider::play_eating_sound(cx);
     }
 }
 
