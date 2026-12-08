@@ -7,11 +7,11 @@
 # entities within 160 blocks of a player). Compared over ten runs per server (spawning.rs
 # documents every metric):
 #  * census.cat.<category>.mean and .end: the mobs of every kind of the category (the cap's
-#    occupancy); census.kind.<kind>.mean and .end: the kinds Plank simulates (the others,
-#    and each category's simulated share, are `report.*` notes);
+#    occupancy; the counts per kind and each category's simulated share are `report.*`
+#    notes, since kinds Plank does not simulate yet spawn nothing there);
 #  * cap.<category>.over_limit: snapshot x player pairs above the category cap plus a pack;
-#  * spawn_dist.<category> (distance of a mob to the nearest player when first seen) and
-#    lifetime.<category> (seconds until a mob disappears), Kolmogorov-Smirnov.
+#  * spawn_dist.<category> (distance of a mob of any kind to the nearest player when first
+#    seen) and lifetime.<category> (seconds until it disappears), Kolmogorov-Smirnov.
 #
 # Thresholds. The per-run mean of a category is a count that varies by about 15 % of the cap
 # between runs of one server (spawn attempts are random and clustered in packs), so the mean

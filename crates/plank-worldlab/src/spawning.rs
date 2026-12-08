@@ -37,19 +37,22 @@
 //!
 //! # Modes and metrics
 //!
-//! Kinds Plank simulates ([`SIMULATED`]) are compared; every other kind is only reported
-//! (`report.*` notes: the comparison prints them, never judges them). Entities farther than
-//! [`RANGE`] blocks from every stand are ignored (stale chunks nobody ticks).
+//! Natural spawning is judged per category, over every kind of the category: a kind Plank
+//! does not simulate yet ([`SIMULATED`] lists the others) is still drawn from the spawn lists
+//! on Plank but spawns nothing, so the slots and places it takes on Paper go to simulated
+//! kinds on Plank (the "Kinds without a species" known difference). What spawning controls,
+//! how full each cap is, where a category's mobs appear and how long they stay, is the same
+//! either way; which kinds fill a category is only reported (`report.*` notes: the
+//! comparison prints them, never judges them). Entities farther than [`RANGE`] blocks from
+//! every stand are ignored (stale chunks nobody ticks).
 //!
 //! * `natural` (`plains_night`, `forest_day`, `slime_chunks`): per category `C` (monster,
-//!   creature, ambient, `water_creature`, `water_ambient`, `underground_water_creature`, axolotls)
-//!   and per kind `K`: `census.cat.C.mean` and `.end` (mobs of every kind of the category,
-//!   mean over the snapshots and at the end: the cap's occupancy, which natural spawning
-//!   controls whichever kinds fill it), `census.kind.K.mean` and `.end` for the simulated
-//!   kinds; `report.cat_simulated.C.mean` and `.end` (the simulated kinds of the category:
-//!   Plank spawns nothing for a kind it does not simulate yet, so Paper's slots of such kinds
-//!   go to simulated ones on Plank) and `report.kind.K.mean` for the other kinds. Caps: `cap.C.over_limit` (snapshot x player pairs
-//!   whose count within 128 blocks exceeds the category's cap plus [`CAP_SLACK`]: a pack may
+//!   creature, ambient, `water_creature`, `water_ambient`, `underground_water_creature`,
+//!   axolotls): `census.cat.C.mean` and `.end` (the category's mobs of every kind, mean over
+//!   the snapshots and at the end: the cap's occupancy); reported: `report.cat_simulated.C.mean`
+//!   and `.end` (its simulated kinds) and per kind `K` `report.kind.K.mean` and `.end`. Caps:
+//!   `cap.C.over_limit` (snapshot x player pairs whose count within 128 blocks exceeds the
+//!   category's cap plus [`CAP_SLACK`]: a pack may
 //!   overshoot) and `report.cap.C.max_near_player`. Where mobs appear: the distribution
 //!   `spawn_dist.C` (distance to the nearest player of every mob of the category at the first
 //!   snapshot that shows it, so up to one snapshot of walking after it spawned) and its mean
@@ -246,27 +249,21 @@ impl Category {
         }
     }
 
-    /// The category of an entity type (without `minecraft:`), if it is a spawn-cycle mob.
+    /// The spawn category of an entity type (without `minecraft:`), from the game's own entity
+    /// type table, so every kind a spawn list can name is counted (`None` for misc entities
+    /// and unknown ids).
     pub fn of(id: &str) -> Option<Self> {
-        Some(match id {
-            "zombie" | "husk" | "drowned" | "zombie_villager" | "skeleton" | "stray"
-            | "wither_skeleton" | "bogged" | "creeper" | "spider" | "cave_spider" | "enderman"
-            | "slime" | "witch" | "pillager" | "vindicator" | "evoker" | "phantom"
-            | "silverfish" | "endermite" | "guardian" | "elder_guardian" | "magma_cube"
-            | "ghast" | "blaze" | "zombified_piglin" | "piglin" | "piglin_brute" | "hoglin"
-            | "zoglin" | "ravager" | "vex" | "breeze" | "creaking" | "shulker" | "warden" => {
-                Self::Monster
-            }
-            "cow" | "pig" | "sheep" | "chicken" | "horse" | "donkey" | "mule" | "rabbit"
-            | "wolf" | "fox" | "cat" | "ocelot" | "panda" | "polar_bear" | "llama" | "parrot"
-            | "turtle" | "goat" | "sniffer" | "mooshroom" | "frog" | "armadillo" | "camel"
-            | "bee" | "strider" | "trader_llama" => Self::Creature,
-            "bat" => Self::Ambient,
-            "squid" | "dolphin" => Self::WaterCreature,
-            "cod" | "salmon" | "pufferfish" | "tropical_fish" => Self::WaterAmbient,
-            "glow_squid" => Self::UndergroundWaterCreature,
-            "axolotl" => Self::Axolotls,
-            _ => return None,
+        use plank_data::entities::MobCategory as C;
+        let kind = plank_data::entities::entity_type_named(&format!("minecraft:{id}"))?;
+        Some(match kind.category {
+            C::Monster => Self::Monster,
+            C::Creature => Self::Creature,
+            C::Ambient => Self::Ambient,
+            C::WaterCreature => Self::WaterCreature,
+            C::WaterAmbient => Self::WaterAmbient,
+            C::UndergroundWaterCreature => Self::UndergroundWaterCreature,
+            C::Axolotls => Self::Axolotls,
+            C::Misc | C::Unset => return None,
         })
     }
 }
@@ -1628,8 +1625,8 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
         let mut returned: BTreeSet<[i32; 4]> = BTreeSet::new();
         for (i, ents) in per_snap.iter().enumerate() {
             let ids: BTreeSet<[i32; 4]> =
-                ents.iter().filter(|e| sim_cat(e)).map(|e| e.uuid).collect();
-            for e in ents.iter().filter(|e| sim_cat(e)) {
+                ents.iter().filter(|e| in_cat(e)).map(|e| e.uuid).collect();
+            for e in ents.iter().filter(|e| in_cat(e)) {
                 if i > 0 && !first.contains_key(&e.uuid) {
                     first.insert(e.uuid, (snaps[i].t, nearest(stands, e.pos)));
                     kind_of.insert(e.uuid, e.id.as_str());
@@ -1677,11 +1674,7 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
     }
     for kind in kinds {
         let is = |e: &Ent| e.id == kind;
-        let name = if is_simulated(kind) {
-            format!("census.kind.{kind}")
-        } else {
-            format!("report.kind.{kind}")
-        };
+        let name = format!("report.kind.{kind}");
         m.scalars.insert(format!("{name}.mean"), mean(&series(&is)));
         m.scalars.insert(
             format!("{name}.end"),
@@ -1943,6 +1936,11 @@ count_floor 5
             Some(Category::UndergroundWaterCreature)
         );
         assert_eq!(Category::of("villager"), None);
+        // Kinds Plank does not simulate yet still fill their category's cap on Paper.
+        assert_eq!(Category::of("nautilus"), Some(Category::WaterCreature));
+        assert_eq!(Category::of("zombie_horse"), Some(Category::Monster));
+        assert_eq!(Category::of("bogged"), Some(Category::Monster));
+        assert_eq!(Category::of("item"), None);
         assert!(is_simulated("pig") && !is_simulated("pillager"));
         for kind in SIMULATED {
             assert!(Category::of(kind).is_some(), "{kind}");
@@ -2000,17 +1998,19 @@ count_floor 5
         };
         let m = derive(&s, &plan(), &data);
         // The pillager (not simulated) counts toward the monster census, not the simulated
-        // share.
+        // share; per kind everything is reported.
         assert!((m.scalars["census.cat.monster.mean"] - 2.5).abs() < 1e-9);
         assert_eq!(m.scalars["census.cat.monster.end"], 1.0);
         assert!((m.scalars["report.cat_simulated.monster.mean"] - 2.0).abs() < 1e-9);
-        assert!((m.scalars["census.kind.zombie.mean"] - 1.5).abs() < 1e-9);
+        assert!((m.scalars["report.kind.zombie.mean"] - 1.5).abs() < 1e-9);
         assert!((m.scalars["report.kind.pillager.mean"] - 0.5).abs() < 1e-9);
-        assert_eq!(m.scalars["census.kind.cow.end"], 1.0);
+        assert_eq!(m.scalars["report.kind.cow.end"], 1.0);
         assert_eq!(m.scalars["cap.monster.over_limit"], 0.0);
-        assert_eq!(m.scalars["census.vanished.monster"], 2.0);
-        assert_eq!(m.dists["spawn_dist.monster"].len(), 3);
-        assert_eq!(m.dists["lifetime.monster"], [10.0, 10.0]);
+        // Where the category appears and how long its mobs stay count every kind too.
+        assert_eq!(m.scalars["census.vanished.monster"], 3.0);
+        assert_eq!(m.dists["spawn_dist.monster"].len(), 4);
+        assert_eq!(m.dists["lifetime.monster"], [10.0, 10.0, 10.0]);
+        assert_eq!(m.scalars["report.vanished.kind.pillager"], 1.0);
         assert_eq!(m.scalars["report.vanished.kind.zombie"], 1.0);
         assert_eq!(m.scalars["report.vanished.kind.slime"], 1.0);
         assert_eq!(m.scalars["report.vanished.monster.returned"], 0.0);
