@@ -86,14 +86,10 @@ fn cell(i: usize, z: f64) -> [f64; 3] {
     ]
 }
 
-/// The default-valued synched data Plank sends with a spawn where Paper sends nothing (the
-/// zombie villager's data and flags, the piglin's immunity flag, the phantom's size): dropped
-/// from both sides, listed as known differences.
-fn without_defaults(l: &str) -> String {
+/// The line without the zombie villager's data, whose profession each server draws from its
+/// own random.
+fn without_villager_data(l: &str) -> String {
     let mut out = l.to_owned();
-    for part in [", 19=false", ", 21=false", ", 17=false", ", 16=0"] {
-        out = out.replace(part, "");
-    }
     // The zombie villager's data: a profession drawn from its own random.
     if let Some(i) = out.find(", 20=VillagerData {")
         && let Some(j) = out[i..].find(" }")
@@ -169,7 +165,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        pinned(l).map(|l| without_defaults(&l))
+        pinned(l).map(|l| without_villager_data(&l))
     });
 
     lab.cmd("kill @e[tag=m]").await?;
@@ -218,11 +214,12 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
     hits(lab, &VICTIMS).await
 }
 
-/// The ghast apart: Plank's knockback on it leaves 0.45 where Paper's leaves 0.5 (a known
-/// difference, see `docs/known-differences.md`).
+/// The ghast apart: its 4-block box stands over the player, so the knockback adds to the
+/// residual motion of both the ghast's and the player's `pushEntities` (the player's only on
+/// ticks that run normally) before the hit.
 #[test]
-#[ignore = "Docker: a throwaway Paper beside an in-process Plank; known difference (ghast knockback)"]
-fn known_hit_death_ghast() {
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hit_death_ghast() {
     differential("hostiles_hit_death_ghast", |lab| {
         Box::pin(async move { hits(lab, &[("ghast", "")]).await })
     });

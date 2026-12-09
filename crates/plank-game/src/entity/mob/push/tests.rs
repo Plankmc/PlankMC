@@ -113,3 +113,24 @@ fn collisions_are_capped_at_8() {
         8
     );
 }
+
+/// A player overlapping a mob pushes it away (`ServerPlayer.doTick`'s `pushEntities`), as much
+/// as the mob's own push does: a `NoAI` ghast standing on a player gains both shares.
+#[test]
+fn a_player_pushes_the_mobs_it_overlaps() {
+    let mut world = MemoryWorld::new();
+    let cow = cow_at(&mut world, 0.5);
+    let feet = Vec3::new(0.0, 64.0, 0.5);
+    let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
+    pushed_by_player(&mut world, feet, &player_box);
+    let pushed = motion(&world, cow);
+    assert_eq!(
+        pushed,
+        crate::living::tick::push_share(feet, Vec3::new(0.5, 64.0, 0.5)).unwrap()
+    );
+    assert!(pushed.x > 0.0);
+    // Out of the box: nothing.
+    let far = cow_at(&mut world, 5.0);
+    pushed_by_player(&mut world, feet, &player_box);
+    assert_eq!(motion(&world, far), Vec3::new(0.0, 0.0, 0.0));
+}

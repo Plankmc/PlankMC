@@ -46,6 +46,8 @@ pub const FAST_LAVA: &str = "minecraft:gameplay/fast_lava";
 pub const WATER_EVAPORATES: &str = "minecraft:gameplay/water_evaporates";
 /// `minecraft:gameplay/monsters_burn` (boolean, default false; M11a design D10).
 pub const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
+/// `minecraft:gameplay/piglins_zombify` (boolean, default true; false in the nether).
+pub const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,7 +78,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 8] = [
+pub const DEFINITIONS: [Definition; 9] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -117,6 +119,10 @@ pub const DEFINITIONS: [Definition; 8] = [
     Definition {
         id: MONSTERS_BURN,
         kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: PIGLINS_ZOMBIFY,
+        kind: Kind::Bool { default: true },
     },
 ];
 

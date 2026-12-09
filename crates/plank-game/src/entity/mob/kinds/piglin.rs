@@ -734,7 +734,7 @@ pub fn set_baby(entity: &mut crate::entity::Entity, baby: bool) {
     base.width = width;
     base.height = height;
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
-        base.data.set(slot, DataValue::Boolean(baby));
+        base.data.set_typed(type_id, slot, DataValue::Boolean(baby));
     }
 }
 
