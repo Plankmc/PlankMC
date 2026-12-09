@@ -138,6 +138,20 @@ pub enum Species {
     Illusioner(IllusionerData),
     /// `minecraft:phantom` (M11c1).
     Phantom(PhantomData),
+    /// `minecraft:horse` (M11d SK-M).
+    Horse(HorseData),
+    /// `minecraft:donkey` (M11d SK-M).
+    Donkey(DonkeyData),
+    /// `minecraft:mule` (M11d SK-M).
+    Mule(MuleData),
+    /// `minecraft:skeleton_horse` (M11d SK-M).
+    SkeletonHorse(SkeletonHorseData),
+    /// `minecraft:zombie_horse` (M11d SK-M).
+    ZombieHorse(ZombieHorseData),
+    /// `minecraft:llama` (M11d SK-M).
+    Llama(LlamaData),
+    /// `minecraft:trader_llama` (M11d SK-M).
+    TraderLlama(TraderLlamaData),
 }
 
 impl Species {
@@ -205,6 +219,13 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
+            Some("minecraft:horse") => Self::Horse(HorseData::default()),
+            Some("minecraft:donkey") => Self::Donkey(DonkeyData::default()),
+            Some("minecraft:mule") => Self::Mule(MuleData::default()),
+            Some("minecraft:skeleton_horse") => Self::SkeletonHorse(SkeletonHorseData::default()),
+            Some("minecraft:zombie_horse") => Self::ZombieHorse(ZombieHorseData::default()),
+            Some("minecraft:llama") => Self::Llama(LlamaData::default()),
+            Some("minecraft:trader_llama") => Self::TraderLlama(TraderLlamaData::default()),
             _ => Self::Generic,
         }
     }
@@ -683,11 +704,19 @@ impl Species {
                     data.scute_time = time;
                 }
             }
+            Self::Horse(data) => data.load(nbt),
+            Self::Donkey(data) => data.load(nbt),
+            Self::Mule(data) => data.load(nbt),
+            Self::SkeletonHorse(data) => data.load(nbt),
+            Self::ZombieHorse(data) => data.load(nbt),
+            Self::Llama(data) => data.load(nbt),
+            Self::TraderLlama(data) => data.load(nbt),
         }
     }
 
     /// Writes the species keys into `out`, in vanilla's order (Paper's keys where Paper
     /// writes them).
+    #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn save(&self, out: &mut Compound) {
         match self {
             Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}
@@ -786,6 +815,13 @@ impl Species {
                 out.insert("ExplosionRadius", data.explosion_radius);
                 out.insert("ignited", data.ignited);
             }
+            Self::Horse(data) => data.save(out),
+            Self::Donkey(data) => data.save(out),
+            Self::Mule(data) => data.save(out),
+            Self::SkeletonHorse(data) => data.save(out),
+            Self::ZombieHorse(data) => data.save(out),
+            Self::Llama(data) => data.save(out),
+            Self::TraderLlama(data) => data.save(out),
         }
     }
 }
@@ -871,6 +907,14 @@ pub use super::kinds::zoglin::ZoglinData;
 pub use super::kinds::zombie_nautilus::ZombieNautilusData;
 pub use super::kinds::zombie_villager::ZombieVillagerData;
 pub use super::kinds::zombified_piglin::ZombifiedPiglinData;
+// M11d SK-M: the horse family and the llamas.
+pub use super::kinds::abstract_horse::{ChestData, HorseData};
+pub use super::kinds::donkey::DonkeyData;
+pub use super::kinds::llama::LlamaData;
+pub use super::kinds::mule::MuleData;
+pub use super::kinds::skeleton_horse::SkeletonHorseData;
+pub use super::kinds::trader_llama::TraderLlamaData;
+pub use super::kinds::zombie_horse::ZombieHorseData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;
