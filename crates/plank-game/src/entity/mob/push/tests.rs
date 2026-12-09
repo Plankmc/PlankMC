@@ -115,7 +115,7 @@ fn collisions_are_capped_at_8() {
 }
 
 /// A player overlapping a mob pushes it away (`ServerPlayer.doTick`'s `pushEntities`), as much
-/// as the mob's own push does: a NoAI ghast standing on a player gains both shares.
+/// as the mob's own push does: a `NoAI` ghast standing on a player gains both shares.
 #[test]
 fn a_player_pushes_the_mobs_it_overlaps() {
     let mut world = MemoryWorld::new();
