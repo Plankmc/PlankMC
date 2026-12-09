@@ -673,15 +673,20 @@ impl RootVehicle {
     }
 
     /// Encodes the stack as a `RootVehicle` compound: `Attach` as an int array and `Entity`
-    /// as stored (nested passengers included).
+    /// as stored (nested passengers included). Other keys of a stored `RootVehicle` are not
+    /// part of the value; [`store`](Self::store) keeps them.
     pub fn encode(&self) -> Compound {
         Compound::new()
             .with("Attach", Tag::IntArray(uuid_ints(self.attach)))
             .with("Entity", Tag::Compound(self.entity.clone()))
     }
 
-    /// Writes the stack under `RootVehicle`, keeping any other key of that compound. Only
-    /// call it with an existing stack: a missing one is never created.
+    /// Writes the stack under `RootVehicle`, keeping any other key of an existing compound.
+    ///
+    /// This is a writer, unlike [`from_document`](Self::from_document): it creates the
+    /// compound when the key is missing and replaces a stored value of another type (the
+    /// `compound_entry` rule). A caller with no stack must not call it, so a missing
+    /// `RootVehicle` is never created by a path that has nothing to write.
     pub fn store(&self, document: &mut Compound) {
         let root = document.compound_entry(ROOT_VEHICLE);
         root.insert("Attach", Tag::IntArray(uuid_ints(self.attach)));
@@ -1284,7 +1289,11 @@ mod tests {
         let vehicle = RootVehicle::decode(&raw).unwrap();
         assert_eq!(vehicle.attach(), attach);
         assert_eq!(vehicle.entity(), &entity);
-        assert_eq!(vehicle.encode(), raw);
+        let encoded = vehicle.encode();
+        assert_eq!(encoded, raw);
+        // `Compound` equality compares entries as a map: check the written order directly.
+        let keys: Vec<&str> = encoded.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["Attach", "Entity"]);
 
         let document = Compound::new().with(ROOT_VEHICLE, raw);
         assert_eq!(RootVehicle::from_document(&document), Some(vehicle.clone()));
@@ -1301,6 +1310,29 @@ mod tests {
                 .and_then(|cart| cart.string("id")),
             Some("minecraft:chest_minecart")
         );
+    }
+
+    #[test]
+    fn uuids_decode_from_hand_written_int_words() {
+        // Independent of `uuid_ints`: signed words written out, expected UUIDs as strings.
+        let cases: [([i32; 4], &str); 3] = [
+            ([0, 0, 0, 0], "00000000-0000-0000-0000-000000000000"),
+            ([i32::MIN, -1, 0, 1], "80000000-ffff-ffff-0000-000000000001"),
+            (
+                [0x1234_5678, 0x1234_5678, 0x1234_5678, 0x1234_5678],
+                "12345678-1234-5678-1234-567812345678",
+            ),
+        ];
+        for (words, expected) in cases {
+            let raw = Compound::new()
+                .with("Attach", Tag::IntArray(words.to_vec()))
+                .with("Entity", Compound::new());
+            assert_eq!(
+                RootVehicle::decode(&raw).unwrap().attach(),
+                Uuid::parse_str(expected).unwrap(),
+                "{words:?}"
+            );
+        }
     }
 
     #[test]
@@ -1362,5 +1394,29 @@ mod tests {
         assert_eq!(root.get("Attach"), Some(&Tag::IntArray(uuid_ints(attach))));
         assert_eq!(root.compound("Entity"), Some(&vehicle.entity));
         assert_eq!(RootVehicle::from_document(&document), Some(vehicle));
+    }
+
+    #[test]
+    fn storing_a_root_vehicle_creates_or_replaces_the_compound() {
+        let (attach, entity) = nested_root_vehicle();
+        let vehicle = RootVehicle { attach, entity };
+
+        // Missing: the writer creates the compound (the read side never does).
+        let mut document = Compound::new();
+        vehicle.store(&mut document);
+        let root = document.compound(ROOT_VEHICLE).unwrap();
+        let keys: Vec<&str> = root.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["Attach", "Entity"]);
+        assert_eq!(root.get("Attach"), Some(&Tag::IntArray(uuid_ints(attach))));
+        assert_eq!(root.compound("Entity"), Some(&vehicle.entity));
+        assert_eq!(RootVehicle::from_document(&document), Some(vehicle.clone()));
+
+        // Non-compound: the writer replaces it in place and keeps other document keys.
+        let mut document = Compound::new()
+            .with(ROOT_VEHICLE, 7i32)
+            .with("Other", "kept");
+        vehicle.store(&mut document);
+        assert_eq!(RootVehicle::from_document(&document), Some(vehicle));
+        assert_eq!(document.get("Other"), Some(&Tag::from("kept")));
     }
 }
