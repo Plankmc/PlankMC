@@ -214,11 +214,12 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
     hits(lab, &VICTIMS).await
 }
 
-/// The ghast apart: Plank's knockback on it leaves 0.45 where Paper's leaves 0.5 (a known
-/// difference, see `docs/known-differences.md`).
+/// The ghast apart: its 4-block box stands over the player, so the knockback adds to the
+/// residual motion of both the ghast's and the player's `pushEntities` (the player's only on
+/// ticks that run normally) before the hit.
 #[test]
-#[ignore = "Docker: a throwaway Paper beside an in-process Plank; known difference (ghast knockback)"]
-fn known_hit_death_ghast() {
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hit_death_ghast() {
     differential("hostiles_hit_death_ghast", |lab| {
         Box::pin(async move { hits(lab, &[("ghast", "")]).await })
     });
