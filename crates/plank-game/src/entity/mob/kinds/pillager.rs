@@ -9,7 +9,7 @@
 //! - **`finalizeSpawn`**: a crossbow in the main hand, the enchantment rolls (the main hand at
 //!   `0.25 × multiplier`, then `L.nextInt(300) == 0` for the pillager's crossbow provider,
 //!   whose enchanting is not modelled; the empty armour draws nothing), then the raider part
-//!   ([`super::illager::raider_finalize`]) and `Mob`'s.
+//!   (`illager::raider_finalize`) and `Mob`'s.
 //! - **Inventory** (`Inventory`, 5 slots): saved as the list of its non-empty stacks; a loaded
 //!   pillager may pick up loot. Without a raid it only picks up banners, which it equips like
 //!   any mob (`Pillager.pickUpItem`), so the inventory never fills yet.

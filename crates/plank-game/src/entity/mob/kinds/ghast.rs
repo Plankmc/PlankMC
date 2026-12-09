@@ -7,7 +7,7 @@
 //! **The move control** ([`move_control_tick`], `GhastMoveControl` with `careful` false): in
 //! `MOVE_TO`, a counter (`floatDuration`) counts down to 0 and then refills by `E.nextInt(5) + 2`
 //! (on top of its decremented value); at each refill the straight way to the wanted position
-//! is tested ([`can_reach`]: every block the box meets sweeping along it must have no
+//! is tested (`can_reach`: every block the box meets sweeping along it must have no
 //! collision shape the box would hit moving along it, `collidedWithShapeMovingFrom`, and the
 //! blocks overlapping the box where it stands are ignored) and, if free, the motion gains the
 //! unit vector to it times `flying_speed * 5 / 3`; else the control waits. The goal picks a
