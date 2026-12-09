@@ -1,0 +1,629 @@
+# M11d mob data oracle (official jar 26.3): `A <type>`, `N <type>` and `S <type> <difficulty> <seed>`
+# (finalizeSpawn, reason NATURAL) of the 31 M11d kinds of d-kinds.txt, seeds 0..5, difficulties
+# easy, normal and hard; hash = first 8 bytes of SHA-256 (hex) of the whole oracle line after masking:
+# - EggLayTime and scute_time values -> *;
+# - every UUID:[I;a,b,c,d] -> UUID:* and profession:"<id>" -> profession:*;
+# - the entries of every attributes:[...] and modifiers:[...] list are sorted (the NBT writer
+#   serializes those maps in hash order, which changes between JVMs);
+# - inside a nested Passengers:[...] list, base:<hex>d and amount:<hex>d -> base:*/amount:*
+#   (attribute draws of riders created by finalizeSpawn from the shared unseeded random).
+A allay c3e31a043f474411
+N allay 4dab92aaaac01fcf
+S allay easy 0 a0d64fe9da9a3dbb
+S allay easy 1 f1300d0446bdf296
+S allay easy 2 d5c915892d895650
+S allay easy 3 80c4892d47bbfe15
+S allay easy 4 406c374de7e6d15b
+S allay easy 5 42cf529b4bdd21dc
+S allay normal 0 f6ce07e009851a78
+S allay normal 1 5b7b6cda2e1af50f
+S allay normal 2 5acb637cf2351221
+S allay normal 3 7def4d107a5a5d7c
+S allay normal 4 0928b8b9781e1b4e
+S allay normal 5 d35fcd83fbfed72e
+S allay hard 0 4c262cdd8d55606d
+S allay hard 1 765fc850c0f7735a
+S allay hard 2 26c6bb0ad10f6899
+S allay hard 3 f5c6a32d4c99b723
+S allay hard 4 a1ecc1e1bf49d1a3
+S allay hard 5 e713dd3602fba8e8
+A axolotl 9e251aa0e39c99e8
+N axolotl fca67b97c59a5008
+S axolotl easy 0 3d8996e605074d45
+S axolotl easy 1 d1fc65e3d89bd6d3
+S axolotl easy 2 461d445bc1eb92da
+S axolotl easy 3 003a0b613dfaf3ca
+S axolotl easy 4 e723536956039599
+S axolotl easy 5 42caef54cde6d794
+S axolotl normal 0 ac56205749690e56
+S axolotl normal 1 4ce5cdd3aab6050b
+S axolotl normal 2 7bdf6207329f4c7e
+S axolotl normal 3 26fce76c3ed0dbbd
+S axolotl normal 4 7c51ef8cd9234a44
+S axolotl normal 5 dc83957c7295ec5c
+S axolotl hard 0 58ba57b54a97419c
+S axolotl hard 1 4ccbbf1d04322299
+S axolotl hard 2 6dcead5433a81851
+S axolotl hard 3 548257ba648a5f57
+S axolotl hard 4 915442dc7b7001e9
+S axolotl hard 5 4503dd30954e67bb
+A bee 373b3ea349658ff6
+N bee fb21b536865c17f7
+S bee easy 0 c4e68d6aaca31e21
+S bee easy 1 0dd2646c5cc99468
+S bee easy 2 252a8be0cceadf95
+S bee easy 3 177d9d112873f187
+S bee easy 4 7f0f8b27b77efba9
+S bee easy 5 bf3a33dc969f7b8b
+S bee normal 0 4710ed89fd45242b
+S bee normal 1 525f43feb37d8682
+S bee normal 2 e2eecf8c8b13346f
+S bee normal 3 132f7e87254502e1
+S bee normal 4 04d0fe9c2eaea5ad
+S bee normal 5 dec731bf25d3e24f
+S bee hard 0 6c1a2464d0312efe
+S bee hard 1 d4ba5c3b439c2d70
+S bee hard 2 65c7db23157fd01f
+S bee hard 3 0652bc93c7b269f9
+S bee hard 4 7335d1e1fb0f49cf
+S bee hard 5 56ddec3e0deb08bf
+A camel 1d871b5a6b05e63f
+N camel c81f1420c4c26479
+S camel easy 0 d4b6f9d2d8f17b47
+S camel easy 1 4ce33e08a8cd3acc
+S camel easy 2 ffae08f1ab2b2e25
+S camel easy 3 d0626d423873746f
+S camel easy 4 99f25adc18ca0149
+S camel easy 5 4eab2d6ccab5d19b
+S camel normal 0 166088591869dd27
+S camel normal 1 c72b0102e1a8db28
+S camel normal 2 de92949be2829ffb
+S camel normal 3 7afe0696f7261075
+S camel normal 4 27c701d713183d34
+S camel normal 5 3063ace5d39ec44a
+S camel hard 0 a331d9fc1d12c9f2
+S camel hard 1 78982aedab1f974d
+S camel hard 2 5d0e2f561c4133c9
+S camel hard 3 8595f80ef894ea52
+S camel hard 4 87a444884fcfd533
+S camel hard 5 f445db6f5e8bcf57
+A cat 1f84dd87a54eb91b
+N cat 87d8808407e6192e
+S cat easy 0 f9fc02568937ff86
+S cat easy 1 cecacfe5327b7bde
+S cat easy 2 df097903747ddc4d
+S cat easy 3 319d2c554f672a2b
+S cat easy 4 f6fb4bbeb06642b0
+S cat easy 5 8736d65192109ad5
+S cat normal 0 34bdcdebf60e220e
+S cat normal 1 fa6b336855fe8742
+S cat normal 2 cc2cc68d29a3c026
+S cat normal 3 b762e54761886a21
+S cat normal 4 8714d718a1156839
+S cat normal 5 ccf50c63000f3592
+S cat hard 0 4de33024fbc1a231
+S cat hard 1 07799111ad5c8f23
+S cat hard 2 1cc91dc4f61bc0c2
+S cat hard 3 2f2d76762263b2d6
+S cat hard 4 ec65cdf356e8a240
+S cat hard 5 77a0c41a8d65cd93
+A copper_golem 2dea59cffa29936b
+N copper_golem f150340c635fb1b5
+S copper_golem easy 0 11ee5521d4438447
+S copper_golem easy 1 e8f2b986956a1f6d
+S copper_golem easy 2 8346da4ec8d5a05f
+S copper_golem easy 3 2e9bfa0fd5587512
+S copper_golem easy 4 c56413c6db70413b
+S copper_golem easy 5 4266fbd4235e96f6
+S copper_golem normal 0 d6d699e4e580eb3a
+S copper_golem normal 1 6f0cb6a00ef9c581
+S copper_golem normal 2 936b16f785f5f3c9
+S copper_golem normal 3 e897383e68449327
+S copper_golem normal 4 d6ce34e4d4078b9d
+S copper_golem normal 5 fb52e21a44038ff9
+S copper_golem hard 0 8f22eb269fc89c50
+S copper_golem hard 1 221f29efc5b4efb4
+S copper_golem hard 2 bfcd9235f33ec935
+S copper_golem hard 3 53027925ef702d77
+S copper_golem hard 4 53cb6b49da880efb
+S copper_golem hard 5 c7b3ee842d72b884
+A dolphin 8af554be284a6b62
+N dolphin b883dc41c5cf16e3
+S dolphin easy 0 9cfcdde86d8376d6
+S dolphin easy 1 65afb6ff01bffedf
+S dolphin easy 2 501c65a33e12cbdb
+S dolphin easy 3 bab99a86100df4a3
+S dolphin easy 4 5bec0d6e9a03d28f
+S dolphin easy 5 1343759af1ee30db
+S dolphin normal 0 9d7a80c0bf301b33
+S dolphin normal 1 0d7473c11a458d18
+S dolphin normal 2 6715b65855ca3190
+S dolphin normal 3 c71dad494e17df2a
+S dolphin normal 4 fdf37907745ac409
+S dolphin normal 5 d293e7b6dd7371ca
+S dolphin hard 0 e75a0a8c901ffe7c
+S dolphin hard 1 017d017b9e48f116
+S dolphin hard 2 ab9108934665bcfd
+S dolphin hard 3 2b9f5bfabaafc627
+S dolphin hard 4 268e91b4940e8a9f
+S dolphin hard 5 092a1b0edcaee18b
+A donkey 3ebbac8093e06e14
+N donkey 5b415025ed0335c3
+S donkey easy 0 c6bb1809a9511207
+S donkey easy 1 2eaf121002a04a30
+S donkey easy 2 1466f6d50f653886
+S donkey easy 3 6c59f4f93cbb3266
+S donkey easy 4 12e8fd5a28d3d1dc
+S donkey easy 5 97a5d904403ba7b4
+S donkey normal 0 1376458fb5240a5f
+S donkey normal 1 a43299e2b4c512ed
+S donkey normal 2 ac6a4a6702ba6eb0
+S donkey normal 3 55eac8d5523cef23
+S donkey normal 4 aaafe72ef1103df7
+S donkey normal 5 e1ae4908eca885d1
+S donkey hard 0 088649b702dbc2af
+S donkey hard 1 1a154d22c3671f82
+S donkey hard 2 700505f466308071
+S donkey hard 3 32e8342f2b7e8eb5
+S donkey hard 4 aeb53c1736c58892
+S donkey hard 5 7487ebe8936bbfed
+A fox 0575886f2527ee64
+N fox fe21dbbd0104def0
+S fox easy 0 91bf7c80a1a50807
+S fox easy 1 b7d4b220cdcd831d
+S fox easy 2 c4ab1f7a76a7e75f
+S fox easy 3 9ad5c5116f1ef525
+S fox easy 4 742d50067a3d0ef2
+S fox easy 5 741fc26708e514c0
+S fox normal 0 e36f4b6535876c35
+S fox normal 1 b7b0a5ad31532cdb
+S fox normal 2 d68264d0c2156c58
+S fox normal 3 7c27cbaa750d720b
+S fox normal 4 1f445e8e1a268583
+S fox normal 5 b0bef7c9a3eb4a1a
+S fox hard 0 c0b6e5f8c6cb15ee
+S fox hard 1 3a185c85d316760f
+S fox hard 2 2996c25964bda809
+S fox hard 3 7618f360c8397027
+S fox hard 4 4e4c3964cfea8db7
+S fox hard 5 973e8d3991f25e97
+A frog 09e0c9b3b246b889
+N frog 9e1cb4c5c96252cf
+S frog easy 0 356df72f8a3bed20
+S frog easy 1 78b37b77d2f2a7f9
+S frog easy 2 6f31e6b3c6275ccd
+S frog easy 3 865d6fe14c2bd0f9
+S frog easy 4 7d688f77c059ee86
+S frog easy 5 9e49382bee63a328
+S frog normal 0 c5021db294671849
+S frog normal 1 2bf3e42af1459442
+S frog normal 2 ab1c988267260b4e
+S frog normal 3 e2c0d109d3868160
+S frog normal 4 9478ba56f0b3fee3
+S frog normal 5 fe309b3820941143
+S frog hard 0 efe566d2e466f786
+S frog hard 1 19f820069e2fe9e4
+S frog hard 2 de5575445df93620
+S frog hard 3 b40fcd7cd9c5a16f
+S frog hard 4 23f3bfa85519c47b
+S frog hard 5 039963d92370773d
+A goat 40d909cefd6402dc
+N goat efd3effaaf10d4f3
+S goat easy 0 c4e7233e497768d6
+S goat easy 1 a4819741c7f56461
+S goat easy 2 09c855deaee58045
+S goat easy 3 0f820cc56dcade54
+S goat easy 4 298a6c3fd4dbc69e
+S goat easy 5 b705c7ea072c58f4
+S goat normal 0 3e0fecc57dec7bbe
+S goat normal 1 4d52fe4de541451c
+S goat normal 2 0e563ed561d577d5
+S goat normal 3 2b537610b612e341
+S goat normal 4 6b38814ca962c381
+S goat normal 5 3e778c8fe7941b0a
+S goat hard 0 7bc41a465c709783
+S goat hard 1 ef9c8791955c7dd1
+S goat hard 2 7166170e39989973
+S goat hard 3 56e59ded542add25
+S goat hard 4 3c18b92170d90017
+S goat hard 5 6a556a7a3c7dd678
+A happy_ghast 04deb4d51367d771
+N happy_ghast 05a90783a6b4234f
+S happy_ghast easy 0 6ced90b4d4ba18e0
+S happy_ghast easy 1 852bfc9a851d06e8
+S happy_ghast easy 2 d8a0cfa30c9c9261
+S happy_ghast easy 3 440d74c17a9ca25b
+S happy_ghast easy 4 9a12a2d1e0503fa4
+S happy_ghast easy 5 98ec505602ca7703
+S happy_ghast normal 0 74fc798f50afffed
+S happy_ghast normal 1 0fb33bf30510a29b
+S happy_ghast normal 2 1277f31b604cd26c
+S happy_ghast normal 3 228e56bc41e7dda2
+S happy_ghast normal 4 8c691337a0bd4e9b
+S happy_ghast normal 5 579903c1071d40f4
+S happy_ghast hard 0 eb973afe48f13aa4
+S happy_ghast hard 1 96955bd961af9e85
+S happy_ghast hard 2 d043b25c486975f0
+S happy_ghast hard 3 4a5b4d81291c8760
+S happy_ghast hard 4 bcea23633d9d97d8
+S happy_ghast hard 5 9d46688cfc341375
+A horse 2a2c02faf84f348c
+N horse 9955b578f440b6ba
+S horse easy 0 8ed185eaf5dac363
+S horse easy 1 e638ddb707054549
+S horse easy 2 cd630a4429546b93
+S horse easy 3 9505c65f87c3a641
+S horse easy 4 d40e7ea372230aae
+S horse easy 5 f509a1af8e4b6176
+S horse normal 0 ac0828a55a139511
+S horse normal 1 3e9b21895f12d792
+S horse normal 2 20d3859ab507811e
+S horse normal 3 9280921fa634ebac
+S horse normal 4 446bd02c21aade6c
+S horse normal 5 246a0a64808d9d2b
+S horse hard 0 45855be53c12212c
+S horse hard 1 fe35a508f90a271a
+S horse hard 2 c8229829325b4dbf
+S horse hard 3 9f1aa5b9177da347
+S horse hard 4 53c0c6f578a0c733
+S horse hard 5 96e5c6d66da1e258
+A iron_golem 8c8a60d12a07faeb
+N iron_golem bc272c5994251adc
+S iron_golem easy 0 2ef6f2fb025c86a3
+S iron_golem easy 1 cf82f809feed72ac
+S iron_golem easy 2 bd0a98eed2ad56f3
+S iron_golem easy 3 5ff2f127494bf3d3
+S iron_golem easy 4 79c74979393efb9e
+S iron_golem easy 5 46d50ee56682e023
+S iron_golem normal 0 1a9a2507dcc55473
+S iron_golem normal 1 1479dc2e6421e106
+S iron_golem normal 2 8d981d2c11c1a573
+S iron_golem normal 3 d07f89e993d3cf71
+S iron_golem normal 4 8d3bac9058e9595d
+S iron_golem normal 5 9b9270fdbaa5af49
+S iron_golem hard 0 82ba1836c18e24ec
+S iron_golem hard 1 4531b20b04740a32
+S iron_golem hard 2 b9d4a39482ef7d9c
+S iron_golem hard 3 99a293f6ba9125bf
+S iron_golem hard 4 9ac9fe33d09c1856
+S iron_golem hard 5 0a298d4e76753606
+A llama f2a3301d6096d1f9
+N llama c5429827c7f47c75
+S llama easy 0 287699a4e865cf1a
+S llama easy 1 261df50703505e89
+S llama easy 2 a3e16b7cb27cb2a8
+S llama easy 3 36aeae48dc495a80
+S llama easy 4 c381f6a7f6bdddc9
+S llama easy 5 60144d841dd19e90
+S llama normal 0 a68283f2e4acdbed
+S llama normal 1 a3be52993feb239c
+S llama normal 2 3ebf079c4883d1e3
+S llama normal 3 2e45e53d376ab16b
+S llama normal 4 99d89c2d9d36dd5c
+S llama normal 5 90cf8f32fddcfa7a
+S llama hard 0 e92f9b537eefc36e
+S llama hard 1 710ac3a9d2c73d0e
+S llama hard 2 b1b6b62fbe2973c5
+S llama hard 3 6e39ed91bcc36395
+S llama hard 4 08f894ce731b60fd
+S llama hard 5 b8d932603d8bb362
+A mooshroom 898ee138deae0681
+N mooshroom ce705916bcc5248f
+S mooshroom easy 0 5e13bad9a07a55b7
+S mooshroom easy 1 16a10b91692971d1
+S mooshroom easy 2 33ec57bca1625b5c
+S mooshroom easy 3 f639c662471283ca
+S mooshroom easy 4 83ae90bb1c5356b3
+S mooshroom easy 5 5927499bfcb77a95
+S mooshroom normal 0 78557a8f5b8d2a9b
+S mooshroom normal 1 3a7a89b339bc2202
+S mooshroom normal 2 fdb025845a89c7e1
+S mooshroom normal 3 1ab8da40c1f244e4
+S mooshroom normal 4 02efe3fa4b5f9b53
+S mooshroom normal 5 6285294a668f6d7a
+S mooshroom hard 0 cee1a3350fb84de3
+S mooshroom hard 1 ff89a4037b23ec82
+S mooshroom hard 2 6dd7e56bd3c4bde5
+S mooshroom hard 3 e383dfee47c3e07b
+S mooshroom hard 4 3389624a1b825c05
+S mooshroom hard 5 8f77f4363231e445
+A mule 31d71d782de9049c
+N mule a7433bbd4998d008
+S mule easy 0 abc36d1c72857f9d
+S mule easy 1 d7a90b9c558d99b5
+S mule easy 2 3b002cdcb90d23f2
+S mule easy 3 6ebff8f20223697b
+S mule easy 4 a69eefc7db6a2f3d
+S mule easy 5 63162ba92bed693d
+S mule normal 0 b61f9d63985933dc
+S mule normal 1 816520760f86c74d
+S mule normal 2 95e82c952c37a835
+S mule normal 3 26c39f5772c5cfbc
+S mule normal 4 02abc8632c070064
+S mule normal 5 2021b016cfa5bf6b
+S mule hard 0 7b164f5e68f3c5cf
+S mule hard 1 1cc69277b6a07297
+S mule hard 2 7a8e7ade2e307372
+S mule hard 3 925ac07caf6319fb
+S mule hard 4 07ac7b4b9af73fc1
+S mule hard 5 cf695eacde2b15cc
+A nautilus 9f1b72c8acd12700
+N nautilus 4c722fcb542c189a
+S nautilus easy 0 29ce8ca2137910f4
+S nautilus easy 1 742e0390c5b4709e
+S nautilus easy 2 ca79568fe46cce63
+S nautilus easy 3 4d4161b647e546ba
+S nautilus easy 4 9185b23aaa298b1e
+S nautilus easy 5 a0131c8d468ae24b
+S nautilus normal 0 0f25948598086992
+S nautilus normal 1 b2e039253595e434
+S nautilus normal 2 289c0c23f21eb0b1
+S nautilus normal 3 9e606b7cea8be941
+S nautilus normal 4 809396a409211254
+S nautilus normal 5 6c10aeb9345c8e50
+S nautilus hard 0 faaf9174d3a5946b
+S nautilus hard 1 581d8f47d72877fb
+S nautilus hard 2 ec0201bc43be4064
+S nautilus hard 3 943d482ebed82537
+S nautilus hard 4 4538b854fd1cbaa6
+S nautilus hard 5 1e50caeaaf627b78
+A ocelot 13bbcf43cd1203ae
+N ocelot fc813bdbec233b5a
+S ocelot easy 0 3d0a87eb49ba5b3c
+S ocelot easy 1 a88f2b33987c0b34
+S ocelot easy 2 65e2537b910ea514
+S ocelot easy 3 ae6094b1e38fe877
+S ocelot easy 4 eef468fc3e5020f1
+S ocelot easy 5 d7b8ede94c3070ab
+S ocelot normal 0 920e9f671b8f8723
+S ocelot normal 1 056a59a629f16655
+S ocelot normal 2 79de52f8ec5d6526
+S ocelot normal 3 32bea02f4eeb4d3b
+S ocelot normal 4 8c68969e89d47956
+S ocelot normal 5 b2f856e16e2fc7f9
+S ocelot hard 0 cc33006f7fc5a26d
+S ocelot hard 1 adec391e02e0f67a
+S ocelot hard 2 c0350aab97aa9650
+S ocelot hard 3 9b9e4cffcc48d041
+S ocelot hard 4 1088b30bc14f448c
+S ocelot hard 5 9756961591bc9ae5
+A panda d1a526ccbade8c36
+N panda 48d8ae02531b8442
+S panda easy 0 02e4e1e07f24818d
+S panda easy 1 34a36815d20d11af
+S panda easy 2 140afe7dd6b6bad2
+S panda easy 3 bc3cb6ba0c2298e8
+S panda easy 4 bbc9e4f0cc13f81c
+S panda easy 5 c642640d4d8d9e28
+S panda normal 0 6bd4338699062be8
+S panda normal 1 1b1fa41c810f32ce
+S panda normal 2 a33ffd24b4ae79cb
+S panda normal 3 332d65bc60d7ba22
+S panda normal 4 7a615673c56324b5
+S panda normal 5 add587ca9f1d8be3
+S panda hard 0 ba68c6459614df4f
+S panda hard 1 5588d2f4f133eca2
+S panda hard 2 a20adabedc2240c4
+S panda hard 3 274fa00b62cc4073
+S panda hard 4 efaff3c4e13d0571
+S panda hard 5 75ac246aaab62d4e
+A parrot af0ca9f4bb3fc116
+N parrot 283ab799eff9b5bd
+S parrot easy 0 6dcba42f5b42d2ca
+S parrot easy 1 b3e366acfeefc8d1
+S parrot easy 2 fd0709b037cd9e87
+S parrot easy 3 34fbf578e1615ed7
+S parrot easy 4 775cea4eba227292
+S parrot easy 5 73ee886a9c07c92c
+S parrot normal 0 926fd0f0642d5893
+S parrot normal 1 8523dd260d512245
+S parrot normal 2 8eee9d814c55cee0
+S parrot normal 3 168453e5879e0873
+S parrot normal 4 0536b436c9a3e61f
+S parrot normal 5 0612d72a2bcc32f3
+S parrot hard 0 1d39e85b91ab25e8
+S parrot hard 1 ff870b113b560769
+S parrot hard 2 d33233d62e444e61
+S parrot hard 3 752a3f9ecde11d4f
+S parrot hard 4 9ef7ff280c34f5b5
+S parrot hard 5 edd86272feb567f8
+A polar_bear aa68bfb33d8e5edd
+N polar_bear a4582bc2b46f56c7
+S polar_bear easy 0 e8e8ead8cb2fd700
+S polar_bear easy 1 5a11edff38ffbbac
+S polar_bear easy 2 22d040759301a8b0
+S polar_bear easy 3 861434b1887f9f0b
+S polar_bear easy 4 11703b72182309e9
+S polar_bear easy 5 783e3d4852af28fd
+S polar_bear normal 0 75b5b91fdb0ff1a0
+S polar_bear normal 1 2161ad190a0b26aa
+S polar_bear normal 2 18790c7249a9b069
+S polar_bear normal 3 a27bd7c4cfc24590
+S polar_bear normal 4 8a4a87f1e3f4379d
+S polar_bear normal 5 1aa88dfa0ae09946
+S polar_bear hard 0 b221d7c1bb769437
+S polar_bear hard 1 71be67d331677a31
+S polar_bear hard 2 d133c0f5edb06097
+S polar_bear hard 3 907c5a195ba61620
+S polar_bear hard 4 5c6b7b60e602ff25
+S polar_bear hard 5 d712a901755f13e0
+A rabbit a62d99b1eafbb950
+N rabbit e40bd65124a4ca02
+S rabbit easy 0 ec10ad818730e6a3
+S rabbit easy 1 b2c93ae4e8de03da
+S rabbit easy 2 d8a226ea0b897838
+S rabbit easy 3 9f42a5f9f844a0a1
+S rabbit easy 4 e3d67c405c2a1341
+S rabbit easy 5 c40dfc8017639c51
+S rabbit normal 0 04f1372dfccbec25
+S rabbit normal 1 302e1c351833f309
+S rabbit normal 2 b3d3ea7f243f06e3
+S rabbit normal 3 85ebdc63a12f7e7b
+S rabbit normal 4 15e55865bb3970fb
+S rabbit normal 5 926317b066c1a7e6
+S rabbit hard 0 f780f4fb9fd72947
+S rabbit hard 1 359bdfc2ec250b4c
+S rabbit hard 2 16eff06b78c78c06
+S rabbit hard 3 7ae0154ae1d3c88f
+S rabbit hard 4 e45e5e7b70e381a2
+S rabbit hard 5 316afd95d13bb9f6
+A skeleton_horse 26e6d1a255c16097
+N skeleton_horse 1be109af2ef624c6
+S skeleton_horse easy 0 6d4af29206057fb8
+S skeleton_horse easy 1 2d0c541cd6f7ce52
+S skeleton_horse easy 2 1135af898fb1e14d
+S skeleton_horse easy 3 19d79b8225b3a30b
+S skeleton_horse easy 4 52270ed15b3ba0ba
+S skeleton_horse easy 5 d631cf66e8d595d4
+S skeleton_horse normal 0 a730201ee03e6f2f
+S skeleton_horse normal 1 a4aef689f419cef9
+S skeleton_horse normal 2 7ace1757a547b925
+S skeleton_horse normal 3 dbbf14b8a2cf99db
+S skeleton_horse normal 4 a3f2e4b119a55813
+S skeleton_horse normal 5 b6e130dbc59c8ff0
+S skeleton_horse hard 0 1b853f0f4a2782e8
+S skeleton_horse hard 1 c6c0c083fb81ffff
+S skeleton_horse hard 2 718e7f0231593304
+S skeleton_horse hard 3 f9a9af9e2c99aa32
+S skeleton_horse hard 4 8b7220bf7199514b
+S skeleton_horse hard 5 4ba03ca94e7db61e
+A sniffer 5049bb9879d7c752
+N sniffer f178f9d93f32d01f
+S sniffer easy 0 7c66bba68f825533
+S sniffer easy 1 10f0101e63b2cc79
+S sniffer easy 2 43821283efe03670
+S sniffer easy 3 9dec2ab2f1286b3c
+S sniffer easy 4 725b4e15d2b7bff9
+S sniffer easy 5 32fb943a2e423bb2
+S sniffer normal 0 13a18c2e2a9b73c4
+S sniffer normal 1 ff14e964b9381c87
+S sniffer normal 2 2a01dc0bc3f0bcf1
+S sniffer normal 3 47ea20fe779f4553
+S sniffer normal 4 00cb1b86f7abc558
+S sniffer normal 5 cd018d3e5551fa89
+S sniffer hard 0 7143b483906e2a84
+S sniffer hard 1 4a18a3c978b7337f
+S sniffer hard 2 d1e2fd17d15faf7f
+S sniffer hard 3 614f6e5b193a78fa
+S sniffer hard 4 e527897ee8a010fe
+S sniffer hard 5 848f89747f4ff9bb
+A snow_golem e4b0659c39cd8ed3
+N snow_golem 71887beac9c49c1c
+S snow_golem easy 0 54cac1e12876a6e5
+S snow_golem easy 1 bc9fae6d68a8ee34
+S snow_golem easy 2 84ab4715df48d20e
+S snow_golem easy 3 7f94d6b855618b98
+S snow_golem easy 4 5a28fc31a92522cb
+S snow_golem easy 5 6c403f3732f753e0
+S snow_golem normal 0 92a5a719dc6d5d53
+S snow_golem normal 1 ca367bfac2f13f53
+S snow_golem normal 2 e0a0dfc52d84651e
+S snow_golem normal 3 059ce3f81bb01e22
+S snow_golem normal 4 27c02bbb11d0e4e2
+S snow_golem normal 5 41b5e747986110f2
+S snow_golem hard 0 84495b7564a3bd9b
+S snow_golem hard 1 e51c8665d1b14a3f
+S snow_golem hard 2 d43869abf44cf493
+S snow_golem hard 3 24d7507da2744e16
+S snow_golem hard 4 21219a15ccea90c7
+S snow_golem hard 5 0d6b1979fb8a004b
+A tadpole 62a312d5ec46a8be
+N tadpole 15809295a3684a9c
+S tadpole easy 0 9fda67d941dc5c2a
+S tadpole easy 1 d8ef3243505a667d
+S tadpole easy 2 bfa47f518613cee2
+S tadpole easy 3 3a7f91bea868ca01
+S tadpole easy 4 7449263590d4be4f
+S tadpole easy 5 d6bdba9f7bcccfc5
+S tadpole normal 0 1c6281996d90a6cf
+S tadpole normal 1 2fb9e5eaf8336ea9
+S tadpole normal 2 7ca0d00dd7e53c77
+S tadpole normal 3 27263c0e1fe1b05a
+S tadpole normal 4 6767fe5b3fda3002
+S tadpole normal 5 833fad50e49915e4
+S tadpole hard 0 8aa6b4e7b65a5f8a
+S tadpole hard 1 6816b29a50360a97
+S tadpole hard 2 272a9146656ed7e9
+S tadpole hard 3 7d0451038f758523
+S tadpole hard 4 e185bcf8e7c628cb
+S tadpole hard 5 a3601a950760f681
+A trader_llama 4f2862f61e7a4537
+N trader_llama 903650cc5bbd922f
+S trader_llama easy 0 5b617d5453033306
+S trader_llama easy 1 83010e591060c1b0
+S trader_llama easy 2 75dd5ac16f26c851
+S trader_llama easy 3 a9e227b719280403
+S trader_llama easy 4 b155894deb11dcbd
+S trader_llama easy 5 0278534771e9dc53
+S trader_llama normal 0 2d659e5cb6072d26
+S trader_llama normal 1 ebfe8379eeca30a3
+S trader_llama normal 2 d86c16bb7c580d53
+S trader_llama normal 3 cf9e21658183294a
+S trader_llama normal 4 9e48306edcbbfff7
+S trader_llama normal 5 0aed898ba09d3bef
+S trader_llama hard 0 88608cf3b635b2c4
+S trader_llama hard 1 64c84f3b60622c81
+S trader_llama hard 2 201c201c3cdfbd76
+S trader_llama hard 3 17b97895ae02da93
+S trader_llama hard 4 b487df9f72698b73
+S trader_llama hard 5 ec1b0f75abb5a42f
+A turtle b5a3ffceef82a7fb
+N turtle 38de7527448c1bfb
+S turtle easy 0 4e9eb9299c7d4ea6
+S turtle easy 1 5ccd355aa2bc9d86
+S turtle easy 2 adde23b4f0dfc985
+S turtle easy 3 940aa138ae8b0e5e
+S turtle easy 4 182e09fddc11519e
+S turtle easy 5 d4589190c32251de
+S turtle normal 0 074faea5590e8dee
+S turtle normal 1 2cbd2d92868cd20b
+S turtle normal 2 597ed66e8e85c605
+S turtle normal 3 a26d87cc29a6a12e
+S turtle normal 4 c094e0fb52d286a9
+S turtle normal 5 356ffb6cce530a54
+S turtle hard 0 ca2cfd21aee0b4d5
+S turtle hard 1 c40cbcd26db66f06
+S turtle hard 2 d3382488328e9dc0
+S turtle hard 3 64a6e6de0f08c580
+S turtle hard 4 325f8fa2e2a102c7
+S turtle hard 5 b1b3366472ed4208
+A wolf 2e5d0c004f0d9aef
+N wolf 84e70a06f226c8d0
+S wolf easy 0 9272dbeeba03203d
+S wolf easy 1 bbe7ec90f3d0e0a6
+S wolf easy 2 cdd51bee1b5801e4
+S wolf easy 3 2f3a6994ff234efe
+S wolf easy 4 b914a416d2962710
+S wolf easy 5 65a1861aa30b8074
+S wolf normal 0 ddc8290c1d3d7959
+S wolf normal 1 0db638085429d6df
+S wolf normal 2 66722a1c91a274f9
+S wolf normal 3 367e31afaffca37a
+S wolf normal 4 01be8f575f12cf3c
+S wolf normal 5 9bed39ea1d890ee9
+S wolf hard 0 42126cbb8df83631
+S wolf hard 1 acce9104096c8d2f
+S wolf hard 2 6950d749180d17a1
+S wolf hard 3 1da12e02b77970ce
+S wolf hard 4 de49104dfbbd97f8
+S wolf hard 5 c8ca6690ec318c55
+A zombie_horse 8f5fa031d318cae2
+N zombie_horse 37b452ef5e4b8702
+S zombie_horse easy 0 8c09a8bfd11aedaa
+S zombie_horse easy 1 9b3cae0ead8ff867
+S zombie_horse easy 2 db22cdccc314f0d3
+S zombie_horse easy 3 2909df137d7c3bfb
+S zombie_horse easy 4 2412fd877eae9a6c
+S zombie_horse easy 5 f8c810870e99819d
+S zombie_horse normal 0 2984b015488ee27c
+S zombie_horse normal 1 1b98f5206833bf3e
+S zombie_horse normal 2 28aabc4087e2e33d
+S zombie_horse normal 3 2f4ba5dd0108031d
+S zombie_horse normal 4 4f97a86a76071e47
+S zombie_horse normal 5 87906584e05bcf4d
+S zombie_horse hard 0 ac16b48a6113d882
+S zombie_horse hard 1 c09ec43013c2dbea
+S zombie_horse hard 2 e164f6574cca9bd2
+S zombie_horse hard 3 9faf79ead31d350e
+S zombie_horse hard 4 948b6765800099bd
+S zombie_horse hard 5 0aa9cb2ee2512946
