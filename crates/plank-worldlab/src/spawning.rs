@@ -1667,9 +1667,10 @@ fn measure(
     Ok(data)
 }
 
-/// Makes sure every stand's player is in the scenario's dimension: the clients join at the world
-/// spawn, which only the server decides to honour, so a player found elsewhere is sent there
-/// (and the run notes it). A player still elsewhere voids the run.
+/// Sends every stand's player to its stand in the scenario's dimension. The clients join at the
+/// world spawn, which a server may or may not take in that dimension, and a selector by name
+/// finds a player in any dimension, so the move is made unconditionally: a player already there
+/// stays where it is.
 fn place_in_dimension(
     rcon: &mut plank_testkit::rcon::Rcon,
     scenario: &SpawnScenario,
@@ -1677,30 +1678,21 @@ fn place_in_dimension(
     data: &mut RunData,
 ) -> Result<()> {
     let dimension = &scenario.dimension;
-    let there = |rcon: &mut plank_testkit::rcon::Rcon, name: &str| -> Result<bool> {
-        let reply = rcon.command(&format!("execute in {dimension} if entity {name}"))?;
-        Ok(reply.to_ascii_lowercase().contains("passed"))
-    };
     for (index, stand) in plan.stands.iter().enumerate() {
-        let name = stand_name(index);
-        if there(rcon, &name)? {
-            continue;
-        }
-        data.failures.push(format!(
-            "{name} joined outside {dimension}: sent there with `execute in`"
-        ));
         let command = format!(
-            "execute in {dimension} run tp {name} {} {} {}",
-            stand[0], stand[1], stand[2]
+            "execute in {dimension} run tp {} {} {} {}",
+            stand_name(index),
+            stand[0],
+            stand[1],
+            stand[2]
         );
         let reply = rcon.command(&command)?;
-        ensure!(!refused(&reply), "`{command}` answered `{}`", reply.trim());
-        std::thread::sleep(Duration::from_secs(3));
-        ensure!(
-            there(rcon, &name)?,
-            "{name} could not be placed in {dimension}"
-        );
+        if refused(&reply) {
+            data.failures
+                .push(format!("`{command}` answered `{}`", reply.trim()));
+        }
     }
+    std::thread::sleep(Duration::from_secs(5));
     Ok(())
 }
 

@@ -26,9 +26,9 @@
 #
 # The fire rule is on (the default rules of the lab turn it off) so strikes may start fires.
 
-name    storm_probe
+name    stormlong
 runs    10
-seconds 40
+seconds 900
 snapshot 5
 time    6000
 weather thunder
@@ -67,4 +67,3 @@ count_floor   2
 damage_floor  4
 disp_floor    4
 travel_floor  15
-at      10 summon minecraft:lightning_bolt 30.5 -60 30.5
