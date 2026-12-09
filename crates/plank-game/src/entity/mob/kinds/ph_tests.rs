@@ -89,10 +89,9 @@ fn size_scales_the_box_and_the_damage_and_is_clamped() {
         let scale = 1.0_f32 + 0.15_f32 * want as f32;
         assert_eq!((b.width, b.height), (0.9 * scale, 0.5 * scale), "{size}");
         let slot = index(b.type_id, "ID_SIZE").unwrap();
-        assert_eq!(
-            b.data.get(slot),
-            Some(&crate::entity::data::DataValue::Int(want))
-        );
+        // Size 0 is the slot's default: left out, as vanilla never sends it.
+        let stored = (want != 0).then_some(crate::entity::data::DataValue::Int(want));
+        assert_eq!(b.data.get(slot), stored.as_ref());
         let attack = mob(&mut world, id)
             .living
             .attributes

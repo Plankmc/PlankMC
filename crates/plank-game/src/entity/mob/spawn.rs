@@ -246,7 +246,7 @@ pub fn sync_data(entity: &mut Entity) {
         }
     }
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
-        data.set(slot, DataValue::Boolean(mob.is_baby()));
+        data.set_typed(type_id, slot, DataValue::Boolean(mob.is_baby()));
     }
     if let Some(ageable) = mob.mob.ageable
         && let Some(slot) = index(type_id, "DATA_AGE_LOCKED")

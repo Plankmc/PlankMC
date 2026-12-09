@@ -288,13 +288,17 @@ pub(crate) fn finalize(
 /// `DATA_VILLAGER_DATA_FINALIZED`.
 pub fn sync_data(type_id: i32, data: &ZombieVillagerData, synched: &mut SynchedData) {
     if let Some(slot) = index(type_id, "DATA_CONVERTING_ID") {
-        synched.set(slot, DataValue::Boolean(data.converting()));
+        synched.set_typed(type_id, slot, DataValue::Boolean(data.converting()));
     }
     if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA") {
-        synched.set(slot, DataValue::Encoded(data.villager.encode()));
+        if data.villager == VillagerData::default() {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, DataValue::Encoded(data.villager.encode()));
+        }
     }
     if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA_FINALIZED") {
-        synched.set(slot, DataValue::Boolean(data.finalized));
+        synched.set_typed(type_id, slot, DataValue::Boolean(data.finalized));
     }
 }
 

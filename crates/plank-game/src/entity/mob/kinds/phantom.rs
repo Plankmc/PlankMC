@@ -273,7 +273,7 @@ pub(crate) fn finalize(
 /// The synched values the record decides: the size.
 pub fn sync_data(type_id: i32, data: &PhantomData, synched: &mut SynchedData) {
     if let Some(slot) = index(type_id, "ID_SIZE") {
-        synched.set(slot, DataValue::Int(data.size));
+        synched.set_typed(type_id, slot, DataValue::Int(data.size));
     }
 }
 

@@ -86,14 +86,10 @@ fn cell(i: usize, z: f64) -> [f64; 3] {
     ]
 }
 
-/// The default-valued synched data Plank sends with a spawn where Paper sends nothing (the
-/// zombie villager's data and flags, the piglin's immunity flag, the phantom's size): dropped
-/// from both sides, listed as known differences.
-fn without_defaults(l: &str) -> String {
+/// The line without the zombie villager's data, whose profession each server draws from its
+/// own random.
+fn without_villager_data(l: &str) -> String {
     let mut out = l.to_owned();
-    for part in [", 19=false", ", 21=false", ", 17=false", ", 16=0"] {
-        out = out.replace(part, "");
-    }
     // The zombie villager's data: a profession drawn from its own random.
     if let Some(i) = out.find(", 20=VillagerData {")
         && let Some(j) = out[i..].find(" }")
@@ -169,7 +165,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        pinned(l).map(|l| without_defaults(&l))
+        pinned(l).map(|l| without_villager_data(&l))
     });
 
     lab.cmd("kill @e[tag=m]").await?;
