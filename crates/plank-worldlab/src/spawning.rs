@@ -12,8 +12,10 @@
 //!
 //! # The world
 //!
-//! 1. A fresh Paper on the scenario's seed answers `locate biome <biome>`: its answer is the
-//!    centre of the pregenerated square (`radius` chunks around it, structures off).
+//! 1. A fresh Paper on the scenario's seed answers `locate biome <biome>` (once per biome, in
+//!    the scenario's dimension): its answer is the centre of the pregenerated square (`radius`
+//!    chunks around it, structures off). With several biomes the square holds every located
+//!    block and `radius` chunks around each, and stand `k` goes to the block of biome `k`.
 //! 2. The terrain is read, the first stand is the nearest dry land column to the located point
 //!    (preferring one of the wanted biome), the other stands follow along +x every `spacing`
 //!    blocks, each on the nearest dry land.
@@ -43,14 +45,16 @@
 //! kinds on Plank (the "Kinds without a species" known difference). What spawning controls,
 //! how full each cap is, where a category's mobs appear and how long they stay, is the same
 //! either way; which kinds fill a category is only reported (`report.*` notes: the
-//! comparison prints them, never judges them). Entities farther than [`RANGE`] blocks from
+//! comparison prints them, never judges them), except that the count of every simulated
+//! kind is judged on its own (`census.kind.*`). Entities farther than [`RANGE`] blocks from
 //! every stand are ignored (stale chunks nobody ticks).
 //!
 //! * `natural` (`plains_night`, `forest_day`, `slime_chunks`): per category `C` (monster,
 //!   creature, ambient, `water_creature`, `water_ambient`, `underground_water_creature`,
 //!   axolotls): `census.cat.C.mean` and `.end` (the category's mobs of every kind, mean over
 //!   the snapshots and at the end: the cap's occupancy); reported: `report.cat_simulated.C.mean`
-//!   and `.end` (its simulated kinds) and per kind `K` `report.kind.K.mean` and `.end`. Caps:
+//!   and `.end` (its simulated kinds); per kind `K`: `census.kind.K.mean` and `.end` (judged)
+//!   for a simulated kind, `report.kind.K.*` (reported only) for the others. Caps:
 //!   `cap.C.over_limit` (snapshot x player pairs whose count within 128 blocks exceeds the
 //!   category's cap plus [`CAP_SLACK`]: a pack may
 //!   overshoot) and `report.cap.C.max_near_player`. Where mobs appear: the distribution
@@ -91,7 +95,8 @@
 //! | `name` | free text | optional |
 //! | `mode` | `natural`, `despawn`, `spawner` | required |
 //! | `seed` | integer | required |
-//! | `biome` | `minecraft:<biome>` | required (`locate biome`) |
+//! | `biome` | `minecraft:<biome>` | required (`locate biome`); repeated: stand `k` is located in the `k`th biome |
+//! | `dimension` | `overworld`, `the_nether` | where the stands stand (`natural` only), default overworld |
 //! | `radius` | chunks, 4..=64 | pregenerated square, default 16 |
 //! | `view_distance`, `simulation_distance` | 3..=32 | both servers, default 10 and 8 |
 //! | `memory` | `2G` | Paper's heap, default 2G |
@@ -161,7 +166,7 @@ pub const CAP_SLACK: usize = 4;
 /// A distribution with fewer values than this on a side is not judged.
 pub const MIN_SAMPLES: usize = 5;
 /// The kinds Plank simulates (compared); every other kind is reported.
-pub const SIMULATED: [&str; 21] = [
+pub const SIMULATED: [&str; 33] = [
     "zombie",
     "husk",
     "skeleton",
@@ -183,6 +188,18 @@ pub const SIMULATED: [&str; 21] = [
     "pufferfish",
     "tropical_fish",
     "bat",
+    "bogged",
+    "drowned",
+    "zombie_villager",
+    "stray",
+    "parched",
+    "zombified_piglin",
+    "piglin",
+    "hoglin",
+    "ghast",
+    "magma_cube",
+    "strider",
+    "wither_skeleton",
 ];
 
 /// The scenarios shipped with the crate (`crates/plank-worldlab/scenarios/spawning/`).
@@ -359,8 +376,13 @@ pub struct SpawnScenario {
     pub mode: Mode,
     /// World seed.
     pub seed: i64,
-    /// The biome the stands are located in.
+    /// The biome the stands are located in (the first stand's, if there are `more_biomes`).
     pub biome: String,
+    /// Further biomes: stand `k` is located in the `k`th biome (the first is `biome`), and
+    /// every stand but the first goes to its own nearest block of its biome.
+    pub more_biomes: Vec<String>,
+    /// The dimension the run takes place in (`minecraft:overworld` or `minecraft:the_nether`).
+    pub dimension: String,
     /// Pregenerated square, chunks around the located point.
     pub radius: u32,
     /// `view-distance`.
@@ -447,6 +469,8 @@ impl SpawnScenario {
             mode: Mode::Natural,
             seed: 0,
             biome: String::new(),
+            more_biomes: Vec::new(),
+            dimension: crate::settings::OVERWORLD.to_owned(),
             radius: 16,
             view_distance: 10,
             simulation_distance: 8,
@@ -507,7 +531,19 @@ impl SpawnScenario {
                         rest.starts_with("minecraft:"),
                         "line {line}: the biome is `minecraft:<name>`"
                     );
-                    once(&mut biome, rest.to_owned(), key, line)?;
+                    if biome.is_some() {
+                        s.more_biomes.push(rest.to_owned());
+                    } else {
+                        biome = Some(rest.to_owned());
+                    }
+                }
+                "dimension" => {
+                    let Some(dimension) = crate::settings::parse_dimension(rest).filter(|d| {
+                        [crate::settings::OVERWORLD, crate::settings::NETHER].contains(d)
+                    }) else {
+                        bail!("line {line}: `dimension` is overworld or the_nether");
+                    };
+                    dimension.clone_into(&mut s.dimension);
                 }
                 "radius" => s.radius = count(rest, key, line, 4..=64)?,
                 "view_distance" => s.view_distance = count(rest, key, line, 3..=32)? as u8,
@@ -632,9 +668,19 @@ impl SpawnScenario {
             }
         }
         s.mode = mode.context("no `mode` line")?;
+        ensure!(
+            s.dimension == crate::settings::OVERWORLD || s.mode == Mode::Natural,
+            "only a `natural` scenario can run in the nether"
+        );
         s.seed = seed.context("no `seed` line")?;
         s.biome = biome.context("no `biome` line")?;
         s.seconds = seconds.context("no `seconds` line")?;
+        ensure!(
+            s.more_biomes.len() < s.players as usize,
+            "{} biomes for {} players: there is a `biome` line more than stands",
+            s.more_biomes.len() + 1,
+            s.players
+        );
         s.name = name.unwrap_or_else(|| default_name.to_owned());
         s.weather = weather.unwrap_or_default();
         s.time = time.unwrap_or(crate::ticks::DEFAULT_TIME);
@@ -685,9 +731,22 @@ impl SpawnScenario {
         b.simulation_distance = self.simulation_distance;
         b.memory.clone_from(&self.memory);
         b.radius = self.radius;
+        b.nether = self.dimension == crate::settings::NETHER;
         // `max-players` is the bot count plus five.
         b.grid = 3;
         b
+    }
+
+    /// Every biome of the scenario: the first, then the `more_biomes`.
+    fn biomes(&self) -> Vec<&str> {
+        std::iter::once(self.biome.as_str())
+            .chain(self.more_biomes.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// The entity region folder of the scenario's dimension, inside the world folder.
+    fn entities_folder(&self) -> String {
+        entities_folder(&self.dimension)
     }
 
     /// The commands due after the snapshot at `t` game seconds, given those already run (the
@@ -717,6 +776,18 @@ impl SpawnScenario {
 // The world
 // =============================================================================================
 
+/// The entity region folder of a dimension, inside the world folder.
+fn entities_folder(dimension: &str) -> String {
+    let (namespace, path) = dimension
+        .split_once(':')
+        .unwrap_or(("minecraft", dimension));
+    format!("dimensions/{namespace}/{path}/entities")
+}
+
+fn overworld() -> String {
+    crate::settings::OVERWORLD.to_owned()
+}
+
 /// What a run needs besides the world folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnPlan {
@@ -734,6 +805,9 @@ pub struct SpawnPlan {
     pub room: Option<[i32; 6]>,
     /// Share of the columns within 48 blocks of the first stand that are of the wanted biome.
     pub biome_share: f64,
+    /// The dimension of the run.
+    #[serde(default = "overworld")]
+    pub dimension: String,
 }
 
 impl SpawnPlan {
@@ -768,8 +842,9 @@ pub fn parse_located(reply: &str) -> Option<[i32; 2]> {
     Some([parts[0].parse().ok()?, parts[2].parse().ok()?])
 }
 
-/// Asks a fresh Paper on the seed where the nearest `biome` is.
-fn locate(scenario: &SpawnScenario, out: &Path) -> Result<[i32; 2]> {
+/// Asks a fresh Paper on the seed where the nearest block of each of the scenario's biomes is
+/// (from the origin), in the order of [`SpawnScenario::biomes`].
+fn locate(scenario: &SpawnScenario, out: &Path) -> Result<Vec<[i32; 2]>> {
     let bench = scenario.bench();
     let props = paper_props(&bench, 2);
     let scratch = out.join("locate");
@@ -777,25 +852,68 @@ fn locate(scenario: &SpawnScenario, out: &Path) -> Result<[i32; 2]> {
         ThrowawayPaper::start_with(&scratch.join("new"), &props, &ThrowawayExtras::default())?;
     let mut rcon = paper.rcon_target().wait_ready(START_TIMEOUT)?;
     rcon.set_timeout(Duration::from_secs(300))?;
-    let command = format!("locate biome {}", scenario.biome);
-    let reply = rcon.command(&command)?;
-    println!("[spawning] `{command}`: {}", reply.trim());
-    parse_located(&reply).with_context(|| format!("`{command}` answered `{}`", reply.trim()))
+    let mut found = Vec::new();
+    for biome in scenario.biomes() {
+        let command = locate_command(&scenario.dimension, biome);
+        let reply = rcon.command(&command)?;
+        println!("[spawning] `{command}`: {}", reply.trim());
+        found.push(
+            parse_located(&reply)
+                .with_context(|| format!("`{command}` answered `{}`", reply.trim()))?,
+        );
+    }
+    Ok(found)
+}
+
+/// The `locate` command for a biome in a dimension (run from the origin).
+fn locate_command(dimension: &str, biome: &str) -> String {
+    if dimension == crate::settings::OVERWORLD {
+        format!("locate biome {biome}")
+    } else {
+        format!("execute in {dimension} positioned 0 64 0 run locate biome {biome}")
+    }
+}
+
+/// Whether a block is a floor a nether mob may stand on.
+fn nether_floor(block: &str) -> bool {
+    [
+        "netherrack",
+        "nylium",
+        "soul_sand",
+        "soul_soil",
+        "basalt",
+        "blackstone",
+    ]
+    .iter()
+    .any(|name| block.contains(name))
+}
+
+/// The feet y of a stand in the nether at a column: the highest floor under three blocks of
+/// air, below the roof.
+fn nether_land(terrain: &Terrain<'_>, x: i32, z: i32) -> Option<i32> {
+    let air = |y: i32| terrain.block(x, y, z).is_some_and(|b| b.ends_with("air"));
+    (33..=110).rev().find(|&y| {
+        terrain.block(x, y - 1, z).is_some_and(nether_floor) && air(y) && air(y + 1) && air(y + 2)
+    })
 }
 
 /// The nearest dry land column to `(x, z)` within 64 blocks, preferring the wanted biome.
 fn find_land(
     terrain: &Terrain<'_>,
     biome: &str,
-    x: i32,
-    z: i32,
+    (x, z): (i32, i32),
     taken: &[[f64; 3]],
+    nether: bool,
 ) -> Option<(i32, i32, i32, bool)> {
     let mut best: Option<(i32, (i32, i32, i32, bool))> = None;
     for dz in -64..=64 {
         for dx in -64..=64 {
             let (cx, cz) = (x + dx, z + dz);
-            let Some(y) = terrain.land(cx, cz) else {
+            let Some(y) = (if nether {
+                nether_land(terrain, cx, cz)
+            } else {
+                terrain.land(cx, cz)
+            }) else {
                 continue;
             };
             if taken
@@ -820,16 +938,27 @@ fn find_land(
 fn plan_world(
     scenario: &SpawnScenario,
     world: &NormalizedWorld,
-    located: [i32; 2],
+    located: &[[i32; 2]],
 ) -> Result<(SpawnPlan, Vec<String>, Vec<ChunkCoord>)> {
     let terrain = Terrain { world };
     let mut stands: Vec<[f64; 3]> = Vec::new();
     let mut in_biome = true;
-    for k in 0..scenario.players {
-        let wanted_x = located[0] + i32::try_from(k)? * scenario.spacing;
-        let (x, y, z, here) =
-            find_land(&terrain, &scenario.biome, wanted_x, located[1], &stands)
-                .with_context(|| format!("no dry land near block ({wanted_x}, {})", located[1]))?;
+    let biomes = scenario.biomes();
+    let nether = scenario.dimension == crate::settings::NETHER;
+    for k in 0..scenario.players as usize {
+        // One located block per biome: each stand goes to its own. Otherwise the stands follow
+        // along +x from the located block.
+        let (wanted_x, wanted_z) = if located.len() > 1 {
+            (located[k][0], located[k][1])
+        } else {
+            (
+                located[0][0] + i32::try_from(k)? * scenario.spacing,
+                located[0][1],
+            )
+        };
+        let biome = biomes.get(k).copied().unwrap_or(&scenario.biome);
+        let (x, y, z, here) = find_land(&terrain, biome, (wanted_x, wanted_z), &stands, nether)
+            .with_context(|| format!("no standable ground near block ({wanted_x}, {wanted_z})"))?;
         in_biome &= here;
         stands.push([f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]);
     }
@@ -933,7 +1062,8 @@ fn plan_world(
     let plan = SpawnPlan {
         scenario: scenario.name.clone(),
         seed: scenario.seed,
-        located,
+        dimension: scenario.dimension.clone(),
+        located: located[0],
         spawn: [fx, first[1] as i32, fz],
         stands,
         room,
@@ -944,6 +1074,31 @@ fn plan_world(
         },
     };
     Ok((plan, commands, chunks.into_iter().collect()))
+}
+
+/// The most chunks of radius a pregenerated square may have.
+const MAX_SQUARE_RADIUS: u32 = 80;
+
+/// The centre block and the radius (chunks) of the square that holds every located point and
+/// `margin` chunks around each.
+fn pregen_square(located: &[[i32; 2]], margin: u32) -> Result<(ChunkCoord, u32)> {
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for point in located {
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(point[axis]);
+            hi[axis] = hi[axis].max(point[axis]);
+        }
+    }
+    let center = ChunkCoord::of_block(i32::midpoint(lo[0], hi[0]), i32::midpoint(lo[1], hi[1]));
+    let half = (hi[0] - lo[0]).max(hi[1] - lo[1]) / 2;
+    let radius = u32::try_from(half / 16 + 1)? + margin;
+    ensure!(
+        radius <= MAX_SQUARE_RADIUS,
+        "the located biomes are {} blocks apart: the square needs a radius of {radius} chunks \
+         (at most {MAX_SQUARE_RADIUS}); try another seed",
+        (hi[0] - lo[0]).max(hi[1] - lo[1])
+    );
+    Ok((center, if located.len() > 1 { radius } else { margin }))
 }
 
 /// Builds the world into `<out>/world` (see the module documentation) and returns its plan.
@@ -965,17 +1120,18 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
     );
     let located = locate(scenario, &out)?;
     let _ = std::fs::remove_dir_all(out.join("locate"));
+    let (center, radius) = pregen_square(&located, scenario.radius)?;
     let spec = crate::settings::WorldSpec {
         level_type: LevelType::Normal,
         seed: scenario.seed,
         generator_settings: None,
         structures: false,
-        center: ChunkCoord::of_block(located[0], located[1]),
-        radius: scenario.radius,
+        center,
+        radius,
     };
     crate::paper::paper_gen(&PaperGenOptions {
         world: spec,
-        dimension: crate::settings::OVERWORLD.to_owned(),
+        dimension: scenario.dimension.clone(),
         paper: PaperOptions {
             memory: scenario.memory.clone(),
             ..PaperOptions::default()
@@ -984,8 +1140,8 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
         out: gen_dir.clone(),
     })?;
     let gen_world = gen_dir.join("world");
-    let world = crate::disk::read_world(&gen_world, crate::settings::OVERWORLD, None, "paper")?;
-    let (plan, commands, chunks) = plan_world(scenario, &world, located)?;
+    let world = crate::disk::read_world(&gen_world, &scenario.dimension, None, "paper")?;
+    let (plan, commands, chunks) = plan_world(scenario, &world, &located)?;
     println!(
         "[spawning] plan: {} stand(s) {:?}, spawn {:?}, room {:?}, biome share {:.2}",
         plan.stands.len(),
@@ -995,10 +1151,12 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
         plan.biome_share
     );
     // Paper's generation placed animals: start without them.
-    let generated = gen_world.join(ENTITIES);
-    if generated.exists() {
-        std::fs::remove_dir_all(&generated)
-            .with_context(|| format!("removing {}", generated.display()))?;
+    for folder in [ENTITIES.to_owned(), scenario.entities_folder()] {
+        let generated = gen_world.join(folder);
+        if generated.exists() {
+            std::fs::remove_dir_all(&generated)
+                .with_context(|| format!("removing {}", generated.display()))?;
+        }
     }
     let props = paper_props(&scenario.bench(), 2);
     let paper = ThrowawayPaper::start_with(&gen_world, &props, &ThrowawayExtras::default())?;
@@ -1009,9 +1167,11 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
         "gamerule spawn_mobs false".to_owned(),
         "gamerule spawn_monsters false".to_owned(),
         "gamerule respawn_radius 0".to_owned(),
+        // The clients join at the world spawn, so it is where the first stand is, in the
+        // dimension of the run.
         format!(
-            "setworldspawn {} {} {}",
-            plan.spawn[0], plan.spawn[1], plan.spawn[2]
+            "execute in {} run setworldspawn {} {} {}",
+            scenario.dimension, plan.spawn[0], plan.spawn[1], plan.spawn[2]
         ),
     ];
     setup.extend(scenario.settings_commands());
@@ -1464,7 +1624,7 @@ fn measure(
         }
         g = g.max(game_time(rcon)?);
         let t = (g - g0) as f64 / 20.0;
-        let entities = running.entities(run_dir)?;
+        let entities = running.entities_in(run_dir, &scenario.entities_folder())?;
         data.snaps.push(Snap {
             t,
             ents: read_entities(&entities)?,
@@ -1725,7 +1885,12 @@ fn natural(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData, m: &mut R
     }
     for kind in kinds {
         let is = |e: &Ent| e.id == kind;
-        let name = format!("report.kind.{kind}");
+        // Every simulated kind is judged (`census.kind`); the others are only reported.
+        let name = if is_simulated(kind) {
+            format!("census.kind.{kind}")
+        } else {
+            format!("report.kind.{kind}")
+        };
         m.scalars.insert(format!("{name}.mean"), mean(&series(&is)));
         m.scalars.insert(
             format!("{name}.end"),
@@ -1895,6 +2060,91 @@ count_floor 5
 ";
 
     #[test]
+    fn nether_and_several_biomes_parse() {
+        let text = NATURAL
+            .replace("players 2", "players 3")
+            .replace("time 18000", "dimension the_nether")
+            + "biome minecraft:crimson_forest\nbiome minecraft:soul_sand_valley\n";
+        let s = SpawnScenario::parse(&text, "x").unwrap();
+        assert_eq!(s.dimension, crate::settings::NETHER);
+        assert_eq!(
+            s.biomes(),
+            [
+                "minecraft:plains",
+                "minecraft:crimson_forest",
+                "minecraft:soul_sand_valley"
+            ]
+        );
+        assert_eq!(
+            s.entities_folder(),
+            "dimensions/minecraft/the_nether/entities"
+        );
+        assert!(s.bench().nether);
+        // More biomes than players, a spawner in the nether and an unknown dimension.
+        let error = |text: &str| format!("{:#}", SpawnScenario::parse(text, "x").unwrap_err());
+        assert!(
+            error(&format!(
+                "{NATURAL}biome minecraft:swamp\nbiome minecraft:desert\n"
+            ))
+            .contains("biomes for")
+        );
+        assert!(
+            error(
+                &format!("{NATURAL}dimension the_nether\n").replace("mode natural", "mode spawner")
+            )
+            .contains("natural")
+        );
+        assert!(error(&format!("{NATURAL}dimension the_end\n")).contains("dimension"));
+        let overworld = SpawnScenario::parse(NATURAL, "x").unwrap();
+        assert_eq!(overworld.dimension, crate::settings::OVERWORLD);
+        assert!(!overworld.bench().nether);
+    }
+
+    #[test]
+    fn locating_and_squaring_several_biomes() {
+        assert_eq!(
+            locate_command(crate::settings::OVERWORLD, "minecraft:swamp"),
+            "locate biome minecraft:swamp"
+        );
+        assert!(
+            locate_command(crate::settings::NETHER, "minecraft:crimson_forest")
+                .starts_with("execute in minecraft:the_nether positioned 0 64 0 run locate biome")
+        );
+        // One point: the centre is it, the radius the margin.
+        let (center, radius) = pregen_square(&[[100, -40]], 20).unwrap();
+        assert_eq!((center, radius), (ChunkCoord::of_block(100, -40), 20));
+        // Three points: the box of 640 x 320 blocks has a half extent of 320 blocks.
+        let (center, radius) = pregen_square(&[[0, 0], [640, 100], [200, 320]], 16).unwrap();
+        assert_eq!(center, ChunkCoord::of_block(320, 160));
+        assert_eq!(radius, 20 + 1 + 16);
+        assert!(pregen_square(&[[0, 0], [4000, 0]], 16).is_err());
+    }
+
+    #[test]
+    fn nether_floors_and_kinds() {
+        for floor in [
+            "minecraft:netherrack",
+            "minecraft:crimson_nylium",
+            "minecraft:soul_sand",
+            "minecraft:basalt",
+        ] {
+            assert!(nether_floor(floor), "{floor}");
+        }
+        assert!(!nether_floor("minecraft:lava") && !nether_floor("minecraft:bedrock"));
+        for kind in [
+            "zombified_piglin",
+            "piglin",
+            "hoglin",
+            "ghast",
+            "magma_cube",
+            "strider",
+        ] {
+            assert!(is_simulated(kind), "{kind}");
+        }
+        assert_eq!(entities_folder("minecraft:overworld"), ENTITIES);
+    }
+
+    #[test]
     fn parses_and_defaults() {
         let s = SpawnScenario::parse(NATURAL, "x").unwrap();
         assert_eq!(
@@ -1953,9 +2203,11 @@ count_floor 5
             [
                 "despawn",
                 "forest_day",
+                "nether",
                 "plains_night",
                 "slime_chunks",
-                "spawner"
+                "spawner",
+                "swamp_night"
             ]
         );
     }
@@ -2024,6 +2276,7 @@ count_floor 5
             stands: vec![[0.5, 64.0, 0.5]],
             room: Some([10, 64, -4, 18, 66, 4]),
             biome_share: 1.0,
+            dimension: overworld(),
         }
     }
 
@@ -2056,13 +2309,13 @@ count_floor 5
         };
         let m = derive(&s, &plan(), &data);
         // The pillager (not simulated) counts toward the monster census, not the simulated
-        // share; per kind everything is reported.
+        // share; a simulated kind's count is judged, the pillager's is reported.
         assert!((m.scalars["census.cat.monster.mean"] - 2.5).abs() < 1e-9);
         assert_eq!(m.scalars["census.cat.monster.end"], 1.0);
         assert!((m.scalars["report.cat_simulated.monster.mean"] - 2.0).abs() < 1e-9);
-        assert!((m.scalars["report.kind.zombie.mean"] - 1.5).abs() < 1e-9);
+        assert!((m.scalars["census.kind.zombie.mean"] - 1.5).abs() < 1e-9);
         assert!((m.scalars["report.kind.pillager.mean"] - 0.5).abs() < 1e-9);
-        assert_eq!(m.scalars["report.kind.cow.end"], 1.0);
+        assert_eq!(m.scalars["census.kind.cow.end"], 1.0);
         assert_eq!(m.scalars["cap.monster.over_limit"], 0.0);
         // Where the category appears and how long its mobs stay count every kind too.
         assert_eq!(m.scalars["census.vanished.monster"], 3.0);

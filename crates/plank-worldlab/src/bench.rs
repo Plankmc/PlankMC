@@ -147,6 +147,9 @@ pub struct BenchScenario {
     /// Commands applied on the frozen world before summoning and again at the start of every
     /// run (game rules, time, weather, difficulty).
     pub settings: Vec<String>,
+    /// Both servers load the nether (`allow-nether`): a spawning scenario that runs there.
+    #[serde(default)]
+    pub nether: bool,
 }
 
 impl BenchScenario {
@@ -186,6 +189,7 @@ impl BenchScenario {
             windows: 36,
             max_window: 300,
             settings: Vec::new(),
+            nether: false,
         };
         let mut seed = None;
         for (number, raw) in text.lines().enumerate() {
@@ -865,6 +869,9 @@ pub(crate) fn paper_props(scenario: &BenchScenario, view_distance: u8) -> PaperP
     let mut props = PaperProps::normal(view_distance).with_env("MEMORY", &scenario.memory);
     props.seed = scenario.seed;
     props.simulation_distance = scenario.simulation_distance.min(view_distance);
+    if scenario.nether {
+        props = props.with_dimensions();
+    }
     for (key, value) in shared_properties(scenario) {
         props = props.with(key, &value);
     }
@@ -1101,16 +1108,22 @@ impl Running {
         }
     }
 
-    /// The entity region folder after `save-all flush` (Paper's is copied out to `scratch`).
+    /// The overworld's entity region folder after `save-all flush` (Paper's is copied out to
+    /// `scratch`).
     pub(crate) fn entities(&self, scratch: &Path) -> Result<PathBuf> {
+        self.entities_in(scratch, ENTITIES)
+    }
+
+    /// The entity region folder `relative` to the world folder after `save-all flush`.
+    pub(crate) fn entities_in(&self, scratch: &Path, relative: &str) -> Result<PathBuf> {
         match self {
-            Self::Plank { dir, .. } => Ok(dir.join("world").join(ENTITIES)),
+            Self::Plank { dir, .. } => Ok(dir.join("world").join(relative)),
             Self::Paper(paper) => {
                 let dest = scratch.join("paper-entities");
                 if dest.exists() {
                     std::fs::remove_dir_all(&dest)?;
                 }
-                paper.copy_out(&format!("/data/world/{ENTITIES}"), &dest)?;
+                paper.copy_out(&format!("/data/world/{relative}"), &dest)?;
                 Ok(dest)
             }
         }
@@ -1200,10 +1213,11 @@ pub(crate) fn start(
                  server-port={game_port}\nenable-rcon=true\nrcon.port={rcon_port}\n\
                  rcon.password={THROWAWAY_RCON_PASSWORD}\nlevel-name=world\n\
                  level-type=minecraft\\:normal\nlevel-seed={}\nview-distance={}\n\
-                 simulation-distance={}\nallow-nether=false\ngamemode=survival\n",
+                 simulation-distance={}\nallow-nether={}\ngamemode=survival\n",
                 scenario.seed,
                 scenario.view_distance,
-                scenario.simulation_distance.min(scenario.view_distance)
+                scenario.simulation_distance.min(scenario.view_distance),
+                scenario.nether
             );
             for (key, value) in shared_properties(scenario) {
                 let _ = writeln!(props, "{key}={value}");
