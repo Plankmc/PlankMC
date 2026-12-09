@@ -64,6 +64,9 @@ const EQUIPMENT: &str = "equipment";
 /// The recipe book (`ServerRecipeBook` compound).
 const RECIPE_BOOK: &str = "recipeBook";
 
+/// A riding player's saved vehicle stack (written only while riding).
+const ROOT_VEHICLE: &str = "RootVehicle";
+
 /// Loads, gates and extracts a player's data (R60, R61); `now` names corruption backups.
 ///
 /// 1. For each suffix, `.dat` then `.dat_old`, the candidate is `<uuid><suffix>`; in online
@@ -609,6 +612,81 @@ fn doubles(values: [f64; 3]) -> Tag {
 fn uuid_ints(uuid: Uuid) -> Vec<i32> {
     let (words, _) = uuid.as_bytes().as_chunks::<4>();
     words.iter().map(|&word| i32::from_be_bytes(word)).collect()
+}
+
+/// A UUID from vanilla's `UUIDUtil.CODEC` NBT form ([`uuid_ints`]'s inverse). Any count other
+/// than four is `None`.
+fn uuid_from_ints(words: &[i32]) -> Option<Uuid> {
+    let words: [i32; 4] = words.try_into().ok()?;
+    let mut bytes = [0u8; 16];
+    for (chunk, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *chunk = word.to_be_bytes();
+    }
+    Some(Uuid::from_bytes(bytes))
+}
+
+/// A riding player's saved vehicle stack (SK-R): the entity the player directly rides and
+/// the whole root vehicle with its non-player passengers.
+///
+/// Vanilla writes it on logout or autosave only while the player rides a vehicle whose root
+/// carries exactly one player: `Attach` is the directly ridden entity's UUID
+/// (`UUIDUtil.CODEC`: four big-endian ints) and `Entity` is the root vehicle's full NBT, with
+/// its other passengers nested under `Passengers`. Players are never serialized there.
+///
+/// `Entity` stays opaque: the entity codec owns its meaning. This type only separates the
+/// two keys, so a later slice can find the attachment point without decoding the stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RootVehicle {
+    /// `Attach`: the UUID of the entity the player directly rides.
+    attach: Uuid,
+    /// `Entity`: the root vehicle and its non-player passengers, as stored.
+    entity: Compound,
+}
+
+impl RootVehicle {
+    /// Reads the `RootVehicle` compound of a player document; `None` when the key is absent
+    /// or malformed. Nothing is removed or created.
+    pub fn from_document(document: &Compound) -> Option<Self> {
+        Self::decode(document.compound(ROOT_VEHICLE)?)
+    }
+
+    /// Reads a `RootVehicle` compound: `Attach` must be vanilla's UUID form (an int array of
+    /// four, most significant word first) and `Entity` a compound. Anything else is `None`,
+    /// never a panic.
+    pub fn decode(raw: &Compound) -> Option<Self> {
+        let attach = match raw.get("Attach")? {
+            Tag::IntArray(words) => uuid_from_ints(words)?,
+            _ => return None,
+        };
+        let entity = raw.compound("Entity")?.clone();
+        Some(Self { attach, entity })
+    }
+
+    /// `Attach`: the UUID of the entity the player directly rides.
+    pub fn attach(&self) -> Uuid {
+        self.attach
+    }
+
+    /// `Entity`: the full root vehicle NBT, with its non-player passengers.
+    pub fn entity(&self) -> &Compound {
+        &self.entity
+    }
+
+    /// Encodes the stack as a `RootVehicle` compound: `Attach` as an int array and `Entity`
+    /// as stored (nested passengers included).
+    pub fn encode(&self) -> Compound {
+        Compound::new()
+            .with("Attach", Tag::IntArray(uuid_ints(self.attach)))
+            .with("Entity", Tag::Compound(self.entity.clone()))
+    }
+
+    /// Writes the stack under `RootVehicle`, keeping any other key of that compound. Only
+    /// call it with an existing stack: a missing one is never created.
+    pub fn store(&self, document: &mut Compound) {
+        let root = document.compound_entry(ROOT_VEHICLE);
+        root.insert("Attach", Tag::IntArray(uuid_ints(self.attach)));
+        root.insert("Entity", Tag::Compound(self.entity.clone()));
+    }
 }
 
 #[cfg(test)]
@@ -1168,5 +1246,121 @@ mod tests {
             let doc = merge_player(&save, Uuid::from_u128(1), 2_000);
             assert_eq!(doc.string("Dimension"), Some(name), "{level:?}");
         }
+    }
+
+    /// A root vehicle with a nested non-player stack: a boat carrying a horse that
+    /// carries a chest minecart. `Attach` names the directly ridden horse.
+    fn nested_root_vehicle() -> (Uuid, Compound) {
+        let horse = Uuid::from_u128(0x0000_0001_0000_0002_0000_0003_0000_0004);
+        let entity = Compound::new()
+            .with("id", "minecraft:oak_boat")
+            .with("UUID", Tag::IntArray(vec![9, 10, 11, 12]))
+            .with("Pos", doubles([1.5, 64.0, -2.5]))
+            .with(
+                "Passengers",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("id", "minecraft:horse")
+                        .with("UUID", uuid_ints(horse))
+                        .with(
+                            "Passengers",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("id", "minecraft:chest_minecart")
+                                    .with("Items", Tag::List(Vec::new())),
+                            )]),
+                        ),
+                )]),
+            );
+        (horse, entity)
+    }
+
+    #[test]
+    fn root_vehicle_round_trips_attach_and_nested_passengers() {
+        let (attach, entity) = nested_root_vehicle();
+        let raw = Compound::new()
+            .with("Attach", Tag::IntArray(uuid_ints(attach)))
+            .with("Entity", entity.clone());
+        let vehicle = RootVehicle::decode(&raw).unwrap();
+        assert_eq!(vehicle.attach(), attach);
+        assert_eq!(vehicle.entity(), &entity);
+        assert_eq!(vehicle.encode(), raw);
+
+        let document = Compound::new().with(ROOT_VEHICLE, raw);
+        assert_eq!(RootVehicle::from_document(&document), Some(vehicle.clone()));
+        // The nested passengers are still there, not just the root.
+        let passengers = vehicle.entity().list("Passengers").unwrap();
+        let horse = passengers[0].as_compound().unwrap();
+        assert_eq!(horse.string("id"), Some("minecraft:horse"));
+        assert_eq!(
+            horse
+                .list("Passengers")
+                .unwrap()
+                .first()
+                .and_then(Tag::as_compound)
+                .and_then(|cart| cart.string("id")),
+            Some("minecraft:chest_minecart")
+        );
+    }
+
+    #[test]
+    fn a_missing_root_vehicle_is_absent_and_not_created() {
+        let document = Compound::new();
+        assert_eq!(RootVehicle::from_document(&document), None);
+        assert!(!document.contains_key(ROOT_VEHICLE));
+    }
+
+    #[test]
+    fn a_malformed_root_vehicle_is_absent_without_panic() {
+        let entity = Compound::new().with("id", "minecraft:oak_boat");
+        let attach = Tag::IntArray(vec![1, 2, 3, 4]);
+        let cases: [(&str, Compound); 5] = [
+            ("no Attach", Compound::new().with("Entity", entity.clone())),
+            (
+                "Attach is a list",
+                Compound::new()
+                    .with(
+                        "Attach",
+                        Tag::List(vec![Tag::Int(1), Tag::Int(2), Tag::Int(3), Tag::Int(4)]),
+                    )
+                    .with("Entity", entity.clone()),
+            ),
+            (
+                "Attach has three ints",
+                Compound::new()
+                    .with("Attach", Tag::IntArray(vec![1, 2, 3]))
+                    .with("Entity", entity.clone()),
+            ),
+            ("no Entity", Compound::new().with("Attach", attach.clone())),
+            (
+                "Entity is not a compound",
+                Compound::new().with("Attach", attach).with("Entity", 7i32),
+            ),
+        ];
+        for (name, raw) in cases {
+            assert_eq!(RootVehicle::decode(&raw), None, "{name}");
+        }
+        // A `RootVehicle` that is not a compound is skipped, and kept for the next save.
+        let document = Compound::new().with(ROOT_VEHICLE, 7i32);
+        assert_eq!(RootVehicle::from_document(&document), None);
+        assert!(document.contains_key(ROOT_VEHICLE));
+    }
+
+    #[test]
+    fn storing_a_root_vehicle_keeps_other_keys_of_the_compound() {
+        let (attach, entity) = nested_root_vehicle();
+        let vehicle = RootVehicle { attach, entity };
+        let mut document = Compound::new().with(
+            ROOT_VEHICLE,
+            Compound::new()
+                .with("PluginKey", "kept")
+                .with("Attach", Tag::IntArray(vec![0, 0, 0, 0])),
+        );
+        vehicle.store(&mut document);
+        let root = document.compound(ROOT_VEHICLE).unwrap();
+        assert_eq!(root.string("PluginKey"), Some("kept"));
+        assert_eq!(root.get("Attach"), Some(&Tag::IntArray(uuid_ints(attach))));
+        assert_eq!(root.compound("Entity"), Some(&vehicle.entity));
+        assert_eq!(RootVehicle::from_document(&document), Some(vehicle));
     }
 }

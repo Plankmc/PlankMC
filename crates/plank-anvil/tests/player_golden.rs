@@ -998,3 +998,54 @@ fn a_root_vehicle_moves_only_when_the_player_moved() {
     assert_eq!(moved, &expected);
     assert_non_owned_kept(&riding.raw, &merged);
 }
+
+#[test]
+fn a_nested_root_vehicle_round_trips_through_merge() {
+    let (_temp, paths) = flat_world();
+    let data = loaded(load_player(&paths, &offline("DiffJoin"), now()));
+    // A boat carrying a horse that carries a chest minecart: `Attach` is the horse, the
+    // directly ridden entity, while `Entity` is the whole root stack.
+    let cart = Compound::new()
+        .with("id", "minecraft:chest_minecart")
+        .with("Items", Tag::List(Vec::new()));
+    let horse = Compound::new()
+        .with("id", "minecraft:horse")
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("Passengers", Tag::List(vec![Tag::Compound(cart)]));
+    let root = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with("UUID", Tag::IntArray(vec![9, 10, 11, 12]))
+        .with("Pos", doubles([7.5, -60.0, -6.5]))
+        .with("Passengers", Tag::List(vec![Tag::Compound(horse)]));
+    let vehicle = Compound::new()
+        .with("Attach", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("Entity", root);
+    let mut raw = (*data.raw).clone();
+    raw.insert("RootVehicle", vehicle.clone());
+    let riding = PlayerData {
+        stored: extract_stored(&raw),
+        raw: Arc::new(raw),
+    };
+
+    // Saved where it was loaded: the whole stack is untouched, nested riders included.
+    let mut fields = creative_fields();
+    fields.pos = [7.5, -60.0, -6.5];
+    let merged = merge_player(
+        &save_of(&riding, "DiffJoin", fields.clone()),
+        uuid(DIFFJOIN),
+        1,
+    );
+    assert_eq!(merged.compound("RootVehicle"), Some(&vehicle));
+
+    // Saved elsewhere: only the root's position follows; `Attach` and the nested stack stay.
+    fields.pos = [20.5, -59.0, 3.5];
+    let merged = merge_player(&save_of(&riding, "DiffJoin", fields), uuid(DIFFJOIN), 1);
+    let moved = merged.compound("RootVehicle").unwrap();
+    let mut expected = vehicle;
+    expected
+        .compound_mut("Entity")
+        .unwrap()
+        .insert("Pos", doubles([20.5, -59.0, 3.5]));
+    assert_eq!(moved, &expected);
+    assert_non_owned_kept(&riding.raw, &merged);
+}
