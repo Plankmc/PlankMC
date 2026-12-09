@@ -25,9 +25,9 @@
 //! `mob_griefing`: one of the blue sheep within 16 blocks (4 vertically, in sight) picked by
 //! `E.nextInt(n)` is dyed red when the warmup ends, if it still lives.
 //!
-//! **`finalizeSpawn`**: `CanJoinRaid` unless natural, the patrol leader roll `L.nextFloat() <
-//! 0.06` (not drawn for a patrol spawn; a leader is left to the patrol package), then the mob
-//! part. It also carries `SpellTicks` and the raider fields.
+//! **`finalizeSpawn`**: the illager base's raider part (`CanJoinRaid`, and the patrol leader roll
+//! `L.nextFloat() < 0.06` unless a patrol or a structure spawn), then the mob part. It also carries
+//! `SpellTicks` and the raider fields.
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
@@ -178,20 +178,11 @@ pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = (ai, e);
 }
 
-/// `Raider.finalizeSpawn` (`CanJoinRaid` unless natural) then `PatrollingMonster`'s leader
-/// roll, not drawn for a patrol spawn (a leader's banner is the patrol package's).
+/// `Raider.finalizeSpawn` then `PatrollingMonster.finalizeSpawn`: the illager base's version
+/// (only a witch is kept out of raids by a natural spawn; no leader roll for a patrol or a
+/// structure spawn).
 pub(crate) fn raider_finalize(fin: &mut Finalize<'_, '_>) {
-    let natural = fin.reason == crate::hooks::SpawnReason::Natural;
-    let patrol = fin.reason == crate::hooks::SpawnReason::Patrol;
-    if let Some(raider) = fin.mob.species.raider_mut() {
-        raider.can_join_raid = !natural;
-        if patrol {
-            raider.patrolling = true;
-        }
-    }
-    if !patrol {
-        let _leader_roll = fin.l().next_float() < 0.06;
-    }
+    super::illager::raider_finalize(fin, true);
 }
 
 /// `finalizeSpawn` (see the module documentation).

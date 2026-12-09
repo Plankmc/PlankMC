@@ -26,6 +26,7 @@ mod differential_entities;
 mod differential_fire;
 mod differential_fluids;
 mod differential_growth;
+mod differential_hostiles;
 mod differential_interop;
 mod differential_inventory;
 mod differential_living;
@@ -42,6 +43,7 @@ mod differential_signed_chat;
 mod differential_spawning;
 mod differential_swim;
 mod differential_ticks;
+mod differential_weather;
 mod differential_worlds;
 mod paper_smoke;
 

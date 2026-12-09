@@ -97,11 +97,19 @@ impl Mob {
         }
     }
 
-    /// `getSoundSource`: hostile for monsters, neutral for every other mob.
+    /// `getSoundSource`: hostile for every `Enemy`, neutral for every other mob.
     pub const fn sound_source(&self) -> SoundSource {
-        // M11c1 HG: the hoglin's `getSoundSource` is hostile too.
+        // `Mob.getSoundSource`: every `Enemy` is hostile, the ones that are not `Monster`s
+        // too (the hoglin, the cubes, the ghast, the phantom and the shulker).
         if self.species.is_monster()
-            || matches!(self.species, Species::Hoglin(_) | Species::MagmaCube(_))
+            || matches!(
+                self.species,
+                Species::Hoglin(_)
+                    | Species::MagmaCube(_)
+                    | Species::Ghast(_)
+                    | Species::Phantom(_)
+                    | Species::Shulker(_)
+            )
         {
             SoundSource::Hostile
         } else {

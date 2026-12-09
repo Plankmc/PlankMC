@@ -133,7 +133,8 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     if play_sound
         && let Some(sound) = super::sounds::sound_of(cx.mob(), facts.type_id, SoundKind::Death)
     {
-        cx.sound(sound, super::living::sound_volume(facts.type_id), pitch);
+        let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
+        cx.sound(sound, volume, pitch);
     }
     cx.mob_mut().living.dead = true;
     let pos = cx.base().pos;

@@ -237,7 +237,8 @@ fn finalize_equips_and_marks_the_raider() {
     let Species::Evoker(data) = &mob(&mut world, evoker).species else {
         unreachable!()
     };
-    assert!(!data.raider.can_join_raid);
+    // Only a witch is kept out of raids by a natural spawn.
+    assert!(data.raider.can_join_raid);
 }
 
 // =============================================================================================
