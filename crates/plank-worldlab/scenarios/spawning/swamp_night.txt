@@ -4,7 +4,8 @@
 #
 # A Paper-generated normal world (fixed seed, structures off), the same files for both
 # servers. Two creative players stand where `locate biome` finds a swamp and a mangrove swamp
-# (the pregenerated square holds both, one stand each), so their mob caps are independent.
+# (the second is the mangrove swamp nearest to the first; the pregenerated
+# square holds both, one stand each), so their mob caps are independent.
 # Time stands still at midnight under a clear sky. Nothing is placed: mobs appear by natural
 # spawning only, for 300 game seconds (every 10 s a snapshot of the saved entities within 160
 # blocks of a player). Compared over ten runs per server (spawning.rs documents every metric):
@@ -24,7 +25,7 @@ mode    natural
 seed    2024
 biome   minecraft:swamp
 biome   minecraft:mangrove_swamp
-radius  20
+radius  14
 players 2
 runs    10
 seconds 300

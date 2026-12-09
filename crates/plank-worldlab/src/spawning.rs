@@ -843,7 +843,8 @@ pub fn parse_located(reply: &str) -> Option<[i32; 2]> {
 }
 
 /// Asks a fresh Paper on the seed where the nearest block of each of the scenario's biomes is
-/// (from the origin), in the order of [`SpawnScenario::biomes`].
+/// (the first from the origin, each other from the first one's block, so the stands lie
+/// close together), in the order of [`SpawnScenario::biomes`].
 fn locate(scenario: &SpawnScenario, out: &Path) -> Result<Vec<[i32; 2]>> {
     let bench = scenario.bench();
     let props = paper_props(&bench, 2);
@@ -854,7 +855,7 @@ fn locate(scenario: &SpawnScenario, out: &Path) -> Result<Vec<[i32; 2]>> {
     rcon.set_timeout(Duration::from_secs(300))?;
     let mut found = Vec::new();
     for biome in scenario.biomes() {
-        let command = locate_command(&scenario.dimension, biome);
+        let command = locate_command(&scenario.dimension, biome, found.first().copied());
         let reply = rcon.command(&command)?;
         println!("[spawning] `{command}`: {}", reply.trim());
         found.push(
@@ -865,12 +866,13 @@ fn locate(scenario: &SpawnScenario, out: &Path) -> Result<Vec<[i32; 2]>> {
     Ok(found)
 }
 
-/// The `locate` command for a biome in a dimension (run from the origin).
-fn locate_command(dimension: &str, biome: &str) -> String {
-    if dimension == crate::settings::OVERWORLD {
+/// The `locate` command for a biome in a dimension, run from the origin or from `from`.
+fn locate_command(dimension: &str, biome: &str, from: Option<[i32; 2]>) -> String {
+    let [x, z] = from.unwrap_or([0, 0]);
+    if dimension == crate::settings::OVERWORLD && from.is_none() {
         format!("locate biome {biome}")
     } else {
-        format!("execute in {dimension} positioned 0 64 0 run locate biome {biome}")
+        format!("execute in {dimension} positioned {x} 64 {z} run locate biome {biome}")
     }
 }
 
@@ -1607,6 +1609,9 @@ fn measure(
         Ok(())
     };
     std::thread::sleep(Duration::from_secs(3));
+    if scenario.dimension != crate::settings::OVERWORLD {
+        place_in_dimension(rcon, scenario, plan, &mut data)?;
+    }
     if scenario.walk.is_some() {
         for control in &controls {
             control.walk.store(true, Ordering::Relaxed);
@@ -1660,6 +1665,43 @@ fn measure(
         control.stop.store(true, Ordering::Relaxed);
     }
     Ok(data)
+}
+
+/// Makes sure every stand's player is in the scenario's dimension: the clients join at the world
+/// spawn, which only the server decides to honour, so a player found elsewhere is sent there
+/// (and the run notes it). A player still elsewhere voids the run.
+fn place_in_dimension(
+    rcon: &mut plank_testkit::rcon::Rcon,
+    scenario: &SpawnScenario,
+    plan: &SpawnPlan,
+    data: &mut RunData,
+) -> Result<()> {
+    let dimension = &scenario.dimension;
+    let there = |rcon: &mut plank_testkit::rcon::Rcon, name: &str| -> Result<bool> {
+        let reply = rcon.command(&format!("execute in {dimension} if entity {name}"))?;
+        Ok(reply.to_ascii_lowercase().contains("passed"))
+    };
+    for (index, stand) in plan.stands.iter().enumerate() {
+        let name = stand_name(index);
+        if there(rcon, &name)? {
+            continue;
+        }
+        data.failures.push(format!(
+            "{name} joined outside {dimension}: sent there with `execute in`"
+        ));
+        let command = format!(
+            "execute in {dimension} run tp {name} {} {} {}",
+            stand[0], stand[1], stand[2]
+        );
+        let reply = rcon.command(&command)?;
+        ensure!(!refused(&reply), "`{command}` answered `{}`", reply.trim());
+        std::thread::sleep(Duration::from_secs(3));
+        ensure!(
+            there(rcon, &name)?,
+            "{name} could not be placed in {dimension}"
+        );
+    }
+    Ok(())
 }
 
 /// How far (horizontally, in blocks) a bot may stand from its walk's line before the run is
@@ -2103,12 +2145,20 @@ count_floor 5
     #[test]
     fn locating_and_squaring_several_biomes() {
         assert_eq!(
-            locate_command(crate::settings::OVERWORLD, "minecraft:swamp"),
+            locate_command(crate::settings::OVERWORLD, "minecraft:swamp", None),
             "locate biome minecraft:swamp"
         );
         assert!(
-            locate_command(crate::settings::NETHER, "minecraft:crimson_forest")
+            locate_command(crate::settings::NETHER, "minecraft:crimson_forest", None)
                 .starts_with("execute in minecraft:the_nether positioned 0 64 0 run locate biome")
+        );
+        assert_eq!(
+            locate_command(
+                crate::settings::OVERWORLD,
+                "minecraft:desert",
+                Some([12, -7])
+            ),
+            "execute in minecraft:overworld positioned 12 64 -7 run locate biome minecraft:desert"
         );
         // One point: the centre is it, the radius the margin.
         let (center, radius) = pregen_square(&[[100, -40]], 20).unwrap();

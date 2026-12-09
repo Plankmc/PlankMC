@@ -2,7 +2,8 @@
 #
 # A Paper-generated nether (fixed seed, structures off), the same files for both servers.
 # Three creative players stand in nether wastes, a crimson forest and a soul sand valley (the
-# nearest block of each biome to the origin, found by `locate biome`; the pregenerated square
+# nearest block of the first biome to the origin and of each other biome to the first, found by
+# `locate biome`; the pregenerated square
 # holds the three), so their mob caps are independent unless the biomes lie within 128 blocks
 # of each other. The clients join at the world spawn, which the world build puts on the first
 # stand in the nether. Nothing is placed: mobs appear by natural spawning only, for 300 game
