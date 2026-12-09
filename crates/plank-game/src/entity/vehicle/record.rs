@@ -237,7 +237,8 @@ pub struct MinecartData {
     pub has_ticked: bool,
     /// A chest or hopper minecart's container keys.
     pub container: Option<ContainerData>,
-    /// A hopper minecart's `Enabled` (default true).
+    /// A hopper minecart's `Enabled` (default true); read for every minecart, encoded
+    /// only for a hopper.
     pub enabled: bool,
 }
 
