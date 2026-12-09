@@ -8,8 +8,8 @@
 # strike), so the field sees all of them: thunder charges the creepers, turns the pigs into
 # zombified piglins and sets the wool on fire. Compared over ten runs per server:
 #  * `strikes.per_minute`, `strikes.total` and `strikes.rod`: the lightning bolts the player's
-#    client saw appear, and those that struck the rod's block (bolts do not reach the saved
-#    entities, so the packets are what we can count);
+#    client saw appear (five scheduled ones, plus natural ones), and those that struck the
+#    rod's block (bolts do not reach the saved entities, so the packets are what we can count);
 #  * `creepers.powered=1.end` and `.max`: charged creepers;
 #  * `pigs.id=zombified_piglin.end` and `.max`: pigs struck and converted (the converted mob
 #    keeps its tag, so the group tracks it), and `census.minecraft:zombified_piglin` should
@@ -28,7 +28,7 @@
 
 name    storm
 runs    10
-seconds 240
+seconds 150
 snapshot 5
 time    6000
 weather thunder
@@ -52,6 +52,11 @@ mob     creepers  minecraft:creeper 4 30 -60 30 2 2.8
 track   creepers powered 1
 track   pigs id zombified_piglin
 bolts   30 -60 30
+at      20 summon minecraft:lightning_bolt 30.5 -60 30.5
+at      50 summon minecraft:lightning_bolt 30.5 -60 30.5
+at      80 summon minecraft:lightning_bolt 60.5 -60 60.5
+at      110 summon minecraft:lightning_bolt 30.5 -60 30.5
+at      130 summon minecraft:lightning_bolt 30.5 -60 30.5
 watch   fuel1 29 -60 29
 watch   fuel2 30 -60 29
 watch   fuel3 31 -60 29
