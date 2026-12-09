@@ -1160,16 +1160,13 @@ fn hurt_stats(player: &LivingPlayer, mark: usize) -> (u32, f64) {
 
 /// Where the lightning bolts that appeared for `player` since trace index `mark` were.
 fn bolt_positions(player: &LivingPlayer, mark: usize) -> Vec<[f64; 3]> {
-    let Some(bolt) = plank_data::entities::entity_type_id("minecraft:lightning_bolt") else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for index in mark..player.trace().packets.len() {
-        let packet = &player.trace().packets[index];
+    for packet in player.trace().packets.iter().skip(mark) {
         if packet.state == plank_protocol::State::Play
             && packet.id == cb::ADD_ENTITY
             && let Ok(add) = decode_exact::<AddEntity>(&packet.body)
-            && add.entity_type.0 == i32::from(bolt)
+            && plank_testkit::living_cases::entry("minecraft:entity_type", add.entity_type.0)
+                == "lightning_bolt"
         {
             found.push([add.x, add.y, add.z]);
         }
