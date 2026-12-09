@@ -737,6 +737,30 @@ cargo nextest run -p plank-testkit --features docker --test docker --profile doc
     -E 'test(/^differential_spawning::/)'
 ```
 
+## Hostile mobs and lightning (M11c1)
+
+M11c1 ([ADR 0025](adr/0025-hostile-mobs-and-lightning.md)) keeps the M11a and M11b layers and
+adds these suites.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle digests (no Docker) | `plank-game` `entity::ai::oracle_c1` over `entity/ai/testdata/{mobdata_c1,spawn_c1,trace_c1,thunder,custom_spawner,convert,barter}.digest` (case script `c1.fx`) | The official jar's constructor data, spawn rules, single-mob traces, thunder draws, both custom spawners, conversions and bartering. Values drawn from a mob's own unseeded random are masked; traces match only their deterministic stretch |
+| Unit (no Docker) | `plank-game` `entity::mob::kinds::*_tests`, `entity::lightning`, `entity::mob::c1_seam_tests`, `plank-app` `game::spawning::{custom, phantom, patrol}` | Each new kind, the brain behaviors, lightning, the thunder tick, the phantom and patrol spawners |
+| End to end (no Docker) | `hostiles_e2e.rs` (in `tests/inprocess.rs`) | A real bot player: the piglin gold rule, bartering, Channeling in a thunderstorm, the elder guardian's curse and an illusioner's blindness |
+| Differential (Docker) | `differential_hostiles.rs`, `differential_weather.rs` | Below |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` `spawning` (`nether`, `swamp_night`) and `mobs` (`storm`) | [Natural-spawn scenarios](#natural-spawn-scenarios) |
+
+`differential_hostiles` runs the structural lab of `differential_mobs`: `summons` (the new
+kinds with and without NBT), `hit_death` and `hit_death_ghast`, `conversions`,
+`charged_creeper`, `fangs`, `infested_block`, `elder_curse` and `piglin_behaviour`.
+`differential_weather` covers `bolt`, `rod_and_copper`, `channeling` and `thunder_state`.
+
+```sh
+cargo nextest run -p plank-game -E 'test(/entity::ai::oracle_c1|entity::lightning|entity::mob::kinds/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^hostiles_e2e::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(hostiles|weather)::/)'
+```
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
@@ -921,12 +945,11 @@ in `crates/plank-worldlab/scenarios/spawning/`) compares emergent spawning as di
 because Paper and Plank do not share randoms. Paper generates one normal world on a fixed
 seed, a frozen throwaway Paper prepares it (the stands, and for the `despawn` and `spawner`
 modes the zombies or the walled room), and every run of either server starts on a fresh copy,
-interleaved. Five scenarios: `plains_night` (two players 192 blocks apart: census per category
+interleaved. Seven scenarios (M11c1 added `nether`, a nether stand with piglins, hoglins, ghasts and magma cubes, and `swamp_night`, bogged, drowned and zombie villagers; the `storm` scenario of the `mobs` mode judges a thunderstorm's strikes per run). The first five: `plains_night` (two players 192 blocks apart: census per category
 and kind, per-player caps, spawn distances, lifetimes), `forest_day`, `despawn` (zombies in
 near, soft and hard bands around a still player: survivors per band over time, lifetimes),
 `slime_chunks` (slime count, size shares, in-slime-chunk share) and `spawner` (a default zombie
-spawner in a closed room: events, first event, bursts, intervals). Kinds Plank does not
-simulate are reported as notes and never judged. Thresholds are in each scenario file. Like the
+spawner in a closed room: events, first event, bursts, intervals). Since M11c1 every simulated kind's count is judged (`census.kind.*`); the kinds still without a species are reported as notes and never judged. Thresholds are in each scenario file. Like the
 other world lab modes it runs once at milestone close, sharded by scenario; a smoke is
 `--runs 1 --seconds 60`.
 

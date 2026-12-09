@@ -26,6 +26,7 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
 | [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 and 0023 |
 | [0021](0021-projectiles-and-the-player-port.md) | Projectiles and the player port | Accepted |
-| [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted, amended by 0024 |
-| [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted, amended by 0024 |
-| [0024](0024-natural-spawning-and-despawning.md) | Natural spawning and despawning | Accepted |
+| [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted, amended by 0024 and 0025 |
+| [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted, amended by 0024 and 0025 |
+| [0024](0024-natural-spawning-and-despawning.md) | Natural spawning and despawning | Accepted, amended by 0025 |
+| [0025](0025-hostile-mobs-and-lightning.md) | Hostile mobs and lightning | Accepted |
