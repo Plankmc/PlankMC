@@ -1,0 +1,320 @@
+//! The vehicle record (M11d SK-V): what a boat, chest boat, raft or minecart holds
+//! beyond the common entity fields, and the stored compound it was decoded from.
+//!
+//! The record models the family data the vehicle simulation touches (a chest's container
+//! keys, a minecart's display block and rotation flags, the hopper's enabled flag) and the
+//! synched hurt values of every vehicle. The whole stored compound is kept in
+//! [`Vehicle::raw`]: the codec in [`super::nbt`] writes a modeled key back only when its
+//! value changed, so an untouched vehicle re-encodes byte for byte, and keys this record
+//! does not model (a leash, a furnace's fuel, a TNT fuse, a spawner's data, Paper's own
+//! keys) survive as they were stored.
+
+use plank_nbt::{Compound, Tag};
+
+/// The wood of a boat or raft, from the entity type name (`oak`, `dark_oak`, `bamboo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BoatWood {
+    /// `minecraft:acacia_boat`.
+    Acacia,
+    /// `minecraft:bamboo_raft`.
+    Bamboo,
+    /// `minecraft:birch_boat`.
+    Birch,
+    /// `minecraft:cherry_boat`.
+    Cherry,
+    /// `minecraft:dark_oak_boat`.
+    DarkOak,
+    /// `minecraft:jungle_boat`.
+    Jungle,
+    /// `minecraft:mangrove_boat`.
+    Mangrove,
+    /// `minecraft:oak_boat`.
+    Oak,
+    /// `minecraft:pale_oak_boat`.
+    PaleOak,
+    /// `minecraft:poplar_boat`.
+    Poplar,
+    /// `minecraft:spruce_boat`.
+    Spruce,
+}
+
+impl BoatWood {
+    /// The wood named `name` (`oak`, `dark_oak`, ...; a `minecraft:` prefix is accepted).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "acacia" => Self::Acacia,
+            "bamboo" => Self::Bamboo,
+            "birch" => Self::Birch,
+            "cherry" => Self::Cherry,
+            "dark_oak" => Self::DarkOak,
+            "jungle" => Self::Jungle,
+            "mangrove" => Self::Mangrove,
+            "oak" => Self::Oak,
+            "pale_oak" => Self::PaleOak,
+            "poplar" => Self::Poplar,
+            "spruce" => Self::Spruce,
+            _ => return None,
+        })
+    }
+
+    /// The wood's registry name without the namespace (`oak`, `dark_oak`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Acacia => "acacia",
+            Self::Bamboo => "bamboo",
+            Self::Birch => "birch",
+            Self::Cherry => "cherry",
+            Self::DarkOak => "dark_oak",
+            Self::Jungle => "jungle",
+            Self::Mangrove => "mangrove",
+            Self::Oak => "oak",
+            Self::PaleOak => "pale_oak",
+            Self::Poplar => "poplar",
+            Self::Spruce => "spruce",
+        }
+    }
+}
+
+/// The seven minecart kinds, from the entity class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MinecartKind {
+    /// `minecraft:minecart`.
+    Rideable,
+    /// `minecraft:chest_minecart`.
+    Chest,
+    /// `minecraft:furnace_minecart`.
+    Furnace,
+    /// `minecraft:hopper_minecart`.
+    Hopper,
+    /// `minecraft:tnt_minecart`.
+    Tnt,
+    /// `minecraft:spawner_minecart`.
+    Spawner,
+    /// `minecraft:command_block_minecart`.
+    CommandBlock,
+}
+
+impl MinecartKind {
+    /// The kind of the minecart class `class` (`vehicle.minecart.MinecartChest`).
+    pub fn of_class(class: &str) -> Option<Self> {
+        Some(match class {
+            "vehicle.minecart.Minecart" => Self::Rideable,
+            "vehicle.minecart.MinecartChest" => Self::Chest,
+            "vehicle.minecart.MinecartFurnace" => Self::Furnace,
+            "vehicle.minecart.MinecartHopper" => Self::Hopper,
+            "vehicle.minecart.MinecartTNT" => Self::Tnt,
+            "vehicle.minecart.MinecartSpawner" => Self::Spawner,
+            "vehicle.minecart.MinecartCommandBlock" => Self::CommandBlock,
+            _ => return None,
+        })
+    }
+
+    /// The size of the minecart's container, if it has one (a chest 27 slots, a hopper 5).
+    pub const fn container_size(self) -> Option<usize> {
+        match self {
+            Self::Chest => Some(27),
+            Self::Hopper => Some(5),
+            _ => None,
+        }
+    }
+}
+
+/// The kind of a vehicle: its family and its stored type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VehicleKind {
+    /// A boat, chest boat, raft or chest raft.
+    Boat {
+        /// The wood.
+        wood: BoatWood,
+        /// Whether it is the chest variant (`ChestBoat` or `ChestRaft`).
+        chest: bool,
+    },
+    /// A minecart of one of the seven kinds.
+    Minecart(MinecartKind),
+}
+
+impl VehicleKind {
+    /// The kind of the modern entity type `name` (`minecraft:oak_chest_boat`), if it is a
+    /// vehicle.
+    pub fn of_name(name: &str) -> Option<Self> {
+        let entity = plank_data::entities::entity_type_named(name)?;
+        let class = entity.class;
+        if class.starts_with("vehicle.boat.") {
+            let short = entity.name.strip_prefix("minecraft:")?;
+            let chest = class.ends_with("ChestBoat") || class.ends_with("ChestRaft");
+            let wood = short
+                .strip_suffix("_chest_boat")
+                .or_else(|| short.strip_suffix("_boat"))
+                .or_else(|| short.strip_suffix("_chest_raft"))
+                .or_else(|| short.strip_suffix("_raft"))?;
+            Some(Self::Boat {
+                wood: BoatWood::from_name(wood).unwrap_or(BoatWood::Oak),
+                chest,
+            })
+        } else if class.starts_with("vehicle.minecart.") {
+            Some(Self::Minecart(MinecartKind::of_class(class)?))
+        } else {
+            None
+        }
+    }
+
+    /// The kind of a stored compound with the type name `id`, reading the legacy forms
+    /// the datafixers would rewrite: `minecraft:boat` and `minecraft:chest_boat` with a
+    /// `Type` wood string, and the old `Minecart` with a `Type` int (1 chest, 2 furnace,
+    /// else plain). The stored compound keeps the legacy keys.
+    pub fn of_stored(id: &str, stored: &Compound) -> Option<Self> {
+        match id {
+            "minecraft:boat" => Some(Self::Boat {
+                wood: legacy_wood(stored),
+                chest: false,
+            }),
+            "minecraft:chest_boat" => Some(Self::Boat {
+                wood: legacy_wood(stored),
+                chest: true,
+            }),
+            "Minecart" => Some(Self::Minecart(match stored.int("Type").unwrap_or(0) {
+                1 => MinecartKind::Chest,
+                2 => MinecartKind::Furnace,
+                _ => MinecartKind::Rideable,
+            })),
+            _ => Self::of_name(id),
+        }
+    }
+
+    /// The size of the vehicle's container, if it has one.
+    pub const fn container_size(self) -> Option<usize> {
+        match self {
+            Self::Boat { chest: true, .. } => Some(27),
+            Self::Boat { chest: false, .. } => None,
+            Self::Minecart(kind) => kind.container_size(),
+        }
+    }
+}
+
+/// The wood of a legacy boat: its `Type` string, oak when missing or unknown.
+fn legacy_wood(stored: &Compound) -> BoatWood {
+    stored
+        .string("Type")
+        .and_then(BoatWood::from_name)
+        .unwrap_or(BoatWood::Oak)
+}
+
+/// A container's saved keys: the loot table and seed, or the item list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContainerData {
+    /// The `LootTable` name, when the contents come from a loot table.
+    pub loot_table: Option<String>,
+    /// The `LootTableSeed`, 0 when absent.
+    pub loot_table_seed: i64,
+    /// The `Items` list kept verbatim (a list of `ItemStackWithSlot` compounds): the
+    /// entry's own key order and any component are preserved (D9).
+    pub items: Option<Tag>,
+}
+
+/// A boat's own state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BoatData {
+    /// `DATA_ID_BUBBLE_TIME`, synched and not saved.
+    pub bubble_time: i32,
+    /// `DATA_ID_PADDLE_LEFT`, synched and not saved.
+    pub paddle_left: bool,
+    /// `DATA_ID_PADDLE_RIGHT`, synched and not saved.
+    pub paddle_right: bool,
+    /// A chest boat's container keys.
+    pub container: Option<ContainerData>,
+}
+
+/// A minecart's own state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MinecartData {
+    /// `DisplayState`, a block state (the custom display block).
+    pub display_state: Option<u16>,
+    /// `DisplayOffset`, as stored; the type's synched default applies when absent.
+    pub display_offset: Option<i32>,
+    /// `FlippedRotation`.
+    pub flipped_rotation: bool,
+    /// `HasTicked`.
+    pub has_ticked: bool,
+    /// A chest or hopper minecart's container keys.
+    pub container: Option<ContainerData>,
+    /// A hopper minecart's `Enabled` (default true).
+    pub enabled: bool,
+}
+
+impl Default for MinecartData {
+    fn default() -> Self {
+        Self {
+            display_state: None,
+            display_offset: None,
+            flipped_rotation: false,
+            has_ticked: false,
+            container: None,
+            enabled: true,
+        }
+    }
+}
+
+/// The family data of a vehicle.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VehicleData {
+    /// A boat, chest boat, raft or chest raft.
+    Boat(BoatData),
+    /// A minecart.
+    Minecart(MinecartData),
+}
+
+/// A stored boat or minecart, decoded from its compound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vehicle {
+    /// The family and stored type.
+    pub kind: VehicleKind,
+    /// `DATA_ID_DAMAGE` (accumulated hit damage), synched and not saved.
+    pub damage: f32,
+    /// `DATA_ID_HURT` (the hurt wobble timer), synched and not saved.
+    pub hurt_time: i32,
+    /// `DATA_ID_HURTDIR` (the hurt wobble direction), synched and not saved; 1 by
+    /// default.
+    pub hurt_dir: i32,
+    /// The opaque `Passengers` entries, in stored order (a player is never saved here).
+    pub passengers: Vec<Compound>,
+    /// The family data.
+    pub data: VehicleData,
+    /// The whole stored compound, written back with the modeled keys updated in place.
+    pub raw: Compound,
+}
+
+impl Vehicle {
+    /// The stored entity type name (`id`), modern or legacy.
+    pub fn id(&self) -> Option<&str> {
+        self.raw.string("id")
+    }
+
+    /// The boat data, for a boat family.
+    pub const fn boat(&self) -> Option<&BoatData> {
+        match &self.data {
+            VehicleData::Boat(data) => Some(data),
+            VehicleData::Minecart(_) => None,
+        }
+    }
+
+    /// The minecart data, for a minecart.
+    pub const fn minecart(&self) -> Option<&MinecartData> {
+        match &self.data {
+            VehicleData::Boat(_) => None,
+            VehicleData::Minecart(data) => Some(data),
+        }
+    }
+
+    /// The container data, when the vehicle has a container.
+    pub fn container(&self) -> Option<&ContainerData> {
+        match &self.data {
+            VehicleData::Boat(data) => data.container.as_ref(),
+            VehicleData::Minecart(data) => data.container.as_ref(),
+        }
+    }
+
+    /// The number of slots of the container, from the kind.
+    pub const fn container_size(&self) -> Option<usize> {
+        self.kind.container_size()
+    }
+}

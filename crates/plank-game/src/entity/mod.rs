@@ -51,6 +51,7 @@ pub mod static_entity;
 pub mod store;
 pub mod tnt;
 pub mod types;
+pub mod vehicle;
 
 use std::collections::HashMap;
 use std::sync::Arc;
