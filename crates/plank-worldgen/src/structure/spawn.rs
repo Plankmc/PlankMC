@@ -915,6 +915,7 @@ pub enum Place {
 
 /// `finalizeSpawn(level, difficulty, STRUCTURE, null)` for the mob `nbt` describes, drawing
 /// from the level random in vanilla's order. Non-mobs and unknown types are left alone.
+#[allow(clippy::too_many_lines, reason = "one arm per entity type")]
 pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: Place) {
     let id = nbt.string("id").unwrap_or_default().to_owned();
     let Some(kind) = kind(&id) else {

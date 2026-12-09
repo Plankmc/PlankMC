@@ -495,3 +495,34 @@ fn split_children_take_the_split_draws() {
         e.next_int(1000)
     );
 }
+
+/// `getSoundVolume` of a cube is `0.4 x size`, also for its hurt and death sounds.
+#[test]
+fn m11c1_sd_cube_hurt_and_death_volume_follow_the_size() {
+    let mut world = MemoryWorld::new();
+    let one = add_slime(&mut world, 1, Vec3::new(0.5, 64.0, 0.5));
+    let four = add_slime(&mut world, 4, Vec3::new(5.5, 64.0, 0.5));
+    let volume = |world: &MemoryWorld, id| {
+        crate::entity::mob::living::mob_sound_volume(mob(world, id), ty())
+    };
+    assert!((volume(&world, one) - 0.4).abs() < 1.0e-6);
+    assert!((volume(&world, four) - 1.6).abs() < 1.0e-6);
+}
+
+/// Every `Enemy` makes hostile sounds, the ones that are not `Monster`s included.
+#[test]
+fn m11c1_sd_enemies_that_are_not_monsters_sound_hostile() {
+    let mut world = MemoryWorld::new();
+    for name in ["ghast", "phantom", "shulker", "hoglin", "magma_cube"] {
+        let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let entity = spawn::create(&mut world, type_id, Vec3::new(0.5, 64.0, 0.5));
+        let EntityKind::Mob(created) = &entity.kind else {
+            panic!("{name} is not a mob");
+        };
+        assert_eq!(
+            created.sound_source(),
+            crate::world::events::SoundSource::Hostile,
+            "{name}"
+        );
+    }
+}
