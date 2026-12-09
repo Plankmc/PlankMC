@@ -140,6 +140,8 @@ pub fn drop_resources(
     let experience =
         sampled.unwrap_or_else(|| block_experience(&mut random.level, state, breaker.tool));
     pop_experience(world, pos, experience, block_drops_rule);
+    // M11c1 SP: an infested block's silverfish.
+    crate::blocks::infested::spawn_after_break(world, pos, state, breaker.tool, block_drops_rule);
 }
 
 /// Block classes whose experience the tool's enchantments do not change (`SpawnerBlock`
@@ -222,6 +224,8 @@ pub fn spawn_after_break(
         let amount = block_experience(random, state, tool);
         pop_experience(world, pos, amount, block_drops_rule);
     }
+    // M11c1 SP: an infested block's silverfish.
+    crate::blocks::infested::spawn_after_break(world, pos, state, tool, block_drops_rule);
 }
 
 /// `Vec3.atCenterOf(pos)`.
@@ -492,6 +496,7 @@ pub fn resolve_drop_resources(
     }
     let events: Vec<WorldEvent> = world.context().events.drain().collect();
     let mut out = Vec::with_capacity(events.len());
+    let mut infested = Vec::new();
     for event in events {
         let WorldEvent::DropResources {
             pos,
@@ -525,10 +530,21 @@ pub fn resolve_drop_resources(
         // `spawnAfterBreak(level, pos, ItemStack.EMPTY, true)`: after the drops (S6).
         let experience = block_experience(&mut random.level, state, &ItemStack::EMPTY);
         out.extend(experience_event(pos, experience, block_drops_rule));
+        infested.push((pos, state));
     }
     let outbox = &mut world.context().events;
     for event in out {
         outbox.push(event);
+    }
+    // M11c1 SP: an infested block's silverfish (`spawnAfterBreak` with no tool).
+    for (pos, state) in infested {
+        crate::blocks::infested::spawn_after_break(
+            world,
+            pos,
+            state,
+            &ItemStack::EMPTY,
+            block_drops_rule,
+        );
     }
 }
 

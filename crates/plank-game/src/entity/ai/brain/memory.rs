@@ -31,8 +31,13 @@ pub enum MemoryCodec {
     Long,
     /// `Unit.CODEC`: an empty compound, read back as [`MemoryValue::Bool`] `true`.
     Unit,
-    /// A codec whose values Plank does not keep (global positions, UUIDs, position lists):
-    /// read without failing and dropped, never written. No M11a brain registers one.
+    /// `UUIDUtil.CODEC` (M11c1: `angry_at`, `liked_player`): four ints.
+    Uuid,
+    /// `GlobalPos.CODEC` (M11c1: `home`, the job sites, the meeting point): a compound of the
+    /// `dimension` key and the `pos` int array.
+    GlobalPos,
+    /// A codec whose values Plank does not keep (position lists): read without failing and
+    /// dropped, never written. No brain Plank simulates registers one.
     Other,
 }
 
@@ -74,10 +79,10 @@ macro_rules! memory_ids {
 
 memory_ids! {
     Dummy = "dummy", Transient;
-    Home = "home", Other;
-    JobSite = "job_site", Other;
-    PotentialJobSite = "potential_job_site", Other;
-    MeetingPoint = "meeting_point", Other;
+    Home = "home", GlobalPos;
+    JobSite = "job_site", GlobalPos;
+    PotentialJobSite = "potential_job_site", GlobalPos;
+    MeetingPoint = "meeting_point", GlobalPos;
     SecondaryJobSite = "secondary_job_site", Transient;
     NearestLivingEntities = "mobs", Transient;
     NearestVisibleLivingEntities = "visible_mobs", Transient;
@@ -135,7 +140,7 @@ memory_ids! {
     SpearChargePosition = "spear_charge_position", Transient;
     SpearEngageTime = "spear_engage_time", Transient;
     SpearStatus = "spear_status", Transient;
-    AngryAt = "angry_at", Other;
+    AngryAt = "angry_at", Uuid;
     UniversalAnger = "universal_anger", Bool;
     AdmiringItem = "admiring_item", Bool;
     TimeTryingToReachAdmireItem = "time_trying_to_reach_admire_item", Transient;
@@ -172,7 +177,7 @@ memory_ids! {
     SonicBoomCooldown = "sonic_boom_cooldown", Unit;
     SonicBoomSoundCooldown = "sonic_boom_sound_cooldown", Unit;
     SonicBoomSoundDelay = "sonic_boom_sound_delay", Unit;
-    LikedPlayer = "liked_player", Other;
+    LikedPlayer = "liked_player", Uuid;
     LikedNoteblockPosition = "liked_noteblock", Other;
     LikedNoteblockCooldownTicks = "liked_noteblock_cooldown_ticks", Int;
     ItemPickupCooldownTicks = "item_pickup_cooldown_ticks", Int;
@@ -271,6 +276,17 @@ pub enum MemoryValue {
     Look(PositionTracker),
     /// A damage source.
     Damage(DamageSource),
+    /// A UUID (M11c1: `angry_at`).
+    Uuid(u128),
+    /// A block position (M11c1 HG: `nearest_repellent`, `celebrate_location`).
+    Pos(BlockPos),
+    /// A position in a dimension (M11c1: `home`).
+    GlobalPos {
+        /// The dimension key, e.g. `minecraft:overworld`.
+        dimension: String,
+        /// The block.
+        pos: BlockPos,
+    },
 }
 
 impl MemoryValue {
@@ -403,6 +419,22 @@ impl Memories {
         match self.get(memory) {
             Some(MemoryValue::Entity(v)) => Some(*v),
             _ => None,
+        }
+    }
+
+    /// The block position in `memory` (`Pos` values only).
+    pub fn pos(&self, memory: MemoryId) -> Option<BlockPos> {
+        match self.get(memory) {
+            Some(MemoryValue::Pos(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The entities in `memory` (`Entities` values only; none when empty or absent).
+    pub fn entities(&self, memory: MemoryId) -> &[EntityRef] {
+        match self.get(memory) {
+            Some(MemoryValue::Entities(v)) => v,
+            _ => &[],
         }
     }
 

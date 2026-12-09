@@ -360,7 +360,13 @@ impl WalkNodeEvaluator {
         let bx = mob.pos.x.floor() as i32;
         let bz = mob.pos.z.floor() as i32;
         let mut start_y = mob.block_pos.y;
-        if self.flags.can_float && mob.in_floatable {
+        if mob.stands_on_lava && is_lava_state(cx.state(BlockPos::new(bx, start_y, bz))) {
+            // `canStandOnFluid(lava)`: up the column to its last lava block.
+            while is_lava_state(cx.state(BlockPos::new(bx, start_y, bz))) {
+                start_y += 1;
+            }
+            start_y -= 1;
+        } else if self.flags.can_float && mob.in_floatable {
             while is_floatable(cx.state(BlockPos::new(bx, start_y, bz))) {
                 start_y += 1;
             }
@@ -735,6 +741,7 @@ impl WalkNodeEvaluator {
             // feet matter to the block shapes it meets.
             entity: Some(EntityRef::Stored(-1)),
             entity_bottom: mob.pos.y,
+            stands_on_lava: mob.stands_on_lava,
             ..CollisionContext::empty()
         };
         let hit = !no_collision(cx.world, aabb, &context);
@@ -774,6 +781,11 @@ fn has_partial_collision(t: PathType) -> bool {
         t,
         PathType::Fence | PathType::DoorWoodClosed | PathType::DoorIronClosed
     )
+}
+
+/// The state's fluid is lava (`#minecraft:lava`).
+fn is_lava_state(state: u16) -> bool {
+    plank_data::physics::state(state).is_some_and(|p| p.fluid.is_lava())
 }
 
 /// The state's fluid is in `#entity_floatable` (water).

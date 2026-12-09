@@ -4,9 +4,9 @@
 //! (2), water-avoiding stroll 1.0 (2), look at players within 8 (3), random look around (3);
 //! targets: hurt by (ignoring raiders) 1, the raid healing goal 2, players (interval 10, must
 //! see) 3 ([`crate::entity::ai::goal::raider`]). The raider and patrol goals that
-//! `PatrollingMonster` and `Raider` register first (long-distance patrol, obtain banner,
-//! pathfind to raid, move through village, celebrate) are left out: without raids or a patrol
-//! target none of them can start, and none draws.
+//! `PatrollingMonster` and `Raider` register first (M11c1 IP: long-distance patrol, obtain
+//! banner, pathfind to raid, move through village, celebrate) come before them; without raids
+//! only the patrol goal can start (a witch with a patrol target), and none draws in `canUse`.
 //!
 //! **`aiStep`** ([`ai_step_pre`], at the start of the mob's `aiStep`, before `serverAiStep`):
 //! the healing goal's cooldown counts down and the player goal may attack while it is at or
@@ -80,6 +80,8 @@ const UNCERTAINTY: f32 = 8.0;
 /// `registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
+    // M11c1 IP: `PatrollingMonster`'s and `Raider`'s goals first.
+    crate::entity::ai::goal::raider::register_raider_goals(ai);
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(1, GoalKind::Float(float));

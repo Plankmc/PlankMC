@@ -13,6 +13,11 @@
 #    experience orbs;
 #  * displacement, walked distance and the time of the first arrival at the room (time to the
 #    door, a distribution).
+# The walked distance of the groups is judged per run (decision L10): a siege is driven by one
+# random event per run, how the group finds the door, so the mobs of a run are not independent
+# samples. Only the per-run means (`zombies.mean_travel`, ...) are compared, not the pooled
+# distributions.
+#
 # Zombies burn only if they are in the open and not wearing a helmet, so the burn deaths are a
 # fraction of the zombies; the floors absorb the spread of when each one is lit.
 
@@ -45,4 +50,5 @@ damage_floor  6
 disp_floor    4
 travel_floor  15
 time_floor    10
+per_run       zombies.travel husks.travel skeletons.travel
 share_floor   0.25

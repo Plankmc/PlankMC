@@ -301,6 +301,8 @@ pub struct TemptGoal {
     pub food_of: i32,
     /// A single tempting item instead of the type's food (the pig's carrot on a stick).
     pub item: Option<plank_items::ItemId>,
+    /// An item tag instead of the type's food (the strider's `#strider_tempt_items`).
+    pub tag: Option<&'static str>,
     /// `canScare`.
     pub can_scare: bool,
     /// `stopDistance` (2.5).
@@ -333,6 +335,7 @@ impl TemptGoal {
             speed,
             food_of,
             item: None,
+            tag: None,
             can_scare,
             stop_distance: 2.5,
             player: None,
@@ -351,6 +354,14 @@ impl TemptGoal {
         }
     }
 
+    /// `new TemptGoal(mob, speed, i -> i.is(tag), canScare)`: tempted by the items of a tag.
+    pub fn for_tag(speed: f64, tag: &'static str, can_scare: bool) -> Self {
+        Self {
+            tag: Some(tag),
+            ..Self::new(speed, -1, can_scare)
+        }
+    }
+
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         MOVE | LOOK
@@ -362,9 +373,10 @@ impl TemptGoal {
     }
 
     fn should_follow(&self, facts: &LivingFacts) -> bool {
-        facts.hands.iter().any(|item| match self.item {
-            Some(tempting) => *item == tempting,
-            None => crate::entity::mob::kinds::is_food(self.food_of, *item),
+        facts.hands.iter().any(|item| match (self.item, self.tag) {
+            (Some(tempting), _) => *item == tempting,
+            (None, Some(tag)) => crate::entity::mob::kinds::cow::item_tagged(*item, tag),
+            (None, None) => crate::entity::mob::kinds::is_food(self.food_of, *item),
         })
     }
 

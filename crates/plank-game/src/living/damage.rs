@@ -391,7 +391,7 @@ pub fn hurt(
             sound_item: (blocked && !broke && shield::blocks_attacks(&item_in_use).is_some())
                 .then_some(&item_in_use),
         };
-        full_hurt_events(state, ctx, source, &entities, &blocking);
+        full_hurt_events(state, ctx, source, &entities, &blocking, raw);
     }
     let mut died = false;
     if state.is_dead_or_dying() {
@@ -581,6 +581,7 @@ fn full_hurt_events(
     source: &DamageSource,
     entities: &SourceEntities,
     blocking: &Blocking<'_>,
+    damage: f32,
 ) {
     let player = ctx.is_player();
     if let Some(item) = blocking.sound_item {
@@ -609,8 +610,13 @@ fn full_hurt_events(
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
         let motion = ctx.motion();
         let on_ground = ctx.on_ground();
-        let random = &mut ctx.world().context().entity_random;
-        let pushed = knockback(motion, on_ground, 0.4, x, z, resistance, random);
+        // CU: a sulfur cube with a body item overrides the knockback.
+        let custom =
+            crate::entity::mob::kinds::sulfur_cube::hurt_knockback(ctx, source, x, z, damage);
+        let pushed = custom.unwrap_or_else(|| {
+            let random = &mut ctx.world().context().entity_random;
+            knockback(motion, on_ground, 0.4, x, z, resistance, random)
+        });
         if pushed != motion {
             ctx.set_motion(pushed);
             if !impact && !blocking.blocked {
@@ -646,8 +652,14 @@ fn is_invulnerable_to(
     {
         return true;
     }
+    // M11c1 NF: a fireball a player reflected reaches a ghast through its fire immunity.
     if source.is_tagged(tags::IS_FIRE)
         && plank_data::entities::entity_type_named(entity_type).is_some_and(|t| t.fire_immune)
+        && !crate::entity::mob::kinds::ghast::reflected_against(
+            ctx.world().as_dyn(),
+            entity_type,
+            source,
+        )
     {
         return true;
     }

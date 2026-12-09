@@ -1,0 +1,33 @@
+# M11c1 thunder oracle (official jar): `W <fx> <idx> <seed>`, ServerLevel.tickThunder on one chunk of the c1w_
+# fixtures (level random seeded with the seed, randValue = the seed's low 32 bits); hash = sha16 of the line.
+W c1w_plain 0 0 03ea1b4961bba6f0
+W c1w_plain 0 1 046550fbcbaefc07
+W c1w_plain 0 49501 486672e918baea02
+W c1w_plain 0 121456 a016a9b232abe2c5
+W c1w_plain 0 268053 32a5b46adc295411
+W c1w_plain 0 278184 5cb906e1aec0d03c
+W c1w_plain 0 540862 aa784452f3b29097
+W c1w_plain 0 550989 0035999a988e208b
+W c1w_plain 0 5449849 fba2f833a0577706
+W c1w_plain 0 50058916 71b215445a6459ff
+W c1w_plain 1 49501 01ec0eaa32dd31a2
+W c1w_plain 1 121456 8efe86153b2c8f30
+W c1w_plain 1 268053 e7cb86b66fffbee1
+W c1w_plain 1 278184 7a5ac69d4fb1dfd5
+W c1w_plain 1 5449849 c73d77bc531f5adc
+W c1w_plain 1 50058916 f806aca69cb4b8d5
+W c1w_rod 0 49501 f64f47ff3e48b0c6
+W c1w_rod 0 121456 b08f8ff0507a132e
+W c1w_rod 0 268053 c19e8be8a4b23c43
+W c1w_rod 0 278184 438724c5374ebf93
+W c1w_rod 0 5449849 4201755fc8df3b36
+W c1w_rod_covered 0 49501 d253db3502bdf9e5
+W c1w_rod_covered 0 121456 cf3148d80e305f0a
+W c1w_rod_covered 0 268053 3debc5e9387812f3
+W c1w_rod_covered 0 278184 aa9d91339b75abb2
+W c1w_rod_covered 0 5449849 15ea1e94b6ff06c4
+W c1w_mobs 0 49501 54def372fed93a90
+W c1w_mobs 0 121456 c5e4f7865a6854f6
+W c1w_mobs 0 268053 a775711b3f0b395e
+W c1w_mobs 0 278184 a91e133b4973e2dc
+W c1w_mobs 0 5449849 39f14096563bac0b

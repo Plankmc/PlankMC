@@ -1,0 +1,78 @@
+# M11c1 custom spawner oracle (Paper jar, default configuration): `K <fx> <idx>` per phantom or patrol case of the
+# c1p_ fixture and `M <fx> <idx> <k>` per mob spawned (NBT without UUID); hash = sha16 of the line.
+K c1p_terrain 0 1be621601f4e60fb
+K c1p_terrain 1 b9a30b6c1a669f35
+K c1p_terrain 2 56caa9bb24b6c3b8
+K c1p_terrain 3 221a1567c1d4975f
+K c1p_terrain 4 f97d012bd8d5c03b
+K c1p_terrain 5 edad3698b1164a4a
+M c1p_terrain 5 0 fd30a1c9b1ad1c7a
+M c1p_terrain 5 1 d0c5c3501e5909af
+K c1p_terrain 6 6ea4f3515fa8fb4e
+M c1p_terrain 6 0 cf838bf4e79e2cc8
+M c1p_terrain 6 1 9118dcf22ca81ef9
+M c1p_terrain 6 2 327c8f40c7fee2ae
+K c1p_terrain 7 d55ada913cddf013
+K c1p_terrain 8 8aef6ccf792c528d
+M c1p_terrain 8 0 d8dcd86803fa5af2
+M c1p_terrain 8 1 44d41064f57b0100
+K c1p_terrain 9 f10530c753b763ad
+M c1p_terrain 9 0 a4d02615c456eda8
+M c1p_terrain 9 1 24d7c6fd52e39144
+M c1p_terrain 9 2 7960d3e711267041
+M c1p_terrain 9 3 a4a1b7664178a4be
+M c1p_terrain 9 4 8a9db28bbdd9ac1b
+M c1p_terrain 9 5 5abdfc903c644d8f
+M c1p_terrain 9 6 8a6557de2ed7d563
+K c1p_terrain 10 234b2d085c5d25a5
+M c1p_terrain 10 0 e582dd6523ba529b
+M c1p_terrain 10 1 a8efa40eccb49943
+M c1p_terrain 10 2 342e1860b70bdad8
+M c1p_terrain 10 3 49a5084053b5c56e
+K c1p_terrain 11 31727027d2dcbe9c
+M c1p_terrain 11 0 c96ff9252259a820
+M c1p_terrain 11 1 da94737421a109d2
+K c1p_terrain 12 f1450600e526526b
+K c1p_terrain 13 d081b4665f112712
+K c1p_terrain 14 cfc2c415ba513bf5
+K c1p_terrain 15 590240c90f4878ec
+K c1p_terrain 16 ab994f846530bbb4
+K c1p_terrain 17 a9106ca1dd26e6e5
+K c1p_terrain 18 826ae568edc49a8c
+M c1p_terrain 18 0 280e231c92cf22b9
+M c1p_terrain 18 1 dd4026d2cf6b2cfb
+M c1p_terrain 18 2 748bb94a03358a78
+K c1p_terrain 19 5b2633eb71aca483
+K c1p_terrain 20 b525003be41df5a2
+M c1p_terrain 20 0 d74f42bf5ac8b701
+M c1p_terrain 20 1 b1d92289ea081477
+M c1p_terrain 20 2 2f227d6d065807b3
+K c1p_terrain 21 dbb53bdb4916729a
+K c1p_terrain 22 aa01bffbe5d442fa
+K c1p_terrain 23 124b408dfc887403
+K c1p_terrain 24 28741b893aefd6e8
+K c1p_terrain 25 e3365ecef25695ee
+K c1p_terrain 26 e5a5086caba75ebb
+K c1p_terrain 27 f251d4a2e7559e9e
+K c1p_terrain 28 71282b0434ace400
+K c1p_terrain 29 e2feb37f688ee6bd
+K c1p_terrain 30 31b42ed2e68f921d
+M c1p_terrain 30 0 34768a492cd559a9
+M c1p_terrain 30 1 f9803025ec3726c6
+M c1p_terrain 30 2 44f651ea61b2ff0e
+K c1p_terrain 31 13908270f974bdd7
+K c1p_terrain 32 8036d14d1fde914c
+K c1p_terrain 33 f40020b4d31dc34d
+M c1p_terrain 33 0 52877556866569ac
+M c1p_terrain 33 1 e183b94d59fa1ac3
+M c1p_terrain 33 2 dc6e103279591ec7
+K c1p_terrain 34 ee34c6888752d577
+K c1p_terrain 35 185219be9a8c5616
+K c1p_terrain 36 b0f854498177027d
+K c1p_terrain 37 635de4da2a5131d6
+K c1p_terrain 38 4f03ab8184a9150a
+K c1p_terrain 39 a54050f629217172
+K c1p_terrain 40 018752bd6202677e
+M c1p_terrain 40 0 5c4cac0ce9d91bea
+M c1p_terrain 40 1 0389e6016f19851b
+M c1p_terrain 40 2 cb395397f89274a4

@@ -85,7 +85,7 @@ pub(super) fn player_ref(cx: &MobCtx<'_>, player: i32) -> PlayerRef {
 }
 
 /// Whether `item` is in the item tag `tag`.
-pub(super) fn item_tagged(item: ItemId, tag: &'static str) -> bool {
+pub(crate) fn item_tagged(item: ItemId, tag: &'static str) -> bool {
     plank_data::tags::static_tag("minecraft:item", tag)
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }

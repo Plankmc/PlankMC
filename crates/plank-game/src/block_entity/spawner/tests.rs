@@ -470,9 +470,9 @@ fn m11b_spawner_pre_hook_cancel_and_abort() {
 
 #[test]
 fn m11b_spawner_unsupported_type_stays_saved_and_resets() {
-    let blaze = Compound::new().with(
+    let unsupported = Compound::new().with(
         "entity",
-        Compound::new().with("id", "minecraft:blaze").with(
+        Compound::new().with("id", "minecraft:wolf").with(
             "Pos",
             Tag::List(vec![Tag::Double(2.5), Tag::Double(64.0), Tag::Double(0.5)]),
         ),
@@ -480,13 +480,13 @@ fn m11b_spawner_unsupported_type_stays_saved_and_resets() {
     let mut world = world_with(
         Compound::new()
             .with("Delay", Tag::Short(0))
-            .with("SpawnData", blaze.clone()),
+            .with("SpawnData", unsupported.clone()),
     );
     ticker(&mut world, POS);
     assert_eq!(mobs(&world), 0);
     let delay = nbt(&world).short("Delay").unwrap();
     assert!((200..800).contains(&delay), "{delay}");
-    assert_eq!(nbt(&world).compound("SpawnData"), Some(&blaze));
+    assert_eq!(nbt(&world).compound("SpawnData"), Some(&unsupported));
 }
 
 #[test]

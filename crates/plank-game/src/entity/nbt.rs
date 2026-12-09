@@ -133,6 +133,13 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
             return super::projectile::nbt::decode(stored, name, type_id);
         }
         "minecraft:area_effect_cloud" => return super::cloud::decode(stored, type_id),
+        // M11c1 LT: a summoned bolt (never stored on disk).
+        "minecraft:lightning_bolt" if super::lightning::SIMULATED => {
+            return super::lightning::decode(stored, type_id, e);
+        }
+        "minecraft:evoker_fangs" if super::fangs::SIMULATED => {
+            return super::fangs::decode(stored, type_id);
+        }
         _ => {
             let entity = static_entity::decode(stored)?;
             let base = decode_base(stored, type_id, &[])?;
@@ -204,7 +211,8 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         }
         EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
         EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
-        EntityKind::Static(_) => {}
+        EntityKind::Fangs(fangs) => fangs.save(&mut out),
+        EntityKind::Static(_) | EntityKind::Lightning(_) => {}
     }
     if !base.passengers.is_empty() {
         out.insert(

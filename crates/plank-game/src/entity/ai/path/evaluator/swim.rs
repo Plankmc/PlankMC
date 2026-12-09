@@ -330,6 +330,7 @@ pub(crate) mod testkit {
             in_water: false,
             in_lava: false,
             in_floatable: false,
+            stands_on_lava: false,
             step_height: 0.6,
             malus,
             fall: FallFacts::default(),

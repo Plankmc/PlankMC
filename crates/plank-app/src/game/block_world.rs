@@ -270,9 +270,12 @@ fn rules(rules: &GameRules) -> Rules {
         mob_drops: rules.get_bool("mob_drops"),
         ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
         universal_anger: rules.get_bool("universal_anger"),
+        forgive_dead_players: rules.get_bool("forgive_dead_players"),
         spawn_mobs: rules.get_bool("spawn_mobs"),
         spawn_monsters: rules.get_bool("spawn_monsters"),
+        spawn_phantoms: rules.get_bool("spawn_phantoms"),
         spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
+        spawn_patrols: rules.get_bool("spawn_patrols"),
     }
 }
 
@@ -290,6 +293,13 @@ fn local_pos(pos: BlockPos) -> LocalPos {
 impl BlockWorld for LevelBlocks<'_> {
     fn as_dyn(&self) -> &dyn BlockWorld {
         self
+    }
+
+    /// M11c1 L6: the rods of the level's point-of-interest index.
+    fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        self.chunks
+            .portals
+            .in_square_of(crate::game::portal::PoiKind::LightningRod, center, radius)
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
@@ -550,7 +560,14 @@ fn player_snapshot(
                     )),
                 hands: [equipment[0].item(), equipment[1].item()],
                 head: equipment[5].item(),
+                armor: [
+                    equipment[2].item(),
+                    equipment[3].item(),
+                    equipment[4].item(),
+                    equipment[5].item(),
+                ],
                 uuid: player.uuid().as_u128(),
+                time_since_rest: player.time_since_rest(),
             }
         })
         .collect()

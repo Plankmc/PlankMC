@@ -28,6 +28,7 @@ use plank_items::components::equippable::EquipmentSlot;
 
 use super::super::convert::{self, TrackerSpec};
 use super::super::sounds::MobSoundSet;
+use super::super::species::Species;
 use super::super::state::AiNote;
 use super::super::{Mob, MobCtx};
 use super::zombie::sound;
@@ -43,6 +44,7 @@ use crate::entity::ai::goal::target::{
 };
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, index};
+use crate::entity::projectile::mob_shot::ArrowExtra;
 use crate::hooks::TransformReason;
 
 /// The skeleton's freezing tracker: 140 ticks in powder snow, then 300, into a stray (not
@@ -59,6 +61,54 @@ pub const FREEZING: TrackerSpec = TrackerSpec {
 const HARD_ATTACK_INTERVAL: i32 = 20;
 /// `AbstractSkeleton.NORMAL_ATTACK_INTERVAL`.
 const NORMAL_ATTACK_INTERVAL: i32 = 40;
+/// `AbstractSkeleton.INCREASED_HARD_ATTACK_INTERVAL` (bogged, parched).
+const INCREASED_HARD_ATTACK_INTERVAL: i32 = 50;
+/// `AbstractSkeleton.INCREASED_NORMAL_ATTACK_INTERVAL` (bogged, parched).
+const INCREASED_NORMAL_ATTACK_INTERVAL: i32 = 70;
+
+/// `getHardAttackInterval()` and `getAttackInterval()` of a skeleton or a variant: the
+/// bogged and the parched shoot slower.
+const fn attack_intervals(species: &Species) -> (i32, i32) {
+    match species {
+        Species::Bogged(_) | Species::Parched(_) => (
+            INCREASED_HARD_ATTACK_INTERVAL,
+            INCREASED_NORMAL_ATTACK_INTERVAL,
+        ),
+        _ => (HARD_ATTACK_INTERVAL, NORMAL_ATTACK_INTERVAL),
+    }
+}
+
+/// `getArrow`'s override of a skeleton variant: slowness 600 (stray), poison 100 (bogged),
+/// weakness 600 (parched), fire for 100 seconds (wither skeleton).
+pub(crate) const fn arrow_extra(species: &Species) -> ArrowExtra {
+    match species {
+        Species::Stray(_) => ArrowExtra::Effect("minecraft:slowness", 600),
+        Species::Bogged(_) => ArrowExtra::Effect("minecraft:poison", 100),
+        Species::Parched(_) => ArrowExtra::Effect("minecraft:weakness", 600),
+        Species::WitherSkeleton(_) => ArrowExtra::Ignite(100.0),
+        _ => ArrowExtra::None,
+    }
+}
+
+/// The four sounds of a skeleton variant named `name` (`entity.<name>.ambient` ...).
+pub fn variant_sounds(name: &str) -> MobSoundSet {
+    MobSoundSet {
+        ambient: sound(&format!("minecraft:entity.{name}.ambient")),
+        hurt: sound(&format!("minecraft:entity.{name}.hurt")),
+        death: sound(&format!("minecraft:entity.{name}.death")),
+        step: sound(&format!("minecraft:entity.{name}.step")),
+    }
+}
+
+/// `canBeAffected` of the variants: the parched is immune to weakness and the wither skeleton
+/// to wither (Paper's `immune_to_wither_effect` and weakness defaults).
+pub fn can_be_affected(type_name: &str, effect: &str) -> bool {
+    !matches!(
+        (type_name, effect),
+        ("minecraft:parched", "minecraft:weakness")
+            | ("minecraft:wither_skeleton", "minecraft:wither")
+    )
+}
 
 /// The skeleton's melee goal (the anonymous `MeleeAttackGoal`).
 fn melee_goal() -> MeleeAttackGoal {
@@ -164,6 +214,7 @@ fn is_weapon_goal(goal: &GoalKind) -> bool {
 fn reassess_weapon_goal(ai: &mut MobAi, cx: &mut MobCtx<'_>) {
     let bow = ItemId::from_name("minecraft:bow").unwrap_or(ItemId::AIR);
     let hard = cx.environment().difficulty == 3;
+    let (hard_interval, normal_interval) = attack_intervals(&cx.mob().species);
     let (goals, _, _, mut parts) = ai.split();
     let mut melee = None;
     let mut ranged = None;
@@ -193,11 +244,7 @@ fn reassess_weapon_goal(ai: &mut MobAi, cx: &mut MobCtx<'_>) {
     };
     if record.item_id(hand) == bow {
         let mut goal = ranged.unwrap_or_else(|| RangedBowAttackGoal::new(1.0, 20, 15.0));
-        goal.set_min_attack_interval(if hard {
-            HARD_ATTACK_INTERVAL
-        } else {
-            NORMAL_ATTACK_INTERVAL
-        });
+        goal.set_min_attack_interval(if hard { hard_interval } else { normal_interval });
         goals.add(4, GoalKind::RangedBowAttack(goal));
     } else {
         goals.add(4, GoalKind::MeleeAttack(melee.unwrap_or_else(melee_goal)));
@@ -222,11 +269,21 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
 }
 
 /// `performRangedAttack(target, power)`: the bow shot
-/// ([`crate::entity::projectile::mob_shot::shoot_arrow`]).
+/// ([`crate::entity::projectile::mob_shot::shoot_arrow_with`]), with a variant's arrow.
 pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f32) {
-    crate::entity::projectile::mob_shot::shoot_arrow(cx.mob, target, power);
+    let extra = arrow_extra(&cx.mob.mob().species);
+    crate::entity::projectile::mob_shot::shoot_arrow_with(cx.mob, target, power, extra);
 }
 
 #[cfg(test)]
 #[path = "skeleton_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sp_tests.rs"]
+mod sp_tests;
+
+/// `AbstractSkeleton.canUseNonMeleeWeapon(stack)`: a bow.
+pub fn can_use_non_melee_weapon(stack: &plank_items::ItemStack) -> bool {
+    stack.item().name() == "minecraft:bow"
+}

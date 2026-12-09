@@ -15,6 +15,7 @@ mod entities_e2e;
 mod fluids_e2e;
 mod golden_codec;
 mod growth_e2e;
+mod hostiles_e2e;
 mod inventory_e2e;
 mod light_relight;
 mod living_e2e;

@@ -181,6 +181,9 @@ fn kind(id: &str) -> Option<Kind> {
         | "minecraft:zombie"
         | "minecraft:husk" => mob(20.0, 35.0),
         "minecraft:witch" => mob(26.0, 16.0),
+        "minecraft:piglin" => mob(16.0, 16.0),
+        "minecraft:piglin_brute" => mob(50.0, 12.0),
+        "minecraft:hoglin" => animal(40.0),
         "minecraft:evoker" | "minecraft:vindicator" | "minecraft:pillager" => mob(24.0, 12.0),
         "minecraft:elder_guardian" => mob(80.0, 16.0),
         "minecraft:allay" => mob(20.0, 16.0),
@@ -292,6 +295,21 @@ fn add_type_defaults(nbt: &mut Compound, id: &str) {
             insert_default(nbt, "Wave", 0i32);
             if id == "minecraft:evoker" {
                 insert_default(nbt, "SpellTicks", 0i32);
+            }
+        }
+        "minecraft:piglin" | "minecraft:piglin_brute" | "minecraft:hoglin" => {
+            // `AbstractPiglin` and `Hoglin` save the zombification state; the piglin adds its
+            // own keys.
+            insert_default(nbt, "IsImmuneToZombification", false);
+            insert_default(nbt, "TimeInOverworld", 0i32);
+            match id {
+                "minecraft:piglin" => {
+                    insert_default(nbt, "IsBaby", false);
+                    insert_default(nbt, "CannotHunt", false);
+                    insert_default(nbt, "Inventory", Tag::List(Vec::new()));
+                }
+                "minecraft:hoglin" => insert_default(nbt, "CannotBeHunted", false),
+                _ => {}
             }
         }
         "minecraft:allay" => {
@@ -897,6 +915,7 @@ pub enum Place {
 
 /// `finalizeSpawn(level, difficulty, STRUCTURE, null)` for the mob `nbt` describes, drawing
 /// from the level random in vanilla's order. Non-mobs and unknown types are left alone.
+#[allow(clippy::too_many_lines, reason = "one arm per entity type")]
 pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: Place) {
     let id = nbt.string("id").unwrap_or_default().to_owned();
     let Some(kind) = kind(&id) else {
@@ -928,9 +947,55 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
                 return;
             }
         }
-        "minecraft:witch" | "minecraft:evoker" | "minecraft:pillager" => {
+        "minecraft:witch" | "minecraft:evoker" => {
             // `Raider`: a structure spawn can join raids; never a patrol leader.
             nbt.insert("CanJoinRaid", true);
+            mob_finalize(level.region_random(), nbt, kind);
+        }
+        "minecraft:pillager" => {
+            // `Pillager.finalizeSpawn`: the crossbow, then the enchantment rolls (the main
+            // hand, the extra 1 in 300 crossbow roll, the armour slots), then the raider part
+            // and `Mob`'s.
+            let multiplier = generation_difficulty(level).special_multiplier();
+            set_equipment(nbt, "mainhand", "minecraft:crossbow");
+            let random = level.region_random();
+            let _hit = random.next_float() < 0.25 * multiplier;
+            let _provider = random.next_int_bounded(300) == 0;
+            for slot in ["feet", "legs", "chest", "head"] {
+                if !equipment_slot_empty(nbt, slot) {
+                    let _hit = random.next_float() < 0.5 * multiplier;
+                }
+            }
+            nbt.insert("CanJoinRaid", true);
+            mob_finalize(random, nbt, kind);
+        }
+        "minecraft:piglin" => piglin_finalize(level, nbt, kind),
+        "minecraft:piglin_brute" => {
+            // `PiglinBruteAi.initMemories` (the home at the spawn block, in the nether where
+            // bastions generate), then the golden axe; no draws but `Mob`'s.
+            set_memory(
+                nbt,
+                "minecraft:home",
+                Compound::new()
+                    .with("dimension", "minecraft:the_nether")
+                    .with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]))
+                    .into(),
+                None,
+            );
+            set_equipment(nbt, "mainhand", "minecraft:golden_axe");
+            mob_finalize(level.region_random(), nbt, kind);
+        }
+        "minecraft:hoglin" => {
+            // `Hoglin.finalizeSpawn`: a baby one time in five, whatever the reason.
+            let baby_roll = level.region_random().next_float() < 0.2;
+            let was_baby = nbt.int("Age").is_some_and(|age| age < 0);
+            if baby_roll {
+                nbt.insert("Age", -24_000i32);
+                if !was_baby {
+                    // `ageBoundaryReached`: a baby's attack damage.
+                    attribute(nbt, "minecraft:attack_damage", 6.0).insert("base", 0.5f64);
+                }
+            }
             mob_finalize(level.region_random(), nbt, kind);
         }
         "minecraft:vindicator" => {
@@ -1008,6 +1073,50 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
         _ => mob_finalize(level.region_random(), nbt, kind),
     }
     sort_attributes(nbt);
+}
+
+/// `Piglin.finalizeSpawn` for the reason `STRUCTURE`: no baby or weapon roll, `PiglinAi
+/// .initMemories` (`hunted_recently` for 30 to 120 seconds), a golden armour roll per slot for
+/// an adult, the enchantment rolls, then `Mob`'s part.
+fn piglin_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, kind: Kind) {
+    let multiplier = generation_difficulty(level).special_multiplier();
+    let random = level.region_random();
+    let ttl = i64::from(random.next_int_bounded(2400 - 600 + 1) + 600);
+    set_memory(nbt, "minecraft:hunted_recently", true.into(), Some(ttl));
+    if nbt.get("IsBaby") != Some(&Tag::Byte(1)) {
+        for (slot, item) in [
+            ("head", "minecraft:golden_helmet"),
+            ("chest", "minecraft:golden_chestplate"),
+            ("legs", "minecraft:golden_leggings"),
+            ("feet", "minecraft:golden_boots"),
+        ] {
+            if random.next_float() < 0.1 {
+                set_equipment(nbt, slot, item);
+            }
+        }
+    }
+    enchantment_rolls(random, nbt, multiplier);
+    mob_finalize(random, nbt, kind);
+}
+
+/// Stores a brain memory the way a save writes it (`value`, and `ttl` for an expiring one).
+fn set_memory(nbt: &mut Compound, key: &str, value: Tag, ttl: Option<i64>) {
+    if !matches!(nbt.get("Brain"), Some(Tag::Compound(_))) {
+        nbt.insert("Brain", Compound::new());
+    }
+    let Some(Tag::Compound(brain)) = nbt.get_mut("Brain") else {
+        return;
+    };
+    if !matches!(brain.get("memories"), Some(Tag::Compound(_))) {
+        brain.insert("memories", Compound::new());
+    }
+    if let Some(Tag::Compound(memories)) = brain.get_mut("memories") {
+        let mut entry = Compound::new().with("value", value);
+        if let Some(ttl) = ttl {
+            entry.insert("ttl", Tag::Long(ttl));
+        }
+        memories.insert(key, entry);
+    }
 }
 
 /// Spawns the entities a template placement produced: each one loaded and saved
@@ -1490,8 +1599,150 @@ mod tests {
                 head.string("id")
             );
             // A kind Plank does not simulate stays stored as generated.
-            let villager = mob(level, "minecraft:zombie_villager", 1, Place::Elsewhere);
+            let villager = mob(level, "minecraft:villager", 1, Place::Elsewhere);
             assert!(matches!(decode(&villager), Decoded::Opaque(stored) if stored == villager));
+        });
+    }
+
+    /// The draws `Mob.finalizeSpawn` ends with: the follow-range bonus, then the handedness.
+    fn replay_mob_part(replay: &mut Random) {
+        let _ = replay.triangle(0.0, FOLLOW_RANGE_SPREAD);
+        let _ = replay.next_float();
+    }
+
+    #[test]
+    fn m11c1_structure_piglin_skips_the_spawn_rolls_and_draws_its_own() {
+        with_region(late_hard, |level| {
+            let (mut dressed, mut plain) = (false, false);
+            for seed in seeds(60) {
+                let piglin = mob(level, "minecraft:piglin", seed, Place::Elsewhere);
+                let mut replay = Random::legacy(seed);
+                let ttl = i64::from(replay.next_int_bounded(2400 - 600 + 1) + 600);
+                let mut worn = 0;
+                for _ in 0..4 {
+                    worn += i32::from(replay.next_float() < 0.1);
+                }
+                for _ in 0..worn {
+                    let _ = replay.next_float();
+                }
+                replay_mob_part(&mut replay);
+                assert_eq!(level.region_random().next_long(), replay.next_long());
+                let memory = piglin
+                    .compound("Brain")
+                    .and_then(|b| b.compound("memories"))
+                    .and_then(|m| m.compound("minecraft:hunted_recently"))
+                    .expect("the hunting pause is stored");
+                assert_eq!(memory.get("ttl"), Some(&Tag::Long(ttl)));
+                // A structure piglin holds no spawn weapon and is no baby.
+                assert!(!has_slot(&piglin, "mainhand"));
+                assert_eq!(piglin.get("IsBaby"), Some(&Tag::Byte(0)));
+                assert_eq!(piglin.get("IsImmuneToZombification"), Some(&Tag::Byte(0)));
+                dressed |= worn > 0;
+                plain |= worn == 0;
+            }
+            assert!(dressed && plain);
+        });
+    }
+
+    #[test]
+    fn m11c1_structure_baby_piglin_wears_no_armour_roll() {
+        with_region(late_hard, |level| {
+            *level.region_random() = Random::legacy(5);
+            let mut nbt = fresh("minecraft:piglin", (0.5, 64.0, 0.5), true);
+            nbt.insert("IsBaby", true);
+            finalize_spawn(level, &mut nbt, Place::Elsewhere);
+            let mut replay = Random::legacy(5);
+            let _ = replay.next_int_bounded(2400 - 600 + 1);
+            replay_mob_part(&mut replay);
+            assert_eq!(level.region_random().next_long(), replay.next_long());
+        });
+    }
+
+    #[test]
+    fn m11c1_structure_brute_gets_its_home_and_axe_with_only_the_mob_draws() {
+        with_region(late_hard, |level| {
+            let brute = mob(level, "minecraft:piglin_brute", 3, Place::Elsewhere);
+            let mut replay = Random::legacy(3);
+            replay_mob_part(&mut replay);
+            assert_eq!(level.region_random().next_long(), replay.next_long());
+            let axe = brute.compound("equipment").unwrap().compound("mainhand");
+            assert_eq!(
+                axe.and_then(|a| a.string("id")),
+                Some("minecraft:golden_axe")
+            );
+            let home = brute
+                .compound("Brain")
+                .and_then(|b| b.compound("memories"))
+                .and_then(|m| m.compound("minecraft:home"))
+                .and_then(|h| h.compound("value"))
+                .expect("the home is stored");
+            assert_eq!(home.string("dimension"), Some("minecraft:the_nether"));
+            assert_eq!(home.int_array("pos"), Some(&[3, 64, 3][..]));
+        });
+    }
+
+    #[test]
+    fn m11c1_structure_hoglin_rolls_a_baby_one_time_in_five() {
+        with_region(late_hard, |level| {
+            let mut babies = 0;
+            for seed in seeds(200) {
+                let hoglin = mob(level, "minecraft:hoglin", seed, Place::Elsewhere);
+                let mut replay = Random::legacy(seed);
+                let baby = replay.next_float() < 0.2;
+                replay_mob_part(&mut replay);
+                assert_eq!(level.region_random().next_long(), replay.next_long());
+                assert_eq!(hoglin.int("Age").is_some_and(|age| age < 0), baby);
+                babies += i32::from(baby);
+            }
+            assert!((15..70).contains(&babies), "{babies}");
+        });
+    }
+
+    #[test]
+    fn m11c1_structure_pillager_holds_a_crossbow_and_draws_its_enchantment_rolls() {
+        with_region(late_hard, |level| {
+            let pillager = mob(level, "minecraft:pillager", 11, Place::Elsewhere);
+            let mut replay = Random::legacy(11);
+            let _ = replay.next_float();
+            let _ = replay.next_int_bounded(300);
+            replay_mob_part(&mut replay);
+            assert_eq!(level.region_random().next_long(), replay.next_long());
+            let weapon = pillager.compound("equipment").unwrap().compound("mainhand");
+            assert_eq!(
+                weapon.and_then(|w| w.string("id")),
+                Some("minecraft:crossbow")
+            );
+            assert_eq!(pillager.get("CanJoinRaid"), Some(&Tag::Byte(1)));
+        });
+    }
+
+    #[test]
+    fn m11c1_generated_structure_mobs_decode_as_records_and_keep_their_keys() {
+        use plank_game::entity::nbt::{Decoded, decode, encode};
+
+        with_region(late_hard, |level| {
+            for id in [
+                "minecraft:piglin",
+                "minecraft:piglin_brute",
+                "minecraft:hoglin",
+                "minecraft:pillager",
+                "minecraft:vindicator",
+                "minecraft:evoker",
+                "minecraft:witch",
+                "minecraft:elder_guardian",
+            ] {
+                let stored = mob(level, id, 7, Place::Elsewhere);
+                let Decoded::Record(record) = decode(&stored) else {
+                    panic!("{id} stays opaque");
+                };
+                let saved = encode(&record).expect("a record encodes");
+                let missing: Vec<&str> = stored
+                    .iter()
+                    .map(|(key, _)| key)
+                    .filter(|key| !saved.contains_key(key))
+                    .collect();
+                assert!(missing.is_empty(), "{id} loses {missing:?}");
+            }
         });
     }
 }

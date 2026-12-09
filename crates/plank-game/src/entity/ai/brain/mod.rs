@@ -14,6 +14,7 @@ pub mod behaviors;
 pub mod memory;
 pub mod nbt;
 pub mod sensor;
+pub mod sensors;
 
 use activity::{Activity, ActivitySpec};
 use behavior::{BehaviorNode, BehaviorStatus};

@@ -33,9 +33,35 @@ pub enum SensorKind {
     NearestAdult,
     /// A mob's own `MobSensor`.
     Mob(MobSensorKind),
+    /// `PlayerSensor` (M11c1, HG).
+    NearestPlayers,
+    /// `NearestItemSensor` (M11c1, PG).
+    NearestItems,
+    /// `HoglinSpecificSensor` (M11c1, HG).
+    HoglinSpecific,
+    /// `PiglinSpecificSensor` (M11c1, PG).
+    PiglinSpecific,
+    /// `PiglinBruteSpecificSensor` (M11c1, PG).
+    PiglinBruteSpecific,
 }
 
 impl SensorKind {
+    /// The `minecraft:sensor_type` registry path.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NearestLivingEntities => "nearest_living_entities",
+            Self::HurtBy => "hurt_by",
+            Self::FoodTemptations => "food_temptations",
+            Self::NearestAdult => "nearest_adult",
+            Self::Mob(MobSensorKind::ArmadilloScareDetected) => "armadillo_scare_detected",
+            Self::NearestPlayers => "nearest_players",
+            Self::NearestItems => "nearest_items",
+            Self::HoglinSpecific => "hoglin_specific_sensor",
+            Self::PiglinSpecific => "piglin_specific_sensor",
+            Self::PiglinBruteSpecific => "piglin_brute_specific_sensor",
+        }
+    }
+
     /// The sensor's scan rate in ticks (Paper's `tick-rates.sensor` defaults change none of
     /// these).
     pub const fn scan_rate(self) -> i32 {
@@ -59,6 +85,11 @@ impl SensorKind {
                 MemoryId::NearestVisibleLivingEntities,
             ],
             Self::Mob(_) => &[MemoryId::NearestLivingEntities],
+            Self::NearestPlayers => super::sensors::players::REQUIRES,
+            Self::NearestItems => super::sensors::items::REQUIRES,
+            Self::HoglinSpecific => super::sensors::hoglin::REQUIRES,
+            Self::PiglinSpecific => super::sensors::piglin::REQUIRES,
+            Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
         }
     }
 }
@@ -155,6 +186,11 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::FoodTemptations => food_temptations(cx, memories),
         SensorKind::NearestAdult => nearest_adult(cx, memories),
         SensorKind::Mob(kind) => mob_sensor(kind, cx, memories),
+        SensorKind::NearestPlayers => super::sensors::players::scan(cx, memories),
+        SensorKind::NearestItems => super::sensors::items::scan(cx, memories),
+        SensorKind::HoglinSpecific => super::sensors::hoglin::scan(cx, memories),
+        SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
+        SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
     }
 }
 

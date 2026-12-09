@@ -547,6 +547,8 @@ impl ServerState {
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
+            // M11c1 PH: `ServerPlayer.doTick` awards TIME_SINCE_REST (Plank has no beds yet).
+            player.rest.tick();
         }
     }
 

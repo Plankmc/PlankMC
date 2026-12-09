@@ -92,7 +92,7 @@ fn canon(tag: &Tag) -> String {
     }
 }
 
-fn canon_compound(compound: &Compound) -> String {
+pub(super) fn canon_compound(compound: &Compound) -> String {
     let mut keys: Vec<&str> = compound.iter().map(|(k, _)| k).collect();
     keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     let parts: Vec<String> = keys
@@ -164,7 +164,7 @@ fn key(line: &str) -> Option<String> {
     }
 }
 
-fn hex_f32(v: f32) -> String {
+pub(super) fn hex_f32(v: f32) -> String {
     format!("{:x}", v.to_bits())
 }
 
@@ -197,7 +197,7 @@ fn category_name(category: plank_data::entities::MobCategory) -> &'static str {
 }
 
 /// The `A` line of mob type `path` (`MobDataGolden.attrs`).
-fn a_line(path: &str) -> String {
+pub(super) fn a_line(path: &str) -> String {
     let id = type_id(path);
     let info = crate::entity::types::info(id).unwrap_or_else(|| panic!("no info for {path}"));
     let state = crate::living::LivingState::new_mob(id);
@@ -227,7 +227,7 @@ fn a_line(path: &str) -> String {
 }
 
 /// A world like the oracle's: plains, time 18000, the difficulty, the origin chunk loaded.
-fn oracle_world(difficulty: i32) -> MemoryWorld {
+pub(super) fn oracle_world(difficulty: i32) -> MemoryWorld {
     let mut world = MemoryWorld::new();
     let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap_or(0);
     world.fill_biome(plains);
@@ -244,7 +244,7 @@ fn oracle_world(difficulty: i32) -> MemoryWorld {
 }
 
 /// The mob of type `path` as the oracle makes it: created at (64.5, 64, 64.5) with yaw 0.
-fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
+pub(super) fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
     let mut entity = spawn::create(world, type_id(path), Vec3::new(64.5, 64.0, 64.5));
     entity.base.yaw = 0.0;
     entity.base.old_yaw = 0.0;
@@ -257,7 +257,7 @@ fn oracle_mob(world: &mut MemoryWorld, path: &str) -> Entity {
 
 /// The saved compound as `saveWithoutId` writes it, without the oracle's removed `UUID` and
 /// without Paper's keys.
-fn vanilla_save(entity: &Entity) -> Compound {
+pub(super) fn vanilla_save(entity: &Entity) -> Compound {
     let mut nbt = encode(entity).unwrap_or_default();
     nbt.remove("id");
     nbt.remove("UUID");
@@ -267,6 +267,18 @@ fn vanilla_save(entity: &Entity) -> Compound {
 
 /// The `S` line of `path` at `difficulty` and `seed` (`MobDataGolden.spawn`).
 pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
+    spawn_line("S", path, difficulty, seed, SpawnReason::Natural)
+}
+
+/// The `S` line (or M11c1's `P` line, reason `STRUCTURE`) of `path` at `difficulty` and
+/// `seed` with the reason `reason`, headed `tag`.
+pub(super) fn spawn_line(
+    tag: &str,
+    path: &str,
+    difficulty: (&str, i32),
+    seed: i64,
+    reason: SpawnReason,
+) -> String {
     let mut world = oracle_world(difficulty.1);
     let mut entity = oracle_mob(&mut world, path);
     world.context().random = LegacyRandom::new(seed);
@@ -275,14 +287,14 @@ pub(super) fn s_line(path: &str, difficulty: (&str, i32), seed: i64) -> String {
     spawn::finalize_with(
         &mut world,
         &mut entity,
-        SpawnReason::Natural,
+        reason,
         &mut SpawnGroupData::default(),
         local,
     );
     let lr = world.context().random.next_long();
     let mr = world.context().entity_random.next_long();
     format!(
-        "S {path} {} {seed} eff={} lr={:x} mr={:x} nbt={}",
+        "{tag} {path} {} {seed} eff={} lr={:x} mr={:x} nbt={}",
         difficulty.0,
         hex_f32(local.effective_difficulty()),
         lr,

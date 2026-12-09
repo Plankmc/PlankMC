@@ -30,6 +30,8 @@ pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;
 pub mod families;
+pub mod infested;
+pub mod lightning_rod;
 pub mod projectile_hit;
 pub mod reactor;
 pub mod respawn_anchor;

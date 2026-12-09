@@ -24,6 +24,7 @@ pub mod condition;
 pub mod effects;
 pub mod location;
 pub mod registry;
+pub mod summon;
 pub mod value;
 
 #[cfg(test)]
@@ -489,6 +490,7 @@ fn post_attack_effect(
         | EntityEffect::PlaySound(_)
         | EntityEffect::SpawnParticles
         | EntityEffect::NoOp(_)
+        | EntityEffect::SummonEntity(_)
         | EntityEffect::Deferred(_) => {}
     }
 }

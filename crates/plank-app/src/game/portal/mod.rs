@@ -47,7 +47,7 @@
 
 mod index;
 
-pub(crate) use index::PortalIndex;
+pub(crate) use index::{PoiKind, PortalIndex};
 
 use plank_game::blocks::families::state::Axis;
 use plank_game::entity::events::EntityEvent;

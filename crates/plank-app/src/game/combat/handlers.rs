@@ -152,6 +152,8 @@ enum TargetKind {
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
+    /// M11c1 GS: a shulker bullet, which any hurt destroys.
+    ShulkerBullet,
 }
 
 impl TargetKind {
@@ -335,6 +337,20 @@ impl ServerState {
                     .strength_event(connection, StrengthEvent::Attack);
                 self.redirect_projectile(connection, target.entity.id());
             }
+            // M11c1 GS: the hurt destroys the bullet (`ShulkerBullet.hurtServer`).
+            TargetKind::ShulkerBullet => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                let facts = self.player_facts();
+                {
+                    let mut world = self.level_blocks().with_players(facts);
+                    plank_game::entity::projectile::shulker_bullet::hurt_server(
+                        &mut world,
+                        target.entity.id(),
+                    );
+                }
+                self.drain_entity_events();
+            }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
     }
@@ -516,15 +532,22 @@ impl ServerState {
             let mob_type = self.store_type(id);
             // M11b FI: the bucket a water bucket would catch this fish in, taken before the
             // fish leaves the level.
-            let caught = (before.item().name() == "minecraft:water_bucket")
-                .then(|| {
-                    self.block_changes
-                        .context
-                        .entities
-                        .get(id)
-                        .and_then(kinds::fish::bucket_stack)
-                })
-                .flatten();
+            // M11c1 CU: an empty bucket catches a sulfur cube the same way.
+            let caught = match before.item().name() {
+                "minecraft:water_bucket" => self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(kinds::fish::bucket_stack),
+                "minecraft:bucket" => self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(kinds::sulfur_cube::bucket_stack),
+                _ => None,
+            };
             let result = {
                 let (mut world, mut players) = self.entity_phase_parts();
                 let mut cx = MobCtx {
@@ -735,10 +758,20 @@ impl ServerState {
             EntityKind::Projectile(projectile) if projectile.kind.is_redirectable() => {
                 TargetKind::Redirectable
             }
+            EntityKind::Projectile(projectile)
+                if matches!(
+                    projectile.kind,
+                    plank_game::entity::projectile::ProjectileKind::ShulkerBullet(_)
+                ) =>
+            {
+                TargetKind::ShulkerBullet
+            }
             EntityKind::PrimedTnt(_)
             | EntityKind::Static(_)
             | EntityKind::Projectile(_)
-            | EntityKind::AreaEffectCloud(_) => TargetKind::Inert,
+            | EntityKind::AreaEffectCloud(_)
+            | EntityKind::Lightning(_)
+            | EntityKind::Fangs(_) => TargetKind::Inert,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
         };

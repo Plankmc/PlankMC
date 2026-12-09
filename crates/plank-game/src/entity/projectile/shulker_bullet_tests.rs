@@ -1,0 +1,184 @@
+//! The shulker bullet (GS): its codec, its direction choices, its flight and its hits.
+
+#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
+
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::players::NoPlayers;
+use crate::world::memory::MemoryWorld;
+
+fn state_of(name: &str) -> u16 {
+    plank_data::blocks::default_state(&format!("minecraft:{name}")).unwrap()
+}
+
+fn bullet(world: &mut MemoryWorld, pos: Vec3, target: Option<u128>) -> i32 {
+    let mut entity =
+        crate::interaction::shoot::fresh_projectile(world, "minecraft:shulker_bullet", pos, 7)
+            .unwrap();
+    if let EntityKind::Projectile(projectile) = &mut entity.kind
+        && let ProjectileKind::ShulkerBullet(bullet) = &mut projectile.kind
+    {
+        bullet.target = target;
+    }
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+fn fields(world: &MemoryWorld, id: i32) -> ShulkerBulletState {
+    state(world, id).unwrap().clone()
+}
+
+fn uuid_of(world: &MemoryWorld, id: i32) -> u128 {
+    world.context_ref().entities.get(id).unwrap().base.uuid
+}
+
+#[test]
+fn codec_round_trip_with_a_byte_direction() {
+    let state = ShulkerBulletState {
+        target: Some(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10),
+        dir: Some(3),
+        steps: 20,
+        target_delta: Vec3::new(0.15, 0.0, -0.15),
+    };
+    let mut out = Compound::new();
+    encode(&mut out, &state);
+    assert_eq!(out.get("Dir"), Some(&Tag::Byte(3)));
+    let mut back = ShulkerBulletState::default();
+    decode(&out, &mut back);
+    assert_eq!(back, state);
+    // No target and no direction: both keys left out.
+    let mut out = Compound::new();
+    encode(&mut out, &ShulkerBulletState::default());
+    assert!(!out.contains_key("Target") && !out.contains_key("Dir"));
+    // `from3DDataValue`: abs(id % 6).
+    let mut stored = Compound::new();
+    stored.insert("Dir", Tag::Byte(-2));
+    let mut read = ShulkerBulletState::default();
+    decode(&stored, &mut read);
+    assert_eq!(read.dir, Some(2));
+}
+
+#[test]
+fn direction_choice_steps_toward_the_target() {
+    let world = MemoryWorld::new();
+    let pos = Vec3::new(0.5, 64.5, 0.5);
+    let aim = Aim {
+        pos: Vec3::new(10.5, 64.0, 0.5),
+        height: 1.8,
+    };
+    for seed in 0..20 {
+        let mut e = JavaRandom::new(seed);
+        let choice = next_direction(&world, pos, None, Some(aim), &mut e);
+        // Only east leads to the target (same y block, same z): it is the only option.
+        assert_eq!(choice.dir, Some(5), "seed {seed}");
+        assert!((choice.delta.x - SPEED).abs() < 1e-12 && choice.delta.y == 0.0);
+        assert!((10..=50).contains(&choice.steps) && choice.steps % 10 == 0);
+        // The draws: the random direction, the option, the steps.
+        let mut probe = JavaRandom::new(seed);
+        let _ = (probe.next_int(6), probe.next_int(1), probe.next_int(5));
+        assert_eq!(e.next_long(), probe.next_long());
+    }
+    // Avoiding the x axis there is no option: the random direction (an air block) wins.
+    let mut e = JavaRandom::new(1);
+    let choice = next_direction(&world, pos, Some(0), Some(aim), &mut e);
+    let mut probe = JavaRandom::new(1);
+    let expected = Direction::ALL[usize::try_from(probe.next_int(6)).unwrap()];
+    assert_eq!(choice.dir, Some(i32::try_from(expected.ordinal()).unwrap()));
+    // Within 2 blocks of the goal: no direction, straight to its centre.
+    let near = Aim {
+        pos: Vec3::new(1.5, 64.0, 0.5),
+        height: 1.0,
+    };
+    let mut e = JavaRandom::new(1);
+    let choice = next_direction(&world, pos, None, Some(near), &mut e);
+    assert_eq!(choice.dir, None);
+    assert!((choice.delta.x - SPEED).abs() < 1e-12);
+}
+
+#[test]
+fn homing_bullet_hits_and_levitates_its_target() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    let pig = world.add_mob("minecraft:pig", Vec3::new(3.5, 64.0, 0.5));
+    let target = uuid_of(&world, pig);
+    let id = bullet(&mut world, Vec3::new(0.5, 64.5, 0.5), Some(target));
+    if let Some(bullet) = state_mut(&mut world, id) {
+        bullet.target_delta = Vec3::new(SPEED, 0.0, 0.0);
+        bullet.steps = 30;
+        bullet.dir = Some(5);
+    }
+    let mut players = NoPlayers;
+    for _ in 0..60 {
+        if world.context_ref().entities.get(id).is_none() {
+            break;
+        }
+        tick(&mut world, &mut players, id);
+    }
+    assert!(
+        world.context_ref().entities.get(id).is_none(),
+        "the hit removed it"
+    );
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(pig).unwrap().kind else {
+        unreachable!()
+    };
+    assert_eq!(mob.living.health, 6.0, "4 damage");
+    let levitation = u32::from(plank_data::effects::mob_effect_id("minecraft:levitation").unwrap());
+    let effect = mob.living.effects.active.get(&levitation).unwrap();
+    assert_eq!(effect.duration, LEVITATION_TICKS);
+}
+
+#[test]
+fn bullet_without_target_falls_and_hits_the_ground() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.put(BlockPos::new(0, 60, 0), state_of("stone"));
+    let id = bullet(&mut world, Vec3::new(0.5, 62.0, 0.5), None);
+    let mut players = NoPlayers;
+    tick(&mut world, &mut players, id);
+    let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+    assert!((motion.y + GRAVITY).abs() < 1e-12);
+    for _ in 0..20 {
+        if world.context_ref().entities.get(id).is_none() {
+            break;
+        }
+        tick(&mut world, &mut players, id);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+#[test]
+fn any_hurt_destroys_the_bullet_and_peaceful_discards_it() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    let id = bullet(&mut world, Vec3::new(0.5, 70.0, 0.5), None);
+    assert!(is_bullet(&world, id));
+    assert!(crate::entity::physics::inside::hurt_stored(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0
+    ));
+    assert!(world.context_ref().entities.get(id).is_none());
+    // Pickable, so other projectiles and players can hit it.
+    let id = bullet(&mut world, Vec3::new(0.5, 70.0, 0.5), None);
+    assert!(crate::entity::projectile::is_pickable(
+        &world,
+        &NoPlayers,
+        EntityRef::Stored(id)
+    ));
+    world.context().environment.difficulty = 0;
+    let mut players = NoPlayers;
+    tick(&mut world, &mut players, id);
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+#[test]
+fn a_lost_target_is_forgotten() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    let id = bullet(&mut world, Vec3::new(0.5, 70.0, 0.5), Some(42));
+    let mut players = NoPlayers;
+    tick(&mut world, &mut players, id);
+    assert_eq!(fields(&world, id).target, None);
+}

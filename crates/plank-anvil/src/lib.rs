@@ -48,6 +48,7 @@ pub mod player;
 pub mod poi;
 pub mod region;
 mod session_lock;
+pub mod stats;
 
 pub use codec::CodecContext;
 pub use compression::RegionCompression;

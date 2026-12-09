@@ -1,0 +1,41 @@
+# M11c1 world lab: natural spawning in the nether (M11C1 plan section 4.5).
+#
+# A Paper-generated nether (fixed seed, structures off), the same files for both servers.
+# Three creative players stand in nether wastes, a crimson forest and a soul sand valley (the
+# nearest block of the first biome to the origin and of each other biome to the first, found by
+# `locate biome`; the pregenerated square
+# holds the three), so their mob caps are independent unless the biomes lie within 128 blocks
+# of each other. The clients join at the world spawn, which the world build puts on the first
+# stand in the nether. Nothing is placed: mobs appear by natural spawning only, for 300 game
+# seconds (every 10 s a snapshot of the saved entities within 160 blocks of a player).
+# Compared over ten runs per server (spawning.rs documents every metric):
+#  * census.cat.<category>.mean and .end: the mobs of every kind of the category;
+#  * census.kind.<kind>.mean and .end: the count of every simulated kind (zombified piglin,
+#    piglin, hoglin, ghast, magma cube, strider, enderman, skeleton, ...), judged;
+#  * cap.<category>.over_limit: snapshot x player pairs above the category cap plus a pack;
+#  * spawn_dist.<category> (distance of a mob to the nearest player when first seen) and
+#    lifetime.<category> (seconds until it disappears), Kolmogorov-Smirnov.
+#
+# Thresholds as the overworld scenarios (see `plains_night`): packs make the per-run census
+# vary by about 15 % of the cap, so the mean test allows three pooled standard deviations plus
+# 8 mobs; the Kolmogorov-Smirnov limit gets 0.15 on top of the 0.1 % critical value.
+
+name    nether
+mode    natural
+seed    2024
+dimension the_nether
+biome   minecraft:nether_wastes
+biome   minecraft:crimson_forest
+biome   minecraft:soul_sand_valley
+radius  16
+players 3
+runs    10
+seconds 300
+snapshot 10
+view_distance 10
+simulation_distance 8
+difficulty normal
+
+count_floor 8
+ks_floor    0.15
+tps_floor   2

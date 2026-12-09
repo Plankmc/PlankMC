@@ -575,3 +575,22 @@ fn modifiers_and_entries() {
     // The weather layer with no weight leaves the value alone.
     assert_eq!(weather_layer(11.0, CLEAR), 11.0);
 }
+
+/// Piglins and hoglins zombify everywhere but in the nether: the attribute must be defined, or
+/// the environment falls back to "zombify" in every dimension.
+#[test]
+fn piglins_zombify_is_false_only_in_the_nether() {
+    let definition = definition(PIGLINS_ZOMBIFY).expect("piglins_zombify is defined");
+    let value = |name: &str| {
+        dimension_value(
+            dimension(name),
+            definition,
+            &|_| 0,
+            WeatherLevels::default(),
+        )
+        .as_bool(true)
+    };
+    assert!(!value("minecraft:the_nether"));
+    assert!(value("minecraft:overworld"));
+    assert!(value("minecraft:the_end"));
+}

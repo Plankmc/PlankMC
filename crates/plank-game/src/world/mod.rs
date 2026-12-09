@@ -60,10 +60,12 @@ pub mod flags;
 pub mod level;
 pub mod light;
 pub mod memory;
+pub mod paper_defaults;
 pub mod post_process;
 pub mod precipitation;
 pub mod random;
 pub mod random_ticks;
+pub mod thunder;
 pub mod ticks;
 pub mod tree_capture;
 pub mod updater;
@@ -352,12 +354,18 @@ pub struct Rules {
     // M11a (design §2).
     /// `universal_anger` (default off).
     pub universal_anger: bool,
+    /// `forgive_dead_players` (default on; M11c1 HG `StopBeingAngryIfTargetDead`, ZF neutral anger).
+    pub forgive_dead_players: bool,
     /// `doMobSpawning` (default on).
     pub spawn_mobs: bool,
     /// Whether hostile spawning is enabled for this level.
     pub spawn_monsters: bool,
+    /// `spawn_phantoms` (default on; M11c1 PH).
+    pub spawn_phantoms: bool,
     /// Whether normal and trial spawner block entities work.
     pub spawner_blocks_work: bool,
+    /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
+    pub spawn_patrols: bool,
 }
 
 impl Default for Rules {
@@ -391,9 +399,12 @@ impl Default for Rules {
             mob_drops: true,
             ender_pearls_vanish_on_death: true,
             universal_anger: false,
+            forgive_dead_players: true,
             spawn_mobs: true,
             spawn_monsters: true,
+            spawn_phantoms: true,
             spawner_blocks_work: true,
+            spawn_patrols: true,
         }
     }
 }
@@ -484,6 +495,9 @@ pub struct Environment {
     pub moon_brightness: f32,
     /// `gameplay/monsters_burn`: monsters of `#minecraft:burn_in_daylight` burn in daylight.
     pub monsters_burn: bool,
+    /// `gameplay/piglins_zombify` (M11c1 HG): piglins and hoglins zombify here (on outside
+    /// the nether).
+    pub piglins_zombify: bool,
 }
 
 impl Default for Environment {
@@ -508,6 +522,7 @@ impl Default for Environment {
             day_time: 0,
             moon_brightness: 0.0,
             monsters_burn: false,
+            piglins_zombify: true,
         }
     }
 }
@@ -550,8 +565,12 @@ pub struct PlayerFacts {
     pub hands: [plank_items::ItemId; 2],
     /// The item id in the head slot.
     pub head: plank_items::ItemId,
+    /// The item ids in the armour slots, feet to head (M11c1 PG: the gold rule).
+    pub armor: [plank_items::ItemId; 4],
     /// The player's UUID (M11b: trial spawners save the players they detected).
     pub uuid: u128,
+    /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
+    pub time_since_rest: i32,
 }
 
 impl PlayerFacts {
@@ -580,7 +599,9 @@ impl PlayerFacts {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
+            time_since_rest: 0,
         }
     }
 }
@@ -706,6 +727,16 @@ pub trait BlockWorld {
     /// them on top of the loaded chunks.
     fn captured_states(&self) -> Vec<(BlockPos, u16)> {
         Vec::new()
+    }
+
+    /// The lightning rods (the `lightning_rod` point of interest: every state of
+    /// `#lightning_rods`) whose X and Z lie within `radius` of `center`'s, in the sections from
+    /// `(center.y − radius) >> 4` to `(center.y + radius) >> 4` (M11c1 decision L6, Paper's
+    /// point-of-interest walk). The default reads the loaded chunks
+    /// ([`crate::blocks::lightning_rod::scan_rods`]); the server's level answers from its
+    /// point-of-interest index.
+    fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.

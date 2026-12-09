@@ -257,7 +257,11 @@ impl MoveFacts {
             // M11a: mobs move with the living facts (TR).
             EntityKind::Mob(_) => return Self::for_living(entity),
             // Projectiles move by their own rules (M10b B2); clouds do not move.
-            EntityKind::Static(_) | EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
+            EntityKind::Static(_)
+            | EntityKind::Projectile(_)
+            | EntityKind::AreaEffectCloud(_)
+            | EntityKind::Lightning(_)
+            | EntityKind::Fangs(_) => {
                 return Self {
                     gravity: 0.0,
                     below_offset: support::BELOW_OFFSET,
@@ -288,7 +292,12 @@ impl MoveFacts {
             clippy::cast_possible_truncation,
             reason = "vanilla's step height is a float"
         )]
-        let max_up_step = attributes.value("minecraft:step_height") as f32;
+        let max_up_step = if crate::entity::mob::kinds::sulfur_cube::has_body(mob) {
+            // CU: `SulfurCube.maxUpStep` is 0 while it holds an item.
+            0.0
+        } else {
+            attributes.value("minecraft:step_height") as f32
+        };
         Self {
             gravity: if entity.base.no_gravity {
                 0.0
@@ -303,9 +312,11 @@ impl MoveFacts {
             living: true,
             max_up_step,
             suppresses_bounce: false,
-            no_physics: false,
+            // M11c1 IS: a vex has no physics against blocks.
+            no_physics: crate::entity::mob::kinds::vex::is_vex(&mob.species),
             falling_block: false,
-            bounciness: 0.0,
+            // `LivingEntity.getEntityBounciness`: the attribute (CU: sulfur cubes bounce).
+            bounciness: attributes.value("minecraft:bounciness"),
         }
     }
 }
@@ -387,7 +398,7 @@ pub fn move_with(
 ) -> MoveOutcome {
     let mut outcome = MoveOutcome::default();
     // What the move reads of the base before it (not a clone: the base holds heap data).
-    let Some((start, aabb, context)) = base(world, id).map(|base| {
+    let Some((start, aabb, mut context)) = base(world, id).map(|base| {
         (
             StartFacts {
                 pos: base.pos,
@@ -402,6 +413,8 @@ pub fn move_with(
     }) else {
         return outcome;
     };
+    // M11c1 NF: the strider's `canStandOnFluid(lava)`.
+    context.stands_on_lava = crate::entity::mob::kinds::strider::stands_on_lava(world, id);
     if facts.no_physics {
         let pos = add(start.pos, delta);
         set_pos(world, id, pos);

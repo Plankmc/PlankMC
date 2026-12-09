@@ -95,6 +95,10 @@ pub struct StoredPlayer {
     pub equipment: Option<Compound>,
     /// `recipeBook`, verbatim; `None` when absent or not a compound.
     pub recipe_book: Option<Compound>,
+    /// The `minecraft:time_since_rest` statistic of the player's statistics file, in ticks
+    /// (M11c1 PH); `None` when there is no file or no such entry. Not part of the player
+    /// document: the storage adapter reads the file next to it.
+    pub time_since_rest: Option<i32>,
 }
 
 /// A player's `abilities` compound.

@@ -237,6 +237,36 @@ fn reattach(
     }
 }
 
+/// Puts the AI of the stored vehicle `id` back after its controlling rider's step borrowed it
+/// ([`crate::entity::ai::with_cx`], MR), applying the notes written to it meanwhile; it goes
+/// back only when the record is still there and the vehicle is not dying (as [`reattach`]).
+pub(crate) fn give_back_ai(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    mut ai: Box<MobAi>,
+) {
+    let Some((_, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    let inbox = std::mem::take(&mut mob.mob.ai_inbox);
+    let dying = mob.living.is_dead_or_dying();
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players,
+        id,
+    };
+    for note in inbox {
+        apply_note(&mut ai, &mut cx, note);
+    }
+    if dying {
+        return;
+    }
+    if let Some((_, mob)) = mob_mut(world, id) {
+        mob.ai = Some(ai);
+    }
+}
+
 /// One [`AiNote`] written while the AI was out.
 fn apply_note(ai: &mut MobAi, cx: &mut MobCtx<'_>, note: AiNote) {
     match note {
@@ -322,8 +352,16 @@ fn run(
         let yaw = base.yaw;
         let tick_count = base.tick_count;
         let mut body = mob.mob.body;
-        // A scared armadillo's body control does nothing (CC).
-        if !super::kinds::armadillo::body_rotation_frozen(mob) {
+        // A scared armadillo's body control does nothing (CC); a shulker's never does
+        // (M11c1 GS: `ShulkerBodyRotationControl`).
+        if super::kinds::phantom::is_phantom(&mob.species) {
+            // M11c1 PH: `PhantomBodyRotationControl`: the head takes the body's yaw, the body
+            // the mob's.
+            body.head_yaw = body.body_yaw;
+            body.body_yaw = yaw;
+        } else if !super::kinds::armadillo::body_rotation_frozen(mob)
+            && !super::kinds::shulker::is_shulker(&mob.species)
+        {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }
         if let Some((_, mob)) = mob_mut(world, id) {
@@ -581,7 +619,8 @@ fn ai_step(
     }
     base.motion = travel::zero_small_motion(base.motion);
     travel::apply_input_decay(body);
-    let dying = mob.living.is_dead_or_dying();
+    // `isImmobile`: dead or dying, or (M11c1 IP) a ravager attacking, stunned or roaring.
+    let dying = mob.living.is_dead_or_dying() || super::kinds::ravager::is_immobile(&mob.species);
     let no_ai = mob.mob.no_ai;
     if dying {
         body.jumping = false;
@@ -589,7 +628,8 @@ fn ai_step(
         body.zza = 0.0;
     }
     let mut can_float = false;
-    if let Some(ai) = ai {
+    let mut ai = ai;
+    if let Some(ai) = ai.as_deref_mut() {
         if !dying && !no_ai {
             server_ai_step(world, players, id, ai);
         }
@@ -601,6 +641,8 @@ fn ai_step(
     jump(world, id, fluids, can_float);
     if !no_ai {
         travel_mob(world, id, fluids, can_float);
+        // CU: the sulfur cube's buoyancy (`travelInFluid`).
+        super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
     inside::apply_recorded_effects(world, id);
     freezing(world, id);
@@ -627,7 +669,8 @@ fn ai_step(
     if cx.entity().is_none() {
         return;
     }
-    super::pickup::tick(&mut cx);
+    // M11c1 PG: the piglin's pickup reads and writes its brain.
+    super::pickup::tick_with(&mut cx, ai);
     super::kinds::ai_step(&mut cx);
     if cx.entity().is_none() {
         return;
@@ -658,19 +701,19 @@ pub fn server_ai_step(
     };
     let (goals, targets, brain, mut parts) = ai.split();
     parts.sensing.clear();
-    {
-        let mut cx = parts.cx(&mut mob_cx);
-        tick_selectors(targets, goals, &mut cx, tick_count, id);
-    }
+    // MR: a controlling rider's goals and brain steer its vehicle's navigation and move control
+    // (its own navigation and move control still tick below, idle).
+    crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+        tick_selectors(targets, goals, cx, tick_count, id);
+    });
     flush_pending(parts.navigation, &mut mob_cx);
     if mob_cx.entity().is_none() {
         return;
     }
     parts.navigation.tick(&mut mob_cx, parts.moves);
-    {
-        let mut cx = parts.cx(&mut mob_cx);
-        super::kinds::custom_server_ai_step(&mut cx, brain);
-    }
+    crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+        super::kinds::custom_server_ai_step(cx, brain);
+    });
     flush_pending(parts.navigation, &mut mob_cx);
     if mob_cx.entity().is_none() {
         return;
@@ -678,13 +721,31 @@ pub fn server_ai_step(
     // The species' own move control (ES: the slime's `CubeMobMoveControl`; FI: the fish's)
     // replaces the default one.
     let nav_before = parts.navigation.is_done();
-    if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
+    // M11c1 GS: `GuardianMoveControl` eases the look control too.
+    let guardian = mob_cx
+        .entity()
+        .is_some_and(|e| matches!(&e.kind, EntityKind::Mob(m) if super::kinds::guardian::is_guardian(&m.species)));
+    if guardian {
+        super::kinds::guardian::move_control(&mut mob_cx, parts.moves, parts.look, nav_before);
+    } else if !super::kinds::move_control_tick(&mut mob_cx, parts.moves, parts.jump, nav_before) {
         parts
             .moves
             .tick(&mut mob_cx, &mut *parts.navigation, &mut *parts.jump);
     }
     let nav_done = parts.navigation.is_done();
-    parts.look.tick(&mut mob_cx, nav_done);
+    // M11c1 GS: `ShulkerLookControl`; MR: `CamelLookControl` does nothing while a passenger
+    // controls the camel.
+    let shulker = mob_cx.entity().is_some_and(
+        |e| matches!(&e.kind, EntityKind::Mob(m) if super::kinds::shulker::is_shulker(&m.species)),
+    );
+    if shulker {
+        super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
+    } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
+        && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
+    {
+        parts.look.tick(&mut mob_cx, nav_done);
+    }
+
     parts.jump.tick(&mut mob_cx);
 }
 
@@ -717,7 +778,16 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
         return;
     }
     if fluids.in_lava && !(on_ground && fluids.lava <= threshold) {
-        set_motion(world, id, travel::jump_in_liquid(motion, can_float));
+        // CU: `MagmaCube.jumpInLiquid` sets the motion in lava.
+        let moved = match magma_size(world.as_dyn(), id) {
+            Some(size) => Vec3::new(
+                motion.x,
+                super::kinds::magma_cube::lava_swim_speed(size),
+                motion.z,
+            ),
+            None => travel::jump_in_liquid(motion, can_float),
+        };
+        set_motion(world, id, moved);
         return;
     }
     if !((on_ground || (in_water_with_height && height <= threshold)) && body.no_jump_delay == 0) {
@@ -743,7 +813,7 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
-fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
     // ES: the slime's own `jumpFromGround`.
     if super::kinds::slime::jump_from_ground(world, id) {
         return;
@@ -780,11 +850,23 @@ fn is_sprinting(base: &crate::entity::EntityBase) -> bool {
         .is_some_and(|value| matches!(value, DataValue::Byte(flags) if flags & 8 != 0))
 }
 
-/// `getFluidJumpThreshold`: 0.4, or 0 when the eyes (a baby's included) are lower than 0.4.
+/// The size of the stored mob `id` when it is a magma cube.
+fn magma_size(world: &dyn BlockWorld, id: i32) -> Option<i32> {
+    match &mob_of(world, id)?.1.species {
+        super::species::Species::MagmaCube(data) => Some(data.cube.size),
+        _ => None,
+    }
+}
+
+/// `getFluidJumpThreshold`: 0.4, or 0 when the eyes (a baby's included) are lower than 0.4; a
+/// sulfur cube's is a fifth of its height (CU).
 fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     let Some((base, mob)) = mob_of(world, id) else {
         return travel::FLUID_JUMP_THRESHOLD;
     };
+    if matches!(mob.species, super::species::Species::SulfurCube(_)) {
+        return f64::from(base.height) * 0.2;
+    }
     let (_, _, eye) = super::dimensions(base.type_id, &mob.species, mob.is_baby());
     if eye < 0.4 {
         0.0
@@ -797,6 +879,15 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
 /// distance, then TR's travel with the mob's drive; a landing with a fall hurts.
 fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
+    // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
+    // motion and input are kept.
+    let game_time = world.game_time();
+    let refuse = mob_of(world.as_dyn(), id).is_some_and(|(base, mob)| {
+        super::kinds::camel::refuse_travel(mob, base.on_ground, game_time)
+    });
+    if refuse && let Some((base, _)) = mob_mut(world, id) {
+        base.motion = Vec3::new(0.0, base.motion.y, 0.0);
+    }
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
@@ -808,9 +899,9 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
     let drive = Drive {
-        xxa: body.xxa,
+        xxa: if refuse { 0.0 } else { body.xxa },
         yya: body.yya,
-        zza: body.zza,
+        zza: if refuse { 0.0 } else { body.zza },
         speed: body.speed,
         jumping: body.jumping,
         can_float,
@@ -820,6 +911,19 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     // FI: a fish's own `travelInWater`.
     if super::kinds::fish::is_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
+    }
+    // ZF: the drowned's own `travelInWater` under water while it wants to swim (the fish's
+    // swim with a target: 0.01 of the input, the move, ×0.9).
+    if matches!(mob.species, super::species::Species::Drowned(_))
+        && super::kinds::drowned::swims(world.as_dyn(), id)
+    {
+        input.fish_swim = Some(true);
+    }
+    // M11c1 GS: a guardian's own `travelInWater`.
+    input.guardian_swim = super::kinds::guardian::travel_swim(world.as_dyn(), id, mob);
+    // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
+    if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
+        input.fluids.in_lava = false;
     }
     input.sprinting = is_sprinting(&entity.base);
     if reset_fall && let Some((base, _)) = mob_mut(world, id) {
@@ -834,6 +938,8 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
         };
         outcome.landing
     };
+    // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
+    let landing = landing.filter(|_| !super::kinds::strider::voids_landing(world, id));
     if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
         super::kinds::on_fall(
@@ -1039,13 +1145,16 @@ pub fn sunburn(cx: &mut MobCtx<'_>) {
 
 /// Paper's `ShouldBurnInDay` (zombies and skeletons; other types always).
 fn should_burn_in_day(mob: &super::Mob) -> bool {
-    match &mob.species {
-        super::species::Species::Zombie(data) | super::species::Species::Husk(data) => {
-            data.should_burn_in_day
-        }
-        super::species::Species::Skeleton(data) => data.should_burn_in_day,
-        _ => true,
+    if let Some(zombie) = mob.species.zombie() {
+        return zombie.should_burn_in_day;
     }
+    // M11c1 PH: the phantom's Paper flag.
+    if let Some(phantom) = super::kinds::phantom::data(&mob.species) {
+        return phantom.should_burn_in_day;
+    }
+    mob.species
+        .skeleton()
+        .is_none_or(|data| data.should_burn_in_day)
 }
 
 /// `isSunBurnTick`: `gameplay/monsters_burn` holds, the light value at the eyes exceeds 0.5
@@ -1109,8 +1218,9 @@ pub fn inactive_tick(world: &mut dyn BlockWorld, id: i32) {
                 id,
             };
             let (goals, targets, _, mut parts) = ai.split();
-            let mut cx = parts.cx(&mut mob_cx);
-            inactive_tick_selectors(goals, targets, &mut cx);
+            crate::entity::ai::with_cx(&mut parts, &mut mob_cx, |cx| {
+                inactive_tick_selectors(goals, targets, cx);
+            });
         }
         reattach(world, &mut players, id, ai);
     }

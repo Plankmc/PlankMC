@@ -76,6 +76,68 @@ pub enum Species {
     TropicalFish(TropicalFishData),
     /// `minecraft:bat`.
     Bat(BatData),
+    /// `minecraft:drowned` (M11c1).
+    Drowned(DrownedData),
+    /// `minecraft:zombie_villager` (M11c1).
+    ZombieVillager(ZombieVillagerData),
+    /// `minecraft:zombified_piglin` (M11c1).
+    ZombifiedPiglin(ZombifiedPiglinData),
+    /// `minecraft:giant` (M11c1).
+    Giant(GiantData),
+    /// `minecraft:stray` (M11c1).
+    Stray(StrayData),
+    /// `minecraft:bogged` (M11c1).
+    Bogged(BoggedData),
+    /// `minecraft:parched` (M11c1).
+    Parched(ParchedData),
+    /// `minecraft:wither_skeleton` (M11c1).
+    WitherSkeleton(WitherSkeletonData),
+    /// `minecraft:silverfish` (M11c1).
+    Silverfish(SilverfishData),
+    /// `minecraft:endermite` (M11c1).
+    Endermite(EndermiteData),
+    /// `minecraft:magma_cube` (M11c1).
+    MagmaCube(MagmaCubeData),
+    /// `minecraft:sulfur_cube` (M11c1).
+    SulfurCube(SulfurCubeData),
+    /// `minecraft:hoglin` (M11c1).
+    Hoglin(HoglinData),
+    /// `minecraft:zoglin` (M11c1).
+    Zoglin(ZoglinData),
+    /// `minecraft:guardian` (M11c1).
+    Guardian(GuardianData),
+    /// `minecraft:elder_guardian` (M11c1).
+    ElderGuardian(ElderGuardianData),
+    /// `minecraft:shulker` (M11c1).
+    Shulker(ShulkerData),
+    /// `minecraft:camel_husk` (M11c1).
+    CamelHusk(CamelHuskData),
+    /// `minecraft:zombie_nautilus` (M11c1).
+    ZombieNautilus(ZombieNautilusData),
+    /// `minecraft:piglin` (M11c1).
+    Piglin(PiglinData),
+    /// `minecraft:piglin_brute` (M11c1).
+    PiglinBrute(PiglinBruteData),
+    /// `minecraft:blaze` (M11c1).
+    Blaze(BlazeData),
+    /// `minecraft:ghast` (M11c1).
+    Ghast(GhastData),
+    /// `minecraft:strider` (M11c1).
+    Strider(StriderData),
+    /// `minecraft:pillager` (M11c1).
+    Pillager(PillagerData),
+    /// `minecraft:vindicator` (M11c1).
+    Vindicator(VindicatorData),
+    /// `minecraft:ravager` (M11c1).
+    Ravager(RavagerData),
+    /// `minecraft:evoker` (M11c1).
+    Evoker(EvokerData),
+    /// `minecraft:vex` (M11c1).
+    Vex(VexData),
+    /// `minecraft:illusioner` (M11c1).
+    Illusioner(IllusionerData),
+    /// `minecraft:phantom` (M11c1).
+    Phantom(PhantomData),
 }
 
 impl Species {
@@ -104,6 +166,45 @@ impl Species {
             Some("minecraft:pufferfish") => Self::Pufferfish(PufferfishData::default()),
             Some("minecraft:tropical_fish") => Self::TropicalFish(TropicalFishData::default()),
             Some("minecraft:bat") => Self::Bat(BatData::default()),
+            Some("minecraft:drowned") => Self::Drowned(DrownedData::default()),
+            Some("minecraft:zombie_villager") => {
+                Self::ZombieVillager(ZombieVillagerData::default())
+            }
+            Some("minecraft:zombified_piglin") => {
+                Self::ZombifiedPiglin(ZombifiedPiglinData::default())
+            }
+            Some("minecraft:giant") => Self::Giant(GiantData::default()),
+            Some("minecraft:stray") => Self::Stray(StrayData::default()),
+            Some("minecraft:bogged") => Self::Bogged(BoggedData::default()),
+            Some("minecraft:parched") => Self::Parched(ParchedData::default()),
+            Some("minecraft:wither_skeleton") => {
+                Self::WitherSkeleton(WitherSkeletonData::default())
+            }
+            Some("minecraft:silverfish") => Self::Silverfish(SilverfishData::default()),
+            Some("minecraft:endermite") => Self::Endermite(EndermiteData::default()),
+            Some("minecraft:magma_cube") => Self::MagmaCube(MagmaCubeData::default()),
+            Some("minecraft:sulfur_cube") => Self::SulfurCube(SulfurCubeData::default()),
+            Some("minecraft:hoglin") => Self::Hoglin(HoglinData::default()),
+            Some("minecraft:zoglin") => Self::Zoglin(ZoglinData::default()),
+            Some("minecraft:guardian") => Self::Guardian(GuardianData::default()),
+            Some("minecraft:elder_guardian") => Self::ElderGuardian(ElderGuardianData::default()),
+            Some("minecraft:shulker") => Self::Shulker(ShulkerData::default()),
+            Some("minecraft:camel_husk") => Self::CamelHusk(CamelHuskData::default()),
+            Some("minecraft:zombie_nautilus") => {
+                Self::ZombieNautilus(ZombieNautilusData::default())
+            }
+            Some("minecraft:piglin") => Self::Piglin(PiglinData::default()),
+            Some("minecraft:piglin_brute") => Self::PiglinBrute(PiglinBruteData::default()),
+            Some("minecraft:blaze") => Self::Blaze(BlazeData::default()),
+            Some("minecraft:ghast") => Self::Ghast(GhastData::default()),
+            Some("minecraft:strider") => Self::Strider(StriderData::default()),
+            Some("minecraft:pillager") => Self::Pillager(PillagerData::default()),
+            Some("minecraft:vindicator") => Self::Vindicator(VindicatorData::default()),
+            Some("minecraft:ravager") => Self::Ravager(RavagerData::default()),
+            Some("minecraft:evoker") => Self::Evoker(EvokerData::default()),
+            Some("minecraft:vex") => Self::Vex(VexData::default()),
+            Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
+            Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
             _ => Self::Generic,
         }
     }
@@ -116,6 +217,12 @@ impl Species {
             Self::Zombie(_)
                 | Self::Husk(_)
                 | Self::Skeleton(_)
+                | Self::Stray(_)
+                | Self::Bogged(_)
+                | Self::Parched(_)
+                | Self::WitherSkeleton(_)
+                | Self::Silverfish(_)
+                | Self::Endermite(_)
                 | Self::Cow(_)
                 | Self::Chicken(_)
                 | Self::Armadillo(_)
@@ -134,7 +241,47 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
+                // M11c1 HG.
+                | Self::Hoglin(_)
+                | Self::Zoglin(_)
+                // M11c1 ZF.
+                | Self::Drowned(_)
+                | Self::ZombieVillager(_)
+                | Self::ZombifiedPiglin(_)
+                | Self::Giant(_)
+                // M11c1 MR.
+                | Self::CamelHusk(_)
+                // M11c1 PG.
+                | Self::Piglin(_)
+                | Self::PiglinBrute(_)
+                // M11c1 CU.
+                | Self::MagmaCube(_)
+                | Self::SulfurCube(_)
+                // M11c1 GS.
+                | Self::Guardian(_)
+                | Self::ElderGuardian(_)
+                | Self::Shulker(_)
+                // M11c1 IS.
+                | Self::Evoker(_)
+                | Self::Vex(_)
+                | Self::Illusioner(_)
+                // M11c1 IP.
+                | Self::Pillager(_)
+                | Self::Vindicator(_)
+                | Self::Ravager(_)
+                // M11c1 PH.
+                | Self::Phantom(_)
+                // M11c1 NF.
+                | Self::Blaze(_)
+                | Self::Ghast(_)
+                | Self::Strider(_)
         )
+    }
+
+    /// `AgeableMob.canBeABaby`: false for the camel husk and the zombie nautilus (no `Age`
+    /// keys, never a baby).
+    pub const fn can_be_a_baby(&self) -> bool {
+        !matches!(self, Self::CamelHusk(_) | Self::ZombieNautilus(_))
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
@@ -167,6 +314,11 @@ impl Species {
                 | Self::Pig(_)
                 | Self::Sheep(_)
                 | Self::Slime(_)
+                | Self::SulfurCube(_)
+                | Self::Hoglin(_)
+                | Self::Strider(_)
+                | Self::CamelHusk(_)
+                | Self::ZombieNautilus(_)
         )
     }
 
@@ -183,6 +335,76 @@ impl Species {
                 | Self::Enderman(_)
                 | Self::Slime(_)
                 | Self::Witch(_)
+                | Self::Drowned(_)
+                | Self::ZombieVillager(_)
+                | Self::ZombifiedPiglin(_)
+                | Self::Giant(_)
+                | Self::Stray(_)
+                | Self::Bogged(_)
+                | Self::Parched(_)
+                | Self::WitherSkeleton(_)
+                | Self::Silverfish(_)
+                | Self::Endermite(_)
+                | Self::Zoglin(_)
+                | Self::Guardian(_)
+                | Self::ElderGuardian(_)
+                | Self::Piglin(_)
+                | Self::PiglinBrute(_)
+                | Self::Blaze(_)
+                | Self::Pillager(_)
+                | Self::Vindicator(_)
+                | Self::Ravager(_)
+                | Self::Evoker(_)
+                | Self::Vex(_)
+                | Self::Illusioner(_)
+        )
+    }
+
+    /// Whether the type is removed on peaceful (`EntityType.Builder.notInPeaceful`): the
+    /// monsters but the piglin, plus the magma cube, the ghast, the hoglin and the phantom.
+    pub const fn despawns_in_peaceful(&self) -> bool {
+        (self.is_monster() && !matches!(self, Self::Piglin(_)))
+            || matches!(
+                self,
+                Self::MagmaCube(_) | Self::Ghast(_) | Self::Hoglin(_) | Self::Phantom(_)
+            )
+    }
+
+    /// Whether the species is one of the M11c1 kinds (their hooks live in their kind files).
+    pub const fn is_c1(&self) -> bool {
+        matches!(
+            self,
+            Self::Drowned(_)
+                | Self::ZombieVillager(_)
+                | Self::ZombifiedPiglin(_)
+                | Self::Giant(_)
+                | Self::Stray(_)
+                | Self::Bogged(_)
+                | Self::Parched(_)
+                | Self::WitherSkeleton(_)
+                | Self::Silverfish(_)
+                | Self::Endermite(_)
+                | Self::MagmaCube(_)
+                | Self::SulfurCube(_)
+                | Self::Hoglin(_)
+                | Self::Zoglin(_)
+                | Self::Guardian(_)
+                | Self::ElderGuardian(_)
+                | Self::Shulker(_)
+                | Self::CamelHusk(_)
+                | Self::ZombieNautilus(_)
+                | Self::Piglin(_)
+                | Self::PiglinBrute(_)
+                | Self::Blaze(_)
+                | Self::Ghast(_)
+                | Self::Strider(_)
+                | Self::Pillager(_)
+                | Self::Vindicator(_)
+                | Self::Ravager(_)
+                | Self::Evoker(_)
+                | Self::Vex(_)
+                | Self::Illusioner(_)
+                | Self::Phantom(_)
         )
     }
 
@@ -217,10 +439,14 @@ impl Species {
         }
     }
 
-    /// The zombie fields of a zombie or a husk.
+    /// The zombie fields of a zombie, a husk, a drowned, a zombie villager or a zombified
+    /// piglin.
     pub const fn zombie(&self) -> Option<&ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
+            Self::Drowned(DrownedData { zombie, .. })
+            | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
+            | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,
         }
     }
@@ -229,6 +455,9 @@ impl Species {
     pub const fn zombie_mut(&mut self) -> Option<&mut ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
+            Self::Drowned(DrownedData { zombie, .. })
+            | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
+            | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,
         }
     }
@@ -249,7 +478,86 @@ impl Species {
         }
     }
 
+    /// The `AbstractSkeleton` fields of a skeleton or a skeleton variant.
+    pub const fn skeleton(&self) -> Option<&SkeletonData> {
+        match self {
+            Self::Skeleton(data)
+            | Self::Stray(StrayData { skeleton: data })
+            | Self::Bogged(BoggedData { skeleton: data, .. })
+            | Self::Parched(ParchedData { skeleton: data })
+            | Self::WitherSkeleton(WitherSkeletonData { skeleton: data }) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractSkeleton` fields, mutable.
+    pub const fn skeleton_mut(&mut self) -> Option<&mut SkeletonData> {
+        match self {
+            Self::Skeleton(data)
+            | Self::Stray(StrayData { skeleton: data })
+            | Self::Bogged(BoggedData { skeleton: data, .. })
+            | Self::Parched(ParchedData { skeleton: data })
+            | Self::WitherSkeleton(WitherSkeletonData { skeleton: data }) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The `Raider` fields of a raider (the witch, the illagers, the ravager).
+    pub const fn raider(&self) -> Option<&RaiderData> {
+        match self {
+            Self::Witch(WitchData { raider, .. })
+            | Self::Pillager(PillagerData { raider, .. })
+            | Self::Vindicator(VindicatorData { raider, .. })
+            | Self::Ravager(RavagerData { raider, .. })
+            | Self::Evoker(EvokerData { raider, .. })
+            | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
+            _ => None,
+        }
+    }
+
+    /// The `Raider` fields, mutable.
+    pub const fn raider_mut(&mut self) -> Option<&mut RaiderData> {
+        match self {
+            Self::Witch(WitchData { raider, .. })
+            | Self::Pillager(PillagerData { raider, .. })
+            | Self::Vindicator(VindicatorData { raider, .. })
+            | Self::Ravager(RavagerData { raider, .. })
+            | Self::Evoker(EvokerData { raider, .. })
+            | Self::Illusioner(IllusionerData { raider, .. }) => Some(raider),
+            _ => None,
+        }
+    }
+
+    /// Whether the species is an `AbstractIllager`.
+    pub const fn is_illager(&self) -> bool {
+        matches!(
+            self,
+            Self::Pillager(_) | Self::Vindicator(_) | Self::Evoker(_) | Self::Illusioner(_)
+        )
+    }
+
+    /// The `AbstractCubeMob` fields of a slime, a magma cube or a sulfur cube.
+    pub const fn cube(&self) -> Option<&SlimeData> {
+        match self {
+            Self::Slime(data)
+            | Self::MagmaCube(MagmaCubeData { cube: data })
+            | Self::SulfurCube(SulfurCubeData { cube: data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractCubeMob` fields, mutable.
+    pub const fn cube_mut(&mut self) -> Option<&mut SlimeData> {
+        match self {
+            Self::Slime(data)
+            | Self::MagmaCube(MagmaCubeData { cube: data })
+            | Self::SulfurCube(SulfurCubeData { cube: data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
+    #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn load(&mut self, nbt: &Compound) {
         match self {
             Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}
@@ -258,6 +566,36 @@ impl Species {
             }
             Self::Enderman(data) => data.load(nbt),
             Self::Slime(data) => data.load(nbt),
+            Self::Drowned(data) => data.load(nbt),
+            Self::ZombieVillager(data) => data.load(nbt),
+            Self::ZombifiedPiglin(data) => data.load(nbt),
+            Self::Giant(data) => data.load(nbt),
+            Self::Stray(data) => data.load(nbt),
+            Self::Bogged(data) => data.load(nbt),
+            Self::Parched(data) => data.load(nbt),
+            Self::WitherSkeleton(data) => data.load(nbt),
+            Self::Silverfish(data) => data.load(nbt),
+            Self::Endermite(data) => data.load(nbt),
+            Self::MagmaCube(data) => data.load(nbt),
+            Self::SulfurCube(data) => data.load(nbt),
+            Self::Hoglin(data) => data.load(nbt),
+            Self::Zoglin(data) => data.load(nbt),
+            Self::Guardian(data) | Self::ElderGuardian(data) => data.load(nbt),
+            Self::Shulker(data) => data.load(nbt),
+            Self::CamelHusk(data) => data.load(nbt),
+            Self::ZombieNautilus(data) => data.load(nbt),
+            Self::Piglin(data) => data.load(nbt),
+            Self::PiglinBrute(data) => data.load(nbt),
+            Self::Blaze(data) => data.load(nbt),
+            Self::Ghast(data) => data.load(nbt),
+            Self::Strider(data) => data.load(nbt),
+            Self::Pillager(data) => data.load(nbt),
+            Self::Vindicator(data) => data.load(nbt),
+            Self::Ravager(data) => data.load(nbt),
+            Self::Evoker(data) => data.load(nbt),
+            Self::Vex(data) => data.load(nbt),
+            Self::Illusioner(data) => data.load(nbt),
+            Self::Phantom(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -358,6 +696,36 @@ impl Species {
             }
             Self::Enderman(data) => data.save(out),
             Self::Slime(data) => data.save(out),
+            Self::Drowned(data) => data.save(out),
+            Self::ZombieVillager(data) => data.save(out),
+            Self::ZombifiedPiglin(data) => data.save(out),
+            Self::Giant(data) => data.save(out),
+            Self::Stray(data) => data.save(out),
+            Self::Bogged(data) => data.save(out),
+            Self::Parched(data) => data.save(out),
+            Self::WitherSkeleton(data) => data.save(out),
+            Self::Silverfish(data) => data.save(out),
+            Self::Endermite(data) => data.save(out),
+            Self::MagmaCube(data) => data.save(out),
+            Self::SulfurCube(data) => data.save(out),
+            Self::Hoglin(data) => data.save(out),
+            Self::Zoglin(data) => data.save(out),
+            Self::Guardian(data) | Self::ElderGuardian(data) => data.save(out),
+            Self::Shulker(data) => data.save(out),
+            Self::CamelHusk(data) => data.save(out),
+            Self::ZombieNautilus(data) => data.save(out),
+            Self::Piglin(data) => data.save(out),
+            Self::PiglinBrute(data) => data.save(out),
+            Self::Blaze(data) => data.save(out),
+            Self::Ghast(data) => data.save(out),
+            Self::Strider(data) => data.save(out),
+            Self::Pillager(data) => data.save(out),
+            Self::Vindicator(data) => data.save(out),
+            Self::Ravager(data) => data.save(out),
+            Self::Evoker(data) => data.save(out),
+            Self::Vex(data) => data.save(out),
+            Self::Illusioner(data) => data.save(out),
+            Self::Phantom(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -470,8 +838,39 @@ pub const SPECIES_KEYS: &[&str] = &[
     "Color",
 ];
 
+pub use super::kinds::blaze::BlazeData;
+pub use super::kinds::bogged::BoggedData;
+pub use super::kinds::camel_husk::CamelHuskData;
+pub use super::kinds::drowned::DrownedData;
+pub use super::kinds::elder_guardian::ElderGuardianData;
 pub use super::kinds::enderman::EndermanData;
+pub use super::kinds::endermite::EndermiteData;
+pub use super::kinds::evoker::EvokerData;
+pub use super::kinds::ghast::GhastData;
+pub use super::kinds::giant::GiantData;
+pub use super::kinds::guardian::GuardianData;
+pub use super::kinds::hoglin::HoglinData;
+pub use super::kinds::illusioner::IllusionerData;
+pub use super::kinds::magma_cube::MagmaCubeData;
+pub use super::kinds::parched::ParchedData;
+pub use super::kinds::phantom::PhantomData;
+pub use super::kinds::piglin::PiglinData;
+pub use super::kinds::piglin_brute::PiglinBruteData;
+pub use super::kinds::pillager::PillagerData;
+pub use super::kinds::ravager::RavagerData;
+pub use super::kinds::shulker::ShulkerData;
+pub use super::kinds::silverfish::SilverfishData;
 pub use super::kinds::slime::SlimeData;
+pub use super::kinds::stray::StrayData;
+pub use super::kinds::strider::StriderData;
+pub use super::kinds::sulfur_cube::SulfurCubeData;
+pub use super::kinds::vex::VexData;
+pub use super::kinds::vindicator::VindicatorData;
+pub use super::kinds::wither_skeleton::WitherSkeletonData;
+pub use super::kinds::zoglin::ZoglinData;
+pub use super::kinds::zombie_nautilus::ZombieNautilusData;
+pub use super::kinds::zombie_villager::ZombieVillagerData;
+pub use super::kinds::zombified_piglin::ZombifiedPiglinData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;

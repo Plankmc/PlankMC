@@ -941,3 +941,27 @@ fn loaded_flags_are_synched() {
     };
     assert!(entity.base.data.values().is_empty());
 }
+
+/// Setting a slot to its default leaves it out and clean (vanilla's `set` ignores an unchanged
+/// value, so the spawn and the first update never carry it); leaving a set value for the
+/// default clears it and marks it dirty.
+#[test]
+fn set_typed_keeps_defaults_out_of_the_synched_data() {
+    let phantom = types::type_id("minecraft:phantom").unwrap();
+    let size = data::index(phantom, "ID_SIZE").unwrap();
+    let mut synched = data::SynchedData::default();
+    synched.set_typed(phantom, size, data::DataValue::Int(0));
+    assert!(synched.values().is_empty());
+    assert!(!synched.is_dirty());
+    synched.set_typed(phantom, size, data::DataValue::Int(3));
+    assert_eq!(synched.pack_dirty(), vec![(size, data::DataValue::Int(3))]);
+    synched.set_typed(phantom, size, data::DataValue::Int(0));
+    assert!(synched.values().is_empty());
+    assert!(synched.is_dirty_at(size));
+
+    let piglin = types::type_id("minecraft:piglin").unwrap();
+    let baby = data::index(piglin, "DATA_BABY_ID").unwrap();
+    let mut synched = data::SynchedData::default();
+    synched.set_typed(piglin, baby, data::DataValue::Boolean(false));
+    assert!(!synched.is_dirty());
+}

@@ -82,6 +82,8 @@ pub struct EntityFacts {
     pub player: Option<PlayerFactsPart>,
     /// A sheep's wool: its dye id and whether it is sheared (M11b WPS).
     pub sheep: Option<(u8, bool)>,
+    /// A cube mob's size (M11c1 CU).
+    pub cube_size: Option<i32>,
 }
 
 impl EntityFacts {
@@ -110,6 +112,7 @@ impl EntityFacts {
             equipment: Vec::new(),
             player: None,
             sheep: None,
+            cube_size: None,
         }
     }
 
@@ -417,6 +420,13 @@ pub fn entity_matches(
     }
     if let Some(sheared) = predicate.sheep_sheared
         && entity.sheep.is_none_or(|(_, actual)| actual != sheared)
+    {
+        return false;
+    }
+    if let Some((min, max)) = predicate.cube_size
+        && !entity.cube_size.is_some_and(|size| {
+            min.is_none_or(|min| size >= min) && max.is_none_or(|max| size <= max)
+        })
     {
         return false;
     }

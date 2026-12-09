@@ -302,7 +302,8 @@ pub(super) fn hit_target(
                 deflect::deflect(world, target_id, Deflection::Aim, thrower.as_ref(), true);
             }
             if thrown_damage {
-                hurt(world, players, id, target, "minecraft:thrown", 0.0);
+                let amount = thrown_amount(world.as_dyn(), id, target);
+                hurt(world, players, id, target, "minecraft:thrown", amount);
             }
             true
         }
@@ -318,6 +319,21 @@ pub(super) fn hit_target(
             true
         }
     }
+}
+
+/// The damage of a thrown entity hit: 0, but a snowball deals 3 to a blaze
+/// (`Snowball.onHitEntity`, M11c1 NF).
+pub(crate) fn thrown_amount(world: &dyn BlockWorld, id: i32, target: EntityRef) -> f32 {
+    let snowball = world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Projectile(projectile)
+            if matches!(projectile.kind, ProjectileKind::Snowball(_)))
+    });
+    let blaze = matches!(target, EntityRef::Stored(victim)
+    if world.context_ref().entities.get(victim).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Mob(mob)
+            if matches!(mob.species, crate::entity::mob::species::Species::Blaze(_)))
+    }));
+    if snowball && blaze { 3.0 } else { 0.0 }
 }
 
 /// Whether record `id` is a redirectable projectile (`#redirectable_projectile`).

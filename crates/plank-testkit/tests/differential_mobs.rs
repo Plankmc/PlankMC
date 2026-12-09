@@ -565,7 +565,7 @@ pub(crate) fn mask(l: &str, from: &str, to: &str) -> String {
 ///   goes out in its pairing on both servers; Paper sends it again with the armour's
 ///   modifiers in the first update after the mob's first tick, where Plank's update after the
 ///   pairing has already drained it (TK: the update timing after a pairing).
-fn pinned(l: &str) -> Option<String> {
+pub(crate) fn pinned(l: &str) -> Option<String> {
     if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
         && l.ends_with("; movement_speed=0.23000000417232513 []]")
     {
@@ -722,7 +722,12 @@ fn hit_death() {
 
 /// A victim in front of Alpha, without AI, with no loot but a guaranteed golden sword for the
 /// kinds that wear equipment.
-async fn victim(lab: &mut Lab<'_>, label: &str, kind: &str, health: &str) -> Result<String> {
+pub(crate) async fn victim(
+    lab: &mut Lab<'_>,
+    label: &str,
+    kind: &str,
+    health: &str,
+) -> Result<String> {
     let gear = if matches!(kind, "zombie" | "husk" | "skeleton") {
         ",equipment:{mainhand:{id:\"minecraft:golden_sword\",count:1}},drop_chances:{mainhand:2.0f}"
     } else {
@@ -743,12 +748,16 @@ async fn victim(lab: &mut Lab<'_>, label: &str, kind: &str, health: &str) -> Res
 /// other entities `<e>`, every experience orb one `<orb>` line, pickups, particles, the
 /// attack sound's variant, the victim's tracker movement, the drops' own movement and a
 /// repeated drop `entity_data` dropped.
-fn hit_line(
+pub(crate) fn hit_line(
     l: &str,
     victim: &str,
     seen: &std::cell::RefCell<std::collections::HashSet<String>>,
 ) -> Option<String> {
     if l == "bundle" || l == "other minecraft:level_particles" {
+        return None;
+    }
+    // Alpha's level-up sound follows when a random orb reaches it.
+    if l.starts_with("sound entity.player.levelup") {
         return None;
     }
     if is_pickup(l) && !l.contains(&format!("remove [{victim}]")) {
@@ -810,7 +819,7 @@ fn hit_line(
 /// Kills the victims, then their drops, and empties Alpha's inventory: a dropped golden sword
 /// that rolled into Alpha's pickup box (or not, as its random motion decides) would otherwise
 /// be the weapon of the next hits (a chicken killed by the first hit on one server only).
-async fn clear_victims(lab: &mut Lab<'_>) -> Result<()> {
+pub(crate) async fn clear_victims(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "kill @e[tag=m]",
         "kill @e[type=minecraft:item]",

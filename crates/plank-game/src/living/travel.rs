@@ -164,6 +164,9 @@ pub struct TravelInput {
     pub climbable: Option<bool>,
     /// A fish's `AbstractFish.travelInWater` (M11b FI): `Some(whether it has a target)`.
     pub fish_swim: Option<bool>,
+    /// A guardian's `Guardian.travelInWater` (M11c1 GS): `Some(whether it sinks)`, neither
+    /// moving nor targeting.
+    pub guardian_swim: Option<bool>,
 }
 
 impl TravelInput {
@@ -519,6 +522,20 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         }
         return;
     }
+    if input.fluids.in_water
+        && let Some(sinks) = input.guardian_swim
+    {
+        // `Guardian.travelInWater`: 0.1 of the input, the move, ×0.9, and a sink of 0.005
+        // when neither moving nor targeting; no climb out of the water.
+        state.motion = drive_relative(input, state.motion, |_| 0.1);
+        travel_move(body, input, state);
+        let m = state.motion;
+        state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+        if sinks {
+            state.motion.y += -0.005;
+        }
+        return;
+    }
     let result = if input.fluids.in_water {
         let mut slow_down = if input.sprinting { 0.9_f32 } else { 0.8 };
         let mut speed = 0.02_f32;
@@ -848,7 +865,13 @@ impl TravelBody for MobTravelBody<'_> {
 
     fn context(&self) -> CollisionContext {
         match self.base() {
-            Some(base) => CollisionContext::of_entity(EntityRef::Stored(self.id), base, false),
+            Some(base) => CollisionContext {
+                stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava(
+                    self.world.as_dyn(),
+                    self.id,
+                ),
+                ..CollisionContext::of_entity(EntityRef::Stored(self.id), base, false)
+            },
             None => CollisionContext::empty(),
         }
     }

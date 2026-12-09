@@ -32,6 +32,8 @@ jiff.workspace = true
 # In-memory storage doubles (`plank_ports::testing`) for the persistence tests.
 plank-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# Hashes the phantom spawner lines against the oracle digest.
+sha2.workspace = true
 # Captures the console lines of the join, quit and chat tests.
 tracing-subscriber.workspace = true
 

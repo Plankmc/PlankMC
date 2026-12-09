@@ -433,15 +433,16 @@ mod structures {
 
         fn pre_entity_spawn(&self, _scope: Scope, event: &PreEntitySpawn) -> PreSpawnDecision {
             self.0.lock().unwrap().push(event.entity_type.to_owned());
-            PreSpawnDecision::Allow
+            PreSpawnDecision::Cancel
         }
     }
 
     #[test]
     fn m11b_structure_pack_selects_from_the_candidates_structure_list() {
         // Inside a monument the pack's entry is drawn from the guardian list at the first
-        // candidate. Guardians are not simulated: each pack draws its walk, the selection
-        // and the count, then stops before the pre-spawn hook.
+        // candidate. M11c1 GS: guardians are simulated, so every candidate reaches the
+        // pre-spawn hook, which cancels it: each pack draws its walk, the selection and the
+        // count, then one walk per further candidate.
         let mut world = pack_world(PreSpawnDecision::Allow);
         world.set_players(vec![PlayerFacts::standing(100, Vec3::new(90.0, 0.0, 8.0))]);
         let seen = Arc::new(Seen::default());
@@ -464,17 +465,30 @@ mod structures {
             &mut select,
         );
         assert_eq!(outcome.spawned, 0);
-        assert_eq!(outcome.cancelled, 0);
-        assert!(seen.0.lock().unwrap().is_empty());
+        let seen = seen.0.lock().unwrap().clone();
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter().all(|name| name == "minecraft:guardian"),
+            "{seen:?}"
+        );
+        assert_eq!(usize::try_from(outcome.cancelled).unwrap(), seen.len());
         let guardian = list(name, MobCategory::Monster)[0];
+        let mut candidates = 0;
         for _ in 0..3 {
             let _ = random.next_float();
             for _ in 0..4 {
                 let _ = random.next_int_bounded(6);
             }
             let _ = random.next_int_bounded(guardian.weight);
-            let _ = random.next_int_between(guardian.min_count, guardian.max_count);
+            let count = random.next_int_between(guardian.min_count, guardian.max_count);
+            candidates += count;
+            for _ in 1..count {
+                for _ in 0..4 {
+                    let _ = random.next_int_bounded(6);
+                }
+            }
         }
+        assert_eq!(usize::try_from(candidates).unwrap(), seen.len());
         assert_eq!(select.next_long(), random.next_long());
     }
 
@@ -1045,10 +1059,9 @@ mod oracle {
     }
 
     /// Cases whose pick is a kind Plank does not simulate (design D4: the pack stops after its
-    /// selection and count, so the rest of the position diverges): a donkey (grass 0) and a
-    /// zombie villager (grass 18, the first pack's pick).
-    const KNOWN_DIFFERENCES: [&str; 2] =
-        ["C spawn_grass 0 creature 0", "C spawn_grass 18 monster 18"];
+    /// selection and count, so the rest of the position diverges): a donkey (grass 0). (M11c1
+    /// ZF: the zombie villager of grass 18 is simulated now.)
+    const KNOWN_DIFFERENCES: [&str; 1] = ["C spawn_grass 0 creature 0"];
 
     #[test]
     fn m11b_natural_single_position_matches_the_spawn_oracle() {

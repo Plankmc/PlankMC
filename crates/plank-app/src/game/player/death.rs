@@ -117,6 +117,8 @@ impl ServerState {
             return;
         }
         player.living.dead = true;
+        // `ServerPlayer.die` resets TIME_SINCE_REST.
+        player.rest.reset();
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
         let victim = crate::game::chat::display_name(player.name(), player.uuid());
@@ -166,6 +168,8 @@ impl ServerState {
                 overlay: false,
             });
         }
+        // M11c1 ZF: `tellNeutralMobsThatIDied` with `forgive_dead_players`.
+        plank_game::entity::mob::anger::tell_player_died(&mut self.level_blocks(), who.uuid, pos);
         // 5. The experience orbs.
         let points = experience;
         if points > 0 {

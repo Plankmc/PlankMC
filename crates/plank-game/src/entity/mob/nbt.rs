@@ -74,10 +74,16 @@ pub fn decode(
     e: &mut JavaRandom,
 ) -> Option<Box<Entity>> {
     let _ = name;
-    if !Species::for_type(type_id).has_runtime_codec() {
+    let species = Species::for_type(type_id);
+    if !species.has_runtime_codec() {
         return None;
     }
-    let owned: Vec<&str> = MOB_KEYS.iter().chain(SPECIES_KEYS).copied().collect();
+    let owned: Vec<&str> = MOB_KEYS
+        .iter()
+        .chain(SPECIES_KEYS)
+        .chain(super::kinds::species_keys(&species))
+        .copied()
+        .collect();
     let mut base = crate::entity::nbt::decode_common(stored, type_id, &owned)?;
     let mut entity = super::spawn::construct(0, type_id, base.pos, e);
     if !stored.contains_key("UUID") {
@@ -171,14 +177,26 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     });
     state.no_ai = stored.boolean("NoAI").unwrap_or(false);
     state.aware = stored.boolean("Bukkit.Aware").unwrap_or(true);
+    // M11c1 MR: `canBeABaby` guards the age keys (the camel husk and the zombie nautilus).
+    let can_be_a_baby = mob.species.can_be_a_baby();
     if let Some(ageable) = &mut state.ageable {
-        ageable.age = stored.int("Age").unwrap_or(0);
-        ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
-        ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
+        if can_be_a_baby {
+            ageable.age = stored.int("Age").unwrap_or(0);
+            ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
+            ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
+        }
         ageable.in_love = stored.int("InLove").unwrap_or(0);
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
     mob.species.load(stored);
+    // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.
+    if matches!(mob.species, Species::Pillager(_)) {
+        mob.mob.can_pick_up_loot = true;
+    }
+    // M11c1 PG: the piglins' `CanPickUpLoot` default and the baby's speed bonus.
+    super::kinds::piglin::after_load(mob, stored);
+    // M11c1 PH: `Phantom.readAdditionalSaveData`'s `setPhantomSize`.
+    super::kinds::phantom::after_load(mob, stored);
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
     // up and removes the baby bonus before adding it back for a baby: an adult's speed instance
     // exists too, so its pairing sends it.
@@ -243,11 +261,16 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     }
     out.insert("Bukkit.Aware", state.aware);
     if let Some(ageable) = &state.ageable {
-        out.insert("Age", ageable.age);
-        out.insert("ForcedAge", ageable.forced_age);
-        out.insert("AgeLocked", ageable.age_locked);
+        if mob.species.can_be_a_baby() {
+            out.insert("Age", ageable.age);
+            out.insert("ForcedAge", ageable.forced_age);
+            out.insert("AgeLocked", ageable.age_locked);
+        }
+
         // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
-        if !mob.species.is_ageable_water_creature() {
+        if !mob.species.is_ageable_water_creature()
+            && !matches!(mob.species, Species::SulfurCube(_))
+        {
             out.insert("InLove", ageable.in_love);
             if let Some(cause) = ageable.love_cause {
                 out.insert("LoveCause", uuid_tag(cause));

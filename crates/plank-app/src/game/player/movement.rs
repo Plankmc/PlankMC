@@ -1264,6 +1264,7 @@ impl Player {
             falling_block: false,
             holds_scaffolding,
             fall_distance: self.living.fall_distance,
+            stands_on_lava: false,
         }
     }
 
@@ -1327,7 +1328,9 @@ impl Player {
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
+            armor: [plank_items::ItemId::AIR; 4],
             uuid: self.uuid().as_u128(),
+            time_since_rest: self.rest.ticks(),
         }
     }
 
@@ -1399,6 +1402,7 @@ impl ServerState {
         let facts = self.player_facts();
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
+        let mut pushed_mobs = false;
         for &connection in &connections {
             let crouching = self.tracking.is_crouching(connection);
             let sprinting = self.tracking.is_sprinting(connection);
@@ -1424,6 +1428,20 @@ impl ServerState {
                 .collect();
             let pushes = plank_game::living::tick::push_entities(moved_to, &own, &others);
             self.apply_player_pushes(connection, &pushes);
+            // M11c1 FX: the same `pushEntities` moves the mobs the player overlaps
+            // (`ServerPlayer.pushEntities` only while the tick rate runs normally).
+            if !self.tick_rate.runs_normally() {
+                continue;
+            }
+            pushed_mobs |= plank_game::entity::mob::push::pushed_by_player(
+                &mut self.level_blocks(),
+                moved_to,
+                &own,
+            );
+        }
+        if pushed_mobs {
+            // The pushed mobs' motion is part of their disk form.
+            self.refresh_store_records();
         }
         // M10b FX2: the travels' step sounds to the other players, then the motion the
         // entity phase marked, as Paper's next tracker pass sends it.

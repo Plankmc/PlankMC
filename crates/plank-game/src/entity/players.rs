@@ -63,6 +63,9 @@ pub struct PlayerLiving {
     pub health: f32,
     /// The active effects' ids (`hasEffect`, M11b).
     pub effects: Vec<u32>,
+    /// The active effects as `(id, amplifier, duration)` (M11c1 GS: the elder guardian's
+    /// curse reads the amplifier and the ticks left).
+    pub effect_levels: Vec<(u32, i32, i32)>,
 }
 
 /// The knockback of a hurt asked through the port (B16).

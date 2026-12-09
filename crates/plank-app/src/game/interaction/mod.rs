@@ -261,6 +261,9 @@ impl ServerState {
     ///   the fish left): `ItemUtils.createFilledResult` with that bucket;
     /// * M11b: a sheep sheared (a server swing): the shears take 1 damage (`hurtAndBreak`);
     ///   a sheep dyed (a client swing): one dye used.
+    /// * M11c1 CU: a sulfur cube sheared or lit with flint and steel: 1 damage; lit with a fire
+    ///   charge or fed a swallowable item: one used; picked up with an empty bucket: its bucket
+    ///   (`caught`).
     ///
     /// The changed stack reaches the player with the next menu broadcast.
     pub(in crate::game) fn use_hand_on_mob(
@@ -282,15 +285,29 @@ impl ServerState {
         let name = item.name();
         let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
-        } else if name == "minecraft:water_bucket" {
+        } else if name == "minecraft:water_bucket"
+            || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")
+        {
             caught
         } else {
             None
         };
-        if type_name == "minecraft:sheep" && name == "minecraft:shears" {
+        if matches!(type_name, "minecraft:sheep" | "minecraft:bogged") && name == "minecraft:shears"
+        {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:sulfur_cube"
+            && matches!(name, "minecraft:shears" | "minecraft:flint_and_steel")
+        {
+            // M11c1 CU: shears took the body item out, flint and steel primed the cube.
+            self.damage_hand_item(connection, hand, before, 1);
+        } else if type_name == "minecraft:sulfur_cube"
+            && (name == "minecraft:fire_charge"
+                || plank_game::entity::mob::kinds::sulfur_cube::is_swallowable(item))
+        {
+            // A fire charge primed it, or it swallowed the item: one item used.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:sheep"
             && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
             && result == InteractionResult::Success(SwingSource::Client)
@@ -331,6 +348,9 @@ impl ServerState {
             self.store_hand_stack(connection, hand, stack);
         } else if type_name == "minecraft:creeper" {
             self.damage_hand_item(connection, hand, before, 1);
+        } else if type_name == "minecraft:piglin" && name == "minecraft:gold_ingot" {
+            // M11c1 PG: the piglin took one ingot to admire.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
         } else if plank_game::entity::mob::kinds::is_food(mob_type, item)

@@ -50,6 +50,8 @@ struct SpeciesKind {
     jockey: bool,
     /// ES: a slime's `xpReward` (its size); a slime is an `AgeableMob` but not an `Animal`.
     cube: Option<i32>,
+    /// M11c1 PG: the piglin's `getBaseExperienceReward` (its `xpReward`, no equipment bonus).
+    fixed: Option<i32>,
 }
 
 /// The facts of the dying mob that the drops read.
@@ -74,7 +76,12 @@ impl Dying {
         let monster = mob.species.is_monster()
             || crate::entity::types::info(entity.base.type_id)
                 .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster);
-        let cube = super::kinds::slime::xp_reward(&mob.species);
+        // M11c1: a cube's size, the endermite's and the hoglin's `xpReward` replace the animal reward.
+        let cube = super::kinds::slime::xp_reward(&mob.species)
+            .or_else(|| super::kinds::endermite::xp_reward(&mob.species))
+            .or_else(|| super::kinds::hoglin::xp_reward(mob))
+            .or_else(|| super::kinds::spellcaster::xp_reward(&mob.species))
+            .or_else(|| super::kinds::piglin_brute::xp_reward(mob));
         // A `WaterAnimal`'s reward is an adult animal's (FI: the fish).
         let animal = cube.is_none()
             && (mob.species.is_ageable()
@@ -88,6 +95,7 @@ impl Dying {
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
                 cube,
+                fixed: super::kinds::piglin::xp_reward(mob),
             },
             baby: mob.is_baby(),
             equipment: mob.mob.equipment.clone(),
@@ -242,6 +250,8 @@ pub fn capture(
     world.context().entity_random = random;
     // ES: `Enderman.dropCustomDeathLoot`'s carried block, after the equipment.
     super::kinds::enderman::capture_carried_drops(world, id, &mut out.items);
+    // M11c1 PG: `Piglin.dropCustomDeathLoot`'s inventory, after the equipment.
+    super::kinds::piglin::capture_inventory_drops(world, id, &mut out.items);
     out
 }
 
@@ -276,6 +286,9 @@ pub fn base_experience_reward(cx: &mut MobCtx<'_>) -> i32 {
 
 fn base_reward(dying: &Dying, random: &mut JavaRandom) -> i32 {
     let kind = &dying.kind;
+    if let Some(fixed) = kind.fixed {
+        return fixed;
+    }
     if kind.animal {
         return if kind.jockey {
             10
@@ -658,6 +671,44 @@ mod tests {
         }
         hurt_by_player(&mut world, jockey);
         assert_eq!(experience(&mut world, jockey), 10);
+    }
+
+    /// CU: the `cube_mob` size predicate. A magma cube of size 2 or more can drop magma cream
+    /// (a player's kill), a tiny one never does; a slime drops slimeballs only at size 1.
+    #[test]
+    fn cube_loot_follows_the_size() {
+        let mut cream = (0, 0);
+        let mut balls = (0, 0);
+        for seed in 0..60 {
+            for (size, slot) in [(1, 0), (4, 1)] {
+                let mut w = world(seed);
+                let id = w.add_mob("minecraft:magma_cube", AT);
+                crate::entity::mob::kinds::slime::set_size(mob(&mut w, id), size, true);
+                hurt_by_player(&mut w, id);
+                let drops = capture(&mut w, id, &by_player(), None);
+                let n = count_of(&drops.items, "minecraft:magma_cream");
+                if slot == 0 {
+                    cream.0 += n;
+                } else {
+                    cream.1 += n;
+                }
+                let mut w = world(seed);
+                let id = w.add_mob("minecraft:slime", AT);
+                crate::entity::mob::kinds::slime::set_size(mob(&mut w, id), size, true);
+                hurt_by_player(&mut w, id);
+                let drops = capture(&mut w, id, &by_player(), None);
+                let n = count_of(&drops.items, "minecraft:slime_ball");
+                if slot == 0 {
+                    balls.0 += n;
+                } else {
+                    balls.1 += n;
+                }
+            }
+        }
+        assert_eq!(cream.0, 0, "no cream from a tiny magma cube");
+        assert!(cream.1 > 0, "a big one drops cream");
+        assert!(balls.0 > 0, "a tiny slime drops slimeballs");
+        assert_eq!(balls.1, 0, "no slimeballs from a big slime");
     }
 
     /// Every entity and gift table decodes (unsupported species predicates never match).

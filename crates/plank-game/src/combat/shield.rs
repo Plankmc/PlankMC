@@ -239,7 +239,16 @@ pub fn blocking_item_effects(
         && let Some(attacker) = direct.filter(|d| d.living)
         && within_side_effect_distance(attacker.position, ctx.position())
     {
-        block_using_item(state, ctx, attacker, blocked >= damage, broke);
+        // M11c1 IP: a ravager's own `blockedByItem` replaces the partial block's push.
+        let ravager = match source.direct {
+            Some(crate::entity::EntityRef::Stored(id))
+                if crate::entity::mob::kinds::ravager::is_ravager(ctx.world().as_dyn(), id) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        block_using_item(state, ctx, attacker, (blocked >= damage, broke), ravager);
     }
     broke
 }
@@ -304,10 +313,12 @@ fn block_using_item(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     attacker: &SourceEntity,
-    fully_blocked: bool,
-    broke: bool,
+    (fully_blocked, broke): (bool, bool),
+    ravager: Option<i32>,
 ) {
-    if !fully_blocked {
+    if let Some(ravager) = ravager {
+        crate::entity::mob::kinds::ravager::blocked_by_item(ctx, ravager);
+    } else if !fully_blocked {
         let at = ctx.position();
         let (x, z) = (at.x - attacker.position.x, at.z - attacker.position.z);
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);

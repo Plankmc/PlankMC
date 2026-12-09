@@ -15,7 +15,6 @@
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 
-use super::species::Species;
 use super::{MobCtx, living};
 use crate::attribute::definitions::names;
 use crate::combat::attack::{weapon_damage, yaw_direction};
@@ -36,6 +35,11 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     // `Creeper.doHurtTarget`: succeeds and deals nothing (M11b CS).
     if !super::kinds::creeper::hurts_target(cx.mob()) {
         return true;
+    }
+    // M11c1 IP: `Ravager.doHurtTarget`'s attack ticks, event and sound first.
+    super::kinds::ravager::before_hurt_target(cx);
+    if cx.entity().is_none() {
+        return false;
     }
     let me = EntityRef::Stored(cx.id);
     let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
@@ -92,6 +96,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     ignite_if_burning_zombie(cx, target);
     super::kinds::husk::after_hurt_target(cx, target);
     super::kinds::cave_spider::after_hurt_target(cx, target);
+    super::kinds::wither_skeleton::after_hurt_target(cx, target);
     true
 }
 
@@ -166,7 +171,12 @@ fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
 /// `EnchantmentHelper.doPostAttackEffectsWithItemSource`: the weapon's effects enchanted by
 /// the attacker (Fire Aspect) and the victim's equipment's (Thorns), applied to whom they
 /// name. Wind Burst's explosion and item damage are not applied to mob attackers.
-fn post_attack(cx: &mut MobCtx<'_>, target: EntityRef, weapon: &ItemStack, source: &DamageSource) {
+pub(crate) fn post_attack(
+    cx: &mut MobCtx<'_>,
+    target: EntityRef,
+    weapon: &ItemStack,
+    source: &DamageSource,
+) {
     let me = EntityRef::Stored(cx.id);
     let attacker = facts_from_world(cx.world.as_dyn(), me);
     let victim = facts_from_world(cx.world.as_dyn(), target);
@@ -218,12 +228,12 @@ fn post_attack(cx: &mut MobCtx<'_>, target: EntityRef, weapon: &ItemStack, sourc
     }
 }
 
-/// `Zombie.doHurtTarget`'s tail (a husk inherits it): with an empty main hand, on fire and
+/// `Zombie.doHurtTarget`'s tail (every zombie kind inherits it): with an empty main hand, on fire and
 /// `nextFloat < effective difficulty × 0.3`, the target burns for `2 × (int) effective`
 /// seconds (the `entity.combust` hook).
 fn ignite_if_burning_zombie(cx: &mut MobCtx<'_>, target: EntityRef) {
     let mob = cx.mob();
-    if !matches!(mob.species, Species::Zombie(_) | Species::Husk(_))
+    if mob.species.zombie().is_none()
         || !mob.mob.equipment.get(EquipmentSlot::Mainhand).is_empty()
         || cx.base().remaining_fire_ticks <= 0
     {

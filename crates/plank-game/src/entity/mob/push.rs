@@ -16,7 +16,8 @@
 //!    `other.push(mob)` moves both apart (`Entity.push`).
 //!
 //! A player pushed by a mob is left alone: the client owns its motion and a push sets no
-//! `hurtMarked` (only the mob's own share applies).
+//! `hurtMarked` (only the mob's own share applies). A player's own `pushEntities` pushes the mobs
+//! it overlaps ([`pushed_by_player`]).
 
 use plank_types::Vec3;
 
@@ -172,6 +173,49 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     if mob_pushable(cx.world.as_dyn(), id).is_some() {
         add_push(cx.world, id, share);
     }
+    // CU: `SulfurCube.doPush` applies its archetype's contact damage to what it pushed.
+    super::kinds::sulfur_cube::contact_damage(cx, other.entity);
+}
+
+/// A player's `pushEntities` against the mobs (`ServerPlayer.doTick` runs `aiStep`; the
+/// caller skips it while the tick rate does not run normally, as `ServerPlayer` does): every
+/// pushable mob whose box meets the player's `aabb`, in index order and under Paper's
+/// collision cap, gets `Entity.push(player)`'s share away from the player's `feet`. The
+/// player's own share is left alone (the client owns its motion); the cramming roll draws from
+/// the player's random and hurts only the player, so it is not modelled here. Returns whether
+/// a mob was pushed.
+pub fn pushed_by_player(
+    world: &mut dyn BlockWorld,
+    feet: Vec3,
+    aabb: &plank_data::shapes::Aabb,
+) -> bool {
+    let mut targets = Vec::new();
+    {
+        let view = world.as_dyn();
+        view.context_ref()
+            .entities
+            .query_each(aabb, |entry, record| {
+                if let (IndexEntry::Entity(id), Some(record)) = (entry, record)
+                    && let Some(pos) = record_pushable(view, record)
+                {
+                    targets.push((id, pos));
+                }
+            });
+    }
+    let mut own = 0;
+    for (id, pos) in targets {
+        if own >= MAX_ENTITY_COLLISIONS {
+            break;
+        }
+        let activation = &mut world.context().entities.activation;
+        let theirs = activation.collisions(id);
+        activation.set_collisions(id, theirs + 1);
+        own += 1;
+        if let Some(share) = push_share(feet, pos) {
+            add_push(world, id, share);
+        }
+    }
+    own > 0
 }
 
 #[cfg(test)]

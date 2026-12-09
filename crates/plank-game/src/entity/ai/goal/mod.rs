@@ -6,10 +6,12 @@
 pub mod animal;
 pub mod block;
 pub mod combat;
+pub mod crossbow;
 pub mod door;
 pub mod eat_block;
 pub mod look;
 pub mod movement;
+pub mod patrol;
 pub mod raider;
 pub mod ranged;
 pub mod selector;
@@ -92,6 +94,36 @@ pub enum GoalKind {
     HealableRaiderTarget(raider::NearestHealableRaiderTargetGoal),
     /// `NearestAttackableWitchTargetGoal`.
     WitchAttackTarget(raider::NearestAttackableWitchTargetGoal),
+    /// M11c1: The drowned's goals (ZF).
+    Drowned(crate::entity::mob::kinds::drowned::DrownedGoal),
+    /// M11c1: The zombified piglin's goals (ZF).
+    ZombifiedPiglin(crate::entity::mob::kinds::zombified_piglin::ZombifiedPiglinGoal),
+    /// M11c1: The silverfish's goals (SP).
+    Silverfish(crate::entity::mob::kinds::silverfish::SilverfishGoal),
+    /// M11c1: The guardians' goals (GS).
+    Guardian(crate::entity::mob::kinds::guardian::GuardianGoal),
+    /// M11c1: The shulker's goals (GS).
+    Shulker(crate::entity::mob::kinds::shulker::ShulkerGoal),
+    /// M11c1: The blaze's goals (NF).
+    Blaze(crate::entity::mob::kinds::blaze::BlazeGoal),
+    /// M11c1: The ghast's goals (NF).
+    Ghast(crate::entity::mob::kinds::ghast::GhastGoal),
+    /// M11c1: The strider's goals (NF).
+    Strider(crate::entity::mob::kinds::strider::StriderGoal),
+    /// M11c1: The phantom's goals (PH).
+    Phantom(crate::entity::mob::kinds::phantom::PhantomGoal),
+    /// M11c1: The vex's goals (IS).
+    Vex(crate::entity::mob::kinds::vex::VexGoal),
+    /// M11c1: The spellcasters' goals (IS).
+    Spellcaster(crate::entity::mob::kinds::spellcaster::SpellcasterGoal),
+    /// M11c1: The vindicator's goals (IP).
+    Vindicator(crate::entity::mob::kinds::vindicator::VindicatorGoal),
+    /// M11c1: `Raider`'s and `AbstractIllager`'s goals (IP).
+    Raider(raider::RaiderGoal),
+    /// M11c1: `PatrollingMonster.LongDistancePatrolGoal` (IP).
+    Patrol(patrol::PatrolGoal),
+    /// M11c1: `RangedCrossbowAttackGoal` (IP).
+    CrossbowAttack(crossbow::CrossbowAttackGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -130,6 +162,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.flags(),
             Self::HealableRaiderTarget(goal) => goal.flags(),
             Self::WitchAttackTarget(goal) => goal.flags(),
+            Self::Drowned(goal) => goal.flags(),
+            Self::ZombifiedPiglin(goal) => goal.flags(),
+            Self::Silverfish(goal) => goal.flags(),
+            Self::Guardian(goal) => goal.flags(),
+            Self::Shulker(goal) => goal.flags(),
+            Self::Blaze(goal) => goal.flags(),
+            Self::Ghast(goal) => goal.flags(),
+            Self::Strider(goal) => goal.flags(),
+            Self::Phantom(goal) => goal.flags(),
+            Self::Vex(goal) => goal.flags(),
+            Self::Spellcaster(goal) => goal.flags(),
+            Self::Vindicator(goal) => goal.flags(),
+            Self::Raider(goal) => goal.flags(),
+            Self::Patrol(goal) => goal.flags(),
+            Self::CrossbowAttack(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -167,6 +214,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.java_name(),
             Self::HealableRaiderTarget(goal) => goal.java_name(),
             Self::WitchAttackTarget(goal) => goal.java_name(),
+            Self::Drowned(goal) => goal.java_name(),
+            Self::ZombifiedPiglin(goal) => goal.java_name(),
+            Self::Silverfish(goal) => goal.java_name(),
+            Self::Guardian(goal) => goal.java_name(),
+            Self::Shulker(goal) => goal.java_name(),
+            Self::Blaze(goal) => goal.java_name(),
+            Self::Ghast(goal) => goal.java_name(),
+            Self::Strider(goal) => goal.java_name(),
+            Self::Phantom(goal) => goal.java_name(),
+            Self::Vex(goal) => goal.java_name(),
+            Self::Spellcaster(goal) => goal.java_name(),
+            Self::Vindicator(goal) => goal.java_name(),
+            Self::Raider(goal) => goal.java_name(),
+            Self::Patrol(goal) => goal.java_name(),
+            Self::CrossbowAttack(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -204,6 +266,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.can_use(cx),
             Self::HealableRaiderTarget(goal) => goal.can_use(cx),
             Self::WitchAttackTarget(goal) => goal.can_use(cx),
+            Self::Drowned(goal) => goal.can_use(cx),
+            Self::ZombifiedPiglin(goal) => goal.can_use(cx),
+            Self::Silverfish(goal) => goal.can_use(cx),
+            Self::Guardian(goal) => goal.can_use(cx),
+            Self::Shulker(goal) => goal.can_use(cx),
+            Self::Blaze(goal) => goal.can_use(cx),
+            Self::Ghast(goal) => goal.can_use(cx),
+            Self::Strider(goal) => goal.can_use(cx),
+            Self::Phantom(goal) => goal.can_use(cx),
+            Self::Vex(goal) => goal.can_use(cx),
+            Self::Spellcaster(goal) => goal.can_use(cx),
+            Self::Vindicator(goal) => goal.can_use(cx),
+            Self::Raider(goal) => goal.can_use(cx),
+            Self::Patrol(goal) => goal.can_use(cx),
+            Self::CrossbowAttack(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -241,6 +318,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.can_continue(cx),
             Self::HealableRaiderTarget(goal) => goal.can_continue(cx),
             Self::WitchAttackTarget(goal) => goal.can_continue(cx),
+            Self::Drowned(goal) => goal.can_continue(cx),
+            Self::ZombifiedPiglin(goal) => goal.can_continue(cx),
+            Self::Silverfish(goal) => goal.can_continue(cx),
+            Self::Guardian(goal) => goal.can_continue(cx),
+            Self::Shulker(goal) => goal.can_continue(cx),
+            Self::Blaze(goal) => goal.can_continue(cx),
+            Self::Ghast(goal) => goal.can_continue(cx),
+            Self::Strider(goal) => goal.can_continue(cx),
+            Self::Phantom(goal) => goal.can_continue(cx),
+            Self::Vex(goal) => goal.can_continue(cx),
+            Self::Spellcaster(goal) => goal.can_continue(cx),
+            Self::Vindicator(goal) => goal.can_continue(cx),
+            Self::Raider(goal) => goal.can_continue(cx),
+            Self::Patrol(goal) => goal.can_continue(cx),
+            Self::CrossbowAttack(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -278,6 +370,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.is_interruptable(),
             Self::HealableRaiderTarget(goal) => goal.is_interruptable(),
             Self::WitchAttackTarget(goal) => goal.is_interruptable(),
+            Self::Drowned(goal) => goal.is_interruptable(),
+            Self::ZombifiedPiglin(goal) => goal.is_interruptable(),
+            Self::Silverfish(goal) => goal.is_interruptable(),
+            Self::Guardian(goal) => goal.is_interruptable(),
+            Self::Shulker(goal) => goal.is_interruptable(),
+            Self::Blaze(goal) => goal.is_interruptable(),
+            Self::Ghast(goal) => goal.is_interruptable(),
+            Self::Strider(goal) => goal.is_interruptable(),
+            Self::Phantom(goal) => goal.is_interruptable(),
+            Self::Vex(goal) => goal.is_interruptable(),
+            Self::Spellcaster(goal) => goal.is_interruptable(),
+            Self::Vindicator(goal) => goal.is_interruptable(),
+            Self::Raider(goal) => goal.is_interruptable(),
+            Self::Patrol(goal) => goal.is_interruptable(),
+            Self::CrossbowAttack(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -315,6 +422,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.start(cx),
             Self::HealableRaiderTarget(goal) => goal.start(cx),
             Self::WitchAttackTarget(goal) => goal.start(cx),
+            Self::Drowned(goal) => goal.start(cx),
+            Self::ZombifiedPiglin(goal) => goal.start(cx),
+            Self::Silverfish(goal) => goal.start(cx),
+            Self::Guardian(goal) => goal.start(cx),
+            Self::Shulker(goal) => goal.start(cx),
+            Self::Blaze(goal) => goal.start(cx),
+            Self::Ghast(goal) => goal.start(cx),
+            Self::Strider(goal) => goal.start(cx),
+            Self::Phantom(goal) => goal.start(cx),
+            Self::Vex(goal) => goal.start(cx),
+            Self::Spellcaster(goal) => goal.start(cx),
+            Self::Vindicator(goal) => goal.start(cx),
+            Self::Raider(goal) => goal.start(cx),
+            Self::Patrol(goal) => goal.start(cx),
+            Self::CrossbowAttack(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -352,6 +474,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.stop(cx),
             Self::HealableRaiderTarget(goal) => goal.stop(cx),
             Self::WitchAttackTarget(goal) => goal.stop(cx),
+            Self::Drowned(goal) => goal.stop(cx),
+            Self::ZombifiedPiglin(goal) => goal.stop(cx),
+            Self::Silverfish(goal) => goal.stop(cx),
+            Self::Guardian(goal) => goal.stop(cx),
+            Self::Shulker(goal) => goal.stop(cx),
+            Self::Blaze(goal) => goal.stop(cx),
+            Self::Ghast(goal) => goal.stop(cx),
+            Self::Strider(goal) => goal.stop(cx),
+            Self::Phantom(goal) => goal.stop(cx),
+            Self::Vex(goal) => goal.stop(cx),
+            Self::Spellcaster(goal) => goal.stop(cx),
+            Self::Vindicator(goal) => goal.stop(cx),
+            Self::Raider(goal) => goal.stop(cx),
+            Self::Patrol(goal) => goal.stop(cx),
+            Self::CrossbowAttack(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -389,6 +526,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.tick(cx),
             Self::HealableRaiderTarget(goal) => goal.tick(cx),
             Self::WitchAttackTarget(goal) => goal.tick(cx),
+            Self::Drowned(goal) => goal.tick(cx),
+            Self::ZombifiedPiglin(goal) => goal.tick(cx),
+            Self::Silverfish(goal) => goal.tick(cx),
+            Self::Guardian(goal) => goal.tick(cx),
+            Self::Shulker(goal) => goal.tick(cx),
+            Self::Blaze(goal) => goal.tick(cx),
+            Self::Ghast(goal) => goal.tick(cx),
+            Self::Strider(goal) => goal.tick(cx),
+            Self::Phantom(goal) => goal.tick(cx),
+            Self::Vex(goal) => goal.tick(cx),
+            Self::Spellcaster(goal) => goal.tick(cx),
+            Self::Vindicator(goal) => goal.tick(cx),
+            Self::Raider(goal) => goal.tick(cx),
+            Self::Patrol(goal) => goal.tick(cx),
+            Self::CrossbowAttack(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -426,6 +578,21 @@ impl GoalKind {
             Self::EatBlock(goal) => goal.requires_update_every_tick(),
             Self::HealableRaiderTarget(goal) => goal.requires_update_every_tick(),
             Self::WitchAttackTarget(goal) => goal.requires_update_every_tick(),
+            Self::Drowned(goal) => goal.requires_update_every_tick(),
+            Self::ZombifiedPiglin(goal) => goal.requires_update_every_tick(),
+            Self::Silverfish(goal) => goal.requires_update_every_tick(),
+            Self::Guardian(goal) => goal.requires_update_every_tick(),
+            Self::Shulker(goal) => goal.requires_update_every_tick(),
+            Self::Blaze(goal) => goal.requires_update_every_tick(),
+            Self::Ghast(goal) => goal.requires_update_every_tick(),
+            Self::Strider(goal) => goal.requires_update_every_tick(),
+            Self::Phantom(goal) => goal.requires_update_every_tick(),
+            Self::Vex(goal) => goal.requires_update_every_tick(),
+            Self::Spellcaster(goal) => goal.requires_update_every_tick(),
+            Self::Vindicator(goal) => goal.requires_update_every_tick(),
+            Self::Raider(goal) => goal.requires_update_every_tick(),
+            Self::Patrol(goal) => goal.requires_update_every_tick(),
+            Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }
@@ -494,6 +661,8 @@ fn set_target_with(
     if current == target {
         return false;
     }
+    // ZF: `ZombifiedPiglin.setTarget`'s draws before the change (and its hook).
+    crate::entity::mob::kinds::zombified_piglin::before_target_set(cx, target);
     let validated = valid_target(cx, target, living);
     let current_facts = current.and_then(|entity| living(cx, entity));
     let reason = if validated != target {

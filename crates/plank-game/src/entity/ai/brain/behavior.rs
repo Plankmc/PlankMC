@@ -23,7 +23,7 @@
 use super::behaviors;
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::ai::AiCx;
-use crate::entity::mob::kinds::armadillo;
+use crate::entity::mob::kinds::{armadillo, camel};
 use crate::loot::random::RandomSource;
 
 /// `Behavior.Status`.
@@ -127,6 +127,20 @@ pub enum BehaviorKind {
     DoNothing(behaviors::idle::DoNothing),
     /// `ArmadilloAi.ArmadilloBallUp` (CC).
     ArmadilloBallUp(armadillo::ArmadilloBallUp),
+    /// `CrossbowAttack` (M11c1).
+    CrossbowAttack(behaviors::crossbow_attack::CrossbowAttack),
+    /// `SpearApproach` (M11c1).
+    SpearApproach(behaviors::spear::SpearApproach),
+    /// `SpearAttack` (M11c1).
+    SpearAttack(behaviors::spear::SpearAttack),
+    /// `SpearRetreat` (M11c1).
+    SpearRetreat(behaviors::spear::SpearRetreat),
+    /// `ChargeAttack` (M11c1).
+    ChargeAttack(behaviors::charge::ChargeAttack),
+    /// `CamelAi.CamelPanic` (M11c1 MR).
+    CamelPanic(camel::CamelPanic),
+    /// `CamelAi.RandomSitting` (M11c1 MR).
+    CamelRandomSitting(camel::RandomSitting),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -142,9 +156,104 @@ pub enum OneShotKind {
     SetWalkTargetFromLookTarget(behaviors::walk::SetWalkTargetFromLookTarget),
     /// The armadillo's rolling-out one-shot (CC).
     ArmadilloRollingOut,
+    /// `BehaviorBuilder.triggerIf(predicate, oneShot)` (M11c1 MR): the one-shot runs only when
+    /// the predicate holds for the body.
+    TriggerIf(behaviors::memory_ops::MobPredicate, Box<OneShotKind>),
+    /// `StartAttacking` (M11c1).
+    StartAttacking(behaviors::combat::StartAttacking),
+    /// `StopAttackingIfTargetInvalid` (M11c1).
+    StopAttackingIfTargetInvalid(behaviors::combat::StopAttackingIfTargetInvalid),
+    /// `MeleeAttack` (M11c1).
+    MeleeAttack(behaviors::combat::MeleeAttack),
+    /// `SetWalkTargetFromAttackTargetIfTargetOutOfReach` (M11c1).
+    SetWalkTargetFromAttackTargetIfTargetOutOfReach(
+        behaviors::combat::SetWalkTargetFromAttackTargetIfTargetOutOfReach,
+    ),
+    /// `SetWalkTargetAwayFrom` (M11c1).
+    SetWalkTargetAwayFrom(behaviors::avoid::SetWalkTargetAwayFrom),
+    /// `EraseMemoryIf` (M11c1).
+    EraseMemoryIf(behaviors::memory_ops::EraseMemoryIf),
+    /// `CopyMemoryWithExpiry` (M11c1).
+    CopyMemoryWithExpiry(behaviors::memory_ops::CopyMemoryWithExpiry),
+    /// `BecomePassiveIfMemoryPresent` (M11c1).
+    BecomePassiveIfMemoryPresent(behaviors::passive::BecomePassiveIfMemoryPresent),
+    /// `StopBeingAngryIfTargetDead` (M11c1).
+    StopBeingAngryIfTargetDead(behaviors::anger::StopBeingAngryIfTargetDead),
+    /// `GoToWantedItem` (M11c1).
+    GoToWantedItem(behaviors::items::GoToWantedItem),
+    /// `Mount` (M11c1).
+    Mount(behaviors::ride::Mount),
+    /// `DismountOrSkipMounting` (M11c1).
+    DismountOrSkipMounting(behaviors::ride::DismountOrSkipMounting),
+    /// `SetEntityLookTarget` (M11c1).
+    SetEntityLookTarget(behaviors::interact::SetEntityLookTarget),
+    /// `SetLookAndInteract` (M11c1).
+    SetLookAndInteract(behaviors::interact::SetLookAndInteract),
+    /// `InteractWith` (M11c1).
+    InteractWith(behaviors::interact::InteractWith),
+    /// `InteractWithDoor` (M11c1).
+    InteractWithDoor(behaviors::door::InteractWithDoor),
+    /// `BackUpIfTooClose` (M11c1).
+    BackUpIfTooClose(behaviors::back_up::BackUpIfTooClose),
+    /// `StartAdmiringItemIfSeen` (M11c1).
+    StartAdmiringItemIfSeen(crate::entity::mob::kinds::piglin_ai::StartAdmiringItemIfSeen),
+    /// `StopAdmiringIfItemTooFarAway` (M11c1).
+    StopAdmiringIfItemTooFarAway(
+        crate::entity::mob::kinds::piglin_ai::StopAdmiringIfItemTooFarAway,
+    ),
+    /// `StopAdmiringIfTiredOfTryingToReachItem` (M11c1).
+    StopAdmiringIfTiredOfTryingToReachItem(
+        crate::entity::mob::kinds::piglin_ai::StopAdmiringIfTiredOfTryingToReachItem,
+    ),
+    /// `StopHoldingItemIfNoLongerAdmiring` (M11c1).
+    StopHoldingItemIfNoLongerAdmiring(
+        crate::entity::mob::kinds::piglin_ai::StopHoldingItemIfNoLongerAdmiring,
+    ),
+    /// `StartCelebratingIfTargetDead` (M11c1).
+    StartCelebratingIfTargetDead(
+        crate::entity::mob::kinds::piglin_ai::StartCelebratingIfTargetDead,
+    ),
+    /// `RememberIfHoglinWasKilled` (M11c1).
+    RememberIfHoglinWasKilled(crate::entity::mob::kinds::piglin_ai::RememberIfHoglinWasKilled),
+    /// `StartHuntingHoglin` (M11c1).
+    StartHuntingHoglin(crate::entity::mob::kinds::piglin_ai::StartHuntingHoglin),
+    /// `GoToTargetLocation` (M11c1).
+    GoToTargetLocation(crate::entity::mob::kinds::piglin_ai::GoToTargetLocation),
+    /// `StrollToPoi` (M11c1).
+    StrollToPoi(crate::entity::mob::kinds::piglin_brute_ai::StrollToPoi),
+    /// `StrollAroundPoi` (M11c1).
+    StrollAroundPoi(crate::entity::mob::kinds::piglin_brute_ai::StrollAroundPoi),
+    /// `TriggerGate.triggerOneShuffled(weighted)` (M11c1 PG): the one-shots shuffled (`G`), the
+    /// first that runs ends it; it always succeeds.
+    TriggerOneShuffled(Vec<(OneShotKind, i32)>),
+    /// `BehaviorBuilder.triggerIf(body -> true)` (M11c1 PG): always runs.
+    Always,
 }
 
 impl BehaviorKind {
+    /// The vanilla class name (trace lines and tests).
+    pub fn java_name(&self) -> &'static str {
+        match self {
+            Self::Swim(_) => "Swim",
+            Self::AnimalPanic(_) => "AnimalPanic",
+            Self::LookAtTargetSink(_) => "LookAtTargetSink",
+            Self::MoveToTargetSink(_) => "MoveToTargetSink",
+            Self::CountDownCooldownTicks(_) => "CountDownCooldownTicks",
+            Self::AnimalMakeLove(_) => "AnimalMakeLove",
+            Self::FollowTemptation(_) => "FollowTemptation",
+            Self::RandomLookAround(_) => "RandomLookAround",
+            Self::DoNothing(_) => "DoNothing",
+            Self::ArmadilloBallUp(_) => "ArmadilloBallUp",
+            Self::CamelPanic(_) => "CamelPanic",
+            Self::CamelRandomSitting(_) => "RandomSitting",
+            Self::CrossbowAttack(_) => "CrossbowAttack",
+            Self::SpearApproach(_) => "SpearApproach",
+            Self::SpearAttack(_) => "SpearAttack",
+            Self::SpearRetreat(_) => "SpearRetreat",
+            Self::ChargeAttack(_) => "ChargeAttack",
+        }
+    }
+
     /// The behavior's memory requirements (`entryCondition`).
     pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
         match self {
@@ -158,6 +267,13 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.entry_condition(),
             Self::DoNothing(b) => b.entry_condition(),
             Self::ArmadilloBallUp(b) => b.entry_condition(),
+            Self::CamelPanic(b) => b.entry_condition(),
+            Self::CamelRandomSitting(b) => b.entry_condition(),
+            Self::CrossbowAttack(b) => b.entry_condition(),
+            Self::SpearApproach(b) => b.entry_condition(),
+            Self::SpearAttack(b) => b.entry_condition(),
+            Self::SpearRetreat(b) => b.entry_condition(),
+            Self::ChargeAttack(b) => b.entry_condition(),
         }
     }
 
@@ -178,6 +294,13 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.check_extra_start_conditions(cx, memories),
             Self::DoNothing(b) => b.check_extra_start_conditions(cx, memories),
             Self::ArmadilloBallUp(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CamelPanic(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CamelRandomSitting(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SpearRetreat(b) => b.check_extra_start_conditions(cx, memories),
+            Self::ChargeAttack(b) => b.check_extra_start_conditions(cx, memories),
         }
     }
 
@@ -194,6 +317,13 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.start(cx, memories, time),
             Self::DoNothing(b) => b.start(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.start(cx, memories, time),
+            Self::CamelPanic(b) => b.start(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.start(cx, memories, time),
+            Self::CrossbowAttack(b) => b.start(cx, memories, time),
+            Self::SpearApproach(b) => b.start(cx, memories, time),
+            Self::SpearAttack(b) => b.start(cx, memories, time),
+            Self::SpearRetreat(b) => b.start(cx, memories, time),
+            Self::ChargeAttack(b) => b.start(cx, memories, time),
         }
     }
 
@@ -215,6 +345,13 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.can_still_use(cx, memories, time),
             Self::DoNothing(b) => b.can_still_use(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.can_still_use(cx, memories, time),
+            Self::CamelPanic(b) => b.can_still_use(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.can_still_use(cx, memories, time),
+            Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
+            Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
+            Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
+            Self::SpearRetreat(b) => b.can_still_use(cx, memories, time),
+            Self::ChargeAttack(b) => b.can_still_use(cx, memories, time),
         }
     }
 
@@ -231,6 +368,13 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.tick(cx, memories, time),
             Self::DoNothing(b) => b.tick(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.tick(cx, memories, time),
+            Self::CamelPanic(b) => b.tick(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.tick(cx, memories, time),
+            Self::CrossbowAttack(b) => b.tick(cx, memories, time),
+            Self::SpearApproach(b) => b.tick(cx, memories, time),
+            Self::SpearAttack(b) => b.tick(cx, memories, time),
+            Self::SpearRetreat(b) => b.tick(cx, memories, time),
+            Self::ChargeAttack(b) => b.tick(cx, memories, time),
         }
     }
 
@@ -247,11 +391,63 @@ impl BehaviorKind {
             Self::RandomLookAround(b) => b.stop(cx, memories, time),
             Self::DoNothing(b) => b.stop(cx, memories, time),
             Self::ArmadilloBallUp(b) => b.stop(cx, memories, time),
+            Self::CamelPanic(b) => b.stop(cx, memories, time),
+            Self::CamelRandomSitting(b) => b.stop(cx, memories, time),
+            Self::CrossbowAttack(b) => b.stop(cx, memories, time),
+            Self::SpearApproach(b) => b.stop(cx, memories, time),
+            Self::SpearAttack(b) => b.stop(cx, memories, time),
+            Self::SpearRetreat(b) => b.stop(cx, memories, time),
+            Self::ChargeAttack(b) => b.stop(cx, memories, time),
         }
     }
 }
 
 impl OneShotKind {
+    /// The vanilla class name (trace lines and tests).
+    pub fn java_name(&self) -> &'static str {
+        match self {
+            Self::SetEntityLookTargetSometimes(_) => "SetEntityLookTargetSometimes",
+            Self::BabyFollowAdult(_) => "BabyFollowAdult",
+            Self::RandomStroll(_) => "RandomStroll",
+            Self::SetWalkTargetFromLookTarget(_) => "SetWalkTargetFromLookTarget",
+            Self::ArmadilloRollingOut => "ArmadilloRollingOut",
+            Self::TriggerIf(_, inner) => inner.java_name(),
+            Self::StartAttacking(_) => "StartAttacking",
+            Self::StopAttackingIfTargetInvalid(_) => "StopAttackingIfTargetInvalid",
+            Self::MeleeAttack(_) => "MeleeAttack",
+            Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(_) => {
+                "SetWalkTargetFromAttackTargetIfTargetOutOfReach"
+            }
+            Self::SetWalkTargetAwayFrom(_) => "SetWalkTargetAwayFrom",
+            Self::EraseMemoryIf(_) => "EraseMemoryIf",
+            Self::CopyMemoryWithExpiry(_) => "CopyMemoryWithExpiry",
+            Self::BecomePassiveIfMemoryPresent(_) => "BecomePassiveIfMemoryPresent",
+            Self::StopBeingAngryIfTargetDead(_) => "StopBeingAngryIfTargetDead",
+            Self::GoToWantedItem(_) => "GoToWantedItem",
+            Self::Mount(_) => "Mount",
+            Self::DismountOrSkipMounting(_) => "DismountOrSkipMounting",
+            Self::SetEntityLookTarget(_) => "SetEntityLookTarget",
+            Self::SetLookAndInteract(_) => "SetLookAndInteract",
+            Self::InteractWith(_) => "InteractWith",
+            Self::InteractWithDoor(_) => "InteractWithDoor",
+            Self::BackUpIfTooClose(_) => "BackUpIfTooClose",
+            Self::StartAdmiringItemIfSeen(_) => "StartAdmiringItemIfSeen",
+            Self::StopAdmiringIfItemTooFarAway(_) => "StopAdmiringIfItemTooFarAway",
+            Self::StopAdmiringIfTiredOfTryingToReachItem(_) => {
+                "StopAdmiringIfTiredOfTryingToReachItem"
+            }
+            Self::StopHoldingItemIfNoLongerAdmiring(_) => "StopHoldingItemIfNoLongerAdmiring",
+            Self::StartCelebratingIfTargetDead(_) => "StartCelebratingIfTargetDead",
+            Self::RememberIfHoglinWasKilled(_) => "RememberIfHoglinWasKilled",
+            Self::StartHuntingHoglin(_) => "StartHuntingHoglin",
+            Self::GoToTargetLocation(_) => "GoToTargetLocation",
+            Self::StrollToPoi(_) => "StrollToPoi",
+            Self::StrollAroundPoi(_) => "StrollAroundPoi",
+            Self::TriggerOneShuffled(_) => "TriggerGate",
+            Self::Always => "BehaviorBuilder",
+        }
+    }
+
     /// `trigger`: whether the one-shot ran.
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
         match self {
@@ -260,14 +456,78 @@ impl OneShotKind {
             Self::RandomStroll(b) => b.trigger(cx, memories, time),
             Self::SetWalkTargetFromLookTarget(b) => b.trigger(cx, memories, time),
             Self::ArmadilloRollingOut => armadillo::rolling_out_trigger(cx, memories, time),
+            Self::TriggerIf(predicate, inner) => {
+                predicate.test(cx, memories) && inner.trigger(cx, memories, time)
+            }
+            Self::StartAttacking(b) => b.trigger(cx, memories, time),
+            Self::StopAttackingIfTargetInvalid(b) => b.trigger(cx, memories, time),
+            Self::MeleeAttack(b) => b.trigger(cx, memories, time),
+            Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(b) => {
+                b.trigger(cx, memories, time)
+            }
+            Self::SetWalkTargetAwayFrom(b) => b.trigger(cx, memories, time),
+            Self::EraseMemoryIf(b) => b.trigger(cx, memories, time),
+            Self::CopyMemoryWithExpiry(b) => b.trigger(cx, memories, time),
+            Self::BecomePassiveIfMemoryPresent(b) => b.trigger(cx, memories, time),
+            Self::StopBeingAngryIfTargetDead(b) => b.trigger(cx, memories, time),
+            Self::GoToWantedItem(b) => b.trigger(cx, memories, time),
+            Self::Mount(b) => b.trigger(cx, memories, time),
+            Self::DismountOrSkipMounting(b) => b.trigger(cx, memories, time),
+            Self::SetEntityLookTarget(b) => b.trigger(cx, memories, time),
+            Self::SetLookAndInteract(b) => b.trigger(cx, memories, time),
+            Self::InteractWith(b) => b.trigger(cx, memories, time),
+            Self::InteractWithDoor(b) => b.trigger(cx, memories, time),
+            Self::BackUpIfTooClose(b) => b.trigger(cx, memories, time),
+            Self::StartAdmiringItemIfSeen(b) => b.trigger(cx, memories, time),
+            Self::StopAdmiringIfItemTooFarAway(b) => b.trigger(cx, memories, time),
+            Self::StopAdmiringIfTiredOfTryingToReachItem(b) => b.trigger(cx, memories, time),
+            Self::StopHoldingItemIfNoLongerAdmiring(b) => b.trigger(cx, memories, time),
+            Self::StartCelebratingIfTargetDead(b) => b.trigger(cx, memories, time),
+            Self::RememberIfHoglinWasKilled(b) => b.trigger(cx, memories, time),
+            Self::StartHuntingHoglin(b) => b.trigger(cx, memories, time),
+            Self::GoToTargetLocation(b) => b.trigger(cx, memories, time),
+            Self::StrollToPoi(b) => b.trigger(cx, memories, time),
+            Self::StrollAroundPoi(b) => b.trigger(cx, memories, time),
+            Self::TriggerOneShuffled(entries) => {
+                shuffle(entries, cx.mob.g());
+                for (entry, _) in entries.iter_mut() {
+                    if entry.trigger(cx, memories, time) {
+                        break;
+                    }
+                }
+                true
+            }
+            Self::Always => true,
         }
     }
 }
 
 impl OneShotKind {
     /// The memories the one-shot's `BehaviorBuilder` accessors read (`getRequiredMemories`:
-    /// they are registered when the brain is built).
-    pub fn required_memories(&self) -> &'static [MemoryId] {
+    /// they are registered when the brain is built), given to `register`. M11c1 HG: the
+    /// behaviors whose memories are parameters register their own.
+    pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
+        match self {
+            Self::SetWalkTargetAwayFrom(b) => b.register(register),
+            Self::EraseMemoryIf(b) => b.register(register),
+            Self::CopyMemoryWithExpiry(b) => b.register(register),
+            Self::BecomePassiveIfMemoryPresent(b) => b.register(register),
+            Self::TriggerIf(_, inner) => inner.required_memories(register),
+            Self::TriggerOneShuffled(entries) => {
+                for (entry, _) in entries {
+                    entry.required_memories(register);
+                }
+            }
+            _ => {
+                for &memory in self.static_required() {
+                    register(memory);
+                }
+            }
+        }
+    }
+
+    /// The fixed memories of the one-shots whose accessors name no parameter.
+    fn static_required(&self) -> &'static [MemoryId] {
         match self {
             Self::SetEntityLookTargetSometimes(_) => {
                 &[MemoryId::LookTarget, MemoryId::NearestVisibleLivingEntities]
@@ -280,6 +540,36 @@ impl OneShotKind {
             Self::RandomStroll(_) => &[MemoryId::WalkTarget],
             Self::SetWalkTargetFromLookTarget(_) => &[MemoryId::WalkTarget, MemoryId::LookTarget],
             Self::ArmadilloRollingOut => &[MemoryId::DangerDetectedRecently],
+            Self::StartAttacking(_) => behaviors::combat::StartAttacking::REQUIRED,
+            Self::StopAttackingIfTargetInvalid(_) => behaviors::combat::StopAttackingIfTargetInvalid::REQUIRED,
+            Self::MeleeAttack(_) => behaviors::combat::MeleeAttack::REQUIRED,
+            Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(_) => behaviors::combat::SetWalkTargetFromAttackTargetIfTargetOutOfReach::REQUIRED,
+                                                            Self::SetWalkTargetAwayFrom(_)
+            | Self::EraseMemoryIf(_)
+            | Self::CopyMemoryWithExpiry(_)
+            | Self::BecomePassiveIfMemoryPresent(_)
+            | Self::TriggerIf(..)
+            | Self::TriggerOneShuffled(_)
+            | Self::Always => &[],
+            Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
+            Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
+            Self::Mount(_) => behaviors::ride::Mount::REQUIRED,
+            Self::DismountOrSkipMounting(_) => behaviors::ride::DismountOrSkipMounting::REQUIRED,
+            Self::SetEntityLookTarget(_) => behaviors::interact::SetEntityLookTarget::REQUIRED,
+            Self::SetLookAndInteract(_) => behaviors::interact::SetLookAndInteract::REQUIRED,
+            Self::InteractWith(_) => behaviors::interact::InteractWith::REQUIRED,
+            Self::InteractWithDoor(_) => behaviors::door::InteractWithDoor::REQUIRED,
+            Self::BackUpIfTooClose(_) => behaviors::back_up::BackUpIfTooClose::REQUIRED,
+            Self::StartAdmiringItemIfSeen(_) => crate::entity::mob::kinds::piglin_ai::StartAdmiringItemIfSeen::REQUIRED,
+            Self::StopAdmiringIfItemTooFarAway(_) => crate::entity::mob::kinds::piglin_ai::StopAdmiringIfItemTooFarAway::REQUIRED,
+            Self::StopAdmiringIfTiredOfTryingToReachItem(_) => crate::entity::mob::kinds::piglin_ai::StopAdmiringIfTiredOfTryingToReachItem::REQUIRED,
+            Self::StopHoldingItemIfNoLongerAdmiring(_) => crate::entity::mob::kinds::piglin_ai::StopHoldingItemIfNoLongerAdmiring::REQUIRED,
+            Self::StartCelebratingIfTargetDead(_) => crate::entity::mob::kinds::piglin_ai::StartCelebratingIfTargetDead::REQUIRED,
+            Self::RememberIfHoglinWasKilled(_) => crate::entity::mob::kinds::piglin_ai::RememberIfHoglinWasKilled::REQUIRED,
+            Self::StartHuntingHoglin(_) => crate::entity::mob::kinds::piglin_ai::StartHuntingHoglin::REQUIRED,
+            Self::GoToTargetLocation(_) => crate::entity::mob::kinds::piglin_ai::GoToTargetLocation::REQUIRED,
+            Self::StrollToPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollToPoi::REQUIRED,
+            Self::StrollAroundPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollAroundPoi::REQUIRED,
         }
     }
 }
@@ -564,11 +854,7 @@ impl BehaviorNode {
                     register(memory);
                 }
             }
-            Self::OneShot(one_shot) => {
-                for &memory in one_shot.required_memories() {
-                    register(memory);
-                }
-            }
+            Self::OneShot(one_shot) => one_shot.required_memories(register),
             Self::Gate(gate) => {
                 for &(memory, _) in &gate.entry_condition {
                     register(memory);

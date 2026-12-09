@@ -146,24 +146,45 @@ impl SlimeData {
     }
 }
 
-/// The slime fields of `species`.
-pub fn data(species: &Species) -> Option<&SlimeData> {
+/// Which `AbstractCubeMob` a species is (CU: the slime's code serves the magma cube and the
+/// sulfur cube; the differences are decided by this).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CubeKind {
+    /// `minecraft:slime`.
+    Slime,
+    /// `minecraft:magma_cube`.
+    Magma,
+    /// `minecraft:sulfur_cube`.
+    Sulfur,
+}
+
+/// The cube kind of `species`, `None` for any other.
+pub const fn cube_kind(species: &Species) -> Option<CubeKind> {
     match species {
-        Species::Slime(data) => Some(data),
+        Species::Slime(_) => Some(CubeKind::Slime),
+        Species::MagmaCube(_) => Some(CubeKind::Magma),
+        Species::SulfurCube(_) => Some(CubeKind::Sulfur),
         _ => None,
     }
 }
 
-fn data_mut(species: &mut Species) -> Option<&mut SlimeData> {
-    match species {
-        Species::Slime(data) => Some(data),
-        _ => None,
-    }
+/// The cube fields of `species` (a slime, a magma cube or a sulfur cube).
+pub const fn data(species: &Species) -> Option<&SlimeData> {
+    species.cube()
 }
 
-/// The experience reward of a slime (`xpReward`, its size); `None` for other species.
+const fn data_mut(species: &mut Species) -> Option<&mut SlimeData> {
+    species.cube_mut()
+}
+
+/// The experience reward of a slime or a magma cube (`xpReward`, its size); `None` for other
+/// species (the sulfur cube draws its own, see its kind file).
 pub fn xp_reward(species: &Species) -> Option<i32> {
-    data(species).map(|data| data.size)
+    match species {
+        Species::Slime(data) => Some(data.size),
+        Species::MagmaCube(data) => Some(data.cube.size),
+        _ => None,
+    }
 }
 
 /// The type's dimensions scaled by the size (`EntityDimensions.scale`).
@@ -192,16 +213,34 @@ pub fn sync_data(type_id: i32, slime: &SlimeData, data: &mut SynchedData) {
 /// `setSize(size, updateHealth)` on the record: the size and the attributes it drives (the
 /// caller refreshes the box: [`set_size_entity`]).
 pub fn set_size(mob: &mut Mob, size: i32, update_health: bool) {
+    let raw = size;
     let size = size.clamp(1, MAX_SIZE);
+    let kind = cube_kind(&mob.species);
     if let Some(data) = data_mut(&mut mob.species) {
         data.size = size;
     }
     let attributes = &mut mob.living.attributes;
-    attributes.set_base("minecraft:max_health", f64::from(size * size));
+    // `setCubeMobHealth`: the sulfur cube has 4 health a size, the others the size squared.
+    let health = if kind == Some(CubeKind::Sulfur) {
+        4 * size
+    } else {
+        size * size
+    };
+    attributes.set_base("minecraft:max_health", f64::from(health));
     #[allow(clippy::cast_precision_loss, reason = "a size of at most 127")]
     let speed = 0.2_f32 + 0.1_f32 * size as f32;
     attributes.set_base("minecraft:movement_speed", f64::from(speed));
-    attributes.set_base("minecraft:attack_damage", f64::from(size));
+    // The slime and the magma cube set their attack damage; the magma cube also its armor
+    // (from the requested size, unclamped); the sulfur cube has neither attribute.
+    if kind != Some(CubeKind::Sulfur) {
+        attributes.set_base("minecraft:attack_damage", f64::from(size));
+    }
+    if kind == Some(CubeKind::Magma) {
+        attributes.set_base("minecraft:armor", f64::from(raw.saturating_mul(3)));
+    }
+    if kind == Some(CubeKind::Sulfur) && update_health && size == 1 {
+        super::sulfur_cube::become_baby(mob);
+    }
     if update_health {
         mob.living.health = mob.living.max_health();
     }
@@ -223,7 +262,7 @@ pub fn set_size_entity(entity: &mut Entity, size: i32, update_health: bool) {
 
 /// `readAdditionalSaveData`'s first step: `setSize(Size + 1, false)` before the living keys.
 pub fn read_size(mob: &mut Mob, stored: &Compound) {
-    if matches!(mob.species, Species::Slime(_)) {
+    if cube_kind(&mob.species).is_some() {
         let size = stored.int("Size").unwrap_or(0).saturating_add(1);
         set_size(mob, size, false);
     }
@@ -317,6 +356,12 @@ fn floor_ok(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 /// `registerGoals` of the slime (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
+    register_base_goals(ai);
+    register_attack_goals(ai);
+}
+
+/// `AbstractCubeMob.registerGoals`' own three goals (before `addBehaviourGoals`).
+pub fn register_base_goals(ai: &mut MobAi) {
     // `CubeMobFloatGoal`'s constructor.
     crate::entity::ai::Navigator::set_can_float(&mut ai.navigation, true);
     ai.goals.add(1, GoalKind::Cube(CubeGoal::Float));
@@ -328,6 +373,10 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         }),
     );
     ai.goals.add(5, GoalKind::Cube(CubeGoal::KeepOnJumping));
+}
+
+/// The slime's and the magma cube's `addBehaviourGoals` and `addTargetingGoals`.
+pub fn register_attack_goals(ai: &mut MobAi) {
     ai.goals.add(
         2,
         GoalKind::Cube(CubeGoal::Attack {
@@ -374,6 +423,13 @@ pub enum CubeGoal {
     KeepOnJumping,
     /// The slime's `NearestAttackableTargetGoal` of players within 4 blocks of height.
     PlayerTarget(NearestAttackableTargetGoal),
+    /// The sulfur cube's `SulfurCubeTemptGoal` (a `TemptGoal.ForNonPathfinders`).
+    Tempt(super::sulfur_cube::TemptState),
+    /// The sulfur cube's `SulfurCubeSearchForItemsGoal`.
+    SearchItems {
+        /// `targetItem`.
+        target: Option<EntityRef>,
+    },
 }
 
 impl CubeGoal {
@@ -381,7 +437,10 @@ impl CubeGoal {
     pub fn flags(&self) -> Flags {
         match self {
             Self::Float | Self::KeepOnJumping => JUMP | MOVE,
-            Self::Attack { .. } | Self::RandomDirection { .. } => LOOK,
+            Self::Attack { .. }
+            | Self::RandomDirection { .. }
+            | Self::Tempt(_)
+            | Self::SearchItems { .. } => LOOK,
             Self::PlayerTarget(goal) => goal.flags(),
         }
     }
@@ -393,6 +452,8 @@ impl CubeGoal {
             Self::Attack { .. } => "CubeMobAttackGoal",
             Self::RandomDirection { .. } => "CubeMobRandomDirectionGoal",
             Self::KeepOnJumping => "CubeMobKeepOnJumpingGoal",
+            Self::Tempt(_) => "SulfurCubeTemptGoal",
+            Self::SearchItems { .. } => "SulfurCubeSearchForItemsGoal",
             Self::PlayerTarget(goal) => goal.java_name(),
         }
     }
@@ -417,6 +478,8 @@ impl CubeGoal {
                 !is_passenger(cx.mob) && can_wander(cx.mob) && ask(cx.mob, SlimeAction::Wander)
             }
             Self::PlayerTarget(goal) => player_target_can_use(goal, cx),
+            Self::Tempt(state) => super::sulfur_cube::tempt_can_use(state, cx),
+            Self::SearchItems { target } => super::sulfur_cube::search_can_use(target, cx),
         }
     }
 
@@ -433,6 +496,7 @@ impl CubeGoal {
                     && ask(cx.mob, SlimeAction::Target(target))
             }
             Self::PlayerTarget(goal) => goal.can_continue(cx),
+            Self::Tempt(state) => super::sulfur_cube::tempt_can_continue(state, cx),
             _ => self.can_use(cx),
         }
     }
@@ -447,6 +511,7 @@ impl CubeGoal {
         match self {
             Self::Attack { grow_tired_timer } => *grow_tired_timer = reduced_tick_delay(300),
             Self::PlayerTarget(goal) => goal.start(cx),
+            Self::Tempt(state) => super::sulfur_cube::tempt_start(state, cx),
             _ => {}
         }
     }
@@ -459,6 +524,7 @@ impl CubeGoal {
                 cx.mob.set_target(None, TargetReason::Unknown);
             }
             Self::PlayerTarget(goal) => goal.stop(cx),
+            Self::Tempt(state) => super::sulfur_cube::tempt_stop(state, cx),
             _ => {}
         }
     }
@@ -504,6 +570,8 @@ impl CubeGoal {
             }
             Self::KeepOnJumping => set_wanted_movement(cx.moves, 1.0),
             Self::PlayerTarget(goal) => goal.tick(cx),
+            Self::Tempt(state) => super::sulfur_cube::tempt_tick(state, cx),
+            Self::SearchItems { target } => super::sulfur_cube::search_tick(*target, cx),
         }
     }
 
@@ -511,6 +579,16 @@ impl CubeGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         matches!(self, Self::Float | Self::Attack { .. })
     }
+}
+
+/// `CubeMobMoveControl.setDirection(yaw, aggressive)` for the sulfur cube's goals.
+pub fn cube_set_direction(cx: &mut MobCtx<'_>, yaw: f32, aggressive: bool) {
+    set_direction(cx, yaw, aggressive);
+}
+
+/// `CubeMobMoveControl.setWantedMovement(speed)` for the sulfur cube's goals.
+pub fn cube_set_wanted_movement(moves: &mut MoveControl, speed: f64) {
+    set_wanted_movement(moves, speed);
 }
 
 /// The slime's player target's `canUse`: `E.nextInt(5) != 0` fails, else the nearest player
@@ -578,9 +656,15 @@ fn ask_value(cx: &MobCtx<'_>, action: SlimeAction) -> Decision<f32> {
 }
 
 /// `canDealDamage`: not tiny, with its AI.
-fn can_deal_damage(cx: &MobCtx<'_>) -> bool {
+pub fn can_deal_damage(cx: &MobCtx<'_>) -> bool {
     let mob = cx.mob();
-    !mob.mob.no_ai && data(&mob.species).is_some_and(|data| !data.is_tiny())
+    match cube_kind(&mob.species) {
+        // `MagmaCube.canDealDamage`: `isEffectiveAi`, whatever the size.
+        Some(CubeKind::Magma) => !mob.mob.no_ai,
+        // `SulfurCube.canDealDamage`: never.
+        Some(CubeKind::Sulfur) | None => false,
+        Some(CubeKind::Slime) => !mob.mob.no_ai && data(&mob.species).is_some_and(|d| !d.is_tiny()),
+    }
 }
 
 /// `CubeMobMoveControl.setDirection(yRot, isAggressive)`.
@@ -627,6 +711,10 @@ pub fn move_control_tick(cx: &mut MobCtx<'_>, moves: &mut MoveControl, jump: &mu
     }
     if delay <= 0 {
         let mut next = cx.e().next_int(20) + 10;
+        if cube_kind(&cx.mob().species) == Some(CubeKind::Magma) {
+            // `MagmaCube.getJumpDelay`: four times the base.
+            next *= 4;
+        }
         if slime.aggressive {
             next /= 3;
         }
@@ -636,10 +724,12 @@ pub fn move_control_tick(cx: &mut MobCtx<'_>, moves: &mut MoveControl, jump: &mu
         jump.jump();
         // `doPlayJumpSound`: the size is above 0.
         let pitch = sound_pitch(cx, slime.is_tiny());
-        let name = if slime.is_tiny() {
-            "minecraft:entity.slime.jump_small"
-        } else {
-            "minecraft:entity.slime.jump"
+        let name = match cube_kind(&cx.mob().species) {
+            Some(CubeKind::Magma) => "minecraft:entity.magma_cube.jump",
+            Some(CubeKind::Sulfur) if slime.is_tiny() => "minecraft:entity.small_sulfur_cube.jump",
+            Some(CubeKind::Sulfur) => "minecraft:entity.sulfur_cube.jump",
+            _ if slime.is_tiny() => "minecraft:entity.slime.jump_small",
+            _ => "minecraft:entity.slime.jump",
         };
         if let Some(sound) = sound_id(name) {
             cx.sound(sound, sound_volume(&slime), pitch);
@@ -682,9 +772,9 @@ pub fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) -> bool {
     let EntityKind::Mob(mob) = &entity.kind else {
         return false;
     };
-    if !matches!(mob.species, Species::Slime(_)) {
+    let Some(kind) = cube_kind(&mob.species) else {
         return false;
-    }
+    };
     let base = &entity.base;
     let factor =
         crate::living::travel::block_jump_factor(world.as_dyn(), base.pos, &base.bounding_box());
@@ -695,11 +785,17 @@ pub fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) -> bool {
         plank_data::effects::mob_effect_id("minecraft:jump_boost")
             .and_then(|effect| living.effects.amplifier(u32::from(effect)))
     };
-    let power = crate::living::travel::jump_power(
+    let mut power = crate::living::travel::jump_power(
         living.attributes.value("minecraft:jump_strength"),
         factor,
         boost,
     );
+    if kind == CubeKind::Magma {
+        // `MagmaCube.jumpFromGround`: a tenth of the size on top.
+        #[allow(clippy::cast_precision_loss, reason = "a size of at most 127")]
+        let extra = data(&mob.species).map_or(0.0, |d| d.size as f32 * 0.1);
+        power += extra;
+    }
     if let Some(entity) = world.context().entities.get_mut(id) {
         let motion = entity.base.motion;
         entity.base.motion = Vec3::new(motion.x, f64::from(power), motion.z);
@@ -751,11 +847,7 @@ pub fn after_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: 
         }
         let e = cx.e();
         let pitch = ((e.next_float() - e.next_float()) * 0.2 + 1.0) / 0.8;
-        let name = if slime.is_tiny() {
-            "minecraft:entity.slime.squish_small"
-        } else {
-            "minecraft:entity.slime.squish"
-        };
+        let name = squish_sound(cx.mob(), &slime);
         if let Some(sound) = sound_id(name) {
             cx.sound(sound, sound_volume(&slime), pitch);
         }
@@ -763,9 +855,36 @@ pub fn after_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: 
     } else if !on_ground && slime.was_on_ground {
         target = 1.0;
     }
+    // `decreaseSquish`: the magma cube decays by 0.9, the others by 0.6.
+    let decay = if matches!(cube_kind(&cx.mob().species), Some(CubeKind::Magma)) {
+        0.9
+    } else {
+        0.6
+    };
     if let Some(data) = data_mut(&mut cx.mob_mut().species) {
-        data.target_squish = target * 0.6;
+        data.target_squish = target * decay;
         data.was_on_ground = on_ground;
+    }
+}
+
+/// `getSquishSound` of the cube `mob` with the fields `slime`.
+fn squish_sound(mob: &Mob, slime: &SlimeData) -> &'static str {
+    match cube_kind(&mob.species) {
+        Some(CubeKind::Magma) if slime.is_tiny() => "minecraft:entity.magma_cube.squish_small",
+        Some(CubeKind::Magma) => "minecraft:entity.magma_cube.squish",
+        Some(CubeKind::Sulfur) if slime.is_tiny() => "minecraft:entity.small_sulfur_cube.squish",
+        Some(CubeKind::Sulfur)
+            if !mob
+                .mob
+                .equipment
+                .get(plank_items::components::equippable::EquipmentSlot::Body)
+                .is_empty() =>
+        {
+            "minecraft:entity.sulfur_cube.bounce"
+        }
+        Some(CubeKind::Sulfur) => "minecraft:entity.sulfur_cube.squish",
+        _ if slime.is_tiny() => "minecraft:entity.slime.squish_small",
+        _ => "minecraft:entity.slime.squish",
     }
 }
 
@@ -827,7 +946,11 @@ fn deal_damage(cx: &mut MobCtx<'_>, target: EntityRef) {
         clippy::cast_possible_truncation,
         reason = "vanilla's (float) attribute"
     )]
-    let amount = cx.attribute("minecraft:attack_damage") as f32;
+    let mut amount = cx.attribute("minecraft:attack_damage") as f32;
+    if matches!(cube_kind(&cx.mob().species), Some(CubeKind::Magma)) {
+        // `MagmaCube.getAttackDamage`: the attribute and 2 more.
+        amount += 2.0;
+    }
     if cx.hurt(target, &source, amount).hurt {
         let e = cx.e();
         let pitch = (e.next_float() - e.next_float()) * 0.2 + 1.0;
@@ -874,16 +997,23 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
     let Some(slime) = data(&mob.species) else {
         return;
     };
+    let kind = cube_kind(&mob.species);
     let size = slime.size;
     if size <= 1 || !mob.living.is_dead_or_dying() || entity.base.removal.is_some() {
         return;
     }
+    let primed = matches!(&mob.species, Species::SulfurCube(sulfur) if sulfur.fuse >= 0);
     let type_id = entity.base.type_id;
     let parent = entity.base.clone();
     let parent_mob = (**mob).clone();
     let offset = parent.width / 2.0;
     let half = size / 2;
-    let mut count = 2 + world.context().entity_random.next_int(3);
+    // `getSplitCount`: a sulfur cube splits in two, and not while primed.
+    let mut count = if kind == Some(CubeKind::Sulfur) {
+        if primed { 0 } else { 2 }
+    } else {
+        2 + world.context().entity_random.next_int(3)
+    };
     let decision = {
         let context = world.context_ref();
         context
@@ -906,6 +1036,10 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
         let mut child = spawn::create(world, type_id, parent.pos);
         convert_common(&parent, &parent_mob, &mut child);
         set_size_entity(&mut child, half, true);
+        if kind == Some(CubeKind::Sulfur) {
+            // `SulfurCube.setUpSplitCube`: the children are babies.
+            super::sulfur_cube::set_baby_entity(&mut child);
+        }
         let yaw = world.context().entity_random.next_float() * 360.0;
         let pos = Vec3::new(
             parent.pos.x + f64::from(xd),
@@ -922,6 +1056,9 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
         children.push(child);
     }
     let to_type = crate::entity::types::type_name(type_id).unwrap_or("minecraft:slime");
+    if count <= 0 {
+        return;
+    }
     let decision = {
         let context = world.context_ref();
         context.hooks.ask(|hooks| {

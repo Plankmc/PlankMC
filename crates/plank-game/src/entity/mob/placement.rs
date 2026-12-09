@@ -38,9 +38,35 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:cod"
             | "minecraft:salmon"
             | "minecraft:pufferfish"
-            | "minecraft:tropical_fish",
+            | "minecraft:tropical_fish"
+            // M11c1 SK: the new kinds' registered placement types.
+            | "minecraft:drowned"
+            | "minecraft:guardian"
+            | "minecraft:elder_guardian",
         ) => Placement::InWater,
+        Some("minecraft:strider") => Placement::InLava,
+        Some(
+            "minecraft:evoker"
+            | "minecraft:illusioner"
+            | "minecraft:phantom"
+            | "minecraft:shulker"
+            | "minecraft:vex"
+            | "minecraft:vindicator",
+        ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
+    }
+}
+
+/// The heightmap a type's natural candidates start from: `OCEAN_FLOOR` for the fish and the
+/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned and the guardians
+/// included, although they spawn in water).
+pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
+    match crate::entity::types::type_name(type_id) {
+        Some("minecraft:drowned" | "minecraft:guardian" | "minecraft:elder_guardian") => {
+            HeightmapKind::MotionBlockingNoLeaves
+        }
+        _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
+        _ => HeightmapKind::MotionBlockingNoLeaves,
     }
 }
 
@@ -96,6 +122,8 @@ pub fn check_type_rule(
             surface_water_rule(world, pos)
         }
         Species::TropicalFish(_) => tropical_fish_rule(world, pos),
+        // M11c1 SK: each new kind's rule in its kind file.
+        species => super::kinds::check_spawn_rules(&species, world, type_id, reason, pos, l),
     }
 }
 
@@ -116,6 +144,21 @@ pub fn check_mob_rule(
         | Species::Pig(_)
         | Species::Sheep(_) => animal_rule(world, reason, mob.base.block_pos()),
         Species::Generic => false,
+        // ZF: `PathfinderMob.checkSpawnRules`, a walk target value of at least 0 at the mob's
+        // block: a `Monster`'s `0.5 − light`, the giant's `light − 0.5`.
+        // IP: the vindicator and the ravager are `Monster`s too (the pillager's walk target
+        // value is always 0); NF: the blaze.
+        Species::Drowned(_)
+        | Species::ZombieVillager(_)
+        | Species::ZombifiedPiglin(_)
+        | Species::Vindicator(_)
+        | Species::Ravager(_)
+        | Species::Blaze(_) => {
+            -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
+        }
+        Species::Giant(_) => {
+            crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
+        }
         _ => {
             let _ = (reason, l);
             true
@@ -126,6 +169,10 @@ pub fn check_mob_rule(
 /// The constructed mob's collision/obstruction gate.
 pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     let aabb = mob.base.bounding_box();
+    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
     if !no_collision(world, &aabb, &CollisionContext::empty()) {
         return false;
     }
@@ -146,10 +193,14 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     {
         return false;
     }
-    if placement_for(mob.base.type_id) == Placement::OnGround && contains_liquid(world, &aabb) {
-        return false;
-    }
-    true
+    // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep
+    // `Mob.checkSpawnObstruction`'s liquid test too.
+    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
+        || matches!(
+            crate::entity::types::type_name(mob.base.type_id),
+            Some("minecraft:shulker" | "minecraft:vindicator" | "minecraft:phantom")
+        );
+    !(liquid_test && contains_liquid(world, &aabb))
 }
 
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):
@@ -159,7 +210,7 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
 /// the block below is passable on land, such as thin snow or a carpet).
 pub fn top_position(
     world: &dyn BlockWorld,
-    _type_id: i32,
+    type_id: i32,
     placement: Placement,
     x: i32,
     z: i32,
@@ -172,10 +223,7 @@ pub fn top_position(
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {
         return BlockPos::new(x, world.min_y(), z);
     };
-    let kind = match placement {
-        Placement::InWater => HeightmapKind::OceanFloor,
-        _ => HeightmapKind::MotionBlockingNoLeaves,
-    };
+    let kind = heightmap_for(type_id, placement);
     #[allow(clippy::cast_sign_loss)]
     let index = ((x & 15) | ((z & 15) << 4)) as usize;
     let stored = match chunk.heightmaps().get(kind) {
@@ -225,7 +273,7 @@ const fn ignores_light(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::TrialSpawner)
 }
 
-fn monster_rule(
+pub(crate) fn monster_rule(
     world: &dyn BlockWorld,
     type_id: i32,
     reason: SpawnReason,
@@ -250,7 +298,7 @@ fn monster_rule(
 }
 
 /// `Monster.isDarkEnoughToSpawn` (its `L` draws).
-fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
+pub(crate) fn dark_enough(world: &dyn BlockWorld, pos: BlockPos, l: &mut dyn RandomSource) -> bool {
     let sky = light::sky_light(world, pos);
     if sky > l.next_int_bounded(32) {
         return false;

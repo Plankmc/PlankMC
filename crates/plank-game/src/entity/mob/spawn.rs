@@ -152,8 +152,13 @@ impl SpawnGroupData {
 /// D5): see the module documentation. Not added to the level.
 pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity {
     let uuid = insecure_uuid(e);
+    // ZF: `ZombieVillager.defineSynchedData` draws a profession in `Entity`'s constructor,
+    // before `LivingEntity`'s yaw.
+    let mut species = Species::for_type(type_id);
+    if let Species::ZombieVillager(data) = &mut species {
+        data.villager.profession = super::kinds::zombie_villager::random_profession(e);
+    }
     let yaw = e.next_float() * TAU;
-    let species = Species::for_type(type_id);
     let (width, height, _) = dimensions(type_id, &species, false);
     let mut base = EntityBase::new(id, uuid, type_id, pos, width, height);
     base.yaw = yaw;
@@ -185,12 +190,22 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     match &mut record.species {
         Species::Chicken(chicken) => chicken.egg_time = e.next_int(6000) + 6000,
         Species::Armadillo(armadillo) => armadillo.scute_time = e.next_int(6000) + 6000,
-        // ES: `CubeMobMoveControl`'s yaw from the constructor's (no draw).
-        Species::Slime(slime) => super::kinds::slime::init_move_control(slime, yaw),
         Species::Squid(squid) | Species::GlowSquid(GlowSquidData { squid, .. }) => {
             squid.tentacle_speed = super::kinds::squid::tentacle_speed(e);
         }
         _ => {}
+    }
+    // ES, CU: `CubeMobMoveControl`'s yaw from the constructor's (no draw), for every cube.
+    if let Some(cube) = record.species.cube_mut() {
+        super::kinds::slime::init_move_control(cube, yaw);
+    }
+    // M11c1 PG: `AbstractPiglin`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Piglin(_) | Species::PiglinBrute(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
+    if matches!(record.species, Species::ElderGuardian(_)) {
+        record.mob.persistence_required = true;
     }
     let mut entity = Entity {
         base,
@@ -231,7 +246,7 @@ pub fn sync_data(entity: &mut Entity) {
         }
     }
     if let Some(slot) = index(type_id, "DATA_BABY_ID") {
-        data.set(slot, DataValue::Boolean(mob.is_baby()));
+        data.set_typed(type_id, slot, DataValue::Boolean(mob.is_baby()));
     }
     if let Some(ageable) = mob.mob.ageable
         && let Some(slot) = index(type_id, "DATA_AGE_LOCKED")
@@ -260,6 +275,8 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Witch(witch) => super::kinds::witch::sync_drinking(type_id, witch, data),
         Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
         Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
+        // M11c1 SK: each new kind's synched values in its kind file.
+        species if super::kinds::is_c1(species) => super::kinds::sync_data(type_id, species, data),
         // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
         species => super::kinds::fish::sync_data(type_id, species, data),
     }
@@ -351,7 +368,7 @@ fn finalize_inner<'r>(
         Species::Zombie(_) => fin.zombie(group, pos, yaw),
         Species::Husk(_) => {
             fin.zombie(group, pos, yaw);
-            fin.husk(group, block);
+            fin.husk(group, block, pos, yaw);
         }
         Species::Skeleton(_) => fin.skeleton(),
         Species::Slime(_) => fin.slime(group),
@@ -366,15 +383,14 @@ fn finalize_inner<'r>(
         | Species::Enderman(_)
         | Species::Squid(_)
         | Species::GlowSquid(_)
-        | Species::Bat(_) => {
-            if fin.mob.species.is_ageable() || fin.mob.mob.ageable.is_some() {
-                fin.ageable(group);
-            }
-            fin.mob_part();
-        }
+        | Species::Bat(_) => fin.generic(group),
+        // M11c1 SK: each new kind's own `finalizeSpawn` in its kind file.
+        _ => super::kinds::finalize(&mut fin, group, pos, yaw),
     }
     // M11b (design D11): the jockey's vehicle, or its discard by a cancelled vehicle.
     let (vehicle, discarded) = (fin.vehicle, fin.discarded);
+    // M11c1 GS: `Shulker.finalizeSpawn` turns it to yaw 0 first.
+    super::kinds::shulker::reset_rotation(entity);
     if let Some(vehicle) = vehicle {
         entity.base.vehicle = Some(vehicle);
     }
@@ -396,7 +412,7 @@ fn finalize_inner<'r>(
         _ => return,
     };
     if let EntityKind::Mob(mob) = &entity.kind
-        && (baby || matches!(mob.species, Species::Slime(_)))
+        && (baby || mob.species.cube().is_some())
     {
         let (width, height, _) = dimensions(type_id, &mob.species, baby);
         entity.base.width = width;
@@ -428,30 +444,36 @@ pub fn handle_attributes(world: &mut dyn BlockWorld, entity: &mut Entity, reason
 }
 
 /// The state of one `finalizeSpawn` call.
-struct Finalize<'a, 'r> {
-    world: &'a mut dyn BlockWorld,
-    mob: &'a mut Mob,
-    difficulty: DifficultyInstance,
+pub(crate) struct Finalize<'a, 'r> {
+    pub(crate) world: &'a mut dyn BlockWorld,
+    pub(crate) mob: &'a mut Mob,
+    pub(crate) difficulty: DifficultyInstance,
     /// The level's difficulty is hard (`level.getDifficulty() == HARD`).
-    hard: bool,
-    reason: SpawnReason,
+    pub(crate) hard: bool,
+    pub(crate) reason: SpawnReason,
     /// The entity id of the mob being finalized.
-    id: i32,
+    pub(crate) id: i32,
     /// M11b: the jockey chicken it now rides.
-    vehicle: Option<i32>,
+    pub(crate) vehicle: Option<i32>,
     /// M11b: its new jockey chicken was cancelled, which discards it too.
-    discarded: bool,
+    pub(crate) discarded: bool,
     /// The random standing in for the level's (a generation region's), if any.
-    level: Option<&'a mut (dyn RandomSource + 'r)>,
+    pub(crate) level: Option<&'a mut (dyn RandomSource + 'r)>,
 }
 
 /// Paper's `SpawnReason` that vanilla's `EntitySpawnReason.CONVERSION` maps to.
 const fn is_conversion(reason: SpawnReason) -> bool {
-    matches!(reason, SpawnReason::Drowned | SpawnReason::Frozen)
+    matches!(
+        reason,
+        SpawnReason::Drowned
+            | SpawnReason::Frozen
+            | SpawnReason::Lightning
+            | SpawnReason::PiglinZombified
+    )
 }
 
 impl Finalize<'_, '_> {
-    fn l(&mut self) -> &mut dyn RandomSource {
+    pub(crate) fn l(&mut self) -> &mut dyn RandomSource {
         match &mut self.level {
             Some(level) => &mut **level,
             None => &mut self.world.context().random,
@@ -460,20 +482,24 @@ impl Finalize<'_, '_> {
 
     /// ES: `Slime.finalizeSpawn`: a group that never spawns babies, then `Mob`'s part, then the
     /// spawn size from `L`.
-    fn slime(&mut self, group: &mut SpawnGroupData) {
+    pub(crate) fn slime(&mut self, group: &mut SpawnGroupData) {
         group.ageable.get_or_insert(AgeableGroup {
             should_spawn_baby: false,
             ..AgeableGroup::default()
         });
+        // CU: the attribute instances are created in the order Paper saves them (a hash order:
+        // attack damage, follow range, movement speed, maximum health, armor).
+        self.mob.living.attributes.touch("minecraft:attack_damage");
         self.ageable(group);
         self.mob_part();
+        self.mob.living.attributes.touch("minecraft:movement_speed");
         let difficulty = self.difficulty;
         let (level, mob) = self.level_and_mob();
         super::kinds::slime::set_spawn_size(level, mob, difficulty);
     }
 
     /// FI: `Salmon.finalizeSpawn`: the size from `E`, then `Mob`'s part.
-    fn salmon(&mut self) {
+    pub(crate) fn salmon(&mut self) {
         let size = super::kinds::salmon::draw_size(self.e());
         if let Species::Salmon(salmon) = &mut self.mob.species {
             salmon.size = size;
@@ -482,7 +508,7 @@ impl Finalize<'_, '_> {
     }
 
     /// The level random ([`Self::l`]) and the mob, borrowed together.
-    fn level_and_mob(&mut self) -> (&mut dyn RandomSource, &mut Mob) {
+    pub(crate) fn level_and_mob(&mut self) -> (&mut dyn RandomSource, &mut Mob) {
         let random: &mut dyn RandomSource = match &mut self.level {
             Some(level) => &mut **level,
             None => &mut self.world.context().random,
@@ -490,12 +516,21 @@ impl Finalize<'_, '_> {
         (random, &mut *self.mob)
     }
 
-    fn e(&mut self) -> &mut JavaRandom {
+    pub(crate) fn e(&mut self) -> &mut JavaRandom {
         &mut self.world.context().entity_random
     }
 
+    /// The finalize of a mob without its own: `AgeableMob`'s part for an ageable mob, then
+    /// `Mob`'s.
+    pub(crate) fn generic(&mut self, group: &mut SpawnGroupData) {
+        if self.mob.species.is_ageable() || self.mob.mob.ageable.is_some() {
+            self.ageable(group);
+        }
+        self.mob_part();
+    }
+
     /// `Mob.finalizeSpawn`.
-    fn mob_part(&mut self) {
+    pub(crate) fn mob_part(&mut self) {
         let attributes = &mut self.mob.living.attributes;
         if !attributes.has_modifier(FOLLOW_RANGE, RANDOM_SPAWN_BONUS) {
             let amount = self.l().triangle(0.0, 0.114_850_000_000_000_01);
@@ -509,7 +544,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `AgeableMob.finalizeSpawn` (before `Mob`'s part).
-    fn ageable(&mut self, group: &mut SpawnGroupData) {
+    pub(crate) fn ageable(&mut self, group: &mut SpawnGroupData) {
         let data = group.ageable.get_or_insert_with(AgeableGroup::default);
         let (should, size, chance) = (data.should_spawn_baby, data.size, data.baby_chance);
         data.size += 1;
@@ -523,7 +558,7 @@ impl Finalize<'_, '_> {
     }
 
     /// Whether the biome at `block` spawns the warm and the cold farm animal variants.
-    fn farm_climate(&self, block: BlockPos) -> (bool, bool) {
+    pub(crate) fn farm_climate(&self, block: BlockPos) -> (bool, bool) {
         let biome = crate::environment::biome_zoom::biome_at(&*self.world, block);
         let in_tag = |tag: &str| {
             plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
@@ -536,7 +571,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `Sheep.finalizeSpawn`'s colour (before the ageable part).
-    fn sheep_color(&mut self, block: BlockPos) {
+    pub(crate) fn sheep_color(&mut self, block: BlockPos) {
         let (warm, cold) = self.farm_climate(block);
         let color = super::kinds::sheep::random_color(warm, cold, self.l());
         if let Species::Sheep(sheep) = &mut self.mob.species {
@@ -547,7 +582,7 @@ impl Finalize<'_, '_> {
     /// `Raider.finalizeSpawn` (`CanJoinRaid` unless natural) then `PatrollingMonster`'s
     /// leader roll (no patrol, event or structure reason exists in Plank, so it always draws;
     /// a witch cannot lead).
-    fn witch(&mut self) {
+    pub(crate) fn witch(&mut self) {
         let natural = self.reason == SpawnReason::Natural;
         if let Species::Witch(witch) = &mut self.mob.species {
             witch.raider.can_join_raid = !natural;
@@ -556,7 +591,7 @@ impl Finalize<'_, '_> {
     }
 
     /// The cow's, chicken's or pig's variant and sound variant.
-    fn variants(&mut self, block: BlockPos) {
+    pub(crate) fn variants(&mut self, block: BlockPos) {
         let (warm, cold) = self.farm_climate(block);
         let (variants, sounds): (&[&'static str], &[&'static str]) = match &self.mob.species {
             Species::Cow(_) => (COW_VARIANTS, COW_SOUND_VARIANTS),
@@ -584,7 +619,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `Zombie.finalizeSpawn` (also the husk's first part).
-    fn zombie(&mut self, group: &mut SpawnGroupData, pos: Vec3, yaw: f32) {
+    pub(crate) fn zombie(&mut self, group: &mut SpawnGroupData, pos: Vec3, yaw: f32) {
         self.mob_part();
         let multiplier = self.difficulty.special_multiplier();
         if !is_conversion(self.reason) {
@@ -610,15 +645,25 @@ impl Finalize<'_, '_> {
             zombie.can_break_doors = doors;
         }
         if !is_conversion(self.reason) {
-            self.armour();
-            let chance = if self.hard { 0.05 } else { 0.01 };
-            if self.l().next_float() < chance {
-                let weapon = match self.l().next_int_bounded(6) {
-                    0 => "minecraft:iron_sword",
-                    1 => "minecraft:iron_spear",
-                    _ => "minecraft:iron_shovel",
-                };
-                self.equip(EquipmentSlot::Mainhand, weapon);
+            match self.mob.species {
+                // ZF: the drowned's and the zombified piglin's own
+                // `populateDefaultEquipmentSlots` (no armour).
+                Species::Drowned(_) => super::kinds::drowned::populate_equipment(self),
+                Species::ZombifiedPiglin(_) => {
+                    super::kinds::zombified_piglin::populate_equipment(self);
+                }
+                _ => {
+                    self.armour();
+                    let chance = if self.hard { 0.05 } else { 0.01 };
+                    if self.l().next_float() < chance {
+                        let weapon = match self.l().next_int_bounded(6) {
+                            0 => "minecraft:iron_sword",
+                            1 => "minecraft:iron_spear",
+                            _ => "minecraft:iron_shovel",
+                        };
+                        self.equip(EquipmentSlot::Mainhand, weapon);
+                    }
+                }
             }
             self.enchantment_rolls();
         }
@@ -626,7 +671,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `setBaby(true)` of a zombie: the flag and the transient `baby` speed bonus.
-    fn set_zombie_baby(&mut self) {
+    pub(crate) fn set_zombie_baby(&mut self) {
         if let Some(zombie) = self.mob.species.zombie_mut() {
             zombie.baby = true;
         }
@@ -638,7 +683,7 @@ impl Finalize<'_, '_> {
     }
 
     /// A baby zombie's jockey rolls (M11b design D11, see the module documentation).
-    fn jockey_rolls(&mut self, pos: Vec3, yaw: f32) {
+    pub(crate) fn jockey_rolls(&mut self, pos: Vec3, yaw: f32) {
         if self.l().next_float() < 0.05 {
             if let Some(chicken) = self.free_chicken_near(pos) {
                 set_chicken_jockey(self.world, chicken);
@@ -681,7 +726,7 @@ impl Finalize<'_, '_> {
 
     /// `getEntitiesOfClass(Chicken, box.inflate(5, 3, 5), ENTITY_NOT_BEING_RIDDEN)`'s first
     /// entry around the baby's box at `pos`.
-    fn free_chicken_near(&self, pos: Vec3) -> Option<i32> {
+    pub(crate) fn free_chicken_near(&self, pos: Vec3) -> Option<i32> {
         let (half, height) = (f64::from(0.49_f32) / 2.0, f64::from(0.98_f32));
         let area = [
             pos.x - half - 5.0,
@@ -712,15 +757,21 @@ impl Finalize<'_, '_> {
 
     /// `startRiding(chicken)` of the mob being finalized (not in the store yet): the stored
     /// chicken carries it.
-    fn ride_stored(&mut self, chicken: i32) {
+    pub(crate) fn ride_stored(&mut self, chicken: i32) {
         if let Some(entity) = self.world.context().entities.get_mut(chicken) {
             entity.base.passenger_ids.push(self.id);
             self.vehicle = Some(chicken);
         }
     }
 
-    /// `Husk.finalizeSpawn` after the zombie's part.
-    fn husk(&mut self, group: &mut SpawnGroupData, block: BlockPos) {
+    /// `Husk.finalizeSpawn` after the zombie's part (at `pos` facing `yaw`).
+    pub(crate) fn husk(
+        &mut self,
+        group: &mut SpawnGroupData,
+        block: BlockPos,
+        pos: Vec3,
+        yaw: f32,
+    ) {
         let multiplier = self.difficulty.special_multiplier();
         if !is_conversion(self.reason) {
             self.mob.mob.can_pick_up_loot = self.l().next_float() < 0.55 * multiplier;
@@ -755,13 +806,72 @@ impl Finalize<'_, '_> {
             zombie_group.tried_camel_husk = true;
             if self.l().next_float() < 0.1 {
                 self.equip(EquipmentSlot::Mainhand, "minecraft:iron_spear");
+                self.camel_husk_jockey(pos, yaw);
             }
         }
     }
 
+    /// The husk's camel husk (M11c1 MR): a camel husk at the husk, finalized with the husk's
+    /// reason and no group, carrying the husk (`startRiding(camel, force)`) and added with the
+    /// reason `JOCKEY`; then a parched at the husk facing its yaw, finalized the same way,
+    /// riding behind it and added with its passengers. A cancelled camel discards the husk
+    /// (Paper: no half of a jockey stays).
+    fn camel_husk_jockey(&mut self, pos: Vec3, yaw: f32) {
+        let (Some(camel_type), Some(parched_type)) = (
+            crate::entity::types::type_id("minecraft:camel_husk"),
+            crate::entity::types::type_id("minecraft:parched"),
+        ) else {
+            return;
+        };
+        let (difficulty, reason) = (self.difficulty, self.reason);
+        let mut camel = create(self.world, camel_type, pos);
+        finalize_inner(
+            self.world,
+            &mut camel,
+            reason,
+            &mut SpawnGroupData::default(),
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        camel.base.passenger_ids.push(self.id);
+        let camel_id = camel.base.id;
+        self.vehicle = Some(camel_id);
+        if add_mob(self.world, camel, SpawnReason::Jockey).is_none() {
+            self.vehicle = None;
+            self.discarded = true;
+            return;
+        }
+        let mut parched = create(self.world, parched_type, pos);
+        parched.base.yaw = yaw;
+        parched.base.pitch = 0.0;
+        finalize_inner(
+            self.world,
+            &mut parched,
+            reason,
+            &mut SpawnGroupData::default(),
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        let room = self
+            .world
+            .context_ref()
+            .entities
+            .get(camel_id)
+            .is_some_and(|camel| {
+                camel.base.passenger_ids.len() <= super::kinds::camel::MAX_PASSENGERS_BEFORE_ADD
+            });
+        if room && parched.base.removal.is_none() {
+            parched.base.vehicle = Some(camel_id);
+            if let Some(camel) = self.world.context().entities.get_mut(camel_id) {
+                camel.base.passenger_ids.push(parched.base.id);
+            }
+        }
+        add_mob(self.world, parched, SpawnReason::Jockey);
+    }
+
     /// `AbstractSkeleton.finalizeSpawn` (the weapon goal is reassessed when the skeleton is
     /// added: [`on_added`]).
-    fn skeleton(&mut self) {
+    pub(crate) fn skeleton(&mut self) {
         self.mob_part();
         self.armour();
         self.equip(EquipmentSlot::Mainhand, "minecraft:bow");
@@ -771,7 +881,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `Spider.finalizeSpawn` (see the module documentation).
-    fn spider(&mut self, group: &mut SpawnGroupData, pos: Vec3, yaw: f32) {
+    pub(crate) fn spider(&mut self, group: &mut SpawnGroupData, pos: Vec3, yaw: f32) {
         self.mob_part();
         if self.l().next_int_bounded(100) == 0
             && let Some(skeleton_type) = crate::entity::types::type_id("minecraft:skeleton")
@@ -821,9 +931,46 @@ impl Finalize<'_, '_> {
         }
     }
 
+    /// `Strider.spawnJockey` (M11c1 NF): the rider `rider` (created, not added) is placed at
+    /// `pos` facing `yaw` with pitch 0 and finalized with the reason `JOCKEY` and `group` on
+    /// the same level accessor (and random) as the mount, then `startRiding(mount)`: it waits
+    /// in the mob scratch until [`add_mob`] adds it after the mount, which it carries. The rider
+    /// is handed to `configure` between the two (the equipment vanilla sets after riding).
+    pub(crate) fn finalize_jockey(
+        &mut self,
+        mut rider: Entity,
+        group: &mut SpawnGroupData,
+        (pos, yaw): (Vec3, f32),
+        configure: impl FnOnce(&mut Entity),
+    ) {
+        rider.base.pos = pos;
+        rider.base.old_pos = pos;
+        rider.base.yaw = yaw;
+        rider.base.pitch = 0.0;
+        let difficulty = self.difficulty;
+        finalize_inner(
+            self.world,
+            &mut rider,
+            SpawnReason::Jockey,
+            group,
+            difficulty,
+            self.level.as_deref_mut(),
+        );
+        configure(&mut rider);
+        if rider.base.removal.is_none() {
+            rider.base.vehicle = Some(self.id);
+            self.world.context().mob_tick.jockey_riders.push(rider);
+        }
+    }
+
     /// `Zombie.handleAttributes`, from the entity random.
-    fn handle_attributes(&mut self, multiplier: f32) {
-        let reinforcements = self.e().next_double() * f64::from(0.1_f32);
+    pub(crate) fn handle_attributes(&mut self, multiplier: f32) {
+        // ZF: the zombified piglin's `randomizeReinforcementsChance` sets 0 without a draw.
+        let reinforcements = if matches!(self.mob.species, Species::ZombifiedPiglin(_)) {
+            0.0
+        } else {
+            self.e().next_double() * f64::from(0.1_f32)
+        };
         let attributes = &mut self.mob.living.attributes;
         attributes.set_base(SPAWN_REINFORCEMENTS, reinforcements);
         let knockback = self.e().next_double() * f64::from(0.05_f32);
@@ -867,7 +1014,7 @@ impl Finalize<'_, '_> {
     }
 
     /// `Mob.populateDefaultEquipmentSlots`.
-    fn armour(&mut self) {
+    pub(crate) fn armour(&mut self) {
         let multiplier = self.difficulty.special_multiplier();
         if self.l().next_float() >= 0.15 * multiplier {
             return;
@@ -900,7 +1047,7 @@ impl Finalize<'_, '_> {
 
     /// `populateDefaultEquipmentEnchantments`: the rolls (a hit enchants nothing yet, see the
     /// module documentation).
-    fn enchantment_rolls(&mut self) {
+    pub(crate) fn enchantment_rolls(&mut self) {
         let multiplier = self.difficulty.special_multiplier();
         let rolls = [
             (EquipmentSlot::Mainhand, 0.25),
@@ -918,7 +1065,7 @@ impl Finalize<'_, '_> {
 
     /// `setItemSlot(slot, new ItemStack(item))` (no equip sound: a mob being finalized is in
     /// its first tick).
-    fn equip(&mut self, slot: EquipmentSlot, item: &str) {
+    pub(crate) fn equip(&mut self, slot: EquipmentSlot, item: &str) {
         if let Some(item) = ItemId::from_name(item) {
             self.mob.mob.equipment.set(slot, ItemStack::of(item, 1));
         }
@@ -1092,6 +1239,10 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let type_id = entity.base.type_id;
+    // A closed shulker plays nothing (M11c1 GS: `Shulker.playAmbientSound`).
+    if super::kinds::shulker::is_closed(mob) {
+        return;
+    }
     // A resting bat's `getAmbientSound` draws first (M11b BJ).
     let resting_bat = super::kinds::bat::mob_resting(mob);
     let Some(sound) = super::living::species_sound(mob, type_id, SoundKind::Ambient) else {
@@ -1280,7 +1431,7 @@ pub fn on_added(world: &mut dyn BlockWorld, id: i32) {
     // `addFreshEntity` pairs the mob before it (SD's summons: Paper's pairing has no armour
     // modifiers, its first update has them).
     let mut ai = match world.context().entities.get_mut(id).map(|e| &mut e.kind) {
-        Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Skeleton(_)) => mob.ai.take(),
+        Some(EntityKind::Mob(mob)) if mob.species.skeleton().is_some() => mob.ai.take(),
         Some(EntityKind::Mob(mob)) if mob.species.zombie().is_some() => {
             let mob = &mut **mob;
             if let Some(ai) = mob.ai.as_deref_mut() {

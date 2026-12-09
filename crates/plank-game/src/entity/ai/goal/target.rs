@@ -39,8 +39,16 @@ pub enum EntityClass {
     Zombie,
     /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
     Raider,
+    /// `AbstractPiglin`: the piglin and the piglin brute (a zombified piglin is a `Zombie`).
+    AbstractPiglin,
+    /// `Guardian`: the guardian and the elder guardian (M11c1 GS).
+    Guardian,
     /// A class without subclasses: exactly this entity type.
     Exact(i32),
+    /// `Mob` (M11c1 IP, IS): every living entity but players and armor stands.
+    Mob,
+    /// `LivingEntity` (M11c1 IP): every living entity.
+    Living,
 }
 
 impl EntityClass {
@@ -65,6 +73,7 @@ impl EntityClass {
             turtle: i32,
             wolf: i32,
             zombies: [i32; 5],
+            piglins: [i32; 2],
         }
         static IDS: std::sync::OnceLock<Ids> = std::sync::OnceLock::new();
         let ids = IDS.get_or_init(|| {
@@ -83,6 +92,7 @@ impl EntityClass {
                     "minecraft:zombified_piglin",
                 ]
                 .map(id),
+                piglins: ["minecraft:piglin", "minecraft:piglin_brute"].map(id),
             }
         });
         match self {
@@ -92,8 +102,18 @@ impl EntityClass {
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
             Self::Zombie => ids.zombies.contains(&type_id),
+            Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
+            Self::Guardian => matches!(
+                crate::entity::types::type_name(type_id),
+                Some("minecraft:guardian" | "minecraft:elder_guardian")
+            ),
             Self::Exact(id) => id == type_id,
+            Self::Mob => {
+                type_id != ids.player
+                    && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
+            }
+            Self::Living => true,
         }
     }
 }
@@ -107,13 +127,38 @@ pub enum TargetSelector {
     /// `Turtle.BABY_ON_LAND_SELECTOR`: a baby (the "not in water" half needs a fact the AI
     /// snapshot does not carry; turtles are not simulated yet).
     TurtleBabyOnLand,
+    /// ZF: `Drowned.okTarget` (at night or in water), tested with the mob.
+    DrownedOkTarget,
+    /// ZF: `NeutralMob.isAngryAt`, tested with the mob.
+    AngryAt,
+    /// IP: not a baby (the ravager's villager goal).
+    NotBaby,
+    /// IP: `LivingEntity.attackable()` (the vindicator's Johnny goal): not an armor stand.
+    Attackable,
+    /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
+    WithinHeight4,
 }
 
 impl TargetSelector {
     fn function(self) -> Option<fn(&LivingFacts) -> bool> {
         match self {
-            Self::None => None,
+            Self::None | Self::DrownedOkTarget | Self::AngryAt | Self::WithinHeight4 => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
+            Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
+            Self::Attackable => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
+            }),
+        }
+    }
+
+    /// The part of the selector that needs the mob (pure: no draws), applied to the
+    /// candidates before the search.
+    fn test_with_mob(self, mob: &MobCtx<'_>, facts: &LivingFacts) -> bool {
+        match self {
+            Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
+            Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
+            Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
+            Self::None | Self::TurtleBabyOnLand | Self::NotBaby | Self::Attackable => true,
         }
     }
 }
@@ -597,6 +642,11 @@ impl NearestAttackableTargetGoal {
                 &mut |_| true,
             )
         };
+        let selector = self.selector;
+        let candidates: Vec<LivingFacts> = candidates
+            .into_iter()
+            .filter(|facts| selector.test_with_mob(cx.mob, facts))
+            .collect();
         self.target = nearest(cx, &candidates, &conditions, from).map(|facts| facts.entity);
     }
 

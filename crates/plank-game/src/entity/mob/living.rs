@@ -430,7 +430,11 @@ fn apply_event(
             let own = species_sound(mob, type_id, SoundKind::Hurt)?;
             let _ = volume;
             let pitch = if mob.is_baby() { pitch + 0.5 } else { pitch };
-            (own, sound_volume(type_id), pitch * pitch_factor(type_id))
+            (
+                own,
+                mob_sound_volume(mob, type_id),
+                pitch * pitch_factor(type_id),
+            )
         }
         LivingEvent::Sound {
             sound,
@@ -502,8 +506,17 @@ pub fn sound_volume(type_id: i32) -> f32 {
     match crate::entity::types::type_name(type_id) {
         Some("minecraft:cow" | "minecraft:squid" | "minecraft:glow_squid") => 0.4,
         Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
+        // M11c1 NF: `Ghast.getSoundVolume`.
+        Some("minecraft:ghast") => 5.0,
         _ => 1.0,
     }
+}
+
+/// `getSoundVolume` of a mob: a cube's `0.4 x size`, else [`sound_volume`]'s.
+#[allow(clippy::cast_precision_loss, reason = "a size of at most 127")]
+pub fn mob_sound_volume(mob: &super::Mob, type_id: i32) -> f32 {
+    super::kinds::slime::data(&mob.species)
+        .map_or_else(|| sound_volume(type_id), |cube| 0.4 * cube.size as f32)
 }
 
 /// The factor a species' `getVoicePitch` applies to the living one (the bat's 0.95).

@@ -1,0 +1,41 @@
+# M11c1 world lab: natural spawning in a swamp and a mangrove swamp at night (M11C1 plan
+# section 4.5). This replaces the M11b caveat about swamp caps: bogged, drowned and zombie
+# villagers now spawn, so the monster cap fills with the same kinds as on Paper.
+#
+# A Paper-generated normal world (fixed seed, structures off), the same files for both
+# servers. Two creative players stand where `locate biome` finds a swamp and a mangrove swamp
+# (the second is the mangrove swamp nearest to the first; the pregenerated
+# square holds both, one stand each), so their mob caps are independent.
+# Time stands still at midnight under a clear sky. Nothing is placed: mobs appear by natural
+# spawning only, for 300 game seconds (every 10 s a snapshot of the saved entities within 160
+# blocks of a player). Compared over ten runs per server (spawning.rs documents every metric):
+#  * census.cat.<category>.mean and .end: the mobs of every kind of the category;
+#  * census.kind.<kind>.mean and .end: the count of every simulated kind (bogged, drowned,
+#    zombie villager, slime, witch, zombie, skeleton, creeper, spider, ...), now judged;
+#  * cap.<category>.over_limit: snapshot x player pairs above the category cap plus a pack;
+#  * spawn_dist.<category> and lifetime.<category>, Kolmogorov-Smirnov.
+#
+# Thresholds are those of `plains_night`: the per-run mean of a category varies by about 15 %
+# of the cap between runs of one server (packs), so the mean test allows three pooled standard
+# deviations plus 8 mobs (count_floor); the distributions come from many mobs of correlated
+# snapshots, so the Kolmogorov-Smirnov limit gets 0.15 on top of the 0.1 % critical value.
+
+name    swamp_night
+mode    natural
+seed    2024
+biome   minecraft:swamp
+biome   minecraft:mangrove_swamp
+radius  14
+players 2
+runs    10
+seconds 300
+snapshot 10
+view_distance 10
+simulation_distance 8
+time    18000
+weather clear
+difficulty normal
+
+count_floor 8
+ks_floor    0.15
+tps_floor   2

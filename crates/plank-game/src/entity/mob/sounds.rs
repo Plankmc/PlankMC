@@ -31,7 +31,14 @@ pub struct MobSoundSet {
 
 /// `getAmbientSoundInterval`: 80 for a mob, 120 for an `Animal` or a water creature.
 pub const fn ambient_interval(mob: &Mob) -> i32 {
-    if mob.species.is_ageable() || mob.species.is_water_creature() {
+    // M11c1 GS: the guardians' 160, the shulker's (`AbstractGolem`) 120.
+    if super::kinds::guardian::is_guardian(&mob.species) {
+        return super::kinds::guardian::AMBIENT_INTERVAL;
+    }
+    if mob.species.is_ageable()
+        || mob.species.is_water_creature()
+        || super::kinds::shulker::is_shulker(&mob.species)
+    {
         120
     } else {
         80

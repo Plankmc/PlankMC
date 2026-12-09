@@ -294,6 +294,15 @@ pub enum FunctionKind {
         /// `minecraft:potion` id.
         potion: u32,
     },
+    /// `enchant_randomly` (M11c1 PG: the bartering table's soul speed book and boots): one of
+    /// the options (every enchantment when absent) that can enchant the stack (a book takes
+    /// any; `only_compatible`), at a random level up to its maximum.
+    EnchantRandomly {
+        /// `options` (`minecraft:enchantment` ids), `None` for the whole registry.
+        options: Option<Vec<u32>>,
+        /// `only_compatible`.
+        only_compatible: bool,
+    },
     /// `set_ominous_bottle_amplifier`.
     SetOminousBottleAmplifier {
         /// The amplifier.
@@ -764,6 +773,26 @@ impl Decoder<'_> {
                 },
                 &["id"],
             ),
+            "minecraft:enchant_randomly" if self.lenient => (
+                FunctionKind::EnchantRandomly {
+                    options: match object.get("options") {
+                        None => None,
+                        Some(value) => Some(match id_set(value, "minecraft:enchantment")? {
+                            IdSet::Tag(tag) => tag.ids.to_vec(),
+                            IdSet::Ids(ids) => ids,
+                        }),
+                    },
+                    only_compatible: object
+                        .get("only_compatible")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                },
+                &[
+                    "options",
+                    "only_compatible",
+                    "include_additional_cost_component",
+                ],
+            ),
             "minecraft:set_ominous_bottle_amplifier" if self.lenient => (
                 FunctionKind::SetOminousBottleAmplifier {
                     amplifier: int_provider(object.get("amplifier").ok_or("no amplifier")?)?,
@@ -1224,8 +1253,10 @@ pub struct EntityPredicate {
     pub sheep_color: Option<u8>,
     /// `minecraft:type_specific/sheep`'s `sheared` (M11b WPS).
     pub sheep_sheared: Option<bool>,
-    /// A sub-predicate of a species or component the game does not simulate yet (sheep
-    /// colour, slime size, raider captain): the predicate never matches.
+    /// `minecraft:type_specific/cube_mob`'s `size`: the inclusive `(min, max)` bounds (M11c1 CU).
+    pub cube_size: Option<(Option<i32>, Option<i32>)>,
+    /// A sub-predicate of a species or component the game does not simulate yet (raider
+    /// captain): the predicate never matches.
     pub unsupported: bool,
 }
 
@@ -1572,6 +1603,24 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                 }
                 if object.keys().any(|key| key != "sheared") {
                     predicate.unsupported = true;
+                }
+            }
+            "type_specific/cube_mob" => {
+                let object = obj(part, "cube mob predicate")?;
+                if object.keys().any(|key| key != "size") {
+                    predicate.unsupported = true;
+                }
+                if let Some(size) = object.get("size") {
+                    let bound = |key: &str| {
+                        size.get(key)
+                            .and_then(Value::as_i64)
+                            .and_then(|n| i32::try_from(n).ok())
+                    };
+                    predicate.cube_size =
+                        Some(match size.as_i64().and_then(|n| i32::try_from(n).ok()) {
+                            Some(exact) => (Some(exact), Some(exact)),
+                            None => (bound("min"), bound("max")),
+                        });
                 }
             }
             "components" if lenient => {

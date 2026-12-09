@@ -41,6 +41,17 @@ pub struct DataSlot {
 }
 
 impl DataSlot {
+    /// Whether `value` is this slot's default (encoded values never are).
+    pub fn holds_default(&self, value: &DataValue) -> bool {
+        match (value, self.default) {
+            (DataValue::Byte(v), DataDefault::Byte(d)) => v.cast_signed() == d,
+            (DataValue::Int(v), DataDefault::Int(d)) => *v == d,
+            (DataValue::Float(v), DataDefault::Float(d)) => v.to_bits() == d.to_bits(),
+            (DataValue::Boolean(v), DataDefault::Bool(d)) => *v == d,
+            _ => false,
+        }
+    }
+
     /// The serializer's name (`byte`, `item_stack`, ...).
     pub fn serializer_name(&self) -> &'static str {
         usize::try_from(self.serializer)
@@ -121,6 +132,18 @@ impl SynchedData {
         self.values
             .iter()
             .find_map(|(i, v)| (*i == index).then_some(v))
+    }
+
+    /// `set` for the type `type_id`: a value equal to the slot's default clears the slot
+    /// instead ([`reset`](Self::reset)), so setting a default the entity already holds marks
+    /// nothing dirty, as `SynchedEntityData.set` leaves an unchanged value alone and
+    /// `getNonDefaultValues` never sends it.
+    pub fn set_typed(&mut self, type_id: i32, index: u8, value: DataValue) {
+        if slot(type_id, index).is_some_and(|slot| slot.holds_default(&value)) {
+            self.reset(index);
+        } else {
+            self.set(index, value);
+        }
     }
 
     /// Clears the value at `index` (back to the class's default), marking it dirty when it

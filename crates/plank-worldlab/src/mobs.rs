@@ -45,6 +45,10 @@
 //!   player's health, and the points lost; `player.dead`: players dead at the end.
 //! * `watch.<name>.broken` (1 or 0): the block's id differs from the one the builds placed
 //!   (a door broken by zombies).
+//! * with `watch`es (more than one): `watches.broken`, how many of them are broken.
+//! * with `bolts x y z` (a lightning rod): the lightning bolts the first stand's client saw
+//!   appear, `strikes.total`, `strikes.per_minute` and `strikes.rod` (those within a block of
+//!   the rod's centre).
 //! * `perf.tps`: game ticks per wall-clock second over the snapshot intervals.
 //!
 //! # Comparison
@@ -59,6 +63,11 @@
 //! within `heat_tv`. The **tick rate test** (`mobs.tps`) is one-sided: Plank may not be slower
 //! than Paper by more than three pooled standard deviations plus `tps_floor`. A distribution
 //! with fewer than [`MIN_SAMPLES`] values on a side is not judged (it is a note).
+//!
+//! Metrics driven by one random event per run (the thunder roll of a storm, the way a siege
+//! finds the door) are judged **per run**: the `per_run` key names pooled distributions
+//! (`label.travel`) that are left out of the Kolmogorov-Smirnov test, so only their per-run
+//! means (`label.mean_travel`, over the runs as samples) are compared (decision L10).
 //!
 //! A **conditional** scalar exists only in the runs where its subject showed up (the size shares
 //! of slimes, the mean interval of at least two spawner events). When either server defines it in
@@ -86,6 +95,8 @@
 //! | `mark` | seconds | extra `survivors@T` metric |
 //! | `track` | `label key value` | see above |
 //! | `watch` | `name x y z` | a built block that may be broken |
+//! | `bolts` | `x y z` | the lightning rod block: counts the bolts the first stand sees |
+//! | `per_run` | `label.travel` ... | pooled distributions judged by their per-run mean only |
 //! | `trigger` | command | at the start |
 //! | `at` | `seconds command` | during the run |
 //! | `rule`, `weather`, `time`, `difficulty` | as the entity scenarios | |
@@ -105,7 +116,7 @@ use anyhow::{Context, Result, bail, ensure};
 use plank_nbt::Tag;
 use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::SetHealth;
+use plank_protocol::packets::play::{AddEntity, SetHealth};
 use plank_testkit::living_cases::{LivingCrew, LivingPlayer};
 use plank_testkit::tick_cases::{Kind, TickServer, saved_block_state, saved_entities};
 use plank_types::{BlockPos, ChunkPos};
@@ -140,6 +151,8 @@ pub const MIN_DEFINED_RUNS: usize = 3;
 pub const PRESENCE_ALPHA: f64 = 0.01;
 /// The Kolmogorov-Smirnov critical coefficient at the 0.1 % level.
 pub const KS_COEFFICIENT: f64 = 1.95;
+/// A lightning bolt this close (blocks, per axis) to the rod's centre struck the rod.
+const BOLT_AT_ROD: f64 = 1.0;
 /// Running time between the two kills of the flat world's own animals.
 const KILL_PAUSE: Duration = Duration::from_millis(1500);
 
@@ -336,6 +349,11 @@ pub struct MobScenario {
     pub tracks: Vec<Track>,
     /// Watched blocks.
     pub watches: Vec<Watch>,
+    /// The lightning rod block whose strikes are counted (`bolts`), if any.
+    pub bolts: Option<[i32; 3]>,
+    /// Pooled distributions judged per run only: their per-run mean is compared, the pooled
+    /// samples are not (`per_run`, decision L10).
+    pub per_run: Vec<String>,
     /// Commands at the start.
     pub triggers: Vec<String>,
     /// Commands during the run, `(seconds, command)`.
@@ -417,6 +435,8 @@ impl MobScenario {
             marks: Vec::new(),
             tracks: Vec::new(),
             watches: Vec::new(),
+            bolts: None,
+            per_run: Vec::new(),
             triggers: Vec::new(),
             timed: Vec::new(),
             rules: Vec::new(),
@@ -572,6 +592,26 @@ impl MobScenario {
                         name: label(words.first(), line)?,
                         pos: ints::<3>(&words[1..], key, line)?,
                     });
+                }
+                "bolts" => {
+                    ensure!(
+                        scenario.bolts.is_none(),
+                        "line {line}: `bolts` appears twice"
+                    );
+                    scenario.bolts = Some(ints::<3>(&words, key, line)?);
+                }
+                "per_run" => {
+                    ensure!(
+                        !words.is_empty(),
+                        "line {line}: `per_run` takes distribution names (`label.travel`)"
+                    );
+                    for word in &words {
+                        ensure!(
+                            word.contains('.'),
+                            "line {line}: `{word}` is not a distribution name (`label.travel`)"
+                        );
+                        scenario.per_run.push((*word).to_owned());
+                    }
                 }
                 "trigger" => {
                     let command = rest.strip_prefix('/').unwrap_or(rest).trim();
@@ -828,6 +868,8 @@ pub struct RunData {
     pub players: Vec<(String, u32, f64, bool)>,
     /// Per `watch`: `(name, broken)`.
     pub watches: Vec<(String, bool)>,
+    /// Where the first stand's client saw lightning bolts appear (`bolts`).
+    pub bolts: Vec<[f64; 3]>,
     /// Replies that were refused (builds, summons, settings).
     pub failures: Vec<String>,
 }
@@ -1057,6 +1099,8 @@ fn read_snapshot(
                     .iter()
                     .filter_map(|(k, v)| match v {
                         Tag::String(s) => Some((k.to_owned(), s.clone())),
+                        // Flags (a creeper's `powered`) track as `0` and `1`.
+                        Tag::Byte(b) => Some((k.to_owned(), b.to_string())),
                         _ => None,
                     })
                     .collect();
@@ -1112,6 +1156,22 @@ fn hurt_stats(player: &LivingPlayer, mark: usize) -> (u32, f64) {
         }
     }
     (events, damage)
+}
+
+/// Where the lightning bolts that appeared for `player` since trace index `mark` were.
+fn bolt_positions(player: &LivingPlayer, mark: usize) -> Vec<[f64; 3]> {
+    let mut found = Vec::new();
+    for packet in player.trace().packets.iter().skip(mark) {
+        if packet.state == plank_protocol::State::Play
+            && packet.id == cb::ADD_ENTITY
+            && let Ok(add) = decode_exact::<AddEntity>(&packet.body)
+            && plank_testkit::living_cases::entry("minecraft:entity_type", add.entity_type.0)
+                == "lightning_bolt"
+        {
+            found.push([add.x, add.y, add.z]);
+        }
+    }
+    found
 }
 
 #[allow(clippy::too_many_lines, reason = "the seven steps of a run")]
@@ -1235,6 +1295,11 @@ async fn drive(
         data.players
             .push((player.name().to_owned(), events, damage, player.is_dead()));
     }
+    if scenario.bolts.is_some()
+        && let (Some(player), Some(&mark)) = (crew.players().first(), marks.first())
+    {
+        data.bolts = bolt_positions(player, mark);
+    }
     if !scenario.watches.is_empty() {
         let watched: Vec<ChunkPos> = scenario
             .watches
@@ -1347,8 +1412,13 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
                 .insert(format!("{l}.mean_displacement"), mean(&displacement));
             m.scalars.insert(format!("{l}.mean_travel"), mean(&travel));
         }
-        m.dists.insert(format!("{l}.displacement"), displacement);
-        m.dists.insert(format!("{l}.travel"), travel);
+        // A distribution in `per_run` is judged by its per-run mean only (decision L10).
+        for (what, values) in [("displacement", displacement), ("travel", travel)] {
+            let name = format!("{l}.{what}");
+            if !scenario.per_run.contains(&name) {
+                m.dists.insert(name, values);
+            }
+        }
         for target in scenario.targets.iter().filter(|t| &t.label == l) {
             let centre = [
                 f64::from(target.pos[0]) + 0.5,
@@ -1445,6 +1515,28 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
     for (name, broken) in &data.watches {
         m.scalars
             .insert(format!("watch.{name}.broken"), f64::from(u8::from(*broken)));
+    }
+    if data.watches.len() > 1 {
+        let broken = data.watches.iter().filter(|(_, b)| *b).count();
+        m.scalars.insert("watches.broken".to_owned(), broken as f64);
+    }
+    if let Some(rod) = scenario.bolts {
+        let minutes = f64::from(scenario.seconds) / 60.0;
+        let at_rod = data
+            .bolts
+            .iter()
+            .filter(|b| {
+                (b[0] - (f64::from(rod[0]) + 0.5)).abs() <= BOLT_AT_ROD
+                    && (b[2] - (f64::from(rod[2]) + 0.5)).abs() <= BOLT_AT_ROD
+            })
+            .count();
+        m.scalars
+            .insert("strikes.total".to_owned(), data.bolts.len() as f64);
+        m.scalars.insert(
+            "strikes.per_minute".to_owned(),
+            data.bolts.len() as f64 / minutes,
+        );
+        m.scalars.insert("strikes.rod".to_owned(), at_rod as f64);
     }
     let rates: Vec<f64> = data
         .snapshots
@@ -2002,7 +2094,7 @@ ks_floor 0.2
                 found += 1;
             }
         }
-        assert_eq!(found, 4, "pasture, siege, maze and herd");
+        assert_eq!(found, 5, "pasture, siege, maze, herd and storm");
     }
 
     #[test]
@@ -2050,6 +2142,7 @@ ks_floor 0.2
             ],
             players: vec![("Mob1".to_owned(), 2, 4.0, false)],
             watches: vec![("gate".to_owned(), true)],
+            bolts: Vec::new(),
             failures: Vec::new(),
         };
         let m = derive(&s, &data);
@@ -2067,6 +2160,82 @@ ks_floor 0.2
         let heat = &m.heats["cows"];
         assert_eq!(heat.len(), 25);
         assert!((heat.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bolts_and_per_run_keys_parse() {
+        let text = format!("{SCENARIO}bolts 30 -60 30\nper_run cows.travel zombies.travel\n");
+        let s = MobScenario::parse(&text, "x").unwrap();
+        assert_eq!(s.bolts, Some([30, -60, 30]));
+        assert_eq!(s.per_run, ["cows.travel", "zombies.travel"]);
+        let error = |text: &str| format!("{:#}", MobScenario::parse(text, "x").unwrap_err());
+        assert!(error(&format!("{text}bolts 1 2 3\n")).contains("twice"));
+        assert!(error(&format!("{SCENARIO}per_run travel\n")).contains("not a distribution"));
+        assert!(MobScenario::parse(&format!("{SCENARIO}bolts 1 2\n"), "x").is_err());
+    }
+
+    #[test]
+    fn per_run_distributions_are_not_pooled() {
+        let text = format!("{SCENARIO}per_run cows.travel\n");
+        let s = MobScenario::parse(&text, "x").unwrap();
+        let data = RunData {
+            snapshots: vec![
+                snapshot(0.0, &[(0, 0, 15.0, 15.0), (1, 0, 20.5, 20.5)]),
+                snapshot(60.0, &[(0, 0, 19.0, 15.0), (1, 0, 24.5, 24.5)]),
+            ],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        // The per-run mean stays, the pooled sample of the named distribution goes.
+        assert!((m.scalars["cows.mean_travel"] - 4.0).abs() < 1e-9);
+        assert!(!m.dists.contains_key("cows.travel"));
+        assert!(m.dists.contains_key("cows.displacement"));
+        assert!(m.dists.contains_key("zombies.travel"));
+    }
+
+    #[test]
+    fn strikes_count_the_bolts_and_those_at_the_rod() {
+        let text = format!("{SCENARIO}bolts 30 -60 30\n");
+        let s = MobScenario::parse(&text, "x").unwrap();
+        let data = RunData {
+            snapshots: vec![snapshot(0.0, &[]), snapshot(60.0, &[])],
+            bolts: vec![
+                [30.5, -60.0, 30.5],
+                [30.5, -60.0, 30.5],
+                [31.0, -60.0, 29.9],
+                [90.0, -60.0, 12.0],
+            ],
+            watches: vec![("a".to_owned(), true), ("b".to_owned(), false)],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        assert_eq!(m.scalars["strikes.total"], 4.0);
+        assert_eq!(m.scalars["strikes.rod"], 3.0);
+        assert!((m.scalars["strikes.per_minute"] - 4.0).abs() < 1e-9);
+        assert_eq!(m.scalars["watches.broken"], 1.0);
+    }
+
+    #[test]
+    fn flags_track_as_numbers() {
+        let mut sample = MobSample {
+            group: 0,
+            index: 0,
+            pos: [0.0; 3],
+            strings: BTreeMap::new(),
+        };
+        sample.strings.insert("powered".to_owned(), "1".to_owned());
+        let s = MobScenario::parse(&format!("{SCENARIO}track cows powered 1\n"), "x").unwrap();
+        let mut first = snapshot(0.0, &[]);
+        first.mobs.push(sample.clone());
+        let mut last = snapshot(60.0, &[]);
+        last.mobs.push(sample);
+        let data = RunData {
+            snapshots: vec![first, last],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        assert_eq!(m.scalars["cows.powered=1.max"], 1.0);
+        assert_eq!(m.scalars["cows.powered=1.end"], 1.0);
     }
 
     fn runs(shift: f64, n: usize) -> Vec<RunMetrics> {

@@ -128,8 +128,23 @@ roll back what Paper rolls back; draws already made stay made. Spawn reasons sta
 The witch, shear and sheep rows (`entity.witch_ready_potion`, `entity.witch_consume_potion`,
 `entity.witch_throw_potion`, `player.shear_entity`, `entity.sheep_dye_wool`,
 `entity.sheep_regrow_wool`) are in [M11b WPS](#m11b-wps-witch-pig-and-sheep) above.
-Not wired: `CreeperPowerEvent` (lightning is M11c), Paper's `EntityDismountEvent` (the mount
+Not wired: Paper's `EntityDismountEvent` (the mount
 seam has no events) and the spawner and trial spawner events that are not spawns.
+
+## M11c1: lightning, piglins, phantoms and spellcasters
+
+Hooks of [ADR 0025](adr/0025-hostile-mobs-and-lightning.md). Spawn reasons added: `Lightning`,
+`Patrol`, `Jockey` and `SilverfishBlock`. Each call site was checked at the M11c1 close.
+
+| Paper event | Hook id | Cancel | Modify | Status | Owner, point |
+|---|---|---|---|---|---|
+| `LightningStrikeEvent` | `weather.lightning_strike` | yes: no bolt is added | none | Wired | `entity/lightning.rs` |
+| `CreeperPowerEvent` | `entity.creeper_power` | yes: the creeper stays uncharged | none | Wired | `kinds/creeper.rs` |
+| `EntityZapEvent` | `entity.zap` | yes: the struck entity stays as it is | none | Wired | `kinds/pig.rs` |
+| `BlockIgniteEvent` (lightning cause) | `block.ignite` | yes: no fire is placed | none | Wired | `entity/lightning.rs` |
+| `PiglinBarterEvent` | `entity.piglin_barter` | yes: nothing is thrown, the admired item is gone | none (the outcome cannot be changed) | Wired | `kinds/piglin.rs` |
+| `PhantomPreSpawnEvent` | `entity.phantom_pre_spawn` | yes, as `PreSpawnDecision`: cancel skips one phantom, abort stops the player's group | none | Wired | app `game/spawning/phantom.rs` |
+| `EntitySpellCastEvent` | `entity.spell_cast` | yes: nothing is cast | none | Wired | `kinds/spellcaster.rs` |
 
 ## Planned
 

@@ -34,17 +34,19 @@
 //! A creeper's melee hit deals nothing (`doHurtTarget` succeeds without damage,
 //! [`hurts_target`]); goats are never targeted (not simulated yet).
 //!
-//! Known gaps: lightning (the charge and Paper's `CreeperPowerEvent`) needs M11c's lightning;
-//! the charged creeper's head drops (`killedEntity`) and `triggerOnDeathMobEffects` have no
-//! death-path seam yet; `gameEvent(PRIME_FUSE)` is not emitted (no game events in the domain).
+//! **Lightning** (M11c1 LT, [`thunder_hit`]): the base hit, then the charge through Paper's
+//! `CreeperPowerEvent`; a charged creeper's kill drops one head per creeper ([`charged_skull`]).
+//!
+//! Known gaps: `triggerOnDeathMobEffects` has no death-path seam yet; `gameEvent(PRIME_FUSE)` is
+//! not emitted (no game events in the domain).
 
-use plank_items::ItemId;
 use plank_items::codec::Codec;
 use plank_items::components::potion::{
     EffectDetails, MobEffectInstance as ItemEffect, PotionContents,
 };
 use plank_items::ops::NbtOps;
 use plank_items::registry::Ref;
+use plank_items::{ItemId, ItemStack};
 
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::{CreeperData, Species};
@@ -66,6 +68,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
 use crate::util::uuid::insecure_uuid;
+use crate::world::BlockWorld;
 use crate::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
 
 /// The lingering cloud's radius.
@@ -558,3 +561,90 @@ impl SwellGoal {
 
 #[cfg(test)]
 mod tests;
+
+/// `Creeper.thunderHit` (M11c1 LT): the base `Entity.thunderHit` first (fire and damage), then
+/// Paper's `CreeperPowerEvent` ([`crate::hooks::GameHooks::creeper_power`], cause
+/// `LIGHTNING`); unless it is cancelled the creeper is charged (`DATA_IS_POWERED`).
+pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::ThunderOutcome {
+    use crate::entity::lightning::{ThunderOutcome, base_hit};
+    use crate::hooks::{CreeperPower, PowerCause};
+    base_hit(
+        &mut *cx.world,
+        &mut *cx.players,
+        EntityRef::Stored(cx.id),
+        bolt,
+    );
+    if data(cx).is_none() {
+        return ThunderOutcome::Handled;
+    }
+    let event = CreeperPower {
+        entity: cx.id,
+        bolt: Some(bolt),
+        cause: PowerCause::Lightning,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.creeper_power(scope, &event)),
+        Decision::Cancel
+    ) {
+        return ThunderOutcome::Handled;
+    }
+    with_data(cx, |data, synched, type_id| {
+        data.powered = true;
+        sync(type_id, data, synched);
+    });
+    ThunderOutcome::Handled
+}
+
+/// `Creeper.killedEntity` with the creeper as the killer: the base answer (the drops go on).
+/// The charged creeper's head is Paper's `killedEntityPreEvent` ([`charged_skull`]).
+pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) -> bool {
+    let _ = (cx, victim, source);
+    true
+}
+
+/// The head `charged_creeper/root` gives for a victim of type `victim_type`: its entries are
+/// single items behind exact type conditions (piglin, creeper, skeleton, wither skeleton,
+/// zombie), so the table draws nothing.
+fn charged_creeper_head(victim_type: &str) -> Option<&'static str> {
+    match victim_type {
+        "minecraft:piglin" => Some("minecraft:piglin_head"),
+        "minecraft:creeper" => Some("minecraft:creeper_head"),
+        "minecraft:skeleton" => Some("minecraft:skeleton_skull"),
+        "minecraft:wither_skeleton" => Some("minecraft:wither_skeleton_skull"),
+        "minecraft:zombie" => Some("minecraft:zombie_head"),
+        _ => None,
+    }
+}
+
+/// Paper's `Creeper.killedEntityPreEvent` of the stored mob `killer` killing `victim` (run
+/// before the victim's drops are captured, M11c1 LT): a charged creeper that has not dropped
+/// a head yet and may drop loot (`mob_drops`) rolls `charged_creeper/root` for the victim; the
+/// head joins the victim's captured drops first. `droppedSkulls` is set after the death event
+/// ([`mark_dropped_skulls`]). `None` for any other killer.
+pub fn charged_skull(world: &dyn BlockWorld, killer: i32, victim: i32) -> Option<ItemStack> {
+    let entities = &world.context_ref().entities;
+    let creeper = entities.get(killer)?;
+    let EntityKind::Mob(mob) = &creeper.kind else {
+        return None;
+    };
+    let Species::Creeper(data) = &mob.species else {
+        return None;
+    };
+    if !data.powered || data.dropped_skulls || !world.context_ref().rules.mob_drops {
+        return None;
+    }
+    let victim_type = crate::entity::types::type_name(entities.get(victim)?.base.type_id)?;
+    let head = charged_creeper_head(victim_type)?;
+    Some(ItemStack::of(ItemId::from_name(head)?, 1))
+}
+
+/// `droppedSkulls = true` of the stored creeper `killer` (Paper's post-death-event task).
+pub fn mark_dropped_skulls(world: &mut dyn BlockWorld, killer: i32) {
+    if let Some(entity) = world.context().entities.get_mut(killer)
+        && let Some((data, _, _)) = parts(entity)
+    {
+        data.dropped_skulls = true;
+    }
+}

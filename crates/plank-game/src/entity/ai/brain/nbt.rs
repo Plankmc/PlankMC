@@ -41,6 +41,12 @@ fn encode_value(codec: MemoryCodec, value: &MemoryValue) -> Option<Tag> {
         (MemoryCodec::Int, MemoryValue::Int(v)) => Tag::Int(*v),
         (MemoryCodec::Long, MemoryValue::Long(v)) => Tag::Long(*v),
         (MemoryCodec::Unit, _) => Tag::Compound(Compound::new()),
+        (MemoryCodec::Uuid, MemoryValue::Uuid(uuid)) => crate::entity::item::uuid_tag(*uuid),
+        (MemoryCodec::GlobalPos, MemoryValue::GlobalPos { dimension, pos }) => Tag::Compound(
+            Compound::new()
+                .with("dimension", Tag::String(dimension.clone()))
+                .with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z])),
+        ),
         _ => return None,
     })
 }
@@ -80,6 +86,18 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
                 Tag::Compound(_) => Some(MemoryValue::Bool(true)),
                 _ => return false,
             },
+            MemoryCodec::Uuid => match value {
+                Tag::IntArray(parts) if parts.len() == 4 => {
+                    Some(MemoryValue::Uuid(parts.iter().fold(0u128, |acc, part| {
+                        (acc << 32) | u128::from(part.cast_unsigned())
+                    })))
+                }
+                _ => return false,
+            },
+            MemoryCodec::GlobalPos => match read_global_pos(value) {
+                Some(value) => Some(value),
+                None => return false,
+            },
             MemoryCodec::Other => None,
         };
         let ttl = entry.get("ttl").and_then(Tag::to_long);
@@ -95,4 +113,17 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
         }
     }
     true
+}
+
+/// `GlobalPos.CODEC`: `{dimension:"<key>", pos:[I; x, y, z]}`.
+fn read_global_pos(tag: &Tag) -> Option<MemoryValue> {
+    let compound = tag.as_compound()?;
+    let dimension = compound.string("dimension")?.to_owned();
+    match compound.int_array("pos")? {
+        [x, y, z] => Some(MemoryValue::GlobalPos {
+            dimension,
+            pos: plank_types::BlockPos::new(*x, *y, *z),
+        }),
+        _ => None,
+    }
 }

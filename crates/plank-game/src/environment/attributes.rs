@@ -46,6 +46,8 @@ pub const FAST_LAVA: &str = "minecraft:gameplay/fast_lava";
 pub const WATER_EVAPORATES: &str = "minecraft:gameplay/water_evaporates";
 /// `minecraft:gameplay/monsters_burn` (boolean, default false; M11a design D10).
 pub const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
+/// `minecraft:gameplay/piglins_zombify` (boolean, default true; false in the nether).
+pub const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,7 +78,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 8] = [
+pub const DEFINITIONS: [Definition; 9] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -117,6 +119,10 @@ pub const DEFINITIONS: [Definition; 8] = [
     Definition {
         id: MONSTERS_BURN,
         kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: PIGLINS_ZOMBIFY,
+        kind: Kind::Bool { default: true },
     },
 ];
 
@@ -683,6 +689,41 @@ pub fn biome_increased_fire_burnout(biome: u32) -> bool {
     biome_entry(biome, INCREASED_FIRE_BURNOUT)
         .map_or(default, |(op, argument)| apply(op, default, argument))
         .as_bool(false)
+}
+
+/// `gameplay/can_pillager_patrol_spawn` (M11c1 IP).
+pub const CAN_PILLAGER_PATROL_SPAWN: &str = "minecraft:gameplay/can_pillager_patrol_spawn";
+
+/// `gameplay/can_pillager_patrol_spawn` at `pos` (M11c1 IP, the patrol spawner): the layers in
+/// order, the biome of the position's quart cell (the mushroom fields refuse) and the
+/// dimension's timelines with the overworld clock at the level's day time (the early game
+/// timeline refuses before tick 120000).
+pub fn can_pillager_patrol_spawn(world: &dyn crate::world::BlockWorld, pos: BlockPos) -> bool {
+    let Some(definition) = definition(CAN_PILLAGER_PATROL_SPAWN) else {
+        return true;
+    };
+    let environment = world.context_ref().environment;
+    let dimension = dimension(environment.dimension);
+    let mut value = definition.default_value();
+    if let Some((op, argument)) = dimension.and_then(|d| d.constant(definition.id)) {
+        value = apply(op, value, argument);
+    }
+    let biome = biome_zoom::noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2);
+    if let Some((op, argument)) = biome_entry(biome, definition.id) {
+        value = apply(op, value, argument);
+    }
+    for timeline in dimension.map_or(&[][..], |d| &d.timelines[..]) {
+        if let Some(track) = timeline.track(definition.id) {
+            let clock: &str = &timeline.clock;
+            let ticks = if clock == "minecraft:overworld" {
+                environment.day_time
+            } else {
+                0
+            };
+            value = track.apply(value, ticks);
+        }
+    }
+    definition.sanitize(value).as_bool(true)
 }
 
 #[cfg(test)]

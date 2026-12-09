@@ -35,8 +35,10 @@ pub mod cloud;
 pub mod data;
 pub mod events;
 pub mod falling_block;
+pub mod fangs;
 pub mod index;
 pub mod item;
+pub mod lightning;
 pub mod mob;
 pub mod mount;
 pub mod nbt;
@@ -351,6 +353,10 @@ pub enum EntityKind {
     AreaEffectCloud(cloud::AreaEffectCloud),
     /// A mob (M11a design §3.1).
     Mob(Box<mob::Mob>),
+    /// `minecraft:lightning_bolt` (M11c1 SK; LT simulates it).
+    Lightning(lightning::LightningBolt),
+    /// `minecraft:evoker_fangs` (M11c1 SK; IS simulates it).
+    Fangs(fangs::EvokerFangs),
 }
 
 /// One entity record of the store (D5).
@@ -444,6 +450,8 @@ enum Kind {
     Projectile,
     Cloud,
     Mob,
+    Lightning,
+    Fangs,
 }
 
 /// One entity of the tick list (`tickNonPassenger`).
@@ -486,12 +494,16 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
         EntityKind::Mob(_) => Kind::Mob,
+        EntityKind::Lightning(_) => Kind::Lightning,
+        EntityKind::Fangs(_) => Kind::Fangs,
     };
     // Paper's activation check, made once (falling blocks, TNT and projectiles are never
     // throttled; static entities never tick).
     let active = match kind {
-        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static => true,
-        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob => activation::is_active(world, id),
+        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
+        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs => {
+            activation::is_active(world, id)
+        }
     };
     match kind {
         // Never throttled (D7, S4).
@@ -506,9 +518,12 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // M11a: the mob tick, or Paper's inactive mob tick (design D12).
         Kind::Mob if active => mob::tick::tick(world, players, id),
         Kind::Mob => mob::tick::inactive_tick(world, id),
-        // Static entities never tick; an inactive orb or cloud does nothing
+        // M11c1: the bolt (LT) and the fangs (IS).
+        Kind::Lightning => lightning::tick(world, players, id),
+        Kind::Fangs if active => fangs::tick(world, players, id),
+        // Static entities never tick; an inactive orb, cloud or fangs does nothing
         // (`Entity.inactiveTick`, S4).
-        Kind::Static | Kind::Orb | Kind::Cloud => {}
+        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs => {}
     }
     // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
     // simulated and keep their stored portal state.

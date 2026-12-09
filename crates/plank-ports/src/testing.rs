@@ -902,6 +902,7 @@ fn player_data(save: &PlayerSave) -> PlayerData {
                 .recipe_book
                 .clone()
                 .or_else(|| raw.compound("recipeBook").cloned()),
+            time_since_rest: None,
         },
         raw,
     }

@@ -3,7 +3,8 @@
 //!
 //! [`die`] runs Paper's `LivingEntity.die` for a stored mob (research M2.6), in this order:
 //!
-//! 1. the drops are captured, not spawned: the loot table's, then the equipment's
+//! 1. the drops are captured, not spawned: a charged creeper killer's head (Paper's
+//!    `killedEntityPreEvent`, M11c1 LT), the loot table's, then the equipment's
 //!    (`super::drops::capture_death_drops`; their draws happen here);
 //! 2. the experience draws (`super::drops::experience`, 0 when none is awarded);
 //! 3. the death sound's pitch (`getVoicePitch`, two `nextFloat` of the entity random, drawn
@@ -13,14 +14,16 @@
 //!    experience, which captured drops stay, and whether the sound plays;
 //! 5. the death sound (not for a silent mob), the killing blow (`dead`), the `EntityDied`
 //!    post-event;
-//! 6. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
+//! 6. the killer's `killedEntity` (M11c1 design 3.5: the mob behind the source's causing
+//!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued;
+//! 7. the queue: the experience orbs **before** the items (each item `spawnAtLocation`: a new
 //!    item entity at the mob's feet with its constructor draws and the default pickup delay);
-//! 7. entity event 3 and pose `DYING`.
+//! 8. entity event 3 and pose `DYING`.
 //!
 //! [`tick_death`] (`tickDeath`, from the base tick while dying) counts `deathTime` up; at 20 the
 //! mob broadcasts entity event 60 and is removed as killed ([`super::remove_mob`]).
 //!
-//! Left to other owners: the kill score and `killedEntity` of the killer (TK, M11e), the
+//! Left to other owners: the kill score and a player killer's `killedEntity` (M11e), the
 //! `entity_die` game event (no listener in M11a), the wither rose (no wither), Paper's
 //! "silent death" of a kill that was not a full-damage hit (the pipeline's outbox does not
 //! reach here; the sound always plays).
@@ -71,11 +74,20 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
-    // (1) and (2): the drops and the experience, captured.
+    // (1) and (2): the drops and the experience, captured. Paper's `killedEntityPreEvent`
+    // first: a charged creeper's head (M11c1 LT) is the first captured drop.
+    let killer = match source.causing {
+        Some(crate::entity::EntityRef::Stored(killer)) if killer != id => Some(killer),
+        _ => None,
+    };
+    let skull = killer.and_then(|k| super::kinds::creeper::charged_skull(world.as_dyn(), k, id));
     let weapon = killer_weapon(world.as_dyn(), source);
     let captured = super::drops::capture(world, id, source, weapon.as_ref());
     super::drops::clear_slots(world, id, &captured.cleared);
-    let drops = captured.items;
+    let mut drops = captured.items;
+    if let Some(skull) = &skull {
+        drops.insert(0, skull.clone());
+    }
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
@@ -121,7 +133,8 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     if play_sound
         && let Some(sound) = super::sounds::sound_of(cx.mob(), facts.type_id, SoundKind::Death)
     {
-        cx.sound(sound, super::living::sound_volume(facts.type_id), pitch);
+        let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
+        cx.sound(sound, volume, pitch);
     }
     cx.mob_mut().living.dead = true;
     let pos = cx.base().pos;
@@ -130,16 +143,29 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         entity_type,
         cause: source.kind.clone(),
     });
-    // (6) The queue: the orbs, then the items.
-    if experience > 0 {
-        crate::entity::orb::award(world, pos, experience);
-    }
-    for (stack, kept) in drops.into_iter().zip(keep) {
-        if kept {
-            spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+    // (6) The killer's part (Paper runs `killedEntity` after the death event).
+    let drop_loot = match source.causing {
+        Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {
+            super::kinds::killed_entity(world, killer, id, source)
+        }
+        _ => true,
+    };
+    // (7) The queue: the orbs, then the items (Paper's post-death-event tasks: the creeper's
+    // `droppedSkulls` first).
+    if drop_loot {
+        if let (Some(killer), Some(_)) = (killer, &skull) {
+            super::kinds::creeper::mark_dropped_skulls(world, killer);
+        }
+        if experience > 0 {
+            crate::entity::orb::award(world, pos, experience);
+        }
+        for (stack, kept) in drops.into_iter().zip(keep) {
+            if kept {
+                spawn_at_location(world, [pos.x, pos.y, pos.z], stack);
+            }
         }
     }
-    // (7) Entity event 3 and the dying pose.
+    // (8) Entity event 3 and the dying pose.
     world
         .context()
         .events

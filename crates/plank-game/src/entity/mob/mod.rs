@@ -15,9 +15,13 @@
 //! [`drops`], [`attack`] (DR); [`pickup`], [`convert`] (ZS); [`kinds`] (SK dispatch, one file
 //! per species).
 
+pub mod anger;
 pub mod attack;
 pub mod breeding;
+#[cfg(test)]
+mod c1_seam_tests;
 pub mod convert;
+pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
@@ -81,15 +85,32 @@ pub struct Mob {
 impl Mob {
     /// `isBaby`: a zombie's baby flag, or an ageable mob's negative age.
     pub fn is_baby(&self) -> bool {
-        match &self.species {
-            Species::Zombie(data) | Species::Husk(data) => data.baby,
+        match (&self.species, self.species.zombie()) {
+            // ZF: every zombie kind.
+            (_, Some(data)) => data.baby,
+            (Species::Zoglin(data), None) => data.baby,
+            // M11c1 PG: the piglin's own flag.
+            (Species::Piglin(data), None) => data.baby,
+            // M11c1 MR: `canBeABaby` is false for the camel husk and the zombie nautilus.
+            (species, None) if !species.can_be_a_baby() => false,
             _ => self.mob.ageable.is_some_and(|ageable| ageable.age < 0),
         }
     }
 
-    /// `getSoundSource`: hostile for monsters, neutral for every other mob.
+    /// `getSoundSource`: hostile for every `Enemy`, neutral for every other mob.
     pub const fn sound_source(&self) -> SoundSource {
-        if self.species.is_monster() {
+        // `Mob.getSoundSource`: every `Enemy` is hostile, the ones that are not `Monster`s
+        // too (the hoglin, the cubes, the ghast, the phantom and the shulker).
+        if self.species.is_monster()
+            || matches!(
+                self.species,
+                Species::Hoglin(_)
+                    | Species::MagmaCube(_)
+                    | Species::Ghast(_)
+                    | Species::Phantom(_)
+                    | Species::Shulker(_)
+            )
+        {
             SoundSource::Hostile
         } else {
             SoundSource::Neutral
@@ -111,10 +132,23 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         .map_or((0.0, 0.0, 0.0), |info| {
             (info.width, info.height, info.eye_height)
         });
-    // ES: a slime's dimensions scale with its size (`getDefaultDimensions`).
-    if let Species::Slime(slime) = species {
-        return kinds::slime::scaled(slime, (width, height, eye));
+    // M11c1 GS: a shulker's eyes rise with its peek on the floor.
+    if let Some(eye) = kinds::shulker::eye_height(species, eye) {
+        return (width, height, eye);
     }
+    // M11c1 PH: a phantom's box scales with its size.
+    if let Some(scaled) = kinds::phantom::scaled(species, (width, height, eye)) {
+        return scaled;
+    }
+    // ES, CU: a cube's dimensions scale with its size (`getDefaultDimensions`).
+    if let Some(cube) = species.cube() {
+        return kinds::slime::scaled(cube, (width, height, eye));
+    }
+    // M11c1 MR: a sitting camel's box.
+    if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
+        return sitting;
+    }
+
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
         let scale = kinds::fish::dimension_scale(species);
@@ -124,14 +158,20 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         return (width, height, eye);
     }
     match species {
-        Species::Zombie(_) => (0.49, 0.98, 0.775),
+        // ZF: the drowned's too.
+        Species::Zombie(_) | Species::Drowned(_) => (0.49, 0.98, 0.775),
         Species::Husk(_) => (0.49, 0.98, 0.825),
+        Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
+        Species::ZombifiedPiglin(_) | Species::Piglin(_) => (0.49, 0.98, 0.78),
         Species::Cow(_) => (0.45, 0.7, 0.69),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
         Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
         Species::Pig(_) => (0.45, 0.45, 0.406_25),
         Species::Sheep(_) => (0.45, 0.65, 0.656_25),
+        Species::Hoglin(_) | Species::Zoglin(_) => (0.75, 0.85, 0.625),
+        // M11c1 NF: `Strider.BABY_DIMENSIONS`.
+        Species::Strider(_) => (0.45, 0.85, 0.4375),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }
@@ -165,6 +205,10 @@ pub fn eye_at(pos: Vec3, eye: f32) -> Vec3 {
 pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
     // ES: a dying slime splits first (`AbstractCubeMob.remove`).
     kinds::before_remove(world, id);
+    // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
+    if reason == RemovalReason::Killed {
+        oozing_on_removed(world, id);
+    }
     let removed = remove_entity(world, id, reason)?;
     world
         .context()
@@ -173,6 +217,23 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
             cause: reason,
         });
     Some(removed)
+}
+
+/// `OozingMobEffect.onMobRemoved` of the stored mob `id` when it has the effect.
+fn oozing_on_removed(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let oozing = plank_data::effects::mob_effect_id("minecraft:oozing")
+        .is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
+    if !oozing {
+        return;
+    }
+    let (feet, bounds) = (entity.base.pos, entity.base.bounding_box());
+    crate::living::effects::oozing::on_mob_removed(world, id, feet, bounds);
 }
 
 /// The `minecraft:invisibility` effect id (looked up once).

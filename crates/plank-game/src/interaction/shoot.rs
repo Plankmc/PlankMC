@@ -212,6 +212,9 @@ pub(crate) struct Archer {
     pub on_ground: bool,
     /// `hasInfiniteMaterials` (creative).
     pub infinite: bool,
+    /// A mob shooting (M11c1 SK: `CrossbowAttackMob`): its arrows cannot be picked up and its
+    /// shots aim at its target.
+    pub mob: bool,
 }
 
 impl Archer {
@@ -227,6 +230,7 @@ impl Archer {
             known_movement: ctx.known_movement(),
             on_ground: ctx.on_ground(),
             infinite: ctx.abilities().instabuild,
+            mob: false,
         }
     }
 
@@ -242,13 +246,18 @@ impl Archer {
             known_movement: motion.known_movement,
             on_ground: motion.on_ground,
             infinite: placer.infinite_materials(),
+            mob: false,
         }
     }
 
     /// What `shootFromRotation` reads.
     pub(crate) fn shooter(&self) -> Shooter {
         Shooter {
-            entity: EntityRef::Player(self.entity_id),
+            entity: if self.mob {
+                EntityRef::Stored(self.entity_id)
+            } else {
+                EntityRef::Player(self.entity_id)
+            },
             uuid: self.uuid,
             eyes: self.eyes,
             yaw: self.yaw,
@@ -264,6 +273,24 @@ impl Archer {
     pub(crate) fn spawn_point(&self, offset: f32) -> Vec3 {
         Vec3::new(self.feet.x, self.eyes.y - f64::from(offset), self.feet.z)
     }
+}
+
+/// `CrossbowItem.getChargeDuration(stack)` (M11c1: the mob crossbow).
+pub fn crossbow_charge_duration(stack: &ItemStack) -> i32 {
+    crossbow::charge_duration(stack)
+}
+
+/// A mob's crossbow shot (M11c1 SK, [`crate::entity::mob::crossbow`]): see
+/// `crossbow::perform_mob_shooting`. Whether the crossbow broke.
+pub(crate) fn perform_mob_crossbow(
+    world: &mut dyn BlockWorld,
+    archer: &Archer,
+    weapon: &mut ItemStack,
+    shot: (f32, f32),
+    target: Option<Vec3>,
+    source: crate::world::events::SoundSource,
+) -> bool {
+    crossbow::perform_mob_shooting(world, archer, weapon, shot, target, source)
 }
 
 /// The offset below the eyes of arrows, tridents and thrown items (`getEyeY() - 0.1F`).

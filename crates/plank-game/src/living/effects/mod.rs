@@ -29,7 +29,9 @@
 //! `Glowing` tag by the application).
 
 pub mod behaviour;
+pub mod infested;
 pub mod instance;
+pub mod oozing;
 #[cfg(test)]
 mod tests;
 
@@ -459,6 +461,13 @@ pub fn add_effect(
 ) -> bool {
     // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
     if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
+        return false;
+    }
+    // M11c1 SP: the parched's weakness and the wither skeleton's wither immunities.
+    if !crate::entity::mob::kinds::skeleton::can_be_affected(
+        ctx.entity_type(),
+        effect_name(instance.effect),
+    ) {
         return false;
     }
     let changed = state.effects.add(instance);

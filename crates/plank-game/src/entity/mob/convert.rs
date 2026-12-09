@@ -14,6 +14,15 @@
 //! `FROZEN`), the old mob's effects copied onto the new one, and the old mob's removal
 //! (discarded).
 //!
+//! **Parameters** (M11c1 SK, [`ConversionParams`], vanilla's `ConversionParams.single`): a
+//! conversion that does not keep the equipment copies no slot (the old mob keeps its items and
+//! is discarded with them); one that does not preserve `CanPickUpLoot` leaves the new mob's
+//! own. The team is not modelled. The converting kind's callback ([`convert_to_with`], the
+//! pig's golden sword, the piglins' and hoglins' nausea) runs after the conversion's own step
+//! and before the hook. The old brain's `angry_at` goes to the new brain when the new one has
+//! that memory, without an expiry (M11c1 PG, [`copy_angry_at`]; a mob converting during its own
+//! AI step passes it through its callback).
+//!
 //! **Draw-only conversions** (design D11): a target type Plank does not simulate yet (the
 //! drowned, the stray) makes the constructor's draws and the `handleAttributes` draws of a
 //! zombie kind, then spawns nothing and keeps the old mob (a known difference): the tracker
@@ -56,7 +65,8 @@ fn conversion_event(from: &str, to: &str) -> Option<i32> {
     }
 }
 
-/// Whether type `name` is a `Zombie` subclass (its conversions run `handleAttributes`).
+/// Whether type `name` is a `Zombie` subclass (a zombie's own conversions, from and to one,
+/// run `handleAttributes`; M11c1 PG: a pig's or a piglin's zombified piglin does not).
 fn is_zombie_kind(name: &str) -> bool {
     matches!(
         name,
@@ -73,14 +83,83 @@ const fn spawn_reason(reason: TransformReason) -> SpawnReason {
     match reason {
         TransformReason::Drowned => SpawnReason::Drowned,
         TransformReason::Frozen => SpawnReason::Frozen,
+        TransformReason::Lightning => SpawnReason::Lightning,
+        TransformReason::PiglinZombified => SpawnReason::PiglinZombified,
         _ => SpawnReason::Default,
     }
 }
 
-/// `convertTo(type)` of the mob in `cx`: the new mob's entity id, `None` when nothing
-/// converted (the hook cancelled it, the target type is not simulated, or the mob is gone).
-/// On success the mob in `cx` has left the store.
+/// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)` (the team is not
+/// modelled).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversionParams {
+    /// `keepEquipment`: every equipment slot moves to the new mob with its drop chance.
+    pub keep_equipment: bool,
+    /// `preserveCanPickUpLoot`: the new mob takes the old one's `CanPickUpLoot`.
+    pub preserve_can_pick_up_loot: bool,
+}
+
+impl ConversionParams {
+    /// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)`.
+    pub const fn single(keep_equipment: bool, preserve_can_pick_up_loot: bool) -> Self {
+        Self {
+            keep_equipment,
+            preserve_can_pick_up_loot,
+        }
+    }
+}
+
+/// `convertTo(type, ConversionParams.single(this, true, true))` of the mob in `cx` (the
+/// conversion trackers'): see [`convert_to_with`].
 pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) -> Option<i32> {
+    convert_to_with(
+        cx,
+        to_type,
+        reason,
+        ConversionParams::single(true, true),
+        |_, _| {},
+    )
+}
+
+/// `convertTo(type, params, afterConversion)` of the mob in `cx`: the new mob's entity id,
+/// `None` when nothing converted (the hook cancelled it, the target type is not simulated, or
+/// the mob is gone). `after` gets the old mob and the new record before the hook and the add.
+/// On success the mob in `cx` has left the store.
+pub fn convert_to_with(
+    cx: &mut MobCtx<'_>,
+    to_type: i32,
+    reason: TransformReason,
+    params: ConversionParams,
+    after: impl FnOnce(&mut MobCtx<'_>, &mut Entity),
+) -> Option<i32> {
+    convert_to_gated(cx, to_type, reason, params, after, |cx, to_name| {
+        let from = cx.id;
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        let event = EntityTransform {
+            from,
+            to_type: to_name,
+            reason,
+        };
+        !matches!(
+            hooks.ask(|hooks| hooks.entity_transform(scope, &event)),
+            Decision::Cancel
+        )
+    })
+}
+
+/// Paper's `convertTo(type, params, after, null, null)` followed by the caller's own event
+/// (M11c1 LT: the pig's `PigZapEvent`): [`convert_to_with`] with `gate` asked instead of the
+/// `entity.transform` hook (`false` keeps the old mob, the draws made). The add's spawn reason
+/// still follows `reason`.
+pub fn convert_to_gated(
+    cx: &mut MobCtx<'_>,
+    to_type: i32,
+    reason: TransformReason,
+    params: ConversionParams,
+    after: impl FnOnce(&mut MobCtx<'_>, &mut Entity),
+    gate: impl FnOnce(&mut MobCtx<'_>, &'static str) -> bool,
+) -> Option<i32> {
     if cx.entity().is_none_or(|e| e.base.removal.is_some()) {
         return None;
     }
@@ -91,13 +170,13 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
     let simulated = Species::for_type(to_type).has_runtime_codec();
     if !simulated {
         // Design D11: the draws, nothing spawned.
-        if is_zombie_kind(to_name) {
+        if is_zombie_kind(from_name) && is_zombie_kind(to_name) {
             spawn::handle_attributes(cx.world, &mut converted, SpawnReason::Drowned);
         }
         return None;
     }
-    copy_over(cx, &mut converted);
-    if is_zombie_kind(to_name) {
+    copy_over(cx, &mut converted, params);
+    if is_zombie_kind(from_name) && is_zombie_kind(to_name) {
         spawn::handle_attributes(cx.world, &mut converted, spawn_reason(reason));
     }
     if !converted.base.silent
@@ -112,18 +191,9 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
             except: None,
         });
     }
+    after(cx, &mut converted);
     let from = cx.id;
-    let hooks = cx.hooks();
-    let scope = cx.world.context_ref().hook_scope();
-    let event = EntityTransform {
-        from,
-        to_type: to_name,
-        reason,
-    };
-    if matches!(
-        hooks.ask(|hooks| hooks.entity_transform(scope, &event)),
-        Decision::Cancel
-    ) {
+    if !gate(cx, to_name) {
         return None;
     }
     let effects: Vec<_> = cx.mob().living.effects.iter().cloned().collect();
@@ -146,7 +216,7 @@ pub fn convert_to(cx: &mut MobCtx<'_>, to_type: i32, reason: TransformReason) ->
 
 /// `ConversionType.SINGLE.convert` and `convertCommon`: what the new mob takes over from the
 /// mob in `cx` (the old mob's equipment is cleared).
-fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
+fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionParams) {
     let old = cx.base().clone();
     let base = &mut converted.base;
     base.pos = old.pos;
@@ -178,7 +248,7 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
         }
     }
     let mut equipment = Vec::new();
-    {
+    if params.keep_equipment {
         let mob = cx.mob_mut();
         for slot in SLOTS {
             let stack = mob.mob.equipment.set(slot, ItemStack::EMPTY);
@@ -188,6 +258,16 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
         }
     }
     let old_mob = cx.mob();
+    let angry_at = old_mob
+        .ai
+        .as_deref()
+        .and_then(|ai| ai.brain.as_deref())
+        .and_then(|brain| {
+            brain
+                .memories
+                .get(crate::entity::ai::brain::memory::MemoryId::AngryAt)
+        })
+        .cloned();
     let baby = old_mob.is_baby();
     let doors = old_mob.species.zombie().is_some_and(|z| z.can_break_doors);
     let EntityKind::Mob(mob) = &mut converted.kind else {
@@ -202,7 +282,9 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
     mob.living.absorption = old_mob.living.absorption;
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
-    mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
+    if params.preserve_can_pick_up_loot {
+        mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
+    }
     mob.mob.left_handed = old_mob.mob.left_handed;
     mob.mob.no_ai = old_mob.mob.no_ai;
     if old_mob.mob.persistence_required {
@@ -213,6 +295,7 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
         ageable.0.forced_age = ageable.1.forced_age;
         ageable.0.forced_age_timer = ageable.1.forced_age_timer;
     }
+    copy_angry_at(mob, angry_at);
     if doors && let Some(zombie) = mob.species.zombie_mut() {
         zombie.can_break_doors = true;
     }
@@ -220,6 +303,22 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity) {
         super::kinds::zombie::set_baby(converted, true);
     }
     spawn::sync_data(converted);
+}
+
+/// `ConversionType`'s `angry_at` copy onto the converted mob: set without an expiry when its
+/// brain has the memory (nothing for `None`).
+pub fn copy_angry_at(
+    mob: &mut super::Mob,
+    angry_at: Option<crate::entity::ai::brain::memory::MemoryValue>,
+) {
+    let Some(value) = angry_at else {
+        return;
+    };
+    if let Some(brain) = mob.ai.as_deref_mut().and_then(|ai| ai.brain.as_deref_mut()) {
+        brain
+            .memories
+            .set(crate::entity::ai::brain::memory::MemoryId::AngryAt, value);
+    }
 }
 
 /// Which tracker of a species [`tick_tracker`] runs.
