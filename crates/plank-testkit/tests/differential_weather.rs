@@ -33,7 +33,9 @@ fn bolt_line(l: &str) -> Option<String> {
         return None;
     }
     if l == "~tick~" || l.starts_with("remove") {
-        // The flashes and so the removal tick are a random roll.
+        // The flashes and so the removal tick are a random roll: the bolt's own unseeded
+        // random draws `nextInt(3) + 1` flashes and, past its life, `nextInt(10)` per tick
+        // (the same rule on both servers, so only the tick differs).
         return None;
     }
     without_fire(l)
@@ -125,7 +127,8 @@ async fn channeling_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("throw", 12).await?;
     lab.window("channeling", from, Style::QUIET, &|l| {
-        (l.starts_with("add_entity") || l.starts_with("sound") || l.starts_with("remove"))
+        // The bolt's removal tick is a random roll (see `bolt_line`).
+        (l.starts_with("add_entity") || l.starts_with("sound"))
             .then(|| l.split(" at (").next().unwrap_or(l).to_owned())
     });
     Ok(())
