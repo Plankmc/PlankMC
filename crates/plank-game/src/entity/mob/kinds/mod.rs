@@ -896,6 +896,17 @@ pub const fn is_c1(species: &Species) -> bool {
     species.is_c1()
 }
 
+/// Whether `species` is an M11d kind of the SK-M family (its hooks live in its kind file).
+pub const fn is_d1(species: &Species) -> bool {
+    matches!(Which::of(species), Which::D1(_))
+}
+
+/// Whether [`super::spawn::sync_data`] writes the species' own synched values (the C1 and D1
+/// families; every other species goes to the fish arm or writes none).
+pub const fn has_species_sync_data(species: &Species) -> bool {
+    is_c1(species) || is_d1(species)
+}
+
 /// `finalizeSpawn` of an M11c1 kind (its kind file's), the generic one for any other mob.
 pub(crate) fn finalize(
     fin: &mut Finalize<'_, '_>,

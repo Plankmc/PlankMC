@@ -2,7 +2,8 @@
 //!
 //! Tranche A registers the horse family and the llamas as neutral species. These tests
 //! pin the registration, the opaque codec and the neutral hook outcomes; the horse
-//! behaviour itself is HA/LL's.
+//! behaviour itself is HA/LL's. A kind whose package has landed (`has_runtime_codec`) is
+//! skipped by the neutral assertions and covered by its own package tests, as in M11c1.
 
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -41,6 +42,12 @@ fn mob_of(world: &MemoryWorld, id: i32) -> &Mob {
     }
 }
 
+/// A kind whose package has not landed: the seam's neutral assertions still own it. The
+/// package flips `has_runtime_codec` in its kind file when it takes over.
+fn still_neutral(species: &Species) -> bool {
+    !species.has_runtime_codec()
+}
+
 #[test]
 fn m11d_seam_mob_horse_family_is_registered() {
     for name in HORSE_FAMILY {
@@ -61,57 +68,40 @@ fn m11d_seam_mob_horse_family_is_registered() {
 }
 
 #[test]
-fn m11d_seam_mob_horse_data_is_neutral() {
-    use super::abstract_horse::{ChestData, HorseData};
-    use super::donkey::DonkeyData;
-    use super::llama::LlamaData;
-    use super::mule::MuleData;
-    use super::skeleton_horse::SkeletonHorseData;
-    use super::trader_llama::TraderLlamaData;
-    use super::zombie_horse::ZombieHorseData;
-
-    let mut nbt = Compound::new();
-    nbt.insert("Variant", 3);
-    nbt.insert("ChestedHorse", true);
-    let mut horse = HorseData::default();
-    horse.load(&nbt);
-    assert_eq!(horse, HorseData::default(), "no horse key is read yet");
-    let mut chest = ChestData::default();
-    chest.load(&nbt);
-    assert_eq!(chest, ChestData::default(), "no chest key is read yet");
-    let mut out = Compound::new();
-    horse.save(&mut out);
-    chest.save(&mut out);
-    assert!(out.is_empty(), "no horse key is written yet");
-    // The embedding kinds delegate to the horse and chest data.
-    let mut donkey = DonkeyData::default();
-    donkey.load(&nbt);
-    assert_eq!(donkey, DonkeyData::default());
-    let mut mule = MuleData::default();
-    mule.load(&nbt);
-    assert_eq!(mule, MuleData::default());
-    let mut llama = LlamaData::default();
-    llama.load(&nbt);
-    assert_eq!(llama, LlamaData::default());
-    let mut trader = TraderLlamaData::default();
-    trader.load(&nbt);
-    assert_eq!(trader, TraderLlamaData::default());
-    let mut skeleton = SkeletonHorseData::default();
-    skeleton.load(&nbt);
-    assert_eq!(skeleton, SkeletonHorseData::default());
-    let mut zombie = ZombieHorseData::default();
-    zombie.load(&nbt);
-    assert_eq!(zombie, ZombieHorseData::default());
+fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
+    use super::{D1, Which};
+    let expected = [
+        ("horse", D1::Horse),
+        ("donkey", D1::Donkey),
+        ("mule", D1::Mule),
+        ("skeleton_horse", D1::SkeletonHorse),
+        ("zombie_horse", D1::ZombieHorse),
+        ("llama", D1::Llama),
+        ("trader_llama", D1::TraderLlama),
+    ];
+    for (name, kind) in expected {
+        let species = Species::for_type(type_of(name));
+        assert!(Which::of(&species) == Which::D1(kind), "{name}");
+    }
 }
 
 #[test]
 fn m11d_seam_mob_horse_family_is_opaque() {
+    let mut nbt = Compound::new();
+    nbt.insert("Variant", 3);
+    nbt.insert("ChestedHorse", true);
     for name in HORSE_FAMILY {
-        let species = Species::for_type(type_of(name));
+        let mut species = Species::for_type(type_of(name));
+        if !still_neutral(&species) {
+            continue;
+        }
         assert!(
             !species.has_runtime_codec(),
             "{name} is opaque until its package"
         );
+        let fresh = species.clone();
+        species.load(&nbt);
+        assert_eq!(species, fresh, "{name} reads no species key yet");
         let mut out = Compound::new();
         species.save(&mut out);
         assert!(out.is_empty(), "{name} saves no species key yet");
@@ -120,11 +110,30 @@ fn m11d_seam_mob_horse_family_is_opaque() {
 }
 
 #[test]
+fn m11d_seam_mob_horse_family_reaches_the_species_sync_data_route() {
+    for name in HORSE_FAMILY {
+        let species = Species::for_type(type_of(name));
+        assert!(kinds::is_d1(&species), "{name} is a D1 kind");
+        assert!(
+            kinds::has_species_sync_data(&species),
+            "{name} reaches spawn's species sync_data"
+        );
+    }
+    // The M11c1 family keeps its route.
+    assert!(kinds::has_species_sync_data(&Species::for_type(type_of(
+        "drowned"
+    ))));
+}
+
+#[test]
 fn m11d_seam_mob_neutral_hooks_do_nothing() {
     for name in HORSE_FAMILY {
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         let mob = mob_of(&world, id);
+        if !still_neutral(&mob.species) {
+            continue;
+        }
         assert!(
             (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
             "{name}"
@@ -161,6 +170,9 @@ fn m11d_seam_mob_neutral_damage_hooks() {
     for name in HORSE_FAMILY {
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
+        if !still_neutral(&mob_of(&world, id).species) {
+            continue;
+        }
         let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));
         let source = DamageSource {
             direct: Some(EntityRef::Stored(id)),
@@ -190,6 +202,10 @@ fn m11d_seam_mob_existing_species_are_untouched() {
     assert!(matches!(Species::for_type(type_of("cow")), Species::Cow(_)));
     assert!(Species::for_type(type_of("cow")).has_runtime_codec());
     assert!(matches!(Species::for_type(type_of("pig")), Species::Pig(_)));
+    assert!(matches!(
+        Species::for_type(type_of("chicken")),
+        Species::Chicken(_)
+    ));
     assert!(matches!(
         Species::for_type(type_of("camel_husk")),
         Species::CamelHusk(_)
