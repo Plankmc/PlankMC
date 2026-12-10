@@ -26,6 +26,7 @@ use crate::redstone::interact::play_sound;
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction, block_id, relative, updater};
 
@@ -196,6 +197,7 @@ fn check_pressed(
     state: u16,
     pos: BlockPos,
     old_signal: i32,
+    source: Option<EntityRef>,
 ) {
     let new_signal = signal_strength(world.as_dyn(), kind, pos);
     let was_pressed = old_signal > 0;
@@ -208,6 +210,13 @@ fn check_pressed(
     if pressed != was_pressed {
         let sound = click_sound(kind, state, pressed);
         play_sound(world, pos, &sound, SoundSource::Blocks, 1.0, 1.0, None);
+        let event = if pressed {
+            GameEvent::BLOCK_ACTIVATE
+        } else {
+            GameEvent::BLOCK_DEACTIVATE
+        };
+        let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+        world.post_game_event(event, block_center(pos), &context);
     }
     if pressed {
         schedule_block_tick(world, pos, state, pressed_time(kind));
@@ -223,10 +232,10 @@ pub fn entity_inside(
     entity: EntityRef,
     collector: &mut InsideEffectCollector,
 ) {
-    let _ = (entity, collector);
+    let _ = collector;
     let signal = signal_for_state(kind, state);
     if signal == 0 {
-        check_pressed(world, kind, state, pos, signal);
+        check_pressed(world, kind, state, pos, signal, Some(entity));
     }
 }
 
@@ -234,7 +243,7 @@ pub fn entity_inside(
 pub fn tick(world: &mut dyn BlockWorld, kind: PlateKind, state: u16, pos: BlockPos) {
     let signal = signal_for_state(kind, state);
     if signal > 0 {
-        check_pressed(world, kind, state, pos, signal);
+        check_pressed(world, kind, state, pos, signal, None);
     }
 }
 
@@ -379,6 +388,36 @@ pub(crate) mod tests {
         assert_eq!(signal_for_state(kind, world.state(pos)), 15);
         assert_eq!(direct_signal(kind, world.state(pos), Direction::Up), 15);
         assert_eq!(direct_signal(kind, world.state(pos), Direction::North), 0);
+    }
+
+    /// GX: a press posts `block_activate` with the entity on the plate as source; the release
+    /// noticed by the re-check posts `block_deactivate` with no source.
+    #[test]
+    fn plate_posts_activate_and_deactivate() {
+        let (mut world, pos, kind) = plate_world("oak_pressure_plate");
+        world.listen(pos, 16);
+        let item = item_at(&mut world, Vec3::new(0.5, 64.0, 0.5));
+        let state = world.state(pos);
+        let mut collector = InsideEffectCollector::new();
+        entity_inside(
+            &mut world,
+            kind,
+            state,
+            pos,
+            EntityRef::Stored(item),
+            &mut collector,
+        );
+        let events = world.take_game_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, GameEvent::BLOCK_ACTIVATE);
+        assert_eq!(events[0].origin, Vec3::new(0.5, 64.5, 0.5));
+        assert_eq!(events[0].context.source, Some(EntityRef::Stored(item)));
+        crate::entity::remove_entity(&mut world, item, crate::entity::RemovalReason::Discarded);
+        retick(&mut world, kind, pos);
+        let events = world.take_game_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, GameEvent::BLOCK_DEACTIVATE);
+        assert_eq!(events[0].context, GameEventContext::default());
     }
 
     /// D39: a stone plate ignores items and is pressed by players (living entities).

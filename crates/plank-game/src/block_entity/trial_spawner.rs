@@ -83,12 +83,14 @@ use super::spawner::{
 };
 use crate::blocks::families::state;
 use crate::entity::EntityKind;
+use crate::entity::EntityRef;
 use crate::entity::mob::{placement, spawn};
 use crate::entity::types::type_id;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `DEFAULT_TARGET_COOLDOWN_LENGTH`.
 pub const DEFAULT_TARGET_COOLDOWN_LENGTH: i32 = 36_000;
@@ -1376,10 +1378,15 @@ fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
         state.mob.persistence_required = true;
     }
     let uuid = mob.base.uuid;
-    spawn::add_mob(world, mob, reason)?;
+    let id = spawn::add_mob(world, mob, reason)?;
     let flame = i32::from(tick.ominous);
     level_event(world, EVENT_SPAWNED_AT_SPAWNER, tick.pos, flame);
     level_event(world, EVENT_SPAWNED_AT_MOB, block, flame);
+    world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        block_center(block),
+        &GameEventContext::of(EntityRef::Stored(id)),
+    );
     Some(uuid)
 }
 

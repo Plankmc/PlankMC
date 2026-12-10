@@ -102,6 +102,7 @@ use crate::menu::slot::CONTAINER_MAX_STACK;
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction, relative};
 
@@ -356,6 +357,11 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     };
     let Some(slot) = random_slot(&source.slots, &mut world.context().random) else {
         level_event(world, FAIL, pos, 0);
+        world.post_game_event(
+            GameEvent::BLOCK_ACTIVATE,
+            block_center(pos),
+            &GameEventContext::of_state(state),
+        );
         return;
     };
     let Some(stack) = source.slots[slot].stack().cloned() else {
@@ -1161,12 +1167,21 @@ mod tests {
     fn empty_fails_1001() {
         let mut world = MemoryWorld::new();
         dispenser(&mut world, "north", &[]);
+        world.listen(P, 16);
         fire(&mut world);
         assert_eq!(level_events(&world), vec![(FAIL, P, 0)]);
+        // GX: the dispenser's failed click posts `block_activate` with its state; a dropper's
+        // does not.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_ACTIVATE);
+        assert_eq!(posts[0].origin, block_center(P));
+        assert!(posts[0].context.affected_state.is_some());
         dropper(&mut world, "north", &[]);
         clear_events(&mut world);
         fire(&mut world);
         assert_eq!(level_events(&world), vec![(FAIL, P, 0)]);
+        assert!(world.take_game_events().is_empty());
         assert!(spawned(&world).is_empty());
         // Without its block entity nothing happens.
         world.take_block_entity(P);

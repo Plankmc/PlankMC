@@ -67,6 +67,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{ItemRef, ProjectileLaunch, TargetReason, WitchPotion, WitchThrowPotion};
 use crate::living::damage::DamageSource;
 use crate::living::effects::{MobEffectInstance, effect_id};
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The drinking modifier's id.
 pub const DRINKING_MODIFIER: &str = "minecraft:drinking";
@@ -347,6 +348,13 @@ fn finish_drinking(cx: &mut MobCtx<'_>) {
         .living
         .attributes
         .remove_modifier(MOVEMENT_SPEED, DRINKING_MODIFIER);
+    // `this.gameEvent(GameEvent.DRINK)` after the potion's effects.
+    let position = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::DRINK,
+        position,
+        &GameEventContext::of(EntityRef::Stored(cx.id)),
+    );
 }
 
 /// `MobEffectInstance.withScaledDuration(scale)`: a finite, non-zero duration becomes

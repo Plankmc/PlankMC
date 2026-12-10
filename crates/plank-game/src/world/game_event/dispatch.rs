@@ -54,6 +54,23 @@ pub fn post_game_event(
     applicable
 }
 
+/// Posts `event` caused by `entity` at its position (vanilla's `Entity.gameEvent(event)`),
+/// with `context`; returns whether any listener was reached.
+///
+/// Not posted when the world does not know where the entity is (a test entity that was never
+/// added).
+pub fn post_entity_game_event(
+    world: &mut dyn BlockWorld,
+    event: GameEvent,
+    entity: crate::entity::EntityRef,
+    context: GameEventContext,
+) -> bool {
+    let Some(position) = super::vibration::entity_position(world.as_dyn(), entity) else {
+        return false;
+    };
+    post_game_event(world, event, position, &context)
+}
+
 /// Collects the listeners that hear `event` at `origin`, in vanilla's order.
 ///
 /// See the module documentation for the order rules.

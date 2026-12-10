@@ -43,8 +43,10 @@ use super::use_on::{InteractionResult, SwingSource, UseReply};
 use crate::blocks::families::state::{self, same_block};
 use crate::blocks::families::{self, Family, attach, block_entity, double, family};
 use crate::blocks::{self, sign};
+use crate::entity::EntityRef;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, notify_neighbors, relative, updater};
 
 /// Flags of `BlockItem.placeBlock` (`UPDATE_ALL_IMMEDIATE`).
@@ -337,6 +339,11 @@ pub fn place_block_item(
     if capturing {
         play_place_sound(world, placed, hit.pos, placer.entity_id);
     }
+    world.post_game_event(
+        GameEvent::BLOCK_PLACE,
+        block_center(pos),
+        &GameEventContext::of_entity_and_state(EntityRef::Player(placer.entity_id), placed),
+    );
     if !placer.infinite_materials() {
         stack.shrink(1);
     }

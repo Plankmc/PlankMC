@@ -22,10 +22,12 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{self, get_bool, get_int, with_bool, with_int};
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hit, PlaceContext, mth_cos};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::light::effective_sky_brightness;
 use crate::world::{BlockWorld, Direction, Environment};
 
@@ -144,6 +146,14 @@ pub fn use_without_item(
     let pos = hit.pos;
     let toggled = with_bool(state, "inverted", !get_bool(state, "inverted"));
     world.set_block_default(pos, toggled, UpdateFlags::CLIENTS);
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of_entity_and_state(
+            EntityRef::Player(context.placer.entity_id),
+            toggled,
+        ),
+    );
     update_signal_strength(world, toggled, pos);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
@@ -457,6 +467,7 @@ mod tests {
         let multi: Vec<BlockPos> = UPDATE_ORDER.map(|d| relative(pos, d)).to_vec();
         let toggle_trace = [shapes.clone(), multi, shapes.clone()].concat();
 
+        world.listen(pos, 16);
         let outcome = use_with(&mut world, GameMode::Survival).unwrap();
         assert_eq!(
             outcome.result,
@@ -465,6 +476,13 @@ mod tests {
         assert_eq!(world.state(pos), detector(11, true));
         assert_eq!(world.context().updater.take_trace(), toggle_trace);
         assert_eq!(world.changed(), [pos, pos]);
+        // GX: the toggle posts `block_change` with the player and the new state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+        assert_eq!(posts[0].context.affected_state, Some(detector(0, true)));
 
         // Back to normal: power 0 again.
         use_with(&mut world, GameMode::Survival).unwrap();

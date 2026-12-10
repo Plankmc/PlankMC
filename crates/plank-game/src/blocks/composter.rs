@@ -37,6 +37,7 @@ use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 
 /// The level event of an item put in (`LevelEvent.COMPOSTER_FILL`; data 1 when a layer was
@@ -154,6 +155,13 @@ pub fn add_layer(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: &I
     // M10 (design D40): the rising contents push entities up.
     let new_state = crate::entity::push_up::push_entities_up(world, state, new_state, pos);
     world.set_block_default(pos, new_state, UpdateFlags::ALL);
+    // `level.gameEvent(BLOCK_CHANGE, pos, Context.of(sourceEntity, newState))`: the source
+    // entity is not carried here (a hopper passes none in vanilla either).
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of_state(new_state),
+    );
     if new_level == READY_LEVEL {
         schedule_block_tick(world, pos, state, READY_DELAY);
     }
@@ -193,6 +201,11 @@ pub fn extract_produce(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
 pub fn empty(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
     let empty_state = with_int(state, "level", 0);
     world.set_block_default(pos, empty_state, UpdateFlags::ALL);
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of_state(empty_state),
+    );
     empty_state
 }
 
@@ -295,6 +308,7 @@ mod tests {
     fn composter_use_layers_and_ready() {
         let mut world = MemoryWorld::new();
         world.put(P, composter(0));
+        world.listen(P, 16);
         // An empty composter always takes a layer, even from a low item.
         let mut seeds = stack("wheat_seeds", 10);
         assert_eq!(
@@ -303,6 +317,12 @@ mod tests {
         );
         assert_eq!(level(world.state(P)), 1);
         assert_eq!(level_events(&world), [(FILL_EVENT, P, 1)]);
+        // GX: the layer posts `block_change` with the new state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(P));
+        assert_eq!(posts[0].context.affected_state, Some(composter(1)));
         assert_eq!(seeds.count(), 9);
         // From level 1 a low item adds a layer only sometimes; data 1 exactly when it did.
         let mut rose = 0;

@@ -16,6 +16,7 @@
 use std::fmt;
 
 use plank_data::registry::static_registry;
+use plank_types::{BlockPos, Vec3};
 
 /// The number of built-in game events (vanilla registers 61).
 pub const COUNT: u8 = 61;
@@ -456,6 +457,22 @@ impl GameEventContext {
         self.source_flags = flags;
         self
     }
+
+    /// This context with `state` as the affected block state.
+    #[must_use]
+    pub const fn with_state(mut self, state: u16) -> Self {
+        self.affected_state = Some(state);
+        self
+    }
+}
+
+/// The centre of the block at `pos` (`Vec3.atCenterOf`), the origin of a block's game event.
+pub fn block_center(pos: BlockPos) -> Vec3 {
+    Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    )
 }
 
 #[cfg(test)]
