@@ -1,0 +1,22 @@
+# M11d ride-input oracle (official jar 26.3): horse jump, pig and strider boost,
+# camel and nautilus dash on the fixed fixture of fixtures-ride/ride.fx; one entry per
+# case, key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the R lines of ticks
+# 0..200 and the F fingerprint, joined with one LF and no trailing LF, encoded as UTF-8.
+# No masking: positions, motion, rotation, speed and mechanic state are raw IEEE-754 hex
+# bits. The mob, player and level randoms are seeded per case; F records their next long
+# after the trace. input= is harness-injected: the unconnected real ServerPlayer's
+# zza/xxa/sprinting are scripted, jump calls PlayerRideableJumping.onPlayerJump (the
+# client's jump computation) and boost calls ItemSteerable.boost (the carrot/fungus on a
+# stick action). The player is never added to the level and reports
+# isClientAuthoritative=false so the server runs the ridden-movement path; both are
+# harness-only overrides, not claimed client equivalence.
+# Provenance: official server jar 26.3 SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+# runtime OpenJDK 25.0.5.1; fixture ride.fx SHA-256 eddf88123c789cb4835d69b210c62452ae5987474caa516b4952731c47ee0eca;
+# two independent runs matched byte for byte.
+dm_ride:horse_jump ae9617121aff985b
+dm_ride:horse_jump_half dee3f7bcca388923
+dm_ride:pig_boost cd327a12004a5aff
+dm_ride:strider_boost 14af923589b04039
+dm_ride:camel_dash 4dedbd63cb945d29
+dm_ride:nautilus_dash 385407fc8df3a844
