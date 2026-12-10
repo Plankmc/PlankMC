@@ -395,11 +395,11 @@ fn create_entity(
     let mut entity = *entity;
     entity.base.id = world.context().entity_ids.next();
     entity.base.no_gravity = true;
-    if let EntityKind::Mob(mob) = &mut entity.kind {
-        if let Species::Bee(bee) = &mut mob.species {
-            bee.hive_pos = Some(hive_pos);
-            set_release_data(occupant.ticks_in_hive, mob);
-        }
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Species::Bee(bee) = &mut mob.species
+    {
+        bee.hive_pos = Some(hive_pos);
+        set_release_data(occupant.ticks_in_hive, &mut *mob);
     }
     Some(entity)
 }

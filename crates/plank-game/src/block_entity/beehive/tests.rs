@@ -19,7 +19,7 @@ use crate::world::memory::MemoryWorld;
 /// The oracle's fixture origin.
 const ORIGIN: BlockPos = BlockPos::new(64, 64, 64);
 /// The level random seed of every case (`seed ^ 0xC0FFEE`).
-const LSEED: i64 = 12648430;
+const LSEED: i64 = 12_648_430;
 /// The oracle's block flags (`MobSupport.FLAGS`): clients, known shape, no drops, no block
 /// entity side effects, no `onPlace`.
 const ORACLE_FLAGS: UpdateFlags = UpdateFlags(818);
@@ -78,6 +78,11 @@ const CASES: [Case; 4] = [
 ];
 
 /// The scripted events at tick `t` of the case `label` (`HiveGolden.events`).
+#[allow(
+    clippy::match_same_arms,
+    clippy::too_many_lines,
+    reason = "the oracle's scripted case table"
+)]
 fn script(label: &str, t: i32) -> Vec<Event> {
     let mut events = Vec::new();
     match label {
@@ -387,6 +392,10 @@ fn m11d_be_occupant_codec_round_trips() {
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
 /// H/V/X/R lines must be the committed one.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the case replay and the event script"
+)]
 fn m11d_be_hive_digest_matches_the_oracle() {
     let expected = crate::entity::ai::oracle_d::hive_digest();
     let mut day_time = 18000_i64;

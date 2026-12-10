@@ -114,37 +114,37 @@ impl BeeGoal {
     /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::Attack(goal) => goal.can_use(cx) && bee_can_act(cx) && !has_stung(cx),
-            Self::EnterHive(goal) => goal.can_use(cx),
-            Self::ValidateHive(goal) => goal.can_use(cx),
-            Self::ValidateFlower(goal) => goal.can_use(cx),
-            Self::Pollinate(goal) => goal.can_use(cx),
-            Self::LocateHive(goal) => goal.can_use(cx),
-            Self::GoToHive(goal) => goal.can_use(cx),
-            Self::GoToKnownFlower(goal) => goal.can_use(cx),
-            Self::GrowCrop(goal) => goal.can_use(cx),
+            Self::Attack(goal) => goal.can_use(cx) && bee_can_target(cx),
+            Self::EnterHive(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::ValidateHive(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::ValidateFlower(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::Pollinate(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::LocateHive(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::GoToHive(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::GoToKnownFlower(goal) => goal.can_use(cx) && !is_angry(cx),
+            Self::GrowCrop(goal) => goal.can_use(cx) && !is_angry(cx),
             Self::Wander(goal) => goal.can_use(cx),
             Self::HurtByOther(goal) => goal.can_use(cx),
-            Self::BecomeAngryTarget(goal) => bee_can_act(cx) && !has_stung(cx) && goal.can_use(cx),
+            Self::BecomeAngryTarget(goal) => bee_can_target(cx) && goal.can_use(cx),
         }
     }
 
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::Attack(goal) => goal.can_continue(cx) && bee_can_act(cx) && !has_stung(cx),
-            Self::EnterHive(goal) => goal.can_continue(cx),
-            Self::ValidateHive(goal) => goal.can_continue(cx),
-            Self::ValidateFlower(goal) => goal.can_continue(cx),
-            Self::Pollinate(goal) => goal.can_continue(cx),
-            Self::LocateHive(goal) => goal.can_continue(cx),
-            Self::GoToHive(goal) => goal.can_continue(cx),
-            Self::GoToKnownFlower(goal) => goal.can_continue(cx),
-            Self::GrowCrop(goal) => goal.can_continue(cx),
+            Self::Attack(goal) => goal.can_continue(cx) && bee_can_target(cx),
+            Self::EnterHive(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::ValidateHive(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::ValidateFlower(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::Pollinate(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::LocateHive(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::GoToHive(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::GoToKnownFlower(goal) => goal.can_continue(cx) && !is_angry(cx),
+            Self::GrowCrop(goal) => goal.can_continue(cx) && !is_angry(cx),
             Self::Wander(goal) => goal.can_continue(cx),
-            Self::HurtByOther(goal) => bee_can_act(cx) && goal.can_continue(cx),
+            Self::HurtByOther(goal) => bee_can_target(cx) && goal.can_continue(cx),
             Self::BecomeAngryTarget(goal) => {
-                if bee_can_act(cx) && cx.mob.target().is_some() {
+                if bee_can_target(cx) && cx.mob.target().is_some() {
                     goal.can_continue(cx)
                 } else {
                     false
@@ -249,9 +249,14 @@ fn bee_state(cx: &AiCx<'_, '_>) -> Option<BeeData> {
     bee::bee_data(cx.mob)
 }
 
-/// The angry state (the base bee goal's guard).
-fn bee_can_act(cx: &AiCx<'_, '_>) -> bool {
-    !anger::is_angry(cx.mob)
+/// The angry state (the base bee goal's guard is its negation).
+fn is_angry(cx: &AiCx<'_, '_>) -> bool {
+    anger::is_angry(cx.mob)
+}
+
+/// `Bee.canTarget`: angry and not stung.
+fn bee_can_target(cx: &AiCx<'_, '_>) -> bool {
+    is_angry(cx) && !has_stung(cx)
 }
 
 /// `hasStung`.
@@ -869,7 +874,7 @@ impl GoToKnownFlowerGoal {
         set(cx, |data| data.go_to_flower_travelling_ticks = travelling);
         if travelling > reduced_tick_delay(MAX_TRAVELLING_TICKS) {
             bee::drop_flower(cx.mob);
-        } else if !!cx.nav.is_done() {
+        } else if cx.nav.is_done() {
             if bee::is_too_far_away(cx.mob.base().pos, flower) {
                 bee::drop_flower(cx.mob);
             } else {
@@ -889,18 +894,10 @@ impl GoToKnownFlowerGoal {
 // =============================================================================================
 
 /// `Bee.BeePollinateGoal`: finds a flower, hovers over it and gathers nectar.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PollinateGoal {
     /// `remainingCooldownBeforeLocatingNewFlower` (the bee's field, kept here).
     pub remaining_cooldown_before_locating_new_flower: i32,
-}
-
-impl Default for PollinateGoal {
-    fn default() -> Self {
-        Self {
-            remaining_cooldown_before_locating_new_flower: 0,
-        }
-    }
 }
 
 impl PollinateGoal {
@@ -1097,16 +1094,11 @@ fn find_nearby_flower(cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
             + i64::from(a.z - pos.z).pow(2)
     };
     candidates.sort_by_key(|&a| squared(a));
-    for flower in candidates {
-        if cx
-            .nav
+    candidates.into_iter().find(|&flower| {
+        cx.nav
             .create_path_to_pos(cx.mob, flower, 1)
             .is_some_and(|path| path.reached)
-        {
-            return Some(flower);
-        }
-    }
-    None
+    })
 }
 
 // =============================================================================================
@@ -1197,12 +1189,14 @@ impl GrowCropGoal {
 }
 
 /// The next age of a `#minecraft:bee_growables` block, `None` when it is fully grown.
+#[allow(
+    clippy::match_same_arms,
+    reason = "the tag's blocks by their vanilla families"
+)]
 fn grow_one(state: u16) -> Option<u16> {
     use crate::blocks::families::state;
     let name = state::name(state);
-    let Some(age) = state::get_int(state, "age") else {
-        return None;
-    };
+    let age = state::get_int(state, "age")?;
     let max = match name {
         "minecraft:beetroots" => 3,
         "minecraft:torchflower_crop" => 2,
@@ -1246,7 +1240,7 @@ impl WanderGoal {
     /// `start`: a random hover position towards the hive (when valid and far) or the view
     /// vector, navigated to at speed 1.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = self.find_pos(cx) else {
+        let Some(target) = Self::find_pos(cx) else {
             return;
         };
         #[allow(
@@ -1277,7 +1271,7 @@ impl WanderGoal {
 impl WanderGoal {
     /// `findPos`: towards the hive when it is valid and farther than the threshold, else the
     /// view vector; a hover position at 8 by 7 towards it, or an air position at 8, 4.
-    fn find_pos(&self, cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
+    fn find_pos(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
         let pos = cx.mob.base().pos;
         let hive = bee_state(cx).and_then(|data| data.hive_pos);
         let has_flower = bee_state(cx).is_some_and(|data| data.flower_pos.is_some());

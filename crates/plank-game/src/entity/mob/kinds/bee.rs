@@ -21,6 +21,7 @@ use super::super::sounds::MobSoundSet;
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
+use crate::entity::ai::Navigator as _;
 use crate::entity::data::{DataValue, SynchedData, index};
 
 pub mod goals;
@@ -71,6 +72,7 @@ pub const FLAG_HAS_NECTAR: i8 = 8;
 
 /// `Bee`'s fields: the saved state, the neutral anger and the runtime counters.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent vanilla flags")]
 pub struct BeeData {
     /// `hive_pos` (saved): the hive the bee knows.
     pub hive_pos: Option<BlockPos>,
@@ -341,9 +343,9 @@ pub const KEYS: &[&str] = &[
 /// (unset while not positive).
 pub fn sync_data(type_id: i32, bee: &BeeData, synched: &mut SynchedData) {
     if let Some(slot) = index(type_id, "DATA_FLAGS_ID") {
-        let flags = i8::from(bee.rolling) * FLAG_ROLL
-            | i8::from(bee.has_stung) * FLAG_HAS_STUNG
-            | i8::from(bee.has_nectar) * FLAG_HAS_NECTAR;
+        let flags = (i8::from(bee.rolling) * FLAG_ROLL)
+            | (i8::from(bee.has_stung) * FLAG_HAS_STUNG)
+            | (i8::from(bee.has_nectar) * FLAG_HAS_NECTAR);
         if flags == 0 {
             synched.reset(slot);
         } else {
@@ -504,6 +506,18 @@ pub fn register_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
         PollinateGoal, ValidateFlowerGoal, ValidateHiveGoal, WanderGoal,
     };
     let _ = type_id;
+    // The `Bee` constructor's flying navigation: no doors, no floating, and its maluses.
+    ai.navigation.set_can_open_doors(false);
+    ai.navigation.set_can_float(false);
+    for (path_type, malus) in [
+        (crate::entity::ai::path::types::PathType::Fire, -1.0),
+        (crate::entity::ai::path::types::PathType::Water, -1.0),
+        (crate::entity::ai::path::types::PathType::WaterBorder, 16.0),
+        (crate::entity::ai::path::types::PathType::Cocoa, -1.0),
+        (crate::entity::ai::path::types::PathType::Fence, -1.0),
+    ] {
+        ai.navigation.set_malus(path_type, malus);
+    }
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
     goals.add(

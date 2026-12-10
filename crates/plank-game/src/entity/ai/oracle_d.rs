@@ -347,6 +347,14 @@ pub fn hive_digest() -> &'static std::collections::BTreeMap<String, String> {
     ENTRIES.get_or_init(|| parse("hive", HIVE).unwrap_or_default())
 }
 
+/// The trace digest's entries by key: the raw `T`/`U` line hashes (the bee's `U` lines are
+/// hashed as they are, BE).
+pub fn trace_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("trace_d", TRACE).unwrap_or_default())
+}
+
 /// Parses a digest into its entries, keyed by the oracle line's key.
 ///
 /// Blank lines and comments are skipped. The hash is the last space-separated field, so a key
