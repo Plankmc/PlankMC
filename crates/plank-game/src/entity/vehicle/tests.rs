@@ -483,11 +483,11 @@ fn zombie_passenger() -> Compound {
 /// skipped.
 #[test]
 fn m11d_seam_vehicle_passengers_are_the_base_graph() {
-    let stored = stored("minecraft:oak_boat").with(
+    let stored_boat = stored("minecraft:oak_boat").with(
         "Passengers",
         Tag::List(vec![Tag::Compound(zombie_passenger())]),
     );
-    let Decoded::Record(record) = decode_entity(&stored) else {
+    let Decoded::Record(record) = decode_entity(&stored_boat) else {
         panic!("a record");
     };
     let mut boat = *record;
@@ -524,6 +524,20 @@ fn m11d_seam_vehicle_passengers_are_the_base_graph() {
 
     // A detached rider is not resurrected: the stored list is rebuilt, not appended to.
     boat.base.passenger_ids.clear();
+    let saved = root_save(&boat, &zombie);
+    assert!(saved.get("Passengers").is_none(), "{saved:?}");
+
+    // A player compound left in the opaque stored list is never written back.
+    let player = Compound::new()
+        .with("id", "minecraft:player")
+        .with("Pos", doubles([0.5, -60.0, 0.5]));
+    let with_player =
+        stored("minecraft:oak_boat").with("Passengers", Tag::List(vec![Tag::Compound(player)]));
+    let Decoded::Record(mut boat) = decode_entity(&with_player) else {
+        panic!("a record");
+    };
+    boat.base.id = 1;
+    assert_eq!(boat.base.passengers.len(), 1, "the player stays opaque");
     let saved = root_save(&boat, &zombie);
     assert!(saved.get("Passengers").is_none(), "{saved:?}");
 }
