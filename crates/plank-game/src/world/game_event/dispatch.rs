@@ -35,8 +35,8 @@ pub struct Delivery {
 }
 
 /// Hands one game event delivery to its owner in the level (M11c2): a block-entity listener
-/// goes to the live block entity record (SC); entity listeners are theirs (the warden's, WD
-/// later).
+/// goes to the live block entity record (SC); an entity listener lives in its owner's record
+/// (the warden's, WD).
 pub fn route_delivery(
     world: &mut dyn BlockWorld,
     delivery: Delivery,
@@ -48,7 +48,11 @@ pub fn route_delivery(
         super::listener::ListenerOwner::BlockEntity(pos) => {
             crate::block_entity::sculk::handle_game_event(world, pos, event, context, origin)
         }
-        super::listener::ListenerOwner::Entity(_) => false,
+        super::listener::ListenerOwner::Entity(_) => {
+            crate::entity::mob::kinds::warden::handle_game_event(
+                world, delivery, event, context, origin,
+            )
+        }
     }
 }
 
