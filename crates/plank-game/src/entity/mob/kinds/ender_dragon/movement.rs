@@ -200,7 +200,11 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
         if phases.current != before {
             phases.tick(&mut cx);
         }
-        if let Some(target) = phases.fly_target() {
+        if let Some(target) = phases.fly_target()
+            // Paper: `EnderDragon.aiStep` skips the whole movement block for the hover phase
+            // ("Don't move when hovering"); vanilla would drift it around its target.
+            && phases.current != super::phases::DragonPhase::Hovering
+        {
             steer(&mut cx, &phases, target);
         }
     }
