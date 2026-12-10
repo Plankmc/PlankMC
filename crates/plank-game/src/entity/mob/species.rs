@@ -207,7 +207,7 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
-            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData),
+            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData::default()),
             _ => Self::Generic,
         }
     }
@@ -278,6 +278,8 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11c2 DE.
+                | Self::EnderDragon(_)
         )
     }
 

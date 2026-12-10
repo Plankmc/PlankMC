@@ -181,7 +181,7 @@ fn before(fixture: &Fixture, idx: usize) -> (i64, u32) {
     (ticks, entities)
 }
 
-fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
+pub(crate) fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
     let Some(case) = fixture
         .cases
         .iter()
@@ -207,6 +207,17 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     let (x, y, z) = fixture::ints(&case[3]);
     let mob = place(&mut world, &case[2], (x, y, z), yaw, &options);
     oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
+    // M11c2 (`phase=<name>`): the ender dragon's phase, set after the mob is placed (its
+    // begin hooks draw nothing).
+    if let Some(phase) = options.get("phase")
+        && let Some(data) =
+            crate::entity::mob::kinds::ender_dragon::record::of_mut(&mut world, mob.id)
+    {
+        data.set_phase(
+            crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::by_name(phase)
+                .unwrap_or_default(),
+        );
+    }
     // M11c1 (`sseed=S`): the oracle redraws the brain's sensor delays from a random seeded
     // with S and reseeds every shuffling list's random with S (Plank's one `G`).
     if let Some(sseed) = options.get("sseed").map(|s| s.parse::<i64>().unwrap()) {

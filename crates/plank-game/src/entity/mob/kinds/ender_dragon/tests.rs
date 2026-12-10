@@ -1,0 +1,731 @@
+//! DE tests: the dragon's oracle trace (the holding pattern and the landing approach of the
+//! first 400 ticks), its parts, NBT and phase machine.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "test data"
+)]
+
+use super::*;
+use crate::entity::EntityRef;
+use crate::entity::ai::oracle_c2;
+use crate::entity::ai::path::fixture::{self, Bench};
+use crate::util::java_random::JavaRandom;
+use plank_types::{BlockPos, Vec3};
+
+/// The trace's case index of the ender dragon in `c2t_flat`.
+const DRAGON_CASE: usize = 3;
+/// The game time the dragon case starts at: the oracle's warm-up (11) plus the 480 ticks of
+/// the breeze, warden and wither cases before it.
+const DRAGON_START_TIME: i64 = 11 + 120 + 120 + 240;
+/// The entities created before the dragon in the fixture (the breeze, the warden and its
+/// dummy, the wither), which take ids in the oracle.
+const ENTITIES_BEFORE: u32 = 4;
+
+/// The world of the `c2t_flat` fixture with the oracle's flat ground under the exit portal:
+/// the trace world has the fixture only, so a block at the podium's column reproduces the
+/// heightmap (−60) the oracle's superflat level has there.
+fn dragon_world() -> (fixture::Fixture, crate::world::memory::MemoryWorld) {
+    let script = oracle_c2::script_of("c2t_");
+    let fixture = fixture::parse(&script)
+        .into_iter()
+        .find(|f| f.name == "c2t_flat")
+        .expect("the c2t_flat fixture");
+    let mut bench = Bench::new();
+    bench.build(&fixture);
+    let mut world = bench.world;
+    world.set_game_time(DRAGON_START_TIME);
+    for _ in 0..ENTITIES_BEFORE {
+        world.context_ref().entity_ids.next();
+    }
+    world.put(BlockPos::new(0, -61, 0), fixture::state("stone"));
+    (fixture, world)
+}
+
+/// The dragon's trace against the c2 oracle: every one of the 400 lines.
+#[test]
+fn m11c2_de_dragon_trace_matches_the_oracle() {
+    let (fixture, world) = dragon_world();
+    let lines = crate::entity::mob::trace::run_in(world, &fixture, DRAGON_CASE);
+    assert_eq!(lines.len(), 401, "the trace prints tick 0 and 400 steps");
+    let expected = oracle_c2::entries(oracle_c2::TRACE);
+    let diverged: Vec<(usize, String)> = lines
+        .into_iter()
+        .enumerate()
+        .filter(|(tick, line)| {
+            expected.get(&format!("c2t_flat:{DRAGON_CASE}:{tick}")) != Some(&fixture::sha16(line))
+        })
+        .collect();
+    assert!(
+        diverged.is_empty(),
+        "first divergence at tick {}:\n{}",
+        diverged.first().map_or(0, |(tick, _)| *tick),
+        diverged
+            .first()
+            .map_or_else(String::new, |(_, line)| line.clone())
+    );
+}
+
+/// The parts are created on the first tick, eight dense ids after the dragon's.
+#[test]
+fn m11c2_de_parts_are_dense_after_the_parent() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let parent = world.add_mob("minecraft:ender_dragon", Vec3::new(0.5, 64.0, 0.5));
+    assert!(parts::ensure(&mut world, parent));
+    // The level reserved the eight ids after the parent's.
+    let ids: Vec<i32> = {
+        let entity = world.context_ref().entities.get(parent).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        mob.mob.parts.as_ref().unwrap().ids().collect()
+    };
+    assert_eq!(ids, (parent + 1..=parent + 8).collect::<Vec<_>>());
+}
+
+/// The NBT round trip: the phase, the death timer and the sitting damage.
+#[test]
+fn m11c2_de_nbt_round_trip() {
+    let mut data = EnderDragonData::default();
+    assert_eq!(data.phase(), phases::DragonPhase::Hovering);
+    data.set_phase(phases::DragonPhase::Landing);
+    data.death_time = 42;
+    data.sitting_damage_received = 12.5;
+    let mut out = plank_nbt::Compound::new();
+    data.save(&mut out);
+    let mut loaded = EnderDragonData::default();
+    loaded.load(&out);
+    assert_eq!(loaded.phase(), phases::DragonPhase::Landing);
+    assert_eq!(loaded.death_time, 42);
+    assert_eq!(loaded.sitting_damage_received, 12.5);
+    assert_eq!(
+        KEYS,
+        &["DragonPhase", "DragonDeathTime", "sitting_damage_received"]
+    );
+}
+
+/// The phase names round trip through the trace option's spelling.
+#[test]
+fn m11c2_de_phase_ids_and_names() {
+    for id in 0..phases::PHASE_COUNT {
+        let id = i32::try_from(id).unwrap();
+        let phase = phases::DragonPhase::from_id(id);
+        assert_eq!(phase.id(), id);
+        assert_eq!(phases::DragonPhase::by_name(phase.name()), Some(phase));
+    }
+    assert_eq!(
+        phases::DragonPhase::from_id(99),
+        phases::DragonPhase::HoldingPattern
+    );
+}
+
+/// The boss bar: pink, progress, music and fog, no darken.
+#[test]
+fn m11c2_de_boss_bar_is_pink_with_music_and_fog() {
+    let event = boss::boss_bar(7);
+    assert_eq!(event.color(), crate::entity::boss_bar::BossBarColor::Pink);
+    assert_eq!(
+        event.overlay(),
+        crate::entity::boss_bar::BossBarOverlay::Progress
+    );
+    assert!(event.play_boss_music());
+    assert!(event.create_world_fog());
+    assert!(!event.darken_screen());
+    assert_eq!(boss::progress(100.0, 200.0), 0.5);
+    assert_eq!(boss::progress(100.0, 0.0), 0.0);
+}
+
+/// The flight graph builds the three rings at Y 73 in a flat world and finds the closest node
+/// from index 12.
+#[test]
+fn m11c2_de_flight_graph_and_closest_node() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), fixture::state("stone"));
+    let mut nodes = flight::DragonNodes::default();
+    nodes.build(&world);
+    assert!(nodes.nodes.iter().all(|node| node.y == 73));
+    assert_eq!(nodes.find_closest(76.5, 70.0, 76.5, 12), 13);
+    // The same point from the whole graph: the outer ring is farther than ring 2 or 3.
+    assert!((12..24).contains(&nodes.find_closest(76.5, 70.0, 76.5, 12)));
+    let path = nodes
+        .find_path(13, 12, None, 12)
+        .expect("a path between ring 2 nodes");
+    assert!(!path.nodes.is_empty());
+}
+
+/// The history ring: the first record fills every sample, then it rotates.
+#[test]
+fn m11c2_de_flight_history_ring() {
+    let mut history = flight::DragonFlightHistory::default();
+    assert_eq!(history.get(0), flight::HistorySample::default());
+    history.record(70.0, 10.0);
+    assert_eq!(history.get(0), flight::HistorySample { y: 70.0, yaw: 10.0 });
+    assert_eq!(
+        history.get(63),
+        flight::HistorySample { y: 70.0, yaw: 10.0 }
+    );
+    history.record(71.0, 20.0);
+    assert_eq!(history.get(0).y, 71.0);
+    assert_eq!(history.get(1).y, 70.0);
+}
+
+/// The phase turn speed: the default slows with the horizontal speed; the landing phase does
+/// not have the 0.7 factor.
+#[test]
+fn m11c2_de_turn_speeds() {
+    let mut states = phases::PhaseStates::default();
+    let still = Vec3::ZERO;
+    assert_eq!(states.turn_speed(still), 0.7);
+    states.set_phase(phases::DragonPhase::Landing);
+    assert_eq!(states.turn_speed(still), 1.0);
+}
+
+/// The holding phase flies a path and sets a target above a node.
+#[test]
+fn m11c2_de_holding_sets_a_target() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), fixture::state("stone"));
+    world.context().entity_random.set_seed(204);
+    let mut nodes = flight::DragonNodes::default();
+    nodes.build(&world);
+    let history = flight::DragonFlightHistory::default();
+    let mut body = body_at(Vec3::new(76.5, 70.0, 76.5));
+    let mut holding = phases::holding::HoldingPhase::default();
+    let mut cx = phases::PhaseCx {
+        world: &mut world,
+        id: 0,
+        body: &mut body,
+        history: &history,
+        nodes: &mut nodes,
+        fight: None,
+        fight_origin: (0, 0, 0),
+    };
+    let outcome = holding.tick(&mut cx);
+    assert_eq!(outcome, phases::PhaseOutcome::NONE);
+    let target = holding.target.expect("a target");
+    assert!(target.y >= 73.0 && target.y < 93.0);
+    let path = holding.path.as_ref().expect("a path");
+    assert!(!path.nodes.is_empty());
+}
+
+/// The constructor draws nothing from `E` (the parts take entity ids, not randoms).
+#[test]
+fn m11c2_de_constructor_draws_nothing() {
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut random = JavaRandom::new(1);
+    constructor_draws(&mut ai, &mut random);
+    assert_eq!(
+        random.next_int_unbounded(),
+        JavaRandom::new(1).next_int_unbounded()
+    );
+}
+
+// =============================================================================================
+// Helpers
+// =============================================================================================
+
+/// A dragon body at `pos`, everything else neutral.
+fn body_at(pos: Vec3) -> phases::DragonBody {
+    phases::DragonBody {
+        pos,
+        motion: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        health: 200.0,
+        max_health: 200.0,
+        tick_count: 0,
+        hurt_time: 0,
+        y_rot_a: 0.0,
+        head_pos: pos,
+    }
+}
+
+/// The stored mob `id`, mutably.
+fn mob_mut(world: &mut crate::world::memory::MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// The stored mob `id`.
+fn mob(world: &crate::world::memory::MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// A stored end crystal at `pos`.
+fn static_crystal(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:end_crystal").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(
+        id,
+        0x8000 + u128::from(id.unsigned_abs()),
+        type_id,
+        pos,
+        info.width,
+        info.height,
+    );
+    let entity = crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Static(crate::entity::static_entity::StaticEntity {
+            raw: plank_nbt::Compound::new(),
+        }),
+    };
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+/// A stored arrow at `pos`.
+fn arrow(world: &mut crate::world::memory::MemoryWorld, pos: Vec3) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:arrow").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let mut base = crate::entity::EntityBase::new(
+        id,
+        0x7000 + u128::from(id.unsigned_abs()),
+        type_id,
+        pos,
+        info.width,
+        info.height,
+    );
+    base.motion = Vec3::new(0.0, 0.0, 1.0);
+    let entity = crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Projectile(Box::new(
+            crate::entity::projectile::Projectile::for_type("minecraft:arrow").unwrap(),
+        )),
+    };
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+/// The dragon's phase states with a context over a fresh world.
+struct PhaseHarness {
+    world: crate::world::memory::MemoryWorld,
+    nodes: flight::DragonNodes,
+    history: flight::DragonFlightHistory,
+    body: phases::DragonBody,
+    states: phases::PhaseStates,
+}
+
+impl PhaseHarness {
+    fn new(pos: Vec3) -> Self {
+        let mut nodes = flight::DragonNodes::default();
+        let world = crate::world::memory::MemoryWorld::new();
+        nodes.build(&world);
+        Self {
+            world,
+            nodes,
+            history: flight::DragonFlightHistory::default(),
+            body: body_at(pos),
+            states: phases::PhaseStates::default(),
+        }
+    }
+
+    fn tick(&mut self) {
+        let mut cx = phases::PhaseCx {
+            world: &mut self.world,
+            id: 0,
+            body: &mut self.body,
+            history: &self.history,
+            nodes: &mut self.nodes,
+            fight: None,
+            fight_origin: (0, 0, 0),
+        };
+        self.states.tick(&mut cx);
+    }
+
+    fn set_phase(&mut self, phase: phases::DragonPhase) {
+        self.states.set_phase(phase);
+    }
+}
+
+// =============================================================================================
+// The record, attributes and codec
+// =============================================================================================
+
+/// The generated data gives the dragon its vanilla attributes: 200 health and camera
+/// distance 16 (the only two `createAttributes` adds).
+#[test]
+fn m11c2_de_attributes_are_vanilla() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let living = &mob(&world, id).living;
+    assert_eq!(living.attributes.value("minecraft:max_health"), 200.0);
+    assert_eq!(living.attributes.value("minecraft:camera_distance"), 16.0);
+}
+
+/// The mob codec writes the three dragon keys and reads them back.
+#[test]
+fn m11c2_de_mob_codec_round_trip() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    {
+        let dragon = mob_mut(&mut world, id);
+        let crate::entity::mob::species::Species::EnderDragon(data) = &mut dragon.species else {
+            panic!("not a dragon")
+        };
+        data.set_phase(phases::DragonPhase::Landing);
+        data.death_time = 7;
+        data.sitting_damage_received = 3.5;
+    }
+    let entity = world.context_ref().entities.get(id).unwrap().clone();
+    let out = crate::entity::nbt::encode(&entity).unwrap();
+    let mut e = JavaRandom::new(1);
+    let decoded = crate::entity::nbt::decode_with(&out, &mut e);
+    let crate::entity::nbt::Decoded::Record(decoded) = decoded else {
+        panic!("the dragon stayed opaque")
+    };
+    let crate::entity::EntityKind::Mob(loaded) = &decoded.kind else {
+        panic!("not a mob")
+    };
+    let crate::entity::mob::species::Species::EnderDragon(data) = &loaded.species else {
+        panic!("not a dragon")
+    };
+    assert_eq!(data.phase(), phases::DragonPhase::Landing);
+    assert_eq!(data.death_time, 7);
+    assert_eq!(data.sitting_damage_received, 3.5);
+}
+
+// =============================================================================================
+// Damage
+// =============================================================================================
+
+/// A dragon with its parts filed at the origin.
+fn world_with_dragon_parts() -> (crate::world::memory::MemoryWorld, i32, Vec<i32>) {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    assert!(parts::ensure(&mut world, id));
+    let list = {
+        let dragon = mob(&world, id);
+        dragon.mob.parts.clone().unwrap()
+    };
+    let ids: Vec<i32> = list.ids().collect();
+    world.context().entities.sync_parts(id, &list);
+    (world, id, ids)
+}
+
+/// A hit on the head is full, on a wing a quarter plus one, in the flying phases.
+#[test]
+fn m11c2_de_part_damage_routing() {
+    let (mut world, id, ids) = world_with_dragon_parts();
+    let before = mob(&world, id).living.health;
+    let mut source = crate::living::damage::DamageSource::of("minecraft:magic");
+    source.causing = Some(EntityRef::Player(0));
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, ids[0], &source, 8.0);
+    assert!(outcome.hurt);
+    assert_eq!(mob(&world, id).living.health, before - 8.0);
+    // The wing (index 6): 8 / 4 + min(8, 1) = 3.
+    let before = mob(&world, id).living.health;
+    {
+        let dragon = mob_mut(&mut world, id);
+        dragon.living.damage_cooldown = 0;
+        dragon.living.invulnerable_time = 0;
+    }
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, ids[6], &source, 8.0);
+    assert!(outcome.hurt, "{outcome:?}");
+    assert_eq!(mob(&world, id).living.health, before - 3.0);
+}
+
+/// A sitting dragon refuses arrows and wind charges, igniting them for a second.
+#[test]
+fn m11c2_de_sitting_refuses_arrows() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::SittingScanning);
+    let arrow_id = arrow(&mut world, Vec3::new(2.0, 64.0, 0.5));
+    let mut source = crate::living::damage::DamageSource::of("minecraft:arrow");
+    source.direct = Some(EntityRef::Stored(arrow_id));
+    let before = mob(&world, id).living.health;
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 10.0);
+    assert!(!outcome.hurt);
+    assert_eq!(mob(&world, id).living.health, before);
+    let arrow_fire = world
+        .context_ref()
+        .entities
+        .get(arrow_id)
+        .unwrap()
+        .base
+        .remaining_fire_ticks;
+    assert_eq!(arrow_fire, 20);
+}
+
+/// A sitting dragon takes off after more than a quarter of its health from a player.
+#[test]
+fn m11c2_de_sitting_damage_forces_takeoff() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::SittingScanning);
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(0));
+    for _ in 0..2 {
+        let dragon = mob_mut(&mut world, id);
+        dragon.living.damage_cooldown = 0;
+        dragon.living.invulnerable_time = 0;
+        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 30.0);
+    }
+    let crate::entity::mob::species::Species::EnderDragon(data) = &mob(&world, id).species else {
+        panic!("not a dragon")
+    };
+    assert_eq!(data.phase(), phases::DragonPhase::Takeoff);
+    assert_eq!(data.sitting_damage_received, 0.0);
+}
+
+// =============================================================================================
+// Crystals
+// =============================================================================================
+
+/// The linked crystal heals one health every ten ticks while the dragon is under its max.
+#[test]
+fn m11c2_de_crystal_heals_every_ten_ticks() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    mob_mut(&mut world, id).living.health = 100.0;
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    for _ in 0..10 {
+        world.step(1);
+    }
+    assert_eq!(mob(&world, id).living.health, 101.0);
+    for _ in 0..10 {
+        world.step(1);
+    }
+    assert_eq!(mob(&world, id).living.health, 102.0);
+}
+
+/// The crystal search runs every tenth tick and links the nearest crystal in 32 blocks.
+#[test]
+fn m11c2_de_crystal_search_links_the_nearest() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let near = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    let _far = static_crystal(&mut world, Vec3::new(20.5, 64.0, 0.5));
+    // A seed whose nextInt(10) is 0 after the tick's ambient roll (nextInt(1000)): the search
+    // runs on the first tick.
+    let seed = (0_i64..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            random.next_int(1000);
+            random.next_int(10) == 0
+        })
+        .unwrap();
+    world.context().entity_random.set_seed(seed);
+    world.step(1);
+    assert_eq!(record::of(&world, id).unwrap().nearest_crystal, Some(near));
+}
+
+// =============================================================================================
+// Phases
+// =============================================================================================
+
+/// The flaming phase ends after 200 ticks: scanning again until four breaths, then takeoff.
+#[test]
+fn m11c2_de_flaming_timers() {
+    let mut h = PhaseHarness::new(Vec3::ZERO);
+    h.set_phase(phases::DragonPhase::SittingFlaming);
+    for _ in 0..199 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingFlaming);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    // Four breaths done: the next 200-tick flame ends in a takeoff.
+    h.states.flaming.flame_count = 4;
+    h.set_phase(phases::DragonPhase::SittingFlaming);
+    for _ in 0..200 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::Takeoff);
+}
+
+/// The scanning phase leaves for takeoff after 100 ticks with no player.
+#[test]
+fn m11c2_de_scanning_leaves_after_100_ticks() {
+    let mut h = PhaseHarness::new(Vec3::ZERO);
+    h.set_phase(phases::DragonPhase::SittingScanning);
+    for _ in 0..99 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::Takeoff);
+}
+
+/// The attacking phase roars for 40 ticks then breathes fire.
+#[test]
+fn m11c2_de_attacking_roars_40_ticks() {
+    let mut h = PhaseHarness::new(Vec3::ZERO);
+    h.set_phase(phases::DragonPhase::SittingAttacking);
+    for _ in 0..40 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingAttacking);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::SittingFlaming);
+}
+
+/// The landing approach ends on the landing phase, and the landing on the scanning one when
+/// the dragon is at the podium.
+#[test]
+fn m11c2_de_approach_landing_scanning() {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, -64.0, 0.5));
+    h.set_phase(phases::DragonPhase::LandingApproach);
+    for _ in 0..20 {
+        h.tick();
+        if h.states.current == phases::DragonPhase::Landing {
+            break;
+        }
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::Landing);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    assert_eq!(h.states.flaming.flame_count, 0, "the landing reset it");
+}
+
+/// The takeoff phase checks the podium distance after its first tick.
+#[test]
+fn m11c2_de_takeoff_returns_to_holding() {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, -64.0, 0.5));
+    h.set_phase(phases::DragonPhase::Takeoff);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::Takeoff);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::Takeoff);
+    // Far from the podium it goes back to the holding pattern.
+    h.body.pos = Vec3::new(200.5, -64.0, 0.5);
+    h.tick();
+    assert_eq!(h.states.current, phases::DragonPhase::HoldingPattern);
+}
+
+/// The dying phase sets one health only at middle distances (100 to 22500 squared): at the
+/// podium or beyond 150 blocks it drops to zero.
+#[test]
+fn m11c2_de_dying_sets_health() {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, -64.0, 0.5));
+    h.set_phase(phases::DragonPhase::Dying);
+    h.tick();
+    assert_eq!(h.body.health, 0.0);
+    h.body.pos = Vec3::new(50.5, -64.0, 0.5);
+    h.tick();
+    assert_eq!(h.body.health, 1.0);
+    h.body.pos = Vec3::new(200.5, -64.0, 0.5);
+    h.tick();
+    assert_eq!(h.body.health, 0.0);
+}
+
+// =============================================================================================
+// Death
+// =============================================================================================
+
+/// The death animation runs 200 ticks, climbing, then removes the dragon and pays the
+/// experience (500 for a dragon without a fight).
+#[test]
+fn m11c2_de_death_animation_removes_and_pays() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    mob_mut(&mut world, id).living.health = 0.0;
+    let start_y = world.context_ref().entities.get(id).unwrap().base.pos.y;
+    for _ in 0..199 {
+        world.step(1);
+    }
+    assert!(world.context_ref().entities.get(id).is_some());
+    let mid_y = world.context_ref().entities.get(id).unwrap().base.pos.y;
+    assert!(mid_y > start_y, "the dragon climbs while dying");
+    world.step(1);
+    assert!(world.context_ref().entities.get(id).is_none());
+    let orbs: i32 = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value * orb.count),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(orbs, 500);
+}
+
+/// The dragon never despawns.
+#[test]
+fn m11c2_de_never_despawns() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let species = &mob(&world, id).species;
+    assert_eq!(remove_when_far_away(species, false), Some(false));
+    assert_eq!(remove_when_far_away(species, true), Some(false));
+}
+
+/// The killing blow keeps the flying dragon at one health in the dying phase; a sitting
+/// dragon dies normally.
+#[test]
+fn m11c2_de_killing_blow_keeps_one_health() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    mob_mut(&mut world, id).living.health = 0.0;
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::HoldingPattern);
+    {
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(handle_killing_blow(&mut cx));
+    }
+    assert_eq!(mob(&world, id).living.health, 1.0);
+    let crate::entity::mob::species::Species::EnderDragon(data) = &mob(&world, id).species else {
+        panic!("not a dragon")
+    };
+    assert_eq!(data.phase(), phases::DragonPhase::Dying);
+    // A sitting dragon dies normally.
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::SittingScanning);
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(!handle_killing_blow(&mut cx));
+}
+
+/// The charging phase counts its recovery ticks and returns to the holding pattern.
+#[test]
+fn m11c2_de_charging_recovers() {
+    let mut h = PhaseHarness::new(Vec3::ZERO);
+    h.set_phase(phases::DragonPhase::ChargingPlayer);
+    h.states.charging.set_target(Vec3::new(100.0, 0.0, 0.0));
+    h.body.pos = Vec3::new(100.0, 0.0, 0.0);
+    let mut transitioned = None;
+    for i in 0..12 {
+        h.tick();
+        if h.states.current == phases::DragonPhase::HoldingPattern {
+            transitioned = Some(i);
+            break;
+        }
+    }
+    // The recovery counts one tick per tick, and the out-of-range distance adds another.
+    assert_eq!(transitioned, Some(6));
+}
+
+/// The hover phase targets its own position.
+#[test]
+fn m11c2_de_hover_holds_its_position() {
+    let mut h = PhaseHarness::new(Vec3::new(3.5, 70.0, 4.5));
+    h.set_phase(phases::DragonPhase::Hovering);
+    h.tick();
+    assert_eq!(h.states.hover.target, Some(Vec3::new(3.5, 70.0, 4.5)));
+    assert!(h.states.is_sitting());
+}

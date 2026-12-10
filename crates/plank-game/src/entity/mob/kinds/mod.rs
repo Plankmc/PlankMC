@@ -348,6 +348,10 @@ pub fn damage_after_magic(ctx: &dyn LivingCtx, source: &DamageSource, damage: f3
 /// The species part of `aiStep`: the chicken's flapping and egg, the zombie and skeleton
 /// conversion trackers.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
+    if matches!(cx.mob().species, Species::EnderDragon(_)) {
+        ender_dragon::ai_step(cx);
+        return;
+    }
     match Which::of(&cx.mob().species) {
         Which::Zombie => zombie::ai_step(cx),
         Which::Husk => husk::ai_step(cx),
@@ -378,6 +382,10 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
 /// The species part of `actuallyHurt` after a hurt: `Animal`'s love reset, then the
 /// armadillo's roll-up. Both come before a killing hurt's death sequence.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
+    if matches!(cx.mob().species, Species::EnderDragon(_)) {
+        ender_dragon::on_hurt(cx, source, outcome);
+        return;
+    }
     let which = Which::of(&cx.mob().species);
     if which.is_animal() {
         breeding::on_hurt(cx, source, outcome);
@@ -458,6 +466,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
 /// The mob's sound events (variants, babies, the scared armadillo).
 pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
+    if matches!(mob.species, Species::EnderDragon(_)) {
+        return ender_dragon::sounds(mob, type_id);
+    }
     match Which::of(&mob.species) {
         Which::Zombie => zombie::sounds(mob, type_id),
         Which::Husk => husk::sounds(mob, type_id),
@@ -633,6 +644,10 @@ pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, i
 /// `updateNoActionTime` (a monster whose light-dependent value is above 0.5 idles two more
 /// ticks; the witch, a raider, always adds 2 in its own step).
 pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
+    if matches!(cx.mob().species, Species::EnderDragon(_)) {
+        ender_dragon::pre_ai_step(cx);
+        return;
+    }
     let which = Which::of(&cx.mob().species);
     match which {
         Which::Enderman => enderman::before_ai_step(cx),
@@ -709,6 +724,9 @@ pub fn before_hurt(
         crate::entity::EntityKind::Mob(mob) if matches!(mob.species, Species::Enderman(_)) => {
             enderman::before_hurt(world, id, source, amount)
         }
+        crate::entity::EntityKind::Mob(mob) if matches!(mob.species, Species::EnderDragon(_)) => {
+            ender_dragon::before_hurt(world, id, source, amount)
+        }
         crate::entity::EntityKind::Mob(mob) => match Which::of(&mob.species) {
             Which::C1(kind) => c1!(kind, before_hurt(world, id, source, amount)),
             _ => None,
@@ -783,6 +801,9 @@ pub fn is_max_group_size_reached(species: &Species, group_size: i32) -> bool {
 
 /// Whether the species overrides `travel` ([`travel`]).
 pub fn overrides_travel(mob: &Mob) -> bool {
+    if matches!(mob.species, Species::EnderDragon(_)) {
+        return ender_dragon::overrides_travel(mob);
+    }
     match Which::of(&mob.species) {
         Which::Squid | Which::GlowSquid => true,
         Which::C1(kind) => c1!(kind, overrides_travel(mob)),
@@ -796,6 +817,13 @@ pub fn travel(
     world: &mut dyn crate::world::BlockWorld,
     id: i32,
 ) -> Option<crate::entity::physics::movement::Landing> {
+    let is_dragon = matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(crate::entity::EntityKind::Mob(mob)) if matches!(mob.species, Species::EnderDragon(_))
+    );
+    if is_dragon {
+        return ender_dragon::travel(world, id);
+    }
     let which = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),
         _ => return None,
@@ -831,6 +859,7 @@ pub(crate) fn finalize(
 /// The synched values an M11c1 kind's record decides.
 pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
     match species {
+        Species::EnderDragon(inner) => ender_dragon::sync_data(type_id, inner, data),
         Species::Drowned(inner) => drowned::sync_data(type_id, inner, data),
         Species::ZombieVillager(inner) => zombie_villager::sync_data(type_id, inner, data),
         Species::ZombifiedPiglin(inner) => zombified_piglin::sync_data(type_id, inner, data),
@@ -869,6 +898,9 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
 /// The NBT keys an M11c1 kind's codec owns (none for the other species: theirs are in
 /// [`super::species::SPECIES_KEYS`]).
 pub fn species_keys(species: &Species) -> &'static [&'static str] {
+    if matches!(species, Species::EnderDragon(_)) {
+        return ender_dragon::KEYS;
+    }
     match Which::of(species) {
         Which::C1(kind) => match kind {
             C1::Drowned => drowned::KEYS,
@@ -970,6 +1002,9 @@ pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
 
 /// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule.
 pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
+    if matches!(species, Species::EnderDragon(_)) {
+        return ender_dragon::remove_when_far_away(species, named);
+    }
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
         _ => None,
@@ -990,4 +1025,26 @@ pub fn check_spawn_rules(
         Which::C1(kind) => c1!(kind, check_spawn_rules(world, type_id, reason, pos, l)),
         _ => false,
     }
+}
+
+/// The species' own death tick (`EnderDragon.tickDeath`): `Some` when it took over, with
+/// whether the mob was removed.
+pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
+    let is_dragon = matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(crate::entity::EntityKind::Mob(mob)) if matches!(mob.species, Species::EnderDragon(_))
+    );
+    if is_dragon {
+        return ender_dragon::tick_death(world, id);
+    }
+    None
+}
+
+/// The species' `handleKillingBlow` (`EnderDragon` keeps one health and starts dying): whether
+/// it took over the death.
+pub fn handle_killing_blow(cx: &mut MobCtx<'_>) -> bool {
+    if matches!(cx.mob().species, Species::EnderDragon(_)) {
+        return ender_dragon::handle_killing_blow(cx);
+    }
+    false
 }

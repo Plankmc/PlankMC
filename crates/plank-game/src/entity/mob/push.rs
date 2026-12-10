@@ -51,6 +51,11 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     if matches!(mob.species, super::species::Species::Bat(_)) {
         return None;
     }
+    // The ender dragon's `aiStep` never calls `LivingEntity.pushEntities` (its own wing and
+    // head knockbacks are separate), so it neither pushes nor is pushed here.
+    if matches!(mob.species, super::species::Species::EnderDragon(_)) {
+        return None;
+    }
     let alive = entity.base.is_alive() && mob.living.health > 0.0;
     // A spider's own climbing flag replaces the block test (M11b CS).
     let climbing = || {
