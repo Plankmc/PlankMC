@@ -40,7 +40,15 @@
 //!   value `*` tracks every value the key took. A tracked value a run never saw counts as 0.
 //! * `census.<what>`: the final count of every untagged entity group (`census.minecraft:cow`
 //!   are newborn cows, `census.item minecraft:egg` the eggs in units, `census.item
-//!   minecraft:rotten_flesh` the drops); a census key one side lacks counts as 0.
+//!   minecraft:rotten_flesh` the drops), and `census.<what>.max`: its highest count over the
+//!   snapshots (a warden a shrieker summoned that later dug away); a census key one side
+//!   lacks counts as 0.
+//! * with a `boss`: `L.alive_time` (game seconds of the last snapshot the group still had a
+//!   survivor: how long a boss lived) and `L.destroyed` (the group's count minus its
+//!   survivors at the end: crystals destroyed, a boss killed).
+//! * `blocks.<name>.count`: with `blocks name prefix x1 y1 z1 x2 y2 z2`, how many blocks of
+//!   the box hold a state whose block id starts with `prefix` at the end (the sculk family
+//!   grown by a catalyst).
 //! * `player.<name>.hurt_events` and `.damage`: the `set_health` packets that lowered the
 //!   player's health, and the points lost; `player.dead`: players dead at the end.
 //! * `watch.<name>.broken` (1 or 0): the block's id differs from the one the builds placed
@@ -94,6 +102,8 @@
 //! | `heat` | `label x z width depth cell` | a heat map of a group |
 //! | `mark` | seconds | extra `survivors@T` metric |
 //! | `track` | `label key value` | see above |
+//! | `boss` | `label` | adds `L.alive_time` and `L.destroyed` |
+//! | `blocks` | `name prefix x1 y1 z1 x2 y2 z2` | counts the block states of a box whose id starts with `prefix` |
 //! | `watch` | `name x y z` | a built block that may be broken |
 //! | `bolts` | `x y z` | the lightning rod block: counts the bolts the first stand sees |
 //! | `per_run` | `label.travel` ... | pooled distributions judged by their per-run mean only |
@@ -118,7 +128,9 @@ use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{AddEntity, SetHealth};
 use plank_testkit::living_cases::{LivingCrew, LivingPlayer};
-use plank_testkit::tick_cases::{Kind, TickServer, saved_block_state, saved_entities};
+use plank_testkit::tick_cases::{
+    Kind, TickServer, block_state_histogram, saved_block_state, saved_entities,
+};
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::diff::{
@@ -283,6 +295,20 @@ pub struct Watch {
     pub pos: [i32; 3],
 }
 
+/// A box of blocks counted at the end (`blocks` line): the metric is the number of its
+/// states whose block id starts with the prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockCount {
+    /// Shown in the metric (`blocks.<name>.count`).
+    pub name: String,
+    /// Block id prefix counted (without `minecraft:`): `sculk` counts the whole family.
+    pub prefix: String,
+    /// Least corner.
+    pub min: [i32; 3],
+    /// Greatest corner.
+    pub max: [i32; 3],
+}
+
 /// The tolerances of a scenario (the floors added to three pooled standard deviations).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tolerances {
@@ -347,6 +373,10 @@ pub struct MobScenario {
     pub marks: Vec<u32>,
     /// Tracked string keys.
     pub tracks: Vec<Track>,
+    /// Groups measured as bosses (`alive_time`, `destroyed`).
+    pub bosses: Vec<String>,
+    /// Block boxes counted at the end.
+    pub blocks: Vec<BlockCount>,
     /// Watched blocks.
     pub watches: Vec<Watch>,
     /// The lightning rod block whose strikes are counted (`bolts`), if any.
@@ -434,6 +464,8 @@ impl MobScenario {
             heats: Vec::new(),
             marks: Vec::new(),
             tracks: Vec::new(),
+            bosses: Vec::new(),
+            blocks: Vec::new(),
             watches: Vec::new(),
             bolts: None,
             per_run: Vec::new(),
@@ -586,6 +618,26 @@ impl MobScenario {
                         value: words[2].to_owned(),
                     });
                 }
+                "boss" => {
+                    ensure!(words.len() == 1, "line {line}: `boss` takes a group label");
+                    scenario.bosses.push(label(words.first(), line)?);
+                }
+                "blocks" => {
+                    ensure!(
+                        words.len() == 8,
+                        "line {line}: `blocks` takes name prefix x1 y1 z1 x2 y2 z2"
+                    );
+                    let name = label(words.first(), line)?;
+                    let prefix = words[1].trim_start_matches("minecraft:");
+                    ensure!(!prefix.is_empty(), "line {line}: empty block prefix");
+                    let v = ints::<6>(&words[2..], key, line)?;
+                    scenario.blocks.push(BlockCount {
+                        name,
+                        prefix: prefix.to_owned(),
+                        min: [v[0].min(v[3]), v[1].min(v[4]), v[2].min(v[5])],
+                        max: [v[0].max(v[3]), v[1].max(v[4]), v[2].max(v[5])],
+                    });
+                }
                 "watch" => {
                     ensure!(words.len() == 4, "line {line}: `watch` takes name x y z");
                     scenario.watches.push(Watch {
@@ -705,6 +757,7 @@ impl MobScenario {
             ),
             ("heat", scenario.heats.iter().map(|h| &h.label).collect()),
             ("track", scenario.tracks.iter().map(|t| &t.label).collect()),
+            ("boss", scenario.bosses.iter().collect()),
         ] {
             for l in labels {
                 ensure!(
@@ -772,6 +825,10 @@ impl MobScenario {
         for h in &self.heats {
             points.push((h.x, h.z));
             points.push((h.x + h.width, h.z + h.depth));
+        }
+        for b in &self.blocks {
+            points.push((b.min[0], b.min[2]));
+            points.push((b.max[0], b.max[2]));
         }
         for (x, z) in points {
             ensure!(
@@ -868,6 +925,8 @@ pub struct RunData {
     pub players: Vec<(String, u32, f64, bool)>,
     /// Per `watch`: `(name, broken)`.
     pub watches: Vec<(String, bool)>,
+    /// Per `blocks` line: its name and the final block state histogram of its box.
+    pub blocks: Vec<(String, BTreeMap<String, u32>)>,
     /// Where the first stand's client saw lightning bolts appear (`bolts`).
     pub bolts: Vec<[f64; 3]>,
     /// Replies that were refused (builds, summons, settings).
@@ -983,6 +1042,10 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
         std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
     }
     if !selection.is_full(runs) {
+        // The shard's log is all a sharded run leaves on the machine: keep its failures there.
+        for error in &report.errors {
+            println!("[mobs] error: {error}");
+        }
         println!(
             "[mobs] partial run: shard files written; combine them with `worldlab mobs merge`"
         );
@@ -1315,6 +1378,27 @@ async fn drive(
                 .push((watch.name.clone(), block_id(&state) != built));
         }
     }
+    if !scenario.blocks.is_empty() {
+        // Every chunk of every box, not just the corners' (a box spans several).
+        let mut box_chunks: BTreeSet<ChunkPos> = BTreeSet::new();
+        for b in &scenario.blocks {
+            for cx in (b.min[0] >> 4)..=(b.max[0] >> 4) {
+                for cz in (b.min[2] >> 4)..=(b.max[2] >> 4) {
+                    box_chunks.insert(ChunkPos::new(cx, cz));
+                }
+            }
+        }
+        let box_chunks: Vec<ChunkPos> = box_chunks.into_iter().collect();
+        let records = server.chunk_records(&box_chunks)?;
+        for b in &scenario.blocks {
+            let histogram = block_state_histogram(
+                &records,
+                BlockPos::new(b.min[0], b.min[1], b.min[2]),
+                BlockPos::new(b.max[0], b.max[1], b.max[2]),
+            );
+            data.blocks.push((b.name.clone(), histogram));
+        }
+    }
     Ok(data)
 }
 
@@ -1498,9 +1582,48 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
                 m.scalars.insert(format!("{name}.end"), count_in(last));
             }
         }
+        if scenario.bosses.iter().any(|boss| boss == l) {
+            // The last snapshot with a survivor is how long the boss lived; the group's count
+            // minus its survivors at the end is what was destroyed (crystals, a boss).
+            let alive_time = data
+                .snapshots
+                .iter()
+                .rev()
+                .find(|s| s.mobs.iter().any(|x| x.group == g))
+                .map_or(0.0, |s| s.t);
+            m.scalars.insert(format!("{l}.alive_time"), alive_time);
+            m.scalars.insert(
+                format!("{l}.destroyed"),
+                f64::from(group.count) - alive(last),
+            );
+        }
     }
-    for (key, value) in &last.census {
-        m.scalars.insert(format!("census.{key}"), *value);
+    let census_keys: BTreeSet<&String> = data
+        .snapshots
+        .iter()
+        .flat_map(|s| s.census.keys())
+        .collect();
+    for key in census_keys {
+        let end = last.census.get(key).copied().unwrap_or(0.0);
+        let max = data
+            .snapshots
+            .iter()
+            .map(|s| s.census.get(key).copied().unwrap_or(0.0))
+            .fold(0.0, f64::max);
+        m.scalars.insert(format!("census.{key}"), end);
+        m.scalars.insert(format!("census.{key}.max"), max);
+    }
+    for b in &scenario.blocks {
+        let Some((_, histogram)) = data.blocks.iter().find(|(name, _)| *name == b.name) else {
+            continue;
+        };
+        let count: u32 = histogram
+            .iter()
+            .filter(|(state, _)| block_id(state).starts_with(b.prefix.as_str()))
+            .map(|(_, n)| *n)
+            .sum();
+        m.scalars
+            .insert(format!("blocks.{}.count", b.name), f64::from(count));
     }
     let mut dead = 0.0;
     for (name, events, damage, is_dead) in &data.players {
@@ -1595,6 +1718,7 @@ fn floor_of(name: &str, t: &Tolerances) -> f64 {
     } else if name.ends_with(".mean_interval")
         || name.ends_with(".first_event")
         || name.ends_with(".mean_time_to_target")
+        || name.ends_with(".alive_time")
     {
         t.time_floor
     } else if name.ends_with(".mean_dist") || name.ends_with(".mean_displacement") {
@@ -2022,6 +2146,8 @@ target zombies 24 -60 24 2
 heat cows 14 14 20 20 4
 mark 30
 track cows InLove x
+boss zombies
+blocks field sculk 14 -61 14 20 -55 20
 watch gate 14 -60 14
 at 30 time set 1000
 trigger effect give @a minecraft:speed 100 1
@@ -2038,6 +2164,16 @@ ks_floor 0.2
         assert_eq!(s.mobs[0].nbt, "InLove:600");
         assert_eq!(s.heats[0].cols() * s.heats[0].rows(), 25);
         assert_eq!(s.timed, [(30, "time set 1000".to_owned())]);
+        assert_eq!(s.bosses, ["zombies"]);
+        assert_eq!(
+            s.blocks,
+            vec![BlockCount {
+                name: "field".to_owned(),
+                prefix: "sculk".to_owned(),
+                min: [14, -61, 14],
+                max: [20, -55, 20]
+            }]
+        );
         assert!((s.tolerances.ks_floor - 0.2).abs() < 1e-9);
         assert!((s.tolerances.heat_tv - 0.30).abs() < 1e-9);
         s.check(6).unwrap();
@@ -2094,7 +2230,10 @@ ks_floor 0.2
                 found += 1;
             }
         }
-        assert_eq!(found, 5, "pasture, siege, maze, herd and storm");
+        assert_eq!(
+            found, 8,
+            "pasture, siege, maze, herd, storm, dragon_fight, deep_dark and wither_build"
+        );
     }
 
     #[test]
@@ -2142,6 +2281,17 @@ ks_floor 0.2
             ],
             players: vec![("Mob1".to_owned(), 2, 4.0, false)],
             watches: vec![("gate".to_owned(), true)],
+            blocks: vec![(
+                "field".to_owned(),
+                BTreeMap::from([
+                    ("minecraft:sculk".to_owned(), 3),
+                    (
+                        "minecraft:sculk_sensor[sculk_sensor_phase=active]".to_owned(),
+                        1,
+                    ),
+                    ("minecraft:stone".to_owned(), 5),
+                ]),
+            )],
             bolts: Vec::new(),
             failures: Vec::new(),
         };
@@ -2149,6 +2299,14 @@ ks_floor 0.2
         assert_eq!(m.scalars["cows.survivors"], 1.0);
         assert_eq!(m.scalars["zombies.survivors"], 1.0);
         assert_eq!(m.scalars["zombies.survivors@30"], 2.0);
+        // The boss metrics: two summoned, one left; alive through the last snapshot.
+        assert_eq!(m.scalars["zombies.destroyed"], 1.0);
+        assert_eq!(m.scalars["zombies.alive_time"], 60.0);
+        // The census keeps its end value and gains the maximum over the snapshots.
+        assert_eq!(m.scalars["census.item minecraft:egg"], 2.0);
+        assert_eq!(m.scalars["census.item minecraft:egg.max"], 2.0);
+        // The block box counts every state of the prefix, properties ignored.
+        assert_eq!(m.scalars["blocks.field.count"], 4.0);
         assert!((m.scalars["cows.mean_displacement"] - 4.0_f64.hypot(4.0)).abs() < 1e-9);
         assert!((m.scalars["cows.mean_travel"] - 8.0).abs() < 1e-9);
         assert_eq!(m.scalars["zombies.arrived"], 0.5);
