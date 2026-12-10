@@ -265,6 +265,57 @@ fn port_hurt_with_projectile_knockback() {
 }
 
 #[test]
+fn port_vehicle_link_reads_back_at_once_without_packets() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let alex = state.players[&1].entity_id();
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        // Something an earlier entity queued: the link write must not drain it.
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::MotionSync { id: alex });
+        assert_eq!(players.vehicle(alex), None, "defaults to None");
+        players.set_vehicle(alex, Some(42));
+        assert_eq!(
+            players.vehicle(alex),
+            Some(42),
+            "immediate read-after-write"
+        );
+        players.set_vehicle(alex, None);
+        assert_eq!(players.vehicle(alex), None);
+        players.set_vehicle(alex, Some(43));
+        players.set_vehicle(alex + 100, Some(1));
+        assert_eq!(
+            players.vehicle(alex + 100),
+            None,
+            "unknown players are ignored"
+        );
+        assert_eq!(
+            world.context_ref().events.entities.events().len(),
+            1,
+            "the outbox is untouched"
+        );
+    }
+    assert!(packets(&recorder).is_empty(), "no packet side effects");
+    assert_eq!(
+        state.players[&1].vehicle(),
+        Some(43),
+        "stored on the player, not the port"
+    );
+    {
+        let (_world, players) = state.entity_phase_parts();
+        assert_eq!(
+            players.vehicle(alex),
+            Some(43),
+            "a later port reads it back"
+        );
+    }
+}
+
+#[test]
 fn port_death_runs_in_the_drain() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();

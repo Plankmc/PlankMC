@@ -137,6 +137,23 @@ impl PlayerPort for GamePlayers<'_> {
         })
     }
 
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(|p| p.vehicle())
+    }
+
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_vehicle(vehicle);
+        }
+    }
+
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
         let p = self
             .players
