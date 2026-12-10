@@ -416,8 +416,8 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF: the wolf is an Animal.
-                | Self::D1(D1::Wolf)
+                // M11d WF/FO: the wolf and the fox are Animals.
+                | Self::D1(D1::Wolf | D1::Fox)
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }

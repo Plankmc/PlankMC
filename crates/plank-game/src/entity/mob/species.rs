@@ -373,6 +373,8 @@ impl Species {
                 // M11d CT.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FO.
+                | Self::Fox(_)
         )
     }
 
@@ -422,6 +424,8 @@ impl Species {
                 // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FO: the fox is an `Animal`.
+                | Self::Fox(_)
         )
     }
 

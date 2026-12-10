@@ -180,6 +180,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Strider(_) => (0.45, 0.85, 0.4375),
         // M11d CT: `Cat.BABY_DIMENSIONS` and `Ocelot.BABY_DIMENSIONS`.
         Species::Cat(_) | Species::Ocelot(_) => (0.3, 0.35, 0.343_75),
+        // M11d FO: `Fox.BABY_DIMENSIONS` (the type's box scaled 0.6, eye 0.34375).
+        Species::Fox(_) => (width * 0.6, height * 0.6, 0.343_75),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }
