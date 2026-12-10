@@ -371,7 +371,10 @@ impl PathNavigation {
                 EvalKind::Walk => Evaluator::Walk(WalkNodeEvaluator::new(false)),
                 EvalKind::Swim => Evaluator::Swim(SwimNodeEvaluator::new(self.allow_breaching)),
                 EvalKind::Fly => Evaluator::Fly(FlyNodeEvaluator::new()),
-                EvalKind::Amphibious => Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
+                // The frog's own evaluator prefers shallow swimming.
+                EvalKind::Amphibious => {
+                    Evaluator::Amphibious(AmphibiousNodeEvaluator::new(name == "minecraft:frog"))
+                }
             };
             *self.evaluator.flags_mut() = EvalFlags {
                 can_pass_doors: profile.can_pass_doors,
