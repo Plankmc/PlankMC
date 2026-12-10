@@ -209,6 +209,21 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return 0.0;
+        };
+        let (yaw, correction) =
+            plank_game::entity::vehicle::boat::turn_rider_yaw(p.yaw(), delta_rotation, body_yaw);
+        let pitch = p.pitch();
+        p.snap_rotation(yaw, pitch);
+        correction
+    }
+
     fn sleeping(&self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
         self.players
             .values()

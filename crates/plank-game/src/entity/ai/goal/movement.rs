@@ -521,6 +521,12 @@ pub enum AvoidPredicate {
     None,
     /// The spider's: an armadillo that is not scared.
     NotScaredArmadillo,
+    /// The fox's player test (M11d FO): not while defending and not a trusted player.
+    FoxPlayer,
+    /// The fox's wolf test (M11d FO): a wolf that is not tamed, and not while defending.
+    FoxWolf,
+    /// The fox's polar bear test (M11d FO): not while defending.
+    FoxPolarBear,
 }
 
 impl AvoidEntityGoal {
@@ -637,6 +643,56 @@ fn avoid_predicate(mob: &MobCtx<'_>, predicate: AvoidPredicate, facts: &LivingFa
             ),
             EntityRef::Player(_) => true,
         },
+        // M11d FO: the fox avoid goals.
+        AvoidPredicate::FoxPlayer => {
+            let Some(data) = crate::entity::mob::kinds::fox::data(&mob.mob().species) else {
+                return false;
+            };
+            if data.defending() {
+                return false;
+            }
+            let uuid = match facts.entity {
+                EntityRef::Player(id) => mob
+                    .world
+                    .players()
+                    .iter()
+                    .find(|player| player.entity_id == id)
+                    .map(|player| player.uuid),
+                EntityRef::Stored(id) => mob
+                    .world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .map(|entity| entity.base.uuid),
+            };
+            uuid.is_none_or(|uuid| !data.trusts(uuid))
+        }
+        AvoidPredicate::FoxWolf => {
+            let Some(data) = crate::entity::mob::kinds::fox::data(&mob.mob().species) else {
+                return false;
+            };
+            if data.defending() {
+                return false;
+            }
+            match facts.entity {
+                EntityRef::Stored(id) => match mob
+                    .world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .map(|entity| &entity.kind)
+                {
+                    Some(EntityKind::Mob(record)) => match &record.species {
+                        crate::entity::mob::species::Species::Wolf(wolf) => !wolf.tame.tame,
+                        _ => true,
+                    },
+                    _ => true,
+                },
+                EntityRef::Player(_) => true,
+            }
+        }
+        AvoidPredicate::FoxPolarBear => crate::entity::mob::kinds::fox::data(&mob.mob().species)
+            .is_some_and(|data| !data.defending()),
     }
 }
 

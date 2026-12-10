@@ -61,9 +61,6 @@ use crate::world::BlockWorld;
 
 /// The extra distance a container stays usable at (`Container.stillValidBlockEntity`).
 pub const STILL_VALID_BUFFER: f64 = 4.0;
-/// `Attributes.ENTITY_INTERACTION_RANGE`'s default (`3.0`) plus the buffer of a container
-/// entity's `stillValid` (`isWithinEntityInteractionRange(box, 4.0)`).
-pub const ENTITY_VALID_RANGE: f64 = 3.0 + 4.0;
 
 /// A copper chest's weathering stage (it picks the open and close sounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

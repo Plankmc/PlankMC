@@ -1,24 +1,40 @@
 //! The fox's own goals (M11d FO), in the shape the goal selector needs: [`FoxGoal`] has one
-//! variant per vanilla inner goal and the same method set as a `GoalKind` entry, so wiring
-//! it into the shared selector is one wrapper variant.
+//! variant per vanilla inner goal and the same method set as a `GoalKind` entry, so
+//! `GoalKind::Fox` is a thin wrapper.
 //!
-//! Ported here: `FaceplantGoal`, `FoxPounceGoal` (a `JumpGoal`), `StalkPreyGoal`,
-//! `SleepGoal`, `PerchAndSearchGoal` and `SeekShelterGoal` (a `FleeSunGoal`).
+//! Ported here: `FoxFloatGoal`, `ClimbOnTopOfPowderSnowGoal`, `FaceplantGoal`,
+//! `FoxPanicGoal`, `FoxBreedGoal`, `StalkPreyGoal`, `FoxPounceGoal` (a `JumpGoal`),
+//! `SeekShelterGoal` (a `FleeSunGoal`), `FoxMeleeAttackGoal`, `SleepGoal`,
+//! `FoxFollowParentGoal`, `FoxStrollThroughVillageGoal`, `FoxEatBerriesGoal` (a
+//! `MoveToBlockGoal`), `FoxSearchForItemsGoal`, `FoxLookAtPlayerGoal`, `PerchAndSearchGoal`
+//! and `DefendTrustedTargetGoal`.
 //!
-//! Draws are on the entity random `E` in vanilla's order. Known gaps, each marked at its
-//! goal: the target direction check of the pounce (the living facts carry no motion or
-//! rotation), the shared fox group data, the initial sleep countdown (drawn lazily), and the
-//! alertable selector (an approximation: sleeping and discrete flags are not in the facts).
+//! Draws are on the entity random `E` and the level random `L` in vanilla's order. Known
+//! gaps, each marked at its goal: the target direction check of the pounce (the living facts
+//! carry no motion or rotation), the shared fox group data, the initial sleep countdown
+//! (drawn lazily), the alertable selector (an approximation: sleeping and discrete flags are
+//! not in the facts), the fox melee's bite sound and the pounce hurt timing, and the
+//! trusted-target subselector for stored mobs (no `lastHurtMob` in the mob state).
 
-use plank_types::Vec3;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
+use plank_types::{BlockPos, Vec3};
 
-use super::super::super::super::ai::AiCx;
-use super::super::super::super::ai::goal::{Flags, JUMP, LOOK, MOVE, adjusted_tick_delay};
+use super::super::super::super::ai::goal::{
+    Flags, JUMP, LOOK, MOVE, TARGET, adjusted_tick_delay, reduced_tick_delay,
+};
+use super::super::super::super::ai::{AiCx, Navigator};
 use super::{FoxData, MAX_CROUCH_AMOUNT};
+use crate::blocks::families::state;
 use crate::entity::EntityRef;
-use crate::entity::ai::goal::target::inflate;
+use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal};
+use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
+use crate::entity::ai::goal::look::LookAtPlayerGoal;
+use crate::entity::ai::goal::movement::{FloatGoal, fluid_height};
+use crate::entity::ai::goal::target::{EntityClass, inflate};
 use crate::entity::mob::MobCtx;
 use crate::hooks::TargetReason;
+use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 
 /// The fox fields of `cx`, cloned.
@@ -29,6 +45,11 @@ fn fox(cx: &MobCtx<'_>) -> Option<FoxData> {
 /// Changes the fox fields of `cx` and writes their synched values.
 fn set(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut FoxData)) {
     super::update(cx, f);
+}
+
+/// `clearStates`.
+fn clear_states(cx: &mut MobCtx<'_>) {
+    set(cx, FoxData::clear_states);
 }
 
 /// The squared distance between two positions.
@@ -48,18 +69,18 @@ fn is_bright_outside(cx: &MobCtx<'_>) -> bool {
 }
 
 /// `canSeeSky(pos)`: full sky light at `pos`.
-fn can_see_sky(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
+fn can_see_sky(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     crate::world::light::sky_light(world, pos) >= crate::world::light::MAX_LIGHT
 }
 
 /// `getWalkTargetValue(pos)` of the mob in `cx`.
-fn walk_target_value(cx: &MobCtx<'_>, pos: plank_types::BlockPos) -> f32 {
+fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> f32 {
     crate::entity::ai::random_pos::walk_target_value(cx, pos)
 }
 
 /// `BlockState.canBeReplaced()`: the block has no collision shape (an approximation: the
 /// material rule is not modelled).
-fn can_be_replaced(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
+fn can_be_replaced(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     plank_data::physics::state(world.state(pos))
         .is_none_or(|physics| physics.collision_shape().is_empty())
 }
@@ -89,9 +110,9 @@ fn is_path_clear(cx: &MobCtx<'_>, target: Vec3) -> bool {
 }
 
 /// `Mth.floor` of a position.
-fn block_of(pos: Vec3) -> plank_types::BlockPos {
+fn block_of(pos: Vec3) -> BlockPos {
     #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a coordinate")]
-    plank_types::BlockPos::new(
+    BlockPos::new(
         pos.x.floor() as i32,
         pos.y.floor() as i32,
         pos.z.floor() as i32,
@@ -147,58 +168,19 @@ fn alertable(cx: &MobCtx<'_>) -> bool {
     })
 }
 
-/// `Fox.FaceplantGoal`: waits out the faceplant.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FaceplantGoal {
-    /// `countdown`.
-    pub countdown: i32,
+/// The fox's `hasShelter`: no sky above its box top and a non-negative walk target there.
+fn has_shelter(cx: &MobCtx<'_>) -> bool {
+    let pos = block_of(Vec3::new(
+        cx.base().pos.x,
+        cx.base().bounding_box()[4],
+        cx.base().pos.z,
+    ));
+    !can_see_sky(cx.world.as_dyn(), pos) && walk_target_value(cx, pos) >= 0.0
 }
 
-impl FaceplantGoal {
-    /// The goal's flags.
-    pub fn flags(&self) -> Flags {
-        LOOK | JUMP | MOVE
-    }
-
-    /// The Java class name.
-    pub fn java_name(&self) -> &'static str {
-        "FaceplantGoal"
-    }
-
-    /// `canUse`: faceplanted.
-    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        fox(cx.mob).is_some_and(|data| data.faceplanted())
-    }
-
-    /// `canContinueToUse`.
-    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        self.can_use(cx) && self.countdown > 0
-    }
-
-    /// `isInterruptable`.
-    pub fn is_interruptable(&self) -> bool {
-        true
-    }
-
-    /// `start`: forty ticks, halved because the goal does not update every tick.
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
-        self.countdown = adjusted_tick_delay(false, 40);
-    }
-
-    /// `stop`: the faceplant ends.
-    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        set(cx.mob, |data| data.set_faceplanted(false));
-    }
-
-    /// `tick`.
-    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
-        self.countdown -= 1;
-    }
-
-    /// `requiresUpdateEveryTick`.
-    pub fn requires_update_every_tick(&self) -> bool {
-        false
-    }
+/// `Mob.hasControllingPassenger()`: a player riding it.
+fn has_controlling_passenger(cx: &MobCtx<'_>) -> bool {
+    crate::entity::mount::controlling_passenger(cx.world.as_dyn(), cx.id).is_some()
 }
 
 /// `Fox.FoxPounceGoal` (a `JumpGoal`): leaps at the target once the fox is fully crouched.
@@ -208,7 +190,7 @@ pub struct PounceGoal {}
 impl PounceGoal {
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
-        JUMP
+        MOVE | JUMP
     }
 
     /// The Java class name.
@@ -411,9 +393,9 @@ impl StalkGoal {
             && !cx.mob.mob().mob.body.jumping
     }
 
-    /// `canContinueToUse`: the default true.
-    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
-        true
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
     }
 
     /// `isInterruptable`.
@@ -472,7 +454,7 @@ impl StalkGoal {
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        true
+        false
     }
 }
 
@@ -520,10 +502,7 @@ impl SleepGoal {
         }
         if !self.initialized {
             self.initialized = true;
-            self.countdown = cx
-                .mob
-                .e()
-                .next_int(crate::entity::ai::goal::reduced_tick_delay(140));
+            self.countdown = cx.mob.e().next_int(reduced_tick_delay(140));
         }
         self.can_sleep(cx) || fox(cx.mob).is_some_and(|data| data.sleeping())
     }
@@ -543,15 +522,7 @@ impl SleepGoal {
         if !is_bright_outside(cx.mob) {
             return false;
         }
-        let pos = block_of(Vec3::new(
-            cx.mob.base().pos.x,
-            cx.mob.base().bounding_box()[4],
-            cx.mob.base().pos.z,
-        ));
-        if can_see_sky(cx.mob.world.as_dyn(), pos) || walk_target_value(cx.mob, pos) < 0.0 {
-            return false;
-        }
-        if alertable(cx.mob) {
+        if !has_shelter(cx.mob) || alertable(cx.mob) {
             return false;
         }
         // `isInPowderSnow`: the block at its feet (the inside check is not exposed here).
@@ -566,13 +537,8 @@ impl SleepGoal {
 
     /// `stop`: the next countdown from `E`, every state cleared.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.countdown = cx
-            .mob
-            .e()
-            .next_int(crate::entity::ai::goal::reduced_tick_delay(140));
-        if let Some(data) = super::data_mut(&mut cx.mob.mob_mut().species) {
-            data.clear_states();
-        }
+        self.countdown = cx.mob.e().next_int(reduced_tick_delay(140));
+        clear_states(cx.mob);
     }
 
     /// `start`: sleeps, stops the navigation and the movement.
@@ -594,7 +560,7 @@ impl SleepGoal {
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        true
+        false
     }
 }
 
@@ -695,7 +661,7 @@ impl PerchAndSearchGoal {
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        true
+        false
     }
 }
 
@@ -713,7 +679,7 @@ pub struct SeekShelterGoal {
 impl Default for SeekShelterGoal {
     fn default() -> Self {
         Self {
-            interval: crate::entity::ai::goal::reduced_tick_delay(100),
+            interval: reduced_tick_delay(100),
             wanted: Vec3::ZERO,
             speed: 1.25,
         }
@@ -768,7 +734,7 @@ impl SeekShelterGoal {
             let dx = random.next_int(20) - 10;
             let dy = random.next_int(6) - 3;
             let dz = random.next_int(20) - 10;
-            let pos = plank_types::BlockPos::new(origin.x + dx, origin.y + dy, origin.z + dz);
+            let pos = BlockPos::new(origin.x + dx, origin.y + dy, origin.z + dz);
             if !can_see_sky(cx.mob.world.as_dyn(), pos) && walk_target_value(cx.mob, pos) < 0.0 {
                 self.wanted = Vec3::new(
                     f64::from(pos.x) + 0.5,
@@ -793,9 +759,7 @@ impl SeekShelterGoal {
 
     /// `start`: every state cleared, then walk to the hiding place.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Some(data) = super::data_mut(&mut cx.mob.mob_mut().species) {
-            data.clear_states();
-        }
+        clear_states(cx.mob);
         let Vec3 { x, y, z } = self.wanted;
         cx.nav.move_to_pos(cx.mob, x, y, z, self.speed);
     }
@@ -812,129 +776,1363 @@ impl SeekShelterGoal {
     }
 }
 
+/// `Fox.FoxFloatGoal`: floats, then clears every pose state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoxFloatGoal {
+    /// The shared float goal (its tick and flags).
+    pub inner: FloatGoal,
+}
+
+impl FoxFloatGoal {
+    /// `new FoxFloatGoal(mob)`.
+    pub fn new(nav: &mut dyn Navigator) -> Self {
+        Self {
+            inner: FloatGoal::new(nav),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxFloatGoal"
+    }
+
+    /// `canUse`: in water deeper than a quarter block (not the eye-height rule) or in lava.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        fluid_height(cx.mob, true) > 0.25 || fluid_height(cx.mob, false) > 0.0
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: every pose state clears.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.start(cx);
+        clear_states(cx.mob);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`: the shared jump draw.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// `ClimbOnTopOfPowderSnowGoal`: jumps while inside powder snow it can walk on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClimbOnTopOfPowderSnowGoal {}
+
+impl ClimbOnTopOfPowderSnowGoal {
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        JUMP
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "ClimbOnTopOfPowderSnowGoal"
+    }
+
+    /// `canUse`: in powder snow (at its feet, or the block above), the type in
+    /// `#minecraft:powder_snow_walkable_mobs`, and the block above powder snow or without a
+    /// collision.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        use crate::blocks::families::state;
+        let feet = cx.mob.base().block_pos();
+        let above = BlockPos::new(feet.x, feet.y + 1, feet.z);
+        let in_powder = state::name(cx.mob.world.state(feet)) == "minecraft:powder_snow"
+            || state::name(cx.mob.world.state(above)) == "minecraft:powder_snow";
+        if !in_powder
+            || !crate::entity::mob::tick::type_tagged(
+                cx.mob.type_id(),
+                "minecraft:powder_snow_walkable_mobs",
+            )
+        {
+            return false;
+        }
+        state::name(cx.mob.world.state(above)) == "minecraft:powder_snow"
+            || can_be_replaced(cx.mob.world.as_dyn(), above)
+    }
+
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`.
+    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `stop`.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`: jump.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.jump.jump();
+    }
+
+    /// `requiresUpdateEveryTick`: yes.
+    pub fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+}
+
+/// `Fox.FaceplantGoal`: waits out the faceplant.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FaceplantGoal {
+    /// `countdown`.
+    pub countdown: i32,
+}
+
+impl FaceplantGoal {
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        LOOK | JUMP | MOVE
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FaceplantGoal"
+    }
+
+    /// `canUse`: faceplanted.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        fox(cx.mob).is_some_and(|data| data.faceplanted())
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx) && self.countdown > 0
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: forty ticks, halved because the goal does not update every tick.
+    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.countdown = adjusted_tick_delay(false, 40);
+    }
+
+    /// `stop`: the faceplant ends.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        set(cx.mob, |data| data.set_faceplanted(false));
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+        self.countdown -= 1;
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `Fox.FoxPanicGoal`: the shared panic, but never while defending.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoxPanicGoal {
+    /// The shared panic goal.
+    pub inner: PanicGoal,
+}
+
+impl FoxPanicGoal {
+    /// `new FoxPanicGoal(speed)`.
+    pub fn new(speed: f64) -> Self {
+        Self {
+            inner: PanicGoal::new(speed),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxPanicGoal"
+    }
+
+    /// `canUse`: not defending, then the shared panic.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        !fox(cx.mob).is_some_and(|data| data.defending()) && self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        self.inner.is_interruptable()
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// `Fox.FoxBreedGoal`: the shared breed, clearing both foxes' states first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoxBreedGoal {
+    /// The shared breed goal.
+    pub inner: BreedGoal,
+}
+
+impl FoxBreedGoal {
+    /// `new FoxBreedGoal(speed)`.
+    pub fn new(speed: f64) -> Self {
+        Self {
+            inner: BreedGoal::new(speed),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxBreedGoal"
+    }
+
+    /// `canUse`.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        self.inner.is_interruptable()
+    }
+
+    /// `start`: both foxes' pose states clear, then the shared start.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        clear_states(cx.mob);
+        if let Some(partner) = self.inner.partner {
+            set_in_other(cx, partner, FoxData::clear_states);
+        }
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// Changes the fox fields of the stored mob `id` and writes its synched values.
+fn set_in_other(cx: &mut AiCx<'_, '_>, id: i32, f: impl FnOnce(&mut FoxData)) {
+    let Some(entity) = cx.mob.world.context().entities.get_mut(id) else {
+        return;
+    };
+    let type_id = entity.base.type_id;
+    let Some(crate::entity::EntityKind::Mob(mob)) = Some(&mut entity.kind) else {
+        return;
+    };
+    let Some(data) = super::data_mut(&mut mob.species) else {
+        return;
+    };
+    f(data);
+    let data = data.clone();
+    super::sync_data(type_id, &data, &mut entity.base.data);
+}
+
+/// `Fox.FoxMeleeAttackGoal`: the shared melee with the pose gates.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoxMeleeAttackGoal {
+    /// The shared melee goal.
+    pub inner: MeleeAttackGoal,
+}
+
+impl FoxMeleeAttackGoal {
+    /// `new FoxMeleeAttackGoal(speed, trackTarget)`.
+    pub fn new(speed: f64, track: bool) -> Self {
+        Self {
+            inner: MeleeAttackGoal::new(MeleeKind::Plain, speed, track),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxMeleeAttackGoal"
+    }
+
+    /// `canUse`: not sitting, sleeping, crouching or faceplanted, then the shared melee.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(data) = fox(cx.mob) else {
+            return false;
+        };
+        if data.sitting() || data.sleeping() || data.crouching() || data.faceplanted() {
+            return false;
+        }
+        self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        self.inner.is_interruptable()
+    }
+
+    /// `start`: not interested, then the shared start.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        set(cx.mob, |data| data.set_interested(false));
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// `Fox.FoxFollowParentGoal`: the shared follow, but not while defending.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoxFollowParentGoal {
+    /// The shared follow-parent goal.
+    pub inner: FollowParentGoal,
+}
+
+impl FoxFollowParentGoal {
+    /// `new FoxFollowParentGoal(fox, speed)`.
+    pub fn new(speed: f64) -> Self {
+        Self {
+            inner: FollowParentGoal::new(speed),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxFollowParentGoal"
+    }
+
+    /// `canUse`: not defending, then the shared follow.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        !fox(cx.mob).is_some_and(|data| data.defending()) && self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        !fox(cx.mob).is_some_and(|data| data.defending()) && self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        self.inner.is_interruptable()
+    }
+
+    /// `start`: the pose states clear, then the shared start.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        clear_states(cx.mob);
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// `Fox.FoxStrollThroughVillageGoal`: the night stroll through a village (villages are not
+/// modelled yet: the village check always fails after the draw, a known difference).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoxStrollThroughVillageGoal {
+    /// `interval` (`reducedTickDelay(200)`).
+    pub interval: i32,
+    /// `wantedPos`, when a village stroll found one.
+    pub wanted: Option<BlockPos>,
+}
+
+impl Default for FoxStrollThroughVillageGoal {
+    fn default() -> Self {
+        Self {
+            interval: reduced_tick_delay(200),
+            wanted: None,
+        }
+    }
+}
+
+impl FoxStrollThroughVillageGoal {
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxStrollThroughVillageGoal"
+    }
+
+    /// `canUse`: no controlling passenger, night, the interval draw, then a village within 6
+    /// (never, until villages exist) and a land position.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if has_controlling_passenger(cx.mob) {
+            return false;
+        }
+        if is_bright_outside(cx.mob) {
+            return false;
+        }
+        if cx.mob.e().next_int(self.interval) != 0 {
+            return false;
+        }
+        // `isCloseToVillage(pos, 6)`: no village points of interest yet.
+        false
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+        false
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the pose states clear first.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        clear_states(cx.mob);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `Fox.FoxEatBerriesGoal` (`MoveToBlockGoal`): walks to a sweet berry bush or glow berry
+/// vine and picks it under `mob_griefing`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EatBerriesGoal {
+    /// `speedModifier`.
+    pub speed: f64,
+    /// `searchRange`.
+    pub search_range: i32,
+    /// `verticalSearchRange`.
+    pub vertical_search_range: i32,
+    /// `nextStartTick`.
+    pub next_start_tick: i32,
+    /// `tryTicks`.
+    pub try_ticks: i32,
+    /// `maxStayTicks`.
+    pub max_stay_ticks: i32,
+    /// `blockPos`.
+    pub block_pos: BlockPos,
+    /// `reachedTarget`.
+    pub reached_target: bool,
+    /// `ticksWaited`.
+    pub ticks_waited: i32,
+}
+
+impl EatBerriesGoal {
+    /// `new FoxEatBerriesGoal(speed, searchRange, verticalSearchRange)`.
+    pub fn new(speed: f64, search_range: i32, vertical_search_range: i32) -> Self {
+        Self {
+            speed,
+            search_range,
+            vertical_search_range,
+            next_start_tick: 0,
+            try_ticks: 0,
+            max_stay_ticks: 0,
+            block_pos: BlockPos::new(0, 0, 0),
+            reached_target: false,
+            ticks_waited: 0,
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE | JUMP
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxEatBerriesGoal"
+    }
+
+    /// `canUse`: awake, then the move-to-block search.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if fox(cx.mob).is_some_and(|data| data.sleeping()) {
+            return false;
+        }
+        if self.next_start_tick > 0 {
+            self.next_start_tick -= 1;
+            return false;
+        }
+        self.next_start_tick = reduced_tick_delay(200 + cx.mob.e().next_int(200));
+        self.find_nearest_block(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.try_ticks >= -self.max_stay_ticks
+            && self.try_ticks <= 1200
+            && Self::is_valid_target(cx, self.block_pos)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the walk, the stay cap and the sitting clear.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.ticks_waited = 0;
+        set(cx.mob, |data| data.set_sitting(false));
+        self.move_mob_to_block(cx);
+        self.try_ticks = 0;
+        let inner = cx.mob.e().next_int(1200);
+        self.max_stay_ticks = cx.mob.e().next_int(inner + 1200) + 1200;
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`: the wait at the block, the sniff while walking, then the walk.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        if self.reached_target {
+            if self.ticks_waited >= 40 {
+                self.on_reached_target(cx);
+            } else {
+                self.ticks_waited += 1;
+            }
+        } else if cx.mob.e().next_float() < 0.05
+            && let Some(sound) = crate::entity::mob::sounds::sound_id("minecraft:entity.fox.sniff")
+        {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
+        // `MoveToBlockGoal.tick`.
+        let target = BlockPos::new(self.block_pos.x, self.block_pos.y + 1, self.block_pos.z);
+        let center = Vec3::new(
+            f64::from(target.x) + 0.5,
+            f64::from(target.y) + 0.5,
+            f64::from(target.z) + 0.5,
+        );
+        if dist_sqr(cx.mob.base().pos, center) >= 1.0 {
+            self.reached_target = false;
+            self.try_ticks += 1;
+            if self.try_ticks % 100 == 0 {
+                self.move_mob_to_block(cx);
+            }
+        } else {
+            self.reached_target = true;
+            self.try_ticks -= 1;
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+
+    /// `moveMobToBlock`.
+    fn move_mob_to_block(&mut self, cx: &mut AiCx<'_, '_>) {
+        let block = self.block_pos;
+        cx.nav.move_to_pos(
+            cx.mob,
+            f64::from(block.x) + 0.5,
+            f64::from(block.y) + 1.0,
+            f64::from(block.z) + 0.5,
+            self.speed,
+        );
+    }
+
+    /// `isValidTarget`: a sweet berry bush of age 2 or more, or a cave vine with glow
+    /// berries.
+    fn is_valid_target(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
+        let block = cx.mob.world.state(pos);
+        let name = state::name(block);
+        if name == "minecraft:sweet_berry_bush" {
+            state::get(block, "age")
+                .and_then(|age| age.parse::<i32>().ok())
+                .is_some_and(|age| age >= 2)
+        } else {
+            name.contains("cave_vines") && state::get_bool(block, "berries")
+        }
+    }
+
+    /// `findNearestBlock`: the rings and layers in vanilla's order.
+    fn find_nearest_block(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let origin = cx.mob.base().block_pos();
+        let mut y = 0;
+        while y <= self.vertical_search_range {
+            for r in 0..self.search_range {
+                let mut x = 0;
+                while x <= r {
+                    let mut z = if x < r && x > -r { r } else { 0 };
+                    while z <= r {
+                        let pos = BlockPos::new(origin.x + x, origin.y + y - 1, origin.z + z);
+                        if crate::entity::ai::goal::target::within_home(cx.mob, pos)
+                            && Self::is_valid_target(cx, pos)
+                        {
+                            self.block_pos = pos;
+                            return true;
+                        }
+                        z = if z > 0 { -z } else { 1 - z };
+                    }
+                    x = if x > 0 { -x } else { 1 - x };
+                }
+            }
+            y = if y > 0 { -y } else { 1 - y };
+        }
+        false
+    }
+
+    /// `onReachedTarget`: under `mob_griefing`, pick the berries.
+    fn on_reached_target(&mut self, cx: &mut AiCx<'_, '_>) {
+        if !cx.mob.rules().mob_griefing {
+            return;
+        }
+        let pos = self.block_pos;
+        let block = cx.mob.world.state(pos);
+        let name = state::name(block);
+        if name == "minecraft:sweet_berry_bush" {
+            self.pick_sweet_berries(cx, block);
+        } else if name.contains("cave_vines") && state::get_bool(block, "berries") {
+            self.pick_glow_berry(cx, block);
+        }
+    }
+
+    /// `pickSweetBerries`: the age back to 1, one to three berries (one more at age 3), the
+    /// first into an empty mouth, the rest dropped.
+    fn pick_sweet_berries(&mut self, cx: &mut AiCx<'_, '_>, block: u16) {
+        let age = crate::blocks::families::state::get(block, "age")
+            .and_then(|age| age.parse::<i32>().ok())
+            .unwrap_or(0);
+        let new = crate::blocks::families::state::with(block, "age", "1");
+        let mut count = 1 + cx.mob.l().next_int_bounded(2) + i32::from(age == 3);
+        let mouth = cx
+            .mob
+            .mob()
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .clone();
+        let berries = ItemId::from_name("minecraft:sweet_berries").unwrap_or(ItemId::AIR);
+        if mouth.is_empty() {
+            cx.mob
+                .mob_mut()
+                .mob
+                .equipment
+                .set(EquipmentSlot::Mainhand, ItemStack::of(berries, 1));
+            count -= 1;
+        }
+        if count > 0 {
+            let pos = self.block_pos;
+            let stack = ItemStack::of(berries, count);
+            crate::entity::mob::kinds::chicken::spawn_at(
+                cx.mob,
+                stack,
+                Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ),
+            );
+        }
+        if let Some(sound) =
+            crate::entity::mob::sounds::sound_id("minecraft:block.sweet_berry_bush.pick_berries")
+        {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
+        let pos = self.block_pos;
+        cx.mob
+            .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+    }
+
+    /// `pickGlowBerry` (`CaveVines.use`): the vine loses its berries, the loot drops, the
+    /// pick sound plays with a random pitch.
+    fn pick_glow_berry(&mut self, cx: &mut AiCx<'_, '_>, block: u16) {
+        let pos = self.block_pos;
+        let stack = ItemStack::of(
+            ItemId::from_name("minecraft:glow_berries").unwrap_or(ItemId::AIR),
+            1,
+        );
+        crate::entity::mob::kinds::chicken::spawn_at(
+            cx.mob,
+            stack,
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ),
+        );
+        let pitch = 0.8 + cx.mob.l().next_float() * 0.4;
+        if let Some(sound) =
+            crate::entity::mob::sounds::sound_id("minecraft:block.cave_vines.pick_berries")
+        {
+            cx.mob.sound(sound, 1.0, pitch);
+        }
+        let new = crate::blocks::families::state::with(block, "berries", "false");
+        cx.mob
+            .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+    }
+}
+
+/// `Fox.FoxSearchForItemsGoal`: walks to a nearby loose item when its mouth is empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchForItemsGoal {}
+
+impl SearchForItemsGoal {
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        MOVE
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxSearchForItemsGoal"
+    }
+
+    /// `canUse`: empty mouth, no target or last hurt, can move, one in five draws, and an
+    /// item nearby.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if !mouth_empty(cx.mob) || cx.mob.target().is_some() || has_last_hurt_by(cx.mob) {
+            return false;
+        }
+        if !fox(cx.mob).is_some_and(|data| data.can_move()) {
+            return false;
+        }
+        if cx.mob.e().next_int(reduced_tick_delay(10)) != 0 {
+            return false;
+        }
+        !nearby_items(cx.mob).is_empty()
+    }
+
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: walk to the first item.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        if let Some(item) = nearby_items(cx.mob).first().copied() {
+            cx.nav.move_to_entity(cx.mob, item, 1.2);
+        }
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`: keep walking while the mouth stays empty.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        if !mouth_empty(cx.mob) {
+            return;
+        }
+        if let Some(item) = nearby_items(cx.mob).first().copied() {
+            cx.nav.move_to_entity(cx.mob, item, 1.2);
+        }
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// Whether the fox's mouth (main hand) is empty.
+fn mouth_empty(cx: &MobCtx<'_>) -> bool {
+    cx.mob()
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand)
+        .is_empty()
+}
+
+/// `getEntitiesOfClass(ItemEntity.class, box.inflate(8), ALLOWED_ITEMS)`: the alive items
+/// without a pickup delay, in the store's query order.
+fn nearby_items(cx: &MobCtx<'_>) -> Vec<EntityRef> {
+    let mut aabb = cx.base().bounding_box();
+    for i in [0, 1, 2] {
+        aabb[i] -= 8.0;
+    }
+    for i in [3, 4, 5] {
+        aabb[i] += 8.0;
+    }
+    cx.world
+        .context_ref()
+        .entities
+        .query(&aabb, |_| true)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            crate::entity::index::IndexEntry::Entity(id) => Some(id),
+            crate::entity::index::IndexEntry::Player(_) => None,
+        })
+        .filter(|id| {
+            cx.world
+                .context_ref()
+                .entities
+                .get(*id)
+                .is_some_and(|entity| {
+                    entity.base.is_alive()
+                        && matches!(&entity.kind, crate::entity::EntityKind::Item(item)
+                            if item.pickup_delay == 0 && !item.stack().is_empty())
+                })
+        })
+        .map(EntityRef::Stored)
+        .collect()
+}
+
+/// `Fox.FoxLookAtPlayerGoal`: the shared look at a player, but not while faceplanted or
+/// interested.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoxLookAtPlayerGoal {
+    /// The shared look goal.
+    pub inner: LookAtPlayerGoal,
+}
+
+impl Default for FoxLookAtPlayerGoal {
+    fn default() -> Self {
+        Self {
+            inner: LookAtPlayerGoal::new(EntityClass::Player, 24.0),
+        }
+    }
+}
+
+impl FoxLookAtPlayerGoal {
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "FoxLookAtPlayerGoal"
+    }
+
+    /// `canUse`: not faceplanted or interested, then the shared look.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(data) = fox(cx.mob) else {
+            return false;
+        };
+        if data.faceplanted() || data.interested() {
+            return false;
+        }
+        self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(data) = fox(cx.mob) else {
+            return false;
+        };
+        if data.faceplanted() || data.interested() {
+            return false;
+        }
+        self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        self.inner.is_interruptable()
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        self.inner.requires_update_every_tick()
+    }
+}
+
+/// `Fox.DefendTrustedTargetGoal`: attacks whoever recently hurt a trusted entity.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DefendTrustedTargetGoal {
+    /// `randomInterval` (10).
+    pub random_interval: i32,
+    /// `timestamp`: the trusted entity's last-hurt-by stamp already handled.
+    pub timestamp: i32,
+    /// `trustedLastHurtBy`.
+    pub trusted_last_hurt_by: Option<EntityRef>,
+    /// `trustedLastHurt`.
+    pub trusted_last_hurt: Option<EntityRef>,
+}
+
+impl DefendTrustedTargetGoal {
+    /// `new DefendTrustedTargetGoal(...)`: the interval is 10.
+    pub fn new() -> Self {
+        Self {
+            random_interval: 10,
+            ..Self::default()
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name.
+    pub fn java_name(&self) -> &'static str {
+        "DefendTrustedTargetGoal"
+    }
+
+    /// `canUse`: the interval draw, then each trusted entity's recent attacker.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.random_interval > 0 && cx.mob.e().next_int(self.random_interval) != 0 {
+            return false;
+        }
+        let trusted = fox(cx.mob).map_or([None; 2], |data| data.trusted);
+        for uuid in trusted.iter().flatten() {
+            let Some(entity) = entity_of_uuid(cx.mob, *uuid) else {
+                continue;
+            };
+            let Some((attacker, stamp)) = last_hurt_by_of(cx.mob, entity) else {
+                continue;
+            };
+            self.trusted_last_hurt = Some(entity);
+            self.trusted_last_hurt_by = Some(attacker);
+            if stamp != self.timestamp
+                && cx
+                    .mob
+                    .living(attacker)
+                    .is_some_and(|facts| crate::entity::ai::targeting::can_attack(cx.mob, &facts))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `canContinueToUse`: the shared target rule.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(target) = cx.mob.target() else {
+            return false;
+        };
+        let Some(facts) = cx.mob.living(target) else {
+            return false;
+        };
+        facts.alive && crate::entity::ai::targeting::can_attack(cx.mob, &facts)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: target the attacker, remember the stamp, growl, defend and wake up.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        let target = self.trusted_last_hurt_by;
+        cx.mob
+            .set_target(target, TargetReason::TargetAttackedEntity);
+        if let Some(trusted) = self.trusted_last_hurt
+            && let Some((_, stamp)) = last_hurt_by_of(cx.mob, trusted)
+        {
+            self.timestamp = stamp;
+        }
+        if let Some(sound) = crate::entity::mob::sounds::sound_id("minecraft:entity.fox.aggro") {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
+        set(cx.mob, |data| data.set_defending(true));
+        set(cx.mob, |data| data.set_sleeping(false));
+    }
+
+    /// `stop`: the shared target stop (no target).
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.mob.set_target(None, TargetReason::ForgotTarget);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// The loaded entity with `uuid`: a player of the level first, then a stored entity.
+fn entity_of_uuid(cx: &MobCtx<'_>, uuid: u128) -> Option<EntityRef> {
+    if let Some(player) = cx.world.players().iter().find(|player| player.uuid == uuid) {
+        return Some(EntityRef::Player(player.entity_id));
+    }
+    cx.world
+        .context_ref()
+        .entities
+        .id_of_uuid(uuid)
+        .map(EntityRef::Stored)
+}
+
+/// The last attacker of the stored or player entity `entity`: `(attacker, stamp)`.
+fn last_hurt_by_of(cx: &MobCtx<'_>, entity: EntityRef) -> Option<(EntityRef, i32)> {
+    match entity {
+        EntityRef::Player(id) => cx.players.living(id).and_then(|living| living.last_hurt_by),
+        EntityRef::Stored(id) => {
+            cx.world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(|entity| match &entity.kind {
+                    crate::entity::EntityKind::Mob(mob) => mob.mob.last_hurt_by_mob,
+                    _ => None,
+                })
+        }
+    }
+}
+
 /// One fox goal: the method set a `GoalKind` entry needs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FoxGoal {
+    /// `Fox.FoxFloatGoal`.
+    Float(FoxFloatGoal),
+    /// `ClimbOnTopOfPowderSnowGoal`.
+    Climb(ClimbOnTopOfPowderSnowGoal),
     /// `Fox.FaceplantGoal`.
     Faceplant(FaceplantGoal),
-    /// `Fox.FoxPounceGoal`.
-    Pounce(PounceGoal),
+    /// `Fox.FoxPanicGoal`.
+    Panic(FoxPanicGoal),
+    /// `Fox.FoxBreedGoal`.
+    Breed(FoxBreedGoal),
     /// `Fox.StalkPreyGoal`.
     Stalk(StalkGoal),
-    /// `Fox.SleepGoal`.
-    Sleep(SleepGoal),
-    /// `Fox.PerchAndSearchGoal`.
-    PerchAndSearch(PerchAndSearchGoal),
+    /// `Fox.FoxPounceGoal`.
+    Pounce(PounceGoal),
     /// `Fox.SeekShelterGoal`.
     SeekShelter(SeekShelterGoal),
+    /// `Fox.FoxMeleeAttackGoal`.
+    Melee(FoxMeleeAttackGoal),
+    /// `Fox.SleepGoal`.
+    Sleep(SleepGoal),
+    /// `Fox.FoxFollowParentGoal`.
+    FollowParent(FoxFollowParentGoal),
+    /// `Fox.FoxStrollThroughVillageGoal`.
+    StrollThroughVillage(FoxStrollThroughVillageGoal),
+    /// `Fox.FoxEatBerriesGoal`.
+    EatBerries(EatBerriesGoal),
+    /// `Fox.FoxSearchForItemsGoal`.
+    SearchForItems(SearchForItemsGoal),
+    /// `Fox.FoxLookAtPlayerGoal`.
+    LookAtPlayer(FoxLookAtPlayerGoal),
+    /// `Fox.PerchAndSearchGoal`.
+    PerchAndSearch(PerchAndSearchGoal),
+    /// `Fox.DefendTrustedTargetGoal`.
+    DefendTrusted(DefendTrustedTargetGoal),
 }
 
 impl FoxGoal {
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         match self {
+            Self::Float(goal) => goal.flags(),
+            Self::Climb(goal) => goal.flags(),
             Self::Faceplant(goal) => goal.flags(),
-            Self::Pounce(goal) => goal.flags(),
+            Self::Panic(goal) => goal.flags(),
+            Self::Breed(goal) => goal.flags(),
             Self::Stalk(goal) => goal.flags(),
-            Self::Sleep(goal) => goal.flags(),
-            Self::PerchAndSearch(goal) => goal.flags(),
+            Self::Pounce(goal) => goal.flags(),
             Self::SeekShelter(goal) => goal.flags(),
+            Self::Melee(goal) => goal.flags(),
+            Self::Sleep(goal) => goal.flags(),
+            Self::FollowParent(goal) => goal.flags(),
+            Self::StrollThroughVillage(goal) => goal.flags(),
+            Self::EatBerries(goal) => goal.flags(),
+            Self::SearchForItems(goal) => goal.flags(),
+            Self::LookAtPlayer(goal) => goal.flags(),
+            Self::PerchAndSearch(goal) => goal.flags(),
+            Self::DefendTrusted(goal) => goal.flags(),
         }
     }
 
     /// The Java class name (trace lines).
     pub fn java_name(&self) -> &'static str {
         match self {
+            Self::Float(goal) => goal.java_name(),
+            Self::Climb(goal) => goal.java_name(),
             Self::Faceplant(goal) => goal.java_name(),
-            Self::Pounce(goal) => goal.java_name(),
+            Self::Panic(goal) => goal.java_name(),
+            Self::Breed(goal) => goal.java_name(),
             Self::Stalk(goal) => goal.java_name(),
-            Self::Sleep(goal) => goal.java_name(),
-            Self::PerchAndSearch(goal) => goal.java_name(),
+            Self::Pounce(goal) => goal.java_name(),
             Self::SeekShelter(goal) => goal.java_name(),
+            Self::Melee(goal) => goal.java_name(),
+            Self::Sleep(goal) => goal.java_name(),
+            Self::FollowParent(goal) => goal.java_name(),
+            Self::StrollThroughVillage(goal) => goal.java_name(),
+            Self::EatBerries(goal) => goal.java_name(),
+            Self::SearchForItems(goal) => goal.java_name(),
+            Self::LookAtPlayer(goal) => goal.java_name(),
+            Self::PerchAndSearch(goal) => goal.java_name(),
+            Self::DefendTrusted(goal) => goal.java_name(),
         }
     }
 
     /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
+            Self::Float(goal) => goal.can_use(cx),
+            Self::Climb(goal) => goal.can_use(cx),
             Self::Faceplant(goal) => goal.can_use(cx),
-            Self::Pounce(goal) => goal.can_use(cx),
+            Self::Panic(goal) => goal.can_use(cx),
+            Self::Breed(goal) => goal.can_use(cx),
             Self::Stalk(goal) => goal.can_use(cx),
-            Self::Sleep(goal) => goal.can_use(cx),
-            Self::PerchAndSearch(goal) => goal.can_use(cx),
+            Self::Pounce(goal) => goal.can_use(cx),
             Self::SeekShelter(goal) => goal.can_use(cx),
+            Self::Melee(goal) => goal.can_use(cx),
+            Self::Sleep(goal) => goal.can_use(cx),
+            Self::FollowParent(goal) => goal.can_use(cx),
+            Self::StrollThroughVillage(goal) => goal.can_use(cx),
+            Self::EatBerries(goal) => goal.can_use(cx),
+            Self::SearchForItems(goal) => goal.can_use(cx),
+            Self::LookAtPlayer(goal) => goal.can_use(cx),
+            Self::PerchAndSearch(goal) => goal.can_use(cx),
+            Self::DefendTrusted(goal) => goal.can_use(cx),
         }
     }
 
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
+            Self::Float(goal) => goal.can_continue(cx),
+            Self::Climb(goal) => goal.can_continue(cx),
             Self::Faceplant(goal) => goal.can_continue(cx),
-            Self::Pounce(goal) => goal.can_continue(cx),
+            Self::Panic(goal) => goal.can_continue(cx),
+            Self::Breed(goal) => goal.can_continue(cx),
             Self::Stalk(goal) => goal.can_continue(cx),
-            Self::Sleep(goal) => goal.can_continue(cx),
-            Self::PerchAndSearch(goal) => goal.can_continue(cx),
+            Self::Pounce(goal) => goal.can_continue(cx),
             Self::SeekShelter(goal) => goal.can_continue(cx),
+            Self::Melee(goal) => goal.can_continue(cx),
+            Self::Sleep(goal) => goal.can_continue(cx),
+            Self::FollowParent(goal) => goal.can_continue(cx),
+            Self::StrollThroughVillage(goal) => goal.can_continue(cx),
+            Self::EatBerries(goal) => goal.can_continue(cx),
+            Self::SearchForItems(goal) => goal.can_continue(cx),
+            Self::LookAtPlayer(goal) => goal.can_continue(cx),
+            Self::PerchAndSearch(goal) => goal.can_continue(cx),
+            Self::DefendTrusted(goal) => goal.can_continue(cx),
         }
     }
 
     /// `isInterruptable`.
     pub fn is_interruptable(&self) -> bool {
         match self {
+            Self::Float(goal) => goal.is_interruptable(),
+            Self::Climb(goal) => goal.is_interruptable(),
             Self::Faceplant(goal) => goal.is_interruptable(),
-            Self::Pounce(goal) => goal.is_interruptable(),
+            Self::Panic(goal) => goal.is_interruptable(),
+            Self::Breed(goal) => goal.is_interruptable(),
             Self::Stalk(goal) => goal.is_interruptable(),
-            Self::Sleep(goal) => goal.is_interruptable(),
-            Self::PerchAndSearch(goal) => goal.is_interruptable(),
+            Self::Pounce(goal) => goal.is_interruptable(),
             Self::SeekShelter(goal) => goal.is_interruptable(),
+            Self::Melee(goal) => goal.is_interruptable(),
+            Self::Sleep(goal) => goal.is_interruptable(),
+            Self::FollowParent(goal) => goal.is_interruptable(),
+            Self::StrollThroughVillage(goal) => goal.is_interruptable(),
+            Self::EatBerries(goal) => goal.is_interruptable(),
+            Self::SearchForItems(goal) => goal.is_interruptable(),
+            Self::LookAtPlayer(goal) => goal.is_interruptable(),
+            Self::PerchAndSearch(goal) => goal.is_interruptable(),
+            Self::DefendTrusted(goal) => goal.is_interruptable(),
         }
     }
 
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
+            Self::Float(goal) => goal.start(cx),
+            Self::Climb(goal) => goal.start(cx),
             Self::Faceplant(goal) => goal.start(cx),
-            Self::Pounce(goal) => goal.start(cx),
+            Self::Panic(goal) => goal.start(cx),
+            Self::Breed(goal) => goal.start(cx),
             Self::Stalk(goal) => goal.start(cx),
-            Self::Sleep(goal) => goal.start(cx),
-            Self::PerchAndSearch(goal) => goal.start(cx),
+            Self::Pounce(goal) => goal.start(cx),
             Self::SeekShelter(goal) => goal.start(cx),
+            Self::Melee(goal) => goal.start(cx),
+            Self::Sleep(goal) => goal.start(cx),
+            Self::FollowParent(goal) => goal.start(cx),
+            Self::StrollThroughVillage(goal) => goal.start(cx),
+            Self::EatBerries(goal) => goal.start(cx),
+            Self::SearchForItems(goal) => goal.start(cx),
+            Self::LookAtPlayer(goal) => goal.start(cx),
+            Self::PerchAndSearch(goal) => goal.start(cx),
+            Self::DefendTrusted(goal) => goal.start(cx),
         }
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
+            Self::Float(goal) => goal.stop(cx),
+            Self::Climb(goal) => goal.stop(cx),
             Self::Faceplant(goal) => goal.stop(cx),
-            Self::Pounce(goal) => goal.stop(cx),
+            Self::Panic(goal) => goal.stop(cx),
+            Self::Breed(goal) => goal.stop(cx),
             Self::Stalk(goal) => goal.stop(cx),
-            Self::Sleep(goal) => goal.stop(cx),
-            Self::PerchAndSearch(goal) => goal.stop(cx),
+            Self::Pounce(goal) => goal.stop(cx),
             Self::SeekShelter(goal) => goal.stop(cx),
+            Self::Melee(goal) => goal.stop(cx),
+            Self::Sleep(goal) => goal.stop(cx),
+            Self::FollowParent(goal) => goal.stop(cx),
+            Self::StrollThroughVillage(goal) => goal.stop(cx),
+            Self::EatBerries(goal) => goal.stop(cx),
+            Self::SearchForItems(goal) => goal.stop(cx),
+            Self::LookAtPlayer(goal) => goal.stop(cx),
+            Self::PerchAndSearch(goal) => goal.stop(cx),
+            Self::DefendTrusted(goal) => goal.stop(cx),
         }
     }
 
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
+            Self::Float(goal) => goal.tick(cx),
+            Self::Climb(goal) => goal.tick(cx),
             Self::Faceplant(goal) => goal.tick(cx),
-            Self::Pounce(goal) => goal.tick(cx),
+            Self::Panic(goal) => goal.tick(cx),
+            Self::Breed(goal) => goal.tick(cx),
             Self::Stalk(goal) => goal.tick(cx),
-            Self::Sleep(goal) => goal.tick(cx),
-            Self::PerchAndSearch(goal) => goal.tick(cx),
+            Self::Pounce(goal) => goal.tick(cx),
             Self::SeekShelter(goal) => goal.tick(cx),
+            Self::Melee(goal) => goal.tick(cx),
+            Self::Sleep(goal) => goal.tick(cx),
+            Self::FollowParent(goal) => goal.tick(cx),
+            Self::StrollThroughVillage(goal) => goal.tick(cx),
+            Self::EatBerries(goal) => goal.tick(cx),
+            Self::SearchForItems(goal) => goal.tick(cx),
+            Self::LookAtPlayer(goal) => goal.tick(cx),
+            Self::PerchAndSearch(goal) => goal.tick(cx),
+            Self::DefendTrusted(goal) => goal.tick(cx),
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         match self {
+            Self::Float(goal) => goal.requires_update_every_tick(),
+            Self::Climb(goal) => goal.requires_update_every_tick(),
             Self::Faceplant(goal) => goal.requires_update_every_tick(),
-            Self::Pounce(goal) => goal.requires_update_every_tick(),
+            Self::Panic(goal) => goal.requires_update_every_tick(),
+            Self::Breed(goal) => goal.requires_update_every_tick(),
             Self::Stalk(goal) => goal.requires_update_every_tick(),
-            Self::Sleep(goal) => goal.requires_update_every_tick(),
-            Self::PerchAndSearch(goal) => goal.requires_update_every_tick(),
+            Self::Pounce(goal) => goal.requires_update_every_tick(),
             Self::SeekShelter(goal) => goal.requires_update_every_tick(),
+            Self::Melee(goal) => goal.requires_update_every_tick(),
+            Self::Sleep(goal) => goal.requires_update_every_tick(),
+            Self::FollowParent(goal) => goal.requires_update_every_tick(),
+            Self::StrollThroughVillage(goal) => goal.requires_update_every_tick(),
+            Self::EatBerries(goal) => goal.requires_update_every_tick(),
+            Self::SearchForItems(goal) => goal.requires_update_every_tick(),
+            Self::LookAtPlayer(goal) => goal.requires_update_every_tick(),
+            Self::PerchAndSearch(goal) => goal.requires_update_every_tick(),
+            Self::DefendTrusted(goal) => goal.requires_update_every_tick(),
         }
     }
 }

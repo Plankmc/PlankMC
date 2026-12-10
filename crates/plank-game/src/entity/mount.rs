@@ -534,6 +534,28 @@ pub fn carries(world: &dyn BlockWorld, vehicle: i32, passenger: i32) -> bool {
         .is_some_and(|v| v.base.is_alive() && v.base.passenger_ids.contains(&passenger))
 }
 
+/// The root of `id`'s vehicle chain (a stored entity or a player), bounded against a stored
+/// loop (`getRootVehicle`).
+pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let next = if players.living(root).is_some() {
+            players.vehicle(root)
+        } else {
+            world
+                .context_ref()
+                .entities
+                .get(root)
+                .and_then(|e| e.base.vehicle)
+        };
+        match next {
+            Some(vehicle) => root = vehicle,
+            None => return root,
+        }
+    }
+    root
+}
+
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the
 /// vehicle's own tick ran in full).
 pub fn tick_passengers(
@@ -656,12 +678,14 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
         mob.mob.body.body_yaw = body;
     }
+    // M11d BT: `AbstractBoat.positionRider` turns and clamps its passengers.
+    crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
 }
 
 /// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
 /// its yaw) is the player's feet (a player's vehicle attachment point is the origin). Moved
 /// silently through the port, like `Entity.setPos`.
-fn position_player_rider(
+pub fn position_player_rider(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     vehicle: i32,
@@ -689,6 +713,8 @@ fn position_player_rider(
         ridden.base.pos.z + attach.z,
     );
     players.move_rider(rider, pos);
+    // M11d BT: the boat's turn and clamp of its player passenger.
+    crate::entity::vehicle::boat::after_position_player_rider(world, players, vehicle, rider);
 }
 
 /// Positions the passengers of `vehicle` (and theirs) after it moved (`teleportPassengers`).

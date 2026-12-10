@@ -25,6 +25,7 @@ use plank_types::Vec3;
 use super::record::{
     BoatData, ContainerData, MinecartData, MinecartKind, Vehicle, VehicleData, VehicleKind,
 };
+use crate::entity::leash::LeashData;
 use crate::entity::nbt::{read_state_tag, state_tag};
 use crate::entity::{Entity, EntityBase};
 
@@ -47,7 +48,9 @@ const KIND_ORDER: &[&str] = &[
 /// The keys [`encode`] may write, in vanilla's kind-key order (later integration passes
 /// them as kind keys so they do not land in the unknown-key set).
 pub fn modeled_keys(kind: VehicleKind) -> Vec<&'static str> {
-    let mut keys = Vec::new();
+    // The leash is a Leashable key of every entity record (a boat is leashable, a minecart
+    // keeps a stray one losslessly), owned by the record's typed field.
+    let mut keys = vec!["leash"];
     if matches!(kind, VehicleKind::Minecart(_)) {
         keys.extend([
             "DisplayState",
@@ -97,6 +100,7 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
         hurt_time: 0,
         hurt_dir: 1,
         data,
+        leash: LeashData::from_nbt(stored),
         raw: stored.clone(),
     })
 }
@@ -140,6 +144,15 @@ pub fn encode(vehicle: &Vehicle) -> Compound {
             if matches!(kind, VehicleKind::Minecart(MinecartKind::Hopper)) {
                 write_bool(&mut out, "Enabled", data.enabled, true);
             }
+        }
+    }
+    // The leash is typed on the record (a holder UUID or a knot block): an unchanged one
+    // keeps its stored tag verbatim (extension keys and order included), a changed one is
+    // written in place, and a cleared holder removes the key.
+    match &vehicle.leash {
+        Some(leash) => leash.write_nbt(&mut out),
+        None => {
+            out.remove("leash");
         }
     }
     out
@@ -998,23 +1011,24 @@ mod tests {
             assert_eq!(BoatWood::from_name(wood.name()), Some(wood), "{wood:?}");
         }
 
-        assert!(
+        assert_eq!(
             modeled_keys(VehicleKind::Boat {
                 wood: BoatWood::Oak,
                 chest: false
-            })
-            .is_empty()
+            }),
+            ["leash"]
         );
         assert_eq!(
             modeled_keys(VehicleKind::Boat {
                 wood: BoatWood::Oak,
                 chest: true
             }),
-            ["LootTable", "LootTableSeed", "Items"]
+            ["leash", "LootTable", "LootTableSeed", "Items"]
         );
         assert_eq!(
             modeled_keys(VehicleKind::Minecart(MinecartKind::Hopper)),
             [
+                "leash",
                 "DisplayState",
                 "DisplayOffset",
                 "FlippedRotation",

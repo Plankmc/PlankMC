@@ -1,29 +1,23 @@
 //! Container minecarts (M11d MH): the chest and hopper carts' saved container, the menu
-//! they open, the loot fill and the slowdown a loaded container has.
+//! they open and the slowdown a loaded container has.
 //!
 //! `AbstractMinecartContainer` is a container entity: its `Items` (or `LootTable` and
 //! `LootTableSeed`) live in the vehicle record, and the app lends them to a menu through
 //! [`crate::container::Target::Entity`]. The chest cart has 27 slots and the hopper 5. Using
-//! one opens its menu for any player, sneaking or not ([`interact`]): a spectator is refused
-//! while a loot table is pending, and a pending table is otherwise filled on the first open
-//! ([`unpack_loot`]; the chest tables are not embedded yet, a known difference).
+//! one opens its menu for any player, sneaking or not ([`interact`]); a pending loot table
+//! cannot be opened (the "Loot-table containers" rule: nothing is sent, the key stays).
 //!
 //! The saved container is decoded into [`ContainerContents`] by [`contents`] and written back
 //! by [`store_contents`]. [`apply_natural_slowdown`] is the cart's override: a factor of
 //! 0.98, plus the container's emptiness when no loot is pending, times 0.95 in water.
 
-use plank_items::ItemSlot;
 use plank_nbt::Compound;
-use plank_types::{BlockPos, TextComponent, Vec3};
+use plank_types::{TextComponent, Vec3};
 
 use crate::container::block_entity::{ContainerContents, ITEMS};
 use crate::container::{ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock};
-use crate::enchant::condition::EntityFacts;
 use crate::entity::EntityKind;
 use crate::entity::vehicle::record::{MinecartData, MinecartKind, VehicleData};
-use crate::loot::eval::{EntityRoll, LootContext, generate, generate_entity};
-use crate::loot::random::{LegacyRandom, RandomSequences, RandomSource};
-use crate::menu::Storage;
 use crate::world::BlockWorld;
 
 /// `AbstractMinecartContainer.applyNaturalSlowdown`'s base factor.
@@ -158,14 +152,18 @@ pub fn title(world: &dyn BlockWorld, id: i32) -> TextComponent {
 }
 
 /// `MinecartChest.interact` / `MinecartHopper.interact` (`interactWithContainerVehicle`):
-/// the menu request of a container cart, or `Consumed` for a spectator while the loot table
-/// is pending (vanilla's `createMenu` returns null, and `openMenu` does nothing).
+/// the menu request of a container cart. A pending loot table cannot be opened (the
+/// "Loot-table containers" rule: nothing is sent and the key stays); a spectator is told.
 pub fn interact(world: &dyn BlockWorld, id: i32, opener: &Opener<'_>) -> UseBlock {
     let Some(kind) = kind(world, id).filter(|kind| kind.container_size().is_some()) else {
         return UseBlock::Pass;
     };
-    if loot_pending(world, id) && opener.spectator {
-        return UseBlock::Consumed;
+    if loot_pending(world, id) {
+        return if opener.spectator {
+            UseBlock::SpectatorCantOpen
+        } else {
+            UseBlock::Consumed
+        };
     }
     let (container_kind, menu) = match kind {
         MinecartKind::Hopper => (ContainerKind::Hopper, MenuKind::Hopper),
@@ -179,187 +177,14 @@ pub fn interact(world: &dyn BlockWorld, id: i32, opener: &Opener<'_>) -> UseBloc
     })
 }
 
-/// `unpackChestVehicleLootTable(player)`: clears the pending table and fills the cart's
-/// container from it (with the player as `THIS_ENTITY` when one opens it). The chest tables
-/// are not embedded in Plank yet, so an unknown table fills nothing (M7 D23's known
-/// difference); the keys are cleared like vanilla's. Returns whether a table was pending.
-pub fn unpack_loot(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) -> bool {
-    let Some((table_id, seed)) = data(world, id)
-        .and_then(|data| data.container.as_ref())
-        .and_then(|container| {
-            container
-                .loot_table
-                .clone()
-                .map(|table| (table, container.loot_table_seed))
-        })
-    else {
-        return false;
-    };
-    let Some(size) = kind(world, id).and_then(MinecartKind::container_size) else {
-        return false;
-    };
-    let mut contents = data(world, id)
-        .and_then(|data| data.container.as_ref())
-        .map_or_else(
-            || ContainerContents::empty(size),
-            |container| decode(container, size),
-        );
-    if let Some(data) = data_mut(world, id)
-        && let Some(container) = &mut data.container
-    {
-        container.loot_table = None;
-    }
-    let pos = world
-        .context_ref()
-        .entities
-        .get(id)
-        .map_or(Vec3::ZERO, |entity| entity.base.pos);
-    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a coordinate")]
-    let origin = BlockPos::new(
-        pos.x.floor() as i32,
-        pos.y.floor() as i32,
-        pos.z.floor() as i32,
-    );
-    let this = player.map(|player| EntityFacts::of_ref(crate::entity::EntityRef::Player(player)));
-    let Some(table) = crate::loot::entity::entity_table(&table_id) else {
-        store_contents(world, id, &contents);
-        return true;
-    };
-    let mut slots = contents.slots().to_vec();
-    let mut run = |world: &dyn BlockWorld, random: &mut dyn RandomSource| {
-        let ctx = LootContext {
-            world,
-            pos: origin,
-            state: 0,
-            block_entity: None,
-            tool: None,
-            entity_present: this.is_some(),
-            luck: 0.0,
-        };
-        let mut items = match &this {
-            Some(facts) => generate_entity(
-                table,
-                &ctx,
-                &EntityRoll {
-                    this: facts,
-                    attacker: None,
-                    direct_attacker: None,
-                    source: None,
-                    killed_by_player: false,
-                },
-                random,
-            ),
-            None => generate(table, &ctx, random),
-        };
-        fill_slots(&mut items, &mut slots, random);
-    };
-    if seed != 0 {
-        let mut random = LegacyRandom::new(seed);
-        run(world, &mut random);
-    } else if let Some(sequence) = table.random_sequence.clone() {
-        let mut sequences =
-            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
-        let mut random = sequences.get(&sequence).clone();
-        run(world, &mut random);
-        *sequences.get(&sequence) = random;
-        world.context().loot_sequences = sequences;
-    } else {
-        let mut random = world.context().random.clone();
-        run(world, &mut random);
-        world.context().random = random;
-    }
-    for (index, slot) in slots.into_iter().enumerate() {
-        contents.set(index, slot);
-    }
-    store_contents(world, id, &contents);
-    true
-}
-
-/// `LootTable.fill`'s slot spread: the empty slots shuffled, the items shuffled and split
-/// while free slots remain, then the slots popped from the end.
-fn fill_slots(
-    items: &mut Vec<plank_items::ItemStack>,
-    slots: &mut [ItemSlot],
-    random: &mut dyn RandomSource,
-) {
-    let mut available: Vec<usize> = (0..slots.len())
-        .filter(|&index| slots[index].is_empty())
-        .collect();
-    shuffle(&mut available, random);
-    shuffle_and_split(items, available.len(), random);
-    for stack in items.drain(..) {
-        let Some(index) = available.pop() else {
-            return;
-        };
-        if !stack.is_empty() {
-            slots[index] = ItemSlot::from_stack(stack);
-        }
-    }
-}
-
-/// `Util.shuffle`: the Fisher-Yates pass from the end.
-fn shuffle<T>(list: &mut [T], random: &mut dyn RandomSource) {
-    for index in (1..list.len()).rev() {
-        let bound = i32::try_from(index + 1).unwrap_or(i32::MAX);
-        let other = usize::try_from(random.next_int_bounded(bound)).unwrap_or(0);
-        list.swap(index, other);
-    }
-}
-
-/// `LootTable.shuffleAndSplitItems`: stacks above one are split while free slots remain.
-/// The re-add booleans draw `nextInt(2)` (the trait has no `nextBoolean`; a known
-/// difference that no embedded table exercises yet).
-fn shuffle_and_split(
-    items: &mut Vec<plank_items::ItemStack>,
-    available: usize,
-    random: &mut dyn RandomSource,
-) {
-    let (mut result, mut splittable): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
-    for stack in items.drain(..) {
-        if stack.is_empty() {
-            continue;
-        }
-        if stack.count() > 1 {
-            splittable.push(stack);
-        } else {
-            result.push(stack);
-        }
-    }
-    loop {
-        let free = available.saturating_sub(result.len() + splittable.len());
-        if free == 0 || splittable.is_empty() {
-            break;
-        }
-        let bound = i32::try_from(splittable.len()).unwrap_or(i32::MAX);
-        let pick = usize::try_from(random.next_int_bounded(bound)).unwrap_or(0);
-        let mut stack = splittable.swap_remove(pick);
-        let half = stack.count() / 2;
-        let bound = half.max(1);
-        let remove = random.next_int_bounded(bound) + 1;
-        let copy = stack.split(remove);
-        if stack.count() > 1 && random.next_int_bounded(2) == 0 {
-            splittable.push(stack);
-        } else {
-            result.push(stack);
-        }
-        if copy.count() > 1 && random.next_int_bounded(2) == 0 {
-            splittable.push(copy);
-        } else {
-            result.push(copy);
-        }
-    }
-    result.append(&mut splittable);
-    shuffle(&mut result, random);
-    items.append(&mut result);
-}
-
 #[cfg(test)]
 mod tests {
-    use plank_items::{ItemId, ItemStack};
+    use plank_items::{ItemId, ItemSlot, ItemStack};
     use plank_types::{BlockPos, Vec3};
 
     use super::*;
     use crate::entity::vehicle::minecart::spawn;
+    use crate::menu::Storage;
     use crate::world::memory::MemoryWorld;
 
     fn cart(world: &mut MemoryWorld, kind: MinecartKind) -> i32 {
@@ -450,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spectator_is_refused_while_the_loot_table_is_pending() {
+    fn a_pending_loot_table_cannot_be_opened() {
         let mut world = MemoryWorld::new();
         let id = cart(&mut world, MinecartKind::Chest);
         if let Some(data) = data_mut(&mut world, id)
@@ -459,11 +284,13 @@ mod tests {
             container.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
         }
         assert!(loot_pending(&world, id));
-        assert_eq!(interact(&world, id, &opener(true)), UseBlock::Consumed);
-        assert!(matches!(
-            interact(&world, id, &opener(false)),
-            UseBlock::Open(_)
-        ));
+        assert_eq!(
+            interact(&world, id, &opener(true)),
+            UseBlock::SpectatorCantOpen
+        );
+        // Anyone else gets nothing sent, and the key stays.
+        assert_eq!(interact(&world, id, &opener(false)), UseBlock::Consumed);
+        assert!(loot_pending(&world, id));
         // The contents are not lent while the table is pending.
         assert!(contents(&world, id).is_none());
     }

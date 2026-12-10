@@ -27,30 +27,45 @@ const BOAT: &str = include_str!("testdata/boat.digest");
 const ROOTVEHICLE: &str = include_str!("testdata/rootvehicle.digest");
 /// The pet trace case text copied from the oracle harness (H and T lines).
 const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
+/// The fox trace case text copied from the oracle harness (H, T and U lines).
+const TRACE_FOX: &str = include_str!("testdata/trace_d_fox.txt");
 /// The wolf breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_WOLF: &str = include_str!("testdata/breed_d_wolf.txt");
+/// The fox breed records copied from the oracle harness (B, P, O, E, Q, R lines).
+const BREED_FOX: &str = include_str!("testdata/breed_d_fox.txt");
 
 /// The wolf breed records, by case seed: every case line in order.
 pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
     static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
         std::sync::OnceLock::new();
-    RECORDS.get_or_init(|| {
-        let mut records: std::collections::BTreeMap<i64, Vec<String>> =
-            std::collections::BTreeMap::new();
-        let mut current = None;
-        for line in BREED_WOLF.lines() {
-            if let Some(rest) = line.strip_prefix("B wolf ")
-                && let Some(seed) = rest.split(' ').next().and_then(|seed| seed.parse().ok())
-            {
-                current = Some(seed);
-                records.insert(seed, Vec::new());
-            }
-            if let Some(record) = current.and_then(|seed| records.get_mut(&seed)) {
-                record.push(line.to_owned());
-            }
+    RECORDS.get_or_init(|| breed_records_of(BREED_WOLF))
+}
+
+/// The fox breed records, by case seed: every case line in order.
+pub fn fox_breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
+    static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
+        std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| breed_records_of(BREED_FOX))
+}
+
+/// The breed records of a copied case text, by case seed: a `B <species> <seed>` line starts
+/// a record and every line up to the next one belongs to it.
+fn breed_records_of(text: &'static str) -> std::collections::BTreeMap<i64, Vec<String>> {
+    let mut records: std::collections::BTreeMap<i64, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut current = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("B ")
+            && let Some(seed) = rest.split(' ').nth(1).and_then(|seed| seed.parse().ok())
+        {
+            current = Some(seed);
+            records.insert(seed, Vec::new());
         }
-        records
-    })
+        if let Some(record) = current.and_then(|seed| records.get_mut(&seed)) {
+            record.push(line.to_owned());
+        }
+    }
+    records
 }
 
 /// The oracle `T` and `U` lines of the pet trace cases, keyed as the digest keys them:
@@ -60,31 +75,53 @@ pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> 
 pub fn trace_lines() -> &'static std::collections::BTreeMap<String, String> {
     static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
         std::sync::OnceLock::new();
-    LINES.get_or_init(|| {
-        let mut lines = std::collections::BTreeMap::new();
-        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for line in TRACE_PETS.lines() {
-            let fields: Vec<&str> = line.splitn(7, ' ').collect();
-            match fields.as_slice() {
-                ["T", fx, mob, case, tick, ..] => {
-                    lines.insert(format!("{fx}:{mob}:{case}:{tick}"), line.to_owned());
-                }
-                ["U", fx, mob, case, "goal", priority, rest] => {
-                    let goal = rest.split(' ').next().unwrap_or("");
-                    let priority = priority.strip_prefix("p=").unwrap_or(priority);
-                    let counter = format!("{fx}:{mob}:{case}:{priority}:{goal}");
-                    let n = seen.entry(counter).or_insert(0);
-                    *n += 1;
-                    lines.insert(
-                        format!("{fx}:{mob}:{case}:U:goal:{priority}:{goal}#{n}"),
-                        line.to_owned(),
-                    );
-                }
-                _ => {}
+    LINES.get_or_init(|| case_lines(TRACE_PETS))
+}
+
+/// The oracle `T` and `U` lines of the fox cases (H, T and U lines), keyed like
+/// [`trace_lines`].
+pub fn fox_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| case_lines(TRACE_FOX))
+}
+
+/// The oracle `T` and `U` lines of a copied case text, keyed as the digest keys them:
+/// `<fixture>:<mob>:<case>:<tick>` for a `T` line and
+/// `<fixture>:<mob>:<case>:U:goal:<priority>:<Goal>#<n>` for a `U` line (`n` counts the same
+/// goal name at that priority within the case).
+fn case_lines(text: &'static str) -> std::collections::BTreeMap<String, String> {
+    let mut lines = std::collections::BTreeMap::new();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.splitn(7, ' ').collect();
+        match fields.as_slice() {
+            ["T", fx, mob, case, tick, ..] => {
+                lines.insert(format!("{fx}:{mob}:{case}:{tick}"), line.to_owned());
             }
+            [
+                "U",
+                fx,
+                mob,
+                case,
+                label @ ("goal" | "target"),
+                priority,
+                rest,
+            ] => {
+                let goal = rest.split(' ').next().unwrap_or("");
+                let priority = priority.strip_prefix("p=").unwrap_or(priority);
+                let counter = format!("{fx}:{mob}:{case}:{label}:{priority}:{goal}");
+                let n = seen.entry(counter).or_insert(0);
+                *n += 1;
+                lines.insert(
+                    format!("{fx}:{mob}:{case}:U:{label}:{priority}:{goal}#{n}"),
+                    line.to_owned(),
+                );
+            }
+            _ => {}
         }
-        lines
-    })
+    }
+    lines
 }
 
 /// A committed digest and the shape it must keep.

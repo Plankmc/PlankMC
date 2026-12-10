@@ -331,6 +331,21 @@ fn l_line(world: &MemoryWorld, leashee: i32, holder: i32, case: &Case, tick: i32
     )
 }
 
+/// Keeps the traced entities on their full tick, as the vanilla oracle ticks them every tick.
+///
+/// The oracle is the official jar, which has no Paper activation ranges. Plank runs Paper's:
+/// a mob with no player nearby ticks fully only for its first [`FIRST_TICK_IMMUNITY`] ticks,
+/// so the last step of this 200-tick trace would be throttled and its leash update skipped.
+/// The piston keep-alive is the public way to extend `activatedTick`; it is called every
+/// step so the whole trace runs the full tick.
+///
+/// [`FIRST_TICK_IMMUNITY`]: crate::entity::activation::FIRST_TICK_IMMUNITY
+fn keep_active(world: &mut MemoryWorld, leashee: i32, holder: i32) {
+    let activation = &mut world.context().entities.activation;
+    activation.keep_alive(leashee);
+    activation.keep_alive(holder);
+}
+
 /// Runs one case, returning its H line and L lines.
 fn trace(case: &Case) -> (String, Vec<String>) {
     let mut world = world();
@@ -378,6 +393,7 @@ fn trace(case: &Case) -> (String, Vec<String>) {
                 world.context().entities.moved(holder);
             }
         }
+        keep_active(&mut world, leashee, holder);
         world.step(1);
     }
     (head, lines)
@@ -403,8 +419,7 @@ fn raw() -> Option<String> {
 }
 
 #[test]
-#[ignore = "every field of all 200 L lines matches except the last tick's angular momentum (last bits of a cancelled spring); the R line is excluded by the shared-E ruling"]
-fn the_leash_trace_matches_the_digest_except_the_r_line() {
+fn the_leash_trace_matches_the_digest() {
     use sha2::{Digest, Sha256};
 
     let digest = digest();

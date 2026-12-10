@@ -51,6 +51,11 @@ pub enum EntityClass {
     Mob,
     /// `LivingEntity` (M11c1 IP): every living entity.
     Living,
+    /// `Animal` (M11d FO): the fox prey goal's class. The class filter is only a prefilter
+    /// here: every ageable species, narrowed by the goal's selector.
+    Animal,
+    /// `AbstractFish` (M11d FO): the schooling fish class of the fox's fish target.
+    AbstractFish,
 }
 
 impl EntityClass {
@@ -126,6 +131,16 @@ impl EntityClass {
                     && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
             }
             Self::Living => true,
+            Self::Animal => crate::entity::mob::species::Species::for_type(type_id).is_ageable(),
+            Self::AbstractFish => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:cod"
+                        | "minecraft:salmon"
+                        | "minecraft:tropical_fish"
+                        | "minecraft:pufferfish"
+                )
+            ),
         }
     }
 }
@@ -151,6 +166,10 @@ pub enum TargetSelector {
     WithinHeight4,
     /// `Wolf.PREY_SELECTOR`: a sheep, a rabbit or a fox (M11d WF).
     WolfPrey,
+    /// M11d FO: the fox's land prey, a chicken or a rabbit.
+    FoxLandPrey,
+    /// M11d FO: the fox's fish prey, a schooling fish.
+    FoxFish,
 }
 
 impl TargetSelector {
@@ -168,6 +187,18 @@ impl TargetSelector {
                     Some("minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox")
                 )
             }),
+            Self::FoxLandPrey => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:chicken" | "minecraft:rabbit")
+                )
+            }),
+            Self::FoxFish => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish")
+                )
+            }),
         }
     }
 
@@ -182,7 +213,9 @@ impl TargetSelector {
             | Self::TurtleBabyOnLand
             | Self::NotBaby
             | Self::Attackable
-            | Self::WolfPrey => true,
+            | Self::WolfPrey
+            | Self::FoxLandPrey
+            | Self::FoxFish => true,
         }
     }
 }

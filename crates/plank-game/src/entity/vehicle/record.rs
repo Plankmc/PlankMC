@@ -2,17 +2,18 @@
 //! beyond the common entity fields, and the stored compound it was decoded from.
 //!
 //! The record models the family data the vehicle simulation touches (a chest's container
-//! keys, a minecart's display block and rotation flags, the hopper's enabled flag) and the
-//! synched hurt values of every vehicle. The whole stored compound is kept in
-//! [`Vehicle::raw`]: the codec in [`super::nbt`] writes a modeled key back only when its
-//! value changed, so an untouched vehicle re-encodes byte for byte, and keys this record
-//! does not model (a leash, a furnace's fuel, a TNT fuse, a spawner's data, Paper's own
-//! keys) survive as they were stored.
+//! keys, a minecart's display block and rotation flags, the hopper's enabled flag), the
+//! synched hurt values of every vehicle and the leash of a leashable vehicle. The whole
+//! stored compound is kept in [`Vehicle::raw`]: the codec in [`super::nbt`] writes a modeled
+//! key back only when its value changed, so an untouched vehicle re-encodes byte for byte,
+//! and keys this record does not model (a furnace's fuel, a TNT fuse, a spawner's data,
+//! Paper's own keys) survive as they were stored.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use crate::entity::EntityBase;
+use crate::entity::leash::LeashData;
 use crate::entity::static_entity::{self, StaticValue};
 use crate::world::BlockWorld;
 
@@ -263,6 +264,7 @@ impl VehicleKind {
             hurt_time: 0,
             hurt_dir: 1,
             data,
+            leash: None,
             raw: Compound::new().with("id", name.as_str()),
         };
         Some(crate::entity::add_fresh_entity(
@@ -319,6 +321,32 @@ pub struct ContainerData {
     /// The `Items` list kept verbatim (a list of `ItemStackWithSlot` compounds): the
     /// entry's own key order and any component are preserved (D9).
     pub items: Option<Tag>,
+}
+
+impl ContainerData {
+    /// The container's `size` slots, decoded from the kept `Items` list: an entry outside
+    /// the container is ignored, one that does not decode stays locked.
+    pub fn slots(&self, size: usize) -> Vec<plank_items::ItemSlot> {
+        let list: &[Tag] = match &self.items {
+            Some(Tag::List(list)) => list,
+            _ => &[],
+        };
+        plank_items::slot::decode_slot_list(list, size).0
+    }
+
+    /// Writes `slots` back as the `Items` list: the non-empty entries with their `Slot`
+    /// index, in slot order (an all-empty container has no list).
+    pub fn set_slots(&mut self, slots: &[plank_items::ItemSlot]) {
+        let mut list = Vec::new();
+        for (index, slot) in slots.iter().enumerate() {
+            let Some(mut compound) = slot.to_nbt().ok().flatten() else {
+                continue;
+            };
+            compound.insert("Slot", Tag::Byte(i8::try_from(index).unwrap_or(i8::MAX)));
+            list.push(Tag::Compound(compound));
+        }
+        self.items = (!list.is_empty()).then_some(Tag::List(list));
+    }
 }
 
 /// `AbstractBoat.Status`: the boat's medium this tick, from the water levels
@@ -380,6 +408,9 @@ pub struct BoatData {
     pub is_above_bubble_column: bool,
     /// `bubbleColumnDirectionIsDown`.
     pub bubble_column_direction_is_down: bool,
+    /// `paddlePositions`: the two paddles' sweep phase (radians), reset while a paddle is
+    /// idle (M11d BT: the paddle sound at the quarter turn).
+    pub paddle_positions: [f32; 2],
 }
 
 /// A minecart's own state.
@@ -450,6 +481,10 @@ pub struct Vehicle {
     pub hurt_dir: i32,
     /// The family data.
     pub data: VehicleData,
+    /// The `leash` key as typed data (a holder UUID or a knot block, the saved forms of
+    /// [`LeashData`]), `None` when the vehicle has no leash key. Runtime fields (the
+    /// angular momentum, the resolved flag) are not saved, so a load starts fresh.
+    pub leash: Option<LeashData>,
     /// The whole stored compound, written back with the modeled keys updated in place.
     pub raw: Compound,
 }
