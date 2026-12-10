@@ -149,6 +149,8 @@ pub enum BehaviorKind {
     LongJumpToPreferredBlock(behaviors::frog::LongJumpToPreferredBlock),
     /// `ShootTongue` (M11d FR).
     ShootTongue(behaviors::frog::ShootTongue),
+    /// Reserved, neutral M11e villager timed behavior.
+    Villager(behaviors::villager::VillagerBehavior),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -266,6 +268,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(_) => "LongJumpMidJump",
             Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
             Self::ShootTongue(_) => "ShootTongue",
+            Self::Villager(kind) => kind.name(),
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -293,6 +296,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.entry_condition(),
             Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
             Self::ShootTongue(b) => b.entry_condition(),
+            Self::Villager(kind) => kind.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -324,6 +328,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.check_extra_start_conditions(cx, memories),
             Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
             Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
+            Self::Villager(kind) => kind.check_extra(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -351,6 +356,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.start(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
             Self::ShootTongue(b) => b.start(cx, memories, time),
+            Self::Villager(kind) => kind.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -383,6 +389,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.can_still_use(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
             Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
+            Self::Villager(kind) => kind.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -410,6 +417,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.tick(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
             Self::ShootTongue(b) => b.tick(cx, memories, time),
+            Self::Villager(kind) => kind.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -437,6 +445,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.stop(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
             Self::ShootTongue(b) => b.stop(cx, memories, time),
+            Self::Villager(kind) => kind.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),
@@ -560,6 +569,9 @@ impl OneShotKind {
     /// behaviors whose memories are parameters register their own.
     pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
         match self {
+            Self::Villager(kind) => kind.required_memories(register),
+            Self::StrollToPoi(b) => b.register(register),
+            Self::StrollAroundPoi(b) => b.register(register),
             Self::SetWalkTargetAwayFrom(b) => b.register(register),
             Self::EraseMemoryIf(b) => b.register(register),
             Self::CopyMemoryWithExpiry(b) => b.register(register),
@@ -611,7 +623,7 @@ impl OneShotKind {
             Self::StopAttackingIfTargetInvalid(_) => behaviors::combat::StopAttackingIfTargetInvalid::REQUIRED,
             Self::MeleeAttack(_) => behaviors::combat::MeleeAttack::REQUIRED,
             Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(_) => behaviors::combat::SetWalkTargetFromAttackTargetIfTargetOutOfReach::REQUIRED,
-                                                            Self::Villager(_)
+            Self::Villager(_)
             | Self::SetWalkTargetAwayFrom(_)
             | Self::EraseMemoryIf(_)
             | Self::CopyMemoryWithExpiry(_)
