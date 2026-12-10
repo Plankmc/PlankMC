@@ -57,6 +57,7 @@ pub mod events;
 pub mod explosion;
 pub mod features;
 pub mod flags;
+pub mod game_event;
 pub mod level;
 pub mod light;
 pub mod memory;
@@ -214,6 +215,13 @@ pub struct WorldContext {
     pub mob_tick: crate::entity::mob::MobTickScratch,
     /// Paper's per-category despawn distances and distance shape.
     pub despawn_ranges: DespawnRanges,
+    // M11c2 (GE).
+    /// The game event listeners of the level, by chunk section.
+    pub game_events: game_event::GameEventListenerRegistry,
+    /// Vibration particles sent by listeners, drained by the application.
+    pub vibration_particles: Vec<game_event::VibrationParticle>,
+    /// The shrieker-to-warden summon (the GE no-op until WD installs its own).
+    pub shriek_warden: std::sync::Arc<dyn game_event::ShriekWarden>,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -270,6 +278,10 @@ impl WorldContext {
             shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
+            // M11c2 (GE).
+            game_events: game_event::GameEventListenerRegistry::new(),
+            vibration_particles: Vec::new(),
+            shriek_warden: std::sync::Arc::new(game_event::NoShriekWarden),
         }
     }
 
@@ -737,6 +749,34 @@ pub trait BlockWorld {
     /// point-of-interest index.
     fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
+    }
+
+    /// Posts a game event at `origin` (M11c2 GE): the listeners of the level hear it.
+    ///
+    /// A no-op when no listener is registered, so emitters can call it everywhere.
+    fn post_game_event(
+        &mut self,
+        event: game_event::GameEvent,
+        origin: Vec3,
+        context: &game_event::GameEventContext,
+    ) -> bool {
+        game_event::post_game_event(self.as_dyn_mut(), event, origin, context)
+    }
+
+    /// Hands one game event delivery to its owner (M11c2 GE), which updates its own record
+    /// (a sculk block entity's vibration data, a warden's) and returns whether it handled it.
+    ///
+    /// The default ignores it: a level whose block entities or entities hold listeners
+    /// overrides this and routes the delivery by [`Delivery::key`](game_event::Delivery).
+    fn handle_game_event(
+        &mut self,
+        delivery: game_event::Delivery,
+        event: game_event::GameEvent,
+        context: &game_event::GameEventContext,
+        origin: Vec3,
+    ) -> bool {
+        let _ = (delivery, event, context, origin);
+        false
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
