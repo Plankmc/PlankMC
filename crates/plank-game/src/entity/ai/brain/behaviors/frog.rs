@@ -1,0 +1,1212 @@
+//! The frog's and tadpole's own brain behaviors (M11d FR): `Croak`, `TryFindLand`,
+//! `TryFindLandNearLiquid`, `TryLaySpawnOnFluidNearLand`, `LongJumpMidJump`,
+//! `LongJumpToPreferredBlock` and `ShootTongue`.
+//!
+//! Random sources (design D5): a timed leaf's duration and the long jump's pick and jump
+//! vector draws come from `L`; nothing here draws from `E` except the pause of the long jump
+//! (`body.setYRot(body.yBodyRot)` has no draw).
+
+use plank_types::{BlockPos, Vec3};
+
+use super::memory_ops::MobPredicate;
+use super::panic::manhattan_box;
+use super::set_walk_and_look;
+use crate::entity::EntityRef;
+use crate::entity::ai::AiCx;
+use crate::entity::ai::brain::behavior::{BehaviorKind, BehaviorNode, OneShotKind};
+use crate::entity::ai::brain::memory::{
+    Access, Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
+};
+use crate::entity::data::{DataValue, index};
+use crate::entity::mob::kinds::frog;
+use crate::loot::random::RandomSource;
+
+/// `Pose.STANDING`'s enum id.
+pub const POSE_STANDING: i32 = 0;
+/// `Pose.LONG_JUMPING`'s enum id.
+pub const POSE_LONG_JUMPING: i32 = 6;
+/// `Pose.CROAKING`'s enum id.
+pub const POSE_CROAKING: i32 = 8;
+/// `Pose.USING_TONGUE`'s enum id.
+pub const POSE_USING_TONGUE: i32 = 9;
+
+/// The mob's pose (the `DATA_POSE` synched value, standing when unset).
+pub fn pose(cx: &AiCx<'_, '_>) -> i32 {
+    let type_id = cx.mob.type_id();
+    index(type_id, "DATA_POSE")
+        .and_then(|slot| match cx.mob.base().data.get(slot) {
+            Some(DataValue::Int(pose)) => Some(*pose),
+            _ => None,
+        })
+        .unwrap_or(POSE_STANDING)
+}
+
+/// `setPose(pose)`: the pose metadata.
+pub fn set_pose(cx: &mut AiCx<'_, '_>, pose: i32) {
+    let type_id = cx.mob.type_id();
+    let Some(slot) = index(type_id, "DATA_POSE") else {
+        return;
+    };
+    cx.mob.base_mut().data.set(slot, DataValue::Int(pose));
+}
+
+/// `Entity.onGround()` (a [`MobPredicate`] for `BehaviorBuilder.triggerIf`).
+pub fn on_ground(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+    cx.mob.base().on_ground
+}
+
+/// `Entity.isInWater()` (a [`MobPredicate`] for `BehaviorBuilder.triggerIf`).
+pub fn in_water(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+    cx.mob.base().physics.in_water
+}
+
+/// `BehaviorBuilder.triggerIf(Entity::onGround)`.
+pub fn trigger_if_on_ground() -> BehaviorNode {
+    BehaviorNode::OneShot(OneShotKind::TriggerIf(
+        MobPredicate(on_ground),
+        Box::new(OneShotKind::Always),
+    ))
+}
+
+/// `BehaviorBuilder.triggerIf(Entity::isInWater)`.
+pub fn trigger_if_in_water() -> BehaviorNode {
+    BehaviorNode::OneShot(OneShotKind::TriggerIf(
+        MobPredicate(in_water),
+        Box::new(OneShotKind::Always),
+    ))
+}
+
+// =============================================================================================
+// Croak
+// =============================================================================================
+
+/// `Croak`: with no walk target and while standing, croaks for 60 ticks (pose `CROAKING`,
+/// only when not in a liquid), within a 100-tick timeout.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Croak {
+    /// `croakCounter`.
+    pub croak_counter: i32,
+}
+
+/// `CROAK_TICKS`.
+pub const CROAK_TICKS: i32 = 60;
+/// `TIME_OUT_DURATION`.
+pub const CROAK_TIMEOUT: i32 = 100;
+
+impl Croak {
+    /// The node: a leaf lasting 100 ticks.
+    pub const fn node() -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::Croak(Self { croak_counter: 0 }),
+            CROAK_TIMEOUT,
+            CROAK_TIMEOUT,
+        )
+    }
+
+    /// The behavior's memory requirements: no walk target.
+    pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
+        &[(MemoryId::WalkTarget, MemoryStatus::ValueAbsent)]
+    }
+
+    /// `checkExtraStartConditions`: standing.
+    pub fn check_extra_start_conditions(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        _: &mut Memories,
+    ) -> bool {
+        pose(cx) == POSE_STANDING
+    }
+
+    /// `start`: not in a liquid, the croaking pose and a fresh counter.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        let base = cx.mob.base();
+        let in_liquid = base.physics.in_water
+            || crate::fluids::state::fluid_state(cx.mob.world.state(base.block_pos())).is_lava();
+        if !in_liquid {
+            set_pose(cx, POSE_CROAKING);
+            self.croak_counter = 0;
+        }
+    }
+
+    /// `canStillUse`: the 60 ticks are not over.
+    pub fn can_still_use(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) -> bool {
+        self.croak_counter < CROAK_TICKS
+    }
+
+    /// `tick`: counts.
+    pub fn tick(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        self.croak_counter += 1;
+    }
+
+    /// `stop`: standing again.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        set_pose(cx, POSE_STANDING);
+    }
+}
+
+// =============================================================================================
+// TryFindLand / TryFindLandNearLiquid
+// =============================================================================================
+
+/// `TryFindLand.create(range, speed)`: while in water with no attack or walk target, finds a
+/// standable block within `range` (manhattan) and walks to it; a private 60-tick cooldown
+/// between searches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TryFindLand {
+    /// `range`.
+    pub range: i32,
+    /// `speedModifier`.
+    pub speed: f32,
+    /// `nextOkStartTime`.
+    pub next_ok_start_time: i64,
+}
+
+const TRY_FIND_LAND: &[Access] = &[
+    Access::Absent(MemoryId::AttackTarget),
+    Access::Absent(MemoryId::WalkTarget),
+    Access::Registered(MemoryId::LookTarget),
+];
+
+impl TryFindLand {
+    /// The node.
+    pub const fn node(range: i32, speed: f32) -> BehaviorNode {
+        BehaviorNode::OneShot(OneShotKind::TryFindLand(Self {
+            range,
+            speed,
+            next_ok_start_time: 0,
+        }))
+    }
+
+    /// The memories its accessors read.
+    pub const REQUIRED: &'static [MemoryId] = &[
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+    ];
+
+    /// `trigger` (`BehaviorBuilder`): whether it ran.
+    pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
+        if !memories.accessors(TRY_FIND_LAND) {
+            return false;
+        }
+        if !cx.mob.base().physics.in_water {
+            return false;
+        }
+        if time < self.next_ok_start_time {
+            self.next_ok_start_time = time + 60;
+            return true;
+        }
+        let body = cx.mob.base().block_pos();
+        let world = &*cx.mob.world;
+        let found = manhattan_box(body, self.range, self.range, self.range)
+            .into_iter()
+            .filter(|pos| pos.x != body.x || pos.z != body.z)
+            .filter(|&pos| crate::fluids::state::fluid_state(world.state(pos)).is_empty())
+            .find(|&pos| {
+                crate::blocks::support::collision_shape(world.state(pos)).is_empty()
+                    && crate::blocks::support::is_face_sturdy_at(
+                        world,
+                        BlockPos::new(pos.x, pos.y - 1, pos.z),
+                        plank_data::shapes::Face::Up,
+                        plank_data::physics::SupportType::Full,
+                    )
+            });
+        if let Some(pos) = found {
+            set_walk_and_look(memories, PositionTracker::Block(pos), self.speed, 1);
+        }
+        self.next_ok_start_time = time + 60;
+        true
+    }
+}
+
+/// `TryFindLandNearLiquid.create(range, speed, fluidTag)`: while not in the tagged fluid with
+/// no attack or walk target, finds a free block with a solid block below and an air
+/// neighbour whose block below holds the tagged fluid, then walks to it; a private 40-tick
+/// cooldown between searches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TryFindLandNearLiquid {
+    /// `range`.
+    pub range: i32,
+    /// `speedModifier`.
+    pub speed: f32,
+    /// The fluid tag (registry path, `minecraft:` omitted).
+    pub fluid_tag: &'static str,
+    /// `nextOkStartTime`.
+    pub next_ok_start_time: i64,
+}
+
+impl TryFindLandNearLiquid {
+    /// The node of the frog's `frog_tries_to_find_land_near`.
+    pub const fn node(range: i32, speed: f32, fluid_tag: &'static str) -> BehaviorNode {
+        BehaviorNode::OneShot(OneShotKind::TryFindLandNearLiquid(Self {
+            range,
+            speed,
+            fluid_tag,
+            next_ok_start_time: 0,
+        }))
+    }
+
+    /// The memories its accessors read.
+    pub const REQUIRED: &'static [MemoryId] = &[
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+    ];
+
+    /// `trigger` (`BehaviorBuilder`): whether it ran.
+    pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
+        if !memories.accessors(TRY_FIND_LAND) {
+            return false;
+        }
+        let here = cx.mob.base().block_pos();
+        if fluid_in_tag(cx.mob.world.state(here), self.fluid_tag) {
+            return false;
+        }
+        if time < self.next_ok_start_time {
+            self.next_ok_start_time = time + 40;
+            return true;
+        }
+        let body = cx.mob.base().block_pos();
+        let world = &*cx.mob.world;
+        let found = manhattan_box(body, self.range, self.range, self.range)
+            .into_iter()
+            .filter(|pos| pos.x != body.x || pos.z != body.z)
+            .find(|&pos| {
+                if !crate::blocks::support::collision_shape(world.state(pos)).is_empty() {
+                    return false;
+                }
+                let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+                if crate::blocks::support::collision_shape(world.state(below)).is_empty() {
+                    return false;
+                }
+                [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+                    let side = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
+                    let side_below = BlockPos::new(side.x, side.y - 1, side.z);
+                    plank_data::blocks::is_air(world.state(side))
+                        && fluid_in_tag(world.state(side_below), self.fluid_tag)
+                })
+            });
+        if let Some(pos) = found {
+            set_walk_and_look(memories, PositionTracker::Block(pos), self.speed, 0);
+        }
+        self.next_ok_start_time = time + 40;
+        true
+    }
+}
+
+/// `FluidState.is(TagKey<Fluid>)` of a block state.
+fn fluid_in_tag(state: u16, tag: &str) -> bool {
+    let fluid = crate::fluids::state::fluid_state(state).fluid;
+    plank_data::tags::registry_tag("minecraft:fluid", tag).is_some_and(|tag| tag.contains(fluid))
+}
+
+// =============================================================================================
+// TryLaySpawnOnFluidNearLand
+// =============================================================================================
+
+/// `TryLaySpawnOnFluidNearLand(spawnBlock)`: a pregnant frog on the ground out of water, with
+/// a walk target, places the spawn block on the air above a `supports_frogspawn` fluid or block
+/// next to it, plays `frog.lay_spawn` and forgets its pregnancy. It keeps running either way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TryLaySpawnOnFluidNearLand {
+    /// The block placed (registry name).
+    pub spawn_block: &'static str,
+}
+
+const LAY_SPAWN: &[Access] = &[
+    Access::Absent(MemoryId::AttackTarget),
+    Access::Present(MemoryId::WalkTarget),
+    Access::Present(MemoryId::IsPregnant),
+];
+
+impl TryLaySpawnOnFluidNearLand {
+    /// The node for `minecraft:frogspawn`.
+    pub const fn node(spawn_block: &'static str) -> BehaviorNode {
+        BehaviorNode::OneShot(OneShotKind::TryLaySpawnOnFluidNearLand(Self {
+            spawn_block,
+        }))
+    }
+
+    /// The memories its accessors read.
+    pub const REQUIRED: &'static [MemoryId] = &[
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::IsPregnant,
+    ];
+
+    /// `trigger` (`BehaviorBuilder`): whether it ran.
+    pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) -> bool {
+        if !memories.accessors(LAY_SPAWN) {
+            return false;
+        }
+        let base = cx.mob.base();
+        if base.physics.in_water || !base.on_ground {
+            return false;
+        }
+        let below = BlockPos::new(
+            base.block_pos().x,
+            base.block_pos().y - 1,
+            base.block_pos().z,
+        );
+        for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+            let relative = BlockPos::new(below.x + dx, below.y, below.z + dz);
+            let state = cx.mob.world.state(relative);
+            let up_face_empty = crate::blocks::support::collision_shape(state)
+                .iter()
+                .all(|box_| box_[4] < 1.0);
+            let supports = fluid_in_tag(state, "minecraft:supports_frogspawn")
+                || crate::blocks::families::state::in_tag(state, "minecraft:supports_frogspawn");
+            if !up_face_empty || !supports {
+                continue;
+            }
+            let spawn_pos = BlockPos::new(relative.x, relative.y + 1, relative.z);
+            if !plank_data::blocks::is_air(cx.mob.world.state(spawn_pos)) {
+                continue;
+            }
+            let Some(new_state) = plank_data::blocks::default_state(self.spawn_block) else {
+                break;
+            };
+            cx.mob
+                .set_block(spawn_pos, new_state, crate::world::flags::UpdateFlags::ALL);
+            if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.lay_spawn") {
+                cx.mob.sound(sound, 1.0, 1.0);
+            }
+            memories.erase(MemoryId::IsPregnant);
+            return true;
+        }
+        true
+    }
+}
+
+// =============================================================================================
+// LongJumpMidJump
+// =============================================================================================
+
+/// `LongJumpMidJump`: while the `long_jump_mid_jump` memory is set, holds the frog in the air
+/// (pose `LONG_JUMPING`); on landing plays the step sound, kills the horizontal motion,
+/// erases the memory and draws the next cooldown from `L`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LongJumpMidJump {
+    /// The cooldown bounds (`UniformInt`, inclusive).
+    pub time_between_long_jumps: (i32, i32),
+}
+
+/// `LongJumpMidJump.TIME_OUT_DURATION`.
+pub const MID_JUMP_TIMEOUT: i32 = 100;
+
+impl LongJumpMidJump {
+    /// The node for the frog's 100..=140 cooldown.
+    pub const fn node(time_between_long_jumps: (i32, i32)) -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::LongJumpMidJump(Self {
+                time_between_long_jumps,
+            }),
+            MID_JUMP_TIMEOUT,
+            MID_JUMP_TIMEOUT,
+        )
+    }
+
+    /// The behavior's memory requirements: a look target registered, a mid jump set.
+    pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
+        &[
+            (MemoryId::LookTarget, MemoryStatus::Registered),
+            (MemoryId::LongJumpMidJump, MemoryStatus::ValuePresent),
+        ]
+    }
+
+    /// `checkExtraStartConditions`: always.
+    pub fn check_extra_start_conditions(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+        true
+    }
+
+    /// `start`: the long jumping pose (discard friction is not modelled).
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        set_pose(cx, POSE_LONG_JUMPING);
+    }
+
+    /// `canStillUse`: still in the air.
+    pub fn can_still_use(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) -> bool {
+        !cx.mob.base().on_ground
+    }
+
+    /// `tick`: nothing.
+    pub fn tick(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
+
+    /// `stop`: on the ground, the landing sound and a tenth of the horizontal motion; pose
+    /// standing; the mid jump erased and the cooldown drawn from `L`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        if cx.mob.base().on_ground {
+            let motion = cx.mob.base().motion;
+            cx.mob.base_mut().motion = Vec3::new(motion.x * 0.1, motion.y, motion.z * 0.1);
+            if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.step") {
+                cx.mob.sound(sound, 2.0, 1.0);
+            }
+        }
+        set_pose(cx, POSE_STANDING);
+        memories.erase(MemoryId::LongJumpMidJump);
+        let (min, max) = self.time_between_long_jumps;
+        let next = cx.mob.l().next_int_bounded(max - min + 1) + min;
+        memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
+    }
+}
+
+// =============================================================================================
+// LongJumpToPreferredBlock
+// =============================================================================================
+
+/// `LongJumpToPreferredBlock` (a `LongJumpToRandomPos`): with no cooldown and no mid jump,
+/// picks a landing position around the frog (weighted by distance), computes a jump vector
+/// that clears the way, and after 40 ticks launches it. With a chance it prefers positions
+/// above the `frog_prefer_jump_to` block tag.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LongJumpToPreferredBlock {
+    /// The cooldown bounds (`UniformInt`, inclusive).
+    pub time_between_long_jumps: (i32, i32),
+    /// `maxLongJumpHeight`.
+    pub max_long_jump_height: i32,
+    /// `maxLongJumpWidth`.
+    pub max_long_jump_width: i32,
+    /// `maxJumpVelocityMultiplier`.
+    pub max_jump_velocity_multiplier: f32,
+    /// The jump sound event.
+    pub jump_sound: &'static str,
+    /// The preferred block tag.
+    pub preferred_block_tag: &'static str,
+    /// `preferredBlocksChance`.
+    pub preferred_blocks_chance: f32,
+    /// `jumpCandidates`.
+    pub jump_candidates: Vec<(BlockPos, i32)>,
+    /// `initialPosition`.
+    pub initial_position: Option<Vec3>,
+    /// `chosenJump`.
+    pub chosen_jump: Option<Vec3>,
+    /// `findJumpTries`.
+    pub find_jump_tries: i32,
+    /// `prepareJumpStart`.
+    pub prepare_jump_start: i64,
+    /// `notPrefferedJumpCandidates`.
+    pub not_preferred_jump_candidates: Vec<BlockPos>,
+    /// `currentlyWantingPreferredOnes`.
+    pub currently_wanting_preferred_ones: bool,
+}
+
+/// `FIND_JUMP_TRIES`.
+const FIND_JUMP_TRIES: i32 = 20;
+/// `PREPARE_JUMP_DURATION`.
+const PREPARE_JUMP_DURATION: i64 = 40;
+/// `TIME_OUT_DURATION`.
+const LONG_JUMP_TIMEOUT: i32 = 200;
+/// `ALLOWED_ANGLES`.
+const ALLOWED_ANGLES: [i32; 4] = [65, 70, 75, 80];
+
+impl LongJumpToPreferredBlock {
+    /// The frog's `LongJumpToPreferredBlock(UniformInt.of(100, 140), 2, 4, 3.5714288,
+    /// FROG_LONG_JUMP, BlockTags.FROG_PREFER_JUMP_TO, 0.5, FrogAi::isAcceptableLandingSpot)`.
+    pub const fn frog_node() -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::LongJumpToPreferredBlock(Self {
+                time_between_long_jumps: (100, 140),
+                max_long_jump_height: 2,
+                max_long_jump_width: 4,
+                max_jump_velocity_multiplier: 3.571_428_8,
+                jump_sound: "minecraft:entity.frog.long_jump",
+                preferred_block_tag: "minecraft:frog_prefer_jump_to",
+                preferred_blocks_chance: 0.5,
+                jump_candidates: Vec::new(),
+                initial_position: None,
+                chosen_jump: None,
+                find_jump_tries: 0,
+                prepare_jump_start: 0,
+                not_preferred_jump_candidates: Vec::new(),
+                currently_wanting_preferred_ones: false,
+            }),
+            LONG_JUMP_TIMEOUT,
+            LONG_JUMP_TIMEOUT,
+        )
+    }
+
+    /// The behavior's memory requirements: a look target registered, no cooldown, no mid
+    /// jump.
+    pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
+        &[
+            (MemoryId::LookTarget, MemoryStatus::Registered),
+            (MemoryId::LongJumpCooldownTicks, MemoryStatus::ValueAbsent),
+            (MemoryId::LongJumpMidJump, MemoryStatus::ValueAbsent),
+        ]
+    }
+
+    /// `checkExtraStartConditions`: on the ground, out of water and lava, not on honey. A
+    /// failure halves the next cooldown into the memory.
+    pub fn check_extra_start_conditions(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+    ) -> bool {
+        let base = cx.mob.base();
+        let honey = plank_data::blocks::block_of_state(cx.mob.world.state(base.block_pos()))
+            .is_some_and(|block| block.name == "minecraft:honey_block");
+        let in_lava =
+            crate::fluids::state::fluid_state(cx.mob.world.state(base.block_pos())).is_lava();
+        let can_start = base.on_ground && !base.physics.in_water && !in_lava && !honey;
+        if !can_start {
+            let (min, max) = self.time_between_long_jumps;
+            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
+        }
+        can_start
+    }
+
+    /// `start`: 20 tries, the candidate list of the surrounding box, the preferred draw.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {
+        self.chosen_jump = None;
+        self.find_jump_tries = FIND_JUMP_TRIES;
+        self.initial_position = Some(cx.mob.base().pos);
+        self.not_preferred_jump_candidates.clear();
+        self.currently_wanting_preferred_ones =
+            cx.mob.e().next_float() < self.preferred_blocks_chance;
+        let mob = cx.mob.base().block_pos();
+        let (width, height) = (self.max_long_jump_width, self.max_long_jump_height);
+        self.jump_candidates.clear();
+        for x in (mob.x - width)..=(mob.x + width) {
+            for y in (mob.y - height)..=(mob.y + height) {
+                for z in (mob.z - width)..=(mob.z + width) {
+                    let pos = BlockPos::new(x, y, z);
+                    if pos == mob {
+                        continue;
+                    }
+                    let (dx, dy, dz) = (
+                        f64::from(x - mob.x),
+                        f64::from(y - mob.y),
+                        f64::from(z - mob.z),
+                    );
+                    #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
+                    let weight = (dx * dx + dy * dy + dz * dz).ceil() as i32;
+                    self.jump_candidates.push((pos, weight));
+                }
+            }
+        }
+    }
+
+    /// `canStillUse`: the initial position (exact), tries left, not in water and a candidate
+    /// or a chosen jump. When not, it halves the cooldown and erases the look target (unless a
+    /// mid jump is already set).
+    pub fn can_still_use(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        _: i64,
+    ) -> bool {
+        let valid = self.initial_position == Some(cx.mob.base().pos)
+            && self.find_jump_tries > 0
+            && !cx.mob.base().physics.in_water
+            && (self.chosen_jump.is_some() || !self.jump_candidates.is_empty());
+        if !valid && !memories.has(MemoryId::LongJumpMidJump) {
+            let (min, max) = self.time_between_long_jumps;
+            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
+            memories.erase(MemoryId::LookTarget);
+        }
+        valid
+    }
+
+    /// `stop`: nothing (vanilla does not override it).
+    pub fn stop(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
+
+    /// `tick`: the launch 40 ticks after the chosen jump, else one more candidate try.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if let Some(chosen) = self.chosen_jump {
+            if time - self.prepare_jump_start >= PREPARE_JUMP_DURATION {
+                let body_yaw = cx.mob.mob().mob.body.body_yaw;
+                cx.mob.base_mut().yaw = body_yaw;
+                let org_length = length(chosen);
+                let length_with_jump_boost = org_length + f64::from(jump_boost_power(cx));
+                cx.mob.base_mut().motion = scale(chosen, length_with_jump_boost / org_length);
+                memories.set(MemoryId::LongJumpMidJump, MemoryValue::Bool(true));
+                if let Some(sound) = crate::blocks::sign::sound_id(self.jump_sound) {
+                    cx.mob.sound(sound, 1.0, 1.0);
+                }
+            }
+        } else {
+            self.find_jump_tries -= 1;
+            self.pick_candidate(cx, memories, time);
+        }
+    }
+
+    /// `pickCandidate`: the first acceptable candidate with a reachable path and a jump
+    /// vector.
+    fn pick_candidate(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        while !self.jump_candidates.is_empty() {
+            let Some(target) = self.get_jump_candidate(cx) else {
+                continue;
+            };
+            let body = cx.mob.base().block_pos();
+            if body.x == target.x && body.z == target.z {
+                continue;
+            }
+            if !acceptable_landing_spot(cx, target) {
+                continue;
+            }
+            let center = Vec3::new(
+                f64::from(target.x) + 0.5,
+                f64::from(target.y),
+                f64::from(target.z) + 0.5,
+            );
+            let Some(jump_vector) = calculate_optimal_jump_vector(cx, center) else {
+                continue;
+            };
+            memories.set(
+                MemoryId::LookTarget,
+                MemoryValue::Look(PositionTracker::Block(target)),
+            );
+            let path = cx.nav.create_path_to_pos(cx.mob, target, 8);
+            if path.is_none_or(|path| !path.reached) {
+                self.chosen_jump = Some(jump_vector);
+                self.prepare_jump_start = time;
+                return;
+            }
+        }
+    }
+
+    /// `getJumpCandidate`: a weighted draw from `L` (preferred blocks first when the start
+    /// draw wanted them).
+    fn get_jump_candidate(&mut self, cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
+        if !self.currently_wanting_preferred_ones {
+            return self.random_candidate(cx);
+        }
+        while !self.jump_candidates.is_empty() {
+            let candidate = self.random_candidate(cx)?;
+            if crate::blocks::families::state::in_tag(
+                cx.mob
+                    .world
+                    .state(BlockPos::new(candidate.x, candidate.y - 1, candidate.z)),
+                self.preferred_block_tag,
+            ) {
+                return Some(candidate);
+            }
+            self.not_preferred_jump_candidates.push(candidate);
+        }
+        if self.not_preferred_jump_candidates.is_empty() {
+            None
+        } else {
+            Some(self.not_preferred_jump_candidates.remove(0))
+        }
+    }
+
+    /// `WeightedRandom.getRandomItem(L, candidates, weight)`: one `nextInt(total)` draw, the
+    /// first entry whose cumulative weight passes the roll, removed from the list.
+    fn random_candidate(&mut self, cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
+        let total: i32 = self.jump_candidates.iter().map(|(_, weight)| *weight).sum();
+        if total == 0 {
+            return None;
+        }
+        let mut roll = cx.mob.l().next_int_bounded(total);
+        for index in 0..self.jump_candidates.len() {
+            roll -= self.jump_candidates[index].1;
+            if roll < 0 {
+                return Some(self.jump_candidates.remove(index).0);
+            }
+        }
+        None
+    }
+}
+
+/// `LongJumpUtil.calculateOptimalJumpVector`: the first angle (65, 70, 75, 80) with a
+/// possible jump. Vanilla shuffles the angles with an unseeded random; Plank keeps the list
+/// order (known difference).
+fn calculate_optimal_jump_vector(cx: &mut AiCx<'_, '_>, target: Vec3) -> Option<Vec3> {
+    let max_jump_velocity = {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's double to float cast"
+        )]
+        let strength = cx.mob.attribute("minecraft:jump_strength") as f32;
+        strength * 3.571_428_8
+    };
+    ALLOWED_ANGLES.into_iter().find_map(|angle| {
+        calculate_jump_vector_for_angle(cx, target, max_jump_velocity, angle, true)
+    })
+}
+
+/// `LongJumpUtil.calculateJumpVectorForAngle`: the launch velocity of a projectile from the
+/// frog to `target_pos` at `angle`, if it can hit it below `max_jump_velocity` and (when
+/// `check_collision`) the way is clear.
+fn calculate_jump_vector_for_angle(
+    cx: &mut AiCx<'_, '_>,
+    target_pos: Vec3,
+    max_jump_velocity: f32,
+    angle: i32,
+    check_collision: bool,
+) -> Option<Vec3> {
+    let mob_pos = cx.mob.base().pos;
+    let plane = scale(
+        normalize(Vec3::new(
+            target_pos.x - mob_pos.x,
+            0.0,
+            target_pos.z - mob_pos.z,
+        )),
+        0.5,
+    );
+    let target_position = sub(target_pos, plane);
+    let direction = sub(target_position, mob_pos);
+    #[allow(clippy::cast_precision_loss, reason = "an int degree")]
+    let angle_rad = (angle as f32) * std::f32::consts::PI / 180.0;
+    let xz_angle = direction.z.atan2(direction.x);
+    let r2 = length_sqr(Vec3::new(direction.x, 0.0, direction.z));
+    let r = r2.sqrt();
+    let y = direction.y;
+    let gravity = if cx.mob.base().no_gravity {
+        0.0
+    } else {
+        cx.mob.attribute("minecraft:gravity")
+    };
+    let sin_2_angle = f64::from(2.0 * angle_rad).sin();
+    let cos_angle_sqr = f64::from(angle_rad.cos()).powi(2);
+    let sin_angle = f64::from(angle_rad.sin());
+    let cos_angle = f64::from(angle_rad.cos());
+    let sin_xz = xz_angle.sin();
+    let cos_xz = xz_angle.cos();
+    let v0_sqr = r2 * gravity / (r * sin_2_angle - 2.0 * y * cos_angle_sqr);
+    if v0_sqr < 0.0 || v0_sqr.is_nan() {
+        return None;
+    }
+    let v0 = v0_sqr.sqrt();
+    if v0 > f64::from(max_jump_velocity) {
+        return None;
+    }
+    let v0r = v0 * cos_angle;
+    let v0y = v0 * sin_angle;
+    if check_collision && v0r > 0.0 {
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
+        let samples = (r / v0r).ceil() as i32 * 2;
+        let mut ri = 0.0;
+        let mut previous: Option<Vec3> = None;
+        let mob = cx.mob.mob();
+        let (width, height, _) =
+            crate::entity::mob::dimensions(cx.mob.type_id(), &mob.species, mob.is_baby());
+        for _i in 0..samples - 1 {
+            ri += r / f64::from(samples);
+            let yi = sin_angle / cos_angle * ri
+                - ri.powi(2) * gravity / (2.0 * v0_sqr * cos_angle.powi(2));
+            let xi = ri * cos_xz;
+            let zi = ri * sin_xz;
+            let sample = Vec3::new(mob_pos.x + xi, mob_pos.y + yi, mob_pos.z + zi);
+            if let Some(previous) = previous
+                && !is_clear_transition(cx, width, height, previous, sample)
+            {
+                return None;
+            }
+            previous = Some(sample);
+        }
+    }
+    Some(scale(Vec3::new(v0r * cos_xz, v0y, v0r * sin_xz), 0.95))
+}
+
+/// `LongJumpUtil.isClearTransition`: no block collision along the segment, sampled every
+/// `min(width, height)`.
+fn is_clear_transition(
+    cx: &mut AiCx<'_, '_>,
+    width: f32,
+    height: f32,
+    from: Vec3,
+    to: Vec3,
+) -> bool {
+    let direction = sub(to, from);
+    let min_dimension = width.min(height);
+    if min_dimension <= 0.0 {
+        return true;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.ceil to int")]
+    let checks = (length(direction) / f64::from(min_dimension)).ceil() as i32;
+    let normalized = normalize(direction);
+    let mut next = from;
+    for i in 0..checks {
+        next = if i == checks - 1 {
+            to
+        } else {
+            add(next, scale(normalized, f64::from(min_dimension * 0.9)))
+        };
+        let half = f64::from(width) / 2.0;
+        let aabb = [
+            next.x - half,
+            next.y,
+            next.z - half,
+            next.x + half,
+            next.y + f64::from(height),
+            next.z + half,
+        ];
+        if !crate::entity::physics::collide::no_collision(
+            cx.mob.world.as_dyn(),
+            &aabb,
+            &crate::entity::physics::shapes::CollisionContext::empty(),
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `FrogAi.isAcceptableLandingSpot`: the free target with a prefer-jump block (or a normal
+/// landing) around it.
+fn acceptable_landing_spot(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
+    let below = BlockPos::new(target.x, target.y - 1, target.z);
+    let above = BlockPos::new(target.x, target.y + 1, target.z);
+    let fluid_empty = |state| crate::fluids::state::fluid_state(state).is_empty();
+    if !fluid_empty(cx.mob.world.state(target))
+        || !fluid_empty(cx.mob.world.state(below))
+        || !fluid_empty(cx.mob.world.state(above))
+    {
+        return false;
+    }
+    let target_state = cx.mob.world.state(target);
+    let below_state = cx.mob.world.state(below);
+    let prefer =
+        |state| crate::blocks::families::state::in_tag(state, "minecraft:frog_prefer_jump_to");
+    if prefer(target_state) || prefer(below_state) {
+        return true;
+    }
+    let mob_pos = cx.mob.base().block_pos();
+    let path_type =
+        crate::entity::ai::random_pos::static_path_type(&mut *cx.mob.world, mob_pos, target);
+    let path_type_below =
+        crate::entity::ai::random_pos::static_path_type(&mut *cx.mob.world, mob_pos, below);
+    if path_type != crate::entity::ai::path::types::PathType::Trapdoor
+        && (!plank_data::blocks::is_air(target_state)
+            || path_type_below != crate::entity::ai::path::types::PathType::Trapdoor)
+    {
+        default_acceptable_landing_spot(cx, target)
+    } else {
+        true
+    }
+}
+
+/// `LongJumpToRandomPos.defaultAcceptableLandingSpot`: a solid-render block below and no
+/// pathfinding malus at the target.
+fn default_acceptable_landing_spot(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
+    let below = BlockPos::new(target.x, target.y - 1, target.z);
+    let solid = plank_data::light::properties(cx.mob.world.state(below))
+        .is_some_and(|properties| properties.flags & plank_data::light::SOLID_RENDER != 0);
+    if !solid {
+        return false;
+    }
+    let mob_pos = cx.mob.base().block_pos();
+    let path_type =
+        crate::entity::ai::random_pos::static_path_type(&mut *cx.mob.world, mob_pos, target);
+    cx.nav.malus(path_type) == 0.0
+}
+
+/// `Mob.getJumpBoostPower`: `0.1 * (amplifier + 1)` for an active jump boost.
+fn jump_boost_power(cx: &AiCx<'_, '_>) -> f32 {
+    let living = &cx.mob.mob().living;
+    if living.effects.is_empty() {
+        return 0.0;
+    }
+    plank_data::effects::mob_effect_id("minecraft:jump_boost")
+        .and_then(|id| living.effects.amplifier(u32::from(id)))
+        .map_or(0.0, |amplifier| {
+            #[allow(clippy::cast_precision_loss, reason = "a small amplifier")]
+            {
+                0.1 * (amplifier as f32 + 1.0)
+            }
+        })
+}
+
+// =============================================================================================
+// ShootTongue
+// =============================================================================================
+
+/// `ShootTongue.State`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TongueState {
+    /// Moving to the target.
+    #[default]
+    MoveToTarget,
+    /// The catch animation.
+    CatchAnimation,
+    /// The eat animation.
+    EatAnimation,
+    /// Done.
+    Done,
+}
+
+/// `ShootTongue`: pulls the attack target in with the tongue, eats it, and gives up on targets
+/// the navigation cannot reach (remembered for 100 ticks).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShootTongue {
+    /// `eatAnimationTimer`.
+    pub eat_animation_timer: i32,
+    /// `calculatePathCounter`.
+    pub calculate_path_counter: i32,
+    /// The tongue sound event.
+    pub tongue_sound: &'static str,
+    /// The eat sound event.
+    pub eat_sound: &'static str,
+    /// The state.
+    pub state: TongueState,
+}
+
+/// `ShootTongue.TIME_OUT_DURATION`.
+pub const TONGUE_TIMEOUT: i32 = 100;
+/// `CATCH_ANIMATION_DURATION`.
+pub const CATCH_ANIMATION_DURATION: i32 = 6;
+/// `TONGUE_ANIMATION_DURATION`.
+pub const TONGUE_ANIMATION_DURATION: i32 = 10;
+/// `EATING_DISTANCE`.
+pub const EATING_DISTANCE: f64 = 1.75;
+/// `EATING_MOVEMENT_FACTOR`.
+pub const EATING_MOVEMENT_FACTOR: f64 = 0.75;
+/// `UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION`.
+pub const UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION: i64 = 100;
+/// `MAX_UNREACHBLE_TONGUE_TARGETS_IN_MEMORY`.
+pub const MAX_UNREACHABLE_TONGUE_TARGETS: usize = 5;
+
+impl ShootTongue {
+    /// The node for the frog's sounds.
+    pub const fn node() -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::ShootTongue(Self {
+                eat_animation_timer: 0,
+                calculate_path_counter: 0,
+                tongue_sound: "minecraft:entity.frog.tongue",
+                eat_sound: "minecraft:entity.frog.eat",
+                state: TongueState::Done,
+            }),
+            TONGUE_TIMEOUT,
+            TONGUE_TIMEOUT,
+        )
+    }
+
+    /// The behavior's memory requirements.
+    pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
+        &[
+            (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
+            (MemoryId::LookTarget, MemoryStatus::Registered),
+            (MemoryId::AttackTarget, MemoryStatus::ValuePresent),
+            (MemoryId::IsPanicking, MemoryStatus::ValueAbsent),
+        ]
+    }
+
+    /// `checkExtraStartConditions`: a reachable target, not croaking and eatable. A target
+    /// the path cannot reach is erased and remembered.
+    pub fn check_extra_start_conditions(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+    ) -> bool {
+        let Some(target) = memories.entity(MemoryId::AttackTarget) else {
+            return false;
+        };
+        let can_pathfind = self.can_pathfind_to_target(cx, target);
+        if !can_pathfind {
+            memories.erase(MemoryId::AttackTarget);
+            self.add_unreachable_target(cx, memories, target);
+        }
+        let eatable = cx
+            .mob
+            .living(target)
+            .is_some_and(|facts| frog::can_eat(&*cx.mob, &facts));
+        can_pathfind && pose(cx) != POSE_CROAKING && eatable
+    }
+
+    /// `canStillUse`: a target, not done and not panicking.
+    pub fn can_still_use(&mut self, _: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) -> bool {
+        memories.has(MemoryId::AttackTarget)
+            && self.state != TongueState::Done
+            && !memories.has(MemoryId::IsPanicking)
+    }
+
+    /// `start`: looks at the target, sets the tongue target, walks to it.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        let Some(target) = memories.entity(MemoryId::AttackTarget) else {
+            return;
+        };
+        if let Some(facts) = cx.mob.living(target) {
+            let eye = facts.eye_pos;
+            cx.look
+                .set_look_at(facts.pos.x, eye.y, facts.pos.z, 30.0, 30.0);
+        }
+        set_tongue_target(cx, Some(target));
+        walk_to_target(cx, memories, target);
+        self.calculate_path_counter = 10;
+        self.state = TongueState::MoveToTarget;
+    }
+
+    /// `stop`: the attack target erased, the tongue target cleared, the pose standing.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        memories.erase(MemoryId::AttackTarget);
+        set_tongue_target(cx, None);
+        set_pose(cx, POSE_STANDING);
+    }
+
+    /// `tick`: the tongue states (see the module documentation).
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        let Some(target) = memories.entity(MemoryId::AttackTarget) else {
+            return;
+        };
+        set_tongue_target(cx, Some(target));
+        match self.state {
+            TongueState::MoveToTarget => {
+                let Some(facts) = cx.mob.living(target) else {
+                    return;
+                };
+                let distance = length(sub(facts.pos, cx.mob.base().pos));
+                if distance < EATING_DISTANCE {
+                    if let Some(sound) = crate::blocks::sign::sound_id(self.tongue_sound) {
+                        cx.mob.sound(sound, 2.0, 1.0);
+                    }
+                    set_pose(cx, POSE_USING_TONGUE);
+                    let pull = normalize(sub(cx.mob.base().pos, facts.pos));
+                    let motion = scale(pull, EATING_MOVEMENT_FACTOR);
+                    if let EntityRef::Stored(id) = target
+                        && let Some(record) = cx.mob.world.context().entities.get_mut(id)
+                    {
+                        record.base.motion = motion;
+                    }
+                    self.eat_animation_timer = 0;
+                    self.state = TongueState::CatchAnimation;
+                } else if self.calculate_path_counter <= 0 {
+                    walk_to_target(cx, memories, target);
+                    self.calculate_path_counter = 10;
+                } else {
+                    self.calculate_path_counter -= 1;
+                }
+            }
+            TongueState::CatchAnimation => {
+                if self.eat_animation_timer >= CATCH_ANIMATION_DURATION {
+                    self.state = TongueState::EatAnimation;
+                    eat_entity(cx, target, self.eat_sound);
+                } else {
+                    self.eat_animation_timer += 1;
+                }
+            }
+            TongueState::EatAnimation => {
+                if self.eat_animation_timer >= TONGUE_ANIMATION_DURATION {
+                    self.state = TongueState::Done;
+                } else {
+                    self.eat_animation_timer += 1;
+                }
+            }
+            TongueState::Done => {}
+        }
+    }
+
+    /// `canPathfindToTarget`: a path to the target that gets within the eating distance.
+    fn can_pathfind_to_target(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
+        cx.nav
+            .create_path_to_entity(cx.mob, target, 0)
+            .is_some_and(|path| f64::from(path.dist_to_target) < EATING_DISTANCE)
+    }
+
+    /// `addUnreachableTargetToMemory`: the target appended (the oldest dropped at 5), kept
+    /// for 100 ticks.
+    fn add_unreachable_target(
+        &mut self,
+        _: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        target: EntityRef,
+    ) {
+        let mut unreachable = memories
+            .entities(MemoryId::UnreachableTongueTargets)
+            .to_vec();
+        let should_add = !unreachable.contains(&target);
+        if unreachable.len() == MAX_UNREACHABLE_TONGUE_TARGETS && should_add {
+            unreachable.remove(0);
+        }
+        if should_add {
+            unreachable.push(target);
+        }
+        memories.set_with_expiry(
+            MemoryId::UnreachableTongueTargets,
+            MemoryValue::Entities(unreachable),
+            UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION,
+        );
+    }
+}
+
+/// The entity id of a reference (players have one too).
+fn entity_id(entity: EntityRef) -> Option<i32> {
+    match entity {
+        EntityRef::Stored(id) | EntityRef::Player(id) => Some(id),
+    }
+}
+
+/// `setTongueTarget(entity)` / `eraseTongueTarget()`.
+fn set_tongue_target(cx: &mut AiCx<'_, '_>, target: Option<EntityRef>) {
+    frog::set_tongue_target(cx.mob, target.and_then(entity_id));
+}
+
+/// `new WalkTarget(target.position(), 2.0, 0)`: a point tracker on the target.
+fn walk_to_target(cx: &mut AiCx<'_, '_>, memories: &mut Memories, target: EntityRef) {
+    let Some(facts) = cx.mob.living(target) else {
+        return;
+    };
+    memories.set(
+        MemoryId::WalkTarget,
+        MemoryValue::WalkTarget(WalkTarget {
+            target: PositionTracker::Point(facts.pos),
+            speed: 2.0,
+            close_enough: 0,
+        }),
+    );
+}
+
+/// `eatEntity`: the eat sound; the target hurt by the frog, and the variant froglight dropped
+/// when an eaten magma cube dies (the loot table would drop it, but its frog variant predicate
+/// is not read yet: a known difference).
+fn eat_entity(cx: &mut AiCx<'_, '_>, target: EntityRef, eat_sound: &str) {
+    if let Some(sound) = crate::blocks::sign::sound_id(eat_sound) {
+        cx.mob.sound(sound, 2.0, 1.0);
+    }
+    let Some(facts) = cx.mob.living(target) else {
+        return;
+    };
+    if !facts.alive {
+        return;
+    }
+    let magma_cube = crate::entity::types::type_name(facts.type_id) == Some("minecraft:magma_cube");
+    crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+    let dead = cx.mob.living(target).is_none_or(|facts| !facts.alive);
+    if magma_cube && dead {
+        let variant = match &cx.mob.mob().species {
+            crate::entity::mob::species::Species::Frog(data) => data.variant,
+            _ => frog::DEFAULT_VARIANT,
+        };
+        let Some(item) = plank_items::ItemId::from_name(frog::froglight(variant)) else {
+            return;
+        };
+        crate::entity::mob::death::spawn_at_location(
+            cx.mob.world,
+            [facts.pos.x, facts.pos.y, facts.pos.z],
+            plank_items::ItemStack::new(item, 1, plank_items::ComponentPatch::EMPTY),
+        );
+    }
+}
+
+/// `Vec3` helpers (vanilla's own arithmetic on `plank_types::Vec3`).
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+fn scale(a: Vec3, factor: f64) -> Vec3 {
+    Vec3::new(a.x * factor, a.y * factor, a.z * factor)
+}
+
+fn length_sqr(a: Vec3) -> f64 {
+    a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+fn length(a: Vec3) -> f64 {
+    length_sqr(a).sqrt()
+}
+
+fn normalize(a: Vec3) -> Vec3 {
+    let length = length(a);
+    if length < 1.0e-4 {
+        Vec3::ZERO
+    } else {
+        scale(a, 1.0 / length)
+    }
+}

@@ -6,7 +6,15 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::*;
+use crate::entity::ai::brain::behaviors::frog::{
+    Croak, POSE_CROAKING, POSE_STANDING, TryLaySpawnOnFluidNearLand, pose,
+};
+use crate::entity::ai::brain::memory::{
+    Memories, MemoryId, MemoryValue, PositionTracker, WalkTarget,
+};
+use crate::entity::ai::test_support::Harness;
 use crate::entity::mob::spawn::{self, SpawnGroupData};
+use crate::entity::mob::state::AiNote;
 use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
@@ -58,10 +66,38 @@ fn m11d_fr_frog_sync_writes_non_defaults() {
     // Registry order: cold 0, temperate 1, warm 2.
     for (variant, id) in [("minecraft:cold", vec![0]), ("minecraft:warm", vec![2])] {
         let mut data = SynchedData::default();
-        sync_data(type_id, &FrogData { variant }, &mut data);
+        sync_data(
+            type_id,
+            &FrogData {
+                variant,
+                ..FrogData::default()
+            },
+            &mut data,
+        );
         let slot = index(type_id, "DATA_VARIANT_ID").unwrap();
         assert_eq!(data.get(slot), Some(&DataValue::Encoded(id)), "{variant}");
     }
+    // The tongue target is an optional unsigned int: `id + 1`, 0 for none.
+    let mut data = SynchedData::default();
+    sync_data(
+        type_id,
+        &FrogData {
+            tongue_target: Some(42),
+            ..FrogData::default()
+        },
+        &mut data,
+    );
+    let slot = index(type_id, "DATA_TONGUE_TARGET_ID").unwrap();
+    assert_eq!(
+        data.get(slot),
+        Some(&DataValue::Encoded(crate::entity::mob::kinds::cat::varint(
+            43
+        )))
+    );
+    let mut data = SynchedData::default();
+    sync_data(type_id, &FrogData::default(), &mut data);
+    let slot = index(type_id, "DATA_TONGUE_TARGET_ID").unwrap();
+    assert_eq!(data.get(slot), None);
 }
 
 #[test]
@@ -83,6 +119,8 @@ fn m11d_fr_frog_finalize_picks_the_biome_variant_then_mob_part() {
         let mut expected_random = world.context_ref().random.clone();
         // The variant pick draws even over one survivor.
         expected_random.next_int_bounded(1);
+        // `FrogAi.initMemories`: the long jump cooldown, UniformInt(100, 140).
+        expected_random.next_int_bounded(41);
         // The ageable part draws no baby roll for the group's first member, then Mob's part.
         expected_random.triangle(0.0, 0.114_850_000_000_000_01);
         expected_random.next_float();
@@ -163,12 +201,8 @@ fn sounds_played(world: &MemoryWorld) -> Vec<u32> {
 }
 
 #[test]
-fn m11d_fr_frog_breeding_lays_frogspawn_on_water_near_land() {
+fn m11d_fr_frog_breeding_makes_the_mother_pregnant() {
     let mut world = MemoryWorld::new();
-    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
-    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
-    world.put(plank_types::BlockPos::new(8, 63, 8), water);
-    world.put(plank_types::BlockPos::new(7, 64, 8), stone);
     let id = world.add_mob("minecraft:frog", AT);
     {
         let mut players = NoPlayers;
@@ -177,47 +211,155 @@ fn m11d_fr_frog_breeding_lays_frogspawn_on_water_near_land() {
             players: &mut players,
             id,
         };
-        lay_frogspawn(&mut cx, 0, None);
+        become_pregnant(&mut cx, 0, None);
+        // A child (a kind that bred one) makes no frog pregnant.
+        become_pregnant(&mut cx, 0, Some(99));
     }
-    let frogspawn = plank_data::blocks::default_state("minecraft:frogspawn").unwrap();
-    assert_eq!(world.state(plank_types::BlockPos::new(8, 64, 8)), frogspawn);
+    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
+    else {
+        panic!("not a mob")
+    };
     assert_eq!(
-        sounds_played(&world),
+        mob.mob.ai_inbox,
+        vec![AiNote::SetMemory(
+            MemoryId::IsPregnant,
+            MemoryValue::Bool(true),
+            None
+        )]
+    );
+}
+
+#[test]
+fn m11d_fr_frog_lay_spawn_places_frogspawn_on_supported_fluid() {
+    let mut h = Harness::new("minecraft:frog", AT);
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    // The block under the frog's north neighbour holds the fluid.
+    h.world.put(plank_types::BlockPos::new(8, 63, 7), water);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::IsPregnant,
+    ] {
+        memories.register(memory);
+    }
+    memories.set(
+        MemoryId::WalkTarget,
+        MemoryValue::WalkTarget(WalkTarget {
+            target: PositionTracker::Point(AT),
+            speed: 1.0,
+            close_enough: 0,
+        }),
+    );
+    memories.set(MemoryId::IsPregnant, MemoryValue::Bool(true));
+    let mut behavior = TryLaySpawnOnFluidNearLand {
+        spawn_block: "minecraft:frogspawn",
+    };
+    h.run(|cx| cx.mob.base_mut().on_ground = true);
+    assert!(h.run(|cx| behavior.trigger(cx, &mut memories, 0)));
+    let frogspawn = plank_data::blocks::default_state("minecraft:frogspawn").unwrap();
+    assert_eq!(
+        h.world.state(plank_types::BlockPos::new(8, 64, 7)),
+        frogspawn
+    );
+    assert!(!memories.has(MemoryId::IsPregnant));
+    assert_eq!(
+        sounds_played(&h.world),
         vec![sound_id("minecraft:entity.frog.lay_spawn").unwrap()]
     );
 
-    // A child (a kind that bred one) lays nothing.
-    let mut world = MemoryWorld::new();
-    world.put(plank_types::BlockPos::new(8, 63, 8), water);
-    world.put(plank_types::BlockPos::new(7, 64, 8), stone);
-    let id = world.add_mob("minecraft:frog", AT);
-    {
-        let mut players = NoPlayers;
-        let mut cx = MobCtx {
-            world: &mut world,
-            players: &mut players,
-            id,
-        };
-        lay_frogspawn(&mut cx, 0, Some(99));
+    // No walk target: the behavior does not run.
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::IsPregnant,
+    ] {
+        memories.register(memory);
     }
-    assert!(plank_data::blocks::is_air(
-        world.state(plank_types::BlockPos::new(8, 64, 8))
-    ));
-    assert!(sounds_played(&world).is_empty());
+    memories.set(MemoryId::IsPregnant, MemoryValue::Bool(true));
+    assert!(!h.run(|cx| behavior.trigger(cx, &mut memories, 0)));
+    assert!(memories.has(MemoryId::IsPregnant));
+}
 
-    // No water near land: nothing is laid.
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:frog", AT);
-    {
-        let mut players = NoPlayers;
-        let mut cx = MobCtx {
-            world: &mut world,
-            players: &mut players,
-            id,
-        };
-        lay_frogspawn(&mut cx, 0, None);
+#[test]
+fn m11d_fr_frog_croak_holds_the_pose_for_60_ticks() {
+    let mut h = Harness::new("minecraft:frog", AT);
+    let mut memories = Memories::default();
+    memories.register(MemoryId::WalkTarget);
+    let mut croak = Croak { croak_counter: 0 };
+    h.run(|cx| {
+        assert!(croak.check_extra_start_conditions(cx, &mut memories));
+        croak.start(cx, &mut memories, 0);
+        assert_eq!(pose(cx), POSE_CROAKING);
+        for tick in 0..60 {
+            assert!(croak.can_still_use(cx, &mut memories, i64::from(tick)));
+            croak.tick(cx, &mut memories, i64::from(tick));
+        }
+        assert!(!croak.can_still_use(cx, &mut memories, 60));
+        croak.stop(cx, &mut memories, 60);
+        assert_eq!(pose(cx), POSE_STANDING);
+    });
+}
+
+#[test]
+fn m11d_fr_frog_brain_spec_matches_the_oracle_shape() {
+    use crate::entity::ai::brain::Brain;
+    use crate::entity::ai::brain::activity::Activity;
+    use crate::entity::ai::brain::behavior::BehaviorNode;
+    use crate::entity::ai::brain::sensor::SensorKind;
+    use crate::util::java_random::JavaRandom;
+
+    let spec = super::ai::brain_spec(frog_type());
+    assert_eq!(
+        spec.sensors,
+        [
+            SensorKind::NearestLivingEntities,
+            SensorKind::HurtBy,
+            SensorKind::FrogAttackables,
+            SensorKind::FrogTemptations,
+            SensorKind::IsInWater,
+        ]
+    );
+    // The oracle's `H` line lists these sensors in this order.
+    assert_eq!(
+        spec.activities
+            .iter()
+            .map(|activity| activity.activity)
+            .collect::<Vec<_>>(),
+        [
+            Activity::Core,
+            Activity::Idle,
+            Activity::Swim,
+            Activity::LaySpawn,
+            Activity::Tongue,
+            Activity::LongJump,
+        ]
+    );
+    // `shuffles=3`: one ShufflingList per gate (idle RunOne, swim gate, lay-spawn RunOne).
+    let gates = spec
+        .activities
+        .iter()
+        .flat_map(|activity| activity.behaviors.iter())
+        .filter(|(_, node)| matches!(node, BehaviorNode::Gate(_)))
+        .count();
+    assert_eq!(gates, 3);
+    let brain = Brain::new(&spec, &mut JavaRandom::new(0));
+    for memory in [
+        MemoryId::AttackTarget,
+        MemoryId::IsInWater,
+        MemoryId::IsPregnant,
+        MemoryId::LongJumpCooldownTicks,
+        MemoryId::LongJumpMidJump,
+        MemoryId::NearestAttackable,
+        MemoryId::UnreachableTongueTargets,
+    ] {
+        assert!(brain.memories.is_registered(memory), "{memory:?}");
     }
-    assert!(sounds_played(&world).is_empty());
+    assert_eq!(
+        brain.active().collect::<Vec<_>>(),
+        [Activity::Core, Activity::Idle]
+    );
 }
 
 #[test]

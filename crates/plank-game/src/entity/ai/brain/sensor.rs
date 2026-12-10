@@ -43,6 +43,12 @@ pub enum SensorKind {
     PiglinSpecific,
     /// `PiglinBruteSpecificSensor` (M11c1, PG).
     PiglinBruteSpecific,
+    /// `FrogAttackablesSensor` (M11d FR): the nearest eatable attackable entity.
+    FrogAttackables,
+    /// `TemptingSensor` with the frog's food (M11d FR).
+    FrogTemptations,
+    /// `IsInWaterSensor` (M11d FR).
+    IsInWater,
 }
 
 impl SensorKind {
@@ -59,6 +65,9 @@ impl SensorKind {
             Self::HoglinSpecific => "hoglin_specific_sensor",
             Self::PiglinSpecific => "piglin_specific_sensor",
             Self::PiglinBruteSpecific => "piglin_brute_specific_sensor",
+            Self::FrogAttackables => "frog_attackables",
+            Self::FrogTemptations => "frog_temptations",
+            Self::IsInWater => "is_in_water",
         }
     }
 
@@ -90,6 +99,9 @@ impl SensorKind {
             Self::HoglinSpecific => super::sensors::hoglin::REQUIRES,
             Self::PiglinSpecific => super::sensors::piglin::REQUIRES,
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
+            Self::FrogAttackables => super::sensors::frog::ATTACKABLES_REQUIRES,
+            Self::FrogTemptations => &[MemoryId::TemptingPlayer],
+            Self::IsInWater => &[MemoryId::IsInWater],
         }
     }
 }
@@ -183,7 +195,7 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     match kind {
         SensorKind::NearestLivingEntities => nearest_living(cx, memories),
         SensorKind::HurtBy => hurt_by(cx, memories),
-        SensorKind::FoodTemptations => food_temptations(cx, memories),
+        SensorKind::FoodTemptations => temptations(cx, memories, TemptationKind::Animal),
         SensorKind::NearestAdult => nearest_adult(cx, memories),
         SensorKind::Mob(kind) => mob_sensor(kind, cx, memories),
         SensorKind::NearestPlayers => super::sensors::players::scan(cx, memories),
@@ -191,6 +203,20 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::HoglinSpecific => super::sensors::hoglin::scan(cx, memories),
         SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
         SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
+        SensorKind::FrogAttackables => super::sensors::frog::scan_attackables(cx, memories),
+        // `TemptingSensor(FrogAi.getTemptations())`: the `#minecraft:frog_food` item tag (the
+        // frog's and the tadpole's temptation).
+        SensorKind::FrogTemptations => temptations(cx, memories, TemptationKind::Frog),
+        SensorKind::IsInWater => {
+            memories.set_optional(
+                MemoryId::IsInWater,
+                cx.mob
+                    .base()
+                    .physics
+                    .in_water
+                    .then_some(MemoryValue::Bool(true)),
+            );
+        }
     }
 }
 
@@ -252,9 +278,18 @@ fn hurt_by(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     }
 }
 
-/// `TemptingSensor.forAnimal`: the nearest non-spectator player within the tempt range (no
-/// line of sight needed) holding the mob's food in either hand.
-fn food_temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+/// Which food a `TemptingSensor` tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemptationKind {
+    /// `forAnimal()`: the mob's own `isFood`.
+    Animal,
+    /// `FrogAi.getTemptations()`: the frog food item tag.
+    Frog,
+}
+
+/// `TemptingSensor`: the nearest non-spectator player within the tempt range (no line of
+/// sight needed) holding the tested food in either hand.
+fn temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories, kind: TemptationKind) {
     #[allow(
         clippy::cast_possible_truncation,
         reason = "vanilla casts the range to float"
@@ -280,10 +315,10 @@ fn food_temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     let mut players = cx.mob.living_in(&aabb, &mut |facts| {
         facts.is_player
             && !facts.spectator
-            && facts
-                .hands
-                .iter()
-                .any(|&item| kinds::is_food(type_id, item))
+            && facts.hands.iter().any(|&item| match kind {
+                TemptationKind::Animal => kinds::is_food(type_id, item),
+                TemptationKind::Frog => kinds::frog::is_food(item),
+            })
     });
     players.retain(|facts| conditions.test(cx.mob, None, facts));
     players.sort_by(|a, b| distance_sqr(pos, a.pos).total_cmp(&distance_sqr(pos, b.pos)));
