@@ -386,6 +386,9 @@ impl Species {
                 | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
+                // M11d LL.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
         )
     }
 
