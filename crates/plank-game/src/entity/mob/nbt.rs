@@ -189,6 +189,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
     mob.species.load(stored);
+    // M11d HA: the legacy `SaddleItem`/`ArmorItem` horse keys.
+    super::kinds::horse::convert_legacy_equipment(mob, stored);
     // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.
     if matches!(mob.species, Species::Pillager(_)) {
         mob.mob.can_pick_up_loot = true;

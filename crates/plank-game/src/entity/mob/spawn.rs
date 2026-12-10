@@ -123,6 +123,14 @@ pub struct SchoolGroup {
     pub variant: Option<i32>,
 }
 
+/// `Horse.HorseGroupData`: the herd's shared coat colour (an `AgeableMobGroupData` with
+/// `shouldSpawnBaby` true and the 0.05 baby chance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HorseGroup {
+    /// The shared colour id (`Variant`); each horse draws its own markings.
+    pub variant: i32,
+}
+
 /// `SpawnGroupData`: what one group of a spawn shares. The default is vanilla's `null` (each
 /// species makes its own).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -135,6 +143,8 @@ pub struct SpawnGroupData {
     pub spider: Option<Option<&'static str>>,
     /// A schooling fish's group (FI).
     pub school: Option<SchoolGroup>,
+    /// A horse's group (HA).
+    pub horse: Option<HorseGroup>,
 }
 
 impl SpawnGroupData {
@@ -144,6 +154,7 @@ impl SpawnGroupData {
             && self.zombie.is_none()
             && self.spider.is_none()
             && self.school.is_none()
+            && self.horse.is_none()
     }
 }
 

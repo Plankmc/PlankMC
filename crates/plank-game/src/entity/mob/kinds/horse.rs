@@ -23,9 +23,10 @@
 use plank_items::ItemId;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_nbt::Compound;
 use plank_types::Vec3;
 
-use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
+use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::abstract_horse::{self, HorseData};
@@ -46,6 +47,9 @@ use crate::interaction::use_on::{InteractionResult, SwingSource};
 pub const VARIANTS: usize = 7;
 /// `Horse.Markings` ids: five markings.
 pub const MARKINGS: usize = 5;
+
+/// `Horse.hurtArmor`: only the body slot (the horse wears no other armour).
+pub const HURT_ARMOR_SLOTS: [EquipmentSlot; 1] = [EquipmentSlot::Body];
 
 /// The `DATA_ID_FLAGS` bit of the eating flag.
 const FLAG_BRED: u8 = 8;
@@ -177,6 +181,9 @@ pub const KEYS: &[&str] = &[
     "EatingHaystack",
     "Temper",
     "Variant",
+    // The legacy equipment keys read by `convert_legacy_equipment`.
+    "SaddleItem",
+    "ArmorItem",
 ];
 
 /// `registerGoals`: the horse family's goals in vanilla's call order (the order the trace
@@ -225,23 +232,28 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
 }
 
-/// `Horse.finalizeSpawn` then `AbstractHorse.finalizeSpawn`: the variant and markings from
-/// `L`, the group data (baby chance 0.2), the attribute draws, then the ageable and `Mob`
-/// parts.
+/// `Horse.finalizeSpawn` then `AbstractHorse.finalizeSpawn`: the group's variant or a drawn
+/// one from `L` (a `HorseGroupData` shared by the herd), the markings from `L`, the group data
+/// (a horse group's 0.05 baby chance), the attribute draws, then the ageable and `Mob` parts.
 pub(crate) fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
-    let variant = fin
-        .l()
-        .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
+    let colour = match group.horse {
+        Some(horse) => horse.variant,
+        None => {
+            let colour = fin
+                .l()
+                .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
+            group.horse = Some(HorseGroup { variant: colour });
+            colour
+        }
+    };
     let markings = fin
         .l()
         .next_int_bounded(i32::try_from(MARKINGS).unwrap_or(5));
     if let Species::Horse(data) = &mut fin.mob.species {
-        data.variant = Some(packed_variant(variant, markings));
+        data.variant = Some(packed_variant(colour, markings));
     }
-    group.ageable.get_or_insert(AgeableGroup {
-        baby_chance: 0.2,
-        ..AgeableGroup::default()
-    });
+    // `HorseGroupData` is an `AgeableMobGroupData(true)`: shouldSpawnBaby with the 0.05 chance.
+    group.ageable.get_or_insert(AgeableGroup::default());
     let (random, mob) = fin.level_and_mob();
     abstract_horse::randomize_attributes(&mut mob.living.attributes, random);
     fin.ageable(group);
@@ -317,6 +329,31 @@ fn refresh(cx: &mut MobCtx<'_>) {
         return;
     };
     sync_data(type_id, &horse, &mut cx.base_mut().data);
+}
+
+/// The legacy `SaddleItem` and `ArmorItem` keys of an old horse save, read into the equipment
+/// slots the modern `equipment` compound left empty (the role of the datafixers
+/// `EntityHorseSaddleFix`, `HorseBodyArmorItemFix` and `EquipmentFormatFix`).
+pub fn convert_legacy_equipment(mob: &mut Mob, nbt: &Compound) {
+    if abstract_horse::with_horse(mob, |_| ()).is_none() {
+        return;
+    }
+    for (key, slot) in [
+        ("SaddleItem", EquipmentSlot::Saddle),
+        ("ArmorItem", EquipmentSlot::Body),
+    ] {
+        if !mob.mob.equipment.get(slot).is_empty() {
+            continue;
+        }
+        let Some(stored) = nbt.compound(key) else {
+            continue;
+        };
+        if let Ok(stack) = ItemStack::from_nbt(stored)
+            && !stack.is_empty()
+        {
+            mob.mob.equipment.set(slot, stack);
+        }
+    }
 }
 
 /// `Animal.checkAnimalSpawnRules`: the block below is in `#minecraft:animals_spawnable_on`
@@ -800,7 +837,8 @@ pub fn after_hurt(cx: &mut MobCtx<'_>) {
 
 /// `getBreedOffspring`: a horse or a donkey partner. A donkey makes a mule; a horse makes a
 /// foal whose variant and markings come from either parent or the whole set (9 and 5 draws),
-/// then the three offspring attributes.
+/// then the three offspring attributes. The parent random's draws run before the child's
+/// constructor (vanilla's child has its own random; Plank's shares `E`).
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
     partner: i32,
@@ -823,12 +861,12 @@ pub fn get_breed_offspring(
             let Some(mule) = crate::entity::types::type_id("minecraft:mule") else {
                 return BreedOffspring::Generic;
             };
+            let attributes = offspring_attributes(cx, partner);
             let mut child = super::super::spawn::create(cx.world, mule, pos);
-            set_offspring_attributes(cx, partner, &mut child);
+            apply_offspring_attributes(&mut child, &attributes);
             BreedOffspring::Child(Box::new(child))
         }
         Species::Horse(_) => {
-            let mut child = super::super::spawn::create(cx.world, type_id, pos);
             let own = horse_of(cx.mob()).and_then(|h| h.variant).unwrap_or(0);
             let theirs = match &partner_species {
                 Species::Horse(data) => data.variant.unwrap_or(0),
@@ -850,20 +888,25 @@ pub fn get_breed_offspring(
             } else {
                 cx.e().next_int(i32::try_from(MARKINGS).unwrap_or(5))
             };
+            let attributes = offspring_attributes(cx, partner);
+            let mut child = super::super::spawn::create(cx.world, type_id, pos);
             if let crate::entity::EntityKind::Mob(mob) = &mut child.kind
                 && let Species::Horse(data) = &mut mob.species
             {
                 data.variant = Some(packed_variant(colour, markings));
             }
-            set_offspring_attributes(cx, partner, &mut child);
+            apply_offspring_attributes(&mut child, &attributes);
             BreedOffspring::Child(Box::new(child))
         }
         _ => BreedOffspring::Generic,
     }
 }
 
+/// The three mixed attributes, in `setOffspringAttributes`'s order (health, jump, speed).
+type OffspringAttributes = [(&'static str, f64); 3];
+
 /// `setOffspringAttributes`: the three attributes mixed from both parents' base values.
-fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate::entity::Entity) {
+fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
     let own = cx.mob().living.attributes.clone();
     let theirs = match cx
         .world
@@ -875,10 +918,7 @@ fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate
         Some(crate::entity::EntityKind::Mob(mob)) => mob.living.attributes.clone(),
         _ => AttributeMap::default(),
     };
-    let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
-        return;
-    };
-    for (name, min, max) in [
+    let ranges = [
         (
             abstract_horse::names::MAX_HEALTH,
             abstract_horse::MIN_HEALTH,
@@ -894,12 +934,26 @@ fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate
             abstract_horse::MIN_MOVEMENT_SPEED,
             abstract_horse::MAX_MOVEMENT_SPEED,
         ),
-    ] {
+    ];
+    let mut out: OffspringAttributes = [("", 0.0); 3];
+    for (slot, (name, min, max)) in out.iter_mut().zip(ranges) {
         let a = own.base(name);
         let b = theirs.base(name);
-        let value =
-            abstract_horse::create_offspring_attribute(a, b, min, max, || cx.e().next_double());
-        child_mob.living.attributes.set_base(name, value);
+        let value = abstract_horse::create_offspring_attribute(a, b, min, max, || {
+            cx.e().next_double()
+        });
+        *slot = (name, value);
+    }
+    out
+}
+
+/// Writes the mixed attributes onto the child.
+fn apply_offspring_attributes(child: &mut crate::entity::Entity, attributes: &OffspringAttributes) {
+    let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
+        return;
+    };
+    for (name, value) in attributes {
+        child_mob.living.attributes.set_base(name, *value);
     }
 }
 

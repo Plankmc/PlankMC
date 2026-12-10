@@ -219,7 +219,7 @@ fn m11d_ha_offspring_attribute_mixes_the_parents() {
         abstract_horse::MAX_JUMP_STRENGTH,
         || random.next_double(),
     );
-    assert_eq!(jump, 0.741_606_722_669_974_4);
+    assert_eq!(jump, 0.741_606_722_539_138_3);
 }
 
 #[test]
@@ -707,118 +707,166 @@ fn m11d_ha_jump_impulse_uses_the_jump_strength() {
     assert_eq!(horse_of(cx.world, id).player_jump_pending_scale, 0.0);
 }
 
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// The oracle's child fields of `breed.digest`'s `horse:<seed>` cases, every field except the
+/// `R` line's `ar`/`br`: `(seed, child variant, child max health, child jump strength, child
+/// movement speed, the level random's next long)`. `ar`/`br` shift by design: the child's
+/// constructor draws from the shared `E` in Plank (design D5) where the official jar's child
+/// uses its own random; `lr` is checked because the horse's breed path draws nothing from
+/// the level random.
+#[allow(clippy::unreadable_literal)]
+const HORSE_BREED: [(i64, i32, f64, f64, f64, u64); 64] = [
+    (0, 6, 27.300613169350115, 0.723976661655542, 0.21320572686954237, 0xa81a8c8cb1df6337u64),
+    (1, 1030, 23.214461244216896, 0.8514889044040068, 0.2477458221026826, 0x8298c9f013e56eeau64),
+    (2, 261, 19.668213960484124, 0.6261559062236972, 0.23179946027905315, 0x118d15fb93179260u64),
+    (3, 771, 21.93862492362635, 0.5755889838172823, 0.18642035351968225, 0x5b0fe4705c57d105u64),
+    (4, 1028, 25.267977297303567, 0.605082116160198, 0.20062992443699057, 0xb52e8bdc6654b5a6u64),
+    (5, 6, 21.570537533892445, 0.8124493436021842, 0.23656807158935345, 0xdfc450320f69f79au64),
+    (6, 1025, 22.115256636899474, 0.48518685330882766, 0.24122346969181802, 0x14cab699130e4f45u64),
+    (7, 1028, 16.67857888990873, 0.6387939542323969, 0.1992478034439708, 0x7c245cfeb7f32e80u64),
+    (8, 513, 19.561792277720244, 0.5933097684777418, 0.17408018858950314, 0x0dbb36d2f7dd41a4u64),
+    (9, 261, 23.409344541999875, 0.7305412451218307, 0.26267471343194154, 0x4541c0675db9d731u64),
+    (10, 3, 22.560804808046573, 0.6938952208100693, 0.25497384890671143, 0x5efe0ad355f3767fu64),
+    (11, 771, 19.975218900631422, 0.6240512544483324, 0.19733471689151197, 0x00e1fbe7da01b239u64),
+    (12, 772, 19.618204086293506, 0.5716859284817685, 0.24790281999961541, 0xcd6bb7f17b006303u64),
+    (13, 256, 23.52646229798278, 0.5420189889594718, 0.1744230356209203, 0x533ca8757fc357c7u64),
+    (14, 773, 20.338760228098874, 0.622270114731383, 0.2011057090057938, 0xc22770c331d222a5u64),
+    (15, 5, 23.818996330219782, 0.6551738123405122, 0.1646213092182644, 0xd09cb07486dd6479u64),
+    (16, 1029, 24.93002957033606, 0.7548280401179512, 0.2670038196785252, 0x77e183abff4fc62au64),
+    (17, 257, 21.894258775064934, 0.7052697982637656, 0.1255549382821267, 0x7cc854e295b45ec4u64),
+    (18, 516, 26.738047020674024, 0.5911474603435264, 0.24782934258917677, 0x2de75d7979dc7cc8u64),
+    (19, 1029, 21.172380947262305, 0.809416677193162, 0.16354665745130997, 0x6e7fd760230306abu64),
+    (20, 1026, 20.748251689413866, 0.8136605542505791, 0.2819912516754011, 0xd21229858033d6cdu64),
+    (21, 261, 15.992922898084753, 0.639675116453253, 0.21041923839930232, 0xf87c36b6e8bdb84du64),
+    (22, 772, 21.527061090906145, 0.7109024725880938, 0.15351217748790771, 0x11c0442a54d7f755u64),
+    (23, 513, 17.84273119207088, 0.7559477042865698, 0.22178276436774053, 0xa30daeb290b18bf8u64),
+    (24, 4, 19.870395774341628, 0.765101013567794, 0.21877725231685566, 0xba8317236823bffeu64),
+    (25, 514, 21.571673804386723, 0.45359901732801755, 0.1616767605496697, 0x0d6a5b9b2a880f39u64),
+    (26, 1026, 22.019768480328867, 0.6076826343004988, 0.23013609835830498, 0x79c8bd6448b4688cu64),
+    (27, 774, 22.509747906228068, 0.729768218086506, 0.20961802920553158, 0x912ff124ac75000cu64),
+    (28, 770, 24.317701575641472, 0.5927261533510675, 0.2422890323722833, 0x35d0982070870574u64),
+    (29, 262, 18.211515749624674, 0.6561240803387706, 0.2047812109890992, 0xf8795771f642240du64),
+    (30, 515, 22.476105733349407, 0.8293849702270573, 0.218075039421957, 0xe4279eb353e09213u64),
+    (31, 6, 22.89523102783099, 0.7869324143567875, 0.25276953216493553, 0x6386fca617d62698u64),
+    (32, 1028, 23.088879829958447, 0.6104147008578944, 0.18607101774517704, 0xd5384e70254edf96u64),
+    (33, 1024, 25.34576107029157, 0.6183671211695206, 0.2066113595646894, 0xa0b9baf3e932c323u64),
+    (34, 1026, 24.34023806366724, 0.5866996739163602, 0.20715576394724924, 0x742fae15d48719cfu64),
+    (35, 260, 23.611435377807727, 0.8326688978593917, 0.19190122703295456, 0xd8f03ec01ef34a03u64),
+    (36, 257, 22.26416313483178, 0.6863738663709034, 0.1745728522393344, 0x9baacaaf4a86689du64),
+    (37, 1030, 17.36715196547575, 0.6289052298583508, 0.22356192572097186, 0x0d6002e16986ae11u64),
+    (38, 518, 24.08219691365342, 0.751879234999911, 0.20208464650427913, 0xf74736f7970f739cu64),
+    (39, 256, 18.76724268559361, 0.7690156125009953, 0.21101962201853167, 0x90899b4fcb13a362u64),
+    (40, 1028, 26.75264731260808, 0.5793220727934628, 0.18707684335777425, 0x0d8777656fc0c327u64),
+    (41, 1030, 19.77152985072399, 0.7102731116893234, 0.23224035933341963, 0x7c672bae7f85f62du64),
+    (42, 512, 21.667162345372816, 0.8121422856084595, 0.2117945130759112, 0xbd66dd2400919fe7u64),
+    (43, 770, 22.9276233235928, 0.6748450581126787, 0.19730981622471486, 0x5b781d5fd3651a34u64),
+    (44, 768, 25.453111849761232, 0.7360850999779113, 0.2280835623182022, 0xf312ea8aabed8631u64),
+    (45, 514, 24.569312238835302, 0.6675938690492196, 0.2513341711004004, 0x01b6bbf7f3637940u64),
+    (46, 5, 23.818917237881543, 0.6385923952592112, 0.21313974593164858, 0x31a2f6d109fe9926u64),
+    (47, 1024, 22.254015938836556, 0.666781063447478, 0.22623242798316215, 0x4d18547e837bb41du64),
+    (48, 259, 21.206795278964577, 0.5326741745517929, 0.20708590038626415, 0x219ffbaa6870c3bau64),
+    (49, 771, 24.155616927572662, 0.6825401103397593, 0.26697303059058836, 0xfb908e5d6facd854u64),
+    (50, 257, 17.669682779754783, 0.681656968147818, 0.22177413239554805, 0x3a4fa9e565ee9f03u64),
+    (51, 256, 28.668457949997553, 0.7569188103658748, 0.22486722019795227, 0xfebe387a5910d214u64),
+    (52, 517, 18.72192791729169, 0.7970379182172855, 0.2388287460230013, 0x4f9ed68736ca0439u64),
+    (53, 1030, 27.020023626332815, 0.6848280198174665, 0.20690278791327166, 0x81c6796bf98975dau64),
+    (54, 1029, 29.108892571331538, 0.8761099119552214, 0.20964668233345446, 0x1f8a7d777dad9b50u64),
+    (55, 256, 16.991197634810185, 0.602834452429806, 0.19295484066453675, 0x5265ec38a508bcfau64),
+    (56, 1028, 22.74815245687775, 0.7582538515644748, 0.22507990682017204, 0x3e3c94898750c10cu64),
+    (57, 258, 21.198825957745736, 0.7793801013695056, 0.20936480177517136, 0xd50a8f354e90681cu64),
+    (58, 774, 27.02002298408502, 0.6503471765599872, 0.2323034483517638, 0xfc0ef3711831d688u64),
+    (59, 770, 20.347088668259055, 0.8150032698925433, 0.2845890586678874, 0x09f00abe38b4e613u64),
+    (60, 774, 23.52094161178797, 0.6298058090219674, 0.17573265244780728, 0x50772f4b41abacacu64),
+    (61, 768, 23.09903157383558, 0.7251433712677384, 0.26013054981633543, 0xdedb85029e9ccdbau64),
+    (62, 257, 26.020397458544203, 0.624812077175578, 0.16489128544553233, 0x15ed86fe1f44711cu64),
+    (63, 514, 27.071418140950463, 0.8342607250547175, 0.18571780236604934, 0x325b3cc95e58af6du64),
+];
+
+/// The oracle's horse breed cases: the two parents finalized like the harness (the level
+/// random seeded per case, a fresh group each), then the breed path with the case's entity
+/// and level seeds. Every child field except the `R` line's `ar`/`br` is compared.
 #[test]
-#[allow(clippy::too_many_lines, reason = "one end-to-end breeding case")]
-fn m11d_ha_breeding_mixes_the_parents() {
-    use crate::entity::mob::breeding::BreedOffspring;
+fn m11d_ha_breed_fields_match_the_oracle() {
+    use crate::entity::mob::{breeding, spawn};
     use crate::entity::players::NoPlayers;
-    let mut world = MemoryWorld::new();
-    let a = world.add_mob("minecraft:horse", AT);
-    let b = world.add_mob("minecraft:horse", Vec3::new(2.5, 64.0, 8.5));
-    let parents = [
-        (
-            a,
-            packed_variant(2, 0),
-            28.0,
-            0.745_588_217_450_887_3,
-            0.194_296_981_840_304_08,
-        ),
-        (
-            b,
-            packed_variant(6, 1),
-            22.0,
-            0.705_403_961_982_148_7,
-            0.164_803_921_759_099_44,
-        ),
-    ];
-    for (id, variant, health, jump, speed) in parents {
-        let entity = world.context().entities.get_mut(id).unwrap();
-        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+    use crate::hooks::SpawnReason;
+    for (seed, variant, health, jump, speed, expected_lr) in HORSE_BREED {
+        let mut world = MemoryWorld::new();
+        world.context().random = LegacyRandom::new(mix(seed, 4));
+        let mut ids = Vec::new();
+        for x in [72.5, 74.5] {
+            let mut entity = spawn::create(&mut world, horse_type(), Vec3::new(x, 64.0, 72.5));
+            let mut group = crate::entity::mob::spawn::SpawnGroupData::default();
+            spawn::finalize_spawn(&mut world, &mut entity, SpawnReason::Breeding, &mut group);
+            ids.push(spawn::add_mob(&mut world, entity, SpawnReason::Breeding).unwrap());
+        }
+        for &id in &ids {
+            let crate::entity::EntityKind::Mob(mob) =
+                &mut world.context().entities.get_mut(id).unwrap().kind
+            else {
+                panic!()
+            };
+            let Species::Horse(data) = &mut mob.species else {
+                panic!()
+            };
+            // The harness's configure: tamed on even seeds.
+            data.tame.tame = seed % 2 == 0;
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().entity_random = crate::util::java_random::JavaRandom::new(mix(seed, 1));
+        world.context().random = LegacyRandom::new(mix(seed, 3));
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: ids[0],
+        };
+        let child = breeding::spawn_child(&mut cx, ids[1]).expect("a child");
+        let entity = cx.world.context_ref().entities.get(child).unwrap();
+        let crate::entity::EntityKind::Mob(child_mob) = &entity.kind else {
             panic!()
         };
-        let Species::Horse(data) = &mut mob.species else {
+        let Species::Horse(data) = &child_mob.species else {
             panic!()
         };
-        data.variant = Some(variant);
-        mob.living
-            .attributes
-            .set_base("minecraft:max_health", health);
-        mob.living
-            .attributes
-            .set_base("minecraft:jump_strength", jump);
-        mob.living
-            .attributes
-            .set_base("minecraft:movement_speed", speed);
-        mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        assert_eq!(data.variant, Some(variant), "seed {seed}");
+        assert_eq!(
+            child_mob.living.attributes.base("minecraft:max_health"),
+            health,
+            "seed {seed}"
+        );
+        assert_eq!(
+            child_mob.living.attributes.base("minecraft:jump_strength"),
+            jump,
+            "seed {seed}"
+        );
+        assert_eq!(
+            child_mob.living.attributes.base("minecraft:movement_speed"),
+            speed,
+            "seed {seed}"
+        );
+        let lr = cx
+            .world
+            .context_ref()
+            .random
+            .clone()
+            .next_long()
+            .cast_unsigned();
+        assert_eq!(lr, expected_lr, "seed {seed}: the level random");
     }
-    // A seed whose variant draws (after the child's constructor draws) take the first parent's.
-    let chosen = (0..1000)
-        .find(|seed| {
-            let mut probe = crate::util::java_random::JavaRandom::new(*seed);
-            crate::util::uuid::insecure_uuid(&mut probe);
-            probe.next_float();
-            probe.next_int(9) < 4 && probe.next_int(5) < 2
-        })
-        .unwrap();
-    world.seed_randoms(chosen, 0, 0);
-    // The expected offspring, replayed from a copy of E: the child's constructor, the two
-    // variant draws, then the three attributes in vanilla's order.
-    let mut expected = world.context_ref().entity_random.clone();
-    crate::util::uuid::insecure_uuid(&mut expected);
-    expected.next_float();
-    assert!(expected.next_int(9) < 4);
-    assert!(expected.next_int(5) < 2);
-    let health = abstract_horse::create_offspring_attribute(
-        28.0,
-        22.0,
-        abstract_horse::MIN_HEALTH,
-        abstract_horse::MAX_HEALTH,
-        || expected.next_double(),
-    );
-    let jump = abstract_horse::create_offspring_attribute(
-        0.745_588_217_450_887_3,
-        0.705_403_961_982_148_7,
-        abstract_horse::MIN_JUMP_STRENGTH,
-        abstract_horse::MAX_JUMP_STRENGTH,
-        || expected.next_double(),
-    );
-    let speed = abstract_horse::create_offspring_attribute(
-        0.194_296_981_840_304_08,
-        0.164_803_921_759_099_44,
-        abstract_horse::MIN_MOVEMENT_SPEED,
-        abstract_horse::MAX_MOVEMENT_SPEED,
-        || expected.next_double(),
-    );
-    let mut players = NoPlayers;
-    let mut cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id: a,
-    };
-    let child = get_breed_offspring(&mut cx, b);
-    let BreedOffspring::Child(child) = child else {
-        panic!("a horse child")
-    };
-    let crate::entity::EntityKind::Mob(child) = &child.kind else {
-        panic!()
-    };
-    let Species::Horse(data) = &child.species else {
-        panic!()
-    };
-    assert_eq!(
-        data.variant,
-        Some(packed_variant(2, 0)),
-        "the first parent's colour and markings"
-    );
-    assert_eq!(child.living.attributes.base("minecraft:max_health"), health);
-    assert_eq!(
-        child.living.attributes.base("minecraft:jump_strength"),
-        jump
-    );
-    assert_eq!(
-        child.living.attributes.base("minecraft:movement_speed"),
-        speed
-    );
 }
 
 #[test]
@@ -880,3 +928,128 @@ fn m11d_ha_breeding_a_donkey_makes_a_mule() {
     };
     assert!(matches!(child.species, Species::Mule(_)));
 }
+
+#[test]
+fn m11d_ha_horse_group_shares_the_colour() {
+    use crate::entity::mob::spawn::{self, SpawnGroupData};
+    use crate::hooks::SpawnReason;
+    let mut world = MemoryWorld::new();
+    world.seed_randoms(0, 0, 0);
+    let mut group = SpawnGroupData::default();
+    let mut variants = Vec::new();
+    for i in 0..3 {
+        let mut entity = spawn::create(
+            &mut world,
+            horse_type(),
+            Vec3::new(8.5 + f64::from(i), 64.0, 8.5),
+        );
+        spawn::finalize_spawn(&mut world, &mut entity, SpawnReason::Natural, &mut group);
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            panic!()
+        };
+        let Species::Horse(data) = &mob.species else {
+            panic!()
+        };
+        variants.push(data.variant.unwrap());
+    }
+    let colours: Vec<i32> = variants.iter().copied().map(variant_colour).collect();
+    assert_eq!(colours[1], colours[0], "the herd shares the colour");
+    assert_eq!(colours[2], colours[0]);
+    assert_eq!(group.horse.unwrap().variant, colours[0]);
+    assert_eq!(
+        group.ageable.unwrap().baby_chance,
+        0.05,
+        "HorseGroupData is AgeableMobGroupData(true)"
+    );
+}
+
+#[test]
+fn m11d_ha_body_slot_takes_armour_durability() {
+    use crate::living::damage::DamageSource;
+    // Horse armour itself is not damageable in 26.3 (`damage_on_hurt` false), but the hurt
+    // path must still reach the body slot: the wolf armour (a damageable body item) stands in.
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    {
+        let crate::entity::EntityKind::Mob(mob) =
+            &mut world.context().entities.get_mut(id).unwrap().kind
+        else {
+            panic!()
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Body,
+            ItemStack::of(item("minecraft:wolf_armor"), 1),
+        );
+    }
+    let source = DamageSource::of("minecraft:mob_attack");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+    assert!(outcome.hurt, "{outcome:?}");
+    let crate::entity::EntityKind::Mob(mob) =
+        &world.context_ref().entities.get(id).unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Body).damage(),
+        1,
+        "max(1, 5 / 4)"
+    );
+}
+
+#[test]
+fn m11d_ha_death_drops_the_horse_inventory() {
+    use crate::living::damage::DamageSource;
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| {
+        data.inventory
+            .set(0, plank_items::ItemSlot::from_stack(ItemStack::of(item("minecraft:diamond"), 2)));
+    });
+    let source = DamageSource::of("minecraft:generic");
+    let drops = crate::entity::mob::drops::capture(&mut world, id, &source, None);
+    assert!(
+        drops
+            .items
+            .iter()
+            .any(|stack| stack.item() == item("minecraft:diamond") && stack.count() == 2),
+        "{:?}",
+        drops.items
+    );
+}
+
+#[test]
+fn m11d_ha_legacy_equipment_keys_load() {
+    use crate::entity::mob::nbt;
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let mut saved = {
+        let entity = world.context_ref().entities.get(id).unwrap();
+        crate::entity::nbt::encode(entity).unwrap()
+    };
+    // An old world's equipment keys, in their pre-equipment-compound form.
+    saved.insert(
+        "SaddleItem",
+        ItemStack::of(item("minecraft:saddle"), 1).to_nbt().unwrap(),
+    );
+    saved.insert(
+        "ArmorItem",
+        ItemStack::of(item("minecraft:iron_horse_armor"), 1)
+            .to_nbt()
+            .unwrap(),
+    );
+    let mut random = crate::util::java_random::JavaRandom::new(0);
+    let loaded = nbt::decode(&saved, "minecraft:horse", horse_type(), &mut random)
+        .expect("a horse decodes");
+    let crate::entity::EntityKind::Mob(mob) = &loaded.kind else {
+        panic!()
+    };
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Saddle).item(),
+        item("minecraft:saddle")
+    );
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Body).item(),
+        item("minecraft:iron_horse_armor")
+    );
+}
+
