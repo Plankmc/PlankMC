@@ -432,6 +432,95 @@ fn m11c2_de_part_damage_routing() {
     assert_eq!(mob(&world, id).living.health, before - 3.0);
 }
 
+/// `EnderDragon.hurtServer` always hurts `this.body`: a direct hit on the dragon takes the
+/// body part's rule (a quarter plus at most one), not the full amount.
+#[test]
+fn m11c2_de_direct_hit_takes_the_body_rule() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(0));
+    let before = mob(&world, id).living.health;
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 60.0);
+    assert!(outcome.hurt, "{outcome:?}");
+    // 60 / 4 + min(60, 1) = 16.
+    assert_eq!(mob(&world, id).living.health, before - 16.0);
+}
+
+/// A hit that is neither from a player nor of a type in `#always_hurts_ender_dragons` is
+/// dropped: the health stays, whether the hit names a part or the dragon itself.
+#[test]
+fn m11c2_de_non_player_damage_is_dropped() {
+    let (mut world, id, ids) = world_with_dragon_parts();
+    let source = crate::living::damage::DamageSource::of("minecraft:magic");
+    let before = mob(&world, id).living.health;
+    let head = crate::entity::mob::living::hurt_stored(&mut world, ids[0], &source, 60.0);
+    let body = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 60.0);
+    assert!(!head.hurt && !body.hurt);
+    assert_eq!(mob(&world, id).living.health, before);
+}
+
+/// The sitting damage that forces a takeoff counts the body-ruled damage: four 60 hits (16
+/// each) pass a quarter of 200 at the fourth, not at the first.
+#[test]
+fn m11c2_de_sitting_takeoff_counts_the_body_rule() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(0));
+    let phase = |world: &crate::world::memory::MemoryWorld| {
+        let crate::entity::mob::species::Species::EnderDragon(data) = &mob(world, id).species
+        else {
+            panic!("not a dragon")
+        };
+        data.phase()
+    };
+    for hit in 1..=3 {
+        let dragon = mob_mut(&mut world, id);
+        dragon.living.damage_cooldown = 0;
+        dragon.living.invulnerable_time = 0;
+        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 60.0);
+        assert_eq!(phase(&world), phases::DragonPhase::Hovering, "hit {hit}");
+    }
+    let dragon = mob_mut(&mut world, id);
+    dragon.living.damage_cooldown = 0;
+    dragon.living.invulnerable_time = 0;
+    crate::entity::mob::living::hurt_stored(&mut world, id, &source, 60.0);
+    assert_eq!(phase(&world), phases::DragonPhase::Takeoff);
+}
+
+/// Outside the end there is no fight manager: the dragon still takes off from the hover and
+/// flies the holding pattern around its fight origin (0, 0).
+#[test]
+fn m11c2_de_no_fight_still_flies() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(0));
+    for _ in 0..4 {
+        let dragon = mob_mut(&mut world, id);
+        dragon.living.damage_cooldown = 0;
+        dragon.living.invulnerable_time = 0;
+        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 60.0);
+    }
+    let pos = |world: &crate::world::memory::MemoryWorld| {
+        world.context_ref().entities.get(id).unwrap().base.pos
+    };
+    let mut last = pos(&world);
+    let mut travelled = 0.0;
+    let mut holding = false;
+    for _ in 0..200 {
+        world.step(1);
+        let now = pos(&world);
+        travelled += (now.x - last.x).hypot(now.z - last.z);
+        last = now;
+        let crate::entity::mob::species::Species::EnderDragon(data) = &mob(&world, id).species
+        else {
+            panic!("not a dragon")
+        };
+        holding |= data.phase() == phases::DragonPhase::HoldingPattern;
+    }
+    assert!(holding, "the dragon never reached the holding pattern");
+    assert!(travelled > 20.0, "the dragon travelled {travelled} blocks");
+}
+
 /// A sitting dragon refuses arrows and wind charges, igniting them for a second.
 #[test]
 fn m11c2_de_sitting_refuses_arrows() {
