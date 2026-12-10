@@ -75,6 +75,10 @@ pub mod zombified_piglin;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
+pub mod warden;
+pub mod warden_ai;
+pub mod warden_anger;
+pub mod warden_sensors;
 
 use plank_items::ItemId;
 use plank_items::components::equippable::EquipmentSlot;
@@ -216,6 +220,7 @@ macro_rules! c1 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum C2 {
     Breeze,
+    Warden,
 }
 
 /// Calls `<kind file>::$hook(args)` for an M11c2 kind.
@@ -223,6 +228,7 @@ macro_rules! c2 {
     ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
         match $kind {
             C2::Breeze => breeze::$hook($($arg),*),
+            C2::Warden => warden::$hook($($arg),*),
         }
     };
 }
@@ -285,6 +291,7 @@ impl Which {
             Species::Illusioner(_) => Self::C1(C1::Illusioner),
             Species::Phantom(_) => Self::C1(C1::Phantom),
             Species::Breeze(_) => Self::C2(C2::Breeze),
+            Species::Warden(_) => Self::C2(C2::Warden),
             Species::Wither(_) => Self::C1(C1::Wither),
         }
     }
@@ -626,6 +633,7 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
             false
         }
         Some(Which::C1(kind)) => c1!(kind, pre_tick(cx)),
+        Some(Which::C2(kind)) => c2!(kind, pre_tick(cx)),
         _ => false,
     }
 }
@@ -642,6 +650,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             fish::post_tick(cx.world, cx.id);
         }
         Some(Which::C1(kind)) => c1!(kind, post_tick(cx)),
+        Some(Which::C2(kind)) => c2!(kind, post_tick(cx)),
         _ => {}
     }
 }
@@ -767,8 +776,10 @@ pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
         Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),
         _ => Which::Generic,
     };
-    if let Which::C1(kind) = which {
-        c1!(kind, before_remove(world, id));
+    match which {
+        Which::C1(kind) => c1!(kind, before_remove(world, id)),
+        Which::C2(kind) => c2!(kind, before_remove(world, id)),
+        _ => {}
     }
 }
 
@@ -911,6 +922,7 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Illusioner(inner) => illusioner::sync_data(type_id, inner, data),
         Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
         Species::Wither(inner) => wither::sync_data(type_id, inner, data),
+        Species::Warden(inner) => warden::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1023,6 +1035,7 @@ pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
 pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
+        Which::C2(kind) => c2!(kind, remove_when_far_away(species, named)),
         _ => None,
     }
 }

@@ -243,6 +243,25 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     {
         record.mob.target = Some(EntityRef::Stored(dummy.id));
     }
+    // M11c2 WD (`event=<game_event>@x,y,z`): one game event right before the first tick,
+    // sourced by the case's dummy entity (the warden trace's single vibration).
+    if let Some(event) = options.get("event") {
+        let (name, at) = event.split_once('@').expect("event=name@x,y,z");
+        let (x, y, z) = fixture::ints(at);
+        let origin = Vec3::new(
+            f64::from(ORIGIN.x + x) + 0.5,
+            f64::from(ORIGIN.y + y),
+            f64::from(ORIGIN.z + z) + 0.5,
+        );
+        let event = crate::world::game_event::GameEvent::from_name(name).expect("known event");
+        let context = match &dummy {
+            Some(dummy) => {
+                crate::world::game_event::GameEventContext::of(EntityRef::Stored(dummy.id))
+            }
+            None => crate::world::game_event::GameEventContext::default(),
+        };
+        world.post_game_event(event, origin, &context);
+    }
     world.context().entity_random.set_seed(seed);
     world.context().random = LegacyRandom::new(lseed);
     let head = format!("T {} {} {idx}", fixture.name, mob.name);
@@ -308,6 +327,10 @@ fn place(
 /// One line's columns after the tick (`MobTraceGolden.dump`).
 #[allow(clippy::too_many_lines, reason = "one column after the other")]
 fn dump(world: &mut MemoryWorld, id: i32, dummy: Option<i32>) -> String {
+    // A mob removed during the case (the warden digs out) has no record left to print.
+    if world.context_ref().entities.get(id).is_none() {
+        return "removed".to_owned();
+    }
     let target = MobCtx {
         world: &mut *world,
         players: &mut NoPlayers,

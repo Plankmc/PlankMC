@@ -144,6 +144,8 @@ pub enum Species {
     Breeze(BreezeData),
     /// `minecraft:wither` (M11c2 WS).
     Wither(WitherData),
+    /// `minecraft:warden` (M11c2 WD).
+    Warden(WardenData),
 }
 
 impl Species {
@@ -214,6 +216,7 @@ impl Species {
             Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData),
             Some("minecraft:breeze") => Self::Breeze(BreezeData::default()),
             Some("minecraft:wither") => Self::Wither(WitherData::default()),
+            Some("minecraft:warden") => Self::Warden(WardenData::default()),
             _ => Self::Generic,
         }
     }
@@ -288,6 +291,8 @@ impl Species {
                 | Self::Breeze(_)
                 // M11c2 WS.
                 | Self::Wither(_)
+                // M11c2 WD.
+                | Self::Warden(_)
         )
     }
 
@@ -374,6 +379,8 @@ impl Species {
                 | Self::Breeze(_)
                 // M11c2 WS.
                 | Self::Wither(_)
+                // M11c2 WD.
+                | Self::Warden(_)
         )
     }
 
@@ -429,7 +436,7 @@ impl Species {
 
     /// Whether the species is one of the M11c2 kinds (their hooks live in their kind files).
     pub const fn is_c2(&self) -> bool {
-        matches!(self, Self::Breeze(_))
+        matches!(self, Self::Breeze(_) | Self::Warden(_))
     }
 
     /// A fish's `FromBucket`, `None` for any other species.
@@ -623,6 +630,7 @@ impl Species {
             Self::EnderDragon(data) => data.load(nbt),
             Self::Breeze(data) => data.load(nbt),
             Self::Wither(data) => data.load(nbt),
+            Self::Warden(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -715,6 +723,7 @@ impl Species {
 
     /// Writes the species keys into `out`, in vanilla's order (Paper's keys where Paper
     /// writes them).
+    #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn save(&self, out: &mut Compound) {
         match self {
             Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}
@@ -756,6 +765,7 @@ impl Species {
             Self::EnderDragon(data) => data.save(out),
             Self::Breeze(data) => data.save(out),
             Self::Wither(data) => data.save(out),
+            Self::Warden(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -866,6 +876,9 @@ pub const SPECIES_KEYS: &[&str] = &[
     "CanJoinRaid",
     "Sheared",
     "Color",
+    // M11c2 WD: the warden (its anger table and its vibration listener state).
+    "anger",
+    "listener",
 ];
 
 pub use super::kinds::blaze::BlazeData;
@@ -898,6 +911,7 @@ pub use super::kinds::strider::StriderData;
 pub use super::kinds::sulfur_cube::SulfurCubeData;
 pub use super::kinds::vex::VexData;
 pub use super::kinds::vindicator::VindicatorData;
+pub use super::kinds::warden::WardenData;
 pub use super::kinds::wither::WitherData;
 pub use super::kinds::wither_skeleton::WitherSkeletonData;
 pub use super::kinds::zoglin::ZoglinData;

@@ -23,7 +23,7 @@
 use super::behaviors;
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::ai::AiCx;
-use crate::entity::mob::kinds::{armadillo, breeze_ai, camel};
+use crate::entity::mob::kinds::{armadillo, breeze_ai, camel, warden_ai};
 use crate::loot::random::RandomSource;
 
 /// `Behavior.Status`.
@@ -149,6 +149,8 @@ pub enum BehaviorKind {
     BreezeLongJump(breeze_ai::LongJump),
     /// `Slide` (M11c2 BR).
     BreezeSlide(breeze_ai::Slide),
+    /// A warden behavior (M11c2 WD).
+    Warden(warden_ai::WardenBehavior),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -238,6 +240,8 @@ pub enum OneShotKind {
     Always,
     /// `ShootWhenStuck` (M11c2 BR).
     BreezeShootWhenStuck(breeze_ai::ShootWhenStuck),
+    /// A warden one-shot (M11c2 WD).
+    Warden(warden_ai::WardenOneShot),
 }
 
 impl BehaviorKind {
@@ -265,6 +269,7 @@ impl BehaviorKind {
             Self::BreezeShoot(_) => "Shoot",
             Self::BreezeLongJump(_) => "LongJump",
             Self::BreezeSlide(_) => "Slide",
+            Self::Warden(b) => b.java_name(),
         }
     }
 
@@ -292,6 +297,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.entry_condition(),
             Self::BreezeLongJump(b) => b.entry_condition(),
             Self::BreezeSlide(b) => b.entry_condition(),
+            Self::Warden(b) => b.entry_condition(),
         }
     }
 
@@ -323,6 +329,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.check_extra_start_conditions(cx, memories),
             Self::BreezeLongJump(b) => b.check_extra_start_conditions(cx, memories),
             Self::BreezeSlide(b) => b.check_extra_start_conditions(cx, memories),
+            Self::Warden(b) => b.check_extra_start_conditions(cx, memories),
         }
     }
 
@@ -350,6 +357,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.start(cx, memories, time),
             Self::BreezeLongJump(b) => b.start(cx, memories, time),
             Self::BreezeSlide(b) => b.start(cx, memories, time),
+            Self::Warden(b) => b.start(cx, memories, time),
         }
     }
 
@@ -382,6 +390,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.can_still_use(cx, memories, time),
             Self::BreezeLongJump(b) => b.can_still_use(cx, memories, time),
             Self::BreezeSlide(b) => b.can_still_use(cx, memories, time),
+            Self::Warden(b) => b.can_still_use(cx, memories, time),
         }
     }
 
@@ -409,6 +418,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.tick(cx, memories, time),
             Self::BreezeLongJump(b) => b.tick(cx, memories, time),
             Self::BreezeSlide(b) => b.tick(cx, memories, time),
+            Self::Warden(b) => b.tick(cx, memories, time),
         }
     }
 
@@ -436,6 +446,7 @@ impl BehaviorKind {
             Self::BreezeShoot(b) => b.stop(cx, memories, time),
             Self::BreezeLongJump(b) => b.stop(cx, memories, time),
             Self::BreezeSlide(b) => b.stop(cx, memories, time),
+            Self::Warden(b) => b.stop(cx, memories, time),
         }
     }
 }
@@ -484,6 +495,7 @@ impl OneShotKind {
             Self::TriggerOneShuffled(_) => "TriggerGate",
             Self::Always => "BehaviorBuilder",
             Self::BreezeShootWhenStuck(_) => "ShootWhenStuck",
+            Self::Warden(b) => b.java_name(),
         }
     }
 
@@ -538,6 +550,7 @@ impl OneShotKind {
             }
             Self::Always => true,
             Self::BreezeShootWhenStuck(b) => b.trigger(cx, memories, time),
+            Self::Warden(b) => b.trigger(cx, memories, time),
         }
     }
 }
@@ -558,6 +571,7 @@ impl OneShotKind {
                     entry.required_memories(register);
                 }
             }
+            Self::Warden(b) => b.required_memories(register),
             _ => {
                 for &memory in self.static_required() {
                     register(memory);
@@ -590,6 +604,7 @@ impl OneShotKind {
             | Self::BecomePassiveIfMemoryPresent(_)
             | Self::TriggerIf(..)
             | Self::TriggerOneShuffled(_)
+            | Self::Warden(_)
             | Self::Always => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,

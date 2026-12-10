@@ -45,6 +45,8 @@ pub enum SensorKind {
     PiglinBruteSpecific,
     /// `BreezeAttackEntitySensor` (M11c2, BR).
     BreezeAttackEntity,
+    /// `WardenEntitySensor` (M11c2, WD).
+    WardenEntity,
 }
 
 impl SensorKind {
@@ -62,6 +64,7 @@ impl SensorKind {
             Self::PiglinSpecific => "piglin_specific_sensor",
             Self::PiglinBruteSpecific => "piglin_brute_specific_sensor",
             Self::BreezeAttackEntity => "breeze_attack_entity_sensor",
+            Self::WardenEntity => "warden_entity_sensor",
         }
     }
 
@@ -94,6 +97,7 @@ impl SensorKind {
             Self::PiglinSpecific => super::sensors::piglin::REQUIRES,
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
             Self::BreezeAttackEntity => super::sensors::breeze::REQUIRES,
+            Self::WardenEntity => crate::entity::mob::kinds::warden_sensors::REQUIRES,
         }
     }
 }
@@ -196,6 +200,9 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
         SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
         SensorKind::BreezeAttackEntity => super::sensors::breeze::scan(cx, memories),
+        SensorKind::WardenEntity => {
+            crate::entity::mob::kinds::warden_sensors::scan(cx, memories);
+        }
     }
 }
 
