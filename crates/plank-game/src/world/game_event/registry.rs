@@ -8,52 +8,86 @@
 //!
 //! One registry lives in a level ([`crate::world::WorldContext::game_events`]), so it is
 //! per dimension; a [`ListenerKey`] still names its dimension and the dispatcher ignores
-//! keys of another one, matching the design's `(dimension, kind, id)` key.
+//! keys of another one.
 //!
-//! Listeners are shared through [`ListenerHandle`] (`Arc<Mutex<...>>`): the registry and
-//! the block entity or entity that owns the listener can both reach it. Dispatch clones
-//! the handle for the duration of the walk and releases the registry borrow first, so a
-//! listener may post a nested event, register or unregister.
-
-use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+//! The registry stores no listener object: only the key and the metadata the section index
+//! needs ([`ListenerEntry`]: position, range, delivery mode). The listener's state lives
+//! in its owner's record (the sculk block entity, the warden's mob record), so it saves
+//! and loads with the owner and the domain keeps no shared mutable object graph.
 
 use rustc_hash::FxHashMap;
 
 use plank_types::{SectionPos, Vec3};
 
-use super::listener::{GameEventListener, ListenerKey};
+use super::listener::{DeliveryMode, ListenerKey};
 
-/// The shared owner of one listener.
-///
-/// A `Mutex` (not a `RefCell`) because a level lives in [`crate::world::WorldContext`],
-/// which the server moves to its game thread; `try_lock` plays the part of vanilla's
-/// re-entrancy guard during dispatch.
-pub type ListenerHandle = Arc<Mutex<Box<dyn GameEventListener>>>;
+/// What the registry caches about one listener.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListenerEntry {
+    /// The listener's identity.
+    pub key: ListenerKey,
+    /// Where the owner is (the cache of the section index and of the range gate).
+    pub position: Vec3,
+    /// The listener radius in blocks.
+    pub range: i32,
+    /// How the dispatcher calls it.
+    pub delivery_mode: DeliveryMode,
+}
 
-/// One registered listener: its section and its shared handle.
-#[derive(Clone)]
-struct Registered {
-    section: SectionPos,
-    handle: ListenerHandle,
+impl ListenerEntry {
+    /// An entry at `position`.
+    pub fn new(key: ListenerKey, position: Vec3, range: i32, delivery_mode: DeliveryMode) -> Self {
+        Self {
+            key,
+            position,
+            range,
+            delivery_mode,
+        }
+    }
+
+    /// An entry for the block entity at `pos`, at the block's centre.
+    pub fn block_entity(
+        dimension: &'static str,
+        pos: plank_types::BlockPos,
+        range: i32,
+        delivery_mode: DeliveryMode,
+    ) -> Self {
+        Self::new(
+            ListenerKey::block_entity(dimension, pos),
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ),
+            range,
+            delivery_mode,
+        )
+    }
+
+    /// An entry for `entity` at `position`.
+    pub fn entity(
+        dimension: &'static str,
+        entity: crate::entity::EntityRef,
+        position: Vec3,
+        range: i32,
+        delivery_mode: DeliveryMode,
+    ) -> Self {
+        Self::new(
+            ListenerKey::entity(dimension, entity),
+            position,
+            range,
+            delivery_mode,
+        )
+    }
 }
 
 /// The listeners of one level, indexed by chunk section.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct GameEventListenerRegistry {
-    /// Listeners by section, in registration order.
+    /// Listener keys by section, in registration order.
     sections: FxHashMap<SectionPos, Vec<ListenerKey>>,
-    /// Every registered listener by key, with the section it is indexed under.
-    listeners: FxHashMap<ListenerKey, Registered>,
-}
-
-impl fmt::Debug for GameEventListenerRegistry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GameEventListenerRegistry")
-            .field("sections", &self.sections.len())
-            .field("listeners", &self.listeners.len())
-            .finish()
-    }
+    /// Every registered listener's cached metadata by key.
+    listeners: FxHashMap<ListenerKey, ListenerEntry>,
 }
 
 impl GameEventListenerRegistry {
@@ -82,9 +116,9 @@ impl GameEventListenerRegistry {
         self.sections.get(&section).map(Vec::as_slice)
     }
 
-    /// The handle of `key`, if registered.
-    pub fn handle(&self, key: ListenerKey) -> Option<ListenerHandle> {
-        self.listeners.get(&key).map(|entry| entry.handle.clone())
+    /// The cached metadata of `key`, if registered.
+    pub fn get(&self, key: ListenerKey) -> Option<&ListenerEntry> {
+        self.listeners.get(&key)
     }
 
     /// Whether `key` is registered.
@@ -92,68 +126,43 @@ impl GameEventListenerRegistry {
         self.listeners.contains_key(&key)
     }
 
-    /// Registers a new listener (a fresh handle) at `position`, returning the replaced one.
-    pub fn register(
-        &mut self,
-        key: ListenerKey,
-        position: Vec3,
-        listener: Box<dyn GameEventListener>,
-    ) -> Option<ListenerHandle> {
-        self.register_shared(key, position, Arc::new(Mutex::new(listener)))
-    }
-
-    /// Registers a listener shared with its owner (a block entity or entity keeps a clone
-    /// of the handle) at `position`, returning the replaced one.
+    /// Registers `entry`, returning the replaced entry of the same key.
     ///
-    /// A key already registered is unregistered first; the index uses `position`, which is
-    /// also written into the listener.
-    pub fn register_shared(
-        &mut self,
-        key: ListenerKey,
-        position: Vec3,
-        handle: ListenerHandle,
-    ) -> Option<ListenerHandle> {
-        if let Ok(mut listener) = handle.try_lock() {
-            listener.set_position(position);
-        }
-        let section = section_of(position);
-        let replaced = self.unregister(key);
-        self.sections.entry(section).or_default().push(key);
-        self.listeners.insert(key, Registered { section, handle });
+    /// The section index follows `entry.position`.
+    pub fn register(&mut self, entry: ListenerEntry) -> Option<ListenerEntry> {
+        let section = section_of(entry.position);
+        let replaced = self.unregister(entry.key);
+        self.sections.entry(section).or_default().push(entry.key);
+        self.listeners.insert(entry.key, entry);
         replaced
     }
 
-    /// Removes `key`, returning its handle.
-    pub fn unregister(&mut self, key: ListenerKey) -> Option<ListenerHandle> {
+    /// Removes `key`, returning its cached metadata.
+    pub fn unregister(&mut self, key: ListenerKey) -> Option<ListenerEntry> {
         let entry = self.listeners.remove(&key)?;
-        if let Some(keys) = self.sections.get_mut(&entry.section) {
+        let section = section_of(entry.position);
+        if let Some(keys) = self.sections.get_mut(&section) {
             keys.retain(|other| *other != key);
             if keys.is_empty() {
-                self.sections.remove(&entry.section);
+                self.sections.remove(&section);
             }
         }
-        Some(entry.handle)
+        Some(entry)
     }
 
-    /// Moves `key` to `position`: the listener's own position and its section entry.
+    /// Moves `key` to `position` (the listener's own position and its section entry).
     ///
-    /// Returns whether the section changed (the caller's chunk index updated). A key that
-    /// is not registered, or is being handled right now, is left alone.
+    /// Returns whether the section changed. A key that is not registered is ignored.
     pub fn move_listener(&mut self, key: ListenerKey, position: Vec3) -> bool {
         let Some(entry) = self.listeners.get_mut(&key) else {
             return false;
         };
-        let Ok(mut listener) = entry.handle.try_lock() else {
-            return false;
-        };
-        listener.set_position(position);
-        drop(listener);
+        let old_section = section_of(entry.position);
         let new_section = section_of(position);
-        if entry.section == new_section {
+        entry.position = position;
+        if old_section == new_section {
             return false;
         }
-        let old_section = entry.section;
-        entry.section = new_section;
         if let Some(keys) = self.sections.get_mut(&old_section) {
             keys.retain(|other| *other != key);
             if keys.is_empty() {
@@ -162,14 +171,6 @@ impl GameEventListenerRegistry {
         }
         self.sections.entry(new_section).or_default().push(key);
         true
-    }
-
-    /// The handle of `key`, locked, if registered and not already locked.
-    pub fn handle_mut(
-        &self,
-        key: ListenerKey,
-    ) -> Option<MutexGuard<'_, Box<dyn GameEventListener>>> {
-        self.listeners.get(&key)?.handle.try_lock().ok()
     }
 
     /// Calls `visit` with every key of `section`, in registration order.
@@ -212,56 +213,9 @@ pub fn floor_to_i32(value: f64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::game_event::events::{GameEvent, GameEventContext};
-    use crate::world::game_event::listener::DeliveryMode;
-    use crate::world::{BlockWorld, memory::MemoryWorld};
-
-    struct Fixed {
-        position: Vec3,
-        range: i32,
-        mode: DeliveryMode,
-        calls: Arc<Mutex<Vec<GameEvent>>>,
-    }
-
-    impl Fixed {
-        fn new(position: Vec3, calls: Arc<Mutex<Vec<GameEvent>>>) -> Self {
-            Self {
-                position,
-                range: 16,
-                mode: DeliveryMode::Unspecified,
-                calls,
-            }
-        }
-    }
-
-    impl GameEventListener for Fixed {
-        fn position(&self) -> Vec3 {
-            self.position
-        }
-
-        fn set_position(&mut self, position: Vec3) {
-            self.position = position;
-        }
-
-        fn range(&self) -> i32 {
-            self.range
-        }
-
-        fn delivery_mode(&self) -> DeliveryMode {
-            self.mode
-        }
-
-        fn handle(
-            &mut self,
-            _world: &mut dyn BlockWorld,
-            event: GameEvent,
-            _context: &GameEventContext,
-            _source_position: Vec3,
-        ) -> bool {
-            self.calls.lock().unwrap().push(event);
-            true
-        }
-    }
+    use crate::entity::EntityRef;
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
 
     fn key(pos: [i32; 3]) -> ListenerKey {
         ListenerKey::block_entity(
@@ -270,50 +224,51 @@ mod tests {
         )
     }
 
+    fn entry(pos: [i32; 3], range: i32) -> ListenerEntry {
+        ListenerEntry::block_entity(
+            "minecraft:overworld",
+            plank_types::BlockPos::new(pos[0], pos[1], pos[2]),
+            range,
+            DeliveryMode::Unspecified,
+        )
+    }
+
     #[test]
     fn registers_indexes_moves_and_unregisters() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
         let mut registry = GameEventListenerRegistry::new();
         assert!(registry.is_empty());
 
         let a = key([0, 0, 0]);
         let b = key([20, 0, 0]);
-        registry.register(
-            a,
-            Vec3::new(0.5, 0.5, 0.5),
-            Box::new(Fixed::new(Vec3::new(0.5, 0.5, 0.5), calls.clone())),
-        );
-        registry.register(
-            b,
-            Vec3::new(20.5, 0.5, 0.5),
-            Box::new(Fixed::new(Vec3::new(20.5, 0.5, 0.5), calls.clone())),
-        );
+        registry.register(entry([0, 0, 0], 16));
+        registry.register(entry([20, 0, 0], 8));
         assert_eq!(registry.len(), 2);
         assert_eq!(registry.section_count(), 2);
         assert!(registry.section(SectionPos::new(0, 0, 0)).is_some());
         assert!(registry.section(SectionPos::new(1, 0, 0)).is_some());
+        assert_eq!(registry.get(b).unwrap().range, 8);
 
-        // A move within the section changes nothing.
+        // A move within the section only updates the cached position.
         assert!(!registry.move_listener(a, Vec3::new(1.5, 2.5, 3.5)));
         assert_eq!(registry.section_count(), 2);
+        assert_eq!(registry.get(a).unwrap().position, Vec3::new(1.5, 2.5, 3.5));
         // A move to another section re-indexes.
         assert!(registry.move_listener(a, Vec3::new(-1.5, 0.5, 0.5)));
         assert_eq!(registry.section_count(), 2);
         assert_eq!(registry.section(SectionPos::new(-1, 0, 0)).unwrap(), &[a]);
-        assert_eq!(
-            registry.handle(a).unwrap().lock().unwrap().position().x,
-            -1.5
-        );
+        assert_eq!(registry.get(a).unwrap().position.x, -1.5);
 
         // Registering the same key again replaces it in place.
-        let old = registry.register(
-            a,
-            Vec3::new(0.5, 0.5, 0.5),
-            Box::new(Fixed::new(Vec3::new(0.5, 0.5, 0.5), calls)),
-        );
+        let old = registry.register(ListenerEntry {
+            key: a,
+            position: Vec3::new(1.5, 1.5, 1.5),
+            range: 4,
+            delivery_mode: DeliveryMode::ByDistance,
+        });
         assert!(old.is_some());
         assert_eq!(registry.len(), 2);
         assert_eq!(registry.section(SectionPos::new(-1, 0, 0)), None);
+        assert_eq!(registry.get(a).unwrap().position, Vec3::new(1.5, 1.5, 1.5));
 
         // Unregistering an unknown key is a no-op.
         assert!(registry.unregister(key([99, 99, 99])).is_none());
@@ -325,17 +280,33 @@ mod tests {
     #[test]
     fn sections_keep_registration_order() {
         let mut registry = GameEventListenerRegistry::new();
-        let calls = Arc::new(Mutex::new(Vec::new()));
         let keys: Vec<ListenerKey> = (0..3).map(|x| key([x, 0, 0])).collect();
-        for (index, &k) in keys.iter().enumerate() {
-            #[allow(clippy::cast_precision_loss, reason = "small coordinates")]
-            let x = index as f64 + 0.5;
-            let position = Vec3::new(x, 0.5, 0.5);
-            registry.register(k, position, Box::new(Fixed::new(position, calls.clone())));
+        for &k in &keys {
+            registry.register(ListenerEntry {
+                key: k,
+                position: Vec3::new(0.5, 0.5, 0.5),
+                range: 16,
+                delivery_mode: DeliveryMode::Unspecified,
+            });
         }
         let mut seen = Vec::new();
         registry.for_each_in_section(SectionPos::new(0, 0, 0), |key| seen.push(key));
         assert_eq!(seen, keys);
+    }
+
+    #[test]
+    fn entity_entries_use_the_entity_reference() {
+        let mut registry = GameEventListenerRegistry::new();
+        let entry = ListenerEntry::entity(
+            "minecraft:overworld",
+            EntityRef::Player(3),
+            Vec3::new(1.5, 2.5, 3.5),
+            16,
+            DeliveryMode::ByDistance,
+        );
+        registry.register(entry);
+        assert_eq!(registry.get(entry.key).unwrap(), &entry);
+        assert_eq!(registry.section_count(), 1);
     }
 
     #[test]

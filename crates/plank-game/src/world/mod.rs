@@ -763,6 +763,22 @@ pub trait BlockWorld {
         game_event::post_game_event(self.as_dyn_mut(), event, origin, context)
     }
 
+    /// Hands one game event delivery to its owner (M11c2 GE), which updates its own record
+    /// (a sculk block entity's vibration data, a warden's) and returns whether it handled it.
+    ///
+    /// The default ignores it: a level whose block entities or entities hold listeners
+    /// overrides this and routes the delivery by [`Delivery::key`](game_event::Delivery).
+    fn handle_game_event(
+        &mut self,
+        delivery: game_event::Delivery,
+        event: game_event::GameEvent,
+        context: &game_event::GameEventContext,
+        origin: Vec3,
+    ) -> bool {
+        let _ = (delivery, event, context, origin);
+        false
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

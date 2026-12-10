@@ -1,31 +1,49 @@
 //! The game event listener seam (M11c2 GE): what the dispatcher calls, how a listener is
 //! named, and the delivery modes.
 //!
-//! A listener is anything that hears game events near a position: a vibration receiver
-//! (sculk sensor, shrieker, warden, allay in a later milestone) or a plain listener. It
-//! lives in the level's [`GameEventListenerRegistry`](super::registry::GameEventListenerRegistry)
-//! under a [`ListenerKey`] naming its dimension, kind and id, so registering, moving and
-//! unregistering it never scans the level.
+//! The registry never owns a listener. It holds a [`ListenerKey`] naming the owner (a block
+//! entity position or an entity reference), with the position, range and delivery mode it
+//! cached for the section index. The listener object itself (a [`VibrationListener`] with
+//! its [`VibrationData`](super::vibration::VibrationData), for instance) lives in the
+//! owner's own record, so it is saved and loaded with the block entity or entity and no
+//! shared mutable object graph exists between the domain stores.
 //!
 //! Dispatch order inside a section is registration order; [`DeliveryMode::ByDistance`]
 //! listeners (vibration receivers) are instead collected and handled nearest first, as
 //! vanilla's dispatcher does.
 
-use std::any::Any;
-
 use plank_types::{BlockPos, Vec3};
 
+use crate::entity::EntityRef;
 use crate::world::BlockWorld;
 
 use super::events::{GameEvent, GameEventContext};
 
-/// What kind of thing a listener belongs to.
+/// Who owns a registered listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ListenerKind {
-    /// A block entity (a sculk sensor or shrieker).
-    BlockEntity,
+pub enum ListenerOwner {
+    /// A block entity at a position (a sculk sensor or shrieker).
+    BlockEntity(BlockPos),
     /// An entity (a warden or allay).
-    Entity,
+    Entity(EntityRef),
+}
+
+impl ListenerOwner {
+    /// The block entity position, if this owner is a block entity.
+    pub fn block_pos(self) -> Option<BlockPos> {
+        match self {
+            Self::BlockEntity(pos) => Some(pos),
+            Self::Entity(_) => None,
+        }
+    }
+
+    /// The entity, if this owner is an entity.
+    pub fn entity(self) -> Option<EntityRef> {
+        match self {
+            Self::BlockEntity(_) => None,
+            Self::Entity(entity) => Some(entity),
+        }
+    }
 }
 
 /// How a listener is called by the dispatcher.
@@ -38,18 +56,15 @@ pub enum DeliveryMode {
     ByDistance,
 }
 
-/// The identity of a registered listener: its dimension, kind and id.
+/// The identity of a registered listener: its dimension and its owner.
 ///
-/// The id of a block entity is its packed position ([`ListenerKey::block_entity`]); the id
-/// of an entity is its entity id ([`ListenerKey::entity`]).
+/// This is the design's `(dimension, kind, id)`: the owner carries the kind and the id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ListenerKey {
     /// The dimension's key, e.g. `minecraft:overworld`.
     pub dimension: &'static str,
-    /// What holds the listener.
-    pub kind: ListenerKind,
-    /// The holder's id.
-    pub id: u64,
+    /// The block entity or entity that owns the listener.
+    pub owner: ListenerOwner,
 }
 
 impl ListenerKey {
@@ -57,54 +72,34 @@ impl ListenerKey {
     pub fn block_entity(dimension: &'static str, pos: BlockPos) -> Self {
         Self {
             dimension,
-            kind: ListenerKind::BlockEntity,
-            id: pos.pack().cast_unsigned(),
+            owner: ListenerOwner::BlockEntity(pos),
         }
     }
 
-    /// The key of the entity `id`.
-    pub fn entity(dimension: &'static str, id: i32) -> Self {
+    /// The key of `entity`.
+    pub fn entity(dimension: &'static str, entity: EntityRef) -> Self {
         Self {
             dimension,
-            kind: ListenerKind::Entity,
-            id: u64::from(id.cast_unsigned()),
+            owner: ListenerOwner::Entity(entity),
         }
     }
 
     /// The block entity position of a block-entity key.
     pub fn block_pos(self) -> Option<BlockPos> {
-        (self.kind == ListenerKind::BlockEntity).then(|| BlockPos::unpack(self.id.cast_signed()))
+        self.owner.block_pos()
     }
 
-    /// The entity id of an entity key.
-    pub fn entity_id(self) -> Option<i32> {
-        if self.kind != ListenerKind::Entity {
-            return None;
-        }
-        Some(u32::try_from(self.id).ok()?.cast_signed())
+    /// The entity of an entity key.
+    pub fn entity_id(self) -> Option<EntityRef> {
+        self.owner.entity()
     }
 }
 
-/// Something that hears game events.
+/// A listener as its owner implements it: the dispatcher hands it one event with the world.
 ///
-/// `'static`, [`Any`](std::any::Any) and `Send` so the registry can hold it in a
-/// [`ListenerHandle`](super::registry::ListenerHandle) inside a level that the server moves
-/// to its game thread, and a package can downcast its own listener type out of the handle.
-pub trait GameEventListener: Any + Send {
-    /// The listener's position this tick (the entity's position for a moving listener).
-    fn position(&self) -> Vec3;
-
-    /// Updates the position (called by the registry when the holder moves).
-    fn set_position(&mut self, position: Vec3);
-
-    /// The listener radius in blocks (`getListenerRadius`).
-    fn range(&self) -> i32;
-
-    /// How the dispatcher calls it.
-    fn delivery_mode(&self) -> DeliveryMode {
-        DeliveryMode::Unspecified
-    }
-
+/// The object is the owner's own field (the block entity's vibration system, the warden's),
+/// never something the registry stores.
+pub trait GameEventListener {
     /// Handles one event; `true` when it was accepted.
     fn handle(
         &mut self,
@@ -122,15 +117,21 @@ mod tests {
     #[test]
     fn keys_name_their_holder() {
         let block = ListenerKey::block_entity("minecraft:overworld", BlockPos::new(-2, 70, 9));
-        assert_eq!(block.kind, ListenerKind::BlockEntity);
+        assert_eq!(
+            block.owner,
+            ListenerOwner::BlockEntity(BlockPos::new(-2, 70, 9))
+        );
         assert_eq!(block.block_pos(), Some(BlockPos::new(-2, 70, 9)));
         assert_eq!(block.entity_id(), None);
 
-        let entity = ListenerKey::entity("minecraft:the_nether", -5);
-        assert_eq!(entity.kind, ListenerKind::Entity);
-        assert_eq!(entity.entity_id(), Some(-5));
+        let entity = ListenerKey::entity("minecraft:the_nether", EntityRef::Stored(5));
+        assert_eq!(entity.owner, ListenerOwner::Entity(EntityRef::Stored(5)));
+        assert_eq!(entity.entity_id(), Some(EntityRef::Stored(5)));
         assert_eq!(entity.block_pos(), None);
         assert_ne!(block, entity);
+
+        let player = ListenerKey::entity("minecraft:overworld", EntityRef::Player(5));
+        assert_ne!(player, entity);
     }
 
     #[test]

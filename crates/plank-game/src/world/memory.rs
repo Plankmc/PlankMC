@@ -73,6 +73,8 @@ pub struct MemoryWorld {
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
+    /// Game event deliveries routed to this world (M11c2 GE tests).
+    game_event_deliveries: Vec<super::game_event::Delivery>,
 }
 
 impl Default for MemoryWorld {
@@ -105,6 +107,7 @@ impl MemoryWorld {
             context: WorldContext::default(),
             behaviour,
             ticker_dispatch: None,
+            game_event_deliveries: Vec::new(),
         }
     }
 
@@ -448,6 +451,11 @@ impl MemoryWorld {
     /// Positions queued for clients, in order (duplicates kept).
     pub fn changed(&self) -> &[BlockPos] {
         &self.changed
+    }
+
+    /// Game event deliveries routed to this world, in order (M11c2 GE tests).
+    pub fn game_event_deliveries(&self) -> &[super::game_event::Delivery] {
+        &self.game_event_deliveries
     }
 
     /// The chunk at `pos`, if it was created.
@@ -972,6 +980,17 @@ impl BlockWorld for MemoryWorld {
 
     fn players(&self) -> &[PlayerFacts] {
         &self.players
+    }
+
+    fn handle_game_event(
+        &mut self,
+        delivery: super::game_event::Delivery,
+        _event: super::game_event::GameEvent,
+        _context: &super::game_event::GameEventContext,
+        _origin: Vec3,
+    ) -> bool {
+        self.game_event_deliveries.push(delivery);
+        true
     }
 }
 

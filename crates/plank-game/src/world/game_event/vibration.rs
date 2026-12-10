@@ -21,7 +21,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::world::{BlockWorld, Direction};
 
 use super::events::{GameEvent, GameEventContext, VibrationTag};
-use super::listener::{DeliveryMode, GameEventListener};
+use super::listener::GameEventListener;
 use super::registry::floor_to_i32;
 
 /// `VibrationSystem.NO_VIBRATION_FREQUENCY`.
@@ -783,19 +783,23 @@ fn projectile_owner_uuid(world: &dyn BlockWorld, entity: EntityRef) -> Option<u1
 }
 
 /// A ready-made listener owning a receiver's data and user (`VibrationSystem.Listener`).
+///
+/// It is the owner's own record field (the sculk block entity's live state, the warden's
+/// mob record), so its [`VibrationData`] saves and loads with the owner. The registry only
+/// keeps the owner's [`ListenerKey`](super::listener::ListenerKey) and the position it
+/// caches; when the owner moves it calls
+/// [`GameEventListenerRegistry::move_listener`](super::registry::GameEventListenerRegistry::move_listener).
 pub struct VibrationListener<U: VibrationUser> {
     data: VibrationData,
     user: U,
-    position: Vec3,
 }
 
 impl<U: VibrationUser> VibrationListener<U> {
-    /// A listener of `user` at `position`.
-    pub fn new(position: Vec3, user: U) -> Self {
+    /// A listener of `user`.
+    pub fn new(user: U) -> Self {
         Self {
             data: VibrationData::new(),
             user,
-            position,
         }
     }
 
@@ -825,23 +829,7 @@ impl<U: VibrationUser> VibrationListener<U> {
     }
 }
 
-impl<U: VibrationUser + Send + 'static> GameEventListener for VibrationListener<U> {
-    fn position(&self) -> Vec3 {
-        self.position
-    }
-
-    fn set_position(&mut self, position: Vec3) {
-        self.position = position;
-    }
-
-    fn range(&self) -> i32 {
-        self.user.listener_radius()
-    }
-
-    fn delivery_mode(&self) -> DeliveryMode {
-        DeliveryMode::ByDistance
-    }
-
+impl<U: VibrationUser + 'static> GameEventListener for VibrationListener<U> {
     fn handle(
         &mut self,
         world: &mut dyn BlockWorld,
@@ -870,8 +858,6 @@ impl<U: VibrationUser> fmt::Debug for VibrationListener<U> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use super::*;
     use crate::world::flags::UpdateFlags;
     use crate::world::game_event::events::SourceFlags;
@@ -888,32 +874,27 @@ mod tests {
 
     /// One delivered vibration: event, source, projectile owner and distance.
     type Received = (GameEvent, Option<EntityRef>, Option<EntityRef>, f32);
-    /// The log of delivered vibrations.
-    type ReceivedLog = Arc<Mutex<Vec<Received>>>;
 
+    /// A recording owner: plain fields, no shared mutable object graph.
     struct TestUser {
         radius: i32,
         source: PositionSource,
         tag: VibrationTag,
         can_receive: bool,
-        received: ReceivedLog,
-        changed: Arc<Mutex<u32>>,
+        received: Vec<Received>,
+        changed: u32,
     }
 
     impl TestUser {
-        fn new(source: PositionSource) -> (Self, ReceivedLog) {
-            let received = Arc::new(Mutex::new(Vec::new()));
-            (
-                Self {
-                    radius: 16,
-                    source,
-                    tag: VibrationTag::Vibrations,
-                    can_receive: true,
-                    received: received.clone(),
-                    changed: Arc::new(Mutex::new(0)),
-                },
-                received,
-            )
+        fn new(source: PositionSource) -> Self {
+            Self {
+                radius: 16,
+                source,
+                tag: VibrationTag::Vibrations,
+                can_receive: true,
+                received: Vec::new(),
+                changed: 0,
+            }
         }
     }
 
@@ -946,8 +927,6 @@ mod tests {
             distance: f32,
         ) {
             self.received
-                .lock()
-                .unwrap()
                 .push((event, source, projectile_owner, distance));
         }
 
@@ -956,7 +935,7 @@ mod tests {
         }
 
         fn on_data_changed(&mut self, _world: &mut dyn BlockWorld) {
-            *self.changed.lock().unwrap() += 1;
+            self.changed += 1;
         }
     }
 
@@ -1045,7 +1024,7 @@ mod tests {
 
     #[test]
     fn acceptance_follows_tags_and_flags() {
-        let (user, _) = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
+        let user = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
         assert!(user.is_valid_vibration(GameEvent::STEP, &GameEventContext::default()));
         assert!(!user.is_valid_vibration(GameEvent::SHRIEK, &GameEventContext::default()));
 
@@ -1091,7 +1070,7 @@ mod tests {
         ));
 
         // A warden-style tag hears the shriek.
-        let mut warden = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0))).0;
+        let mut warden = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
         warden.tag = VibrationTag::WardenCanListen;
         assert!(warden.is_valid_vibration(GameEvent::SHRIEK, &GameEventContext::default()));
     }
@@ -1100,7 +1079,7 @@ mod tests {
     fn handle_event_schedules_a_candidate_once() {
         let mut world = MemoryWorld::new();
         world.set_game_time(7);
-        let (mut user, _) = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
         let mut data = VibrationData::new();
         assert!(handle_event(
             &mut world,
@@ -1128,7 +1107,7 @@ mod tests {
     #[test]
     fn handle_event_respects_can_receive() {
         let mut world = MemoryWorld::new();
-        let (mut user, _) = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
         user.can_receive = false;
         let mut data = VibrationData::new();
         assert!(!handle_event(
@@ -1146,7 +1125,7 @@ mod tests {
     fn tick_travels_and_delivers() {
         let mut world = MemoryWorld::new();
         world.set_game_time(0);
-        let (mut user, received) = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
         let mut data = VibrationData::new();
         assert!(handle_event(
             &mut world,
@@ -1175,8 +1154,8 @@ mod tests {
             tick(&mut world, &mut data, &mut user);
         }
         assert!(data.current().is_none());
-        assert_eq!(received.lock().unwrap().len(), 1);
-        let (event, source, owner, distance) = received.lock().unwrap()[0];
+        assert_eq!(user.received.len(), 1);
+        let (event, source, owner, distance) = user.received[0];
         assert_eq!(event, GameEvent::STEP);
         assert_eq!(source, None);
         assert_eq!(owner, None);
@@ -1251,14 +1230,18 @@ mod tests {
     }
 
     #[test]
-    fn listener_is_a_by_distance_game_event_listener() {
-        let (user, _) = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
-        let mut listener = VibrationListener::new(Vec3::new(0.5, 0.5, 0.5), user);
-        assert_eq!(listener.delivery_mode(), DeliveryMode::ByDistance);
-        assert_eq!(listener.range(), 16);
-        assert_eq!(listener.position(), Vec3::new(0.5, 0.5, 0.5));
-        listener.set_position(Vec3::new(4.5, 0.5, 0.5));
-        assert_eq!(listener.position(), Vec3::new(4.5, 0.5, 0.5));
+    fn listener_handles_through_its_user() {
+        let user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        let mut listener = VibrationListener::new(user);
+        let mut world = MemoryWorld::new();
+        assert!(listener.handle(
+            &mut world,
+            GameEvent::STEP,
+            &GameEventContext::default(),
+            Vec3::new(0.5, 0.5, 0.5)
+        ));
+        assert_eq!(listener.user().received.len(), 0);
+        assert!(listener.data().selector().current().is_some());
         assert!(format!("{listener:?}").contains("VibrationListener"));
     }
 }

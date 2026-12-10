@@ -6,10 +6,12 @@
 //!
 //! * [`events`]: [`GameEvent`] by `minecraft:game_event` registry id, with its notification
 //!   radius, vibration frequency and tags, plus [`GameEventContext`] and [`SourceFlags`].
-//! * [`listener`]: the [`GameEventListener`] trait, [`ListenerKey`] and [`DeliveryMode`].
-//! * [`registry`]: [`GameEventListenerRegistry`], the section index held by every level in
-//!   [`crate::world::WorldContext::game_events`].
-//! * [`dispatch`]: [`post_game_event`], the radius walk that calls listeners.
+//! * [`listener`]: the [`GameEventListener`] trait, [`ListenerKey`] (dimension and
+//!   [`ListenerOwner`]) and [`DeliveryMode`].
+//! * [`registry`]: [`GameEventListenerRegistry`], the section index of keys and cached
+//!   metadata held by every level in [`crate::world::WorldContext::game_events`].
+//! * [`dispatch`]: [`post_game_event`] and [`collect_deliveries`], the radius walk that
+//!   hands events to their owners.
 //! * [`vibration`]: [`vibration::VibrationData`], [`vibration::VibrationUser`],
 //!   [`vibration::VibrationListener`], the selector, travel time and occlusion.
 //!
@@ -38,10 +40,10 @@ use plank_types::BlockPos;
 
 use crate::world::BlockWorld;
 
-pub use dispatch::post_game_event;
+pub use dispatch::{Delivery, collect_deliveries, post_game_event};
 pub use events::{GameEvent, GameEventContext, SourceFlags, VibrationTag};
-pub use listener::{DeliveryMode, GameEventListener, ListenerKey, ListenerKind};
-pub use registry::{GameEventListenerRegistry, ListenerHandle};
+pub use listener::{DeliveryMode, GameEventListener, ListenerKey, ListenerOwner};
+pub use registry::{GameEventListenerRegistry, ListenerEntry};
 pub use vibration::{
     PositionSource, VibrationData, VibrationInfo, VibrationListener, VibrationParticle,
     VibrationSelector, VibrationUser,
