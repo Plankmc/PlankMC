@@ -99,6 +99,15 @@ pub mod rabbit;
 pub mod tadpole;
 pub mod turtle;
 
+// M11d SK-M tranche D: the axolotl, goat, polar bear, bee, panda and the two golems.
+pub mod axolotl;
+pub mod bee;
+pub mod goat;
+pub mod iron_golem;
+pub mod panda;
+pub mod polar_bear;
+pub mod snow_golem;
+
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
@@ -275,6 +284,13 @@ d1_kinds! {
     Frog => frog,
     Tadpole => tadpole,
     Parrot => parrot,
+    Axolotl => axolotl,
+    Goat => goat,
+    PolarBear => polar_bear,
+    Bee => bee,
+    Panda => panda,
+    IronGolem => iron_golem,
+    SnowGolem => snow_golem,
 }
 
 /// Calls the hook table method `$hook` of an M11d kind.
@@ -357,6 +373,13 @@ impl Which {
             Species::Frog(_) => Self::D1(D1::Frog),
             Species::Tadpole(_) => Self::D1(D1::Tadpole),
             Species::Parrot(_) => Self::D1(D1::Parrot),
+            Species::Axolotl(_) => Self::D1(D1::Axolotl),
+            Species::Goat(_) => Self::D1(D1::Goat),
+            Species::PolarBear(_) => Self::D1(D1::PolarBear),
+            Species::Bee(_) => Self::D1(D1::Bee),
+            Species::Panda(_) => Self::D1(D1::Panda),
+            Species::IronGolem(_) => Self::D1(D1::IronGolem),
+            Species::SnowGolem(_) => Self::D1(D1::SnowGolem),
         }
     }
 
@@ -1019,6 +1042,13 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Frog(inner) => frog::sync_data(type_id, inner, data),
         Species::Tadpole(inner) => tadpole::sync_data(type_id, inner, data),
         Species::Parrot(inner) => parrot::sync_data(type_id, inner, data),
+        Species::Axolotl(inner) => axolotl::sync_data(type_id, inner, data),
+        Species::Goat(inner) => goat::sync_data(type_id, inner, data),
+        Species::PolarBear(inner) => polar_bear::sync_data(type_id, inner, data),
+        Species::Bee(inner) => bee::sync_data(type_id, inner, data),
+        Species::Panda(inner) => panda::sync_data(type_id, inner, data),
+        Species::IronGolem(inner) => iron_golem::sync_data(type_id, inner, data),
+        Species::SnowGolem(inner) => snow_golem::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1078,6 +1108,13 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             D1::Frog => frog::KEYS,
             D1::Tadpole => tadpole::KEYS,
             D1::Parrot => parrot::KEYS,
+            D1::Axolotl => axolotl::KEYS,
+            D1::Goat => goat::KEYS,
+            D1::PolarBear => polar_bear::KEYS,
+            D1::Bee => bee::KEYS,
+            D1::Panda => panda::KEYS,
+            D1::IronGolem => iron_golem::KEYS,
+            D1::SnowGolem => snow_golem::KEYS,
         },
         _ => &[],
     }

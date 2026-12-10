@@ -21,9 +21,10 @@ use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
 /// The D1 kinds registered so far: the horse family and llamas (tranche A), the wolf, cat,
-/// ocelot and camel (tranche B), then the fox, rabbit, turtle, frog, tadpole and parrot
-/// (tranche C).
-const D1_TYPES: [&str; 17] = [
+/// ocelot and camel (tranche B), the fox, rabbit, turtle, frog, tadpole and parrot
+/// (tranche C), then the axolotl, goat, polar bear, bee, panda, iron golem and snow golem
+/// (tranche D).
+const D1_TYPES: [&str; 24] = [
     "horse",
     "donkey",
     "mule",
@@ -41,6 +42,13 @@ const D1_TYPES: [&str; 17] = [
     "frog",
     "tadpole",
     "parrot",
+    "axolotl",
+    "goat",
+    "polar_bear",
+    "bee",
+    "panda",
+    "iron_golem",
+    "snow_golem",
 ];
 
 fn type_of(name: &str) -> i32 {
@@ -82,6 +90,13 @@ fn m11d_seam_mob_d1_kinds_are_registered() {
             "frog" => matches!(species, Species::Frog(_)),
             "tadpole" => matches!(species, Species::Tadpole(_)),
             "parrot" => matches!(species, Species::Parrot(_)),
+            "axolotl" => matches!(species, Species::Axolotl(_)),
+            "goat" => matches!(species, Species::Goat(_)),
+            "polar_bear" => matches!(species, Species::PolarBear(_)),
+            "bee" => matches!(species, Species::Bee(_)),
+            "panda" => matches!(species, Species::Panda(_)),
+            "iron_golem" => matches!(species, Species::IronGolem(_)),
+            "snow_golem" => matches!(species, Species::SnowGolem(_)),
             _ => false,
         };
         assert!(mapped, "{name} maps to its own species");
@@ -110,6 +125,13 @@ fn m11d_seam_mob_d1_kinds_map_to_the_right_d1_kind() {
         ("frog", D1::Frog),
         ("tadpole", D1::Tadpole),
         ("parrot", D1::Parrot),
+        ("axolotl", D1::Axolotl),
+        ("goat", D1::Goat),
+        ("polar_bear", D1::PolarBear),
+        ("bee", D1::Bee),
+        ("panda", D1::Panda),
+        ("iron_golem", D1::IronGolem),
+        ("snow_golem", D1::SnowGolem),
     ];
     for (name, kind) in expected {
         let species = Species::for_type(type_of(name));
