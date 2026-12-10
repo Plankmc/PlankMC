@@ -38,6 +38,7 @@ pub mod falling_block;
 pub mod fangs;
 pub mod index;
 pub mod item;
+pub mod leash;
 pub mod lightning;
 pub mod mob;
 pub mod mount;
