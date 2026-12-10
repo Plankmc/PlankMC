@@ -1,0 +1,691 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::float_cmp,
+    reason = "test data"
+)]
+//! MC's focused tests (M11d): the rail geometry tables, the classic movement and the
+//! `minecart.digest` replay.
+//!
+//! The replay rebuilds the OR fixture track (`dm_track`) in a [`MemoryWorld`], spawns the
+//! cart(s) of each case, seeds the level random and steps 200 ticks, formatting the golden's
+//! `H`/`M`/`R` lines and hashing them exactly like the oracle writer (the first eight bytes of
+//! SHA-256 of the case text, one LF between lines, no trailing LF). The raw capture lives
+//! off-repo; only the digest entries are committed.
+//!
+//! The two rider cases replay the oracle's rider as a stored passenger of the zombie type
+//! that does not itself simulate anything: the oracle's zombie is only a passenger-list
+//! entry, never added to the level, so the cart's weight factor and activator ejection are
+//! what the case observes.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use plank_types::{BlockPos, Vec3};
+use sha2::{Digest, Sha256};
+
+use super::{on_rails, spawn};
+use crate::entity::EntityKind;
+use crate::entity::vehicle::rail;
+use crate::entity::vehicle::record::MinecartKind;
+use crate::loot::random::RandomSource;
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
+
+/// The fixture origin of the oracle world (`MobSupport.OX/OY/OZ`).
+const OX: i32 = 64;
+/// The fixture origin's y.
+const OY: i32 = 64;
+/// The fixture origin's z.
+const OZ: i32 = 64;
+
+/// The level random seed of every case (`lseed`).
+const LSEED: i64 = 12_648_430;
+
+/// The committed digest, parsed: key -> 16 hex digits.
+fn digest() -> BTreeMap<String, String> {
+    let text = include_str!("../../ai/testdata/minecart.digest");
+    let mut entries = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some((key, hash)) = line.rsplit_once(' ') {
+            entries.insert(key.to_owned(), hash.to_owned());
+        }
+    }
+    entries
+}
+
+/// A rail state by block name and properties (`rail[shape=north_south]`).
+fn rail_state(block: &str, properties: &[(&str, &str)]) -> u16 {
+    plank_data::blocks::block(&format!("minecraft:{block}"))
+        .and_then(|block| block.state_with(properties))
+        .unwrap_or_else(|| panic!("no state {block}[{properties:?}]"))
+}
+
+/// Writes one fixture rail op (`set x y z block[props]`).
+fn rail(
+    world: &mut MemoryWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+    block: &str,
+    shape: &str,
+    powered: Option<bool>,
+) {
+    let mut properties: Vec<(&str, &str)> = vec![("shape", shape)];
+    if let Some(powered) = powered {
+        properties.push(("powered", if powered { "true" } else { "false" }));
+    }
+    world.put(
+        BlockPos::new(OX + x, OY + y, OZ + z),
+        rail_state(block, &properties),
+    );
+}
+
+/// The `dm_track` fixture: a stone floor one below the origin and the six lanes of the
+/// generator.
+fn build_track(world: &mut MemoryWorld) {
+    let stone = plank_data::blocks::default_state("minecraft:stone").expect("stone");
+    for x in 0..40 {
+        for z in 0..32 {
+            world.put(BlockPos::new(OX + x, OY - 1, OZ + z), stone);
+        }
+    }
+    let plain =
+        |world: &mut MemoryWorld, x: i32, z: i32| rail(world, x, 0, z, "rail", "east_west", None);
+    // Lane A (z = 2): straight, booster, detector, unpowered brake.
+    for x in 2..11 {
+        plain(world, x, 2);
+    }
+    for x in 11..16 {
+        rail(world, x, 0, 2, "powered_rail", "east_west", Some(true));
+    }
+    for x in 16..18 {
+        plain(world, x, 2);
+    }
+    for x in 18..21 {
+        rail(world, x, 0, 2, "detector_rail", "east_west", None);
+    }
+    for x in 21..24 {
+        plain(world, x, 2);
+    }
+    for x in 24..28 {
+        rail(world, x, 0, 2, "powered_rail", "east_west", Some(false));
+    }
+    for x in 28..37 {
+        plain(world, x, 2);
+    }
+    // Lane B (z = 8): slope up, elevated flat with a booster, slope down.
+    for x in 2..9 {
+        plain(world, x, 8);
+    }
+    rail(world, 9, 0, 8, "rail", "ascending_east", None);
+    for x in 10..19 {
+        let boosted = (12..=15).contains(&x);
+        if boosted {
+            rail(world, x, 1, 8, "powered_rail", "east_west", Some(true));
+        } else {
+            rail(world, x, 1, 8, "rail", "east_west", None);
+        }
+    }
+    rail(world, 19, 0, 8, "rail", "ascending_west", None);
+    for x in 20..31 {
+        plain(world, x, 8);
+    }
+    // Lane C (z = 14 then z = 19): the east-west to north-south curve.
+    for x in 2..11 {
+        plain(world, x, 14);
+    }
+    rail(world, 11, 0, 14, "rail", "south_west", None);
+    for z in 15..19 {
+        let boosted = (16..=18).contains(&z);
+        if boosted {
+            rail(world, 11, 0, z, "powered_rail", "north_south", Some(true));
+        } else {
+            rail(world, 11, 0, z, "rail", "north_south", None);
+        }
+    }
+    rail(world, 11, 0, 19, "rail", "north_west", None);
+    for x in 2..11 {
+        plain(world, x, 19);
+    }
+    // Lane D (z = 22): the powered activator rail.
+    for x in 2..9 {
+        plain(world, x, 22);
+    }
+    for x in 9..13 {
+        rail(world, x, 0, 22, "activator_rail", "east_west", Some(true));
+    }
+    for x in 13..21 {
+        plain(world, x, 22);
+    }
+    // Lane E (z = 26): the bump lane.
+    for x in 2..21 {
+        plain(world, x, 26);
+    }
+    // Lane F (z = 30): the track that ends.
+    for x in 2..9 {
+        plain(world, x, 30);
+    }
+}
+
+/// The second cart of a case: `(x, z, motion x, motion z)` and its raw fixture text.
+type OtherCart = ((i32, i32, f64, f64), &'static str);
+
+/// One `case minecart` line of the fixture.
+struct Case {
+    /// The case label.
+    label: &'static str,
+    /// The case's index in the fixture (its order among the minecart cases).
+    index: u32,
+    /// `x,y,z` in fixture coordinates.
+    start: (i32, i32, i32),
+    /// The initial motion (`mot=x,z`).
+    motion: (f64, f64),
+    /// The second cart (`other=x,z,motx,motz`) and its raw text.
+    other: Option<OtherCart>,
+    /// A zombie rider. The oracle's rider is only a passenger-list entry (never added to
+    /// the level); the replay represents it as a stored entity of the zombie type that does
+    /// not simulate anything itself, so the cart's weight and activator ejection are the
+    /// same as the golden's.
+    rider: bool,
+}
+
+/// The replayed cases, in the fixture's order (the two rider cases are not replayed).
+const CASES: [Case; 8] = [
+    Case {
+        label: "straight",
+        index: 0,
+        start: (6, 0, 2),
+        motion: (0.3, 0.0),
+        other: None,
+        rider: false,
+    },
+    Case {
+        label: "slope",
+        index: 1,
+        start: (5, 0, 8),
+        motion: (0.4, 0.0),
+        other: None,
+        rider: false,
+    },
+    Case {
+        label: "curve",
+        index: 2,
+        start: (3, 0, 14),
+        motion: (0.4, 0.0),
+        other: None,
+        rider: false,
+    },
+    Case {
+        label: "activator",
+        index: 3,
+        start: (3, 0, 22),
+        motion: (0.3, 0.0),
+        other: None,
+        rider: false,
+    },
+    Case {
+        label: "bump",
+        index: 4,
+        start: (3, 0, 26),
+        motion: (0.35, 0.0),
+        other: Some(((10, 26, 0.0, 0.0), "10,26,0,0")),
+        rider: false,
+    },
+    Case {
+        label: "derail",
+        index: 5,
+        start: (3, 0, 30),
+        motion: (0.3, 0.0),
+        other: None,
+        rider: false,
+    },
+    Case {
+        label: "rider_zombie_weight",
+        index: 6,
+        start: (6, 0, 2),
+        motion: (0.2, 0.0),
+        other: None,
+        rider: true,
+    },
+    Case {
+        label: "rider_zombie_activator",
+        index: 7,
+        start: (3, 0, 22),
+        motion: (0.3, 0.0),
+        other: None,
+        rider: true,
+    },
+];
+
+/// `Long.toHexString(Double.doubleToRawLongBits(v))`.
+fn hx64(v: f64) -> String {
+    format!("{:x}", v.to_bits())
+}
+
+/// `Integer.toHexString(Float.floatToRawIntBits(v))`.
+fn hx32(v: f32) -> String {
+    format!("{:x}", v.to_bits())
+}
+
+/// The oracle's `stateName`: registry name, then the sorted `property=value` values.
+fn state_name(state: u16) -> String {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return "minecraft:air".to_owned();
+    };
+    let mut properties: Vec<String> = block
+        .property_values(state)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    properties.sort();
+    if properties.is_empty() {
+        block.name.to_owned()
+    } else {
+        format!("{}[{}]", block.name, properties.join(","))
+    }
+}
+
+/// The `H` line of `case`.
+fn head_line(case: &Case) -> String {
+    let (x, y, z) = case.start;
+    let (mx, mz) = case.motion;
+    let other = case
+        .other
+        .map_or_else(String::new, |(_, text)| format!(" other={text}"));
+    let rider = if case.rider {
+        "rider=zombie riding=true"
+    } else {
+        "rider=none"
+    };
+    format!(
+        "H dm_track {} {} start={x},{y},{z} mot={},{} ticks=200 seed=0 lseed={LSEED} {rider}{other} exp=false behavior=OldMinecartBehavior",
+        case.label,
+        case.index,
+        hx64(mx),
+        hx64(mz),
+    )
+}
+
+/// The `M` line of tick `t`.
+fn tick_line(world: &MemoryWorld, case: &Case, cart: i32, other: Option<i32>, t: u32) -> String {
+    let entity = world
+        .context_ref()
+        .entities
+        .get(cart)
+        .expect("the cart is in the store");
+    let base = &entity.base;
+    let (hurt_time, damage) = match &entity.kind {
+        EntityKind::Vehicle(vehicle) => (vehicle.hurt_time, vehicle.damage),
+        _ => panic!("a vehicle"),
+    };
+    let rail_pos = super::rail::current_block_pos_or_rail_below(world, base.pos);
+    let pax = base.passenger_ids.first().map_or_else(
+        || format!("pax={}", base.passenger_ids.len()),
+        |first| {
+            format!(
+                "pax={} paxType={}",
+                base.passenger_ids.len(),
+                type_path(world, *first)
+            )
+        },
+    );
+    let mut line = format!(
+        "M dm_track {} {} {t} pos={},{},{} mot={},{},{} yaw={} gnd={} rails={} rail={},{},{}:{} {pax} hurt={}/{} fd={}",
+        case.label,
+        case.index,
+        hx64(base.pos.x),
+        hx64(base.pos.y),
+        hx64(base.pos.z),
+        hx64(base.motion.x),
+        hx64(base.motion.y),
+        hx64(base.motion.z),
+        hx32(base.yaw),
+        u8::from(base.on_ground),
+        u8::from(on_rails(world, cart)),
+        rail_pos.x - OX,
+        rail_pos.y - OY,
+        rail_pos.z - OZ,
+        state_name(world.state(rail_pos)),
+        hurt_time,
+        hx32(damage),
+        hx64(base.fall_distance),
+    );
+    if let Some(other) = other {
+        let entity = world
+            .context_ref()
+            .entities
+            .get(other)
+            .expect("the second cart is in the store");
+        let base = &entity.base;
+        let _ = write!(
+            line,
+            " other={},{},{}|{},{},{}",
+            hx64(base.pos.x),
+            hx64(base.pos.y),
+            hx64(base.pos.z),
+            hx64(base.motion.x),
+            hx64(base.motion.y),
+            hx64(base.motion.z),
+        );
+    }
+    line
+}
+
+/// The registry path of the entity type `id` (`BuiltInRegistries.ENTITY_TYPE.getKey(...)
+/// .getPath()`), `unknown` for an id with no type.
+fn type_path(world: &MemoryWorld, id: i32) -> &'static str {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|e| u16::try_from(e.base.type_id).ok())
+        .and_then(plank_data::entities::entity_type)
+        .map_or("unknown", |entity_type| {
+            entity_type
+                .name
+                .strip_prefix("minecraft:")
+                .unwrap_or(entity_type.name)
+        })
+}
+
+/// The `R` line: the next long of the cart random (seeded 0; the minecart code draws no
+/// random) and of the level random after the trace.
+fn tail_line(world: &mut MemoryWorld, case: &Case) -> String {
+    let mut cart_random = crate::loot::random::LegacyRandom::new(0);
+    format!(
+        "R dm_track {} {} mr={:x} lr={:x}",
+        case.label,
+        case.index,
+        cart_random.next_long(),
+        world.context().random.next_long(),
+    )
+}
+
+/// Runs one case and returns its lines (`H`, the 201 `M` lines, `R`).
+fn trace(case: &Case) -> Vec<String> {
+    let mut world = MemoryWorld::new();
+    // The oracle freezes random ticks (`RANDOM_TICK_SPEED` 0).
+    world.context().rules.random_tick_speed = 0;
+    build_track(&mut world);
+    let (x, y, z) = case.start;
+    let pos = Vec3::new(
+        f64::from(OX + x) + 0.5,
+        f64::from(OY + y),
+        f64::from(OZ + z) + 0.5,
+    );
+    let cart = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        pos,
+        Vec3::new(case.motion.0, 0.0, case.motion.1),
+    )
+    .expect("a minecart");
+    let other = case.other.map(|((x, z, mx, mz), _)| {
+        let pos = Vec3::new(
+            f64::from(OX + x) + 0.5,
+            f64::from(OY + y),
+            f64::from(OZ + z) + 0.5,
+        );
+        spawn(
+            &mut world,
+            MinecartKind::Rideable,
+            pos,
+            Vec3::new(mx, 0.0, mz),
+        )
+        .expect("a second minecart")
+    });
+    if case.rider {
+        let zombie = plank_data::entities::entity_type_named("minecraft:zombie").expect("zombie");
+        let zombie_id =
+            plank_data::entities::entity_type_id("minecraft:zombie").expect("zombie type");
+        let rider = world.context().entity_ids.next();
+        let base = crate::entity::EntityBase::new(
+            rider,
+            u128::from(rider.cast_unsigned()),
+            i32::from(zombie_id),
+            pos,
+            zombie.width,
+            zombie.height,
+        );
+        world.context().entities.add(crate::entity::Entity {
+            base,
+            kind: EntityKind::Static(crate::entity::static_entity::StaticEntity {
+                raw: plank_nbt::Compound::new(),
+            }),
+        });
+        assert!(
+            crate::entity::mount::mount(&mut world, rider, cart),
+            "the rider mounts"
+        );
+    }
+    world.context().random = crate::loot::random::LegacyRandom::new(LSEED);
+    let mut lines = vec![head_line(case)];
+    for t in 0..=200 {
+        if t > 0 {
+            world.step(1);
+        }
+        lines.push(tick_line(&world, case, cart, other, t));
+    }
+    lines.push(tail_line(&mut world, case));
+    lines
+}
+
+/// The oracle writer's hash: the first eight bytes of SHA-256 of the case text.
+fn hash(lines: &[String]) -> String {
+    let text = lines.join("\n");
+    let digest = Sha256::digest(text.as_bytes());
+    digest[..8].iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// The exit table of every rail shape (`AbstractMinecart.EXITS`).
+#[test]
+fn rail_exits_follow_the_vanilla_table() {
+    use crate::rail::state::RailShape;
+    assert_eq!(rail::exits(RailShape::NorthSouth), ((0, 0, -1), (0, 0, 1)));
+    assert_eq!(rail::exits(RailShape::EastWest), ((-1, 0, 0), (1, 0, 0)));
+    assert_eq!(
+        rail::exits(RailShape::AscendingEast),
+        ((-1, -1, 0), (1, 0, 0))
+    );
+    assert_eq!(
+        rail::exits(RailShape::AscendingWest),
+        ((-1, 0, 0), (1, -1, 0))
+    );
+    assert_eq!(
+        rail::exits(RailShape::AscendingNorth),
+        ((0, 0, -1), (0, -1, 1))
+    );
+    assert_eq!(
+        rail::exits(RailShape::AscendingSouth),
+        ((0, -1, -1), (0, 0, 1))
+    );
+    assert_eq!(rail::exits(RailShape::SouthEast), ((0, 0, 1), (1, 0, 0)));
+    assert_eq!(rail::exits(RailShape::SouthWest), ((0, 0, 1), (-1, 0, 0)));
+    assert_eq!(rail::exits(RailShape::NorthWest), ((0, 0, -1), (-1, 0, 0)));
+    assert_eq!(rail::exits(RailShape::NorthEast), ((0, 0, -1), (1, 0, 0)));
+}
+
+/// A cart snaps onto the line between its rail's exits (a flat rail keeps x/z, y is the rail
+/// top), the rail cell is found one block below when needed, and off a rail there is no snap.
+#[test]
+fn the_cart_snaps_onto_the_rail_line() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "east_west")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.5, 64.5, 0.5)),
+        Some(Vec3::new(0.5, 64.0625, 0.5))
+    );
+    assert_eq!(
+        rail::current_block_pos_or_rail_below(&world, Vec3::new(0.5, 65.0, 0.5)),
+        BlockPos::new(0, 64, 0)
+    );
+    assert_eq!(rail::get_pos(&world, Vec3::new(20.5, 64.5, 20.5)), None);
+}
+
+/// Water lowers the speed cap to 0.2 and adds its 0.95 factor on top of the natural
+/// slowdown (0.96 empty); the y motion is zeroed either way.
+#[test]
+fn water_slows_and_lowers_the_speed_cap() {
+    let mut world = MemoryWorld::new();
+    let pos = Vec3::new(
+        f64::from(OX + 6) + 0.5,
+        f64::from(OY),
+        f64::from(OZ + 2) + 0.5,
+    );
+    let cart = spawn(&mut world, MinecartKind::Rideable, pos, Vec3::ZERO).expect("a cart");
+    assert!(!super::in_water(&world, cart));
+    assert_eq!(super::max_speed(&world, cart), 0.4);
+    let water = plank_data::blocks::default_state("minecraft:water").expect("water");
+    world.put(BlockPos::new(OX + 6, OY, OZ + 2), water);
+    assert!(super::in_water(&world, cart));
+    assert_eq!(super::max_speed(&world, cart), 0.2);
+    let slowed = super::apply_natural_slowdown(&mut world, cart, Vec3::new(1.0, 0.5, 1.0));
+    assert_eq!(slowed.x, 0.96 * f64::from(0.95_f32));
+    assert_eq!(slowed.y, 0.0);
+}
+
+/// The offset lookup moves along the track's horizontal axis before snapping: at offset 0 it
+/// is the plain snap, and a quarter block along a flat east-west rail moves x by 0.25.
+#[test]
+fn the_offset_lookup_moves_along_the_track() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "east_west")]),
+    );
+    let pos = Vec3::new(0.5, 64.5, 0.5);
+    assert_eq!(
+        rail::get_pos_offs(&world, pos, 0.0),
+        rail::get_pos(&world, pos)
+    );
+    assert_eq!(
+        rail::get_pos_offs(&world, pos, 0.25),
+        Some(Vec3::new(0.75, 64.0625, 0.5))
+    );
+}
+
+/// A minecart item clicked on a rail spawns its cart at the rail's centre (half a block
+/// higher on a slope) and is used; on anything else the use fails.
+#[test]
+fn placing_a_minecart_item_on_a_rail_spawns_it() {
+    use crate::blocks::sign::SignEditors;
+    use crate::interaction::place_context::{Hand, Hit, Placer};
+    use crate::interaction::use_on::{ContainerUse, InteractionResult, UseContext, use_item_on};
+
+    let mut world = MemoryWorld::new();
+    let rail_pos = BlockPos::new(8, 64, 8);
+    let click = |world: &mut MemoryWorld, stack: &mut plank_items::ItemStack, pos: BlockPos| {
+        let placer = Placer {
+            entity_id: 7,
+            uuid: 0xAB,
+            mode: plank_types::GameMode::Survival,
+            yaw: 0.0,
+            pitch: 60.0,
+            eyes: Vec3::new(8.5, 65.62, 6.5),
+            feet: Vec3::new(8.5, 64.0, 6.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = crate::loot::random::LegacyRandom::new(0);
+        let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let containers: &mut ContainerUse<'_> = &mut no_containers;
+        let mut context = UseContext {
+            fall_flying: false,
+            placer: &placer,
+            signs: &mut signs,
+            random: &mut random,
+            containers,
+            sequences: None,
+            hotbar: None,
+        };
+        let hit = Hit {
+            pos,
+            face: crate::world::Direction::Up,
+            location: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 1.0,
+                f64::from(pos.z) + 0.5,
+            ),
+            inside: false,
+        };
+        use_item_on(
+            world,
+            &mut context,
+            Hand::Main,
+            stack,
+            &plank_items::ItemStack::EMPTY,
+            hit,
+        )
+        .result
+    };
+    let mut stack = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:minecart").expect("minecart item"),
+        2,
+    );
+    world.put(rail_pos, rail_state("rail", &[("shape", "east_west")]));
+    let result = click(&mut world, &mut stack, rail_pos);
+    assert!(matches!(
+        result,
+        InteractionResult::Success(crate::interaction::use_on::SwingSource::Client)
+    ));
+    assert_eq!(stack.count(), 1);
+    let cart = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, EntityKind::Vehicle(_)))
+        .expect("a minecart");
+    assert_eq!(cart.base.pos, Vec3::new(8.5, 64.0625, 8.5));
+    // A slope adds half a block; a non-rail fails and spawns nothing.
+    let slope = BlockPos::new(9, 64, 8);
+    world.put(slope, rail_state("rail", &[("shape", "ascending_east")]));
+    let result = click(&mut world, &mut stack, slope);
+    assert!(matches!(
+        result,
+        InteractionResult::Success(crate::interaction::use_on::SwingSource::Client)
+    ));
+    assert_eq!(stack.count(), 0);
+    let above = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|e| matches!(e.kind, EntityKind::Vehicle(_)))
+        .map(|e| e.base.pos)
+        .find(|pos| pos.x == 9.5)
+        .expect("the second cart");
+    assert_eq!(above, Vec3::new(9.5, 64.5625, 8.5));
+    let mut stack = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:minecart").expect("minecart item"),
+        1,
+    );
+    let result = click(&mut world, &mut stack, BlockPos::new(8, 64, 6));
+    assert_eq!(result, InteractionResult::Fail);
+    assert_eq!(stack.count(), 1);
+}
+
+/// Every replayed case matches its committed digest entry.
+#[test]
+fn m11d_mc_minecart_digest_replay() {
+    let entries = digest();
+    assert_eq!(entries.len(), 8);
+    for case in &CASES {
+        let lines = trace(case);
+        let got = hash(&lines);
+        let key = format!("dm_track:{}", case.label);
+        let want = entries.get(&key).unwrap_or_else(|| panic!("{key} missing"));
+        assert_eq!(&got, want, "{key} (first tick line: {})", lines[1]);
+    }
+}

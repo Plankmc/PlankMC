@@ -111,6 +111,20 @@ impl MinecartKind {
         })
     }
 
+    /// The kind of the minecart item `name` (`minecraft:chest_minecart`), if it is one.
+    pub fn of_item(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "minecart" => Self::Rideable,
+            "chest_minecart" => Self::Chest,
+            "furnace_minecart" => Self::Furnace,
+            "hopper_minecart" => Self::Hopper,
+            "tnt_minecart" => Self::Tnt,
+            "spawner_minecart" => Self::Spawner,
+            "command_block_minecart" => Self::CommandBlock,
+            _ => return None,
+        })
+    }
+
     /// The size of the minecart's container, if it has one (a chest 27 slots, a hopper 5).
     pub const fn container_size(self) -> Option<usize> {
         match self {
@@ -254,6 +268,10 @@ pub struct BoatData {
 
 /// A minecart's own state.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent minecart flags"
+)]
 pub struct MinecartData {
     /// `DisplayState`, a block state (the custom display block).
     pub display_state: Option<u16>,
@@ -268,6 +286,8 @@ pub struct MinecartData {
     /// A hopper minecart's `Enabled` (default true); read for every minecart, encoded
     /// only for a hopper.
     pub enabled: bool,
+    /// `onRails`: set every tick from the rail under the cart (M11d MC; not saved).
+    pub on_rails: bool,
 }
 
 impl Default for MinecartData {
@@ -279,6 +299,7 @@ impl Default for MinecartData {
             has_ticked: false,
             container: None,
             enabled: true,
+            on_rails: false,
         }
     }
 }

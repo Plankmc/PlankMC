@@ -422,6 +422,8 @@ enum Behaviour {
     Inert,
     /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
     NestedDefault,
+    /// A minecart placed on a rail (or on air above one): the cart entity spawns.
+    Minecart,
     /// An optional behaviour that always fails in M9 (brushes, carved pumpkins, wither
     /// skeleton skulls).
     Fail,
@@ -540,13 +542,13 @@ fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
     let front = source.target();
     let front_state = world.state(front);
     if in_tag(front_state, "minecraft:rails") {
-        return Behaviour::Inert;
+        return Behaviour::Minecart;
     }
     let below = world.state(relative(front, Direction::Down));
     if !state::is_air(front_state) || !in_tag(below, "minecraft:rails") {
         return Behaviour::NestedDefault;
     }
-    Behaviour::Inert
+    Behaviour::Minecart
 }
 
 /// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
@@ -600,6 +602,39 @@ fn execute(
         // The projectile behaviour runs before `dispense` (`dispense_from`).
         Behaviour::Inert | Behaviour::Projectile => (stack, true),
         Behaviour::NestedDefault => (default_dispense(world, source, stack), true),
+        Behaviour::Minecart => {
+            if let Some(kind) =
+                crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
+            {
+                let [sx, sy, sz] = step(source.facing);
+                let front = source.target();
+                let front_state = world.state(front);
+                let y_offset = if in_tag(front_state, "minecraft:rails") {
+                    if crate::rail::state::shape(front_state).is_slope() {
+                        0.6
+                    } else {
+                        0.1
+                    }
+                } else {
+                    let below = world.state(relative(front, Direction::Down));
+                    if source.facing != Direction::Down
+                        && crate::rail::state::shape(below).is_slope()
+                    {
+                        -0.4
+                    } else {
+                        -0.9
+                    }
+                };
+                let spawn_pos = Vec3::new(
+                    f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
+                    f64::from(source.pos.y) + f64::from(sy) + y_offset,
+                    f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
+                );
+                crate::entity::vehicle::minecart::spawn(world, kind, spawn_pos, Vec3::ZERO);
+                stack.shrink(1);
+            }
+            (stack, true)
+        }
         Behaviour::Fail => (stack, false),
         Behaviour::FilledBucket => {
             let target = source.target();
@@ -1389,22 +1424,17 @@ mod tests {
     }
 
     #[test]
-    fn boats_and_minecarts_drop_where_vanilla_drops_them() {
+    fn boats_drop_where_vanilla_drops_them() {
         let mut world = MemoryWorld::new();
         let front = BlockPos::new(0, 64, -1);
         let below = BlockPos::new(0, 63, -1);
         let water = sw("water", &[]);
-        let rail = sw("rail", &[]);
         let stone = sw("stone", &[]);
         let cases = [
             ("oak_boat", water, 0, false),
             ("oak_boat", 0, water, false),
             ("bamboo_chest_raft", 0, 0, true),
             ("oak_boat", stone, water, true),
-            ("minecart", rail, 0, false),
-            ("hopper_minecart", 0, rail, false),
-            ("minecart", 0, 0, true),
-            ("tnt_minecart", stone, rail, true),
         ];
         for (name, front_state, below_state, drops) in cases {
             world.put(front, front_state);
@@ -1420,6 +1450,52 @@ mod tests {
             } else {
                 assert!(world.context_ref().events.events().is_empty(), "{name}");
                 assert_eq!(summary(&mut world, P).len(), 1, "{name}");
+            }
+        }
+    }
+
+    /// A minecart row spawns one cart on a rail in front (0.1 above a flat rail, 0.6 above a
+    /// slope, -0.9 or -0.4 on air above a rail) and drops it otherwise.
+    #[test]
+    fn minecarts_spawn_on_rails() {
+        let front = BlockPos::new(0, 64, -1);
+        let below = BlockPos::new(0, 63, -1);
+        let rail = sw("rail", &[]);
+        let slope = sw("rail", &[("shape", "ascending_east")]);
+        let stone = sw("stone", &[]);
+        let cases = [
+            ("minecart", rail, 0, Some(0.1)),
+            ("hopper_minecart", slope, 0, Some(0.6)),
+            ("minecart", 0, rail, Some(-0.9)),
+            ("tnt_minecart", 0, slope, Some(-0.4)),
+            ("minecart", 0, 0, None),
+            ("tnt_minecart", stone, rail, None),
+        ];
+        for (name, front_state, below_state, height) in cases {
+            let mut world = MemoryWorld::new();
+            world.put(front, front_state);
+            world.put(below, below_state);
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            if let Some(height) = height {
+                assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
+                let cart = world
+                    .context_ref()
+                    .entities
+                    .iter()
+                    .find(|e| matches!(e.kind, crate::entity::EntityKind::Vehicle(_)))
+                    .unwrap_or_else(|| panic!("{name}: a minecart"));
+                assert_eq!(
+                    cart.base.pos,
+                    Vec3::new(0.5, 64.0 + height, -0.625),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE], "{name}");
+                assert_eq!(spawned(&world).len(), 1, "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
             }
         }
     }

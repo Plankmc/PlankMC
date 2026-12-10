@@ -14,7 +14,9 @@
 //! The family physics (boats floating, minecarts on rails) and the leash behaviour are BT,
 //! MC and LD.
 
+pub mod minecart;
 pub mod nbt;
+pub mod rail;
 pub mod record;
 pub mod tick;
 

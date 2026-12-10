@@ -43,9 +43,12 @@ impl VehicleCtx<'_> {
     }
 }
 
-/// The kind's tick hook: a boat's float and steering, a minecart's rail movement. Nothing in
-/// SK-V.
-pub fn tick_kind(_cx: &mut VehicleCtx<'_>) {}
+/// The kind's tick hook: a boat's float and steering (BT), a minecart's rail movement (MC).
+pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
+    if matches!(cx.kind(), Some(VehicleKind::Minecart(_))) {
+        super::minecart::tick_kind(cx);
+    }
+}
 
 /// The kind's hook when its record is removed: BT/MC drop their contents. Nothing in SK-V.
 pub fn remove_kind(_cx: &mut VehicleCtx<'_>) {}
