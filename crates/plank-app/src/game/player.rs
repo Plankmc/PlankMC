@@ -92,6 +92,9 @@ pub(crate) struct Player {
     portal_cooldown: i32,
     /// The portal the player is in (`portalProcess`, M12 Q2; not saved).
     portal: Option<plank_game::fire::portal::process::PortalProcess>,
+    /// The entity id this player rides (M11d SK-R link state), `None` when standing. Not
+    /// saved here: clearing on unload and the `RootVehicle` lifecycle are later slices.
+    vehicle: Option<i32>,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -203,6 +206,7 @@ impl Player {
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
             portal: None,
+            vehicle: None,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -270,6 +274,17 @@ impl Player {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    /// The entity id this player rides (M11d SK-R), if any.
+    pub(crate) fn vehicle(&self) -> Option<i32> {
+        self.vehicle
+    }
+
+    /// Sets the entity id this player rides (M11d SK-R). Only the link state changes: no
+    /// packet, tracking or world effect.
+    pub(crate) fn set_vehicle(&mut self, vehicle: Option<i32>) {
+        self.vehicle = vehicle;
     }
 
     /// The level the player is in.
