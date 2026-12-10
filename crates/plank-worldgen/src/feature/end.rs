@@ -22,6 +22,7 @@ use super::level::{FeatureLevel, UPDATE_ALL, UPDATE_CLIENTS, offset, step};
 use super::nether::{between_closed, block_name, default_state, field, same_block};
 use super::provider::with_property;
 use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
+use crate::random::Random;
 
 /// Decodes the feature types of this family; `None` for other types.
 pub(super) fn decode(
