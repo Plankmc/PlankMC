@@ -202,6 +202,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     mob.species.load(stored);
     // M11d HA: the legacy `SaddleItem`/`ArmorItem` horse keys.
     super::kinds::horse::convert_legacy_equipment(mob, stored);
+    // M11d LL: the legacy `DecorItem` llama carpet.
+    super::kinds::llama::convert_legacy_equipment(mob, stored);
     // M11d FO: `Fox.readAdditionalSaveData` ends with `setTargetGoals` (the variant's prey).
     super::kinds::fox::after_load(mob);
     // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.

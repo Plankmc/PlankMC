@@ -1011,6 +1011,56 @@ pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Men
     Some(mount_menu(cx.mob(), container_id, 0))
 }
 
+/// The mount screen's chest columns (`getInventoryColumns`): a llama's strength when it wears
+/// a chest, none otherwise (the chested horse family's five comes with HC's chest data).
+pub fn mount_columns(mob: &Mob) -> usize {
+    let data = match &mob.species {
+        Species::Llama(data) => Some(data),
+        Species::TraderLlama(data) => Some(&data.llama),
+        _ => None,
+    };
+    data.map_or(0, |data| {
+        usize::try_from(data.inventory_columns().max(0)).unwrap_or(0)
+    })
+}
+
+/// The first chest slot of a mount's inventory: a llama's chest is the whole inventory; the
+/// horse family keeps its saddle and armour in front.
+pub fn chest_start(mob: &Mob) -> usize {
+    match &mob.species {
+        Species::Llama(_) | Species::TraderLlama(_) => 0,
+        _ => super::super::inventory::CHEST_START,
+    }
+}
+
+/// The `columns * 3` chest slots the mount screen shows, read from the mount's inventory.
+pub fn read_chest(mob: &Mob, columns: usize) -> Vec<plank_items::ItemSlot> {
+    let start = chest_start(mob);
+    abstract_horse::with_horse(mob, |horse| {
+        horse
+            .inventory
+            .slots()
+            .iter()
+            .skip(start)
+            .take(columns * 3)
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Writes the mount screen's chest slots back into the mount's inventory.
+pub fn write_chest(mob: &mut Mob, columns: usize, slots: &[plank_items::ItemSlot]) {
+    let start = chest_start(mob);
+    let _ = abstract_horse::with_horse_mut(mob, |horse| {
+        for (index, slot) in slots.iter().take(columns * 3).enumerate() {
+            if horse.inventory.get(start + index) != slot {
+                horse.inventory.set(start + index, slot.clone());
+            }
+        }
+    });
+}
+
 /// Whether a player may open `mob`'s mount screen (`HasCustomInventoryScreen`): an adult,
 /// tamed horse-family mob or an adult camel (always tamed).
 pub fn opens_mount_screen(mob: &Mob) -> bool {
