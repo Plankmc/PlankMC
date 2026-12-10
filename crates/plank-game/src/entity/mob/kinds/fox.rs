@@ -29,9 +29,9 @@
 //! type by `E.nextBoolean()` and is trusted by both parents' love causes, the first parent's
 //! first.
 //!
-//! Not modelled yet: the fox-specific goals (pounce, stalk, sleep, seek shelter,
-//! faceplant, search items, eat berries, perch and search, defend trusted), the avoid
-//! predicates, the pickup rule and the death drop of the mouth item.
+//! The fox goals live in [`goals`] and are wired into the shared selector as
+//! `GoalKind::Fox`; the mouth item is the main-hand equipment (pickup and death drop here),
+//! and the avoid goals carry the fox's own predicates.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
@@ -46,7 +46,7 @@ use crate::entity::EntityKind;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::combat::LeapAtTargetGoal;
-use crate::entity::ai::goal::movement::{AvoidEntityGoal, RandomStrollGoal};
+use crate::entity::ai::goal::movement::{AvoidEntityGoal, AvoidPredicate, RandomStrollGoal};
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mob::anger::{uuid_from_ints, uuid_to_ints};
@@ -423,6 +423,67 @@ pub fn is_food(item: ItemId) -> bool {
     item_tagged(item, "minecraft:fox_food")
 }
 
+/// The fox facts `Fox.getAmbientSound` reads before its draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FoxAmbient {
+    /// `isSleeping`.
+    pub sleeping: bool,
+    /// `!level.isBrightOutside()`.
+    pub dark: bool,
+    /// A non-spectator player in the box grown by 16.
+    pub nearby_player: bool,
+}
+
+/// The facts of `Fox.getAmbientSound` for a fox at `bounds`, `None` for another mob.
+pub fn ambient_facts(
+    mob: &Mob,
+    bounds: plank_data::shapes::Aabb,
+    world: &dyn BlockWorld,
+) -> Option<FoxAmbient> {
+    let data = data(&mob.species)?;
+    let environment = world.context_ref().environment;
+    let fixed_time = matches!(
+        environment.dimension,
+        "minecraft:the_nether" | "minecraft:the_end"
+    );
+    let dark = fixed_time || environment.sky_darken >= 4;
+    let mut area = bounds;
+    for axis in 0..3 {
+        area[axis] -= 16.0;
+        area[axis + 3] += 16.0;
+    }
+    let nearby_player = world
+        .players()
+        .iter()
+        .any(|player| !player.spectator && boxes_overlap(area, player.bounding_box));
+    Some(FoxAmbient {
+        sleeping: data.sleeping(),
+        dark,
+        nearby_player,
+    })
+}
+
+/// Whether two boxes overlap (`AABB.intersects`).
+fn boxes_overlap(a: plank_data::shapes::Aabb, b: plank_data::shapes::Aabb) -> bool {
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+/// `Fox.getAmbientSound`: the sleep sound while sleeping; at night, one `nextFloat` and a
+/// tenth chance of the screech when no player is near; else the ambient sound.
+pub fn ambient_sound(
+    facts: FoxAmbient,
+    random: &mut crate::util::java_random::JavaRandom,
+) -> Option<u32> {
+    use super::super::sounds::sound_id;
+    if facts.sleeping {
+        return sound_id("minecraft:entity.fox.sleep");
+    }
+    if facts.dark && random.next_float() < 0.1 && !facts.nearby_player {
+        return sound_id("minecraft:entity.fox.screech");
+    }
+    sound_id("minecraft:entity.fox.ambient")
+}
+
 /// The fox's sound events: the plain fox ambient, hurt and death (sleep, screech and aggro
 /// are separate calls).
 pub fn sounds(mob: &Mob) -> super::super::sounds::MobSoundSet {
@@ -463,21 +524,25 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     goals.add(3, GoalKind::Fox(FoxGoal::Breed(FoxBreedGoal::new(1.0))));
     goals.add(
         4,
-        GoalKind::AvoidEntity(AvoidEntityGoal::new(EntityClass::Player, 16.0, 1.6, 1.4)),
+        GoalKind::AvoidEntity(
+            AvoidEntityGoal::new(EntityClass::Player, 16.0, 1.6, 1.4)
+                .with_predicate(AvoidPredicate::FoxPlayer),
+        ),
     );
     goals.add(
         4,
-        GoalKind::AvoidEntity(AvoidEntityGoal::new(EntityClass::Wolf, 8.0, 1.6, 1.4)),
+        GoalKind::AvoidEntity(
+            AvoidEntityGoal::new(EntityClass::Wolf, 8.0, 1.6, 1.4)
+                .with_predicate(AvoidPredicate::FoxWolf),
+        ),
     );
     if let Some(polar_bear) = crate::entity::types::type_id("minecraft:polar_bear") {
         goals.add(
             4,
-            GoalKind::AvoidEntity(AvoidEntityGoal::new(
-                EntityClass::Exact(polar_bear),
-                8.0,
-                1.6,
-                1.4,
-            )),
+            GoalKind::AvoidEntity(
+                AvoidEntityGoal::new(EntityClass::Exact(polar_bear), 8.0, 1.6, 1.4)
+                    .with_predicate(AvoidPredicate::FoxPolarBear),
+            ),
         );
     }
     goals.add(5, GoalKind::Fox(FoxGoal::Stalk(StalkGoal::default())));
@@ -672,6 +737,81 @@ fn is_consumable_food(stack: &ItemStack) -> bool {
     stack.get(ComponentType::FOOD).is_some() && stack.get(ComponentType::CONSUMABLE).is_some()
 }
 
+/// `Fox.canHoldItem(stack)`: the mouth is empty, or the fox has eaten and the new item is
+/// consumable food while the held one is not.
+pub fn can_hold_item(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
+    let held = mouth_item(cx);
+    if held.is_empty() {
+        return true;
+    }
+    let ticks = fox_data(cx).map_or(0, |data| data.ticks_since_eaten);
+    ticks > 0 && is_consumable_food(stack) && !is_consumable_food(&held)
+}
+
+/// `Fox.pickUpItem`'s fox part: one item to the mouth, the rest of the stack dropped, the
+/// old mouth item spat out, the main-hand drop chance guaranteed and the eat counter reset.
+/// Whether the fox took the item (the caller then runs `take`).
+pub fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
+    if !can_hold_item(cx, stack) {
+        return false;
+    }
+    let count = stack.count();
+    if count > 1 {
+        let extra = ItemStack::new(stack.item(), count - 1, stack.patch().clone());
+        let pos = cx.base().pos;
+        super::chicken::spawn_at(cx, extra, pos);
+    }
+    let old = mouth_item(cx);
+    if !old.is_empty() {
+        spit_out_item(cx, old);
+    }
+    let mut one = stack.clone();
+    one.set_count(1);
+    cx.mob_mut().mob.equipment.set(EquipmentSlot::Mainhand, one);
+    // `setGuaranteedDrop(MAINHAND)`.
+    cx.mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Mainhand, 2.0);
+    if let Some(data) = fox_of_mut(cx) {
+        data.ticks_since_eaten = 0;
+    }
+    true
+}
+
+/// `Fox.spitOutItem(stack)`: an item entity in front of the fox with a 40-tick pickup
+/// delay, thrown by it, and the spit sound.
+fn spit_out_item(cx: &mut MobCtx<'_>, stack: ItemStack) {
+    if stack.is_empty() {
+        return;
+    }
+    let base = cx.base();
+    let rad = f64::from(base.yaw) * std::f64::consts::PI / 180.0;
+    let pos = Vec3::new(
+        base.pos.x - rad.sin(),
+        base.pos.y + 1.0,
+        base.pos.z + rad.cos(),
+    );
+    let thrower = base.uuid;
+    let context = cx.world.context();
+    let item_id = context.entity_ids.next();
+    let random = &mut context.entity_random;
+    let uuid = crate::util::uuid::insecure_uuid(random);
+    let yaw = random.next_float() * 360.0;
+    let motion = crate::entity::item::default_motion(random);
+    let spec = crate::entity::item::SpawnSpec {
+        pos: [pos.x, pos.y, pos.z],
+        motion,
+        pickup_delay: 40,
+        thrower: Some(thrower),
+    };
+    let entity = crate::entity::item::new_entity(item_id, uuid, stack, &spec, yaw);
+    crate::entity::add_fresh_entity(cx.world, entity);
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.fox.spit") {
+        cx.sound(sound, 1.0, 1.0);
+    }
+}
+
 /// `canEat`: consumable food in the mouth, no target, on the ground and awake.
 fn can_eat(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
     is_consumable_food(stack)
@@ -821,7 +961,14 @@ impl super::d1::Hooks for Hooks {
         _yaw: f32,
     ) {
         let block = block_of(pos);
-        let kind = FoxType::by_biome(&*fin.world, block);
+        // `FoxGroupData`: the first fox reads the biome, its pack keeps the type.
+        let kind = if let Some(kind) = group.fox {
+            kind
+        } else {
+            let kind = FoxType::by_biome(&*fin.world, block);
+            group.fox = Some(kind);
+            kind
+        };
         if let Some(data) = data_mut(&mut fin.mob.species) {
             data.kind = kind;
         }
@@ -857,8 +1004,7 @@ impl super::d1::Hooks for Hooks {
             fin.equip(EquipmentSlot::Mainhand, item);
         }
         // `FoxGroupData`: `shouldSpawnBaby` false (no baby draw) and a group member from
-        // the third on is a baby. The group's shared variant is not modelled: every fox
-        // reads the biome (a known difference).
+        // the third on is a baby.
         let size = {
             let ageable = group.ageable.get_or_insert(AgeableGroup {
                 should_spawn_baby: false,
@@ -872,9 +1018,6 @@ impl super::d1::Hooks for Hooks {
             ageable.age = BABY_START_AGE;
         }
         fin.ageable(group);
-        // `setCanPickUpLoot(true)` is the constructor's in vanilla; set here so a spawned
-        // fox saves it (a known placement difference).
-        fin.mob.mob.can_pick_up_loot = true;
         fin.mob_part();
     }
 
@@ -911,6 +1054,28 @@ impl super::d1::Hooks for Hooks {
 
     fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
         on_bred(cx, partner, child);
+    }
+
+    fn on_hurt(
+        &self,
+        cx: &mut MobCtx<'_>,
+        _source: &crate::living::damage::DamageSource,
+        outcome: &crate::living::damage::HurtOutcome,
+    ) {
+        // `Fox.dropAllDeathLoot`: the mouth item is spawned and the slot cleared before
+        // the death sequence's loot capture.
+        if !outcome.died {
+            return;
+        }
+        let stack = mouth_item(cx);
+        if stack.is_empty() {
+            return;
+        }
+        cx.mob_mut()
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        super::chicken::spawn_at_location(cx, stack);
     }
 
     fn pre_ai_step(&self, cx: &mut MobCtx<'_>) {

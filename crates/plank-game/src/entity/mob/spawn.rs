@@ -135,6 +135,8 @@ pub struct SpawnGroupData {
     pub spider: Option<Option<&'static str>>,
     /// A schooling fish's group (FI).
     pub school: Option<SchoolGroup>,
+    /// A fox's group (`FoxGroupData`): the type every member of the pack shares (FO).
+    pub fox: Option<super::kinds::fox::FoxType>,
 }
 
 impl SpawnGroupData {
@@ -144,6 +146,7 @@ impl SpawnGroupData {
             && self.zombie.is_none()
             && self.spider.is_none()
             && self.school.is_none()
+            && self.fox.is_none()
     }
 }
 
@@ -200,6 +203,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     }
     // M11c1 PG: `AbstractPiglin`'s constructor lets it pick up loot.
     if matches!(record.species, Species::Piglin(_) | Species::PiglinBrute(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11d FO: `Fox`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Fox(_)) {
         record.mob.can_pick_up_loot = true;
     }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
@@ -1229,7 +1236,9 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     let resting_bat = super::kinds::bat::mob_resting(mob);
     // M11d WF: `Wolf.getAmbientSound` (the anger branch, else one nextInt(3) draw).
     let wolf = super::kinds::wolf::ambient_facts(mob, world.game_time());
-    let species_sound = if wolf.is_none() {
+    // M11d FO: `Fox.getAmbientSound` (sleep, the night screech draw, ambient).
+    let fox = super::kinds::fox::ambient_facts(mob, entity.base.bounding_box(), &*world);
+    let species_sound = if wolf.is_none() && fox.is_none() {
         super::living::species_sound(mob, type_id, SoundKind::Ambient)
     } else {
         None
@@ -1239,6 +1248,8 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     let random = &mut world.context().entity_random;
     let sound = if let Some(wolf) = wolf {
         super::kinds::wolf::ambient_sound(wolf, random)
+    } else if let Some(fox) = fox {
+        super::kinds::fox::ambient_sound(fox, random)
     } else {
         if resting_bat && random.next_int(4) != 0 {
             return;

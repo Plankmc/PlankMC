@@ -20,6 +20,8 @@ use crate::world::memory::MemoryWorld;
 
 /// The committed M11d mob data digest.
 const MOBDATA_D: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+/// A player entity id used by the interaction tests.
+const PLAYER: i32 = 900;
 
 fn harness() -> Harness {
     Harness::new("minecraft:fox", Vec3::new(0.5, 64.0, 0.5))
@@ -563,6 +565,116 @@ fn m11d_fo_breed_takes_a_parent_type_and_both_trusted_players() {
     );
 }
 
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// The oracle's fox breed records: the child type from `E.nextBoolean`, the baby age, the
+/// cleared trust, the guaranteed pickup and the untouched level random.
+#[test]
+fn m11d_fo_breed_fields_match_the_oracle() {
+    use crate::entity::mob::breeding;
+    use crate::entity::players::NoPlayers;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    let records = crate::entity::ai::oracle_d::fox_breed_records();
+    assert_eq!(records.len(), 64);
+    for (seed, record) in records {
+        let types: Vec<FoxType> = record
+            .iter()
+            .filter(|line| line.starts_with("P fox"))
+            .map(|line| {
+                if line.contains("Type:\"snow\"") {
+                    FoxType::Snow
+                } else {
+                    FoxType::Red
+                }
+            })
+            .collect();
+        assert_eq!(types.len(), 2, "seed {seed}");
+        let child_line = record
+            .iter()
+            .find(|line| line.starts_with("E fox"))
+            .unwrap();
+        let child_type = if child_line.contains("Type:\"snow\"") {
+            FoxType::Snow
+        } else {
+            FoxType::Red
+        };
+        let lr = record
+            .iter()
+            .find(|line| line.starts_with("R fox"))
+            .and_then(|line| line.split("lr=").nth(1))
+            .map(|hex| u64::from_str_radix(hex.trim(), 16).unwrap())
+            .unwrap();
+        let mut world = MemoryWorld::new();
+        let a = world.add_mob("minecraft:fox", Vec3::new(72.5, 64.0, 72.5));
+        let b = world.add_mob("minecraft:fox", Vec3::new(74.5, 64.0, 72.5));
+        for (id, kind) in [(a, types[0]), (b, types[1])] {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                unreachable!()
+            };
+            let Species::Fox(data) = &mut mob.species else {
+                unreachable!()
+            };
+            data.kind = kind;
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().random = LegacyRandom::new(mix(*seed, 3));
+        world.context().entity_random = JavaRandom::new(mix(*seed, 1));
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        let child = breeding::spawn_child(&mut cx, b).unwrap();
+        let child_entity = cx.world.context_ref().entities.get(child).unwrap();
+        let EntityKind::Mob(child_mob) = &child_entity.kind else {
+            unreachable!()
+        };
+        let Species::Fox(child_data) = &child_mob.species else {
+            unreachable!()
+        };
+        assert_eq!(
+            child_data.kind, child_type,
+            "seed {seed}: E.nextBoolean picks a parent's type"
+        );
+        assert_eq!(child_mob.mob.ageable.unwrap().age, -24000, "seed {seed}");
+        assert_eq!(child_data.trusted, [None, None], "seed {seed}");
+        assert!(child_mob.mob.can_pick_up_loot, "seed {seed}");
+        for id in [a, b] {
+            let EntityKind::Mob(parent) = &cx.world.context_ref().entities.get(id).unwrap().kind
+            else {
+                unreachable!()
+            };
+            let ageable = parent.mob.ageable.unwrap();
+            assert_eq!(ageable.age, 6000, "seed {seed}");
+            assert_eq!(ageable.in_love, 0, "seed {seed}");
+        }
+        let lr_plank = cx
+            .world
+            .context_ref()
+            .random
+            .clone()
+            .next_long()
+            .cast_unsigned();
+        assert_eq!(lr_plank, lr, "seed {seed}: the level random is untouched");
+    }
+}
+
 #[test]
 fn m11d_fo_breed_with_one_shared_trusted_player_keeps_one_slot() {
     use crate::entity::mob::breeding;
@@ -687,6 +799,284 @@ fn m11d_fo_move_control_is_skipped_while_it_cannot_move() {
         id: h.id,
     };
     assert!(!move_control_skips(&ctx));
+}
+
+/// Finalizes one fox at `pos` sharing `group`: its type and whether it is a baby.
+fn finalize_fox(
+    world: &mut MemoryWorld,
+    group: &mut crate::entity::mob::spawn::SpawnGroupData,
+    pos: Vec3,
+) -> (FoxType, bool) {
+    let type_id = crate::entity::types::type_id("minecraft:fox").unwrap();
+    let mut entity = crate::entity::mob::spawn::create(world, type_id, pos);
+    let local = crate::world::difficulty::DifficultyInstance::at(
+        &*world,
+        crate::entity::ai::goal::target::block_of(pos),
+    );
+    crate::entity::mob::spawn::finalize_with(
+        world,
+        &mut entity,
+        SpawnReason::Natural,
+        group,
+        local,
+    );
+    let EntityKind::Mob(mob) = &entity.kind else {
+        unreachable!()
+    };
+    let Species::Fox(data) = &mob.species else {
+        unreachable!()
+    };
+    (data.kind, mob.is_baby())
+}
+
+#[test]
+fn m11d_fo_spawn_group_shares_the_type_and_the_third_is_a_baby() {
+    use crate::entity::mob::spawn::SpawnGroupData;
+    let mut world = MemoryWorld::new();
+    let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap();
+    world.fill_biome(plains);
+    for x in [48, 64, 80] {
+        for z in [48, 64, 80] {
+            world.put(BlockPos::new(x, 0, z), 0);
+        }
+    }
+    let mut group = SpawnGroupData::default();
+    let pos = Vec3::new(64.5, 64.0, 64.5);
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, false)
+    );
+    let snowy = crate::environment::climate::biome_id("minecraft:snowy_plains").unwrap();
+    world.fill_biome(snowy);
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, false),
+        "the pack keeps the first fox's type"
+    );
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, true),
+        "a group member from the third on is a baby"
+    );
+    let mut fresh = SpawnGroupData::default();
+    assert_eq!(
+        finalize_fox(&mut world, &mut fresh, pos),
+        (FoxType::Snow, false),
+        "a new group reads the snowy biome"
+    );
+}
+
+#[test]
+fn m11d_fo_ambient_sound_variants() {
+    use crate::util::java_random::JavaRandom;
+    let sound = |name: &str| crate::entity::mob::sounds::sound_id(name);
+    let mut e = JavaRandom::new(7);
+    let sleeping = FoxAmbient {
+        sleeping: true,
+        dark: true,
+        nearby_player: false,
+    };
+    assert_eq!(
+        ambient_sound(sleeping, &mut e),
+        sound("minecraft:entity.fox.sleep")
+    );
+    // A dark fox with no player near: the one-in-ten draw can give the screech.
+    let seed = (0..100_000)
+        .find(|seed| JavaRandom::new(*seed).next_float() < 0.1)
+        .unwrap();
+    let dark = FoxAmbient {
+        sleeping: false,
+        dark: true,
+        nearby_player: false,
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(dark, &mut e),
+        sound("minecraft:entity.fox.screech")
+    );
+    // The same draw with a nearby player is the ambient sound (the draw still happens).
+    let watched = FoxAmbient {
+        nearby_player: true,
+        ..dark
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(watched, &mut e),
+        sound("minecraft:entity.fox.ambient")
+    );
+    // In daylight the draw is not made at all.
+    let bright = FoxAmbient {
+        dark: false,
+        ..dark
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(bright, &mut e),
+        sound("minecraft:entity.fox.ambient")
+    );
+}
+
+#[test]
+fn m11d_fo_avoid_predicates() {
+    use crate::entity::ai::goal::movement::{AvoidEntityGoal, AvoidPredicate};
+    use crate::entity::ai::goal::target::EntityClass;
+    use crate::world::PlayerFacts;
+
+    let mut h = harness();
+    h.world
+        .add_player(PlayerFacts::standing(PLAYER, Vec3::new(5.5, 64.0, 0.5)));
+    let mut goal = AvoidEntityGoal::new(EntityClass::Player, 16.0, 1.6, 1.4)
+        .with_predicate(AvoidPredicate::FoxPlayer);
+    h.run(|cx| {
+        assert!(!goal.can_use(cx), "no position away in the empty world");
+        assert_eq!(goal.to_avoid, Some(EntityRef::Player(PLAYER)));
+    });
+    edit(&mut h, |data| {
+        data.add_trusted(u128::from(PLAYER.cast_unsigned()));
+    });
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a trusted player is not avoided");
+    });
+    edit(&mut h, |data| {
+        data.clear_trusted();
+        data.set_defending(true);
+    });
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a defending fox avoids nobody");
+    });
+
+    let mut h = harness();
+    let wolf = h.world.add_mob("minecraft:wolf", Vec3::new(3.5, 64.0, 0.5));
+    let mut goal = AvoidEntityGoal::new(EntityClass::Wolf, 8.0, 1.6, 1.4)
+        .with_predicate(AvoidPredicate::FoxWolf);
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, Some(EntityRef::Stored(wolf)));
+    });
+    if let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(wolf).unwrap().kind
+        && let Species::Wolf(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a tamed wolf is not avoided");
+    });
+}
+
+#[test]
+fn m11d_fo_mouth_pickup_takes_one_and_keeps_the_rest() {
+    use crate::entity::item::{self, SpawnSpec};
+    use crate::entity::players::NoPlayers;
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
+    let spec = SpawnSpec {
+        pos: [1.2, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let item_id = world.context().entity_ids.next();
+    crate::entity::add_fresh_entity(
+        &mut world,
+        item::new_entity(item_id, 1, ItemStack::of(berries, 2), &spec, 0.0),
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: fox,
+    };
+    crate::entity::mob::pickup::tick(&mut cx);
+    let mob = cx.mob();
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Mainhand).count(),
+        1,
+        "one berry to the mouth"
+    );
+    assert!(mob.mob.drop_chances.get(EquipmentSlot::Mainhand) > 1.0);
+    let left = match &cx.world.context_ref().entities.get(item_id).unwrap().kind {
+        EntityKind::Item(item) => item.stack().count(),
+        _ => unreachable!(),
+    };
+    assert_eq!(left, 1, "the rest stays on the ground entity");
+}
+
+#[test]
+fn m11d_fo_mouth_pickup_spits_the_old_item() {
+    use crate::entity::item::{self, SpawnSpec};
+    use crate::entity::players::NoPlayers;
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(emerald, 1));
+        // The swap needs an item eaten since the mouth was filled.
+        if let Species::Fox(data) = &mut mob.species {
+            data.ticks_since_eaten = 5;
+        }
+    }
+    let spec = SpawnSpec {
+        pos: [1.2, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let item_id = world.context().entity_ids.next();
+    crate::entity::add_fresh_entity(
+        &mut world,
+        item::new_entity(item_id, 1, ItemStack::of(berries, 1), &spec, 0.0),
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: fox,
+    };
+    crate::entity::mob::pickup::tick(&mut cx);
+    assert_eq!(
+        cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).item(),
+        berries
+    );
+    let spat = cx
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item) if item.stack().item() == emerald => Some(item.pickup_delay),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(spat, vec![40], "the old item is spat out with a delay");
+}
+
+#[test]
+fn m11d_fo_death_drops_the_mouth_item() {
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(emerald, 1));
+    }
+    let source = crate::living::damage::DamageSource::of("minecraft:generic");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, fox, &source, 100.0);
+    assert!(outcome.died);
+    let dropped = world.context_ref().entities.iter().any(
+        |entity| matches!(&entity.kind, EntityKind::Item(item) if item.stack().item() == emerald),
+    );
+    assert!(dropped, "the mouth item is spawned");
 }
 
 #[test]
