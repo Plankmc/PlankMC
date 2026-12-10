@@ -5,7 +5,11 @@
 //! bar are later slices; the vehicle-side passenger diff already exists in the generic
 //! tracker.
 
+use plank_game::entity::RemovalReason;
+use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
+use plank_game::entity::store::EntityStore;
+use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, input_flags};
 
@@ -58,4 +62,155 @@ pub(crate) fn on_move_vehicle(
         return;
     };
     player.handle_move_vehicle(packet, &mut world);
+}
+
+/// A forced dismount of the player on `connection` (death, dimension change): the exit
+/// events fire but cannot cancel, and the placement runs.
+pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.vehicle().is_none() {
+        return;
+    }
+    let id = player.entity_id();
+    let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mount::force_dismount_player(&mut world, &mut players, id);
+}
+
+/// The int words of a UUID, most significant first (vanilla's `UUIDUtil` NBT form).
+fn uuid_ints(uuid: u128) -> [i32; 4] {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the low 32 bits of the shifted UUID"
+    )]
+    let word = |shift: u32| ((uuid >> shift) as u32).cast_signed();
+    [word(96), word(64), word(32), word(0)]
+}
+
+/// The UUID of its four int words.
+fn uuid_of(words: &[i32]) -> Option<u128> {
+    let [w0, w1, w2, w3] = <[i32; 4]>::try_from(words).ok()?;
+    #[allow(clippy::cast_sign_loss, reason = "the words are unsigned bits")]
+    let word = |w: i32| u128::from(w as u32);
+    Some((word(w0) << 96) | (word(w1) << 64) | (word(w2) << 32) | word(w3))
+}
+
+/// Every id of the stack rooted at `id`, the root first then its passengers recursively.
+fn collect_stack(store: &EntityStore, id: i32, ids: &mut Vec<i32>) {
+    ids.push(id);
+    if let Some(entity) = store.get(id) {
+        for passenger in &entity.base.passenger_ids {
+            collect_stack(store, *passenger, ids);
+        }
+    }
+}
+
+/// `ServerPlayer.saveParentVehicle` at logout (M11d SK-R3): the root stack of a riding player
+/// is encoded into `RootVehicle` on the player data (`Attach` is the directly ridden UUID,
+/// `Entity` the root with its non-player passengers; players never serialize) and the stack
+/// leaves the level, so a rejoin cannot duplicate it.
+pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
+    let Some(ridden) = player.vehicle() else {
+        return;
+    };
+    let mut ids = Vec::new();
+    let saved = {
+        let store = &state.block_changes.context.entities;
+        let Some(attached) = store.get(ridden) else {
+            return;
+        };
+        let attach = attached.base.uuid;
+        let mut root = ridden;
+        while let Some(up) = store.get(root).and_then(|e| e.base.vehicle) {
+            root = up;
+        }
+        let Some(root_entity) = store.get(root) else {
+            return;
+        };
+        let lookup = |id: i32| store.get(id);
+        let Some(entity) = nbt::encode_root(root_entity, &lookup) else {
+            return;
+        };
+        collect_stack(store, root, &mut ids);
+        let mut compound = Compound::new();
+        compound.insert("Attach", Tag::IntArray(uuid_ints(attach).to_vec()));
+        compound.insert("Entity", Tag::Compound(entity));
+        compound
+    };
+    player.set_root_vehicle(Some(saved));
+    player.set_vehicle(None);
+    for id in ids {
+        state.tracking.remove_entity(id, &mut state.players);
+        state
+            .block_changes
+            .context
+            .entities
+            .remove(id, RemovalReason::UnloadedWithPlayer);
+    }
+}
+
+/// `ServerPlayer.loadAndSpawnParentVehicle` at join (M11d SK-R3): the saved stack is loaded
+/// once with its passengers, the player reattaches to the entity named by `Attach` (the
+/// direct vehicle, not merely the root), and a stack whose attachment cannot be found is
+/// discarded so the player joins standing.
+pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let Some(saved) = player.take_root_vehicle() else {
+        return;
+    };
+    let player_id = player.entity_id();
+    let attach = match saved.get("Attach") {
+        Some(Tag::IntArray(words)) => uuid_of(words),
+        _ => None,
+    };
+    let Some(entity) = saved.compound("Entity").cloned() else {
+        return;
+    };
+    let Decoded::Record(record) = nbt::decode(&entity) else {
+        return;
+    };
+    let mut added = Vec::new();
+    let root = state.add_with_passengers(*record, None, &mut added);
+    for id in &added {
+        state.pair_store_entity(*id);
+    }
+    let is_mob = matches!(
+        state
+            .block_changes
+            .context
+            .entities
+            .get(root)
+            .map(|e| &e.kind),
+        Some(plank_game::entity::EntityKind::Mob(_))
+    );
+    if is_mob {
+        plank_game::entity::mob::spawn::on_added(&mut state.level_blocks(), root);
+    }
+    let target = attach.and_then(|attach| {
+        added.iter().copied().find(|id| {
+            state
+                .block_changes
+                .context
+                .entities
+                .get(*id)
+                .is_some_and(|e| e.base.uuid == attach)
+        })
+    });
+    let Some(target) = target else {
+        // A missing or mismatched `Attach`: discard the loaded stack, join standing.
+        for id in added.iter().rev() {
+            state.tracking.remove_entity(*id, &mut state.players);
+            state
+                .block_changes
+                .context
+                .entities
+                .remove(*id, RemovalReason::Discarded);
+        }
+        return;
+    };
+    let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mount::mount_player(&mut world, &mut players, player_id, target);
 }

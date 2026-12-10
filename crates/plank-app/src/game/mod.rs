@@ -1134,6 +1134,8 @@ impl ServerState {
         self.resend_player_effects(connection);
         // M10b (B22): the player's saved pearls come back.
         self.load_pearls(connection);
+        // M11d SK-R3: the saved vehicle stack comes back and the player reattaches to it.
+        riding::restore_root_vehicle(self, connection);
 
         // Join message to everyone (the newcomer included), the newcomer's tab list entry to
         // everyone, then the others' entries to the newcomer. Entity tracking pairs the
@@ -1222,6 +1224,8 @@ impl ServerState {
         containers::player_left(self, connection, &mut player);
         let events = &mut self.block_changes.context.events;
         inventory::before_quit_save(events, &mut player);
+        // M11d SK-R3: the ridden stack goes into `RootVehicle` and leaves the level.
+        riding::save_root_vehicle(self, &mut player);
         save_player(self.storage.as_ref(), self.world.uuid, &player);
         inventory::after_quit_save(&mut self.block_changes.context.events, &mut player);
         self.player_saves.left(connection);
