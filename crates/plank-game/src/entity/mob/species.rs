@@ -368,6 +368,8 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11d WF.
+                | Self::Wolf(_)
         )
     }
 
@@ -412,6 +414,8 @@ impl Species {
                 | Self::Strider(_)
                 | Self::CamelHusk(_)
                 | Self::ZombieNautilus(_)
+                // M11d WF: the wolf is an Animal.
+                | Self::Wolf(_)
         )
     }
 
@@ -1192,11 +1196,37 @@ pub const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:pi
 pub const PIG_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
 /// `minecraft:pig_sound_variant` in registry order.
 pub const PIG_SOUND_VARIANTS: &[&str] = &["minecraft:big", "minecraft:classic", "minecraft:mini"];
+/// `minecraft:wolf_variant` in registry order.
+pub const WOLF_VARIANTS: &[&str] = &[
+    "minecraft:ashen",
+    "minecraft:black",
+    "minecraft:chestnut",
+    "minecraft:pale",
+    "minecraft:rusty",
+    "minecraft:snowy",
+    "minecraft:spotted",
+    "minecraft:striped",
+    "minecraft:woods",
+];
+/// `minecraft:wolf_sound_variant` in registry order.
+pub const WOLF_SOUND_VARIANTS: &[&str] = &[
+    "minecraft:angry",
+    "minecraft:big",
+    "minecraft:classic",
+    "minecraft:cute",
+    "minecraft:grumpy",
+    "minecraft:puglin",
+    "minecraft:sad",
+];
 
 /// The default farm animal variant (`TEMPERATE`).
 pub const TEMPERATE: &str = "minecraft:temperate";
 /// The default sound variant (`CLASSIC`).
 pub const CLASSIC: &str = "minecraft:classic";
+/// The fallback wolf variant (`WolfVariants.DEFAULT`, pale).
+pub const PALE: &str = "minecraft:pale";
+/// The default wolf collar colour: red, dye id 14 (`DyeColor.RED`).
+pub const DEFAULT_COLLAR: u8 = 14;
 
 /// Reads a variant key: a name of `known` replaces `current`, anything else keeps it.
 fn read_variant(nbt: &Compound, key: &str, known: &[&'static str], current: &mut &'static str) {
