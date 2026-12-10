@@ -217,6 +217,15 @@ pub enum HookId {
     WitchConsumePotion,
     /// `entity.witch_throw_potion`: `WitchThrowPotionEvent`.
     WitchThrowPotion,
+    // M11d SK-R.
+    /// `entity.vehicle_enter`: `VehicleEnterEvent`.
+    VehicleEnter,
+    /// `entity.mount`: `EntityMountEvent`.
+    EntityMount,
+    /// `entity.dismount`: `EntityDismountEvent`.
+    EntityDismount,
+    /// `entity.vehicle_exit`: `VehicleExitEvent`.
+    VehicleExit,
 }
 
 impl HookId {
@@ -272,6 +281,10 @@ impl HookId {
             Self::WitchReadyPotion => "entity.witch_ready_potion",
             Self::WitchConsumePotion => "entity.witch_consume_potion",
             Self::WitchThrowPotion => "entity.witch_throw_potion",
+            Self::VehicleEnter => "entity.vehicle_enter",
+            Self::EntityMount => "entity.mount",
+            Self::EntityDismount => "entity.dismount",
+            Self::VehicleExit => "entity.vehicle_exit",
         }
     }
 }
@@ -1174,6 +1187,47 @@ pub struct WitchThrowPotion {
     pub potion: &'static str,
 }
 
+/// `entity.vehicle_enter`: a living entity is about to enter a vehicle
+/// (`VehicleEnterEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleEnter {
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// The entering entity (a player id or a stored entity id).
+    pub passenger: i32,
+}
+
+/// `entity.mount`: a rider is about to mount a vehicle (`EntityMountEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityMount {
+    /// The rider (a player id or a stored entity id).
+    pub rider: i32,
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+}
+
+/// `entity.dismount`: a passenger is about to leave a vehicle (`EntityDismountEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityDismount {
+    /// The passenger (a player id or a stored entity id).
+    pub passenger: i32,
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// Whether a cancel is honoured: false when Paper forces the dismount (teleport).
+    pub cancellable: bool,
+}
+
+/// `entity.vehicle_exit`: a passenger is about to leave a vehicle (`VehicleExitEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleExit {
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// The leaving entity (a player id or a stored entity id).
+    pub passenger: i32,
+    /// Whether a cancel is honoured: false when Paper forces the dismount (teleport).
+    pub cancellable: bool,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -1772,6 +1826,37 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.spell_cast` (cancellable): [`Decision::Cancel`] casts nothing.
     /// [`Decision::Modify`] is ignored.
     fn spell_cast(&self, scope: Scope, event: &SpellCast) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d SK-R: mounting.
+
+    /// `entity.vehicle_enter` (cancellable): [`Decision::Cancel`] refuses the mount with
+    /// nothing changed. [`Decision::Modify`] is ignored.
+    fn vehicle_enter(&self, scope: Scope, event: &VehicleEnter) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.mount` (cancellable), after `entity.vehicle_enter`: [`Decision::Cancel`]
+    /// refuses the mount with nothing changed. [`Decision::Modify`] is ignored.
+    fn entity_mount(&self, scope: Scope, event: &EntityMount) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.dismount` (cancellable when [`EntityDismount::cancellable`]): [`Decision::Cancel`]
+    /// keeps the passenger riding. [`Decision::Modify`] is ignored.
+    fn entity_dismount(&self, scope: Scope, event: &EntityDismount) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.vehicle_exit` (cancellable when [`VehicleExit::cancellable`]), before
+    /// `entity.dismount`: [`Decision::Cancel`] keeps the passenger riding.
+    /// [`Decision::Modify`] is ignored.
+    fn vehicle_exit(&self, scope: Scope, event: &VehicleExit) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

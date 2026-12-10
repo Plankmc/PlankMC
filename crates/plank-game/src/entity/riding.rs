@@ -18,6 +18,7 @@
 use plank_types::Vec3;
 
 use super::EntityKind;
+use super::mob::{MobCtx, kinds};
 use super::players::PlayerPort;
 use crate::world::BlockWorld;
 
@@ -128,6 +129,79 @@ pub fn ridden_drive(
         speed: super::mob::kinds::ridden_speed(mob),
         jumping: input.jump,
     })
+}
+
+/// `PlayerRideableJumping.getPlayerJumpPendingScale`: the vanilla jump charge curve (below
+/// 90 it scales linearly from 0.4, at 90 and above it is full).
+#[allow(clippy::cast_precision_loss, reason = "the charge is 0 to 100")]
+pub fn jump_pending_scale(power: i32) -> f32 {
+    if power >= 90 {
+        1.0
+    } else {
+        0.4 + 0.4 * power.max(0) as f32 / 90.0
+    }
+}
+
+/// `ServerGamePacketListenerImpl.handlePlayerCommand`'s riding-jump actions for `player`:
+/// `START_RIDING_JUMP` stores the charge (0 to 100) and, on a jumpable controlled mob, runs
+/// the kind's `onPlayerJump` and `handleStartJump`; `STOP_RIDING_JUMP` clears it and runs
+/// `handleStopJump`. Whether a jump hook ran.
+#[allow(clippy::cast_precision_loss, reason = "the charge is 0 to 100")]
+pub fn on_jump_command(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    start: bool,
+    power: i32,
+) -> bool {
+    // `getControlledVehicle`: the player directly controls what it rides.
+    let controlled = players
+        .vehicle(player)
+        .filter(|vehicle| controlling_player(world.as_dyn(), &*players, *vehicle) == Some(player));
+    if !start {
+        players.set_jump_power(player, 0.0);
+        let Some(vehicle) = controlled else {
+            return false;
+        };
+        if !is_mob(world, vehicle) {
+            return false;
+        }
+        let mut cx = MobCtx {
+            world,
+            players,
+            id: vehicle,
+        };
+        kinds::handle_stop_jump(&mut cx);
+        return true;
+    }
+    let power = power.clamp(0, 100);
+    players.set_jump_power(player, power as f32);
+    let Some(vehicle) = controlled else {
+        return false;
+    };
+    let can = matches!(
+        world.context_ref().entities.get(vehicle).map(|e| &e.kind),
+        Some(EntityKind::Mob(mob)) if kinds::can_jump(mob)
+    );
+    if power <= 0 || !can {
+        return false;
+    }
+    let mut cx = MobCtx {
+        world,
+        players,
+        id: vehicle,
+    };
+    kinds::on_player_jump(&mut cx, power);
+    kinds::handle_start_jump(&mut cx, jump_pending_scale(power));
+    true
+}
+
+/// Whether the stored `id` is a mob.
+fn is_mob(world: &dyn BlockWorld, id: i32) -> bool {
+    matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Mob(_))
+    )
 }
 
 #[cfg(test)]

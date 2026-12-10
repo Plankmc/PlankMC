@@ -500,6 +500,8 @@ pub struct MemoryPlayer {
     pub vehicle: Option<i32>,
     /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
     pub ride_input: crate::entity::riding::RideInput,
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
+    pub jump_power: f32,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -533,6 +535,7 @@ impl MemoryPlayers {
                 fall_flying: false,
                 vehicle: None,
                 ride_input: crate::entity::riding::RideInput::default(),
+                jump_power: 0.0,
             },
         );
     }
@@ -740,6 +743,18 @@ impl PlayerPort for MemoryPlayers {
     fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
         if let Some(target) = self.players.get_mut(&player) {
             target.ride_input = input;
+        }
+    }
+
+    fn jump_power(&self, player: i32) -> f32 {
+        self.players
+            .get(&player)
+            .map_or(0.0, |player| player.jump_power)
+    }
+
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.jump_power = power;
         }
     }
 }

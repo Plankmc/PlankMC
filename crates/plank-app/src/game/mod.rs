@@ -697,6 +697,21 @@ impl ServerState {
             ),
             // ADR 0022: plugin messages, routed by channel (`channels`).
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
+            // M11d SK-R: the jump bar's start and stop commands.
+            S::PlayerCommand(command)
+                if matches!(
+                    command.action.0,
+                    play::player_command_action::START_RIDING_JUMP
+                        | play::player_command_action::STOP_RIDING_JUMP
+                ) =>
+            {
+                riding::on_jump_command(
+                    self,
+                    connection,
+                    command.action.0 == play::player_command_action::START_RIDING_JUMP,
+                    command.data.0,
+                );
+            }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::{
-    carries, controlling_passenger, dismount, dismount_player, mount, mount_player,
-    on_removing_with_players, passengers, tick_passengers, vehicle,
+    carries, controlling_passenger, dismount, dismount_player, force_dismount_player, mount,
+    mount_player, on_removing_with_players, passengers, tick_passengers, vehicle,
 };
 use crate::entity::index::Visibility;
 use crate::entity::mob::spawn::{self, SpawnGroupData, ZombieGroup};
@@ -516,6 +516,14 @@ impl PlayerPort for RidingPlayers {
             }
         }
     }
+
+    fn ride_input(&self, player: i32) -> crate::entity::riding::RideInput {
+        self.inner.ride_input(player)
+    }
+
+    fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
+        self.inner.set_ride_input(player, input);
+    }
 }
 
 const PLAYER: i32 = 100;
@@ -738,6 +746,133 @@ fn removing_a_vehicle_clears_its_player_and_mob_riders() {
     assert_eq!(players.vehicle(PLAYER), None);
     assert_eq!(vehicle(entity(&world, husk)), None);
     assert!(passengers(entity(&world, camel)).is_empty());
+}
+
+/// Cancels one of the four mount events.
+#[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "one flag per event")]
+struct CancelRiding {
+    enter: bool,
+    mount: bool,
+    exit: bool,
+    dismount: bool,
+}
+
+impl GameHooks for CancelRiding {
+    fn active(&self) -> bool {
+        true
+    }
+
+    fn vehicle_enter(&self, _scope: Scope, _event: &crate::hooks::VehicleEnter) -> Decision {
+        if self.enter {
+            Decision::Cancel
+        } else {
+            Decision::Allow
+        }
+    }
+
+    fn entity_mount(&self, _scope: Scope, _event: &crate::hooks::EntityMount) -> Decision {
+        if self.mount {
+            Decision::Cancel
+        } else {
+            Decision::Allow
+        }
+    }
+
+    fn vehicle_exit(&self, _scope: Scope, event: &crate::hooks::VehicleExit) -> Decision {
+        if self.exit && event.cancellable {
+            Decision::Cancel
+        } else {
+            Decision::Allow
+        }
+    }
+
+    fn entity_dismount(&self, _scope: Scope, event: &crate::hooks::EntityDismount) -> Decision {
+        if self.dismount && event.cancellable {
+            Decision::Cancel
+        } else {
+            Decision::Allow
+        }
+    }
+}
+
+#[test]
+fn m11d_seam_riding_mount_events_cancel_the_mount() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    world.context().hooks = std::sync::Arc::new(CancelRiding {
+        enter: true,
+        ..CancelRiding::default()
+    });
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    world.context().hooks = std::sync::Arc::new(CancelRiding {
+        mount: true,
+        ..CancelRiding::default()
+    });
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+}
+
+#[test]
+fn m11d_seam_riding_dismount_events_cancel_and_a_force_ignores_them() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    for cancel in [
+        CancelRiding {
+            exit: true,
+            ..CancelRiding::default()
+        },
+        CancelRiding {
+            dismount: true,
+            ..CancelRiding::default()
+        },
+    ] {
+        world.context().hooks = std::sync::Arc::new(cancel);
+        assert!(!dismount_player(&mut world, &mut players, PLAYER));
+        assert_eq!(players.vehicle(PLAYER), Some(chicken));
+        assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+    }
+    // A teleport forces it: the events fire but cannot cancel.
+    world.context().hooks = std::sync::Arc::new(CancelRiding {
+        exit: true,
+        dismount: true,
+        ..CancelRiding::default()
+    });
+    assert!(force_dismount_player(&mut world, &mut players, PLAYER));
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+}
+
+#[test]
+fn m11d_seam_riding_a_sneaking_player_dismounts() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    players.set_ride_input(
+        PLAYER,
+        crate::entity::riding::RideInput {
+            sneak: true,
+            ..Default::default()
+        },
+    );
+    tick_passengers(&mut world, &mut players, chicken, true);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+}
+
+#[test]
+fn m11d_seam_riding_a_dismount_places_the_player_by_the_animal_offsets() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    // Yaw 0 faces south: the first offset is the right side, west, one block.
+    let facts = players.inner.get(PLAYER).unwrap().facts;
+    assert_eq!(facts.feet, Vec3::new(7.5, 64.0, 8.5));
 }
 
 #[test]

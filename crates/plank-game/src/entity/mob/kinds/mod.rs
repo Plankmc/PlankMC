@@ -1019,6 +1019,35 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     }
 }
 
+/// `PlayerRideableJumping.canJump()`.
+pub fn can_jump(mob: &Mob) -> bool {
+    match Which::of(&mob.species) {
+        Which::D1(kind) => kind.hooks().can_jump(mob),
+        _ => false,
+    }
+}
+
+/// `PlayerRideableJumping.onPlayerJump(jumpAmount)`.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().on_player_jump(cx, power);
+    }
+}
+
+/// `PlayerRideableJumping.handleStartJump(jumpScale)`.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().handle_start_jump(cx, scale);
+    }
+}
+
+/// `PlayerRideableJumping.handleStopJump()`.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().handle_stop_jump(cx);
+    }
+}
+
 // =============================================================================================
 // M11c1 SK: the new hook points (one dispatch each)
 // =============================================================================================

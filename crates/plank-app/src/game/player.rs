@@ -98,6 +98,9 @@ pub(crate) struct Player {
     /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
     /// ridden mob reads). Not saved.
     ride_input: plank_game::entity::riding::RideInput,
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
+    /// Not saved.
+    jump_power: f32,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -211,6 +214,7 @@ impl Player {
             portal: None,
             vehicle: None,
             ride_input: plank_game::entity::riding::RideInput::default(),
+            jump_power: 0.0,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -300,6 +304,16 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
+    }
+
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
+    pub(crate) fn jump_power(&self) -> f32 {
+        self.jump_power
+    }
+
+    /// Stores the jump charge (0 clears it).
+    pub(crate) fn set_jump_power(&mut self, power: f32) {
+        self.jump_power = power;
     }
 
     /// The level the player is in.

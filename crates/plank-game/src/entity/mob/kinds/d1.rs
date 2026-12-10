@@ -245,4 +245,25 @@ pub(crate) trait Hooks {
         let _ = mob;
         false
     }
+
+    /// `PlayerRideableJumping.canJump()`. Neutral: false.
+    fn can_jump(&self, mob: &Mob) -> bool {
+        let _ = mob;
+        false
+    }
+
+    /// `PlayerRideableJumping.onPlayerJump(jumpAmount)`.
+    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
+        let _ = (cx, power);
+    }
+
+    /// `PlayerRideableJumping.handleStartJump(jumpScale)`.
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
+        let _ = (cx, scale);
+    }
+
+    /// `PlayerRideableJumping.handleStopJump()`.
+    fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
+        let _ = cx;
+    }
 }

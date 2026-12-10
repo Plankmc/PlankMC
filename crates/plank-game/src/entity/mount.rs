@@ -39,10 +39,11 @@
 //!   control), and the vehicle's own move, jump and look goals are disabled
 //!   (`updateControlFlags`). Players never control a vehicle here (M11d).
 
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
-use super::players::PlayerPort;
+use super::players::{PlayerChange, PlayerLiving, PlayerPort};
 use super::{Entity, EntityKind};
+use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
 
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
@@ -67,6 +68,10 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
     if !can_add_passenger(ridden) {
+        return false;
+    }
+    // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
+    if !mount_allowed(world.as_dyn(), passenger, vehicle) {
         return false;
     }
     if rider.base.vehicle.is_some() {
@@ -143,6 +148,10 @@ pub fn mount_player(
     if !can_add_passenger(ridden) {
         return false;
     }
+    // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
+    if !mount_allowed(world.as_dyn(), player, vehicle) {
+        return false;
+    }
     let first_is_player = ridden
         .base
         .passenger_ids
@@ -180,20 +189,219 @@ pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
     dismount_with(world, passenger, false)
 }
 
-/// Stops the player `player` riding (M11d SK-R): clears both sides, the vehicle's passenger
-/// list (when the vehicle is still in the level) and the player's [`PlayerPort`] link. The
-/// player is not moved; the dismount position search is a later slice. A link to a vehicle
-/// that is already gone still counts and is cleared, so a stale one is cleaned safely. A
-/// port that cannot clear the link keeps both sides and the result is `false`.
+/// Stops the player `player` riding (M11d SK-R): fires Paper's exit events, clears both
+/// sides, the vehicle's passenger list (when the vehicle is still in the level) and the
+/// player's [`PlayerPort`] link, then places the player at the vehicle's dismount location.
+/// A link to a vehicle that is already gone still counts and is cleared, so a stale one is
+/// cleaned safely. A port that cannot clear the link keeps both sides and the result is
+/// `false`; a cancelled event changes nothing.
 pub fn dismount_player(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     player: i32,
 ) -> bool {
+    dismount_player_with(world, players, player, true)
+}
+
+/// [`dismount_player`] with Paper's forced dismount (a teleport): the exit events still fire
+/// but their cancellation is ignored.
+pub fn force_dismount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+) -> bool {
+    dismount_player_with(world, players, player, false)
+}
+
+fn dismount_player_with(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    cancellable: bool,
+) -> bool {
     let Some(vehicle) = players.vehicle(player) else {
         return false;
     };
-    unlink_player(world, players, vehicle, player)
+    if !dismount_allowed(world.as_dyn(), player, vehicle, cancellable) {
+        return false;
+    }
+    if !unlink_player(world, players, vehicle, player) {
+        return false;
+    }
+    place_after_dismount(world, players, player, vehicle);
+    true
+}
+
+/// Paper's `VehicleExitEvent` then `EntityDismountEvent`: whether the dismount may run. A
+/// cancel counts only when `cancellable` (a teleport forces the dismount).
+fn dismount_allowed(
+    world: &dyn BlockWorld,
+    passenger: i32,
+    vehicle: i32,
+    cancellable: bool,
+) -> bool {
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    let hooks = &context.hooks;
+    let exit = hooks.ask(|hooks| {
+        hooks.vehicle_exit(
+            scope,
+            &VehicleExit {
+                vehicle,
+                passenger,
+                cancellable,
+            },
+        )
+    });
+    if cancellable && exit.is_cancelled() {
+        return false;
+    }
+    let dismount = hooks.ask(|hooks| {
+        hooks.entity_dismount(
+            scope,
+            &EntityDismount {
+                passenger,
+                vehicle,
+                cancellable,
+            },
+        )
+    });
+    !(cancellable && dismount.is_cancelled())
+}
+
+/// Paper's `VehicleEnterEvent` then `EntityMountEvent`: whether the mount may run.
+fn mount_allowed(world: &dyn BlockWorld, rider: i32, vehicle: i32) -> bool {
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    let hooks = &context.hooks;
+    let enter = hooks.ask(|hooks| {
+        hooks.vehicle_enter(
+            scope,
+            &VehicleEnter {
+                vehicle,
+                passenger: rider,
+            },
+        )
+    });
+    if enter.is_cancelled() {
+        return false;
+    }
+    !hooks
+        .ask(|hooks| hooks.entity_mount(scope, &EntityMount { rider, vehicle }))
+        .is_cancelled()
+}
+
+/// `LivingEntity.dismountVehicle`'s placement: the vehicle's dismount location, moved to
+/// through the port.
+fn place_after_dismount(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) {
+    let Some(living) = players.living(player) else {
+        return;
+    };
+    let target = dismount_location(world.as_dyn(), vehicle, &living);
+    players.apply(
+        world,
+        player,
+        PlayerChange::Teleport {
+            pos: target,
+            keep_rotation: true,
+        },
+    );
+}
+
+/// `getDismountLocationForPassenger` of the stored `vehicle` for the player `passenger`: an
+/// ageable animal's safe offsets in vanilla's order (its facing, the poses standing then
+/// crouching then swimming), else the base rule (the vehicle's position at the top of its
+/// box). A removed vehicle keeps the player where it is.
+fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiving) -> Vec3 {
+    let Some(entity) = world.context_ref().entities.get(vehicle) else {
+        return passenger.feet;
+    };
+    let pos = entity.base.pos;
+    let top = entity.base.bounding_box()[4];
+    if !entity.base.is_alive() {
+        return Vec3::new(
+            passenger.feet.x,
+            passenger.feet.y.max(pos.y),
+            passenger.feet.z,
+        );
+    }
+    let animal = matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.ageable.is_some());
+    if animal && let Some(found) = animal_dismount(world, entity, pos) {
+        return found;
+    }
+    Vec3::new(pos.x, top, pos.z)
+}
+
+/// `Animal.getDismountLocationForPassenger`: the vehicle's facing offsets, for each of the
+/// player's poses, the first safe spot. The block floor and the free box are checked as
+/// `DismountHelper` does.
+fn animal_dismount(world: &dyn BlockWorld, vehicle: &Entity, pos: Vec3) -> Option<Vec3> {
+    let forward = facing_step(vehicle.base.yaw);
+    let base = block_of(pos);
+    for (width, height) in [(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)] {
+        for [x, z] in offsets_for_direction(forward) {
+            let target = BlockPos::new(base.x + x, base.y, base.z + z);
+            let here = world.state(target);
+            let below = world.state(BlockPos::new(target.x, target.y - 1, target.z));
+            let Some(floor) = crate::living::respawn::floor_height(here, below) else {
+                continue;
+            };
+            let location = Vec3::new(
+                f64::from(target.x) + 0.5,
+                f64::from(target.y) + floor,
+                f64::from(target.z) + 0.5,
+            );
+            if crate::living::respawn::can_dismount_to(world, location, width, height) {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
+/// `BlockPos.containing`.
+fn block_of(pos: Vec3) -> BlockPos {
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// `Direction.fromYRot`'s horizontal step: south at yaw 0, then west, north, east.
+fn facing_step(yaw: f32) -> [i32; 2] {
+    #[allow(clippy::cast_possible_truncation, reason = "a quarter turn index")]
+    let quarter = ((yaw / 90.0 + 0.5).floor() as i32) & 3;
+    match quarter {
+        0 => [0, 1],
+        1 => [-1, 0],
+        2 => [0, -1],
+        _ => [1, 0],
+    }
+}
+
+/// `DismountHelper.offsetsForDirection`: right, left, back-right, back-left, forward-right,
+/// forward-left, back, forward.
+fn offsets_for_direction([fx, fz]: [i32; 2]) -> [[i32; 2]; 8] {
+    let right = [-fz, fx];
+    let left = [fz, -fx];
+    let back = [-fx, -fz];
+    [
+        right,
+        left,
+        [back[0] + right[0], back[1] + right[1]],
+        [back[0] + left[0], back[1] + left[1]],
+        [fx + right[0], fz + right[1]],
+        [fx + left[0], fz + left[1]],
+        back,
+        [fx, fz],
+    ]
 }
 
 /// Removes `player` from `vehicle`'s passenger list only.
@@ -228,20 +436,31 @@ fn unlink_player(
 /// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
 /// is already set in vanilla).
 fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bool) -> bool {
+    let (vehicle, rider_removed, rider_pos, living, ridden) = {
+        let store = &world.context_ref().entities;
+        let Some(rider) = store.get(passenger) else {
+            return false;
+        };
+        let Some(vehicle) = rider.base.vehicle else {
+            return false;
+        };
+        let ridden = store.get(vehicle).map(|v| {
+            let aabb = v.base.bounding_box();
+            (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
+        });
+        (
+            vehicle,
+            !rider.base.is_alive(),
+            rider.base.pos,
+            matches!(rider.kind, EntityKind::Mob(_)),
+            ridden,
+        )
+    };
+    // Paper's exit events: a cancel keeps the passenger riding.
+    if !dismount_allowed(world.as_dyn(), passenger, vehicle, !vehicle_removed) {
+        return false;
+    }
     let store = &mut world.context().entities;
-    let Some(rider) = store.get(passenger) else {
-        return false;
-    };
-    let Some(vehicle) = rider.base.vehicle else {
-        return false;
-    };
-    let rider_removed = !rider.base.is_alive();
-    let rider_pos = rider.base.pos;
-    let living = matches!(rider.kind, EntityKind::Mob(_));
-    let ridden = store.get(vehicle).map(|v| {
-        let aabb = v.base.bounding_box();
-        (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
-    });
     if let Some(ridden) = store.get_mut(vehicle) {
         ridden.base.passenger_ids.retain(|id| *id != passenger);
     }
@@ -315,6 +534,9 @@ fn tick_passenger(
     if players.living(rider).is_some() {
         if players.vehicle(rider) != Some(vehicle) {
             drop_passenger(world, vehicle, rider);
+        } else if players.ride_input(rider).sneak {
+            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
+            dismount_player(world, players, rider);
         }
         return;
     }

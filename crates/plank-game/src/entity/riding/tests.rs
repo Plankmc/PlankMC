@@ -244,6 +244,49 @@ fn m11d_seam_riding_ridden_travel_follows_the_rider_input() {
 }
 
 #[test]
+fn m11d_seam_riding_jump_power_is_stored_and_the_curve_is_vanilla() {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    let players = world.memory_players_mut();
+    assert_eq!(players.jump_power(PLAYER), 0.0);
+    players.set_jump_power(PLAYER, 42.0);
+    assert_eq!(players.jump_power(PLAYER), 42.0);
+    // An unknown player is ignored.
+    players.set_jump_power(999, 10.0);
+    assert_eq!(players.jump_power(999), 0.0);
+    // `getPlayerJumpPendingScale`: 0.4 at 0, linear to 0.8 just below 90, full at 90.
+    assert_eq!(super::jump_pending_scale(0), 0.4);
+    assert_eq!(super::jump_pending_scale(45), 0.6);
+    assert_eq!(super::jump_pending_scale(90), 1.0);
+    assert_eq!(super::jump_pending_scale(100), 1.0);
+}
+
+#[test]
+fn m11d_seam_riding_jump_command_stores_the_charge_and_clears_it() {
+    let (mut world, _pig) = ridden_world("minecraft:pig");
+    let mut players = world.memory_players().clone();
+    // The neutral kind cannot jump: the charge is stored, no jump hook runs.
+    assert!(!super::on_jump_command(
+        &mut world,
+        &mut players,
+        PLAYER,
+        true,
+        150
+    ));
+    assert_eq!(players.jump_power(PLAYER), 100.0, "clamped to 100");
+    // The stop hook runs on a mob vehicle even when the kind cannot jump (vanilla calls
+    // `handleStopJump` for any `PlayerRideableJumping`).
+    assert!(super::on_jump_command(
+        &mut world,
+        &mut players,
+        PLAYER,
+        false,
+        0
+    ));
+    assert_eq!(players.jump_power(PLAYER), 0.0);
+}
+
+#[test]
 fn m11d_seam_riding_a_port_without_input_storage_rides_nothing() {
     /// The vehicle link only: the input methods stay at their defaults.
     struct LinkOnly {

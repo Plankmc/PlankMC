@@ -627,9 +627,25 @@ fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> O
     Some(feet)
 }
 
+/// `DismountHelper.canDismountTo` for a passenger box `width` × `height` at `feet`: no block
+/// collision there. M11d SK-R reuses it for the mount seam's dismount search.
+pub(crate) fn can_dismount_to(world: &dyn BlockWorld, feet: Vec3, width: f64, height: f64) -> bool {
+    let half = width / 2.0;
+    let box_ = [
+        feet.x - half,
+        feet.y,
+        feet.z - half,
+        feet.x + half,
+        feet.y + height,
+        feet.z + half,
+    ];
+    no_collision(world, &box_, &CollisionContext::empty())
+}
+
 /// `getBlockFloorHeight` over the non-climbable collision shapes of the block and the one
-/// below; `None` when it is not a valid floor (`isBlockFloorValid`).
-fn floor_height(here: u16, below: u16) -> Option<f64> {
+/// below; `None` when it is not a valid floor (`isBlockFloorValid`). `pub(crate)`: M11d
+/// SK-R's dismount search reuses it.
+pub(crate) fn floor_height(here: u16, below: u16) -> Option<f64> {
     let top = |state: u16| {
         non_climbable_shape(state)
             .iter()

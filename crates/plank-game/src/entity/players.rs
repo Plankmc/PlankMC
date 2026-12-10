@@ -213,6 +213,16 @@ pub trait PlayerPort {
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
     }
+    /// The jump charge (0 to 100) the last riding-jump command gave for `player` (M11d
+    /// SK-R's jump bar). 0 by default.
+    fn jump_power(&self, player: i32) -> f32 {
+        let _ = player;
+        0.0
+    }
+    /// Stores the jump charge for `player` (0 clears it). Does nothing by default.
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        let _ = (player, power);
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.
