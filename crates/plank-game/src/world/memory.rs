@@ -504,6 +504,10 @@ pub struct MemoryPlayer {
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
     pub shoulders: crate::entity::mob::shoulder::ShoulderData,
+    /// The bed it sleeps in (M11d CT), `None` when awake.
+    pub sleeping: Option<crate::entity::players::SleepInfo>,
+    /// The sleep it woke from since the last read (M11d CT: the wake-up notification).
+    pub woke_up: Option<crate::entity::players::SleepInfo>,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -539,8 +543,27 @@ impl MemoryPlayers {
                 ride_input: crate::entity::riding::RideInput::default(),
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
+                sleeping: None,
+                woke_up: None,
             },
         );
+    }
+
+    /// Puts player `id` to sleep in `sleep` (or wakes it with `None`): the tests' bed
+    /// state of the cat's relax-on-owner goal.
+    pub fn set_sleeping(&mut self, id: i32, sleep: Option<crate::entity::players::SleepInfo>) {
+        if let Some(player) = self.players.get_mut(&id) {
+            player.sleeping = sleep;
+        }
+    }
+
+    /// Wakes player `id` up: its sleep moves to the wake-up notification.
+    pub fn wake_up(&mut self, id: i32) {
+        if let Some(player) = self.players.get_mut(&id)
+            && let Some(sleep) = player.sleeping.take()
+        {
+            player.woke_up = Some(sleep);
+        }
     }
 
     /// The player with entity id `id`.
@@ -616,6 +639,14 @@ impl PlayerPort for MemoryPlayers {
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
         })
+    }
+
+    fn sleeping(&self, player: i32) -> Option<crate::entity::players::SleepInfo> {
+        self.players.get(&player).and_then(|p| p.sleeping)
+    }
+
+    fn take_wake_up(&mut self, player: i32) -> Option<crate::entity::players::SleepInfo> {
+        self.players.get_mut(&player).and_then(|p| p.woke_up.take())
     }
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {

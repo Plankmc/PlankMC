@@ -43,6 +43,7 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     let idle = mob.mob.body.no_action_time;
     let species = mob.species.clone();
     let named = entity.base.custom_name.is_some();
+    let tick_count = entity.base.tick_count;
 
     let nearest = world
         .players()
@@ -64,7 +65,7 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     // M11c1 IP: `PatrollingMonster.removeWhenFarAway(distSqr)` reads the distance.
     let dist_sqr =
         components.0 * components.0 + components.1 * components.1 + components.2 * components.2;
-    let can_remove_far = remove_when_far_away(&species, named)
+    let can_remove_far = remove_when_far_away(&species, named, tick_count)
         && !super::kinds::illager::patrolling_stays(&species, dist_sqr);
 
     if !persistent && can_remove_far && !within_range(ranges.shape, components, ranges.hard[index])
@@ -105,12 +106,13 @@ fn requires_custom_persistence(species: &Species) -> bool {
 }
 
 /// `removeWhenFarAway`: never for an animal, except a chicken jockey (M11b). A fish stays when
-/// it came from a bucket or carries a custom name (`named`).
-pub(super) fn remove_when_far_away(species: &Species, named: bool) -> bool {
+/// it came from a bucket or carries a custom name (`named`); a kind's own rule (the cat and
+/// ocelot's 2400-tick grace, `tick_count`) wins next.
+pub(super) fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> bool {
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
         return remove;
     }
-    if let Some(remove) = super::kinds::remove_when_far_away(species, named) {
+    if let Some(remove) = super::kinds::remove_when_far_away(species, named, tick_count) {
         return remove;
     }
     match species {

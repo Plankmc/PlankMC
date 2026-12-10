@@ -161,6 +161,17 @@ impl super::d1::Hooks for Hooks {
         interact(cx, player, hand)
     }
 
+    fn remove_when_far_away(
+        &self,
+        species: &Species,
+        named: bool,
+        tick_count: i32,
+    ) -> Option<bool> {
+        let _ = named;
+        // `Ocelot.removeWhenFarAway`: an untrusted ocelot older than 2400 ticks despawns.
+        data(species).map(|data| !data.trusting && tick_count > 2400)
+    }
+
     fn sounds(&self, mob: &Mob, type_id: i32) -> MobSoundSet {
         sounds(mob, type_id)
     }

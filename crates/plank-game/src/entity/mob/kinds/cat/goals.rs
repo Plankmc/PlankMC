@@ -6,18 +6,23 @@
 use plank_types::{BlockPos, Vec3};
 
 use super::*;
-use crate::entity::ai::goal::feline::{FelineGoal, MoveToBlock, OcelotAttack, SitWhenOrdered};
-use crate::entity::ai::test_support::Harness;
 use crate::entity::EntityKind;
+use crate::entity::ai::AiCx;
+use crate::entity::ai::goal::feline::{FelineGoal, MoveToBlock, OcelotAttack, RelaxOnOwner};
+use crate::entity::ai::goal::tame::SitWhenOrderedToGoal;
+use crate::entity::ai::test_support::Harness;
+use crate::entity::players::SleepInfo;
+use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::world::BlockWorld;
+use crate::world::PlayerFacts;
+use crate::world::memory::MemoryPlayers;
 
 fn cat_harness() -> Harness {
     Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5))
 }
 
 fn cat_mob(h: &mut Harness) -> &mut CatData {
-    let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(h.id).unwrap().kind
-    else {
+    let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(h.id).unwrap().kind else {
         unreachable!()
     };
     match &mut mob.species {
@@ -55,6 +60,7 @@ fn m11d_ct_cat_goal_wiring_order() {
             (1, "FloatGoal"),
             (1, "PanicGoal"),
             (2, "SitWhenOrderedToGoal"),
+            (3, "CatRelaxOnOwnerGoal"),
             (4, "CatTemptGoal"),
             (5, "CatLieOnBlockGoal"),
             (6, "FollowOwnerGoal"),
@@ -76,7 +82,7 @@ fn m11d_ct_sit_when_ordered_sits_and_stands() {
     ground(&mut h);
     cat_mob(&mut h).tame.tame = true;
     cat_mob(&mut h).tame.sitting = true;
-    let mut goal = SitWhenOrdered;
+    let mut goal = SitWhenOrderedToGoal::new();
     assert!(h.run(|cx| goal.can_use(cx)));
     h.run(|cx| goal.start(cx));
     assert!(cat_mob(&mut h).in_sitting_pose);
@@ -117,25 +123,108 @@ fn m11d_ct_cat_goal_enum_reports_its_names() {
     assert_eq!(
         names,
         [
-            "SitWhenOrderedToGoal",
-            "FollowOwnerGoal",
             "CatLieOnBlockGoal",
             "CatSitOnBlockGoal",
             "CatTemptGoal",
             "CatAvoidEntityGoal",
             "OcelotAttackGoal",
+            "CatRelaxOnOwnerGoal",
         ]
     );
+}
+
+/// Runs `f` with the mob's context and `players` as its player port.
+fn run_with_players<R>(
+    h: &mut Harness,
+    players: &mut MemoryPlayers,
+    f: impl FnOnce(&mut AiCx<'_, '_>) -> R,
+) -> R {
+    let mut mob = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players,
+        id: h.id,
+    };
+    let mut cx = AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    f(&mut cx)
+}
+
+#[test]
+fn m11d_ct_relax_on_owner_lies_and_gives_the_morning_gift() {
+    let mut h = cat_harness();
+    cat_mob(&mut h).tame.tame = true;
+    cat_mob(&mut h).tame.owner = Some(900);
+    let bed = plank_data::blocks::default_state("minecraft:red_bed").unwrap();
+    let bed = crate::blocks::families::state::with(bed, "part", "foot");
+    h.world.put(BlockPos::new(2, 64, 0), bed);
+    let owner = PlayerFacts::standing(900, Vec3::new(2.5, 64.0, 0.5));
+    h.world.set_players(vec![owner]);
+    let mut players = MemoryPlayers::new();
+    players.add(owner);
+    players.set_sleeping(
+        900,
+        Some(SleepInfo {
+            pos: BlockPos::new(2, 64, 0),
+            timer: 120,
+        }),
+    );
+    let mut goal = RelaxOnOwner::default();
+    assert!(run_with_players(&mut h, &mut players, |cx| goal.can_use(cx)));
+    assert!(goal.goal_pos.is_some());
+    // An awake player is no target.
+    players.wake_up(900);
+    let mut awake = RelaxOnOwner::default();
+    assert!(!run_with_players(&mut h, &mut players, |cx| awake.can_use(cx)));
+    players.set_sleeping(
+        900,
+        Some(SleepInfo {
+            pos: BlockPos::new(2, 64, 0),
+            timer: 120,
+        }),
+    );
+    // The cat next to the owner relaxes, then lies.
+    h.world.context().entities.get_mut(h.id).unwrap().base.pos = Vec3::new(1.5, 64.0, 0.5);
+    for _ in 0..10 {
+        run_with_players(&mut h, &mut players, |cx| goal.tick(cx));
+    }
+    assert!(cat_mob(&mut h).lying);
+    assert!(!cat_mob(&mut h).relax_state_one);
+    // Waking: the notification keeps the timer, the chance rolls and the gift drops.
+    players.wake_up(900);
+    let seed = (0..1_000_000)
+        .find(|seed| LegacyRandom::new(*seed).next_float() < 0.7)
+        .unwrap();
+    h.world.context().random = LegacyRandom::new(seed);
+    run_with_players(&mut h, &mut players, |cx| goal.stop(cx));
+    assert!(!cat_mob(&mut h).lying);
+    let items = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, EntityKind::Item(_)))
+        .count();
+    assert!(items >= 1, "the morning gift dropped an item");
 }
 
 #[test]
 fn m11d_ct_ocelot_attack_bites_in_reach() {
     let mut h = Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
-    let prey = h.world.add_mob("minecraft:chicken", Vec3::new(1.5, 64.0, 0.5));
+    let prey = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(1.5, 64.0, 0.5));
     let mut goal = OcelotAttack::default();
     h.run(|cx| {
-        cx.mob
-            .set_target(Some(crate::entity::EntityRef::Stored(prey)), crate::hooks::TargetReason::ClosestEntity);
+        cx.mob.set_target(
+            Some(crate::entity::EntityRef::Stored(prey)),
+            crate::hooks::TargetReason::ClosestEntity,
+        );
     });
     assert!(h.run(|cx| goal.can_use(cx)));
     h.run(|cx| goal.tick(cx));

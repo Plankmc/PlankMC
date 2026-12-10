@@ -200,6 +200,20 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn sleeping(&self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(Player::sleeping)
+    }
+
+    fn take_wake_up(&mut self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
+        self.players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(Player::take_wake_up)
+    }
+
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
         let p = self
             .players

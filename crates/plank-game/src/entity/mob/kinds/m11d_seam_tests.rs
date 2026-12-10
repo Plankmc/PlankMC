@@ -266,7 +266,7 @@ fn m11d_seam_mob_neutral_hooks_do_nothing() {
         assert!(!kinds::overrides_travel(mob), "{name}");
         assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
         assert_eq!(
-            kinds::remove_when_far_away(&mob.species, false),
+            kinds::remove_when_far_away(&mob.species, false, 0),
             None,
             "{name}"
         );

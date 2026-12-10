@@ -105,6 +105,11 @@ pub(crate) struct Player {
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
     /// Not saved.
     jump_power: f32,
+    /// The bed the player sleeps in (M11d CT), `None` when awake. No bed code starts a sleep
+    /// yet; the port exposes it for the cat's goals.
+    sleeping: Option<plank_game::entity::players::SleepInfo>,
+    /// The sleep the player woke from since the cat last read it (M11d CT).
+    woke_up: Option<plank_game::entity::players::SleepInfo>,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -225,6 +230,8 @@ impl Player {
                 .and_then(|raw| raw.compound("RootVehicle"))
                 .cloned(),
             jump_power: 0.0,
+            sleeping: None,
+            woke_up: None,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -334,6 +341,38 @@ impl Player {
     /// Stores the jump charge (0 clears it).
     pub(crate) fn set_jump_power(&mut self, power: f32) {
         self.jump_power = power;
+    }
+
+    /// The bed the player sleeps in (M11d CT), `None` when awake.
+    pub(crate) fn sleeping(&self) -> Option<plank_game::entity::players::SleepInfo> {
+        self.sleeping
+    }
+
+    /// Puts the player to sleep in `sleep`, or wakes it with `None` (M11d CT: no bed code
+    /// calls it yet).
+    #[allow(
+        dead_code,
+        reason = "the bed sleeping code that calls it lands after M11d"
+    )]
+    pub(crate) fn set_sleeping(&mut self, sleep: Option<plank_game::entity::players::SleepInfo>) {
+        self.sleeping = sleep;
+    }
+
+    /// Wakes the player up: its sleep becomes the wake-up notification the cat reads
+    /// (M11d CT).
+    #[allow(
+        dead_code,
+        reason = "the bed sleeping code that calls it lands after M11d"
+    )]
+    pub(crate) fn wake_up(&mut self) {
+        if let Some(sleep) = self.sleeping.take() {
+            self.woke_up = Some(sleep);
+        }
+    }
+
+    /// Takes the wake-up notification (M11d CT).
+    pub(crate) fn take_wake_up(&mut self) -> Option<plank_game::entity::players::SleepInfo> {
+        self.woke_up.take()
     }
 
     /// The level the player is in.

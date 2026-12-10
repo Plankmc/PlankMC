@@ -542,7 +542,7 @@ fn m11c1_hg_hoglin_food_love_babies_and_drops() {
     let mob = mob_in(&mut world, id);
     assert_eq!(super::xp_reward(mob), Some(5));
     assert_eq!(
-        crate::entity::mob::kinds::remove_when_far_away(&mob.species, true),
+        crate::entity::mob::kinds::remove_when_far_away(&mob.species, true, 0),
         Some(true)
     );
     assert_eq!(

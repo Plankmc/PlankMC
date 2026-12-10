@@ -654,7 +654,7 @@ fn shulker_goals_and_targets() {
         180.0
     );
     assert_eq!(
-        crate::entity::mob::kinds::remove_when_far_away(&mob(&mut world, id).species, false),
+        crate::entity::mob::kinds::remove_when_far_away(&mob(&mut world, id).species, false, 0),
         Some(false)
     );
     assert_eq!(
