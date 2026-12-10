@@ -26,11 +26,15 @@
 //! M11a (design §2) adds [`mob`] (the mob record, [`EntityKind::Mob`]) and [`ai`] (goals,
 //! brains, navigation and pathfinding).
 //!
+//! M11c2 (BB) adds [`boss_bar`]: the boss bar state and the packet operations it queues for
+//! the application.
+//!
 //! The entity phase of a tick ([`tick_entities`], D8 step 6b) runs after the block events and
 //! before the block entities, like vanilla.
 
 pub mod activation;
 pub mod ai;
+pub mod boss_bar;
 pub mod cloud;
 pub mod data;
 pub mod events;

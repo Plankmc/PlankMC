@@ -3,7 +3,7 @@
 //!
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
 //! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
-//! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`],
+//! interaction in [`block`], the boss bar in [`boss`], inventories and menus in [`inventory`], recipes in [`recipe`],
 //! light updates in [`light`], debug subscriptions in [`debug`], server-sent particles in
 //! [`particles`], living players (health, damage, effects, respawn) in [`living`], combat input
 //! in [`combat`] and explosions in [`explosion`]; all of them are re-exported here.
@@ -22,6 +22,7 @@ use crate::types::{
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 pub mod block;
+pub mod boss;
 pub mod chat;
 pub mod combat;
 pub mod command;
@@ -42,6 +43,7 @@ pub use block::{
     SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, UseItem, UseItemOn,
 };
 
+pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
 pub use chat::{
     ArgumentSignature, ArgumentSignatures, Chat, ChatAck, ChatCommandSigned, ChatSessionUpdate,
     ChatTypeBound, DisguisedChat, FilterMask, LastSeenUpdate, MessageSignature, PackedSignature,

@@ -12,6 +12,9 @@
 //! [`EntityEvent::PearlTicket`] (an ender pearl's chunk ticket). Projectiles hurt and change
 //! players through [`super::players::PlayerPort`] instead of the player requests; a player the
 //! port killed dies at [`EntityEvent::PlayerDied`]'s place in the outbox.
+//!
+//! M11c2 (BB) adds [`EntityEvent::BossBar`]: one boss bar operation for one player, queued by
+//! the bar's owner ([`super::boss_bar`]).
 
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
@@ -214,6 +217,10 @@ pub enum EntityEvent {
         /// The portal block it entered.
         entry: BlockPos,
     },
+    /// A boss bar operation for one player (M11c2 BB): the bar's owner queued it, the
+    /// application sends the `boss_event` packet. Boxed: the add operation carries the whole
+    /// bar state (name component included) and would dwarf every other variant.
+    BossBar(Box<super::boss_bar::BossBarUpdate>),
     /// A player the player port's hurt killed (M10b B9): `ServerPlayer.die` needs the whole
     /// game state (drops, the death message, the orbs), which the entity phase has lent out,
     /// so the port queues the death at the hurt's place and the drain runs it there, before
