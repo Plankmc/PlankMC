@@ -378,6 +378,8 @@ impl Species {
                 | Self::Tadpole(_)
                 // M11d RD.
                 | Self::Camel(_)
+                // M11d FO.
+                | Self::Fox(_)
         )
     }
 
@@ -432,6 +434,8 @@ impl Species {
                 | Self::Ocelot(_)
                 // M11d FR: the frog is an `Animal`.
                 | Self::Frog(_)
+                // M11d FO: the fox is an `Animal`.
+                | Self::Fox(_)
         )
     }
 
