@@ -8,10 +8,11 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use super::{
-    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, VehicleCtx, can_add_passenger,
-    control_boat, float_boat, get_status, passenger_attachment,
+    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, PADDLE_SOUND_TIME, PADDLE_SPEED,
+    VehicleCtx, can_add_passenger, control_boat, float_boat, get_status, paddle_step,
+    passenger_attachment, push_and_board,
 };
-use crate::entity::mount::mount;
+use crate::entity::mount::{mount, mount_player};
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, mount, vehicle};
 use crate::world::BlockWorld;
@@ -428,4 +429,216 @@ fn m11d_bt_boat_tick_floats_and_falls() {
     let buoyancy = (surface - before) / 0.5625;
     let expected = (motion_before - 0.04 + buoyancy * (0.04 / 0.65)) * 0.75;
     assert_eq!(base(&wet, floating).motion.y, expected);
+}
+
+// =============================================================================================
+// Passenger rotation, paddles, push and boarding
+// =============================================================================================
+
+/// The passenger rotation clamp: the boat's delta rotation turns the rider, its body yaw
+/// becomes the boat's, and the head stays within the mob's limit; an animal in a full boat
+/// is seated sideways by its id parity.
+#[test]
+fn m11d_bt_boat_passenger_rotation_clamp() {
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, stone());
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(8.5, 64.0, 8.5));
+    assert!(mount(&mut world, zombie, id));
+    world.context().entities.get_mut(id).unwrap().base.yaw = 90.0;
+    let mut data = boat_data(&world, id);
+    data.delta_rotation = 4.0;
+    set_boat_data(&mut world, id, data);
+    mount::position_rider(&mut world, id, zombie);
+    assert_eq!(base(&world, zombie).yaw, 90.0, "the body yaw is the boat's");
+    let entity = world.context_ref().entities.get(zombie).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a mob")
+    };
+    assert_eq!(mob.mob.body.body_yaw, 90.0);
+    let limit = crate::entity::mob::kinds::max_head_yaw(mob);
+    assert!(
+        (mob.mob.body.head_yaw - (90.0 - limit)).abs() < 1.0e-4,
+        "turned 4 then clamped to {limit}: {}",
+        mob.mob.body.head_yaw
+    );
+
+    // A full boat of animals: the sideways seat by the passenger's id parity.
+    let full = spawn(&mut world, "minecraft:oak_boat", Vec3::new(20.5, 64.0, 8.5));
+    let first = world.add_mob("minecraft:pig", Vec3::new(20.5, 64.0, 8.5));
+    let second = world.add_mob("minecraft:pig", Vec3::new(20.5, 64.0, 8.5));
+    assert!(mount(&mut world, first, full));
+    assert!(mount(&mut world, second, full));
+    world.context().entities.get_mut(full).unwrap().base.yaw = 10.0;
+    mount::position_rider(&mut world, full, first);
+    mount::position_rider(&mut world, full, second);
+    for pig in [first, second] {
+        let entity = world.context_ref().entities.get(pig).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("a mob")
+        };
+        let expected = 10.0 + if pig % 2 == 0 { 90.0 } else { 270.0 };
+        assert_eq!(mob.mob.body.body_yaw, expected, "pig {pig}");
+    }
+}
+
+/// A player rider is turned and clamped through the port: its yaw turns with the boat and
+/// stays within 105 degrees of the boat's yaw.
+#[test]
+fn m11d_bt_boat_player_rider_rotation_clamp() {
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, stone());
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+    world.add_player(crate::world::PlayerFacts::standing(
+        5,
+        Vec3::new(8.5, 64.0, 8.5),
+    ));
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, 5, id));
+    world.context().entities.get_mut(id).unwrap().base.yaw = 0.0;
+    let mut data = boat_data(&world, id);
+    data.delta_rotation = 30.0;
+    set_boat_data(&mut world, id, data);
+    if let Some(player) = players.get_mut(5) {
+        player.yaw = 170.0;
+    }
+    mount::position_player_rider(&mut world, &mut players, id, 5);
+    // 170 + 30 = 200, which wraps to -160 around the body yaw (0), clamps to -105 and so
+    // ends at 200 - 105 + 160 = 255.
+    assert_eq!(players.get(5).unwrap().yaw, 255.0);
+}
+
+/// Each paddling side sweeps a eighth turn a tick and plays its sound at the quarter
+/// turn, at the side of the boat, with a pitch drawn from the entity random; a boat with no
+/// controlling player is silent and draws nothing.
+#[test]
+fn m11d_bt_boat_paddle_sounds_at_the_quarter_turn() {
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, water());
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 63.5, 8.5));
+    world.add_player(crate::world::PlayerFacts::standing(
+        5,
+        Vec3::new(8.5, 63.5, 8.5),
+    ));
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, 5, id));
+    world.seed_randoms(42, 0, 0);
+    let mut data = boat_data(&world, id);
+    data.status = Some(BoatStatus::InWater);
+    data.paddle_left = true;
+    set_boat_data(&mut world, id, data);
+    {
+        let mut cx = VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        paddle_step(&mut cx);
+    }
+    assert_eq!(boat_data(&world, id).paddle_positions[0], PADDLE_SPEED);
+    assert!(
+        sounds(&world).is_empty(),
+        "no sound before the quarter turn"
+    );
+    {
+        let mut cx = VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        paddle_step(&mut cx);
+    }
+    assert_eq!(
+        boat_data(&world, id).paddle_positions[0],
+        PADDLE_SPEED * 2.0
+    );
+    let events = sounds(&world);
+    assert_eq!(events.len(), 1);
+    let crate::entity::events::EntityEvent::Sound {
+        sound,
+        source,
+        pos,
+        volume,
+        pitch,
+        ..
+    } = events[0].clone()
+    else {
+        panic!("a sound: {events:?}")
+    };
+    let water = plank_items::registry::id_of(
+        "minecraft:sound_event",
+        "minecraft:entity.boat.paddle_water",
+    )
+    .unwrap();
+    assert_eq!(sound, water);
+    assert_eq!(source, crate::world::events::SoundSource::Neutral);
+    assert_eq!(volume, 1.0);
+    assert_eq!(pos, Vec3::new(9.5, 63.5, 8.5));
+    let expected = 0.8 + 0.4 * crate::util::java_random::JavaRandom::new(42).next_float();
+    assert_eq!(pitch, expected);
+    assert!(PADDLE_SOUND_TIME > 0.0);
+
+    // No controlling player: the paddles clear and the random is not drawn.
+    let mut lonely = MemoryWorld::new();
+    let id = spawn(&mut lonely, "minecraft:oak_boat", Vec3::new(8.5, 63.5, 8.5));
+    lonely.seed_randoms(42, 0, 0);
+    let mut data = boat_data(&lonely, id);
+    data.status = Some(BoatStatus::InWater);
+    data.paddle_left = true;
+    set_boat_data(&mut lonely, id, data);
+    let mut players = NoPlayers;
+    for _ in 0..2 {
+        let mut cx = VehicleCtx {
+            world: &mut lonely,
+            players: &mut players,
+            id,
+        };
+        paddle_step(&mut cx);
+    }
+    assert!(sounds(&lonely).is_empty());
+    assert_eq!(boat_data(&lonely, id).paddle_positions[0], 0.0);
+}
+
+/// A mob that the boat runs into boards it, and another boat beside it is pushed away;
+/// a non-boat entity above the boat's floor is not.
+#[test]
+fn m11d_bt_boat_boards_a_mob_and_pushes_boats() {
+    let mut world = MemoryWorld::new();
+    fill(&mut world, 63, stone());
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(8.9, 64.0, 8.5));
+    let beside = spawn(&mut world, "minecraft:oak_boat", Vec3::new(10.0, 64.0, 8.5));
+    let above = spawn(&mut world, "minecraft:minecart", Vec3::new(8.5, 64.2, 8.5));
+    let mut players = NoPlayers;
+    let mut cx = VehicleCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    push_and_board(&mut cx);
+    assert_eq!(
+        base(&world, id).passenger_ids,
+        [zombie],
+        "the zombie boards"
+    );
+    let pushed = base(&world, beside).motion;
+    assert!(pushed.x > 0.0, "the boat beside is pushed east: {pushed:?}");
+    assert_eq!(
+        base(&world, above).motion,
+        Vec3::default(),
+        "a minecart above the boat's floor is not pushed"
+    );
+}
+
+/// The entity events of the world's outbox (sounds among them).
+fn sounds(world: &MemoryWorld) -> Vec<crate::entity::events::EntityEvent> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter(|event| matches!(event, crate::entity::events::EntityEvent::Sound { .. }))
+        .cloned()
+        .collect()
 }

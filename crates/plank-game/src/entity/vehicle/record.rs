@@ -380,6 +380,9 @@ pub struct BoatData {
     pub is_above_bubble_column: bool,
     /// `bubbleColumnDirectionIsDown`.
     pub bubble_column_direction_is_down: bool,
+    /// `paddlePositions`: the two paddles' sweep phase (radians), reset while a paddle is
+    /// idle (M11d BT: the paddle sound at the quarter turn).
+    pub paddle_positions: [f32; 2],
 }
 
 /// A minecart's own state.

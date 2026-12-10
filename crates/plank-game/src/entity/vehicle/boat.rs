@@ -26,9 +26,8 @@
 //!
 //! # Remaining pieces
 //!
-//! The entity push and the automatic boarding of animals, the paddle sounds, the bubble
-//! column hook from the block contact pass, the chest boat menu and the item placement are
-//! later BT slices.
+//! The chest boat menu and the item placement are later BT slices; the passenger rotation
+//! clamp is [`after_position_rider`] (a player's through the port).
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
@@ -39,7 +38,7 @@ use crate::blocks::families::state;
 use crate::entity::physics::movement::{self, MoveFacts, MoverType, move_with};
 use crate::entity::physics::{collide, inside, shapes, support};
 use crate::entity::players::PlayerPort;
-use crate::entity::{riding, types};
+use crate::entity::{index::IndexEntry, riding, types};
 use crate::fluids::state::{fluid_at, fluid_state};
 use crate::world::BlockWorld;
 
@@ -188,6 +187,112 @@ pub fn passenger_attachment(
         }
     }
     Some(Vec3::new(0.0, f64::from(height / 3.0), f64::from(offset)))
+}
+
+// =============================================================================================
+// Passenger rotation
+// =============================================================================================
+
+/// `AbstractBoat.positionRider`'s extra step for a stored passenger: one not in
+/// `#can_turn_in_boats` turns with the boat's `deltaRotation`, its body yaw becomes the
+/// boat's (an animal in a full boat turns sideways by its id parity), and its head is
+/// clamped: a mob's to its own limit ([`crate::entity::mob::kinds::max_head_yaw`]), the yaw
+/// of another passenger to [`PASSENGER_HEAD_LIMIT`] around the body.
+pub fn after_position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) {
+    let Some(delta) = boat(world, vehicle).map(|data| data.delta_rotation) else {
+        return;
+    };
+    let Some(boat_yaw) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.yaw)
+    else {
+        return;
+    };
+    let count = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or(0, |e| e.base.passenger_ids.len());
+    let max = max_passengers(boat_chest(world, vehicle));
+    let Some(entity) = world.context().entities.get_mut(passenger) else {
+        return;
+    };
+    if crate::entity::mob::tick::type_tagged(entity.base.type_id, "minecraft:can_turn_in_boats") {
+        return;
+    }
+    entity.base.yaw += delta;
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    mob.mob.body.head_yaw += delta;
+    let animal = mob.species.is_ageable()
+        && !matches!(mob.species, crate::entity::mob::species::Species::Slime(_));
+    let body_yaw = passenger_body_yaw(animal, passenger, count, max, boat_yaw);
+    mob.mob.body.body_yaw = body_yaw;
+    entity.base.yaw = body_yaw;
+    let limit = crate::entity::mob::kinds::max_head_yaw(mob);
+    crate::entity::ai::control::clamp_head_rotation_to_body(&mut mob.mob.body, limit);
+}
+
+/// Whether the boat `id` is a chest boat.
+fn boat_chest(world: &dyn BlockWorld, id: i32) -> bool {
+    matches!(kind(world, id), Some(VehicleKind::Boat { chest: true, .. }))
+}
+
+/// `AbstractBoat.calculatePassengerBodyYRot`: the boat's yaw, or for an animal in a full
+/// boat a sideways seat by the passenger's id parity.
+fn passenger_body_yaw(
+    animal: bool,
+    passenger: i32,
+    count: usize,
+    max: usize,
+    boat_yaw: f32,
+) -> f32 {
+    if animal && count == max {
+        boat_yaw + if passenger % 2 == 0 { 90.0 } else { 270.0 }
+    } else {
+        boat_yaw
+    }
+}
+
+/// `AbstractBoat.clampRotation`'s non-mob branch: the yaw after the boat's turn, then
+/// clamped to [`PASSENGER_HEAD_LIMIT`] around the body yaw. Returns the new yaw and the
+/// clamp's correction (added to `yRotO` by `onPassengerTurned`).
+pub fn turn_rider_yaw(yaw: f32, delta_rotation: f32, body_yaw: f32) -> (f32, f32) {
+    let turned = yaw + delta_rotation;
+    let delta = crate::entity::ai::control::wrap_degrees(turned - body_yaw);
+    let target = delta.clamp(-PASSENGER_HEAD_LIMIT, PASSENGER_HEAD_LIMIT);
+    (turned + target - delta, target - delta)
+}
+
+/// The player half of [`after_position_rider`]: the boat's turn and clamp of the player
+/// `passenger` through the port (a player is never an animal, so its body yaw is the boat's).
+pub fn after_position_player_rider(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    passenger: i32,
+) {
+    let Some(delta) = boat(world, vehicle).map(|data| data.delta_rotation) else {
+        return;
+    };
+    let Some(boat_yaw) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.yaw)
+    else {
+        return;
+    };
+    if crate::entity::mob::tick::type_tagged(
+        crate::entity::store::player_type_id(),
+        "minecraft:can_turn_in_boats",
+    ) {
+        return;
+    }
+    players.turn_rider(passenger, delta, boat_yaw);
 }
 
 // =============================================================================================
@@ -554,6 +659,8 @@ pub fn tick(cx: &mut VehicleCtx<'_>) {
     control_boat(cx.world, cx.id);
     move_step(cx);
     bubble_step(cx);
+    paddle_step(cx);
+    push_and_board(cx);
 }
 
 /// The top of `AbstractBoat.tick`: the status and old status, the out-of-control counter
@@ -702,6 +809,333 @@ pub(crate) fn bubble_step(cx: &mut VehicleCtx<'_>) {
     if down && let Some(base) = cx.world.context().entities.get_mut(id).map(|e| &mut e.base) {
         base.motion.y += -0.7;
     }
+}
+
+// =============================================================================================
+// Paddles, push and boarding
+// =============================================================================================
+
+/// `PADDLE_SPEED`: radians a paddle sweeps per tick.
+pub const PADDLE_SPEED: f32 = std::f32::consts::PI / 8.0;
+/// `PADDLE_SOUND_TIME`: the quarter turn where a paddle sound plays.
+pub const PADDLE_SOUND_TIME: f32 = std::f32::consts::PI / 4.0;
+/// The head-yaw limit of a non-mob passenger (`AbstractBoat.clampRotation`'s 105).
+pub const PASSENGER_HEAD_LIMIT: f32 = 105.0;
+
+/// The paddle sound of the boat's medium (`AbstractBoat.getPaddleSound`): water, land, or
+/// none in the air.
+fn paddle_sound(status: Option<BoatStatus>) -> Option<&'static str> {
+    match status {
+        Some(BoatStatus::InWater | BoatStatus::UnderWater | BoatStatus::UnderFlowingWater) => {
+            Some("minecraft:entity.boat.paddle_water")
+        }
+        Some(BoatStatus::OnLand) => Some("minecraft:entity.boat.paddle_land"),
+        _ => None,
+    }
+}
+
+/// `AbstractBoat.tick`'s paddle loop: each paddling side sweeps `PADDLE_SPEED` a tick, and
+/// when it crosses the quarter turn it plays its sound at the side of the boat (pitch
+/// `0.8 + 0.4 × E.nextFloat()`); an idle side resets its phase. `getPaddleState` also needs a
+/// controlling passenger, so a boat ridden by a mob is silent.
+pub(crate) fn paddle_step(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
+    let controlling = riding::controlling_player(cx.world.as_dyn(), &*cx.players, id).is_some();
+    let Some(mut data) = boat(cx.world, id).cloned() else {
+        return;
+    };
+    let Some((pos, yaw, pitch, silent)) = cx
+        .world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|e| (e.base.pos, e.base.yaw, e.base.pitch, e.base.silent))
+    else {
+        return;
+    };
+    let sound = paddle_sound(data.status);
+    let view = crate::interaction::clip::view_vector(pitch, yaw);
+    let mut played = Vec::new();
+    for side in 0..2 {
+        let active = if side == 0 {
+            data.paddle_left
+        } else {
+            data.paddle_right
+        } && controlling;
+        if active {
+            let phase = data.paddle_positions[side];
+            let two_pi = std::f32::consts::TAU;
+            if !silent
+                && phase % two_pi <= PADDLE_SOUND_TIME
+                && (phase + PADDLE_SPEED) % two_pi >= PADDLE_SOUND_TIME
+                && let Some(sound) = sound
+            {
+                let (dx, dz) = if side == 1 {
+                    (-view.z, view.x)
+                } else {
+                    (view.z, -view.x)
+                };
+                let pitch = 0.8 + 0.4 * cx.world.context().entity_random.next_float();
+                played.push((sound, Vec3::new(pos.x + dx, pos.y, pos.z + dz), pitch));
+            }
+            data.paddle_positions[side] += PADDLE_SPEED;
+        } else {
+            data.paddle_positions[side] = 0.0;
+        }
+    }
+    if let Some(stored) = boat_mut(cx.world, id) {
+        *stored = data;
+    }
+    for (sound, pos, pitch) in played {
+        let Some(sound) = plank_items::registry::id_of("minecraft:sound_event", sound) else {
+            continue;
+        };
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::Sound {
+                sound,
+                source: crate::world::events::SoundSource::Neutral,
+                pos,
+                volume: 1.0,
+                pitch,
+                except: None,
+            });
+    }
+}
+
+/// `AbstractBoat.push(Entity)`: another boat is pushed only from above, everything else
+/// from its level or above. `Entity.push` then moves both apart.
+fn boat_pushes(target_min_y: f64, target_is_boat: bool, boat_box: &Aabb) -> bool {
+    if target_is_boat {
+        target_min_y < boat_box[4]
+    } else {
+        target_min_y <= boat_box[1]
+    }
+}
+
+/// `Entity.isPushable` of a stored record: alive, and a vehicle or a mob (a mob on a
+/// climbable block is not pushable, like the minecart's check).
+fn stored_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> bool {
+    if !entity.base.is_alive() {
+        return false;
+    }
+    match &entity.kind {
+        crate::entity::EntityKind::Vehicle(_) => true,
+        crate::entity::EntityKind::Mob(_) => {
+            !crate::living::travel::on_climbable(world, entity.base.pos)
+        }
+        _ => false,
+    }
+}
+
+/// The root of `id`'s vehicle chain, for a stored entity or a player (bounded against a
+/// stored loop).
+fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let next = if players.living(root).is_some() {
+            players.vehicle(root)
+        } else {
+            world
+                .context_ref()
+                .entities
+                .get(root)
+                .and_then(|e| e.base.vehicle)
+        };
+        match next {
+            Some(vehicle) => root = vehicle,
+            None => return root,
+        }
+    }
+    root
+}
+
+/// `Entity.push` of the stored `target` by the boat `id`: both move apart.
+fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
+    let Some(boat_pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    let Some(target_pos) = world.context_ref().entities.get(target).map(|e| e.base.pos) else {
+        return;
+    };
+    let Some(share) = crate::living::tick::push_share(boat_pos, target_pos) else {
+        return;
+    };
+    if let Some(boat) = world.context().entities.get_mut(id) {
+        boat.base.motion.x -= share.x;
+        boat.base.motion.z -= share.z;
+        boat.base.needs_sync = true;
+    }
+    if let Some(target) = world.context().entities.get_mut(target) {
+        target.base.motion.x += share.x;
+        target.base.motion.z += share.z;
+        target.base.needs_sync = true;
+    }
+}
+
+/// `Entity.push` of the player `target` by the boat `id`: the player's motion changes
+/// through the port (`hurtMarked`), the boat's own here.
+fn push_player(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, target: i32) {
+    let Some(boat_pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    let Some(player) = players.living(target) else {
+        return;
+    };
+    let Some(share) = crate::living::tick::push_share(boat_pos, player.feet) else {
+        return;
+    };
+    if let Some(boat) = world.context().entities.get_mut(id) {
+        boat.base.motion.x -= share.x;
+        boat.base.motion.z -= share.z;
+        boat.base.needs_sync = true;
+    }
+    players.apply(
+        world,
+        target,
+        crate::entity::players::PlayerChange::Push(share),
+    );
+}
+
+/// `AbstractBoat.tick`'s entity pass: the pushable entities (players included, spectators
+/// never) whose box meets the boat's box inflated by 0.2 sideways and −0.01 vertically are
+/// pushed; on the server, while no player controls it, a living one boards instead when the
+/// boat has room, it rides nothing, it fits and its type is not
+/// `#cannot_be_pushed_onto_boats`. A passenger of the boat's own vehicle stack is skipped.
+pub(crate) fn push_and_board(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
+    let Some(boat_box) = cx
+        .world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(crate::entity::Entity::bounding_box)
+    else {
+        return;
+    };
+    let area: Aabb = [
+        boat_box[0] - 0.2,
+        boat_box[1] + 0.01,
+        boat_box[2] - 0.2,
+        boat_box[3] + 0.2,
+        boat_box[4] - 0.01,
+        boat_box[5] + 0.2,
+    ];
+    // `EntitySelector.pushableBy`: not a spectator, pushable.
+    let mut candidates = Vec::new();
+    {
+        let world = cx.world.as_dyn();
+        let players = &*cx.players;
+        world
+            .context_ref()
+            .entities
+            .query_each(&area, |entry, record| match (entry, record) {
+                (IndexEntry::Entity(other), Some(record)) if other != id => {
+                    if !stored_pushable(world, record) {
+                        return;
+                    }
+                    candidates.push(Candidate {
+                        id: other,
+                        player: false,
+                        min_y: record.base.bounding_box()[1],
+                        width: record.base.width,
+                        rides: record.base.vehicle.is_some(),
+                        living: matches!(record.kind, crate::entity::EntityKind::Mob(_)),
+                        boat: matches!(&record.kind, crate::entity::EntityKind::Vehicle(v)
+                            if matches!(v.kind, VehicleKind::Boat { .. })),
+                        forbidden: crate::entity::mob::tick::type_tagged(
+                            record.base.type_id,
+                            "minecraft:cannot_be_pushed_onto_boats",
+                        ),
+                    });
+                }
+                (IndexEntry::Player(player), _) => {
+                    let Some(living) = players.living(player) else {
+                        return;
+                    };
+                    if !living.alive || living.spectator {
+                        return;
+                    }
+                    #[allow(clippy::cast_possible_truncation, reason = "a player's box")]
+                    let width = (living.bounding_box[3] - living.bounding_box[0]) as f32;
+                    candidates.push(Candidate {
+                        id: player,
+                        player: true,
+                        min_y: living.bounding_box[1],
+                        width,
+                        rides: players.vehicle(player).is_some(),
+                        living: true,
+                        boat: false,
+                        forbidden: false,
+                    });
+                }
+                _ => {}
+            });
+    }
+    let own_root = root_vehicle(cx.world.as_dyn(), &*cx.players, id);
+    let add_new_passengers =
+        riding::controlling_player(cx.world.as_dyn(), &*cx.players, id).is_none();
+    for candidate in candidates {
+        if root_vehicle(cx.world.as_dyn(), &*cx.players, candidate.id) == own_root {
+            continue;
+        }
+        // `if (!entity.hasPassenger(this))`: a stored entity carrying the boat is skipped.
+        if !candidate.player
+            && cx
+                .world
+                .context_ref()
+                .entities
+                .get(candidate.id)
+                .is_some_and(|e| e.base.passenger_ids.contains(&id))
+        {
+            continue;
+        }
+        if add_new_passengers
+            && candidate.living
+            && !candidate.rides
+            && !candidate.forbidden
+            && has_enough_space_for(cx.world.as_dyn(), id, candidate.width)
+        {
+            let mounted = if candidate.player {
+                crate::entity::mount::mount_player(cx.world, &mut *cx.players, candidate.id, id)
+            } else {
+                crate::entity::mount::mount(cx.world, candidate.id, id)
+            };
+            if mounted {
+                continue;
+            }
+        }
+        if !boat_pushes(candidate.min_y, candidate.boat, &boat_box) {
+            continue;
+        }
+        if candidate.player {
+            push_player(cx.world, &mut *cx.players, id, candidate.id);
+        } else {
+            push_stored(cx.world, id, candidate.id);
+        }
+    }
+}
+
+/// One pushable entity next to the boat.
+struct Candidate {
+    /// The entity id.
+    id: i32,
+    /// A player proxy in the store (its side of the push is the port's).
+    player: bool,
+    /// The box's bottom.
+    min_y: f64,
+    /// The box width.
+    width: f32,
+    /// Whether it already rides something.
+    rides: bool,
+    /// Whether it is a living entity (only they board).
+    living: bool,
+    /// Whether it is a boat (the push rule of another boat).
+    boat: bool,
+    /// Whether its type is `#cannot_be_pushed_onto_boats`.
+    forbidden: bool,
 }
 
 /// `ejectPassengers()`: every rider stops riding.

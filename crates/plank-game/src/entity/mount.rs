@@ -656,12 +656,14 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
         mob.mob.body.body_yaw = body;
     }
+    // M11d BT: `AbstractBoat.positionRider` turns and clamps its passengers.
+    crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
 }
 
 /// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
 /// its yaw) is the player's feet (a player's vehicle attachment point is the origin). Moved
 /// silently through the port, like `Entity.setPos`.
-fn position_player_rider(
+pub fn position_player_rider(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     vehicle: i32,
@@ -689,6 +691,8 @@ fn position_player_rider(
         ridden.base.pos.z + attach.z,
     );
     players.move_rider(rider, pos);
+    // M11d BT: the boat's turn and clamp of its player passenger.
+    crate::entity::vehicle::boat::after_position_player_rider(world, players, vehicle, rider);
 }
 
 /// Positions the passengers of `vehicle` (and theirs) after it moved (`teleportPassengers`).

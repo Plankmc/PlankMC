@@ -241,6 +241,14 @@ pub trait PlayerPort {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         let _ = (player, pos);
     }
+    /// `AbstractBoat.positionRider`'s turn of the player rider `player` on a boat (M11d BT):
+    /// the yaw turns with the boat's `delta_rotation`, then the body yaw clamps it to 105
+    /// degrees ([`super::vehicle::boat::turn_rider_yaw`]). Returns the clamp's correction
+    /// (`onPassengerTurned` adds it to `yRotO`). Does nothing by default.
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let _ = (player, delta_rotation, body_yaw);
+        0.0
+    }
     /// The shoulder entities of `player` (`ShoulderEntityLeft`/`ShoulderEntityRight`), empty
     /// by default (M11d SK-M: round trip only until PR makes them live).
     fn shoulders(&self, player: i32) -> super::mob::shoulder::ShoulderData {
