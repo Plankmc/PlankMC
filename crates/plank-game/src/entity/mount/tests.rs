@@ -524,6 +524,10 @@ impl PlayerPort for RidingPlayers {
     fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
         self.inner.set_ride_input(player, input);
     }
+
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        self.inner.move_rider(player, pos);
+    }
 }
 
 const PLAYER: i32 = 100;
@@ -865,6 +869,33 @@ fn m11d_seam_riding_a_sneaking_player_dismounts() {
 }
 
 #[test]
+fn m11d_seam_riding_the_vehicle_positions_its_player_rider() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    tick_passengers(&mut world, &mut players, chicken, true);
+    // The chicken's passenger point (0, 0.7, -0.1), rotated by its yaw, is the player's feet.
+    let ridden = entity(&world, chicken).base.clone();
+    let radians = -ridden.yaw * (std::f32::consts::PI / 180.0);
+    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
+        radians,
+    )));
+    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
+        radians,
+    )));
+    let z = f64::from(-0.1_f32);
+    let facts = players.inner.get(PLAYER).unwrap().facts;
+    assert_eq!(
+        facts.feet,
+        Vec3::new(
+            ridden.pos.x + z * sin,
+            ridden.pos.y + f64::from(0.7_f32),
+            ridden.pos.z + z * cos,
+        )
+    );
+}
+
+#[test]
 fn m11d_seam_riding_a_dismount_places_the_player_by_the_animal_offsets() {
     let (mut world, mut players) = riding_world();
     let chicken = world.add_mob("minecraft:chicken", AT);
@@ -873,6 +904,42 @@ fn m11d_seam_riding_a_dismount_places_the_player_by_the_animal_offsets() {
     // Yaw 0 faces south: the first offset is the right side, west, one block.
     let facts = players.inner.get(PLAYER).unwrap().facts;
     assert_eq!(facts.feet, Vec3::new(7.5, 64.0, 8.5));
+}
+
+#[test]
+fn m11d_seam_riding_a_removed_vehicle_dismounts_through_the_free_position_search() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    // A bottom slab under the preferred centre: the lowest half of the box is blocked,
+    // so the exact search lifts the rider to the slab's top.
+    let slab = plank_data::blocks::default_state("minecraft:oak_slab").unwrap();
+    world.put(plank_types::BlockPos::new(8, 64, 8), slab);
+    // Mark the vehicle removed without leaving the store (the fallback path).
+    world
+        .context()
+        .entities
+        .get_mut(chicken)
+        .unwrap()
+        .base
+        .removal = Some(RemovalReason::Discarded);
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+    assert_eq!(feet.x, AT.x);
+    assert_eq!(feet.z, AT.z);
+    assert_eq!(feet.y, 64.5, "on top of the slab: {feet:?}");
+}
+
+#[test]
+fn m11d_seam_riding_a_vehicle_in_a_portal_dismounts_through_the_fallback() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    let portal = plank_data::blocks::default_state("minecraft:nether_portal").unwrap();
+    world.put(plank_types::BlockPos::new(8, 64, 8), portal);
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    // The free search finds the rider's own (free) position.
+    assert_eq!(players.inner.get(PLAYER).unwrap().facts.feet, AT);
 }
 
 #[test]

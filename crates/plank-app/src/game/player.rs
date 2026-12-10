@@ -918,7 +918,10 @@ impl Player {
                     self.profile.name
                 );
             }
-            ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
+            ignored @ (S::PlayerCommand(_)
+            | S::PlayerInput(_)
+            | S::MoveVehicle(_)
+            | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).

@@ -7,7 +7,7 @@
 
 use plank_game::entity::riding::RideInput;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::input_flags;
+use plank_protocol::packets::play::{self, input_flags};
 
 use super::ServerState;
 use super::player::Player;
@@ -44,4 +44,18 @@ pub(crate) fn on_jump_command(
     };
     let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::riding::on_jump_command(&mut world, &mut players, entity_id, start, power);
+}
+
+/// `handleMoveVehicle`: the client moved the vehicle it controls (Paper's correction rules
+/// live in the player's movement state).
+pub(crate) fn on_move_vehicle(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    packet: &play::MoveVehicle,
+) {
+    let (mut world, players) = state.entity_phase_parts();
+    let Some(player) = players.players.get_mut(&connection) else {
+        return;
+    };
+    player.handle_move_vehicle(packet, &mut world);
 }

@@ -190,6 +190,16 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_rider_pos(pos);
+        }
+    }
+
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
         let p = self
             .players

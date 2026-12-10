@@ -697,6 +697,8 @@ impl ServerState {
             ),
             // ADR 0022: plugin messages, routed by channel (`channels`).
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
+            // M11d SK-R: the client's vehicle move (validated with Paper's rules).
+            S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
             // M11d SK-R: the jump bar's start and stop commands.
             S::PlayerCommand(command)
                 if matches!(

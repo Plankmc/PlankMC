@@ -109,6 +109,33 @@ fn a_paired_jockey_pairs_its_passengers() {
 }
 
 #[test]
+fn a_player_rider_sends_set_passengers() {
+    // M11d SK-R: a player in the passenger list is diffed like a mob, so the vehicle's
+    // tracker sends `set_passengers` with the player id.
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([player_id])),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
     let (chicken, zombie) = jockey(&mut state);
