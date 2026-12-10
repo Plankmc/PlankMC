@@ -597,17 +597,28 @@ pub fn get_breed_offspring(
     };
     let type_id = cx.type_id();
     let pos = cx.base().pos;
-    let mut child = super::super::spawn::create(cx.world, type_id, pos);
-    // `this.random.nextBoolean()`: this parent's variant or the partner's.
+    // The parent entity random's draws first, in vanilla's order (the child constructor draws
+    // from its own random there, ours from the shared `E` after them): the variant boolean,
+    // the collar mix from `L` when the first parent is tame, then the sound variant.
     let variant = if cx.e().next_boolean() {
         own.variant
     } else {
         partner_wolf.variant
     };
+    let collar = own
+        .tame
+        .tame
+        .then(|| super::sheep::mixed_color(own.collar, partner_wolf.collar, cx.l()));
+    let bound = i32::try_from(WOLF_SOUND_VARIANTS.len()).unwrap_or(1);
+    let sound = WOLF_SOUND_VARIANTS[usize::try_from(cx.e().next_int(bound)).unwrap_or(0)];
+    let mut child = super::super::spawn::create(cx.world, type_id, pos);
     if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind
         && let Species::Wolf(child_wolf) = &mut child_mob.species
     {
         child_wolf.variant = variant;
+        if let Some(collar) = collar {
+            child_wolf.collar = collar;
+        }
         if own.tame.tame {
             child_wolf.tame.set_owner(own.tame.owner);
             child_wolf.tame.tame = true;
@@ -617,11 +628,8 @@ pub fn get_breed_offspring(
                 .attributes
                 .set_base("minecraft:max_health", 40.0);
             child_mob.living.health = 40.0;
-            child_wolf.collar = super::sheep::mixed_color(own.collar, partner_wolf.collar, cx.l());
         }
-        let bound = i32::try_from(WOLF_SOUND_VARIANTS.len()).unwrap_or(1);
-        child_wolf.sound_variant =
-            WOLF_SOUND_VARIANTS[usize::try_from(cx.e().next_int(bound)).unwrap_or(0)];
+        child_wolf.sound_variant = sound;
     }
     BreedOffspring::Child(Box::new(child))
 }

@@ -22,6 +22,31 @@ const BREED: &str = include_str!("testdata/breed.digest");
 const MINECART: &str = include_str!("testdata/minecart.digest");
 /// The pet trace case text copied from the oracle harness (H and T lines).
 const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
+/// The wolf breed records copied from the oracle harness (B, P, O, E, Q, R lines).
+const BREED_WOLF: &str = include_str!("testdata/breed_d_wolf.txt");
+
+/// The wolf breed records, by case seed: every case line in order.
+pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
+    static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
+        std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| {
+        let mut records: std::collections::BTreeMap<i64, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut current = None;
+        for line in BREED_WOLF.lines() {
+            if let Some(rest) = line.strip_prefix("B wolf ")
+                && let Some(seed) = rest.split(' ').next().and_then(|seed| seed.parse().ok())
+            {
+                current = Some(seed);
+                records.insert(seed, Vec::new());
+            }
+            if let Some(record) = current.and_then(|seed| records.get_mut(&seed)) {
+                record.push(line.to_owned());
+            }
+        }
+        records
+    })
+}
 
 /// The oracle `T` and `U` lines of the pet trace cases, keyed as the digest keys them:
 /// `<fixture>:<mob>:<case>:<tick>` for a `T` line and
@@ -220,5 +245,22 @@ mod tests {
         assert!(error.starts_with("t:2:"), "{error}");
         assert!(error.contains("duplicate key \"A allay\""), "{error}");
         assert!(error.contains(HASH), "{error}");
+    }
+
+    /// The copied pet case text parses: 64 wolf breed records with their nine lines each and
+    /// the trace lines under the digest's keys.
+    #[test]
+    fn pet_case_text_parses() {
+        let breed = breed_records();
+        assert_eq!(breed.len(), 64);
+        assert!(
+            breed.values().all(|record| record.len() == 9),
+            "B, two P, O, two E, two Q and R"
+        );
+        let trace = trace_lines();
+        assert!(trace.contains_key("dt_flat:wolf:0:0"));
+        assert!(trace.contains_key("dt_flat:wolf:13:U:goal:1:FloatGoal#1"));
+        assert!(trace.contains_key("dt_flat:cat:1:100"));
+        assert!(trace.contains_key("dt_flat:ocelot:2:100"));
     }
 }
