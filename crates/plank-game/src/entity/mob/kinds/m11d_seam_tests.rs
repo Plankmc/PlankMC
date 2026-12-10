@@ -20,9 +20,10 @@ use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
-/// The D1 kinds registered so far: the horse family and llamas (tranche A), then the wolf,
-/// the cat, the ocelot and the camel (tranche B).
-const D1_TYPES: [&str; 11] = [
+/// The D1 kinds registered so far: the horse family and llamas (tranche A), the wolf, cat,
+/// ocelot and camel (tranche B), then the fox, rabbit, turtle, frog, tadpole and parrot
+/// (tranche C).
+const D1_TYPES: [&str; 17] = [
     "horse",
     "donkey",
     "mule",
@@ -34,6 +35,12 @@ const D1_TYPES: [&str; 11] = [
     "cat",
     "ocelot",
     "camel",
+    "fox",
+    "rabbit",
+    "turtle",
+    "frog",
+    "tadpole",
+    "parrot",
 ];
 
 fn type_of(name: &str) -> i32 {
@@ -48,13 +55,13 @@ fn mob_of(world: &MemoryWorld, id: i32) -> &Mob {
 }
 
 /// A kind whose package has not landed: the seam's neutral assertions still own it. The
-/// package flips `has_runtime_codec` in its kind file when it takes over.
+/// package flips `has_runtime_codec` when it takes over.
 fn still_neutral(species: &Species) -> bool {
     !species.has_runtime_codec()
 }
 
 #[test]
-fn m11d_seam_mob_horse_family_is_registered() {
+fn m11d_seam_mob_d1_kinds_are_registered() {
     for name in D1_TYPES {
         let species = Species::for_type(type_of(name));
         let mapped = match name {
@@ -69,6 +76,12 @@ fn m11d_seam_mob_horse_family_is_registered() {
             "cat" => matches!(species, Species::Cat(_)),
             "ocelot" => matches!(species, Species::Ocelot(_)),
             "camel" => matches!(species, Species::Camel(_)),
+            "fox" => matches!(species, Species::Fox(_)),
+            "rabbit" => matches!(species, Species::Rabbit(_)),
+            "turtle" => matches!(species, Species::Turtle(_)),
+            "frog" => matches!(species, Species::Frog(_)),
+            "tadpole" => matches!(species, Species::Tadpole(_)),
+            "parrot" => matches!(species, Species::Parrot(_)),
             _ => false,
         };
         assert!(mapped, "{name} maps to its own species");
@@ -77,7 +90,7 @@ fn m11d_seam_mob_horse_family_is_registered() {
 }
 
 #[test]
-fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
+fn m11d_seam_mob_d1_kinds_map_to_the_right_d1_kind() {
     use super::{D1, Which};
     let expected = [
         ("horse", D1::Horse),
@@ -91,6 +104,12 @@ fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
         ("cat", D1::Cat),
         ("ocelot", D1::Ocelot),
         ("camel", D1::Camel),
+        ("fox", D1::Fox),
+        ("rabbit", D1::Rabbit),
+        ("turtle", D1::Turtle),
+        ("frog", D1::Frog),
+        ("tadpole", D1::Tadpole),
+        ("parrot", D1::Parrot),
     ];
     for (name, kind) in expected {
         let species = Species::for_type(type_of(name));
@@ -99,7 +118,7 @@ fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
 }
 
 #[test]
-fn m11d_seam_mob_horse_family_is_opaque() {
+fn m11d_seam_mob_d1_kinds_are_opaque() {
     let mut nbt = Compound::new();
     nbt.insert("Variant", 3);
     nbt.insert("ChestedHorse", true);
@@ -123,7 +142,7 @@ fn m11d_seam_mob_horse_family_is_opaque() {
 }
 
 #[test]
-fn m11d_seam_mob_horse_family_reaches_the_species_sync_data_route() {
+fn m11d_seam_mob_d1_kinds_reach_the_species_sync_data_route() {
     for name in D1_TYPES {
         let species = Species::for_type(type_of(name));
         assert!(kinds::is_d1(&species), "{name} is a D1 kind");
