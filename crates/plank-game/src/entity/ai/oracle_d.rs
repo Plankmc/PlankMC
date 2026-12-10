@@ -20,6 +20,42 @@ const TRACE: &str = include_str!("testdata/trace_d.digest");
 const BREED: &str = include_str!("testdata/breed.digest");
 /// The M11d minecart digest: `<fixture>:<label>` keys.
 const MINECART: &str = include_str!("testdata/minecart.digest");
+/// The pet trace case text copied from the oracle harness (H and T lines).
+const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
+
+/// The oracle `T` and `U` lines of the pet trace cases, keyed as the digest keys them:
+/// `<fixture>:<mob>:<case>:<tick>` for a `T` line and
+/// `<fixture>:<mob>:<case>:U:goal:<priority>:<Goal>#<n>` for a `U` line (`n` counts the same
+/// goal name at that priority within the case).
+pub fn trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        let mut lines = std::collections::BTreeMap::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for line in TRACE_PETS.lines() {
+            let fields: Vec<&str> = line.splitn(7, ' ').collect();
+            match fields.as_slice() {
+                ["T", fx, mob, case, tick, ..] => {
+                    lines.insert(format!("{fx}:{mob}:{case}:{tick}"), line.to_owned());
+                }
+                ["U", fx, mob, case, "goal", priority, rest] => {
+                    let goal = rest.split(' ').next().unwrap_or("");
+                    let priority = priority.strip_prefix("p=").unwrap_or(priority);
+                    let counter = format!("{fx}:{mob}:{case}:{priority}:{goal}");
+                    let n = seen.entry(counter).or_insert(0);
+                    *n += 1;
+                    lines.insert(
+                        format!("{fx}:{mob}:{case}:U:goal:{priority}:{goal}#{n}"),
+                        line.to_owned(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        lines
+    })
+}
 
 /// A committed digest and the shape it must keep.
 struct Fixture {

@@ -861,3 +861,83 @@ fn m11d_wf_wolf_armor_equips_repairs_and_is_sheared_off() {
         "the armor drops"
     );
 }
+
+#[test]
+fn m11d_wf_wolf_armor_absorbs_a_hit() {
+    use crate::living::damage::DamageSource;
+    use plank_items::ItemStack;
+    use plank_items::components::equippable::EquipmentSlot;
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.mob.equipment.set(
+            EquipmentSlot::Body,
+            ItemStack::of(item("minecraft:wolf_armor"), 1),
+        );
+    }
+    let health = mob_of(&world, id).living.health;
+    let source = DamageSource::of("minecraft:mob_attack");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+    assert!(
+        outcome.hurt,
+        "{outcome:?} health={} armor={}",
+        mob_of(&world, id).living.health,
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Body)
+            .damage()
+    );
+    assert_eq!(
+        mob_of(&world, id).living.health,
+        health,
+        "the armor took it"
+    );
+    assert_eq!(
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Body)
+            .damage(),
+        5
+    );
+    // A source bypassing wolf armor leaves the armor and hurts the wolf.
+    let bypass = DamageSource::of("minecraft:magic");
+    assert!(bypass.is_tagged("minecraft:bypasses_wolf_armor"));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.damage_cooldown = 0;
+    }
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &bypass, 2.0);
+    assert!(outcome.hurt);
+    assert!(mob_of(&world, id).living.health < health);
+}
+
+#[test]
+fn m11d_wf_trace_lines_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::trace_lines();
+    // The pet `trace` cases match the oracle every tick checked so far. The `canuse` cases
+    // (`U` lines: each goal's flags, canUse and next random) need a U-line harness the trace
+    // module does not have yet; the fixture already carries their text.
+    for (case, mob, want) in [(0usize, "wolf", 81), (1, "cat", 101), (2, "ocelot", 101)] {
+        let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", case);
+        let mut matched = 0;
+        for (tick, line) in actual.iter().enumerate() {
+            let key = format!("dt_flat:{mob}:{case}:{tick}");
+            let Some(expected) = expected.get(&key) else {
+                break;
+            };
+            assert_eq!(line, expected, "{key}");
+            matched += 1;
+        }
+        assert_eq!(matched, want, "dt_flat:{mob}:{case}");
+    }
+    assert!(
+        expected.contains_key("dt_flat:wolf:13:U:goal:1:FloatGoal#1"),
+        "the canuse text parses with the digest's key"
+    );
+}

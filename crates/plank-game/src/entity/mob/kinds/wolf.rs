@@ -652,6 +652,9 @@ struct SoundNames {
     hurt: Option<u32>,
     death: Option<u32>,
     step: Option<u32>,
+    growl: Option<u32>,
+    pant: Option<u32>,
+    whine: Option<u32>,
 }
 
 /// The sound event names of a wolf sound variant (`adult_sounds` or `baby_sounds`), parsed
@@ -677,6 +680,9 @@ fn sound_names(variant: &str, baby: bool) -> SoundNames {
                         hurt: get("hurt_sound"),
                         death: get("death_sound"),
                         step: get("step_sound"),
+                        growl: get("growl_sound"),
+                        pant: get("pant_sound"),
+                        whine: get("whine_sound"),
                     }
                 };
                 (*name, read("adult_sounds"), read("baby_sounds"))
@@ -689,6 +695,54 @@ fn sound_names(variant: &str, baby: bool) -> SoundNames {
         .map_or_else(SoundNames::default, |(_, adult, baby_sounds)| {
             if baby { *baby_sounds } else { *adult }
         })
+}
+
+/// The wolf facts `Wolf.getAmbientSound` reads before its draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WolfAmbient {
+    /// `isAngry`: a future anger end time.
+    pub angry: bool,
+    /// `isTame`.
+    pub tame: bool,
+    /// `getHealth`.
+    pub health: f32,
+    /// `isBaby`.
+    pub baby: bool,
+    /// The sound variant key.
+    pub sound_variant: &'static str,
+}
+
+/// The facts of [`Wolf.getAmbientSound`] for a wolf, `None` for another mob.
+pub fn ambient_facts(mob: &Mob, game_time: i64) -> Option<WolfAmbient> {
+    let wolf = wolf_data_of(mob)?;
+    Some(WolfAmbient {
+        angry: wolf.anger.end_time > 0 && wolf.anger.end_time - game_time > 0,
+        tame: wolf.tame.tame,
+        health: mob.living.health,
+        baby: mob.is_baby(),
+        sound_variant: wolf.sound_variant,
+    })
+}
+
+/// `Wolf.getAmbientSound`: the growl while angry (no draw), else one `E.nextInt(3)`: the whine
+/// for a tamed wolf below 20 health, the pant, or the ambient sound.
+pub fn ambient_sound(
+    wolf: WolfAmbient,
+    e: &mut crate::util::java_random::JavaRandom,
+) -> Option<u32> {
+    let names = sound_names(wolf.sound_variant, wolf.baby);
+    if wolf.angry {
+        return names.growl;
+    }
+    if e.next_int(3) == 0 {
+        if wolf.tame && wolf.health < 20.0 {
+            names.whine
+        } else {
+            names.pant
+        }
+    } else {
+        names.ambient
+    }
 }
 
 /// The wolf fields of the mob in `cx`.
@@ -885,6 +939,65 @@ fn set_wolf_fields(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut WolfData)) {
     if let Some(wolf) = wolf_of_mut(cx) {
         f(wolf);
     }
+}
+
+/// `Wolf.canArmorAbsorb(source)` on the stored mob `id`: a wolf whose body item is wolf armor
+/// and a source that does not bypass it. `None` when `id` is not a wolf.
+fn armor_to_absorb(
+    world: &dyn crate::world::BlockWorld,
+    id: i32,
+    source: &crate::living::damage::DamageSource,
+) -> Option<ItemStack> {
+    let entity = world.context_ref().entities.get(id)?;
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    if !matches!(mob.species, Species::Wolf(_)) {
+        return None;
+    }
+    let armor = mob.mob.equipment.get(EquipmentSlot::Body).clone();
+    if armor.item().name() != "minecraft:wolf_armor"
+        || source.is_tagged("minecraft:bypasses_wolf_armor")
+    {
+        return None;
+    }
+    Some(armor)
+}
+
+/// `Wolf.actuallyHurt`'s armor branch: the wolf armor takes the hit as durability instead of
+/// the wolf. Returns whether it absorbed.
+pub fn absorbs_hurt(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    source: &crate::living::damage::DamageSource,
+    damage: f32,
+) -> bool {
+    let Some(armor) = armor_to_absorb(world, id, source) else {
+        return false;
+    };
+    let max = armor.max_damage().unwrap_or(0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Mth.ceil of a small damage"
+    )]
+    let taken = damage.ceil() as i32;
+    let left = (armor.damage() + taken).min(max);
+    let stack = if left >= max {
+        ItemStack::EMPTY
+    } else {
+        let mut armor = armor;
+        armor.set(
+            plank_items::ComponentType::DAMAGE,
+            plank_items::ComponentValue::Int(left),
+        );
+        armor
+    };
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.mob.equipment.set(EquipmentSlot::Body, stack);
+    }
+    true
 }
 
 #[cfg(test)]
