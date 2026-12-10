@@ -692,6 +692,10 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
             (Nav::Ground, EvalKind::Walk, false, true, true, 16.0, ANIMAL),
         "minecraft:axolotl" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
             &[(PathType::Water, 0.0), (PathType::FireInNeighbor, 16.0), (PathType::Fire, -1.0)]),
+        // M11d FR: `Frog.FrogPathNavigation` is amphibious, preferring shallow swimming, with
+        // the water malus 4 and the trapdoor malus -1 of the frog constructor.
+        "minecraft:frog" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
+            &[(PathType::Water, 4.0), (PathType::Trapdoor, -1.0)]),
         "minecraft:turtle" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
             &[(PathType::Water, 0.0), (PathType::DoorIronClosed, -1.0),
               (PathType::DoorWoodClosed, -1.0), (PathType::DoorOpen, -1.0)]),

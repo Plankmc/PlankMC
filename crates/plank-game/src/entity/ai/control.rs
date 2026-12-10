@@ -326,6 +326,183 @@ impl MoveControl {
     }
 }
 
+/// `SmoothSwimmingMoveControl`'s constructor arguments: the shared swimming control of the
+/// frog, tadpole, dolphin, axolotl and nautilus kinds (see [`SmoothSwimming::step`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothSwimming {
+    /// `maxTurnX`: the pitch change per tick at most.
+    pub max_turn_x: f32,
+    /// `maxTurnY`: the yaw change per tick at most.
+    pub max_turn_y: f32,
+    /// `inWaterSpeedModifier`.
+    pub in_water_speed_modifier: f32,
+    /// `outsideWaterSpeedModifier`.
+    pub outside_water_speed_modifier: f32,
+    /// `applyGravity`: whether the 0.005 buoyancy in water applies.
+    pub apply_gravity: bool,
+}
+
+/// What [`SmoothSwimming::step`] reads of the mob.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothInput {
+    /// Feet position.
+    pub pos: Vec3,
+    /// `getYRot()`.
+    pub yaw: f32,
+    /// `getXRot()`.
+    pub pitch: f32,
+    /// `MOVEMENT_SPEED`.
+    pub movement_speed: f64,
+    /// `isInWater()` (`wasTouchingWater`).
+    pub in_water: bool,
+}
+
+/// What [`SmoothSwimming::step`] asks of the mob.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SmoothOutput {
+    /// The buoyancy added to the motion (`0.005` in water when gravity applies).
+    pub lift: f64,
+    /// A new yaw (`setYRot`, then the body and head follow).
+    pub yaw: Option<f32>,
+    /// A new pitch (`setXRot`).
+    pub pitch: Option<f32>,
+    /// A new speed (`setSpeed`).
+    pub speed: Option<f32>,
+    /// A new `zza`.
+    pub zza: Option<f32>,
+    /// A new `yya`.
+    pub yya: Option<f32>,
+    /// A new `xxa`.
+    pub xxa: Option<f32>,
+}
+
+impl SmoothSwimming {
+    /// A control with vanilla's constructor arguments.
+    pub const fn new(
+        max_turn_x: f32,
+        max_turn_y: f32,
+        in_water_speed_modifier: f32,
+        outside_water_speed_modifier: f32,
+        apply_gravity: bool,
+    ) -> Self {
+        Self {
+            max_turn_x,
+            max_turn_y,
+            in_water_speed_modifier,
+            outside_water_speed_modifier,
+            apply_gravity,
+        }
+    }
+
+    /// `SmoothSwimmingMoveControl.tick` on plain values. Unlike [`MoveControl::step`] it
+    /// never consumes the operation: a wanted position keeps driving while the navigation
+    /// has a path.
+    pub fn step(
+        &self,
+        moves: &mut MoveControl,
+        input: &SmoothInput,
+        nav_done: bool,
+    ) -> SmoothOutput {
+        let mut out = SmoothOutput {
+            lift: if self.apply_gravity && input.in_water {
+                0.005
+            } else {
+                0.0
+            },
+            ..SmoothOutput::default()
+        };
+        if moves.operation == MoveOperation::MoveTo && !nav_done {
+            let xd = moves.wanted.x - input.pos.x;
+            let yd = moves.wanted.y - input.pos.y;
+            let zd = moves.wanted.z - input.pos.z;
+            let dd = xd * xd + yd * yd + zd * zd;
+            if dd < f64::from(MIN_SPEED_SQR) {
+                out.zza = Some(0.0);
+            } else {
+                let y_rot_d = yaw_toward(xd, zd);
+                out.yaw = Some(rotlerp(input.yaw, y_rot_d, self.max_turn_y));
+                #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
+                let speed = (moves.speed_modifier * input.movement_speed) as f32;
+                if input.in_water {
+                    out.speed = Some(speed * self.in_water_speed_modifier);
+                    let sqrt = (xd * xd + zd * zd).sqrt();
+                    if yd.abs() > 1.0e-5 || sqrt.abs() > 1.0e-5 {
+                        #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
+                        let x_rot_d = -((crate::util::mth::atan2(yd, sqrt) * 180.0
+                            / f64::from(PI_F32)) as f32);
+                        let x_rot_d =
+                            clamp(wrap_degrees(x_rot_d), -self.max_turn_x, self.max_turn_x);
+                        out.pitch = Some(rotate_towards(input.pitch, x_rot_d, 5.0));
+                    }
+                    let pitch = out.pitch.unwrap_or(input.pitch);
+                    let radians = pitch * (PI_F32 / 180.0);
+                    out.zza = Some(cos(radians) * speed);
+                    out.yya = Some(-sin(radians) * speed);
+                } else {
+                    let left_to_turn = wrap_degrees(input.yaw - y_rot_d).abs();
+                    let factor = turning_speed_factor(left_to_turn);
+                    let speed = speed * self.outside_water_speed_modifier * factor;
+                    out.speed = Some(speed);
+                    out.zza = Some(speed);
+                }
+            }
+        } else {
+            out.speed = Some(0.0);
+            out.xxa = Some(0.0);
+            out.yya = Some(0.0);
+            out.zza = Some(0.0);
+        }
+        out
+    }
+
+    /// `tick` on the mob: reads it, runs [`SmoothSwimming::step`], writes the result back
+    /// (the buoyancy first, then the rotations and inputs).
+    pub fn tick(&self, moves: &mut MoveControl, cx: &mut MobCtx<'_>, nav_done: bool) {
+        let input = {
+            let base = cx.base();
+            SmoothInput {
+                pos: base.pos,
+                yaw: base.yaw,
+                pitch: base.pitch,
+                movement_speed: cx.attribute(names::MOVEMENT_SPEED),
+                in_water: base.physics.in_water,
+            }
+        };
+        let out = self.step(moves, &input, nav_done);
+        if out.lift > 0.0 {
+            cx.base_mut().motion.y += out.lift;
+        }
+        if let Some(yaw) = out.yaw {
+            cx.base_mut().yaw = yaw;
+            let body = &mut cx.mob_mut().mob.body;
+            body.body_yaw = yaw;
+            body.head_yaw = yaw;
+        }
+        if let Some(pitch) = out.pitch {
+            cx.base_mut().pitch = pitch;
+        }
+        let body = &mut cx.mob_mut().mob.body;
+        if let Some(speed) = out.speed {
+            body.speed = speed;
+        }
+        if let Some(zza) = out.zza {
+            body.zza = zza;
+        }
+        if let Some(yya) = out.yya {
+            body.yya = yya;
+        }
+        if let Some(xxa) = out.xxa {
+            body.xxa = xxa;
+        }
+    }
+}
+
+/// `SmoothSwimmingMoveControl.getTurningSpeedFactor`: a full speed within 10 degrees of the
+/// target, easing to none 50 degrees further.
+fn turning_speed_factor(left_to_turn: f32) -> f32 {
+    1.0 - clamp((left_to_turn - 10.0) / 50.0, 0.0, 1.0)
+}
+
 /// The top (absolute y) of the collision shape at `pos` when it is not empty and the block
 /// is not in `#doors` or `#fences` (`MoveControl`'s step-up jump).
 fn obstacle_top(mob: &MobCtx<'_>, pos: BlockPos) -> Option<f64> {

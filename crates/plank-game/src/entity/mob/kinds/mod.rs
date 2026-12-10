@@ -13,7 +13,7 @@
 //! `d1!` to their kind files; [`abstract_horse`] holds their shared data.
 //!
 //! M11e SK-K adds the villager and the wandering trader as `Which::E1`, dispatched by `e1!`
-//! to their kind files through the shared hook table of [`e1`].
+//! to their kind files through the shared hook table of `e1`.
 
 pub mod armadillo;
 pub mod bat;
@@ -143,7 +143,7 @@ use super::{Mob, MobCtx};
 use crate::entity::EntityRef;
 use crate::entity::ai::LivingFacts;
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::control::MoveControl;
+use crate::entity::ai::control::{MoveControl, SmoothSwimming};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
@@ -901,14 +901,19 @@ pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// The species' own move control (the slime's `CubeMobMoveControl`, the fish's), with the
-/// navigation's `isDone` before it: whether it ran instead of the default one.
+/// The species' own move control (the slime's `CubeMobMoveControl`, the fish's, the smooth
+/// swimming one), with the navigation's `isDone` before it: whether it ran instead of the
+/// default one.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut crate::entity::ai::control::JumpControl,
     nav_done: bool,
 ) -> bool {
+    if let Some(smooth) = smooth_swimming(&cx.mob().species) {
+        smooth.tick(moves, cx, nav_done);
+        return true;
+    }
     if let Which::C1(kind) = Which::of(&cx.mob().species) {
         return c1!(kind, move_control_tick(cx, moves, jump, nav_done));
     }
@@ -928,6 +933,58 @@ pub fn move_control_tick(
         return true;
     }
     false
+}
+
+/// The species' `JumpControl.tick`: whether it ran instead of the default one. A kind-specific
+/// control override, dispatched directly like the guardian's move control.
+pub fn jump_control_tick(
+    cx: &mut MobCtx<'_>,
+    jump: &mut crate::entity::ai::control::JumpControl,
+) -> bool {
+    if let Which::D1(D1::Rabbit) = Which::of(&cx.mob().species) {
+        rabbit::jump_control_tick(cx, jump);
+        return true;
+    }
+    false
+}
+
+/// The species' `jumpFromGround`: whether it replaced the living jump. Dispatched directly
+/// like [`jump_control_tick`].
+pub fn jump_from_ground(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    ai: Option<&mut MobAi>,
+) -> bool {
+    let is_rabbit = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return false;
+        };
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            return false;
+        };
+        matches!(Which::of(&mob.species), Which::D1(D1::Rabbit))
+    };
+    if is_rabbit {
+        return rabbit::jump_from_ground(world, id, ai);
+    }
+    false
+}
+
+/// The smooth swimming move control of a species that has one, with vanilla's constructor
+/// arguments: the frog, tadpole and dolphin share 85/10/0.02/0.1 with gravity; the nautilus
+/// family 85/10/0.011/0.0 with gravity; the axolotl 85/10/0.1/0.5 without it (its own control
+/// also does nothing while it plays dead, a state AX owns).
+fn smooth_swimming(species: &Species) -> Option<SmoothSwimming> {
+    match species {
+        Species::Frog(_) | Species::Tadpole(_) | Species::Dolphin(_) => {
+            Some(SmoothSwimming::new(85.0, 10.0, 0.02, 0.1, true))
+        }
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => {
+            Some(SmoothSwimming::new(85.0, 10.0, 0.011, 0.0, true))
+        }
+        Species::Axolotl(_) => Some(SmoothSwimming::new(85.0, 10.0, 0.1, 0.5, false)),
+        _ => None,
+    }
 }
 
 /// The species' `hurtServer` part before the living one (the enderman's projectile and potion

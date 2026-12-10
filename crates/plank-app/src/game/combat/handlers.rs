@@ -610,6 +610,26 @@ impl ServerState {
         match outcome {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
+            Use::OpenContainer => {
+                super::super::containers::open_entity_container(self, connection, id);
+                self.swing_for_server(connection, hand);
+            }
+            // The command block cart opens its editor for game masters; the editor is not
+            // implemented (like command block blocks), so the click is only consumed.
+            Use::CommandBlock => {
+                let facts = self
+                    .players
+                    .get(&connection)
+                    .map(|player| (player.game_mode(), player.uuid()));
+                if let Some((mode, uuid)) = facts
+                    && plank_game::interaction::rules::can_use_game_master_blocks(
+                        mode,
+                        self.op_level(uuid),
+                    )
+                {
+                    self.swing_for_server(connection, hand);
+                }
+            }
             Use::ItemUsed => {
                 let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
                 self.consume_hand_item(connection, place_hand);
@@ -689,6 +709,12 @@ impl ServerState {
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
         // M11d LD: `Entity.interact`'s leash branches, before the mob's own interaction.
         if self.interact_mob_leash(connection, id, hand, stack, sneaking) {
+            return;
+        }
+        // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
+        // instead of using the item on it.
+        if sneaking && self.open_mount_screen_on_use(connection, id) {
+            self.swing_for_server(connection, hand);
             return;
         }
         let egg = spawn_egg_type(stack);
@@ -840,6 +866,34 @@ impl ServerState {
                 EntityKind::Mob(mob) => mob.mob.ageable.is_some_and(|a| a.age_locked),
                 _ => false,
             })
+    }
+
+    /// M11d HA: opens the mount screen of an adult horse-family or camel mob on a sneak-use;
+    /// whether it did. A ridden horse refuses (its `mobInteract` skips the screen while it is
+    /// a vehicle), a camel never does.
+    fn open_mount_screen_on_use(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let (opens, ridden) = {
+            let Some(entity) = self.block_changes.context.entities.get(id) else {
+                return false;
+            };
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            let camel = matches!(
+                &mob.species,
+                plank_game::entity::mob::species::Species::Camel(_)
+                    | plank_game::entity::mob::species::Species::CamelHusk(_)
+            );
+            (
+                plank_game::entity::mob::kinds::horse::opens_mount_screen(mob),
+                !camel && !entity.base.passenger_ids.is_empty(),
+            )
+        };
+        if !opens || ridden {
+            return false;
+        }
+        super::super::containers::open_mount_screen(self, connection, id);
+        true
     }
 
     /// The type of the store's entity `id`.

@@ -9,8 +9,8 @@
 //!
 //! The weak signal is 15 while powered (every direction); the strong one only upward, as
 //! vanilla's `Direction.UP` check in the receiver-to-source convention (a receiver below the
-//! rail). The comparator output of a container minecart is the container package's (MH); this
-//! module answers 0 for it.
+//! rail). The comparator output of a command minecart is its success count, and of a container
+//! minecart its container fill.
 
 use plank_types::BlockPos;
 
@@ -117,15 +117,22 @@ pub fn direct_signal(state: u16, direction: Direction) -> i32 {
     15 * i32::from(get_bool(state, "powered") && direction == Direction::Up)
 }
 
-/// `getAnalogOutputSignal` of the detector: the comparator output of the first container
-/// minecart over it (`AbstractContainerMenu.getRedstoneSignalFromContainer` over its slots),
-/// 0 when unpowered, without a container cart or while its loot table is still pending. The
-/// command-block cart's success count comes first in vanilla; the command cart is MH's.
+/// `getAnalogOutputSignal` of the detector: the first command block minecart's success count,
+/// else the first container minecart's comparator output (`AbstractContainerMenu
+/// .getRedstoneSignalFromContainer` over its slots), 0 when unpowered or without either cart.
 pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
     if !get_bool(state, "powered") {
         return 0;
     }
     let carts = minecarts_over(world.as_dyn(), pos);
+    for &cart in &carts {
+        if matches!(
+            minecart_kind(world.as_dyn(), cart),
+            Some(crate::entity::vehicle::MinecartKind::CommandBlock)
+        ) {
+            return crate::entity::vehicle::command_minecart::success_count(world.as_dyn(), cart);
+        }
+    }
     for cart in carts {
         let Some(container) = vehicle_container(world.as_dyn(), cart) else {
             continue;
@@ -139,6 +146,17 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         return crate::redstone::analog::fill_signal(contents.slots());
     }
     0
+}
+
+/// The kind of a stored minecart.
+fn minecart_kind(world: &dyn BlockWorld, id: i32) -> Option<crate::entity::vehicle::MinecartKind> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => match vehicle.kind {
+            crate::entity::vehicle::VehicleKind::Minecart(kind) => Some(kind),
+            crate::entity::vehicle::VehicleKind::Boat { .. } => None,
+        },
+        _ => None,
+    }
 }
 
 /// The minecart ids whose box intersects the scan box.
