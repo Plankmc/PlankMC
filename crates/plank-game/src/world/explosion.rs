@@ -142,10 +142,29 @@ impl ExplosionParams {
             sets_impulse: true,
         }
     }
+
+    /// A breeze wind charge's burst at `center` (M11c2 BR): radius 3, no fire, TRIGGER, the
+    /// abstract wind charge's calculator ([`ExplosionDamage::WIND`]), the breeze visuals, no
+    /// impulse context (only a plain wind charge sets one); `source` is the charge.
+    pub const fn breeze_wind_charge(center: Vec3, source: Option<EntityRef>) -> Self {
+        Self {
+            center,
+            radius: BREEZE_WIND_CHARGE_RADIUS,
+            fire: false,
+            interaction: BlockInteraction::TriggerBlock,
+            source,
+            damage_source: None,
+            damage: ExplosionDamage::WIND,
+            particles: ExplosionVisuals::BREEZE,
+            sets_impulse: false,
+        }
+    }
 }
 
 /// The radius of a wind charge's burst.
 pub const WIND_CHARGE_RADIUS: f32 = 1.2;
+/// `BreezeWindCharge.RADIUS`.
+pub const BREEZE_WIND_CHARGE_RADIUS: f32 = 3.0;
 /// The blocks wind explosions cannot affect (`#minecraft:blocks_wind_charge_explosions`).
 pub const WIND_IMMUNE_BLOCKS: &str = "minecraft:blocks_wind_charge_explosions";
 /// The resistance of an immune block (`SimpleExplosionDamageCalculator`).

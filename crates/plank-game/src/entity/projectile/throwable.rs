@@ -294,6 +294,10 @@ pub(super) fn hit_target(
     match hit {
         MoveHit::Entity(entity_hit) => {
             let target = entity_hit.entity;
+            // A deflected projectile is not discarded: the hit did not run the kind's onHit.
+            if crate::entity::mob::kinds::breeze::deflection(world, target, id) {
+                return false;
+            }
             if let EntityRef::Stored(target_id) = target
                 && redirectable(world.as_dyn(), target_id)
             {

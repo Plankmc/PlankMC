@@ -71,6 +71,7 @@ pub const TRIDENT_HIT_GROUND_SOUND: &str = "minecraft:item.trident.hit_ground";
 /// Whether `name` (a `minecraft:entity_type` key) is one of the 13 projectile types.
 pub fn is_projectile_type(name: &str) -> bool {
     PROJECTILE_TYPES.contains(&name)
+        || name == super::BREEZE_WIND_CHARGE_TYPE
         || (super::shulker_bullet::SIMULATED && name == "minecraft:shulker_bullet")
 }
 
@@ -204,7 +205,9 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             decode_fireball(stored, fireball);
             fireball.explosion_power = stored.byte("ExplosionPower").unwrap_or(1);
         }
-        ProjectileKind::WindCharge(HurtingState { acceleration_power }) => {
+        ProjectileKind::WindCharge(HurtingState {
+            acceleration_power, ..
+        }) => {
             *acceleration_power = read_acceleration(stored);
         }
         ProjectileKind::FireworkRocket(FireworkState {

@@ -23,7 +23,7 @@
 use super::behaviors;
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::ai::AiCx;
-use crate::entity::mob::kinds::{armadillo, camel};
+use crate::entity::mob::kinds::{armadillo, breeze_ai, camel};
 use crate::loot::random::RandomSource;
 
 /// `Behavior.Status`.
@@ -141,6 +141,14 @@ pub enum BehaviorKind {
     CamelPanic(camel::CamelPanic),
     /// `CamelAi.RandomSitting` (M11c1 MR).
     CamelRandomSitting(camel::RandomSitting),
+    /// `BreezeAi.SlideToTargetSink` (M11c2 BR).
+    BreezeSlideToTargetSink(breeze_ai::SlideToTargetSink),
+    /// `Shoot` (M11c2 BR).
+    BreezeShoot(breeze_ai::Shoot),
+    /// `LongJump` (M11c2 BR).
+    BreezeLongJump(breeze_ai::LongJump),
+    /// `Slide` (M11c2 BR).
+    BreezeSlide(breeze_ai::Slide),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -228,6 +236,8 @@ pub enum OneShotKind {
     TriggerOneShuffled(Vec<(OneShotKind, i32)>),
     /// `BehaviorBuilder.triggerIf(body -> true)` (M11c1 PG): always runs.
     Always,
+    /// `ShootWhenStuck` (M11c2 BR).
+    BreezeShootWhenStuck(breeze_ai::ShootWhenStuck),
 }
 
 impl BehaviorKind {
@@ -251,6 +261,10 @@ impl BehaviorKind {
             Self::SpearAttack(_) => "SpearAttack",
             Self::SpearRetreat(_) => "SpearRetreat",
             Self::ChargeAttack(_) => "ChargeAttack",
+            Self::BreezeSlideToTargetSink(_) => "SlideToTargetSink",
+            Self::BreezeShoot(_) => "Shoot",
+            Self::BreezeLongJump(_) => "LongJump",
+            Self::BreezeSlide(_) => "Slide",
         }
     }
 
@@ -274,6 +288,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.entry_condition(),
             Self::SpearRetreat(b) => b.entry_condition(),
             Self::ChargeAttack(b) => b.entry_condition(),
+            Self::BreezeSlideToTargetSink(b) => b.entry_condition(),
+            Self::BreezeShoot(b) => b.entry_condition(),
+            Self::BreezeLongJump(b) => b.entry_condition(),
+            Self::BreezeSlide(b) => b.entry_condition(),
         }
     }
 
@@ -301,6 +319,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearRetreat(b) => b.check_extra_start_conditions(cx, memories),
             Self::ChargeAttack(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeSlideToTargetSink(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeShoot(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeLongJump(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeSlide(b) => b.check_extra_start_conditions(cx, memories),
         }
     }
 
@@ -324,6 +346,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.start(cx, memories, time),
             Self::SpearRetreat(b) => b.start(cx, memories, time),
             Self::ChargeAttack(b) => b.start(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.start(cx, memories, time),
+            Self::BreezeShoot(b) => b.start(cx, memories, time),
+            Self::BreezeLongJump(b) => b.start(cx, memories, time),
+            Self::BreezeSlide(b) => b.start(cx, memories, time),
         }
     }
 
@@ -352,6 +378,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearRetreat(b) => b.can_still_use(cx, memories, time),
             Self::ChargeAttack(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeShoot(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeLongJump(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeSlide(b) => b.can_still_use(cx, memories, time),
         }
     }
 
@@ -375,6 +405,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.tick(cx, memories, time),
             Self::SpearRetreat(b) => b.tick(cx, memories, time),
             Self::ChargeAttack(b) => b.tick(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.tick(cx, memories, time),
+            Self::BreezeShoot(b) => b.tick(cx, memories, time),
+            Self::BreezeLongJump(b) => b.tick(cx, memories, time),
+            Self::BreezeSlide(b) => b.tick(cx, memories, time),
         }
     }
 
@@ -398,6 +432,10 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.stop(cx, memories, time),
             Self::SpearRetreat(b) => b.stop(cx, memories, time),
             Self::ChargeAttack(b) => b.stop(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.stop(cx, memories, time),
+            Self::BreezeShoot(b) => b.stop(cx, memories, time),
+            Self::BreezeLongJump(b) => b.stop(cx, memories, time),
+            Self::BreezeSlide(b) => b.stop(cx, memories, time),
         }
     }
 }
@@ -445,6 +483,7 @@ impl OneShotKind {
             Self::StrollAroundPoi(_) => "StrollAroundPoi",
             Self::TriggerOneShuffled(_) => "TriggerGate",
             Self::Always => "BehaviorBuilder",
+            Self::BreezeShootWhenStuck(_) => "ShootWhenStuck",
         }
     }
 
@@ -498,6 +537,7 @@ impl OneShotKind {
                 true
             }
             Self::Always => true,
+            Self::BreezeShootWhenStuck(b) => b.trigger(cx, memories, time),
         }
     }
 }
@@ -570,6 +610,7 @@ impl OneShotKind {
             Self::GoToTargetLocation(_) => crate::entity::mob::kinds::piglin_ai::GoToTargetLocation::REQUIRED,
             Self::StrollToPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollToPoi::REQUIRED,
             Self::StrollAroundPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollAroundPoi::REQUIRED,
+            Self::BreezeShootWhenStuck(_) => breeze_ai::ShootWhenStuck::REQUIRED,
         }
     }
 }
