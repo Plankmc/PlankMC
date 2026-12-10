@@ -683,20 +683,26 @@ impl NearestAttackableTargetGoal {
     /// `canUse`: `E.nextInt(randomInterval) != 0` fails first, then the search. The spider's
     /// variant fails in the light before the draw.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use_with_follow_scale(cx, 1.0)
+    }
+
+    /// [`Self::can_use`] with `getFollowDistance()` scaled: the llama's wolf goal searches at
+    /// a quarter of the follow range (`LlamaAttackWolfGoal`).
+    pub fn can_use_with_follow_scale(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) -> bool {
         if self.dark_only && crate::entity::mob::kinds::spider::light_magic_value(cx.mob) >= 0.5 {
             return false;
         }
         if self.random_interval > 0 && cx.mob.e().next_int(self.random_interval) != 0 {
             return false;
         }
-        self.find_target(cx);
+        self.find_target(cx, scale);
         self.target.is_some()
     }
 
     /// `findTarget`: the nearest player (join order) or entity of the class in the follow
     /// range box (index order), measured from the mob's (x, eye y, z).
-    fn find_target(&mut self, cx: &mut AiCx<'_, '_>) {
-        let follow = cx.mob.attribute(FOLLOW_RANGE);
+    fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
+        let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
         let mut conditions = TargetingConditions::combat().range(follow);
         conditions.selector = self.selector.function();
         let pos = cx.mob.base().pos;

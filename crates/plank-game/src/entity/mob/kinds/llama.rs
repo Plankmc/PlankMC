@@ -15,14 +15,21 @@
 //! `DATA_VARIANT_ID`.
 //!
 //! **Interaction**: llama food (wheat, hay block) heals, grows a foal and raises the temper;
-//! a chest equips on a tamed adult; a carpet equips in the body slot; an untamed llama rears
-//! away from a non-food use; otherwise the player mounts it.
+//! a chest equips on a tamed adult; a carpet equips in the body slot (its dye colour is the
+//! stack's, with the `entity.llama.swag` equip sound); an untamed llama rears away from a
+//! non-food use; otherwise the player mounts it.
 //!
 //! **Caravan** ([`caravan`]): a leashed llama heads a chain, free llamas join the tail and
 //! follow the head.
 //!
+//! **Goals** ([`goals`]): the hurt-by goal that stops after a spit, the wolf target at a
+//! quarter of the follow range, and the trader llama's defender of its wandering trader.
+//!
+//! **Spit** ([`perform_ranged_attack`]): the `minecraft:llama_spit` projectile shot at the
+//! target with uncertainty 10, the spit sound and `didSpit`.
+//!
 //! **Offspring**: the mixed attributes, the strength `nextInt(max(parents)) + 1` with a 3 %
-//! bonus and one parent's variant.
+//! bonus and one parent's variant, drawn before the child constructor (the shared `E`).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
@@ -33,8 +40,8 @@ use super::super::inventory::MobInventory;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use super::abstract_horse::{self, HorseData};
 use super::abstract_chested_horse::ChestData;
+use super::abstract_horse::{self, HorseData};
 use crate::attribute::map::AttributeMap;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
@@ -42,9 +49,9 @@ use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal, Te
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::ranged::RangedAttackGoal;
-use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal};
+use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::interaction::place_context::Hand;
+use crate::interaction::place_context::{Hand, mth_cos, mth_sin};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::loot::random::RandomSource;
 
@@ -301,7 +308,11 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     goals.add(4, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(
         5,
-        GoalKind::Tempt(TemptGoal::for_tag(1.25, "minecraft:llama_tempt_items", false)),
+        GoalKind::Tempt(TemptGoal::for_tag(
+            1.25,
+            "minecraft:llama_tempt_items",
+            false,
+        )),
     );
     goals.add(6, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
     goals.add(
@@ -317,22 +328,8 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
     );
     let targets = &mut ai.targets;
-    targets.add(
-        1,
-        GoalKind::HurtByTarget(crate::entity::ai::goal::target::HurtByTargetGoal::new(
-            Vec::new(),
-        )),
-    );
-    targets.add(
-        2,
-        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
-            EntityClass::Wolf,
-            10,
-            false,
-            true,
-            crate::entity::ai::goal::target::TargetSelector::WolfNotTame,
-        )),
-    );
+    targets.add(1, GoalKind::Llama(caravan::LlamaGoal::hurt_by()));
+    targets.add(2, GoalKind::Llama(caravan::LlamaGoal::attack_wolf()));
     let _ = type_id;
 }
 
@@ -363,12 +360,10 @@ pub(crate) fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
 }
 
 /// `AbstractChestedHorse.randomizeAttributes`: only the maximum health, from the level
-/// random, with the attribute instances touched in Paper's save order.
+/// random (the saved attribute list holds just the instances vanilla touched: this one and
+/// the follow range the spawn bonus later modifies).
 pub fn randomize_chested_attributes(attributes: &mut AttributeMap, random: &mut dyn RandomSource) {
     let health = abstract_horse::generate_max_health(random);
-    for name in abstract_horse::ATTRIBUTE_SAVE_ORDER {
-        attributes.touch(name);
-    }
     attributes.set_base(abstract_horse::names::MAX_HEALTH, f64::from(health));
 }
 
@@ -430,6 +425,17 @@ pub fn is_tempting(item: ItemId) -> bool {
 
 /// `Llama.mobInteract` (with `AbstractChestedHorse` and `AbstractHorse`).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    interact_with(cx, player, hand, true)
+}
+
+/// [`interact`] with whether the player may mount at the end: a trader llama leashed to its
+/// wandering trader refuses the ride (`TraderLlama.doPlayerRide`) but still returns success.
+pub fn interact_with(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    hand: Hand,
+    can_ride: bool,
+) -> InteractionResult {
     if cx.base().vehicle.is_some() {
         return InteractionResult::Pass;
     }
@@ -453,8 +459,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             make_mad(cx);
             return InteractionResult::Success(SwingSource::Server);
         }
-        if !llama_of(cx.mob()).is_some_and(|data| data.chested)
-            && item.name() == "minecraft:chest"
+        if !llama_of(cx.mob()).is_some_and(|data| data.chested) && item.name() == "minecraft:chest"
         {
             equip_chest(cx);
             return InteractionResult::Success(SwingSource::Server);
@@ -468,28 +473,68 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
         && !baby
-        && cx
-            .mob()
-            .mob
-            .equipment
-            .get(EquipmentSlot::Body)
-            .is_empty()
+        && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
         && equippable_in_body(item)
         && tamed
     {
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+        equip_carpet(cx, item);
         return InteractionResult::Success(SwingSource::Client);
     }
-    do_player_ride(cx, player);
+    if can_ride {
+        do_player_ride(cx, player);
+    }
     InteractionResult::Success(SwingSource::Client)
 }
 
 /// Whether `item` equips in the body slot of a mount (a carpet on a llama).
 fn equippable_in_body(item: ItemId) -> bool {
     crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
+}
+
+/// `equipBodyArmor`: the carpet (its dye colour is the stack's own) into the body slot, then
+/// `onEquipItem`'s sound: the equippable's (`entity.llama.swag`) at 1.0/1.0, its seeded sound
+/// drawing one `E.nextLong` when the llama is not silent.
+fn equip_carpet(cx: &mut MobCtx<'_>, item: ItemId) {
+    let stack = ItemStack::of(item, 1);
+    cx.mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Body, stack.clone());
+    if cx.base().silent {
+        return;
+    }
+    let _seed = cx.e().next_long();
+    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+        && let Some(sound) = equip_sound_id(&equippable.equip_sound)
+    {
+        cx.sound(sound, 1.0, 1.0);
+    }
+}
+
+/// The `minecraft:sound_event` id of an equippable's sound holder.
+fn equip_sound_id(holder: &plank_items::components::records::SoundHolder) -> Option<u32> {
+    match holder {
+        plank_items::registry::Holder::Reference(sound) => Some(sound.id()),
+        plank_items::registry::Holder::Direct(direct) => {
+            crate::interaction::consume::named_sound(&direct.sound_id.to_string())
+        }
+    }
+}
+
+/// The legacy `DecorItem` key of an old llama save (its carpet), read into the body slot when
+/// the modern `equipment` compound left it empty (the role of the datafixer that moved it).
+pub fn convert_legacy_equipment(mob: &mut Mob, nbt: &Compound) {
+    if !is_llama(mob) || !mob.mob.equipment.get(EquipmentSlot::Body).is_empty() {
+        return;
+    }
+    let Some(stored) = nbt.compound("DecorItem") else {
+        return;
+    };
+    if let Ok(stack) = ItemStack::from_nbt(stored)
+        && !stack.is_empty()
+    {
+        mob.mob.equipment.set(EquipmentSlot::Body, stack);
+    }
 }
 
 /// `doPlayerRide`: the player mounts the llama.
@@ -601,11 +646,75 @@ pub fn perform_ranged_attack(
     target: crate::entity::EntityRef,
     _power: f32,
 ) {
-    // The spit entity is LL's next slice: the attack marks `didSpit` and stops the hurt-by goal.
+    let Some(facts) = cx.mob.living(target) else {
+        return;
+    };
+    let pos = cx.mob.base().pos;
+    let eye = cx.mob.eye_pos();
+    let width = cx.mob.base().width;
+    let body_yaw = cx.mob.mob().mob.body.body_yaw;
+    // `LlamaSpit`'s constructor: half the width plus one to the llama's sides, at eye − 0.1.
+    #[allow(clippy::manual_midpoint, reason = "vanilla's (width + 1.0F) * 0.5F")]
+    let lateral = (width + 1.0) * 0.5;
+    let angle = body_yaw * DEG_TO_RAD;
+    let start = Vec3::new(
+        pos.x - f64::from(lateral * mth_sin(f64::from(angle))),
+        eye.y - f64::from(0.1_f32),
+        pos.z + f64::from(lateral * mth_cos(f64::from(angle))),
+    );
+    // `spit(target)`: from the llama to the target's feet plus a third of its height.
+    let height = facts.bounding_box[4] - facts.bounding_box[1];
+    let target_y = facts.pos.y + height * 0.333_333_333_333_333_3;
+    let xd = facts.pos.x - pos.x;
+    let yd = target_y - start.y;
+    let zd = facts.pos.z - pos.z;
+    let yo = (xd * xd + zd * zd).sqrt() * f64::from(0.2_f32);
+    let owner = cx.mob.base().uuid;
+    spawn_spit(cx.mob, start, owner, Vec3::new(xd, yd + yo, zd));
+    if !cx.mob.base().silent {
+        let jitter = cx.mob.e().next_float() - cx.mob.e().next_float();
+        if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.llama.spit") {
+            cx.mob.sound(sound, 1.0, 1.0 + jitter * 0.2);
+        }
+    }
     if let Some(data) = llama_of_mut(cx.mob.mob_mut()) {
         data.did_spit = true;
     }
-    let _ = target;
+}
+
+/// `(float) (Math.PI / 180)`: degrees to radians as vanilla's float constant.
+#[allow(clippy::cast_possible_truncation, reason = "Java's float cast")]
+const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
+
+/// `Projectile.spawnProjectileUsingShoot(spit, level, ItemStack.EMPTY, ...)`: the spit record
+/// (its UUID from `E`), the shot (three `E` triangles), Paper's `projectile.launch` hook, the
+/// add. The spit's id, `None` when the hook cancelled it.
+fn spawn_spit(cx: &mut MobCtx<'_>, start: Vec3, owner: u128, direction: Vec3) -> Option<i32> {
+    let name = "minecraft:llama_spit";
+    let mut entity = crate::interaction::shoot::fresh_projectile(cx.world, name, start, owner)?;
+    crate::entity::projectile::shoot::shoot(
+        &mut entity.base,
+        &mut cx.world.context().entity_random,
+        direction,
+        1.5,
+        10.0,
+    );
+    let launch = crate::hooks::ProjectileLaunch {
+        projectile: entity.base.id,
+        projectile_type: name,
+        shooter: Some(crate::entity::EntityRef::Stored(cx.id)),
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if hooks
+        .ask(|hooks| hooks.projectile_launch(scope, &launch))
+        .is_cancelled()
+    {
+        return None;
+    }
+    Some(crate::entity::projectile::shoot::spawn_projectile(
+        cx.world, entity, None, None,
+    ))
 }
 
 /// `Llama.getBreedOffspring`: a llama child of the same species, the mixed attributes, the
@@ -631,7 +740,6 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let pos = cx.base().pos;
-    // `makeNewLlama`: the child's constructor draws first (the shared `E`).
     let trader = matches!(cx.mob().species, Species::TraderLlama(_));
     let child_type = crate::entity::types::type_id(if trader {
         "minecraft:trader_llama"
@@ -641,13 +749,10 @@ pub fn get_breed_offspring(
     let Some(child_type) = child_type else {
         return BreedOffspring::Generic;
     };
-    let mut child = super::super::spawn::create(cx.world, child_type, pos);
-    if trader
-        && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind
-    {
-        child_mob.mob.persistence_required = true;
-    }
-    // `setOffspringAttributes`: health, jump strength and movement speed, each three draws.
+    // The parent's `E` draws first, in vanilla's order: `setOffspringAttributes` (health, jump
+    // strength and movement speed, each three doubles), the strength, the variant. Plank's
+    // child constructor draws from the same shared `E`, so it is created after them (vanilla's
+    // child has its own random and draws nothing from the parent's).
     let their_attributes = cx
         .world
         .context_ref()
@@ -683,11 +788,6 @@ pub fn get_breed_offspring(
             abstract_horse::create_offspring_attribute(a, b, min, max, || cx.e().next_double());
         *slot = (name, value);
     }
-    if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
-        for (name, value) in mixed {
-            child_mob.living.attributes.set_base(name, value);
-        }
-    }
     // `setStrength`: nextInt(max(parent strengths)) + 1, a 3 % bonus.
     let max_strength = own.strength.max(partner_data.strength).max(1);
     let mut strength = cx.e().next_int(max_strength) + 1;
@@ -699,11 +799,20 @@ pub fn get_breed_offspring(
     } else {
         partner_data.variant
     };
-    if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind
-        && let Some(data) = llama_of_mut(child_mob)
-    {
-        data.set_strength(strength);
-        data.set_variant(variant);
+    // `makeNewLlama`: the child (a trader llama for a trader llama, persistent), after every
+    // parent draw.
+    let mut child = super::super::spawn::create(cx.world, child_type, pos);
+    if trader && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
+        child_mob.mob.persistence_required = true;
+    }
+    if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
+        for (name, value) in mixed {
+            child_mob.living.attributes.set_base(name, value);
+        }
+        if let Some(data) = llama_of_mut(child_mob) {
+            data.set_strength(strength);
+            data.set_variant(variant);
+        }
     }
     BreedOffspring::Child(Box::new(child))
 }
@@ -721,6 +830,7 @@ pub fn sounds(mob: &Mob) -> super::super::sounds::MobSoundSet {
 }
 
 pub mod caravan;
+pub mod goals;
 
 #[cfg(test)]
 mod tests;
