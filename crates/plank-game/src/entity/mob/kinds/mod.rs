@@ -863,6 +863,41 @@ pub fn move_control_tick(
     false
 }
 
+/// The species' `JumpControl.tick`: whether it ran instead of the default one. A kind-specific
+/// control override, dispatched directly like the guardian's move control.
+pub fn jump_control_tick(
+    cx: &mut MobCtx<'_>,
+    jump: &mut crate::entity::ai::control::JumpControl,
+) -> bool {
+    if let Which::D1(D1::Rabbit) = Which::of(&cx.mob().species) {
+        rabbit::jump_control_tick(cx, jump);
+        return true;
+    }
+    false
+}
+
+/// The species' `jumpFromGround`: whether it replaced the living jump. Dispatched directly
+/// like [`jump_control_tick`].
+pub fn jump_from_ground(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    ai: Option<&mut MobAi>,
+) -> bool {
+    let is_rabbit = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return false;
+        };
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            return false;
+        };
+        matches!(Which::of(&mob.species), Which::D1(D1::Rabbit))
+    };
+    if is_rabbit {
+        return rabbit::jump_from_ground(world, id, ai);
+    }
+    false
+}
+
 /// The species' `hurtServer` part before the living one (the enderman's projectile and potion
 /// evasion): `Some` answers the hurt without the living pipeline.
 pub fn before_hurt(
