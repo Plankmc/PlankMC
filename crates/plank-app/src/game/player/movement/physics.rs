@@ -725,6 +725,7 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         climbable: None,
         fish_swim: None,
         guardian_swim: None,
+        turtle_swim: None,
     };
     travel::travel(&mut body, &domain, state);
 }

@@ -982,6 +982,13 @@ fn travel_mob(
     }
     // M11c1 GS: a guardian's own `travelInWater`.
     input.guardian_swim = super::kinds::guardian::travel_swim(world.as_dyn(), id, mob);
+    // M11d TT: a turtle's own `travelInWater`.
+    if matches!(mob.species, super::species::Species::Turtle(_)) {
+        input.turtle_swim = Some(super::kinds::turtle::sinks_while_swimming(
+            mob,
+            entity.base.pos,
+        ));
+    }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
         input.fluids.in_lava = false;

@@ -83,6 +83,10 @@ planned.
 | `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Wired | MB, `remove_entity` for mobs |
 | `PlayerLeashEntityEvent` | `entity.leash` | yes: not attached, the lead is kept | none | none | Wired | LD, `entity/mob/leash.rs` `interact`, `bind_player_mobs` and `interact_knot` |
 | `EntityUnleashEvent`, `PlayerUnleashEntityEvent` | `entity.unleash` | yes: the leash stays (ignored when the holder or the leashed entity is gone) | `bool`: whether a lead drops | none | Wired | LD, `entity/mob/leash.rs` `drop_leash` |
+| `TurtleGoHomeEvent` | `entity.turtle_go_home` | yes: the goal does not start | none | none | Wired | TT, `kinds/turtle/goals.rs` `GoHome::can_use` |
+| `TurtleStartDiggingEvent` | `entity.turtle_start_digging` | yes: the dig does not start | none | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
+| `TurtleLayEggEvent` | `entity.turtle_lay_egg` | yes: no egg placed (the laying still ends and love starts) | egg count | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
+| `EntityFertilizeEggEvent` | `entity.fertilize_egg` | yes: no egg flag (the breed bookkeeping already ran) | none (the experience is a gap) | none | Wired | TT, `kinds/turtle.rs` `on_bred` |
 
 ## M11b WPS: witch, pig and sheep
 

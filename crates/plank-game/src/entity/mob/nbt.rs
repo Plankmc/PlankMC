@@ -97,6 +97,13 @@ pub fn decode(
     entity.base = base;
     if let EntityKind::Mob(mob) = &mut entity.kind {
         load(mob, stored, type_id, e);
+        // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
+        // when the egg's home is missing (the species codec has no position).
+        if let Species::Turtle(turtle) = &mut mob.species
+            && !stored.contains_key("home_pos")
+        {
+            turtle.home_pos = crate::entity::ai::goal::target::block_of(entity.base.pos);
+        }
     }
     super::spawn::sync_data(&mut entity);
     let EntityKind::Mob(mob) = &entity.kind else {

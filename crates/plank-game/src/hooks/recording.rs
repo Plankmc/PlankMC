@@ -17,8 +17,8 @@ use super::{
     Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
-    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
-    SlimeSplit,
+    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityFertilizeEgg, EntityTeleport,
+    SlimePathfind, SlimeSplit, TurtleGoHome, TurtleLayEgg, TurtleStartDigging,
 };
 use crate::entity::EntityRef;
 
@@ -131,6 +131,15 @@ pub enum Call {
     Leash(Scope, Leash),
     /// `entity.unleash`.
     Unleash(Scope, Unleash),
+    // M11d TT.
+    /// `entity.turtle_go_home`.
+    TurtleGoHome(Scope, TurtleGoHome),
+    /// `entity.turtle_start_digging`.
+    TurtleStartDigging(Scope, TurtleStartDigging),
+    /// `entity.turtle_lay_egg`.
+    TurtleLayEgg(Scope, TurtleLayEgg),
+    /// `entity.fertilize_egg`.
+    EntityFertilizeEgg(Scope, EntityFertilizeEgg),
 }
 
 impl Call {
@@ -187,6 +196,10 @@ impl Call {
             Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
             Self::Leash(..) => HookId::Leash,
             Self::Unleash(..) => HookId::Unleash,
+            Self::TurtleGoHome(..) => HookId::TurtleGoHome,
+            Self::TurtleStartDigging(..) => HookId::TurtleStartDigging,
+            Self::TurtleLayEgg(..) => HookId::TurtleLayEgg,
+            Self::EntityFertilizeEgg(..) => HookId::EntityFertilizeEgg,
         }
     }
 }
@@ -582,6 +595,25 @@ impl GameHooks for RecordingHooks {
             Answer::Bool(value) => Some(value),
             _ => None,
         })
+    }
+
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        self.record(Call::TurtleGoHome(scope, *event), |_| None)
+    }
+
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        self.record(Call::TurtleStartDigging(scope, *event), |_| None)
+    }
+
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        self.record(Call::TurtleLayEgg(scope, *event), |answer| match answer {
+            Answer::Int(count) => Some(count),
+            _ => None,
+        })
+    }
+
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        self.record(Call::EntityFertilizeEgg(scope, *event), |_| None)
     }
 }
 

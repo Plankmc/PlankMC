@@ -170,6 +170,8 @@ pub struct TravelInput {
     /// A guardian's `Guardian.travelInWater` (M11c1 GS): `Some(whether it sinks)`, neither
     /// moving nor targeting.
     pub guardian_swim: Option<bool>,
+    /// A turtle's `Turtle.travelInWater` (M11d TT): `Some(whether it sinks)`.
+    pub turtle_swim: Option<bool>,
 }
 
 impl TravelInput {
@@ -536,6 +538,20 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
     {
         // `Guardian.travelInWater`: 0.1 of the input, the move, ×0.9, and a sink of 0.005
         // when neither moving nor targeting; no climb out of the water.
+        state.motion = drive_relative(input, state.motion, |_| 0.1);
+        travel_move(body, input, state);
+        let m = state.motion;
+        state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+        if sinks {
+            state.motion.y += -0.005;
+        }
+        return;
+    }
+    if input.fluids.in_water
+        && let Some(sinks) = input.turtle_swim
+    {
+        // `Turtle.travelInWater`: 0.1 of the input, the move, ×0.9, and a sink of 0.005 when
+        // it has no target and is not going home near its home; no climb out of the water.
         state.motion = drive_relative(input, state.motion, |_| 0.1);
         travel_move(body, input, state);
         let m = state.motion;

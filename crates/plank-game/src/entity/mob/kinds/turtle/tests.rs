@@ -422,6 +422,51 @@ fn m11d_tt_navigation_is_amphibious() {
     assert_eq!(nav.evaluator_name(), "AmphibiousNodeEvaluator");
 }
 
+/// The committed M11d mob data digest.
+const MOBDATA_D: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+
+/// The turtle's `A` and `S` lines hash to `mobdata_d.digest`.
+#[test]
+fn m11d_tt_mobdata_lines_match_the_oracle() {
+    use crate::entity::mob::tests::{a_line, digest, spawn_line};
+
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for entry in MOBDATA_D.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if parts.get(1) != Some(&"turtle") {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => a_line(path),
+            [tag @ ("S" | "P"), path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    tag,
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&line) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert_eq!(checked, 19, "the A and S lines");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The stored scute item entities.
 fn scutes(world: &MemoryWorld) -> usize {
     world
@@ -433,4 +478,52 @@ fn scutes(world: &MemoryWorld) -> usize {
             _ => false,
         })
         .count()
+}
+
+#[test]
+fn m11d_tt_paper_events_veto_and_modify() {
+    use std::sync::Arc;
+
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+
+    let mut h = harness();
+    let sand = plank_data::blocks::default_state("minecraft:sand").unwrap();
+    h.world.put(BlockPos::new(8, 63, 8), sand);
+    h.mob(|cx| {
+        set(cx, |turtle| {
+            turtle.has_egg = true;
+            turtle.home_pos = BlockPos::new(8, 64, 8);
+        });
+    });
+    let hooks = Arc::new(RecordingHooks::new());
+    h.world.context().hooks = hooks.clone();
+
+    // GoHome: allowed by default; a cancel keeps the goal from starting.
+    let mut home = TurtleGoal::GoHome(GoHome::new(1.0));
+    assert!(h.run(|cx| home.can_use(cx)));
+    assert_eq!(hooks.calls_of(HookId::TurtleGoHome).len(), 1);
+    hooks.answer(HookId::TurtleGoHome, Answer::Cancel);
+    assert!(!h.run(|cx| home.can_use(cx)));
+
+    // StartDigging: a cancel leaves the laying flag off.
+    hooks.answer(HookId::TurtleStartDigging, Answer::Cancel);
+    let mut lay = TurtleGoal::LayEgg(LayEgg::new(1.0));
+    assert!(h.run(|cx| lay.can_use(cx)));
+    h.run(|cx| lay.start(cx));
+    h.run(|cx| lay.tick(cx));
+    assert!(!h.mob(|cx| data(cx).unwrap().laying_egg));
+
+    // LayEgg: the modified count is what the block gets, and the block change is asked.
+    hooks.allow(HookId::TurtleStartDigging);
+    h.mob(|cx| set(cx, |turtle| turtle.lay_egg_counter = 101));
+    hooks.answer(HookId::TurtleLayEgg, Answer::Int(2));
+    h.run(|cx| lay.tick(cx));
+    let state = h.world.state(BlockPos::new(8, 64, 8));
+    assert_eq!(
+        crate::blocks::families::state::get_int(state, "eggs"),
+        Some(2)
+    );
+    assert_eq!(hooks.calls_of(HookId::TurtleLayEgg).len(), 1);
+    assert_eq!(hooks.calls_of(HookId::EntityChangeBlock).len(), 1);
 }

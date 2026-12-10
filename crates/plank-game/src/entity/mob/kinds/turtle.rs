@@ -173,7 +173,21 @@ impl d1::Hooks for Hooks {
         super::super::breeding::BreedOffspring::None
     }
 
-    fn on_bred(&self, cx: &mut MobCtx<'_>, _partner: i32, _child: Option<i32>) {
+    fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, _child: Option<i32>) {
+        // Paper's `EntityFertilizeEggEvent`: a cancel leaves the mother without an egg (the
+        // breed bookkeeping already ran, a known difference from Paper's early return).
+        let event = crate::hooks::EntityFertilizeEgg {
+            mother: cx.id,
+            father: partner,
+        };
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        if matches!(
+            hooks.ask(|hooks| hooks.entity_fertilize_egg(scope, &event)),
+            crate::hooks::Decision::Cancel
+        ) {
+            return;
+        }
         set(cx, |turtle| turtle.set_has_egg(true));
     }
 
@@ -298,6 +312,64 @@ pub fn set(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut TurtleData)) {
 /// Whether the turtle in `cx` is in water.
 pub fn in_water(cx: &MobCtx<'_>) -> bool {
     cx.base().physics.in_water
+}
+
+/// Whether the block at `pos` holds water fluid.
+fn water_at(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::fluids::state::fluid_state(world.state(pos)).is_water()
+}
+
+/// `TurtleEggBlock.onSand(level, pos)`: `#minecraft:sand` below `pos`.
+fn on_sand(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::blocks::families::state::in_tag(
+        world.state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+        "minecraft:sand",
+    )
+}
+
+/// `Turtle.getWalkTargetValue(pos)`: water is 10 while not going home, sand is 10, else the
+/// light cost. `None` for another mob.
+pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> Option<f32> {
+    let turtle = data(cx)?;
+    if !turtle.going_home && water_at(cx.world.as_dyn(), pos) {
+        return Some(10.0);
+    }
+    Some(if on_sand(cx.world.as_dyn(), pos) {
+        10.0
+    } else {
+        crate::entity::ai::random_pos::light_cost(cx.world.as_dyn(), pos)
+    })
+}
+
+/// `TurtlePathNavigation.isStableDestination(pos)`: water while traveling, else the block
+/// below is not air. `None` for another mob.
+pub fn stable_destination(cx: &MobCtx<'_>, pos: BlockPos) -> Option<bool> {
+    let turtle = data(cx)?;
+    Some(match turtle.travel_pos {
+        Some(_) => water_at(cx.world.as_dyn(), pos),
+        None => !plank_data::blocks::is_air(cx.world.state(BlockPos::new(pos.x, pos.y - 1, pos.z))),
+    })
+}
+
+/// `Turtle.getAmbientSound`'s land variant: the land ambient when not in water, on ground
+/// and adult; `None` falls back to the base ambient.
+pub fn ambient_override(in_water: bool, on_ground: bool, baby: bool) -> Option<u32> {
+    if !in_water && on_ground && !baby {
+        sound_id("minecraft:entity.turtle.ambient_land")
+    } else {
+        None
+    }
+}
+
+/// `Turtle.travelInWater`'s sink: no target and (not going home or home farther than 20).
+pub fn sinks_while_swimming(mob: &Mob, pos: Vec3) -> bool {
+    let Some(data) = (match &mob.species {
+        super::super::species::Species::Turtle(data) => Some(data),
+        _ => None,
+    }) else {
+        return false;
+    };
+    mob.mob.target.is_none() && (!data.going_home || !closer(data.home_pos, pos, 20.0))
 }
 
 /// `TurtleMoveControl`: the speed updates, then the `MOVE_TO` turn while the navigation is
