@@ -264,7 +264,7 @@ fn m11e_seam_wandering_trader_saved_data_defaults() {
     data.save(&mut out);
     assert_eq!(out.get("spawn_delay"), nbt.get("spawn_delay"));
     assert_eq!(out.get("spawn_chance"), nbt.get("spawn_chance"));
-    assert_eq!(out.get("unknown"), None, "the codec owns only its fields");
+    assert_eq!(out.get("unknown"), nbt.get("unknown"), "unknown keys round-trip");
 }
 
 #[test]
