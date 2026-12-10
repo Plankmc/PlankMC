@@ -49,7 +49,8 @@ impl VehicleCtx<'_> {
 pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     match cx.kind() {
         Some(VehicleKind::Boat { .. }) => super::boat::tick(cx),
-        Some(VehicleKind::Minecart(_)) | None => {}
+        Some(VehicleKind::Minecart(_)) => super::minecart::tick_kind(cx),
+        None => {}
     }
 }
 

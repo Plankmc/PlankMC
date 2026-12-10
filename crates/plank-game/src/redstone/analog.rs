@@ -85,6 +85,9 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         R::Composter => int_property(state, "level"),
         R::Lectern => lectern::analog_output(world, state, pos),
         R::Jukebox => jukebox::analog_output(world, pos),
+        R::Rail(crate::blocks::reactor::RailKind::Detector) => {
+            crate::rail::detector::analog_output(world, state, pos)
+        }
         _ => 0,
     }
 }

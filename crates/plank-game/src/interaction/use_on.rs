@@ -327,8 +327,43 @@ fn m9b_item_use_on(
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
+            .is_some() =>
+        {
+            minecart_item_use_on(world, stack, hit)
+        }
         _ => None,
     }
+}
+
+/// `MinecartItem.useOn`: a minecart item clicked on a rail spawns its cart at the rail's
+/// centre (0.0625 above it, half a block more on a slope) and is used; on anything else the
+/// use fails. In creative the count is restored by [`use_item_on`].
+fn minecart_item_use_on(
+    world: &mut dyn BlockWorld,
+    stack: &mut ItemStack,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    let kind = crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())?;
+    let state = world.state(hit.pos);
+    if !crate::blocks::is_rail(state) {
+        return Some(UseOutcome::of(InteractionResult::Fail));
+    }
+    let offset = if crate::rail::state::shape(state).is_slope() {
+        0.5
+    } else {
+        0.0
+    };
+    let pos = plank_types::Vec3::new(
+        f64::from(hit.pos.x) + 0.5,
+        f64::from(hit.pos.y) + 0.0625 + offset,
+        f64::from(hit.pos.z) + 0.5,
+    );
+    crate::entity::vehicle::minecart::spawn(world, kind, pos, plank_types::Vec3::ZERO);
+    stack.shrink(1);
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
 }
 
 /// `SolidBucketItem.useOn` after its block was placed: Paper's replay played the item's place

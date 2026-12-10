@@ -16,7 +16,9 @@
 //! MC and LD.
 
 pub mod boat;
+pub mod minecart;
 pub mod nbt;
+pub mod rail;
 pub mod record;
 pub mod tick;
 

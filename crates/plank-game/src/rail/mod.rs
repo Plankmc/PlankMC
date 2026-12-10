@@ -23,6 +23,7 @@
 //! which reshape them like any straight rail ([`state::is_rail`]); of their own hooks only the
 //! removal updates ([`affect_neighbors_after_removal`]) are routed here.
 
+pub mod detector;
 pub mod powered;
 pub mod state;
 
