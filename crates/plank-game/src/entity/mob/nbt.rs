@@ -181,7 +181,11 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     let can_be_a_baby = mob.species.can_be_a_baby();
     if let Some(ageable) = &mut state.ageable {
         if can_be_a_baby {
-            ageable.age = stored.int("Age").unwrap_or(0);
+            // M11d FR: the tadpole's own `Age` shadows `AgeableMob`'s (its species codec
+            // reads it); the shared age stays 0.
+            if !matches!(mob.species, Species::Tadpole(_)) {
+                ageable.age = stored.int("Age").unwrap_or(0);
+            }
             ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
             ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
         }
@@ -266,8 +270,11 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     out.insert("Bukkit.Aware", state.aware);
     if let Some(ageable) = &state.ageable {
         if mob.species.can_be_a_baby() {
-            out.insert("Age", ageable.age);
-            out.insert("ForcedAge", ageable.forced_age);
+            // M11d FR: the tadpole's species codec writes its own `Age`.
+            if !matches!(mob.species, Species::Tadpole(_)) {
+                out.insert("Age", ageable.age);
+                out.insert("ForcedAge", ageable.forced_age);
+            }
             out.insert("AgeLocked", ageable.age_locked);
         }
 
