@@ -112,6 +112,8 @@ pub fn anger(mob: &Mob) -> Option<&NeutralAnger> {
     match &mob.species {
         Species::Enderman(data) => Some(&data.anger),
         Species::ZombifiedPiglin(data) => Some(&data.anger),
+        // M11d WF: the wolf is a neutral mob too.
+        Species::Wolf(data) => Some(&data.anger),
         _ => None,
     }
 }
@@ -121,6 +123,7 @@ pub fn anger_mut(mob: &mut Mob) -> Option<&mut NeutralAnger> {
     match &mut mob.species {
         Species::Enderman(data) => Some(&mut data.anger),
         Species::ZombifiedPiglin(data) => Some(&mut data.anger),
+        Species::Wolf(data) => Some(&mut data.anger),
         _ => None,
     }
 }
@@ -430,5 +433,26 @@ impl ResetUniversalAngerGoal {
                 }
             }
         }
+    }
+
+    /// `canContinueToUse`: the target goal's default, the use check again.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `stop`: nothing.
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `tick`: nothing.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
     }
 }

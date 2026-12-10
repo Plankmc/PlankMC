@@ -313,6 +313,18 @@ impl ServerState {
             && result == InteractionResult::Success(SwingSource::Client)
         {
             self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && name == "minecraft:bone"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11d WF: the taming bone is used whether the roll tamed the wolf or not.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: one dye recolours the collar.
+            self.consume_hand_item(connection, hand);
         } else if let Some(filled) = filled {
             let infinite_materials = self
                 .players
