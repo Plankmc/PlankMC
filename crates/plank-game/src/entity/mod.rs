@@ -32,6 +32,7 @@
 pub mod activation;
 pub mod ai;
 pub mod cloud;
+pub mod collider;
 pub mod data;
 pub mod events;
 pub mod falling_block;
@@ -351,6 +352,8 @@ pub enum EntityKind {
     PrimedTnt(tnt::PrimedTnt),
     /// A stored, unsimulated entity shown to clients (D41).
     Static(static_entity::StaticEntity),
+    /// A boat or minecart (M11d SK-V).
+    Vehicle(vehicle::Vehicle),
     /// One of the 13 projectile kinds (M10b B8).
     Projectile(Box<projectile::Projectile>),
     /// `minecraft:area_effect_cloud` (M10b B8, B25).
@@ -451,6 +454,7 @@ enum Kind {
     Falling,
     Tnt,
     Static,
+    Vehicle,
     Projectile,
     Cloud,
     Mob,
@@ -495,6 +499,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
         EntityKind::Static(_) => Kind::Static,
+        EntityKind::Vehicle(_) => Kind::Vehicle,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
         EntityKind::Mob(_) => Kind::Mob,
@@ -505,7 +510,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     // throttled; static entities never tick).
     let active = match kind {
         Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
-        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs => {
+        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs | Kind::Vehicle => {
             activation::is_active(world, id)
         }
     };
@@ -525,17 +530,20 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // M11c1: the bolt (LT) and the fangs (IS).
         Kind::Lightning => lightning::tick(world, players, id),
         Kind::Fangs if active => fangs::tick(world, players, id),
-        // Static entities never tick; an inactive orb, cloud or fangs does nothing
+        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
+        // `active` is always true; the arm stays the rule).
+        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
+        // Static entities never tick; an inactive orb, cloud, vehicle or fangs does nothing
         // (`Entity.inactiveTick`, S4).
-        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs => {}
+        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::Vehicle => {}
     }
     // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
     // simulated and keep their stored portal state.
     if !matches!(kind, Kind::Static) {
         post_tick_portal(world, id);
     }
-    // M11b (design D11): `tickPassenger` for each passenger.
-    if matches!(kind, Kind::Mob) {
+    // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
+    if matches!(kind, Kind::Mob | Kind::Vehicle) {
         mount::tick_passengers(world, players, id, active);
     }
 }

@@ -258,6 +258,7 @@ impl MoveFacts {
             EntityKind::Mob(_) => return Self::for_living(entity),
             // Projectiles move by their own rules (M10b B2); clouds do not move.
             EntityKind::Static(_)
+            | EntityKind::Vehicle(_)
             | EntityKind::Projectile(_)
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)

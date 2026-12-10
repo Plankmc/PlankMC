@@ -54,15 +54,20 @@ fn kinds_by_class() {
         ("minecraft:glow_item_frame", StaticKind::GlowItemFrame),
         ("minecraft:painting", StaticKind::Painting),
         ("minecraft:armor_stand", StaticKind::ArmorStand),
-        ("minecraft:minecart", StaticKind::Minecart),
-        ("minecraft:command_block_minecart", StaticKind::Minecart),
-        ("minecraft:oak_boat", StaticKind::Boat),
-        ("minecraft:bamboo_chest_raft", StaticKind::Boat),
         ("minecraft:end_crystal", StaticKind::EndCrystal),
         ("minecraft:leash_knot", StaticKind::LeashKnot),
     ] {
         assert_eq!(StaticKind::of_name(name), Some(kind), "{name}");
         assert_eq!(StaticKind::of_type(type_of(name)), Some(kind), "{name}");
+    }
+    // Boats and minecarts are live vehicle records since M11d SK-V.
+    for name in [
+        "minecraft:oak_boat",
+        "minecraft:bamboo_chest_raft",
+        "minecraft:minecart",
+        "minecraft:command_block_minecart",
+    ] {
+        assert_eq!(StaticKind::of_name(name), None, "{name}");
     }
     for name in [
         "minecraft:item",
@@ -158,9 +163,9 @@ fn frame_item_and_rotation() {
             (10, StaticValue::Int(3)),
         ]
     );
-    // A boat does not read `Invisible`.
-    let boat = stored("minecraft:oak_boat").with("Invisible", true);
-    assert!(values(&boat).is_empty());
+    // A boat does not read `Invisible` (it is a vehicle record now): the frame above does.
+    let crystal = stored("minecraft:end_crystal").with("Invisible", true);
+    assert!(values(&crystal).is_empty());
 }
 
 /// D41 (M10 W4 capture): an armor stand's client flags (small, arms, no base plate = 13),
@@ -253,81 +258,6 @@ fn armor_stand_flags_poses_equipment() {
     assert_eq!(
         slots(&record(&old)),
         [EquipmentSlot::Offhand, EquipmentSlot::Feet]
-    );
-}
-
-/// D41 (M10 W4 capture): a minecart's custom display block (a block state string: Paper
-/// ignores a `{Name}` compound) and offset; a command block minecart's command; a furnace
-/// minecart's fuel flag comes from its tick (never shown).
-#[test]
-fn minecart_display_block() {
-    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
-    let cart = stored("minecraft:minecart")
-        .with("DisplayState", "minecraft:stone")
-        .with("DisplayOffset", 3_i32);
-    assert_eq!(
-        values(&cart),
-        [
-            (11, StaticValue::OptionalBlockState(Some(stone))),
-            (12, StaticValue::Int(3))
-        ]
-    );
-    let furnace = nbt::parse_state("minecraft:furnace[facing=east,lit=true]").unwrap();
-    let cart = stored("minecraft:minecart")
-        .with("DisplayState", "minecraft:furnace[facing=east,lit=true]");
-    assert_eq!(
-        values(&cart),
-        [(11, StaticValue::OptionalBlockState(Some(furnace)))]
-    );
-    // The capture's summon: the compound is ignored, the offset is shown.
-    let cart = stored("minecraft:minecart")
-        .with(
-            "DisplayState",
-            Compound::new().with("Name", "minecraft:stone"),
-        )
-        .with("DisplayOffset", 3_i32);
-    assert_eq!(values(&cart), [(12, StaticValue::Int(3))]);
-    // The offset only differs from the type's own default (6 for a furnace minecart).
-    let fuelled = stored("minecraft:furnace_minecart")
-        .with("Fuel", 100_i16)
-        .with("DisplayOffset", 6_i32);
-    assert!(values(&fuelled).is_empty());
-    let command = stored("minecraft:command_block_minecart").with("Command", "say hi");
-    assert_eq!(
-        values(&command),
-        [(13, StaticValue::String("say hi".into()))]
-    );
-    assert!(values(&stored("minecraft:chest_minecart")).is_empty());
-}
-
-/// D41: boats, chest boats and rafts show their common keys only (bubble time and damage at
-/// their defaults); a named boat shows its name.
-#[test]
-fn boat_and_chest_boat_pair() {
-    for name in [
-        "minecraft:oak_boat",
-        "minecraft:oak_chest_boat",
-        "minecraft:bamboo_raft",
-    ] {
-        let boat = stored(name).with("Items", Tag::List(Vec::new()));
-        assert!(values(&boat).is_empty(), "{name}");
-        assert_eq!(record(&boat).spawn_data(), 0);
-        assert_eq!(record(&boat).block_pos(), None);
-    }
-    let named = stored("minecraft:oak_boat")
-        .with("CustomName", "Ferry")
-        .with("Silent", true)
-        .with("NoGravity", true);
-    assert_eq!(
-        values(&named),
-        [
-            (
-                2,
-                StaticValue::OptionalComponent(Tag::String("Ferry".into()))
-            ),
-            (4, StaticValue::Boolean(true)),
-            (5, StaticValue::Boolean(true)),
-        ]
     );
 }
 
@@ -465,9 +395,9 @@ fn static_saved_byte_for_byte() {
     assert_eq!(record.raw.int_array("block_pos"), Some(&[10, -59, 3][..]));
     assert_eq!(record.block_pos(), Some(BlockPos::new(10, -59, 3)));
     // A boat goes where it is sent.
-    let boat = super::decode(&stored("minecraft:oak_boat")).unwrap();
+    let crystal = super::decode(&stored("minecraft:end_crystal")).unwrap();
     assert_eq!(
-        boat.teleport_target(Vec3::new(0.5, -60.0, 0.5), Vec3::new(3.25, -59.0, 1.0)),
+        crystal.teleport_target(Vec3::new(0.5, -60.0, 0.5), Vec3::new(3.25, -59.0, 1.0)),
         (Vec3::new(3.25, -59.0, 1.0), None)
     );
 }

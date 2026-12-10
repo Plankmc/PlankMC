@@ -1,6 +1,7 @@
 //! Static entities in the game loop (M10 design D41): the tracker view of item frames,
-//! paintings, armor stands, minecarts, boats, end crystals and leash knots, built from the
-//! stored compound ([`plank_game::entity::static_entity`]) every tracker pass.
+//! paintings, armor stands, end crystals and leash knots, built from the stored compound
+//! ([`plank_game::entity::static_entity`]) every tracker pass. Boats and minecarts left this
+//! path for the live vehicle view in M11d (SK-V).
 //!
 //! * Spigot's tracking range of the type and its update interval come from the probe (the
 //!   record's generic extras in `entities`); static entities never move on their own, so after
@@ -20,7 +21,7 @@
 //! generic view.
 
 use bytes::Bytes;
-use plank_game::entity::static_entity::{StaticEntity, StaticKind, StaticValue};
+use plank_game::entity::static_entity::{StaticEntity, StaticValue};
 use plank_game::entity::{Entity, EntityKind};
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -68,7 +69,6 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         .map(|block| Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z)));
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();
-    view.pairing.precise_position = matches!(kind, StaticKind::Boat | StaticKind::Minecart);
     if let Some(map) = stored.attributes(base.type_id) {
         view.pairing.add_attributes(base.id, &map);
     }
@@ -93,7 +93,7 @@ pub(super) fn data_items(stored: &StaticEntity, type_id: i32) -> Vec<EntityDataI
 }
 
 /// The wire form of one static value (a text component that does not convert is left out).
-fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
+pub(super) fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
     Some(match value {
         StaticValue::Byte(v) => EntityDataValue::Byte(v),
         StaticValue::Int(v) => EntityDataValue::Int(v),

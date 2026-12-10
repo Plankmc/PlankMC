@@ -149,6 +149,8 @@ enum TargetKind {
     Inert,
     /// M11a: a mob, a living target like a player.
     Mob,
+    /// M11d SK-V: a boat or minecart (attackable: the vehicle damage rules).
+    Vehicle,
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
@@ -326,6 +328,31 @@ impl ServerState {
                 if let Some(sound) = sound_id(name) {
                     self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
                 }
+            }
+            // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
+            // drop and the removal are the game's.
+            TargetKind::Vehicle => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                let Some(attacker) = self.attacker_snapshot(connection, strength) else {
+                    return;
+                };
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "vanilla's (float) attack damage"
+                )]
+                let damage = (attacker.attack_damage * f64::from(attacker.strength)) as f32;
+                {
+                    let mut world = self.level_blocks();
+                    plank_game::entity::vehicle::tick::hurt(
+                        &mut world,
+                        target.entity.id(),
+                        &plank_game::living::damage::DamageSource::of("minecraft:player_attack"),
+                        damage,
+                        creative,
+                    );
+                }
+                self.drain_entity_events();
             }
             TargetKind::Inert => {
                 self.tracking
@@ -774,6 +801,8 @@ impl ServerState {
             | EntityKind::Fangs(_) => TargetKind::Inert,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
+            // M11d SK-V: a boat or minecart takes the vehicle damage rules.
+            EntityKind::Vehicle(_) => TargetKind::Vehicle,
         };
         Some(Target {
             entity: EntityRef::Stored(id),

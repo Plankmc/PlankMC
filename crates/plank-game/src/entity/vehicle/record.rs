@@ -11,6 +11,8 @@
 
 use plank_nbt::{Compound, Tag};
 
+use crate::entity::static_entity::{self, StaticValue};
+
 /// The wood of a boat or raft, from the entity type name (`oak`, `dark_oak`, `bamboo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BoatWood {
@@ -189,6 +191,32 @@ impl VehicleKind {
             Self::Minecart(kind) => kind.container_size(),
         }
     }
+
+    /// The item the vehicle drops when destroyed (`getDropItem`): the boat or chest boat of
+    /// its wood (a raft for bamboo), the minecart of its kind (a spawner or command block
+    /// minecart drops a plain one).
+    pub fn drop_item(self) -> String {
+        match self {
+            Self::Boat { wood, chest } => match (wood, chest) {
+                (BoatWood::Bamboo, false) => "minecraft:bamboo_raft".to_owned(),
+                (BoatWood::Bamboo, true) => "minecraft:bamboo_chest_raft".to_owned(),
+                (wood, false) => format!("minecraft:{}_boat", wood.name()),
+                (wood, true) => format!("minecraft:{}_chest_boat", wood.name()),
+            },
+            Self::Minecart(kind) => {
+                let name = match kind {
+                    MinecartKind::Rideable | MinecartKind::Spawner | MinecartKind::CommandBlock => {
+                        "minecart"
+                    }
+                    MinecartKind::Chest => "chest_minecart",
+                    MinecartKind::Furnace => "furnace_minecart",
+                    MinecartKind::Hopper => "hopper_minecart",
+                    MinecartKind::Tnt => "tnt_minecart",
+                };
+                format!("minecraft:{name}")
+            }
+        }
+    }
 }
 
 /// The wood of a legacy boat: its `Type` string, oak when missing or unknown.
@@ -315,5 +343,56 @@ impl Vehicle {
     /// The number of slots of the container, from the kind.
     pub const fn container_size(&self) -> Option<usize> {
         self.kind.container_size()
+    }
+
+    /// The synched values derived from the record and its stored kind keys, by accessor name
+    /// (defaults included): the shared common keys, the hurt wobble and damage every vehicle
+    /// syncs, then the family's (boat paddles and bubble time; a minecart's display block and
+    /// offset, a command block's command and last output).
+    pub fn named_values(&self, _type_id: i32) -> Vec<(&'static str, StaticValue)> {
+        let raw = &self.raw;
+        let mut out = static_entity::common_values(raw, false, false);
+        out.push(("DATA_ID_HURT", StaticValue::Int(self.hurt_time)));
+        out.push(("DATA_ID_HURTDIR", StaticValue::Int(self.hurt_dir)));
+        out.push(("DATA_ID_DAMAGE", StaticValue::Float(self.damage)));
+        match &self.data {
+            VehicleData::Boat(data) => {
+                out.push((
+                    "DATA_ID_PADDLE_LEFT",
+                    StaticValue::Boolean(data.paddle_left),
+                ));
+                out.push((
+                    "DATA_ID_PADDLE_RIGHT",
+                    StaticValue::Boolean(data.paddle_right),
+                ));
+                out.push(("DATA_ID_BUBBLE_TIME", StaticValue::Int(data.bubble_time)));
+            }
+            VehicleData::Minecart(_) => {
+                let display = raw.get("DisplayState").and_then(static_entity::block_state);
+                out.push((
+                    "DATA_ID_CUSTOM_DISPLAY_BLOCK",
+                    StaticValue::OptionalBlockState(display.filter(|state| *state != 0)),
+                ));
+                if let Some(offset) = raw.int("DisplayOffset") {
+                    out.push(("DATA_ID_DISPLAY_OFFSET", StaticValue::Int(offset)));
+                }
+                if let Some(command) = raw.string("Command") {
+                    out.push((
+                        "DATA_ID_COMMAND_NAME",
+                        StaticValue::String(command.to_owned()),
+                    ));
+                }
+                if let Some(output) = raw.get("LastOutput").and_then(static_entity::component) {
+                    out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The values of [`Vehicle::named_values`] that differ from the type's defaults, in index
+    /// order (the pairing's `set_entity_data`).
+    pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
+        static_entity::filter_defaults(self.named_values(type_id), type_id)
     }
 }

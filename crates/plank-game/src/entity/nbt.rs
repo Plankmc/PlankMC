@@ -117,6 +117,14 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
     if let Some(mob) = super::mob::nbt::decode(stored, name, type_id, e) {
         return Some(mob);
     }
+    // M11d SK-V: boats and minecarts are live vehicle records (the common base and the
+    // record together; a compound without a valid `Pos` stays opaque).
+    if let Some((base, vehicle)) = super::vehicle::nbt::decode_with_base(stored) {
+        return Some(Box::new(Entity {
+            base,
+            kind: EntityKind::Vehicle(vehicle),
+        }));
+    }
     let (kind, kind_keys): (EntityKind, &[&str]) = match name {
         "minecraft:item" => (
             EntityKind::Item(Box::new(ItemEntity::from_nbt(stored)?)),
@@ -198,6 +206,19 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
     if let EntityKind::Static(stored) = &entity.kind {
         return Some(stored.raw.clone());
     }
+    // M11d SK-V: a vehicle keeps its stored compound as the baseline of the common keys
+    // and writes the live ones back when they changed ([`vehicle::nbt`]'s ownership rule).
+    if let EntityKind::Vehicle(vehicle) = &entity.kind {
+        let mut vehicle = vehicle.clone();
+        super::vehicle::nbt::write_bridged_common_keys(&mut vehicle, &entity.base);
+        let mut out = super::vehicle::nbt::encode(&vehicle);
+        for (key, value) in entity.base.unknown.iter() {
+            if !out.contains_key(key) {
+                out.insert(key, value.clone());
+            }
+        }
+        return Some(out);
+    }
     let name = types::type_name(entity.base.type_id)?;
     let base = &entity.base;
     let mut out = encode_common(name, base);
@@ -212,7 +233,7 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
         EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Fangs(fangs) => fangs.save(&mut out),
-        EntityKind::Static(_) | EntityKind::Lightning(_) => {}
+        EntityKind::Static(_) | EntityKind::Vehicle(_) | EntityKind::Lightning(_) => {}
     }
     if !base.passengers.is_empty() {
         out.insert(
@@ -252,6 +273,18 @@ fn encode_tree<'a>(
     lookup: &dyn Fn(i32) -> Option<&'a Entity>,
 ) -> Option<Compound> {
     let mut out = encode(entity)?;
+    // M11d SK-V: a vehicle's stored list is never trusted (it may hold a rider that already
+    // left or a player's stale entry): it is rebuilt from the live graph, exactly once,
+    // through the same single writer as every other root.
+    if matches!(entity.kind, EntityKind::Vehicle(_)) {
+        out.remove("Passengers");
+        if let Some(passengers) =
+            passengers_tag(&entity.base.passenger_ids, &entity.base.passengers, lookup)
+        {
+            out.insert("Passengers", passengers);
+        }
+        return Some(out);
+    }
     if entity.base.passenger_ids.is_empty() {
         return Some(out);
     }
@@ -266,7 +299,7 @@ fn encode_tree<'a>(
 /// The single `Passengers` list of a root save, `None` when it is empty: every stored
 /// passenger record of `passenger_ids` in order (recursively), then the opaque
 /// `passengers`. An id without a record (a player is never a stored record) is skipped,
-/// so players never serialize.
+/// and an opaque player compound is never written, so players never serialize.
 pub(crate) fn passengers_tag<'a>(
     passenger_ids: &[i32],
     opaque: &[Compound],
@@ -278,7 +311,13 @@ pub(crate) fn passengers_tag<'a>(
         .filter_map(|passenger| encode_tree(passenger, lookup))
         .map(Tag::Compound)
         .collect();
-    list.extend(opaque.iter().cloned().map(Tag::Compound));
+    list.extend(
+        opaque
+            .iter()
+            .filter(|compound| compound.string("id") != Some("minecraft:player"))
+            .cloned()
+            .map(Tag::Compound),
+    );
     if list.is_empty() {
         None
     } else {

@@ -1,0 +1,142 @@
+//! The entity collider seam's focused tests (`m11d_seam_vehicle_collider_*`): the query set,
+//! the rider exclusion and an entity resting on a boat's box.
+
+use plank_data::shapes::Aabb;
+use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::nbt::{Decoded, decode};
+use crate::entity::physics::movement::{MoverType, move_entity};
+use crate::world::memory::MemoryWorld;
+
+fn doubles(v: [f64; 3]) -> Tag {
+    Tag::List(v.iter().map(|&c| Tag::Double(c)).collect())
+}
+
+fn stored(id: &str, pos: [f64; 3], uuid: i32) -> Compound {
+    Compound::new()
+        .with("id", id)
+        .with("Pos", doubles(pos))
+        .with("UUID", Tag::IntArray(vec![uuid, uuid, uuid, uuid]))
+}
+
+/// Adds an entity of type `id` at `pos` through the live disk dispatch.
+fn spawn(world: &mut MemoryWorld, id: &str, pos: [f64; 3], uuid: i32) -> i32 {
+    let compound = stored(id, pos, uuid);
+    let Decoded::Record(record) = decode(&compound) else {
+        panic!("{id}: a record");
+    };
+    let mut entity = *record;
+    entity.base.id = world.context().entity_ids.next();
+    world.context().entities.add(entity)
+}
+
+fn around(pos: [f64; 3], r: f64) -> Aabb {
+    [
+        pos[0] - r,
+        pos[1] - r,
+        pos[2] - r,
+        pos[0] + r,
+        pos[1] + r,
+        pos[2] + r,
+    ]
+}
+
+fn ids(entries: &[i32]) -> Vec<i32> {
+    entries.to_vec()
+}
+
+/// Only boats and live shulkers are entity colliders: a minecart, a chicken or any other
+/// mob is not, even inside the query box.
+#[test]
+fn m11d_seam_vehicle_collider_returns_boats_and_shulkers() {
+    let mut world = MemoryWorld::new();
+    let boat = spawn(&mut world, "minecraft:oak_boat", [0.5, -60.0, 0.5], 1);
+    let shulker = spawn(&mut world, "minecraft:shulker", [1.5, -60.0, 0.5], 2);
+    let cart = spawn(&mut world, "minecraft:minecart", [0.5, -60.0, 1.5], 3);
+    let chicken = spawn(&mut world, "minecraft:chicken", [0.5, -60.0, -0.5], 4);
+    let found = colliding_entities(&world, &around([0.5, -60.0, 0.5], 8.0), None);
+    assert_eq!(ids(&found), [boat, shulker], "{found:?}");
+
+    // The shulker's box is a collider box; the minecart and the chicken have none.
+    let boxes = collider_boxes(&world, &around([0.5, -60.0, 0.5], 8.0), None);
+    assert_eq!(boxes.len(), 2);
+    for id in [cart, chicken] {
+        let entity = world.context_ref().entities.get(id).unwrap();
+        assert!(!boxes.contains(&entity.bounding_box()));
+    }
+}
+
+/// A mover never collides with itself or a passenger of its vehicle stack: a stored rider
+/// with its vehicle, and a player with the vehicle it rides.
+#[test]
+fn m11d_seam_vehicle_collider_skips_riders() {
+    let mut world = MemoryWorld::new();
+    let ridden = spawn(&mut world, "minecraft:oak_boat", [0.5, -60.0, 0.5], 1);
+    let other = spawn(&mut world, "minecraft:oak_boat", [5.5, -60.0, 0.5], 2);
+    let chicken = spawn(&mut world, "minecraft:chicken", [0.5, -59.0, 0.5], 3);
+    {
+        let store = &mut world.context().entities;
+        if let Some(rider) = store.get_mut(chicken) {
+            rider.base.vehicle = Some(ridden);
+        }
+        if let Some(boat) = store.get_mut(ridden) {
+            boat.base.passenger_ids.push(chicken);
+        }
+    }
+    let box_of_all = around([0.5, -60.0, 0.5], 16.0);
+    // The rider moving: its boat is excluded.
+    let found = colliding_entities(
+        &world,
+        &box_of_all,
+        Some(crate::entity::EntityRef::Stored(chicken)),
+    );
+    assert_eq!(ids(&found), [other], "{found:?}");
+    // The boat moving: itself excluded (the chicken is not a collider).
+    let found = colliding_entities(
+        &world,
+        &box_of_all,
+        Some(crate::entity::EntityRef::Stored(ridden)),
+    );
+    assert_eq!(ids(&found), [other], "{found:?}");
+    // A player rider, by id: its vehicle is excluded through the passenger subtree.
+    let found = colliding_entities(
+        &world,
+        &box_of_all,
+        Some(crate::entity::EntityRef::Player(chicken)),
+    );
+    assert_eq!(ids(&found), [other], "{found:?}");
+    // No mover: every collider.
+    let found = colliding_entities(&world, &box_of_all, None);
+    assert_eq!(ids(&found), [ridden, other], "{found:?}");
+}
+
+/// A falling entity rests on a boat's bounding box: its movement stops at the boat's top.
+#[test]
+fn m11d_seam_vehicle_entity_rests_on_a_boat() {
+    let mut world = MemoryWorld::new();
+    spawn(&mut world, "minecraft:oak_boat", [0.5, -60.0, 0.5], 1);
+    let orb = spawn(&mut world, "minecraft:experience_orb", [0.5, -59.2, 0.5], 2);
+    move_entity(
+        &mut world,
+        orb,
+        MoverType::SelfMove,
+        Vec3::new(0.0, -0.5, 0.0),
+    );
+    let base = &world.context_ref().entities.get(orb).unwrap().base;
+    // The boat's box is 0.5625 high: its top is -59.4375.
+    assert!((base.pos.y - (-59.4375)).abs() < 1.0e-9, "{}", base.pos.y);
+    assert!(base.vertical_collision);
+
+    // Without the boat the same move falls the whole way.
+    let free = spawn(&mut world, "minecraft:experience_orb", [8.5, -59.2, 0.5], 3);
+    move_entity(
+        &mut world,
+        free,
+        MoverType::SelfMove,
+        Vec3::new(0.0, -0.5, 0.0),
+    );
+    let base = &world.context_ref().entities.get(free).unwrap().base;
+    assert!((base.pos.y - (-59.7)).abs() < 1.0e-9, "{}", base.pos.y);
+}

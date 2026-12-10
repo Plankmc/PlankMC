@@ -1,0 +1,641 @@
+//! The vehicle seam's focused tests (`m11d_seam_vehicle_*`): the live dispatch of a stored
+//! boat and minecart, the M10 bytes and metadata captures, the tick under the activation
+//! rules, the damage rules and the passenger/leash ownership.
+
+use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
+
+use super::nbt;
+use super::record::{BoatWood, MinecartKind, Vehicle, VehicleKind};
+use super::tick;
+use crate::entity::leash::LeashData;
+use crate::entity::nbt::{Decoded, decode as decode_entity, encode as encode_entity, encode_root};
+use crate::entity::players::NoPlayers;
+use crate::entity::static_entity::StaticValue;
+use crate::entity::{EntityKind, mount, tick_entities};
+use crate::living::damage::DamageSource;
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
+
+fn doubles(v: [f64; 3]) -> Tag {
+    Tag::List(v.iter().map(|&c| Tag::Double(c)).collect())
+}
+
+fn stored(id: &str) -> Compound {
+    Compound::new()
+        .with("id", id)
+        .with("Pos", doubles([0.5, -60.0, 0.5]))
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+}
+
+fn bytes(compound: &Compound) -> Vec<u8> {
+    plank_nbt::to_network_bytes(&Tag::Compound(compound.clone())).unwrap()
+}
+
+fn vehicle_of(stored: &Compound) -> Vehicle {
+    nbt::decode(stored).expect("a vehicle")
+}
+
+/// Every modern boat and minecart type name.
+fn vehicle_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for wood in [
+        "acacia", "bamboo", "birch", "cherry", "dark_oak", "jungle", "mangrove", "oak", "pale_oak",
+        "poplar", "spruce",
+    ] {
+        if wood == "bamboo" {
+            names.push("minecraft:bamboo_raft".to_owned());
+            names.push("minecraft:bamboo_chest_raft".to_owned());
+        } else {
+            names.push(format!("minecraft:{wood}_boat"));
+            names.push(format!("minecraft:{wood}_chest_boat"));
+        }
+    }
+    for cart in [
+        "minecart",
+        "chest_minecart",
+        "furnace_minecart",
+        "hopper_minecart",
+        "tnt_minecart",
+        "spawner_minecart",
+        "command_block_minecart",
+    ] {
+        names.push(format!("minecraft:{cart}"));
+    }
+    names
+}
+
+/// Adds a stored entity to `world` through the live disk dispatch, returning its id.
+fn spawn(world: &mut MemoryWorld, stored: &Compound) -> i32 {
+    let Decoded::Record(record) = decode_entity(stored) else {
+        panic!("a record: {stored:?}");
+    };
+    let mut entity = *record;
+    entity.base.id = world.context().entity_ids.next();
+    world.context().entities.add(entity)
+}
+
+// =============================================================================================
+// Dispatch: a stored boat and minecart are live vehicle records
+// =============================================================================================
+
+/// Every M10 stored boat and minecart shape decodes to a vehicle record through the shared
+/// entity codec and re-encodes byte for byte (the M10 static fixtures keep passing through
+/// the live path).
+#[test]
+fn m11d_seam_vehicle_dispatch_keeps_the_m10_bytes() {
+    for name in vehicle_names() {
+        let stored = stored(&name);
+        let Decoded::Record(entity) = decode_entity(&stored) else {
+            panic!("{name}: a record");
+        };
+        assert!(
+            matches!(entity.kind, EntityKind::Vehicle(_)),
+            "{name}: {:?}",
+            entity.kind
+        );
+        let encoded = encode_entity(&entity).expect("a saved vehicle");
+        assert_eq!(bytes(&encoded), bytes(&stored), "{name}");
+    }
+}
+
+/// A vehicle without a `Pos` stays opaque (the entity loader requires it), and the static
+/// path no longer claims the vehicle classes.
+#[test]
+fn m11d_seam_vehicle_needs_a_position_and_leaves_the_static_path() {
+    let no_pos = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]));
+    assert!(matches!(decode_entity(&no_pos), Decoded::Opaque(_)));
+    assert!(
+        crate::entity::static_entity::decode(&stored("minecraft:oak_boat")).is_none(),
+        "the static path does not decode a boat"
+    );
+    assert!(
+        crate::entity::static_entity::decode(&stored("minecraft:minecart")).is_none(),
+        "the static path does not decode a minecart"
+    );
+}
+
+/// A live vehicle saves its common keys from the base when they changed and keeps every
+/// stored key otherwise: the position follows a server-side move, and an untouched stored
+/// key keeps its exact tag type and position.
+#[test]
+fn m11d_seam_vehicle_common_bridge_writes_only_changes() {
+    let mut stored = stored("minecraft:oak_boat")
+        .with("Motion", Tag::List(vec![Tag::Float(0.0); 3]))
+        .with("CustomName", "Ferry");
+    let Decoded::Record(mut entity) = decode_entity(&stored) else {
+        panic!("a record");
+    };
+    assert_eq!(bytes(&encode_entity(&entity).unwrap()), bytes(&stored));
+    entity.base.pos = Vec3::new(4.5, -59.0, 2.5);
+    entity.base.on_ground = true;
+    let saved = encode_entity(&entity).unwrap();
+    assert_eq!(saved.numbers("Pos").unwrap(), [4.5, -59.0, 2.5]);
+    assert_eq!(saved.boolean("OnGround"), Some(true));
+    // The stored float Motion list and the name are untouched, in place.
+    assert!(
+        matches!(saved.get("Motion"), Some(Tag::List(list)) if matches!(list[0], Tag::Float(_)))
+    );
+    assert_eq!(saved.string("CustomName"), Some("Ferry"));
+    // Re-bridging the same base writes nothing new.
+    stored = saved.clone();
+    let Decoded::Record(mut again) = decode_entity(&stored) else {
+        panic!("a record");
+    };
+    again.base.pos = Vec3::new(9.5, -50.0, 0.5);
+    assert_eq!(
+        encode_entity(&again).unwrap().numbers("Pos").unwrap(),
+        [9.5, -50.0, 0.5]
+    );
+}
+
+// =============================================================================================
+// Metadata: the M10 captures
+// =============================================================================================
+
+/// D41 (M10 W4 capture): a minecart's custom display block (a block state string: Paper
+/// ignores a `{Name}` compound) and offset; a command block minecart's command; a furnace
+/// minecart's fuel flag comes from its tick (never shown).
+#[test]
+fn m11d_seam_vehicle_minecart_metadata() {
+    let type_of = |name: &str| crate::entity::types::type_id(name).unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let cart = stored("minecraft:minecart")
+        .with("DisplayState", "minecraft:stone")
+        .with("DisplayOffset", 3_i32);
+    assert_eq!(
+        vehicle_of(&cart).synched_values(type_of("minecraft:minecart")),
+        [
+            (
+                11,
+                crate::entity::static_entity::StaticValue::OptionalBlockState(Some(stone))
+            ),
+            (12, crate::entity::static_entity::StaticValue::Int(3))
+        ]
+    );
+    let furnace =
+        crate::entity::nbt::parse_state("minecraft:furnace[facing=east,lit=true]").unwrap();
+    let cart = stored("minecraft:minecart")
+        .with("DisplayState", "minecraft:furnace[facing=east,lit=true]");
+    assert_eq!(
+        vehicle_of(&cart).synched_values(type_of("minecraft:minecart")),
+        [(11, StaticValue::OptionalBlockState(Some(furnace)))]
+    );
+    // The capture's summon: the compound is ignored, the offset is shown.
+    let cart = stored("minecraft:minecart")
+        .with(
+            "DisplayState",
+            Compound::new().with("Name", "minecraft:stone"),
+        )
+        .with("DisplayOffset", 3_i32);
+    assert_eq!(
+        vehicle_of(&cart).synched_values(type_of("minecraft:minecart")),
+        [(12, StaticValue::Int(3))]
+    );
+    // The offset only differs from the type's own default (6 for a furnace minecart).
+    let fuelled = stored("minecraft:furnace_minecart")
+        .with("Fuel", 100_i16)
+        .with("DisplayOffset", 6_i32);
+    assert!(
+        vehicle_of(&fuelled)
+            .synched_values(type_of("minecraft:furnace_minecart"))
+            .is_empty()
+    );
+    let command = stored("minecraft:command_block_minecart").with("Command", "say hi");
+    assert_eq!(
+        vehicle_of(&command).synched_values(type_of("minecraft:command_block_minecart")),
+        [(13, StaticValue::String("say hi".into()))]
+    );
+    assert!(
+        vehicle_of(&stored("minecraft:chest_minecart"))
+            .synched_values(type_of("minecraft:chest_minecart"))
+            .is_empty()
+    );
+}
+
+/// D41: boats, chest boats and rafts show their common keys only (bubble time, paddles and
+/// damage at their defaults); a named boat shows its name, and a boat does not read
+/// `Invisible`.
+#[test]
+fn m11d_seam_vehicle_boat_metadata() {
+    let type_of = |name: &str| crate::entity::types::type_id(name).unwrap();
+    for name in [
+        "minecraft:oak_boat",
+        "minecraft:oak_chest_boat",
+        "minecraft:bamboo_raft",
+    ] {
+        let boat = stored(name).with("Items", Tag::List(Vec::new()));
+        assert!(
+            vehicle_of(&boat).synched_values(type_of(name)).is_empty(),
+            "{name}"
+        );
+    }
+    let named = stored("minecraft:oak_boat")
+        .with("CustomName", "Ferry")
+        .with("Silent", true)
+        .with("NoGravity", true);
+    assert_eq!(
+        vehicle_of(&named).synched_values(type_of("minecraft:oak_boat")),
+        [
+            (
+                2,
+                StaticValue::OptionalComponent(Tag::String("Ferry".into()))
+            ),
+            (4, StaticValue::Boolean(true)),
+            (5, StaticValue::Boolean(true)),
+        ]
+    );
+    let invisible = stored("minecraft:oak_boat").with("Invisible", true);
+    assert!(
+        vehicle_of(&invisible)
+            .synched_values(type_of("minecraft:oak_boat"))
+            .is_empty()
+    );
+}
+
+// =============================================================================================
+// Tick and activation
+// =============================================================================================
+
+/// A boat ticks with no player anywhere: Paper's activation range never throttles a boat or
+/// minecart, so the shared tick prologue (hurt wobble, damage decay) runs every tick.
+#[test]
+fn m11d_seam_vehicle_ticks_outside_every_activation_range() {
+    let mut world = MemoryWorld::new();
+    let id = spawn(&mut world, &stored("minecraft:oak_boat"));
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+            panic!("a vehicle");
+        };
+        vehicle.hurt_time = 10;
+        vehicle.damage = 5.0;
+    }
+    let mut players = NoPlayers;
+    for expected in [(9, 4.0), (8, 3.0), (7, 2.0)] {
+        tick_entities(&mut world, &mut players);
+        let entity = world.context().entities.get(id).unwrap();
+        let EntityKind::Vehicle(vehicle) = &entity.kind else {
+            panic!("a vehicle");
+        };
+        assert_eq!((vehicle.hurt_time, vehicle.damage), expected);
+    }
+}
+
+// =============================================================================================
+// Damage and the hurt metadata
+// =============================================================================================
+/// Starts a bare boat in a fresh world, returning the world and its id.
+fn boat_world() -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    world.context().rules.entity_drops = true;
+    let id = spawn(&mut world, &stored("minecraft:oak_boat"));
+    (world, id)
+}
+
+fn hurt_values(
+    world: &MemoryWorld,
+    id: i32,
+) -> Vec<(u8, crate::entity::static_entity::StaticValue)> {
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle");
+    };
+    vehicle.synched_values(entity.base.type_id)
+}
+
+/// A hit flips the hurt direction, sets the wobble, grows the damage by ten times the amount
+/// and shows all three in the metadata; the wobble and damage then decay.
+#[test]
+fn m11d_seam_vehicle_hurt_accumulates_and_shows() {
+    let (mut world, id) = boat_world();
+    let accepted = tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        2.5,
+        false,
+    );
+    assert!(accepted);
+    assert_eq!(
+        hurt_values(&world, id),
+        [
+            (8, StaticValue::Int(10)),
+            (9, StaticValue::Int(-1)),
+            (10, StaticValue::Float(25.0)),
+        ]
+    );
+    // The base is marked: the tracker repeats the values and syncs the velocity.
+    let base = &world.context_ref().entities.get(id).unwrap().base;
+    assert!(base.needs_sync && base.sync_velocity);
+    // A second hit accumulates (the wobble flips back to the default 1, which the
+    // metadata omits like every default).
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0,
+        false
+    ));
+    assert_eq!(
+        hurt_values(&world, id),
+        [(8, StaticValue::Int(10)), (10, StaticValue::Float(35.0))]
+    );
+}
+
+/// Above 40 damage the vehicle is destroyed: removed from the store and its item dropped at
+/// its position.
+#[test]
+fn m11d_seam_vehicle_destroy_above_40_drops_the_item() {
+    let (mut world, id) = boat_world();
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        3.5,
+        false
+    ));
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .is_alive()
+    );
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        0.6,
+        false
+    ));
+    assert!(world.context_ref().entities.get(id).is_none());
+    let dropped: Vec<String> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Item(item) => Some(item.stack().item().name().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dropped, ["minecraft:oak_boat"]);
+}
+
+/// A creative hit discards the vehicle at once, with no drop.
+#[test]
+fn m11d_seam_vehicle_creative_hit_discards() {
+    let (mut world, id) = boat_world();
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        0.1,
+        true
+    ));
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .all(|e| !matches!(e.kind, EntityKind::Item(_)))
+    );
+}
+
+/// An invulnerable vehicle refuses a normal source but a creative hit goes through; a hit on
+/// a removed id answers true with no change (vanilla).
+#[test]
+fn m11d_seam_vehicle_invulnerable_and_removed() {
+    let (mut world, id) = boat_world();
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .invulnerable = true;
+    assert!(!tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0,
+        false
+    ));
+    assert!(world.context_ref().entities.get(id).is_some());
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0,
+        true
+    ));
+    assert!(world.context_ref().entities.get(id).is_none());
+    // The id left the store: there is nothing left to hurt.
+    assert!(!tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0,
+        false
+    ));
+}
+
+/// The generic non-living hurt path (an explosion, contact or fire) reaches the vehicle
+/// damage rules instead of the item/orb one.
+#[test]
+fn m11d_seam_vehicle_generic_hurt_reaches_the_vehicle() {
+    let (mut world, id) = boat_world();
+    let accepted = crate::entity::physics::inside::hurt_stored(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:explosion"),
+        2.0,
+    );
+    assert!(accepted);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle");
+    };
+    assert_eq!(
+        (vehicle.damage, vehicle.hurt_time, vehicle.hurt_dir),
+        (20.0, 10, -1)
+    );
+}
+
+// =============================================================================================
+// Passengers and leash: the base graph is the single live authority
+// =============================================================================================
+
+fn zombie_passenger() -> Compound {
+    Compound::new()
+        .with("id", "minecraft:zombie")
+        .with("Pos", doubles([0.5, -60.0, 0.5]))
+        .with("UUID", Tag::IntArray(vec![9, 9, 9, 9]))
+}
+
+/// A stored rider becomes a record at load, links through the base, and the root save writes
+/// the passenger list once, from the live graph. A player id (never a stored record) is
+/// skipped.
+#[test]
+fn m11d_seam_vehicle_passengers_are_the_base_graph() {
+    let stored_boat = stored("minecraft:oak_boat").with(
+        "Passengers",
+        Tag::List(vec![Tag::Compound(zombie_passenger())]),
+    );
+    let Decoded::Record(record) = decode_entity(&stored_boat) else {
+        panic!("a record");
+    };
+    let mut boat = *record;
+    assert_eq!(boat.base.passengers.len(), 1, "the opaque list");
+    assert!(boat.base.passenger_ids.is_empty(), "no live ids yet");
+    let mut riders = crate::entity::nbt::take_passenger_records(
+        &mut boat,
+        &mut crate::util::java_random::JavaRandom::new(0),
+    );
+    assert_eq!(riders.len(), 1);
+    let mut zombie = riders.pop().unwrap();
+    zombie.base.id = 2;
+    boat.base.id = 1;
+    mount::link(&mut zombie, &mut boat);
+    assert_eq!(boat.base.passenger_ids, [2]);
+    assert!(boat.base.passengers.is_empty(), "the rider is live now");
+
+    let root_save = |boat: &crate::entity::Entity, zombie: &crate::entity::Entity| {
+        let lookup = |id: i32| (id == 2).then_some(zombie);
+        encode_root(boat, &lookup).expect("saved")
+    };
+    let saved = root_save(&boat, &zombie);
+    let passengers = saved.list("Passengers").expect("the list");
+    assert_eq!(passengers.len(), 1);
+    let Tag::Compound(rider) = &passengers[0] else {
+        panic!("a compound");
+    };
+    assert_eq!(rider.string("id"), Some("minecraft:zombie"));
+
+    // A player id has no stored record: nothing serializes.
+    boat.base.passenger_ids.push(99);
+    let saved = root_save(&boat, &zombie);
+    assert_eq!(saved.list("Passengers").map(<[Tag]>::len), Some(1));
+
+    // A detached rider is not resurrected: the stored list is rebuilt, not appended to.
+    boat.base.passenger_ids.clear();
+    let saved = root_save(&boat, &zombie);
+    assert!(saved.get("Passengers").is_none(), "{saved:?}");
+
+    // A player compound left in the opaque stored list is never written back.
+    let player = Compound::new()
+        .with("id", "minecraft:player")
+        .with("Pos", doubles([0.5, -60.0, 0.5]));
+    let with_player =
+        stored("minecraft:oak_boat").with("Passengers", Tag::List(vec![Tag::Compound(player)]));
+    let Decoded::Record(mut boat) = decode_entity(&with_player) else {
+        panic!("a record");
+    };
+    boat.base.id = 1;
+    assert_eq!(boat.base.passengers.len(), 1, "the player stays opaque");
+    let saved = root_save(&boat, &zombie);
+    assert!(saved.get("Passengers").is_none(), "{saved:?}");
+}
+
+/// A boat's `leash` round trips in both saved forms (an entity UUID compound and a knot
+/// block position), and the leash data reads both.
+#[test]
+fn m11d_seam_vehicle_leash_round_trips() {
+    let entity_form = Tag::Compound(Compound::new().with("UUID", Tag::IntArray(vec![5, 6, 7, 8])));
+    let knot_form = Tag::IntArray(vec![6, -60, 4]);
+    for leash in [entity_form, knot_form] {
+        let stored = stored("minecraft:oak_boat").with("leash", leash.clone());
+        let Decoded::Record(entity) = decode_entity(&stored) else {
+            panic!("a record");
+        };
+        assert_eq!(bytes(&encode_entity(&entity).unwrap()), bytes(&stored));
+        let data = LeashData::from_nbt(&entity.base.unknown).expect("a leash");
+        assert!(data.is_valid(), "{leash:?}");
+        assert_eq!(data.to_tag(), Some(leash));
+    }
+}
+
+/// The record's drop item follows the kind.
+#[test]
+fn m11d_seam_vehicle_drop_items() {
+    assert_eq!(
+        vehicle_of(&stored("minecraft:oak_chest_boat"))
+            .kind
+            .drop_item(),
+        "minecraft:oak_chest_boat"
+    );
+    assert_eq!(
+        vehicle_of(&stored("minecraft:bamboo_raft"))
+            .kind
+            .drop_item(),
+        "minecraft:bamboo_raft"
+    );
+    assert_eq!(
+        vehicle_of(&stored("minecraft:bamboo_chest_raft"))
+            .kind
+            .drop_item(),
+        "minecraft:bamboo_chest_raft"
+    );
+    for (name, kind) in [
+        ("minecraft:minecart", MinecartKind::Rideable),
+        ("minecraft:chest_minecart", MinecartKind::Chest),
+        ("minecraft:furnace_minecart", MinecartKind::Furnace),
+        ("minecraft:hopper_minecart", MinecartKind::Hopper),
+        ("minecraft:tnt_minecart", MinecartKind::Tnt),
+    ] {
+        assert_eq!(
+            vehicle_of(&stored(name)).kind,
+            VehicleKind::Minecart(kind),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        vehicle_of(&stored("minecraft:spawner_minecart"))
+            .kind
+            .drop_item(),
+        "minecraft:minecart"
+    );
+    assert_eq!(
+        vehicle_of(&stored("minecraft:command_block_minecart"))
+            .kind
+            .drop_item(),
+        "minecraft:minecart"
+    );
+}
+
+/// The kind of every wood and family is read from the entity type name.
+#[test]
+fn m11d_seam_vehicle_kinds_from_names() {
+    for name in vehicle_names() {
+        let stored = stored(&name);
+        let vehicle = vehicle_of(&stored);
+        assert_eq!(
+            Some(vehicle.kind),
+            VehicleKind::of_name(&name),
+            "{name}: {:?}",
+            vehicle.kind
+        );
+        if let VehicleKind::Boat { wood, .. } = vehicle.kind {
+            assert_eq!(BoatWood::from_name(wood.name()), Some(wood), "{name}");
+        }
+    }
+    assert_eq!(
+        vehicle_of(&stored("minecraft:oak_boat")).kind,
+        VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false
+        }
+    );
+    assert_eq!(
+        vehicle_of(&stored("minecraft:oak_chest_boat")).kind,
+        VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: true
+        }
+    );
+}
