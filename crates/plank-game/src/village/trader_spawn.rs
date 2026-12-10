@@ -205,8 +205,9 @@ fn spawn(
     if alive.is_empty() {
         return SpawnOutcome::SuccessNoSpawn;
     }
-    #[allow(clippy::cast_possible_truncation, reason = "the player count")]
-    let pick = data.random.next_int(alive.len() as i32);
+    let pick = data
+        .random
+        .next_int(i32::try_from(alive.len()).unwrap_or(i32::MAX));
     #[allow(clippy::cast_sign_loss, reason = "nextInt(size) is 0..size")]
     let player = alive[pick as usize];
     if data.random.next_int(SPAWN_ONE_IN_X_CHANCE) != 0 {

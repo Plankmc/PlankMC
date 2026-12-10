@@ -24,6 +24,12 @@
 //! The trades are TR's (`MerchantOffers` and the trade sets); this file only keeps and saves
 //! the offer list.
 
+#![allow(
+    clippy::unused_self,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the goal dispatch calls every goal through the same method receivers, zero-sized ones included"
+)]
+
 #[cfg(test)]
 mod tests;
 
@@ -695,11 +701,7 @@ impl WanderToPosition {
             return;
         }
         let pos = cx.mob.base().pos;
-        if !closer(target, pos, 10.0) {
-            let wanted = toward(pos, target, 10.0);
-            cx.nav
-                .move_to_pos(cx.mob, wanted.x, wanted.y, wanted.z, self.speed);
-        } else {
+        if closer(target, pos, 10.0) {
             cx.nav.move_to_pos(
                 cx.mob,
                 f64::from(target.x),
@@ -707,6 +709,10 @@ impl WanderToPosition {
                 f64::from(target.z),
                 self.speed,
             );
+        } else {
+            let wanted = toward(pos, target, 10.0);
+            cx.nav
+                .move_to_pos(cx.mob, wanted.x, wanted.y, wanted.z, self.speed);
         }
     }
 
