@@ -405,6 +405,27 @@ fn foreach_rider(world: &mut dyn BlockWorld, vehicle: i32, riders: &[i32]) {
     }
 }
 
+/// Creates the minecart of a minecart `stack` at `pos` with `motion`: [`spawn`], then the
+/// stack's custom name (`EntityType.createDefaultStackConfig`'s name part; its entity data is
+/// not applied).
+pub fn spawn_from_stack(
+    world: &mut dyn BlockWorld,
+    kind: MinecartKind,
+    pos: Vec3,
+    motion: Vec3,
+    stack: &plank_items::ItemStack,
+) -> Option<i32> {
+    let id = spawn(world, kind, pos, motion)?;
+    if let Some(plank_items::components::ComponentValue::Text(name)) =
+        stack.get(plank_items::ComponentType::CUSTOM_NAME)
+        && let Ok(tag) = plank_items::components::text::text_to_nbt(name)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.custom_name = Some(tag);
+    }
+    Some(id)
+}
+
 /// Creates a live minecart of `kind` at `pos` with `motion` (the materialised entity of a
 /// minecart item or dispenser row), added to the store. Returns its entity id.
 pub fn spawn(

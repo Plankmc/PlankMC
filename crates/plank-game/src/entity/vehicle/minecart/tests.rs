@@ -635,6 +635,11 @@ fn placing_a_minecart_item_on_a_rail_spawns_it() {
         plank_items::ItemId::from_name("minecraft:minecart").expect("minecart item"),
         2,
     );
+    let custom = plank_items::components::text::Text::literal("Named cart");
+    stack.set(
+        plank_items::ComponentType::CUSTOM_NAME,
+        plank_items::components::ComponentValue::Text(std::sync::Arc::new(custom.clone())),
+    );
     world.put(rail_pos, rail_state("rail", &[("shape", "east_west")]));
     let result = click(&mut world, &mut stack, rail_pos);
     assert!(matches!(
@@ -649,6 +654,11 @@ fn placing_a_minecart_item_on_a_rail_spawns_it() {
         .find(|e| matches!(e.kind, EntityKind::Vehicle(_)))
         .expect("a minecart");
     assert_eq!(cart.base.pos, Vec3::new(8.5, 64.0625, 8.5));
+    // The item's custom name goes to the cart (`createDefaultStackConfig`).
+    assert_eq!(
+        cart.base.custom_name,
+        Some(plank_items::components::text::text_to_nbt(&custom).unwrap())
+    );
     // A slope adds half a block; a non-rail fails and spawns nothing.
     let slope = BlockPos::new(9, 64, 8);
     world.put(slope, rail_state("rail", &[("shape", "ascending_east")]));

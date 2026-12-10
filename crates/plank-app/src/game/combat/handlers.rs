@@ -515,6 +515,11 @@ impl ServerState {
             self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
             return;
         }
+        // M11d MC/BT: a boat or minecart takes the player as its rider.
+        if target.kind == TargetKind::Vehicle && !player.is_spectator() {
+            self.interact_vehicle(connection, target.entity.id(), hand, sneaking);
+            return;
+        }
         // M11d LD: a leash knot moves the player's mobs to it (or its mobs back).
         let knot = self
             .block_changes
@@ -545,6 +550,44 @@ impl ServerState {
         }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
         tracing::trace!("connection {connection}: interact_on passes");
+    }
+
+    /// M11d MC/BT: `interactOn` of a boat or minecart. Paper's interact event first, then the
+    /// shared mount path ([`plank_game::entity::vehicle::interact`]); a successful mount
+    /// swings the arm. A cancelled event leaves the vehicle as it is.
+    fn interact_vehicle(&mut self, connection: ConnectionId, id: i32, hand: i32, sneaking: bool) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let player_id = player.entity_id();
+        let scope = self.hook_scope();
+        let cancelled = self
+            .block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled();
+        if cancelled {
+            return;
+        }
+        let mounted = {
+            let (mut world, mut players) = self.entity_phase_parts();
+            plank_game::entity::vehicle::interact(&mut world, &mut players, id, player_id, sneaking)
+        };
+        if mounted {
+            self.swing_for_server(connection, hand);
+        }
     }
 
     /// M11a: `interactOn` of a mob (see the module documentation).

@@ -359,7 +359,13 @@ fn minecart_item_use_on(
         f64::from(hit.pos.y) + 0.0625 + offset,
         f64::from(hit.pos.z) + 0.5,
     );
-    crate::entity::vehicle::minecart::spawn(world, kind, pos, plank_types::Vec3::ZERO);
+    crate::entity::vehicle::minecart::spawn_from_stack(
+        world,
+        kind,
+        pos,
+        plank_types::Vec3::ZERO,
+        stack,
+    );
     stack.shrink(1);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,

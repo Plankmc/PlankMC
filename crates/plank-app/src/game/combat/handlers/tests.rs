@@ -361,6 +361,71 @@ fn invalid_entity_kick() {
     ));
 }
 
+/// M11d MC/BT: a right-click on an empty minecart or boat mounts the player through the
+/// normal interact packet (a sneaking click does not), and the tracker sends the vehicle's
+/// passenger list.
+#[test]
+fn interact_mounts_an_empty_vehicle() {
+    let mut scene = Scene::new(2.5);
+    let cart = scene
+        .state
+        .summon_entity("minecraft:minecart", Vec3::new(2.0, -60.0, 0.5), None)
+        .unwrap();
+    let boat = scene
+        .state
+        .summon_entity("minecraft:oak_boat", Vec3::new(1.5, -60.0, 0.5), None)
+        .unwrap();
+    // A sneaking click does not mount.
+    scene.interact(1, cart, true);
+    assert_eq!(scene.state.players[&1].vehicle(), None);
+    // A normal click mounts the cart.
+    scene.interact(1, cart, false);
+    let player_id = scene.id(1);
+    assert_eq!(scene.state.players[&1].vehicle(), Some(cart));
+    assert!(
+        scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(cart)
+            .unwrap()
+            .base
+            .passenger_ids
+            .contains(&player_id)
+    );
+    scene.ticks(2);
+    assert_eq!(
+        scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(cart)
+            .unwrap()
+            .base
+            .passenger_ids,
+        vec![player_id],
+        "the mount survives the tick"
+    );
+    let sent: Vec<play::SetPassengers> = decoded(&scene.alpha);
+    assert!(
+        sent.iter().any(|packet| packet.vehicle.0.eq(&cart)
+            && packet.passengers.iter().map(|v| v.0).eq([player_id])),
+        "{sent:?}"
+    );
+    // The boat takes the player too (the shared path), moving it off the cart.
+    scene.interact(1, boat, false);
+    assert_eq!(scene.state.players[&1].vehicle(), Some(boat));
+    // A chest minecart is a container, not a seat: no mount.
+    let chest = scene
+        .state
+        .summon_entity("minecraft:chest_minecart", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    scene.interact(2, chest, false);
+    assert_eq!(scene.state.players[&2].vehicle(), None);
+}
+
 #[test]
 fn piercing_weapon_ignores_attack() {
     let mut scene = Scene::new(2.5);
