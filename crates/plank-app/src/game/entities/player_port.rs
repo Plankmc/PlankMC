@@ -755,6 +755,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
+            | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. } => {}
         }
     }
@@ -790,6 +791,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
+        | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. } => false,
     }
 }

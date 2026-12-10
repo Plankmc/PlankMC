@@ -1221,6 +1221,8 @@ impl ServerState {
             } => self.pearl_owner_travel(*owner, *pos, *cooldown),
             // M12 Q2: a stored entity's portal fired.
             EntityEvent::Portal { id, kind, entry } => self.entity_portal(*id, *kind, *entry),
+            // M11c2 BB: a boss bar operation for one player.
+            EntityEvent::BossBar(update) => self.send_boss_bar_update(update),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
             // player requests and explosions are handled by the drain itself.
             EntityEvent::DataDirty { .. }
