@@ -22,9 +22,10 @@ use crate::world::memory::MemoryWorld;
 
 /// The D1 kinds registered so far: the horse family and llamas (tranche A), the wolf, cat,
 /// ocelot and camel (tranche B), the fox, rabbit, turtle, frog, tadpole and parrot
-/// (tranche C), then the axolotl, goat, polar bear, bee, panda, iron golem and snow golem
-/// (tranche D).
-const D1_TYPES: [&str; 24] = [
+/// (tranche C), the axolotl, goat, polar bear, bee, panda, iron golem and snow golem
+/// (tranche D), then the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and copper
+/// golem (tranche E).
+const D1_TYPES: [&str; 31] = [
     "horse",
     "donkey",
     "mule",
@@ -49,6 +50,49 @@ const D1_TYPES: [&str; 24] = [
     "panda",
     "iron_golem",
     "snow_golem",
+    "sniffer",
+    "allay",
+    "happy_ghast",
+    "nautilus",
+    "dolphin",
+    "mooshroom",
+    "copper_golem",
+];
+
+/// The same D1 registry names, kept independently of [`D1_TYPES`] so a dropped entry fails
+/// even if the mapping test is edited to match.
+const EXPECTED_D1: [&str; 31] = [
+    "horse",
+    "donkey",
+    "mule",
+    "skeleton_horse",
+    "zombie_horse",
+    "llama",
+    "trader_llama",
+    "wolf",
+    "cat",
+    "ocelot",
+    "camel",
+    "fox",
+    "rabbit",
+    "turtle",
+    "frog",
+    "tadpole",
+    "parrot",
+    "axolotl",
+    "goat",
+    "polar_bear",
+    "bee",
+    "panda",
+    "iron_golem",
+    "snow_golem",
+    "sniffer",
+    "allay",
+    "happy_ghast",
+    "nautilus",
+    "dolphin",
+    "mooshroom",
+    "copper_golem",
 ];
 
 fn type_of(name: &str) -> i32 {
@@ -97,6 +141,13 @@ fn m11d_seam_mob_d1_kinds_are_registered() {
             "panda" => matches!(species, Species::Panda(_)),
             "iron_golem" => matches!(species, Species::IronGolem(_)),
             "snow_golem" => matches!(species, Species::SnowGolem(_)),
+            "sniffer" => matches!(species, Species::Sniffer(_)),
+            "allay" => matches!(species, Species::Allay(_)),
+            "happy_ghast" => matches!(species, Species::HappyGhast(_)),
+            "nautilus" => matches!(species, Species::Nautilus(_)),
+            "dolphin" => matches!(species, Species::Dolphin(_)),
+            "mooshroom" => matches!(species, Species::Mooshroom(_)),
+            "copper_golem" => matches!(species, Species::CopperGolem(_)),
             _ => false,
         };
         assert!(mapped, "{name} maps to its own species");
@@ -132,11 +183,31 @@ fn m11d_seam_mob_d1_kinds_map_to_the_right_d1_kind() {
         ("panda", D1::Panda),
         ("iron_golem", D1::IronGolem),
         ("snow_golem", D1::SnowGolem),
+        ("sniffer", D1::Sniffer),
+        ("allay", D1::Allay),
+        ("happy_ghast", D1::HappyGhast),
+        ("nautilus", D1::Nautilus),
+        ("dolphin", D1::Dolphin),
+        ("mooshroom", D1::Mooshroom),
+        ("copper_golem", D1::CopperGolem),
     ];
     for (name, kind) in expected {
         let species = Species::for_type(type_of(name));
         assert!(Which::of(&species) == Which::D1(kind), "{name}");
     }
+}
+
+#[test]
+fn m11d_seam_mob_d1_family_coverage_is_complete() {
+    use super::Which;
+    for name in EXPECTED_D1 {
+        let species = Species::for_type(type_of(name));
+        assert!(matches!(Which::of(&species), Which::D1(_)), "{name}");
+    }
+    for name in D1_TYPES {
+        assert!(EXPECTED_D1.contains(&name), "{name} is expected");
+    }
+    assert_eq!(D1_TYPES.len(), EXPECTED_D1.len());
 }
 
 #[test]

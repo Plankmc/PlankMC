@@ -21,7 +21,7 @@ impl PolarBearData {
     }
 }
 
-/// `PolarBear`'s hooks: DM overrides only the hooks it implements.
+/// `PolarBear`'s hooks: GT overrides only the hooks it implements.
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {}
