@@ -193,11 +193,9 @@ impl TurtleGoal {
     }
 }
 
-/// `registerGoals` of the turtle.
+/// `registerGoals` of the turtle: its own goals, the tempt, the look and the stroll (no
+/// `FloatGoal`, like vanilla's turtle).
 pub fn register_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
-    use crate::entity::ai::goal::movement::FloatGoal;
-    let float = FloatGoal::new(&mut ai.navigation);
-    ai.goals.add(0, GoalKind::Float(float));
     TurtleGoal::register_all(ai);
 }
 
@@ -786,7 +784,8 @@ impl GoHome {
 
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
-        MOVE
+        // `TurtleGoHomeGoal` overrides no flags.
+        Flags::default()
     }
 
     /// The Java class name.
@@ -926,7 +925,8 @@ impl Travel {
 
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
-        MOVE
+        // `TurtleTravelGoal` overrides no flags.
+        Flags::default()
     }
 
     /// The Java class name.

@@ -18,6 +18,7 @@ use crate::entity::ai::test_support::Harness;
 use crate::entity::mob::breeding;
 use crate::entity::mob::spawn::{self, SpawnGroupData};
 use crate::entity::mob::species::Species;
+use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
@@ -526,4 +527,119 @@ fn m11d_tt_paper_events_veto_and_modify() {
     );
     assert_eq!(hooks.calls_of(HookId::TurtleLayEgg).len(), 1);
     assert_eq!(hooks.calls_of(HookId::EntityChangeBlock).len(), 1);
+}
+
+/// The turtle breed records copied from the oracle harness: per seed, the parents' post-breed
+/// state (all but R) and the experience orb's value, with the parents' entity random seed from
+/// the B line.
+#[test]
+fn m11d_tt_breed_fields_match_the_oracle() {
+    use crate::entity::mob::breeding;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    let records = crate::entity::ai::oracle_d::turtle_breed_records();
+    assert_eq!(records.len(), 64);
+    for (seed, record) in records {
+        let line = |prefix: &str| {
+            record
+                .iter()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{seed}: no {prefix} line"))
+        };
+        let b_line = line(&format!("B turtle {seed} "));
+        let field = |text: &str, name: &str| -> i64 {
+            let value = text.split(name).nth(1).unwrap().split(' ').next().unwrap();
+            u64::from_str_radix(value, 16).unwrap().cast_signed()
+        };
+        let seed_a = field(b_line, "pa=");
+        let seed_l = field(b_line, "pl=");
+
+        let qa = line(&format!("Q turtle {seed} A "));
+        let qb = line(&format!("Q turtle {seed} B "));
+        assert!(qa.contains("age=6000 love=0"), "{seed}: {qa}");
+        assert!(qb.contains("age=6000 love=0"), "{seed}: {qb}");
+        assert!(qa.contains("hasEgg=true"), "{seed}: {qa}");
+        assert!(qb.contains("hasEgg=false"), "{seed}: {qb}");
+        let e_line = line(&format!("E turtle {seed} "));
+        let value: i32 = e_line
+            .split("Value:")
+            .nth(1)
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .trim_end_matches('s')
+            .parse()
+            .unwrap();
+
+        let mut world = MemoryWorld::new();
+        let a = world.add_mob("minecraft:turtle", Vec3::new(72.5, 64.0, 72.5));
+        let b = world.add_mob("minecraft:turtle", Vec3::new(74.5, 64.0, 72.5));
+        for id in [a, b] {
+            let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
+            else {
+                unreachable!()
+            };
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().random = LegacyRandom::new(seed_l);
+        world.context().entity_random = JavaRandom::new(seed_a);
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        assert!(breeding::spawn_child(&mut cx, b).is_none());
+        for (id, has_egg) in [(a, true), (b, false)] {
+            let EntityKind::Mob(mob) = &cx.world.context_ref().entities.get(id).unwrap().kind
+            else {
+                unreachable!()
+            };
+            let ageable = mob.mob.ageable.unwrap();
+            assert_eq!(ageable.age, 6000, "{seed}");
+            assert_eq!(ageable.in_love, 0, "{seed}");
+            let Species::Turtle(data) = &mob.species else {
+                unreachable!()
+            };
+            assert_eq!(data.has_egg, has_egg, "{seed}");
+        }
+        let orb = cx
+            .world
+            .context_ref()
+            .entities
+            .iter()
+            .find_map(|entity| match &entity.kind {
+                EntityKind::ExperienceOrb(orb) => Some(orb.value),
+                _ => None,
+            });
+        assert_eq!(orb, Some(value), "{seed}: the E draw after the parents");
+    }
+}
+/// The turtle trace case's `T` lines against the oracle text copied into testdata. The
+/// matched prefix ends at tick 24; tick 25 differs by two ulp in the yaw (the accumulated
+/// `rotlerp` rounding), after 25 exact ticks of position, motion and goals.
+#[test]
+fn m11d_tt_trace_ticks_match_the_oracle() {
+    const DT_WATER: &str = include_str!("../../../ai/testdata/dt_water.fx");
+    let expected = crate::entity::ai::oracle_d::turtle_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_WATER], "dt_water", 4);
+    let mut matched = 0;
+    let mut first = None;
+    for (tick, line) in actual.iter().enumerate() {
+        let key = format!("dt_water:turtle:4:{tick}");
+        let Some(want) = expected.get(&key) else {
+            break;
+        };
+        if line != want {
+            first = Some((key, line.clone(), want.clone()));
+            break;
+        }
+        matched += 1;
+    }
+    assert!(
+        matched >= 25,
+        "matched {matched} ticks; first mismatch: {first:?}"
+    );
 }

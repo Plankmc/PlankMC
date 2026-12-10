@@ -384,12 +384,15 @@ pub fn move_control(cx: &mut MobCtx<'_>, moves: &mut MoveControl, nav_done: bool
         let zd = wanted.z - pos.z;
         let dd = (xd * xd + yd * yd + zd * zd).sqrt();
         if dd < 1.0e-5 {
-            cx.mob_mut().mob.body.speed = 0.0;
+            let body = &mut cx.mob_mut().mob.body;
+            body.speed = 0.0;
+            body.zza = 0.0;
         } else {
             let yd = yd / dd;
             #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-            let yaw_delta =
-                (crate::util::mth::atan2(zd, xd) * 180.0 / std::f64::consts::PI) as f32 - 90.0;
+            let yaw_delta = (crate::util::mth::atan2(zd, xd) * 180.0
+                / f64::from(std::f32::consts::PI)) as f32
+                - 90.0;
             let yaw = rotlerp(cx.base().yaw, yaw_delta, 90.0);
             cx.base_mut().yaw = yaw;
             let speed_modifier = moves.speed_modifier;
@@ -400,16 +403,14 @@ pub fn move_control(cx: &mut MobCtx<'_>, moves: &mut MoveControl, nav_done: bool
             let target_speed = (speed_modifier * movement_speed) as f32;
             let speed = body.speed + 0.125 * (target_speed - body.speed);
             body.speed = speed;
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_precision_loss,
-                reason = "vanilla's float math"
-            )]
-            let lift = speed * (yd as f32) * 0.1;
-            cx.base_mut().motion.y += f64::from(lift);
+            body.zza = speed;
+            let lift = f64::from(speed) * yd * 0.1;
+            cx.base_mut().motion.y += lift;
         }
     } else {
-        cx.mob_mut().mob.body.speed = 0.0;
+        let body = &mut cx.mob_mut().mob.body;
+        body.speed = 0.0;
+        body.zza = 0.0;
     }
 }
 
@@ -439,6 +440,8 @@ pub fn update_speed(cx: &mut MobCtx<'_>) {
         speed = (speed / 2.0).max(0.06);
     }
     body.speed = speed;
+    // `Mob.setSpeed` also sets `zza`.
+    body.zza = speed;
 }
 
 /// `BlockPos.closerToCenterThan(Vec3, double)`.
