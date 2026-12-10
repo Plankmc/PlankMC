@@ -14,7 +14,7 @@ use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
-use crate::loot::random::RandomSource;
+use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::util::java_random::JavaRandom;
 use crate::world::{BlockWorld, PlayerFacts};
 
@@ -488,6 +488,171 @@ fn m11d_ct_cat_breed_takes_a_parent_variant_the_mixed_collar_and_the_owner() {
     assert_eq!(data.collar_color, expected_collar);
     assert_eq!(data.tame.owner, Some(7), "the first parent's owner");
     assert!(data.tame.tame);
+}
+
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// `(seed, the child's variant index, its collar, the first parent tame, the level random's
+/// next long)`: the oracle's fields of `breed.digest`'s `cat:<seed>` cases except the `R`
+/// line's `ar`/`br` (they shift by design: the child constructor draws from the shared `E`,
+/// design D5, while the official jar's child uses its own random; the experience orb's
+/// `Value` is drawn after those same shifted draws, so it shifts too). `lr` is checked: only
+/// the collar mix draws from the level random.
+#[allow(
+    clippy::unreadable_literal,
+    reason = "the oracle's hex fingerprints, kept as the oracle prints them"
+)]
+const CAT_BREED: [(i64, usize, u8, bool, u64); 64] = [
+    (0, 6, 0, true, 0xb1df63375e46e37a),
+    (1, 1, 14, false, 0x8298c9f013e56eea),
+    (2, 2, 3, true, 0x9317925f9e7295d3),
+    (3, 3, 14, false, 0x5b0fe4705c57d105),
+    (4, 4, 4, true, 0x6654b5a67223e092),
+    (5, 5, 14, false, 0xdfc450320f69f79a),
+    (6, 6, 7, true, 0x130e4f44b4e5f4ad),
+    (7, 2, 14, false, 0x7c245cfeb7f32e80),
+    (8, 3, 9, true, 0xf7dd41a3dc4ff1d6),
+    (9, 4, 14, false, 0x4541c0675db9d731),
+    (10, 10, 11, true, 0x55f3767f0b40e2ff),
+    (11, 6, 14, false, 0x00e1fbe7da01b239),
+    (12, 1, 12, true, 0x7b006303664b6525),
+    (13, 2, 14, false, 0x533ca8757fc357c7),
+    (14, 9, 14, true, 0x31d222a4cf673cfa),
+    (15, 10, 14, false, 0xd09cb07486dd6479),
+    (16, 5, 1, true, 0xff4fc629e3feb632),
+    (17, 1, 14, false, 0x7cc854e295b45ec4),
+    (18, 7, 3, true, 0x79dc7cc7fd5ed670),
+    (19, 3, 14, false, 0x6e7fd760230306ab),
+    (20, 4, 4, true, 0x8033d6cd476611a4),
+    (21, 10, 14, false, 0xf87c36b6e8bdb84d),
+    (22, 0, 7, true, 0x54d7f754c2290864),
+    (23, 1, 14, false, 0xa30daeb290b18bf8),
+    (24, 8, 8, true, 0x6823bffe7244d4ba),
+    (25, 9, 14, false, 0x0d6a5b9b2a880f39),
+    (26, 10, 11, true, 0x48b4688ba3f17699),
+    (27, 0, 14, false, 0x912ff124ac75000c),
+    (28, 1, 13, true, 0x70870573fa86c125),
+    (29, 2, 14, false, 0xf8795771f642240d),
+    (30, 8, 14, true, 0x53e09212b5ad25b4),
+    (31, 9, 14, false, 0x6386fca617d62698),
+    (32, 5, 0, true, 0x254edf95a66d1495),
+    (33, 0, 14, false, 0xa0b9baf3e932c323),
+    (34, 7, 3, true, 0xd48719cf53e693d3),
+    (35, 8, 14, false, 0xd8f03ec01ef34a03),
+    (36, 3, 4, true, 0x4a86689d4f17b1d9),
+    (37, 4, 14, false, 0x0d6002e16986ae11),
+    (38, 0, 6, true, 0x970f739c79cd6d35),
+    (39, 1, 14, false, 0x90899b4fcb13a362),
+    (40, 7, 9, true, 0x6fc0c326df68aa47),
+    (41, 3, 14, false, 0x7c672bae7f85f62d),
+    (42, 9, 10, true, 0x00919fe731990157),
+    (43, 10, 14, false, 0x5b781d5fd3651a34),
+    (44, 6, 12, true, 0xabed86315d4edbe2),
+    (45, 1, 14, false, 0x01b6bbf7f3637940),
+    (46, 8, 15, true, 0x09fe9925ffb19691),
+    (47, 0, 14, false, 0x4d18547e837bb41d),
+    (48, 1, 1, true, 0x6870c3b99945de5a),
+    (49, 5, 14, false, 0xfb908e5d6facd854),
+    (50, 3, 3, true, 0x65ee9f03109c1199),
+    (51, 7, 14, false, 0xfebe387a5910d214),
+    (52, 8, 5, true, 0x36ca0438b010f161),
+    (53, 9, 14, false, 0x81c6796bf98975da),
+    (54, 10, 7, true, 0x7dad9b502dbf941e),
+    (55, 0, 14, false, 0x5265ec38a508bcfa),
+    (56, 9, 9, true, 0x8750c10c40a9099d),
+    (57, 2, 14, false, 0xd50a8f354e90681c),
+    (58, 3, 10, true, 0x1831d687a8675b76),
+    (59, 4, 14, false, 0x09f00abe38b4e613),
+    (60, 2, 13, true, 0x41abacabacc931cd),
+    (61, 3, 14, false, 0xdedb85029e9ccdba),
+    (62, 4, 15, true, 0x1f44711c6b1382c4),
+    (63, 8, 14, false, 0x325b3cc95e58af6d),
+];
+
+/// The oracle's child fields for all 64 cat breed seeds: the variant from `E.nextBoolean`,
+/// the mixed collar from `L` (only for a tame first parent) and the owner it passes on.
+#[test]
+fn m11d_ct_cat_breed_fields_match_the_oracle() {
+    use crate::entity::mob::breeding;
+    use crate::entity::players::NoPlayers;
+    use crate::world::memory::MemoryWorld;
+
+    let registry = plank_data::registry::synced_registry("minecraft:cat_variant").unwrap();
+    for (seed, variant, collar, tame, expected_lr) in CAT_BREED {
+        let mut world = MemoryWorld::new();
+        let a = world.add_mob("minecraft:cat", Vec3::new(72.5, 64.0, 72.5));
+        let b = world.add_mob("minecraft:cat", Vec3::new(74.5, 64.0, 72.5));
+        for (id, first) in [(a, true), (b, false)] {
+            let k = usize::try_from((seed + if first { 0 } else { 17 }).rem_euclid(64)).unwrap();
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                unreachable!()
+            };
+            let Species::Cat(data) = &mut mob.species else {
+                unreachable!()
+            };
+            data.variant = registry
+                .entry(u32::try_from(k % registry.len()).unwrap())
+                .unwrap();
+            if tame {
+                let owner = (0x43_4154_0000u128 + u128::try_from(seed).unwrap()) << 64
+                    | if first { 0xC1 } else { 0xD2 };
+                data.tame.owner = Some(owner);
+                data.tame.tame = true;
+                data.collar_color = u8::try_from(k % 16).unwrap();
+            }
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().random = LegacyRandom::new(mix(seed, 3));
+        world.context().entity_random = JavaRandom::new(mix(seed, 1));
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        let child = breeding::spawn_child(&mut cx, b).unwrap();
+        let child = cx.world.context_ref().entities.get(child).unwrap();
+        let EntityKind::Mob(child) = &child.kind else {
+            unreachable!()
+        };
+        let Species::Cat(data) = &child.species else {
+            unreachable!()
+        };
+        assert_eq!(
+            data.variant,
+            registry.entry(u32::try_from(variant).unwrap()).unwrap(),
+            "seed {seed}"
+        );
+        assert_eq!(data.collar_color, collar, "seed {seed}");
+        if tame {
+            let owner = (0x43_4154_0000u128 + u128::try_from(seed).unwrap()) << 64 | 0xC1;
+            assert_eq!(data.tame.owner, Some(owner), "seed {seed}");
+            assert!(data.tame.tame, "seed {seed}");
+        } else {
+            assert_eq!(data.tame.owner, None, "seed {seed}");
+        }
+        let lr = cx
+            .world
+            .context_ref()
+            .random
+            .clone()
+            .next_long()
+            .cast_unsigned();
+        assert_eq!(lr, expected_lr, "seed {seed}: the level random");
+    }
 }
 
 #[test]
