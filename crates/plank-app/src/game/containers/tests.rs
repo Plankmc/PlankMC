@@ -1628,3 +1628,107 @@ fn cart_container(game: &Game, cart: i32) -> Vec<ItemSlot> {
     };
     data.container.as_ref().expect("its container").slots(27)
 }
+
+/// Adds a mob of `name` at `pos` to the level; its id.
+fn add_mob(game: &mut Game, name: &str, pos: plank_types::Vec3) -> i32 {
+    let (mut world, _players) = game.state.entity_phase_parts();
+    let type_id = plank_game::entity::types::type_id(name).unwrap();
+    let entity = plank_game::entity::mob::spawn::create(&mut world, type_id, pos);
+    plank_game::entity::mob::spawn::add_mob(
+        &mut world,
+        entity,
+        plank_game::hooks::SpawnReason::Command,
+    )
+    .unwrap()
+}
+
+/// Mounts the player of `connection` on `mount`.
+fn mount(game: &mut Game, connection: ConnectionId, mount: i32) {
+    let player_id = game.state.players[&connection].entity_id();
+    let (mut world, mut players) = game.state.entity_phase_parts();
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        player_id,
+        mount
+    ));
+}
+
+/// Sends the inventory key.
+fn open_inventory(game: &mut Game, connection: ConnectionId) {
+    let player_id = game.state.players[&connection].entity_id();
+    game.packet(
+        connection,
+        play::Serverbound::PlayerCommand(play::PlayerCommand {
+            entity_id: VarInt(player_id),
+            action: VarInt(play::player_command_action::OPEN_INVENTORY),
+            data: VarInt(0),
+        }),
+    );
+}
+
+fn mount_opens(
+    game: &mut Game,
+    connection: ConnectionId,
+) -> Vec<plank_protocol::packets::play::MountScreenOpen> {
+    decode::<plank_protocol::packets::play::MountScreenOpen>(
+        &game.take(connection),
+        cb::MOUNT_SCREEN_OPEN,
+    )
+}
+
+#[test]
+fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
+    use plank_items::components::equippable::EquipmentSlot;
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let horse = add_mob(&mut game, "minecraft:horse", feet);
+    mount(&mut game, ALEX, horse);
+    // An untamed horse does not open its screen.
+    open_inventory(&mut game, ALEX);
+    assert!(mount_opens(&mut game, ALEX).is_empty());
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+        && let plank_game::entity::mob::species::Species::Horse(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].entity_id, horse);
+    assert_eq!(opens[0].inventory_columns, VarInt(0));
+    let container_id = opens[0].container_id.0;
+    assert_eq!(game.open_id(ALEX), Some(container_id));
+    // A saddle quick-moved from the player's inventory reaches the horse's equipment.
+    game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
+    game.shift_click(ALEX, 2);
+    let entity = game.state.block_changes.context.entities.get(horse).unwrap();
+    let plank_game::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Saddle).item(),
+        ItemId::from_name("minecraft:saddle").unwrap()
+    );
+    game.close(ALEX);
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+#[test]
+fn the_inventory_key_opens_a_camels_mount_screen() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let camel = add_mob(&mut game, "minecraft:camel", feet);
+    mount(&mut game, ALEX, camel);
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].entity_id, camel);
+}

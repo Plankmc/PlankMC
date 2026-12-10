@@ -737,17 +737,19 @@ fn actually_hurt(
     let mut damage = damage;
     let armor = !source.is_tagged(tags::BYPASSES_ARMOR);
     if armor {
-        hurt_equipment(
-            ctx,
-            source,
-            damage,
+        // The horse's `hurtArmor` hurts only its body armour; every other mob keeps the
+        // player-like list (the wolf's body armour is damaged by its own absorption).
+        let slots: &[EquipmentSlot] = if ctx.entity_type() == "minecraft:horse" {
+            &crate::entity::mob::kinds::horse::HURT_ARMOR_SLOTS
+        } else {
             &[
                 EquipmentSlot::Feet,
                 EquipmentSlot::Legs,
                 EquipmentSlot::Chest,
                 EquipmentSlot::Head,
-            ],
-        );
+            ]
+        };
+        hurt_equipment(ctx, source, damage, slots);
     }
     let broke = block.blocked > 0.0
         && shield::blocking_item_effects(

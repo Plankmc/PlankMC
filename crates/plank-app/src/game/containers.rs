@@ -95,21 +95,25 @@ use plank_game::container::{
 };
 use plank_game::entity::EntityKind;
 use plank_game::entity::vehicle::record::{ContainerData, VehicleData};
-use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT};
+use plank_game::interaction::rules::{
+    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, distance_to_box_squared,
+};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
 use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
+use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
 use plank_game::world::{BlockWorld, ContainerViewer};
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
+    MountScreenOpen, OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{NamedColor, TextColor};
@@ -170,6 +174,15 @@ struct DataView {
     awards: Option<FurnaceAwards>,
 }
 
+/// The mount whose screen a player has open (M11d HA): the menu's id and the mount.
+#[derive(Debug, Clone, Copy)]
+struct MountView {
+    /// The menu's window id.
+    container_id: i32,
+    /// The mount's entity id.
+    mount: i32,
+}
+
 /// The containers' viewers between ticks (their state is the domain's, D16).
 #[derive(Debug, Default)]
 pub(crate) struct Containers {
@@ -178,6 +191,8 @@ pub(crate) struct Containers {
     crafters: FxHashMap<ConnectionId, CrafterView>,
     /// The furnace, brewing stand and lectern menus among them.
     data_views: FxHashMap<ConnectionId, DataView>,
+    /// The mount screens among them.
+    mounts: FxHashMap<ConnectionId, MountView>,
 }
 
 /// A container's storage lent to the menu engine.
@@ -478,12 +493,32 @@ fn commit(state: &mut ServerState, positions: &[BlockPos]) {
 }
 
 /// `stillValid` of the player's open menu when it is a container's: every block's live entry
-/// is still the one it opened and within `block_interaction_range + 4` of the eyes. Menus that
-/// are not containers' (window 0, crafting) are valid here.
+/// is still the one it opened and within `block_interaction_range + 4` of the eyes. A mount
+/// screen's menu is valid while its mount is alive and within `entity_interaction_range + 4`.
+/// Menus that are neither (window 0, crafting) are valid here.
 fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let Some(player) = state.players.get(&connection) else {
         return false;
     };
+    if let Some(mount) = state.containers.mounts.get(&connection)
+        && open_container_id(player) == Some(mount.container_id)
+    {
+        let Some(entity) = state.block_changes.context.entities.get(mount.mount) else {
+            return false;
+        };
+        if !entity.base.is_alive() || entity.base.removal.is_some() {
+            return false;
+        }
+        let range = player
+            .living()
+            .attributes
+            .value(plank_game::attribute::definitions::names::ENTITY_INTERACTION_RANGE)
+            + MOUNT_INTERACTION_PADDING;
+        let eyes = eyes(player);
+        if distance_to_box_squared(&entity.base.bounding_box(), eyes) >= range * range {
+            return false;
+        }
+    }
     let Some(viewing) = state.containers.viewers.get(&connection) else {
         return true;
     };
@@ -519,6 +554,9 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
             && lectern_has_book(store.get(pos))
     })
 }
+
+/// `Player.isWithinEntityInteractionRange(entity, 4.0)`'s padding.
+const MOUNT_INTERACTION_PADDING: f64 = 4.0;
 
 /// Runs `f` with the player's menus, inventory, the storage of their open container (if the
 /// open menu is one) and that menu's `stillValid` (a container's or a crafting table's), then
@@ -1046,6 +1084,9 @@ pub(crate) fn close_previous_menu(
     connection: ConnectionId,
     out: &mut MenuOutput,
 ) {
+    // An open mount menu writes its saddle and armour back before it closes.
+    sync_mount_equipment(state, connection);
+    state.containers.mounts.remove(&connection);
     let Some(player) = state.players.get(&connection) else {
         return;
     };
@@ -1238,6 +1279,101 @@ pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId,
     );
 }
 
+/// Opens a mount's inventory screen (`ServerPlayer.openHorseInventory`): the previous menu
+/// closes, the mount's menu (saddle, body armour, no chest for a plain horse or camel) opens
+/// over the player's inventory, then the mount screen packet and the full content.
+pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionId, mount: i32) {
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let container_id = player.inventory_mut().menus.next_container_id();
+    let menu = {
+        let Some(entity) = state.block_changes.context.entities.get(mount) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, 0)
+    };
+    let mut out = MenuOutput::default();
+    close_previous_menu(state, connection, &mut out);
+    state
+        .containers
+        .mounts
+        .insert(connection, MountView { container_id, mount });
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let menu_state = player_state(player);
+    let inv = player.inventory_mut();
+    inv.menus
+        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        player.send(&MountScreenOpen {
+            container_id: VarInt(container_id),
+            inventory_columns: VarInt(0),
+            entity_id: mount,
+        });
+    }
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.send_all_data(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+}
+
+/// Writes the saddle and body armour of an open mount menu back into the mount's equipment
+/// (the menu's local slots are its own copy).
+pub(crate) fn sync_mount_equipment(state: &mut ServerState, connection: ConnectionId) {
+    let Some(view) = state.containers.mounts.get(&connection).copied() else {
+        return;
+    };
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let Some(slots) = mount_equipment(player, view) else {
+        return;
+    };
+    write_mount_equipment(state, view, slots);
+}
+
+/// The saddle and body armour in `player`'s open mount menu, when it is `view`'s.
+fn mount_equipment(player: &Player, view: MountView) -> Option<(ItemStack, ItemStack)> {
+    let menu = player
+        .inventory()
+        .menus
+        .open_menu()
+        .filter(|menu| menu.container_id() == view.container_id)?;
+    Some((
+        menu.local[SLOT_SADDLE].stack().cloned().unwrap_or_default(),
+        menu.local[SLOT_BODY_ARMOR]
+            .stack()
+            .cloned()
+            .unwrap_or_default(),
+    ))
+}
+
+/// Sets the mount's saddle and body armour equipment.
+fn write_mount_equipment(
+    state: &mut ServerState,
+    view: MountView,
+    (saddle, body): (ItemStack, ItemStack),
+) {
+    let Some(EntityKind::Mob(mob)) = state
+        .block_changes
+        .context
+        .entities
+        .get_mut(view.mount)
+        .map(|entity| &mut entity.kind)
+    else {
+        return;
+    };
+    mob.mob.equipment.set(EquipmentSlot::Saddle, saddle);
+    mob.mob.equipment.set(EquipmentSlot::Body, body);
+}
+
 /// The furnace menu type of `kind`; `None` for the other menus.
 const fn furnace_menu_type(kind: MenuKind) -> Option<&'static str> {
     match kind {
@@ -1378,9 +1514,19 @@ fn forget_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &V
 }
 
 /// After the client closed its menu (`handleContainerClose`, once the menu is closed): the
-/// container's `stopOpen` (Paper's delayed close; a shulker box's lid and close sound).
+/// container's `stopOpen` (Paper's delayed close; a shulker box's lid and close sound) and the
+/// mount view of a closed mount screen.
 pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
     reconcile(state, connection);
+    let open = state.players.get(&connection).and_then(open_container_id);
+    if state
+        .containers
+        .mounts
+        .get(&connection)
+        .is_some_and(|view| open != Some(view.container_id))
+    {
+        state.containers.mounts.remove(&connection);
+    }
 }
 
 /// Before the quit save: a leaving player's open container menu closes (the carried stack is
@@ -1389,6 +1535,11 @@ pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
 pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
     state.containers.crafters.remove(&connection);
     state.containers.data_views.remove(&connection);
+    if let Some(view) = state.containers.mounts.remove(&connection)
+        && let Some(slots) = mount_equipment(player, view)
+    {
+        write_mount_equipment(state, view, slots);
+    }
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;
     };

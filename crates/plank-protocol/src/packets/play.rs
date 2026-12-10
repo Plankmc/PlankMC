@@ -69,7 +69,7 @@ pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
-    ContainerSlotStateChanged, OpenScreen, PickItemFromBlock, PickItemFromEntity,
+    ContainerSlotStateChanged, MountScreenOpen, OpenScreen, PickItemFromBlock, PickItemFromEntity,
     ServerboundContainerClose, SetCarriedItem, SetCreativeModeSlot, SetCursorItem,
     SetPlayerInventory,
 };

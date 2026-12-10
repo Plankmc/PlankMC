@@ -23,16 +23,18 @@
 use plank_items::ItemId;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_nbt::Compound;
 use plank_types::Vec3;
 
-use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
+use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::abstract_horse::{self, HorseData};
+use super::horse::goals::{HorseGoal, MountPanicGoal, RandomStandGoal, RunAroundLikeCrazyGoal};
 use crate::attribute::map::AttributeMap;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
-use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal, TemptGoal};
+use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, TemptGoal};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
@@ -45,6 +47,9 @@ use crate::interaction::use_on::{InteractionResult, SwingSource};
 pub const VARIANTS: usize = 7;
 /// `Horse.Markings` ids: five markings.
 pub const MARKINGS: usize = 5;
+
+/// `Horse.hurtArmor`: only the body slot (the horse wears no other armour).
+pub const HURT_ARMOR_SLOTS: [EquipmentSlot; 1] = [EquipmentSlot::Body];
 
 /// The `DATA_ID_FLAGS` bit of the eating flag.
 const FLAG_BRED: u8 = 8;
@@ -176,24 +181,23 @@ pub const KEYS: &[&str] = &[
     "EatingHaystack",
     "Temper",
     "Variant",
+    // The legacy equipment keys read by `convert_legacy_equipment`.
+    "SaddleItem",
+    "ArmorItem",
 ];
 
-/// `registerGoals`: the shared goals that exist as goal kinds. The horse-only goals
-/// (`RunAroundLikeCrazy`, the mount panic, `RandomStand`) have no `GoalKind` yet.
+/// `registerGoals`: the horse family's goals in vanilla's call order (the order the trace
+/// lines list them): the `AbstractHorse` goals, then `addBehaviourGoals`.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
-    goals.add(0, GoalKind::Float(float));
-    goals.add(1, GoalKind::Panic(PanicGoal::new(1.2)));
-    goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(
-        3,
-        GoalKind::Tempt(TemptGoal::for_tag(
-            1.25,
-            "minecraft:horse_tempt_items",
-            false,
+        1,
+        GoalKind::Horse(HorseGoal::RunAroundLikeCrazy(
+            RunAroundLikeCrazyGoal::new(1.2),
         )),
     );
+    goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(4, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
     goals.add(
         6,
@@ -207,26 +211,48 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         8,
         GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
     );
+    // `canPerformRearing` is true for the horse family.
+    goals.add(
+        9,
+        GoalKind::Horse(HorseGoal::RandomStand(RandomStandGoal::new())),
+    );
+    goals.add(0, GoalKind::Float(float));
+    goals.add(
+        1,
+        GoalKind::Horse(HorseGoal::MountPanic(MountPanicGoal::new(1.2))),
+    );
+    goals.add(
+        3,
+        GoalKind::Tempt(TemptGoal::for_tag(
+            1.25,
+            "minecraft:horse_tempt_items",
+            false,
+        )),
+    );
     let _ = type_id;
 }
 
-/// `Horse.finalizeSpawn` then `AbstractHorse.finalizeSpawn`: the variant and markings from
-/// `L`, the group data (baby chance 0.2), the attribute draws, then the ageable and `Mob`
-/// parts.
+/// `Horse.finalizeSpawn` then `AbstractHorse.finalizeSpawn`: the group's variant or a drawn
+/// one from `L` (a `HorseGroupData` shared by the herd), the markings from `L`, the group data
+/// (a horse group's 0.05 baby chance), the attribute draws, then the ageable and `Mob` parts.
 pub(crate) fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
-    let variant = fin
-        .l()
-        .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
+    let colour = if let Some(horse) = group.horse {
+        horse.variant
+    } else {
+        let colour = fin
+            .l()
+            .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
+        group.horse = Some(HorseGroup { variant: colour });
+        colour
+    };
     let markings = fin
         .l()
         .next_int_bounded(i32::try_from(MARKINGS).unwrap_or(5));
     if let Species::Horse(data) = &mut fin.mob.species {
-        data.variant = Some(packed_variant(variant, markings));
+        data.variant = Some(packed_variant(colour, markings));
     }
-    group.ageable.get_or_insert(AgeableGroup {
-        baby_chance: 0.2,
-        ..AgeableGroup::default()
-    });
+    // `HorseGroupData` is an `AgeableMobGroupData(true)`: shouldSpawnBaby with the 0.05 chance.
+    group.ageable.get_or_insert(AgeableGroup::default());
     let (random, mob) = fin.level_and_mob();
     abstract_horse::randomize_attributes(&mut mob.living.attributes, random);
     fin.ageable(group);
@@ -302,6 +328,31 @@ fn refresh(cx: &mut MobCtx<'_>) {
         return;
     };
     sync_data(type_id, &horse, &mut cx.base_mut().data);
+}
+
+/// The legacy `SaddleItem` and `ArmorItem` keys of an old horse save, read into the equipment
+/// slots the modern `equipment` compound left empty (the role of the datafixers
+/// `EntityHorseSaddleFix`, `HorseBodyArmorItemFix` and `EquipmentFormatFix`).
+pub fn convert_legacy_equipment(mob: &mut Mob, nbt: &Compound) {
+    if abstract_horse::with_horse(mob, |_| ()).is_none() {
+        return;
+    }
+    for (key, slot) in [
+        ("SaddleItem", EquipmentSlot::Saddle),
+        ("ArmorItem", EquipmentSlot::Body),
+    ] {
+        if !mob.mob.equipment.get(slot).is_empty() {
+            continue;
+        }
+        let Some(stored) = nbt.compound(key) else {
+            continue;
+        };
+        if let Ok(stack) = ItemStack::from_nbt(stored)
+            && !stack.is_empty()
+        {
+            mob.mob.equipment.set(slot, stack);
+        }
+    }
 }
 
 /// `Animal.checkAnimalSpawnRules`: the block below is in `#minecraft:animals_spawnable_on`
@@ -567,8 +618,8 @@ pub fn ridden_speed(mob: &Mob) -> f32 {
     }
 }
 
-/// `tickRidden(controller, riddenInput)`: the look turns the horse, a charged jump launches
-/// on the ground, and an untamed horse's taming roll runs.
+/// `tickRidden(controller, riddenInput)`: the look turns the horse and a charged jump
+/// launches on the ground. The taming ride is `RunAroundLikeCrazyGoal`'s, not this method's.
 pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     let (yaw, pitch) = cx
         .players
@@ -602,7 +653,6 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     if let Some(scale) = jump {
         execute_riders_jump(cx, scale, input);
     }
-    taming_roll(cx, rider);
 }
 
 /// `executeRidersJump(amount, input)`: the jump impulse from the jump strength and the block
@@ -634,30 +684,6 @@ fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32, input: Vec3) {
     let base = cx.base_mut();
     base.motion = next;
     base.needs_sync = true;
-}
-
-/// `RunAroundLikeCrazyGoal.tick`: while an untamed horse carries a player, every 50 ticks
-/// the taming roll (temper over 100) decides; a failure raises the temper by 5, throws the
-/// rider and rears with event 6.
-fn taming_roll(cx: &mut MobCtx<'_>, rider: i32) {
-    if horse_of(cx.mob()).is_none_or(HorseData::is_tamed) {
-        return;
-    }
-    if cx.e().next_int(50) != 0 {
-        return;
-    }
-    let temper = horse_of(cx.mob()).map_or(0, |h| h.temper);
-    if cx.e().next_int(abstract_horse::MAX_TEMPER) < temper {
-        tame_with_name(cx, rider);
-        return;
-    }
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        horse.modify_temper(5);
-    }
-    crate::entity::mount::dismount_player(cx.world, cx.players, rider);
-    make_mad(cx);
-    cx.entity_event(6);
-    refresh(cx);
 }
 
 /// `tameWithName(player)`: the owner, the tamed flag, event 7.
@@ -810,7 +836,8 @@ pub fn after_hurt(cx: &mut MobCtx<'_>) {
 
 /// `getBreedOffspring`: a horse or a donkey partner. A donkey makes a mule; a horse makes a
 /// foal whose variant and markings come from either parent or the whole set (9 and 5 draws),
-/// then the three offspring attributes.
+/// then the three offspring attributes. The parent random's draws run before the child's
+/// constructor (vanilla's child has its own random; Plank's shares `E`).
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
     partner: i32,
@@ -833,12 +860,12 @@ pub fn get_breed_offspring(
             let Some(mule) = crate::entity::types::type_id("minecraft:mule") else {
                 return BreedOffspring::Generic;
             };
+            let attributes = offspring_attributes(cx, partner);
             let mut child = super::super::spawn::create(cx.world, mule, pos);
-            set_offspring_attributes(cx, partner, &mut child);
+            apply_offspring_attributes(&mut child, &attributes);
             BreedOffspring::Child(Box::new(child))
         }
         Species::Horse(_) => {
-            let mut child = super::super::spawn::create(cx.world, type_id, pos);
             let own = horse_of(cx.mob()).and_then(|h| h.variant).unwrap_or(0);
             let theirs = match &partner_species {
                 Species::Horse(data) => data.variant.unwrap_or(0),
@@ -860,20 +887,25 @@ pub fn get_breed_offspring(
             } else {
                 cx.e().next_int(i32::try_from(MARKINGS).unwrap_or(5))
             };
+            let attributes = offspring_attributes(cx, partner);
+            let mut child = super::super::spawn::create(cx.world, type_id, pos);
             if let crate::entity::EntityKind::Mob(mob) = &mut child.kind
                 && let Species::Horse(data) = &mut mob.species
             {
                 data.variant = Some(packed_variant(colour, markings));
             }
-            set_offspring_attributes(cx, partner, &mut child);
+            apply_offspring_attributes(&mut child, &attributes);
             BreedOffspring::Child(Box::new(child))
         }
         _ => BreedOffspring::Generic,
     }
 }
 
+/// The three mixed attributes, in `setOffspringAttributes`'s order (health, jump, speed).
+type OffspringAttributes = [(&'static str, f64); 3];
+
 /// `setOffspringAttributes`: the three attributes mixed from both parents' base values.
-fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate::entity::Entity) {
+fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
     let own = cx.mob().living.attributes.clone();
     let theirs = match cx
         .world
@@ -885,10 +917,7 @@ fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate
         Some(crate::entity::EntityKind::Mob(mob)) => mob.living.attributes.clone(),
         _ => AttributeMap::default(),
     };
-    let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
-        return;
-    };
-    for (name, min, max) in [
+    let ranges = [
         (
             abstract_horse::names::MAX_HEALTH,
             abstract_horse::MIN_HEALTH,
@@ -904,12 +933,26 @@ fn set_offspring_attributes(cx: &mut MobCtx<'_>, partner: i32, child: &mut crate
             abstract_horse::MIN_MOVEMENT_SPEED,
             abstract_horse::MAX_MOVEMENT_SPEED,
         ),
-    ] {
+    ];
+    let mut out: OffspringAttributes = [("", 0.0); 3];
+    for (slot, (name, min, max)) in out.iter_mut().zip(ranges) {
         let a = own.base(name);
         let b = theirs.base(name);
-        let value =
-            abstract_horse::create_offspring_attribute(a, b, min, max, || cx.e().next_double());
-        child_mob.living.attributes.set_base(name, value);
+        let value = abstract_horse::create_offspring_attribute(a, b, min, max, || {
+            cx.e().next_double()
+        });
+        *slot = (name, value);
+    }
+    out
+}
+
+/// Writes the mixed attributes onto the child.
+fn apply_offspring_attributes(child: &mut crate::entity::Entity, attributes: &OffspringAttributes) {
+    let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
+        return;
+    };
+    for (name, value) in attributes {
+        child_mob.living.attributes.set_base(name, *value);
     }
 }
 
@@ -948,19 +991,41 @@ fn eat_sound(mob: &Mob) -> &'static str {
     }
 }
 
+/// The mount screen's menu for any mount: the saddle and body armour slots over `columns`
+/// chest columns (the caller lends the mount's inventory for those).
+pub fn mount_menu(
+    mob: &Mob,
+    container_id: i32,
+    inventory_columns: usize,
+) -> crate::menu::Menu {
+    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns);
+    let equipment = &mob.mob.equipment;
+    menu.local[crate::menu::horse::SLOT_SADDLE] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
+    menu.local[crate::menu::horse::SLOT_BODY_ARMOR] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Body).clone());
+    menu
+}
+
 /// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
 /// (the app writes them back after each operation) over the chest columns of a chested horse
 /// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    let mut menu = crate::menu::horse::new_menu(container_id, 0);
-    let equipment = &cx.mob().mob.equipment;
-    menu.local[crate::menu::horse::SLOT_SADDLE] =
-        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
-    menu.local[crate::menu::horse::SLOT_BODY_ARMOR] =
-        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Body).clone());
-    Some(menu)
+    Some(mount_menu(cx.mob(), container_id, 0))
+}
+
+/// Whether a player may open `mob`'s mount screen (`HasCustomInventoryScreen`): an adult,
+/// tamed horse-family mob or an adult camel (always tamed).
+pub fn opens_mount_screen(mob: &Mob) -> bool {
+    if mob.is_baby() {
+        return false;
+    }
+    match &mob.species {
+        Species::Camel(_) | Species::CamelHusk(_) => true,
+        _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
+    }
 }
 
 /// Whether `item` equips in the body slot of a horse-family mount.
@@ -970,3 +1035,5 @@ fn equippable_in_body(item: ItemId) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+pub mod goals;
