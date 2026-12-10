@@ -591,6 +591,12 @@ impl ServerState {
         if self.interact_mob_leash(connection, id, hand, stack, sneaking) {
             return;
         }
+        // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
+        // instead of using the item on it.
+        if sneaking && self.open_mount_screen_on_use(connection, id) {
+            self.swing_for_server(connection, hand);
+            return;
+        }
         let egg = spawn_egg_type(stack);
         let result = if egg.is_some() && egg == self.store_type(id) {
             // `Mob.interact`'s spawn egg branch: a baby of its own type.
@@ -740,6 +746,34 @@ impl ServerState {
                 EntityKind::Mob(mob) => mob.mob.ageable.is_some_and(|a| a.age_locked),
                 _ => false,
             })
+    }
+
+    /// M11d HA: opens the mount screen of an adult horse-family or camel mob on a sneak-use;
+    /// whether it did. A ridden horse refuses (its `mobInteract` skips the screen while it is
+    /// a vehicle), a camel never does.
+    fn open_mount_screen_on_use(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let (opens, ridden) = {
+            let Some(entity) = self.block_changes.context.entities.get(id) else {
+                return false;
+            };
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            let camel = matches!(
+                &mob.species,
+                plank_game::entity::mob::species::Species::Camel(_)
+                    | plank_game::entity::mob::species::Species::CamelHusk(_)
+            );
+            (
+                plank_game::entity::mob::kinds::horse::opens_mount_screen(mob),
+                !camel && !entity.base.passenger_ids.is_empty(),
+            )
+        };
+        if !opens || ridden {
+            return false;
+        }
+        super::super::containers::open_mount_screen(self, connection, id);
+        true
     }
 
     /// The type of the store's entity `id`.

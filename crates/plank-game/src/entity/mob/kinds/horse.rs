@@ -236,15 +236,14 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 /// one from `L` (a `HorseGroupData` shared by the herd), the markings from `L`, the group data
 /// (a horse group's 0.05 baby chance), the attribute draws, then the ageable and `Mob` parts.
 pub(crate) fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
-    let colour = match group.horse {
-        Some(horse) => horse.variant,
-        None => {
-            let colour = fin
-                .l()
-                .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
-            group.horse = Some(HorseGroup { variant: colour });
-            colour
-        }
+    let colour = if let Some(horse) = group.horse {
+        horse.variant
+    } else {
+        let colour = fin
+            .l()
+            .next_int_bounded(i32::try_from(VARIANTS).unwrap_or(7));
+        group.horse = Some(HorseGroup { variant: colour });
+        colour
     };
     let markings = fin
         .l()
@@ -992,19 +991,41 @@ fn eat_sound(mob: &Mob) -> &'static str {
     }
 }
 
+/// The mount screen's menu for any mount: the saddle and body armour slots over `columns`
+/// chest columns (the caller lends the mount's inventory for those).
+pub fn mount_menu(
+    mob: &Mob,
+    container_id: i32,
+    inventory_columns: usize,
+) -> crate::menu::Menu {
+    let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns);
+    let equipment = &mob.mob.equipment;
+    menu.local[crate::menu::horse::SLOT_SADDLE] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
+    menu.local[crate::menu::horse::SLOT_BODY_ARMOR] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Body).clone());
+    menu
+}
+
 /// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
 /// (the app writes them back after each operation) over the chest columns of a chested horse
 /// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    let mut menu = crate::menu::horse::new_menu(container_id, 0);
-    let equipment = &cx.mob().mob.equipment;
-    menu.local[crate::menu::horse::SLOT_SADDLE] =
-        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
-    menu.local[crate::menu::horse::SLOT_BODY_ARMOR] =
-        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Body).clone());
-    Some(menu)
+    Some(mount_menu(cx.mob(), container_id, 0))
+}
+
+/// Whether a player may open `mob`'s mount screen (`HasCustomInventoryScreen`): an adult,
+/// tamed horse-family mob or an adult camel (always tamed).
+pub fn opens_mount_screen(mob: &Mob) -> bool {
+    if mob.is_baby() {
+        return false;
+    }
+    match &mob.species {
+        Species::Camel(_) | Species::CamelHusk(_) => true,
+        _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
+    }
 }
 
 /// Whether `item` equips in the body slot of a horse-family mount.
