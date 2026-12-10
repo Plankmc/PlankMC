@@ -1076,9 +1076,11 @@ pub(crate) fn push_and_board(cx: &mut VehicleCtx<'_>) {
         {
             continue;
         }
+        // `minecraft:cannot_be_pushed_onto_boats` lists the player: a player never boards by push.
         if add_new_passengers
             && candidate.living
             && !candidate.rides
+            && !candidate.player
             && !candidate.forbidden
             && has_enough_space_for(cx.world.as_dyn(), id, candidate.width)
         {
