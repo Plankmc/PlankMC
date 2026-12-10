@@ -1169,6 +1169,19 @@ mod tests {
     }
 
     #[test]
+    fn m11d_rd_camel_husk_rides_like_the_camel() {
+        let (world, husk) = m11d_ridden("minecraft:camel_husk");
+        let mob = m11d_mob(&world, husk);
+        assert!(can_use_saddle(mob));
+        assert!(player_controls(mob));
+        assert!(can_jump(mob));
+        assert_eq!(
+            crate::entity::riding::controlling_player(&world, world.memory_players(), husk),
+            Some(M11D_PLAYER)
+        );
+    }
+
+    #[test]
     fn m11d_rd_camel_state_is_shared_with_the_husk() {
         let mut world = crate::world::memory::MemoryWorld::new();
         world.set_game_time(1000);
