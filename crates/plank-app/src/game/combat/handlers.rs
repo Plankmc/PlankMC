@@ -66,6 +66,7 @@ use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSna
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::{MobCtx, kinds};
 use plank_game::entity::store::Visibility;
+use plank_game::entity::vehicle::Use;
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
@@ -515,6 +516,11 @@ impl ServerState {
             self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
             return;
         }
+        // M11d MC/BT: a boat or minecart takes the player as its rider, a furnace cart fuel.
+        if target.kind == TargetKind::Vehicle && !player.is_spectator() {
+            self.interact_vehicle(connection, target.entity.id(), hand, sneaking, &stack);
+            return;
+        }
         // M11d LD: a leash knot moves the player's mobs to it (or its mobs back).
         let knot = self
             .block_changes
@@ -545,6 +551,100 @@ impl ServerState {
         }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
         tracing::trace!("connection {connection}: interact_on passes");
+    }
+
+    /// M11d MC/BT: `interactOn` of a boat or minecart. Paper's interact event first, then the
+    /// shared vehicle use ([`plank_game::entity::vehicle::interact`]): a mount or an accepted
+    /// item swings the arm, an accepted item is consumed. A cancelled event leaves the
+    /// vehicle as it is.
+    fn interact_vehicle(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        sneaking: bool,
+        stack: &ItemStack,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let player_id = player.entity_id();
+        let scope = self.hook_scope();
+        let cancelled = self
+            .block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled();
+        if cancelled {
+            return;
+        }
+        // M11d BT: a chest boat opens its menu when the player is sneaking or cannot take a
+        // seat; otherwise the ride below runs.
+        if self.chest_boat_use(connection, id, sneaking) {
+            self.swing_for_server(connection, hand);
+            return;
+        }
+        let outcome = {
+            let (mut world, mut players) = self.entity_phase_parts();
+            plank_game::entity::vehicle::interact(
+                &mut world,
+                &mut players,
+                id,
+                player_id,
+                sneaking,
+                stack,
+            )
+        };
+        match outcome {
+            Use::Pass => {}
+            Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
+            Use::ItemUsed => {
+                let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+                self.consume_hand_item(connection, place_hand);
+                self.swing_for_server(connection, hand);
+            }
+        }
+    }
+
+    /// `AbstractChestBoat.interact`'s container part (M11d BT): a chest boat opens its
+    /// three-row menu unless the player could take a seat and is not sneaking. Whether the
+    /// click was handled.
+    fn chest_boat_use(&mut self, connection: ConnectionId, id: i32, sneaking: bool) -> bool {
+        let chest = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|entity| {
+                matches!(&entity.kind, EntityKind::Vehicle(vehicle)
+                    if matches!(vehicle.kind, plank_game::entity::vehicle::VehicleKind::Boat { chest: true, .. }))
+            });
+        if !chest {
+            return false;
+        }
+        let can_board = {
+            let world = self.level_blocks();
+            world.context_ref().entities.get(id).is_some_and(|entity| {
+                plank_game::entity::vehicle::boat::can_add_passenger(&world, entity) == Some(true)
+            })
+        };
+        if !sneaking && can_board {
+            return false;
+        }
+        super::super::containers::open_chest_boat(self, connection, id);
+        true
     }
 
     /// M11a: `interactOn` of a mob (see the module documentation).

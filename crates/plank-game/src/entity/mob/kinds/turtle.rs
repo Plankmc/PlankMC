@@ -1,35 +1,399 @@
-//! `minecraft:turtle` (M11d SK-M seam, tranche C): the species data and its hook table.
-//! TT implements the kind here (home position, egg flags, goals) and flips
-//! `Species::has_runtime_codec` when it is done.
-use plank_nbt::Compound;
+//! `minecraft:turtle` (M11d TT): the kind's state, codec, synched values, goals, sounds,
+//! spawn rule and move control.
+//!
+//! **Record** ([`TurtleData`]): `home_pos` (a block position, the egg's block after a hatch),
+//! `travel_pos` (set by the travel goal, not saved), `has_egg` (saved), the synched
+//! `laying_egg` flag with its `lay_egg_counter`, and `going_home` (not saved). The `Age` and
+//! love fields live in the shared ageable state. `was_baby` is the growth detector of the
+//! scute drop, not saved.
+//!
+//! **Saved keys**: `home_pos` (an int array) and `has_egg` (a boolean), in vanilla's order.
+//!
+//! **Synched values** ([`sync_data`]): `HAS_EGG` and `LAYING_EGG`, both booleans whose default
+//! `false` stays unset.
+//!
+//! **Spawn** (`Hooks::finalize`): the home position becomes the mob's block position, then
+//! the ageable and `Mob` parts. `check_spawn_rules` needs sand below, a Y below sea level + 4
+//! and bright enough light.
+//!
+//! **Goals** ([`goals`]): the turtle's own panic, breed, lay-egg, go-to-water, go-home,
+//! travel and stroll goals, plus the shared tempt and look goals.
+//!
+//! **Move control** (`Hooks::move_control_tick`): [`move_control`], the slowed land walk and
+//! the buoyant swim.
+//!
+//! **Growth** (`Hooks::post_tick`): an adult's `ageBoundaryReached` drops the `turtle_grow`
+//! gift loot (a scute) at the moment the age crosses zero, when the world allows mob drops.
+//!
+//! Known differences: `travelInWater`'s sinking tweak, the Paper `TurtleGoHomeEvent`,
+//! `TurtleStartDiggingEvent` and `TurtleLayEggEvent` (not in this repo's hook table), the
+//! turtle navigation's `isStableDestination` override, the ambient interval 200 and the
+//! land ambient variant (a shared sound table), and a missing `home_pos` key on load
+//! (vanilla falls back to the mob's position; the species codec has no position).
+use plank_types::{BlockPos, Vec3};
 
-use crate::entity::data::SynchedData;
+use super::super::sounds::{MobSoundSet, sound_id};
+use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::{Mob, MobCtx};
+use super::d1;
+pub mod goals;
+use crate::entity::ai::control::{MoveControl, MoveOperation, rotlerp};
+use crate::entity::data::{DataValue, SynchedData, index};
+use crate::world::BlockWorld;
 
-/// `Turtle`'s fields. TT adds the home position and the egg flags.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TurtleData {}
+/// The sea level offset of the turtle spawn rule (`getSeaLevel() + 4`).
+const SPAWN_SEA_LEVEL_MARGIN: i32 = 4;
+/// The baby scale (`BABY_SCALE`).
+pub const BABY_SCALE: f32 = 0.3;
+
+/// `Turtle`'s fields.
+#[allow(clippy::struct_excessive_bools, reason = "independent vanilla flags")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurtleData {
+    /// `homePos`: where the turtle returns to lay its egg.
+    pub home_pos: BlockPos,
+    /// `travelPos`: the travel goal's target (not saved).
+    pub travel_pos: Option<BlockPos>,
+    /// `hasEgg`: the synched `HAS_EGG`.
+    pub has_egg: bool,
+    /// The synched `LAYING_EGG`.
+    pub laying_egg: bool,
+    /// `layEggCounter`.
+    pub lay_egg_counter: i32,
+    /// `goingHome` (not saved).
+    pub going_home: bool,
+    /// The baby flag of the previous tick (the scute drop detector; not saved).
+    pub was_baby: bool,
+}
+
+impl Default for TurtleData {
+    fn default() -> Self {
+        Self {
+            home_pos: BlockPos::new(0, 0, 0),
+            travel_pos: None,
+            has_egg: false,
+            laying_egg: false,
+            lay_egg_counter: 0,
+            going_home: false,
+            was_baby: false,
+        }
+    }
+}
 
 impl TurtleData {
-    /// `readAdditionalSaveData`'s species part (none yet).
-    pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+    /// `readAdditionalSaveData`: `home_pos` (the int array) then `has_egg`.
+    pub fn load(&mut self, nbt: &plank_nbt::Compound) {
+        if let Some([x, y, z]) = nbt.int_array("home_pos") {
+            self.home_pos = BlockPos::new(*x, *y, *z);
+        }
+        self.has_egg = nbt.boolean("has_egg").unwrap_or(false);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
-    pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+    /// `addAdditionalSaveData`: `home_pos` then `has_egg`.
+    pub fn save(&self, out: &mut plank_nbt::Compound) {
+        out.insert(
+            "home_pos",
+            plank_nbt::Tag::IntArray(vec![self.home_pos.x, self.home_pos.y, self.home_pos.z]),
+        );
+        out.insert("has_egg", self.has_egg);
+    }
+
+    /// `setLayingEgg(on)`: the counter restarts at 1.
+    pub fn set_laying_egg(&mut self, on: bool) {
+        self.lay_egg_counter = i32::from(on);
+        self.laying_egg = on;
+    }
+
+    /// `setHasEgg(on)`.
+    pub fn set_has_egg(&mut self, on: bool) {
+        self.has_egg = on;
     }
 }
 
 /// `Turtle`'s hooks: TT overrides only the hooks it implements.
 pub struct Hooks;
 
-impl super::d1::Hooks for Hooks {}
+impl d1::Hooks for Hooks {
+    fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
+        super::super::kinds::turtle::goals::register_goals(ai, type_id);
+    }
+
+    fn constructor_draws(
+        &self,
+        ai: &mut crate::entity::ai::MobAi,
+        _e: &mut crate::util::java_random::JavaRandom,
+    ) {
+        use crate::entity::ai::path::types::PathType;
+        ai.navigation.set_malus(PathType::Water, 0.0);
+        ai.navigation.set_malus(PathType::DoorIronClosed, -1.0);
+        ai.navigation.set_malus(PathType::DoorWoodClosed, -1.0);
+        ai.navigation.set_malus(PathType::DoorOpen, -1.0);
+    }
+
+    fn finalize(
+        &self,
+        fin: &mut Finalize<'_, '_>,
+        group: &mut SpawnGroupData,
+        pos: Vec3,
+        _yaw: f32,
+    ) {
+        let block = crate::entity::ai::goal::target::block_of(pos);
+        if let super::super::species::Species::Turtle(turtle) = &mut fin.mob.species {
+            turtle.home_pos = block;
+        }
+        fin.ageable(group);
+        fin.mob_part();
+    }
+
+    fn check_spawn_rules(
+        &self,
+        world: &dyn BlockWorld,
+        _type_id: i32,
+        _reason: crate::hooks::SpawnReason,
+        pos: BlockPos,
+        _l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        check_spawn_rules(world, pos)
+    }
+
+    fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
+        sounds(mob)
+    }
+
+    fn is_food(&self, item: plank_items::ItemId) -> bool {
+        is_food(item)
+    }
+
+    fn get_breed_offspring(
+        &self,
+        _cx: &mut MobCtx<'_>,
+        _partner: i32,
+    ) -> super::super::breeding::BreedOffspring {
+        // The turtle's breed goal sets `has_egg` on the mother instead of making a child.
+        super::super::breeding::BreedOffspring::None
+    }
+
+    fn on_bred(&self, cx: &mut MobCtx<'_>, _partner: i32, _child: Option<i32>) {
+        set(cx, |turtle| turtle.set_has_egg(true));
+    }
+
+    fn move_control_tick(
+        &self,
+        cx: &mut MobCtx<'_>,
+        moves: &mut MoveControl,
+        _jump: &mut crate::entity::ai::control::JumpControl,
+        nav_done: bool,
+    ) -> bool {
+        move_control(cx, moves, nav_done);
+        true
+    }
+
+    fn post_tick(&self, cx: &mut MobCtx<'_>) {
+        post_tick(cx);
+    }
+}
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &["home_pos", "has_egg"];
 
-/// The synched values the record decides.
-pub fn sync_data(type_id: i32, data: &TurtleData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+/// Writes a turtle's synched values into `data`: `HAS_EGG` and `LAYING_EGG`, the default
+/// `false` left unset.
+pub fn sync_data(type_id: i32, turtle: &TurtleData, data: &mut SynchedData) {
+    for (name, value) in [
+        ("HAS_EGG", turtle.has_egg),
+        ("LAYING_EGG", turtle.laying_egg),
+    ] {
+        let Some(slot) = index(type_id, name) else {
+            continue;
+        };
+        if value {
+            data.set(slot, DataValue::Boolean(true));
+        } else {
+            data.reset(slot);
+        }
+    }
 }
+
+/// `checkTurtleSpawnRules`: below sea level + 4, on sand and bright enough to spawn.
+pub fn check_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    pos.y < world.context_ref().environment.sea_level + SPAWN_SEA_LEVEL_MARGIN
+        && crate::blocks::families::state::in_tag(world.state(below), "minecraft:sand")
+        && crate::world::light::raw_brightness(world, pos, 0) > 8
+}
+
+/// `isFood`: `#minecraft:turtle_food`.
+pub fn is_food(item: plank_items::ItemId) -> bool {
+    plank_data::tags::static_tag("minecraft:item", "minecraft:turtle_food")
+        .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// The mob's sound events: the adult's or the baby's set.
+pub fn sounds(mob: &Mob) -> MobSoundSet {
+    let baby = mob.is_baby();
+    MobSoundSet {
+        ambient: sound_id("minecraft:entity.turtle.ambient"),
+        hurt: sound_id(if baby {
+            "minecraft:entity.turtle.hurt_baby"
+        } else {
+            "minecraft:entity.turtle.hurt"
+        }),
+        death: sound_id(if baby {
+            "minecraft:entity.turtle.death_baby"
+        } else {
+            "minecraft:entity.turtle.death"
+        }),
+        step: sound_id(if baby {
+            "minecraft:entity.turtle.shamble_baby"
+        } else {
+            "minecraft:entity.turtle.shamble"
+        }),
+    }
+}
+
+/// `Turtle.ageBoundaryReached`'s gift loot through the growth detector: a scute at the
+/// turtle's position when it stops being a baby and the world allows mob drops. The loot
+/// table's single scute entry is dropped directly.
+pub fn post_tick(cx: &mut MobCtx<'_>) {
+    let Some(turtle) = data(cx) else {
+        return;
+    };
+    let baby = cx.mob().is_baby();
+    if turtle.was_baby && !baby && cx.rules().mob_drops {
+        let pos = cx.base().pos;
+        if let Some(scute) = plank_items::ItemId::from_name("minecraft:turtle_scute") {
+            crate::entity::mob::death::spawn_at_location(
+                cx.world,
+                [pos.x, pos.y, pos.z],
+                plank_items::ItemStack::of(scute, 1),
+            );
+        }
+    }
+    set(cx, |turtle| turtle.was_baby = baby);
+}
+
+/// The turtle fields of `cx`, cloned.
+pub fn data(cx: &MobCtx<'_>) -> Option<TurtleData> {
+    match &cx.mob().species {
+        super::super::species::Species::Turtle(turtle) => Some(turtle.clone()),
+        _ => None,
+    }
+}
+
+/// Changes the turtle fields of `cx` and writes the synched values.
+pub fn set(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut TurtleData)) {
+    let type_id = cx.type_id();
+    let updated = match &mut cx.mob_mut().species {
+        super::super::species::Species::Turtle(turtle) => {
+            f(turtle);
+            Some(turtle.clone())
+        }
+        _ => None,
+    };
+    if let Some(turtle) = updated {
+        sync_data(type_id, &turtle, &mut cx.base_mut().data);
+    }
+}
+
+/// Whether the turtle in `cx` is in water.
+pub fn in_water(cx: &MobCtx<'_>) -> bool {
+    cx.base().physics.in_water
+}
+
+/// `TurtleMoveControl`: the speed updates, then the `MOVE_TO` turn while the navigation is
+/// running.
+pub fn move_control(cx: &mut MobCtx<'_>, moves: &mut MoveControl, nav_done: bool) {
+    update_speed(cx);
+    if moves.operation == MoveOperation::MoveTo && !nav_done {
+        let wanted = moves.wanted;
+        let pos = cx.base().pos;
+        let xd = wanted.x - pos.x;
+        let yd = wanted.y - pos.y;
+        let zd = wanted.z - pos.z;
+        let dd = (xd * xd + yd * yd + zd * zd).sqrt();
+        if dd < 1.0e-5 {
+            cx.mob_mut().mob.body.speed = 0.0;
+        } else {
+            let yd = yd / dd;
+            #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+            let yaw_delta =
+                (crate::util::mth::atan2(zd, xd) * 180.0 / std::f64::consts::PI) as f32 - 90.0;
+            let yaw = rotlerp(cx.base().yaw, yaw_delta, 90.0);
+            cx.base_mut().yaw = yaw;
+            let speed_modifier = moves.speed_modifier;
+            let movement_speed = cx.attribute("minecraft:movement_speed");
+            let body = &mut cx.mob_mut().mob.body;
+            body.body_yaw = yaw;
+            #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+            let target_speed = (speed_modifier * movement_speed) as f32;
+            let speed = body.speed + 0.125 * (target_speed - body.speed);
+            body.speed = speed;
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                reason = "vanilla's float math"
+            )]
+            let lift = speed * (yd as f32) * 0.1;
+            cx.base_mut().motion.y += f64::from(lift);
+        }
+    } else {
+        cx.mob_mut().mob.body.speed = 0.0;
+    }
+}
+
+/// `TurtleMoveControl.updateSpeed`: in water the motion lifts by 0.005, the speed halves
+/// when home is farther than 16 and a baby's thirds, all with floors; on ground the speed
+/// halves with a floor.
+pub fn update_speed(cx: &mut MobCtx<'_>) {
+    let in_water = in_water(cx);
+    let on_ground = cx.base().on_ground;
+    let home = data(cx).map(|turtle| turtle.home_pos);
+    let pos = cx.base().pos;
+    let baby = cx.mob().is_baby();
+    if in_water {
+        // `setDeltaMovement(getDeltaMovement().add(0, 0.005, 0))`.
+        cx.base_mut().motion.y += 0.005;
+    }
+    let body = &mut cx.mob_mut().mob.body;
+    let mut speed = body.speed;
+    if in_water {
+        if home.is_none_or(|home| !closer(home, pos, 16.0)) {
+            speed = (speed / 2.0).max(0.08);
+        }
+        if baby {
+            speed = (speed / 3.0).max(0.06);
+        }
+    } else if on_ground {
+        speed = (speed / 2.0).max(0.06);
+    }
+    body.speed = speed;
+}
+
+/// `BlockPos.closerToCenterThan(Vec3, double)`.
+pub fn closer(block: BlockPos, pos: Vec3, distance: f64) -> bool {
+    crate::entity::ai::navigation::closer_to_center_than(block, pos, distance)
+}
+
+/// The block position of a position (`Mth.floor` per axis).
+pub fn block_of(pos: Vec3) -> BlockPos {
+    crate::entity::ai::goal::target::block_of(pos)
+}
+
+/// Sets a fresh turtle's home position (the egg it hatched from).
+pub fn set_home_pos(entity: &mut crate::entity::Entity, pos: BlockPos) {
+    if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
+        && let super::super::species::Species::Turtle(turtle) = &mut mob.species
+    {
+        turtle.home_pos = pos;
+    }
+}
+
+/// Sets a fresh turtle's age to the baby start (a hatched egg's turtles): the ageable state
+/// and the baby box.
+pub fn set_baby(entity: &mut crate::entity::Entity) {
+    crate::entity::mob::breeding::set_age_of(entity, crate::entity::mob::breeding::BABY_START_AGE);
+}
+
+#[cfg(test)]
+#[path = "turtle/tests.rs"]
+mod tests;

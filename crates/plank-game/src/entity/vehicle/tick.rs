@@ -55,7 +55,14 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
 }
 
 /// The kind's hook when its record is removed: BT/MC drop their contents. Nothing in SK-V.
-pub fn remove_kind(_cx: &mut VehicleCtx<'_>) {}
+pub fn remove_kind(world: &mut dyn BlockWorld, id: i32) {
+    if matches!(
+        vehicle(world, id).map(|v| v.kind),
+        Some(VehicleKind::Boat { .. })
+    ) {
+        super::boat::on_remove(world, id);
+    }
+}
 
 /// One vehicle tick (`AbstractBoat.tick` / `AbstractMinecart.tick` prologue, then the kind's
 /// hook): the hurt wobble decays, the damage decays by one, then the family tick.
@@ -147,6 +154,9 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     let pos = [entity.base.pos.x, entity.base.pos.y, entity.base.pos.z];
     let item_name = vehicle.kind.drop_item();
     let custom_name = entity.base.custom_name.clone();
+    // M11d MH: a container minecart scatters its contents before it goes
+    // (`AbstractMinecartContainer.dropContents`).
+    super::hopper_minecart::drop_contents(world, id);
     remove_entity(world, id, RemovalReason::Killed);
     if !world.context_ref().rules.entity_drops {
         return;

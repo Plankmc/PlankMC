@@ -94,6 +94,7 @@ use plank_game::container::{
     ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock, within_still_valid_range,
 };
 use plank_game::entity::EntityKind;
+use plank_game::entity::vehicle::record::{ContainerData, VehicleData};
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, distance_to_box_squared,
 };
@@ -137,11 +138,49 @@ const LOCKED_SOUND: &str = "minecraft:block.chest.locked";
 struct Viewing {
     /// The menu's window id.
     container_id: i32,
-    target: Target,
+    /// What the menu shows.
+    target: ViewTarget,
     /// The generation of each block's live entry, in [`Target::positions`] order.
     generations: [u64; 2],
     /// Whether opening counted the player (spectators are not counted).
     counted: bool,
+}
+
+/// What an open menu shows: block containers, or a vehicle's own container (M11d BT: the
+/// chest boat's 27 slots).
+#[derive(Debug, Clone, Copy)]
+enum ViewTarget {
+    /// Block entities.
+    Blocks(Target),
+    /// The container of the stored vehicle `id`.
+    Vehicle(i32),
+}
+
+impl ViewTarget {
+    /// The blocks involved, first half first (none for a vehicle).
+    fn positions(&self) -> impl Iterator<Item = BlockPos> + '_ {
+        let blocks: Vec<BlockPos> = match self {
+            Self::Blocks(target) => target.positions().collect(),
+            Self::Vehicle(_) => Vec::new(),
+        };
+        blocks.into_iter()
+    }
+
+    /// The block target, when this is one.
+    const fn blocks_target(&self) -> Option<&Target> {
+        match self {
+            Self::Blocks(target) => Some(target),
+            Self::Vehicle(_) => None,
+        }
+    }
+
+    /// The vehicle, when this is one.
+    const fn vehicle(&self) -> Option<i32> {
+        match self {
+            Self::Blocks(_) => None,
+            Self::Vehicle(id) => Some(*id),
+        }
+    }
 }
 
 impl Viewing {
@@ -315,7 +354,10 @@ struct Taken {
 /// their detached form. `None` when one is neither. An ender chest lends nothing from the
 /// store.
 fn take_entries(changes: &mut BlockChanges, viewing: &Viewing) -> Option<Vec<Taken>> {
-    if matches!(viewing.target, Target::EnderChest { .. }) {
+    if matches!(
+        viewing.target.blocks_target(),
+        Some(Target::EnderChest { .. })
+    ) {
         return Some(Vec::new());
     }
     let store = &mut changes.context.block_entities;
@@ -360,13 +402,13 @@ fn put_back(changes: &mut BlockChanges, taken: Vec<Taken>) -> Vec<BlockPos> {
 
 /// The storage the menu of `target` shows, over the taken entries or the ender items.
 fn lend<'a>(
-    target: &Target,
+    target: Option<&Target>,
     entries: &'a mut [Taken],
     ender: &'a mut EnderItems,
 ) -> Option<Lent<'a>> {
     match target {
-        Target::EnderChest { .. } => Some(Lent::Ender(ender)),
-        Target::Block { .. } => match entries {
+        Some(Target::EnderChest { .. }) => Some(Lent::Ender(ender)),
+        Some(Target::Block { .. }) => match entries {
             [one] => {
                 let kind = one.live.kind;
                 match &mut one.live.state {
@@ -392,6 +434,7 @@ fn lend<'a>(
             })),
             _ => None,
         },
+        None => None,
     }
 }
 
@@ -404,6 +447,20 @@ fn run_lent<R>(
     ender: &mut EnderItems,
     f: impl FnOnce(Option<&mut dyn Storage>) -> R,
 ) -> (R, Vec<BlockPos>) {
+    // A vehicle's own container: its slots are lent while the menu works on them.
+    if let Some(vehicle) = viewing.and_then(|viewing| viewing.target.vehicle()) {
+        let mut container = take_vehicle_container(changes, vehicle);
+        let mut slots = container.as_ref().map_or_else(
+            || vec![ItemSlot::Empty; 27],
+            |container| container.slots(27),
+        );
+        let result = f(Some(&mut slots));
+        if let Some(container) = container.as_mut() {
+            container.set_slots(&slots);
+            put_vehicle_container(changes, vehicle, container.clone());
+        }
+        return (result, Vec::new());
+    }
     let mut entries = viewing
         .as_ref()
         .and_then(|viewing| take_entries(changes, viewing))
@@ -411,7 +468,7 @@ fn run_lent<R>(
     let result = {
         let mut lent = viewing
             .as_ref()
-            .and_then(|viewing| lend(&viewing.target, &mut entries, ender));
+            .and_then(|viewing| lend(viewing.target.blocks_target(), &mut entries, ender));
         let external: Option<&mut dyn Storage> = match lent.as_mut() {
             Some(lent) => Some(lent),
             None => None,
@@ -420,6 +477,32 @@ fn run_lent<R>(
     };
     let positions = put_back(changes, entries);
     (result, positions)
+}
+
+/// Takes a vehicle's container out of its record (none when it has no container).
+fn take_vehicle_container(changes: &mut BlockChanges, id: i32) -> Option<ContainerData> {
+    let entity = changes.context.entities.get_mut(id)?;
+    let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        return None;
+    };
+    match &mut vehicle.data {
+        VehicleData::Boat(data) => data.container.take(),
+        VehicleData::Minecart(data) => data.container.take(),
+    }
+}
+
+/// Puts a vehicle's container back into its record (the entity may have left meanwhile).
+fn put_vehicle_container(changes: &mut BlockChanges, id: i32, container: ContainerData) {
+    let Some(entity) = changes.context.entities.get_mut(id) else {
+        return;
+    };
+    let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        return;
+    };
+    match &mut vehicle.data {
+        VehicleData::Boat(data) => data.container = Some(container),
+        VehicleData::Minecart(data) => data.container = Some(container),
+    }
 }
 
 /// Commits the live entries at `positions`, in order (write-through, then the comparator
@@ -457,8 +540,7 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
             .value(plank_game::attribute::definitions::names::ENTITY_INTERACTION_RANGE)
             + MOUNT_INTERACTION_PADDING;
         let eyes = eyes(player);
-        let bounding_box = &entity.base.bounding_box();
-        if distance_to_box_squared(bounding_box, eyes) >= range * range {
+        if distance_to_box_squared(&entity.base.bounding_box(), eyes) >= range * range {
             return false;
         }
     }
@@ -467,6 +549,26 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     };
     if open_container_id(player) != Some(viewing.container_id) {
         return true;
+    }
+    if let Some(vehicle) = viewing.target.vehicle() {
+        // A vehicle's `Container.stillValid` (`ContainerEntity.isChestVehicleStillValid`):
+        // alive and within the entity interaction range plus 4 of the eyes.
+        let Some(entity) = state.block_changes.context.entities.get(vehicle) else {
+            return false;
+        };
+        if !entity.base.is_alive() {
+            return false;
+        }
+        let range = player
+            .living()
+            .attributes
+            .value(plank_game::attribute::definitions::names::ENTITY_INTERACTION_RANGE)
+            + 4.0;
+        let eye = eyes(player);
+        return plank_game::interaction::rules::distance_to_box_squared(
+            &entity.base.bounding_box(),
+            eye,
+        ) < range * range;
     }
     let eyes = eyes(player);
     let range = interaction_range(player);
@@ -702,10 +804,10 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
         connection,
         Viewing {
             container_id,
-            target: Target::Block {
+            target: ViewTarget::Blocks(Target::Block {
                 first: pos,
                 second: None,
-            },
+            }),
             generations: [generation, 0],
             counted: false,
         },
@@ -1083,7 +1185,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
         connection,
         Viewing {
             container_id,
-            target: request.target,
+            target: ViewTarget::Blocks(request.target),
             generations,
             counted,
         },
@@ -1101,6 +1203,89 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             container_id: VarInt(container_id),
             menu_type: VarInt(menu_type),
             title: request.title,
+        });
+    }
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.send_all_data(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+}
+
+/// Opens a chest boat's menu (M11d BT), like a container block: the boat's own 27 slots are
+/// lent to a three-row chest menu, the previous menu closes, then `open_screen`
+/// (`container.chest`, or the boat's custom name) and the full content. Nothing when the
+/// record has no container; a pending loot table is not rolled (the block containers' known
+/// difference), a spectator is told.
+pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId, id: i32) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let spectator = player.is_spectator();
+    let (custom_name, loot) = {
+        let Some(entity) = state.block_changes.context.entities.get(id) else {
+            return;
+        };
+        let EntityKind::Vehicle(vehicle) = &entity.kind else {
+            return;
+        };
+        let VehicleData::Boat(data) = &vehicle.data else {
+            return;
+        };
+        let Some(container) = &data.container else {
+            return;
+        };
+        (
+            entity.base.custom_name.clone(),
+            container.loot_table.is_some(),
+        )
+    };
+    if loot {
+        if spectator && let Some(player) = state.players.get_mut(&connection) {
+            player.inventory_mut().menus.next_container_id();
+            player.send(&SystemChat {
+                content: TextComponent::translatable("container.spectatorCantOpen", Vec::new())
+                    .color(TextColor::Named(NamedColor::Red)),
+                overlay: true,
+            });
+        }
+        return;
+    }
+    let title = custom_name
+        .and_then(|tag| {
+            plank_items::components::text::decode_component(&plank_items::ops::NbtOps, &tag, 0).ok()
+        })
+        .unwrap_or_else(|| TextComponent::translatable("container.chest", Vec::new()));
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let container_id = player.inventory_mut().menus.next_container_id();
+    let menu = MenuKind::Generic9x3.new_menu(container_id);
+    let menu_type = menu.logic.menu_type().unwrap_or_default();
+    let mut out = MenuOutput::default();
+    close_previous_menu(state, connection, &mut out);
+    state.containers.viewers.insert(
+        connection,
+        Viewing {
+            container_id,
+            target: ViewTarget::Vehicle(id),
+            generations: [0; 2],
+            counted: false,
+        },
+    );
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let menu_state = player_state(player);
+    let inv = player.inventory_mut();
+    inv.menus
+        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        player.send(&OpenScreen {
+            container_id: VarInt(container_id),
+            menu_type: VarInt(menu_type),
+            title,
         });
     }
     let mut out = MenuOutput::default();
@@ -1418,7 +1603,8 @@ pub(crate) fn viewer_snapshot(
             {
                 return None;
             }
-            let (target, other_half) = match viewing.target {
+            let target = viewing.target.blocks_target()?;
+            let (target, other_half) = match *target {
                 Target::Block { first, second } => (first, second),
                 Target::EnderChest { pos } => (pos, None),
             };

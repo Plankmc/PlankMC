@@ -130,6 +130,8 @@ pub enum GoalKind {
     Feline(feline::FelineGoal),
     /// M11d HA: the horse's own goals (`RunAroundLikeCrazy`, `RandomStand`, `MountPanic`).
     Horse(crate::entity::mob::kinds::horse::goals::HorseGoal),
+    /// M11d FO: the fox's own goals.
+    Fox(crate::entity::mob::kinds::fox::goals::FoxGoal),
     /// M11d WF: `FollowOwnerGoal`.
     FollowOwner(tame::FollowOwnerGoal),
     /// M11d WF: `SitWhenOrderedToGoal`.
@@ -144,6 +146,8 @@ pub enum GoalKind {
     NonTameRandomTarget(tame::NonTameRandomTargetGoal),
     /// M11d WF: `ResetUniversalAngerTargetGoal`.
     ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal),
+    /// M11d TT: the turtle's own goals.
+    Turtle(crate::entity::mob::kinds::turtle::goals::TurtleGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -197,6 +201,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.flags(),
             Self::Patrol(goal) => goal.flags(),
             Self::CrossbowAttack(goal) => goal.flags(),
+            Self::Fox(goal) => goal.flags(),
             Self::Feline(goal) => goal.flags(),
             Self::Horse(goal) => goal.flags(),
             Self::FollowOwner(goal) => goal.flags(),
@@ -206,6 +211,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.flags(),
             Self::NonTameRandomTarget(goal) => goal.flags(),
             Self::ResetUniversalAnger(goal) => goal.flags(),
+            Self::Turtle(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -258,6 +264,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.java_name(),
             Self::Patrol(goal) => goal.java_name(),
             Self::CrossbowAttack(goal) => goal.java_name(),
+            Self::Fox(goal) => goal.java_name(),
             Self::Feline(goal) => goal.java_name(),
             Self::Horse(goal) => goal.java_name(),
             Self::FollowOwner(goal) => goal.java_name(),
@@ -267,6 +274,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.java_name(),
             Self::NonTameRandomTarget(goal) => goal.java_name(),
             Self::ResetUniversalAnger(goal) => goal.java_name(),
+            Self::Turtle(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -319,6 +327,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_use(cx),
             Self::Patrol(goal) => goal.can_use(cx),
             Self::CrossbowAttack(goal) => goal.can_use(cx),
+            Self::Fox(goal) => goal.can_use(cx),
             Self::Feline(goal) => goal.can_use(cx),
             Self::Horse(goal) => goal.can_use(cx),
             Self::FollowOwner(goal) => goal.can_use(cx),
@@ -328,6 +337,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.can_use(cx),
             Self::NonTameRandomTarget(goal) => goal.can_use(cx),
             Self::ResetUniversalAnger(goal) => goal.can_use(cx),
+            Self::Turtle(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -380,6 +390,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_continue(cx),
             Self::Patrol(goal) => goal.can_continue(cx),
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
+            Self::Fox(goal) => goal.can_continue(cx),
             Self::Feline(goal) => goal.can_continue(cx),
             Self::Horse(goal) => goal.can_continue(cx),
             Self::FollowOwner(goal) => goal.can_continue(cx),
@@ -389,6 +400,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.can_continue(cx),
             Self::NonTameRandomTarget(goal) => goal.can_continue(cx),
             Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
+            Self::Turtle(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -441,6 +453,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.is_interruptable(),
             Self::Patrol(goal) => goal.is_interruptable(),
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
+            Self::Fox(goal) => goal.is_interruptable(),
             Self::Feline(goal) => goal.is_interruptable(),
             Self::Horse(goal) => goal.is_interruptable(),
             Self::FollowOwner(goal) => goal.is_interruptable(),
@@ -450,6 +463,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.is_interruptable(),
             Self::NonTameRandomTarget(goal) => goal.is_interruptable(),
             Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
+            Self::Turtle(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -502,6 +516,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.start(cx),
             Self::Patrol(goal) => goal.start(cx),
             Self::CrossbowAttack(goal) => goal.start(cx),
+            Self::Fox(goal) => goal.start(cx),
             Self::Feline(goal) => goal.start(cx),
             Self::Horse(goal) => goal.start(cx),
             Self::FollowOwner(goal) => goal.start(cx),
@@ -511,6 +526,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.start(cx),
             Self::NonTameRandomTarget(goal) => goal.start(cx),
             Self::ResetUniversalAnger(goal) => goal.start(cx),
+            Self::Turtle(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -563,6 +579,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.stop(cx),
             Self::Patrol(goal) => goal.stop(cx),
             Self::CrossbowAttack(goal) => goal.stop(cx),
+            Self::Fox(goal) => goal.stop(cx),
             Self::Feline(goal) => goal.stop(cx),
             Self::Horse(goal) => goal.stop(cx),
             Self::FollowOwner(goal) => goal.stop(cx),
@@ -572,6 +589,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.stop(cx),
             Self::NonTameRandomTarget(goal) => goal.stop(cx),
             Self::ResetUniversalAnger(goal) => goal.stop(cx),
+            Self::Turtle(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -624,6 +642,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.tick(cx),
             Self::Patrol(goal) => goal.tick(cx),
             Self::CrossbowAttack(goal) => goal.tick(cx),
+            Self::Fox(goal) => goal.tick(cx),
             Self::Feline(goal) => goal.tick(cx),
             Self::Horse(goal) => goal.tick(cx),
             Self::FollowOwner(goal) => goal.tick(cx),
@@ -633,6 +652,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.tick(cx),
             Self::NonTameRandomTarget(goal) => goal.tick(cx),
             Self::ResetUniversalAnger(goal) => goal.tick(cx),
+            Self::Turtle(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -685,6 +705,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.requires_update_every_tick(),
             Self::Patrol(goal) => goal.requires_update_every_tick(),
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
+            Self::Fox(goal) => goal.requires_update_every_tick(),
             Self::Feline(goal) => goal.requires_update_every_tick(),
             Self::Horse(goal) => goal.requires_update_every_tick(),
             Self::FollowOwner(goal) => goal.requires_update_every_tick(),
@@ -694,6 +715,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.requires_update_every_tick(),
             Self::NonTameRandomTarget(goal) => goal.requires_update_every_tick(),
             Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
+            Self::Turtle(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

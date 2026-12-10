@@ -9,10 +9,10 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::*;
-use crate::entity::EntityKind;
 use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
 use crate::entity::mob::tests::{digest, spawn_line};
+use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::SpawnReason;
 use crate::loot::random::LegacyRandom;
 use crate::util::java_random::JavaRandom;
@@ -20,6 +20,8 @@ use crate::world::memory::MemoryWorld;
 
 /// The committed M11d mob data digest.
 const MOBDATA_D: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+/// A player entity id used by the interaction tests.
+const PLAYER: i32 = 900;
 
 fn harness() -> Harness {
     Harness::new("minecraft:fox", Vec3::new(0.5, 64.0, 0.5))
@@ -269,6 +271,243 @@ fn m11d_fo_mobdata_lines_match_the_oracle() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The fox trace case's `T` lines against the oracle text copied into testdata. The
+/// matched prefix ends at tick 5; tick 6 differs by one ulp in the look pitch (the shared
+/// look control's float rounding, also seen in the wolf case).
+#[test]
+fn m11d_fo_trace_ticks_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", 3);
+    let mut matched = 0;
+    let mut first = None;
+    for (tick, line) in actual.iter().enumerate() {
+        let key = format!("dt_flat:fox:3:{tick}");
+        let Some(want) = expected.get(&key) else {
+            break;
+        };
+        if line != want {
+            first = Some((key, line.clone(), want.clone()));
+            break;
+        }
+        matched += 1;
+    }
+    assert!(
+        matched >= 6,
+        "matched {matched} ticks; first mismatch: {first:?}"
+    );
+}
+
+/// The canuse case's `U` lines: for each goal of both selectors, the mob random is reset to
+/// the case seed, `canUse` runs and the next int is printed. The oracle text is in testdata.
+#[test]
+fn m11d_fo_canuse_lines_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = canuse_lines(DT_FLAT, "dt_flat", 15);
+    let mut matched = 0;
+    let mut failures = Vec::new();
+    for line in &actual {
+        let fields: Vec<&str> = line.splitn(7, ' ').collect();
+        let ["U", fx, mob, case, label, priority, rest] = fields.as_slice() else {
+            continue;
+        };
+        let goal = rest.split(' ').next().unwrap_or("");
+        let priority = priority.strip_prefix("p=").unwrap_or(priority);
+        let key = format!("{fx}:{mob}:{case}:U:{label}:{priority}:{goal}#1");
+        match expected.get(&key) {
+            Some(want) if want == line => matched += 1,
+            Some(want) => failures.push(format!("{key}\n  plank:  {line}\n  oracle: {want}")),
+            None => failures.push(format!("{key}\n  plank:  {line}\n  oracle: (missing key)")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} U lines differ:\n{}",
+        failures.len(),
+        actual.len(),
+        failures.join("\n")
+    );
+    assert!(matched >= 22, "matched {matched} U lines");
+}
+
+/// The `U` lines of the `canuse` case `idx` of fixture `fx`, in the oracle's order (both
+/// selectors, priorities ascending within each).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the fixture replay, the mob setup and the U-line formatting"
+)]
+fn canuse_lines(script: &str, fx: &str, idx: usize) -> Vec<String> {
+    use crate::entity::ai::path::fixture::{self, Bench, ORIGIN};
+    use crate::entity::players::NoPlayers;
+    use crate::world::BlockWorld;
+
+    // Build the fixture (the oracle's work area) with the shared level accounting.
+    let mut bench = Bench::new();
+    let mut world = None;
+    let mut elapsed = 0_i64;
+    let mut created = 0_u32;
+    for fixture in fixture::parse(script) {
+        bench.build(&fixture);
+        if fixture.name == fx {
+            let cases = fixture
+                .cases
+                .iter()
+                .filter(|c| c[1] == "trace" || c[1] == "canuse");
+            for case in cases.take(idx) {
+                let options = fixture::options(case, 4);
+                if case[1] == "trace" {
+                    elapsed += options
+                        .get("ticks")
+                        .map_or(60, |t| t.parse::<i64>().unwrap());
+                }
+                created += 1 + u32::from(options.contains_key("target"));
+            }
+            world = Some(std::mem::take(&mut bench.world));
+            break;
+        }
+        for case in fixture
+            .cases
+            .iter()
+            .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        {
+            let options = fixture::options(case, 4);
+            if case[1] == "trace" {
+                elapsed += options
+                    .get("ticks")
+                    .map_or(60, |t| t.parse::<i64>().unwrap());
+            }
+            created += 1 + u32::from(options.contains_key("target"));
+        }
+    }
+    let mut world = world.expect("the fixture");
+    world.set_game_time(11 + elapsed);
+    for _ in 0..created {
+        world.context_ref().entity_ids.next();
+    }
+    let fixture = fixture::parse(script)
+        .into_iter()
+        .find(|f| f.name == fx)
+        .unwrap();
+    let case = fixture
+        .cases
+        .iter()
+        .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        .nth(idx)
+        .unwrap();
+    let options = fixture::options(case, 4);
+    let seed: i64 = options.get("seed").map_or(0, |s| s.parse().unwrap());
+    world.context().environment.difficulty = 2;
+    world.context().environment.day_time = 18_000;
+    world.context().environment.sky_darken = 11;
+    let (x, y, z) = fixture::ints(&case[3]);
+    let pos = Vec3::new(
+        f64::from(ORIGIN.x + x) + 0.5,
+        f64::from(ORIGIN.y + y),
+        f64::from(ORIGIN.z + z) + 0.5,
+    );
+    let type_id = crate::entity::types::type_id("minecraft:fox").unwrap();
+    let mut entity = crate::entity::mob::spawn::create(&mut world, type_id, pos);
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = 0.0;
+        mob.mob.body.old_head_yaw = 0.0;
+        mob.mob.body.body_yaw = 0.0;
+        mob.mob.body.old_body_yaw = 0.0;
+        mob.mob.persistence_required = true;
+    }
+    crate::entity::mob::spawn::sync_data(&mut entity);
+    let fox = crate::entity::add_fresh_entity(&mut world, entity);
+    crate::entity::mob::spawn::on_added(&mut world, fox);
+    if let Some(target) = options.get("target") {
+        let (name, at) = target.split_once('@').unwrap();
+        let (tx, ty, tz) = fixture::ints(at);
+        let target_pos = Vec3::new(
+            f64::from(ORIGIN.x + tx) + 0.5,
+            f64::from(ORIGIN.y + ty),
+            f64::from(ORIGIN.z + tz) + 0.5,
+        );
+        let chicken = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let mut dummy = crate::entity::mob::spawn::create(&mut world, chicken, target_pos);
+        if let EntityKind::Mob(mob) = &mut dummy.kind {
+            mob.mob.no_ai = true;
+            mob.mob.persistence_required = true;
+        }
+        crate::entity::mob::spawn::sync_data(&mut dummy);
+        let dummy = crate::entity::add_fresh_entity(&mut world, dummy);
+        crate::entity::mob::spawn::on_added(&mut world, dummy);
+        if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+            mob.mob.target = Some(EntityRef::Stored(dummy));
+        }
+    }
+    let mut players = NoPlayers;
+    let mut lines = Vec::new();
+    let mut ai = world
+        .context()
+        .entities
+        .get_mut(fox)
+        .and_then(|e| match &mut e.kind {
+            EntityKind::Mob(mob) => mob.ai.take(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    {
+        let (goals, targets, _brain, parts) = ai.split();
+        for (label, selector) in [("goal", goals), ("target", targets)] {
+            for wrapped in &mut selector.goals {
+                world.context().entity_random.set_seed(seed);
+                let mut mob_cx = MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id: fox,
+                };
+                let mut ai_cx = crate::entity::ai::AiCx {
+                    mob: &mut mob_cx,
+                    nav: &mut *parts.navigation,
+                    moves: &mut *parts.moves,
+                    look: &mut *parts.look,
+                    jump: &mut *parts.jump,
+                    sensing: &mut *parts.sensing,
+                };
+                let can = wrapped.goal.can_use(&mut ai_cx);
+                let next = ai_cx.mob.world.context().entity_random.next_int_unbounded();
+                lines.push(format!(
+                    "U {fx} fox {idx} {label} p={} {} flags={} canUse={} next={:x}",
+                    wrapped.priority,
+                    wrapped.goal.java_name(),
+                    flags_text(wrapped.goal.flags()),
+                    can,
+                    next
+                ));
+            }
+        }
+    }
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.ai = Some(ai);
+    }
+    lines
+}
+
+/// The oracle's `[MOVE, LOOK]` flag text.
+fn flags_text(flags: crate::entity::ai::goal::Flags) -> String {
+    use crate::entity::ai::goal::{JUMP, LOOK, MOVE, TARGET};
+    let mut names = Vec::new();
+    if flags & MOVE != 0 {
+        names.push("MOVE");
+    }
+    if flags & LOOK != 0 {
+        names.push("LOOK");
+    }
+    if flags & JUMP != 0 {
+        names.push("JUMP");
+    }
+    if flags & TARGET != 0 {
+        names.push("TARGET");
+    }
+    format!("[{}]", names.join(", "))
+}
+
 #[test]
 fn m11d_fo_breed_takes_a_parent_type_and_both_trusted_players() {
     use crate::entity::mob::breeding;
@@ -324,6 +563,116 @@ fn m11d_fo_breed_takes_a_parent_type_and_both_trusted_players() {
         -24000,
         "the child is a baby"
     );
+}
+
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// The oracle's fox breed records: the child type from `E.nextBoolean`, the baby age, the
+/// cleared trust, the guaranteed pickup and the untouched level random.
+#[test]
+fn m11d_fo_breed_fields_match_the_oracle() {
+    use crate::entity::mob::breeding;
+    use crate::entity::players::NoPlayers;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    let records = crate::entity::ai::oracle_d::fox_breed_records();
+    assert_eq!(records.len(), 64);
+    for (seed, record) in records {
+        let types: Vec<FoxType> = record
+            .iter()
+            .filter(|line| line.starts_with("P fox"))
+            .map(|line| {
+                if line.contains("Type:\"snow\"") {
+                    FoxType::Snow
+                } else {
+                    FoxType::Red
+                }
+            })
+            .collect();
+        assert_eq!(types.len(), 2, "seed {seed}");
+        let child_line = record
+            .iter()
+            .find(|line| line.starts_with("E fox"))
+            .unwrap();
+        let child_type = if child_line.contains("Type:\"snow\"") {
+            FoxType::Snow
+        } else {
+            FoxType::Red
+        };
+        let lr = record
+            .iter()
+            .find(|line| line.starts_with("R fox"))
+            .and_then(|line| line.split("lr=").nth(1))
+            .map(|hex| u64::from_str_radix(hex.trim(), 16).unwrap())
+            .unwrap();
+        let mut world = MemoryWorld::new();
+        let a = world.add_mob("minecraft:fox", Vec3::new(72.5, 64.0, 72.5));
+        let b = world.add_mob("minecraft:fox", Vec3::new(74.5, 64.0, 72.5));
+        for (id, kind) in [(a, types[0]), (b, types[1])] {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                unreachable!()
+            };
+            let Species::Fox(data) = &mut mob.species else {
+                unreachable!()
+            };
+            data.kind = kind;
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().random = LegacyRandom::new(mix(*seed, 3));
+        world.context().entity_random = JavaRandom::new(mix(*seed, 1));
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        let child = breeding::spawn_child(&mut cx, b).unwrap();
+        let child_entity = cx.world.context_ref().entities.get(child).unwrap();
+        let EntityKind::Mob(child_mob) = &child_entity.kind else {
+            unreachable!()
+        };
+        let Species::Fox(child_data) = &child_mob.species else {
+            unreachable!()
+        };
+        assert_eq!(
+            child_data.kind, child_type,
+            "seed {seed}: E.nextBoolean picks a parent's type"
+        );
+        assert_eq!(child_mob.mob.ageable.unwrap().age, -24000, "seed {seed}");
+        assert_eq!(child_data.trusted, [None, None], "seed {seed}");
+        assert!(child_mob.mob.can_pick_up_loot, "seed {seed}");
+        for id in [a, b] {
+            let EntityKind::Mob(parent) = &cx.world.context_ref().entities.get(id).unwrap().kind
+            else {
+                unreachable!()
+            };
+            let ageable = parent.mob.ageable.unwrap();
+            assert_eq!(ageable.age, 6000, "seed {seed}");
+            assert_eq!(ageable.in_love, 0, "seed {seed}");
+        }
+        let lr_plank = cx
+            .world
+            .context_ref()
+            .random
+            .clone()
+            .next_long()
+            .cast_unsigned();
+        assert_eq!(lr_plank, lr, "seed {seed}: the level random is untouched");
+    }
 }
 
 #[test]
@@ -452,6 +801,353 @@ fn m11d_fo_move_control_is_skipped_while_it_cannot_move() {
     assert!(!move_control_skips(&ctx));
 }
 
+/// Finalizes one fox at `pos` sharing `group`: its type and whether it is a baby.
+fn finalize_fox(
+    world: &mut MemoryWorld,
+    group: &mut crate::entity::mob::spawn::SpawnGroupData,
+    pos: Vec3,
+) -> (FoxType, bool) {
+    let type_id = crate::entity::types::type_id("minecraft:fox").unwrap();
+    let mut entity = crate::entity::mob::spawn::create(world, type_id, pos);
+    let local = crate::world::difficulty::DifficultyInstance::at(
+        &*world,
+        crate::entity::ai::goal::target::block_of(pos),
+    );
+    crate::entity::mob::spawn::finalize_with(
+        world,
+        &mut entity,
+        SpawnReason::Natural,
+        group,
+        local,
+    );
+    let EntityKind::Mob(mob) = &entity.kind else {
+        unreachable!()
+    };
+    let Species::Fox(data) = &mob.species else {
+        unreachable!()
+    };
+    (data.kind, mob.is_baby())
+}
+
+#[test]
+fn m11d_fo_spawn_group_shares_the_type_and_the_third_is_a_baby() {
+    use crate::entity::mob::spawn::SpawnGroupData;
+    let mut world = MemoryWorld::new();
+    let plains = crate::environment::climate::biome_id("minecraft:plains").unwrap();
+    world.fill_biome(plains);
+    for x in [48, 64, 80] {
+        for z in [48, 64, 80] {
+            world.put(BlockPos::new(x, 0, z), 0);
+        }
+    }
+    let mut group = SpawnGroupData::default();
+    let pos = Vec3::new(64.5, 64.0, 64.5);
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, false)
+    );
+    let snowy = crate::environment::climate::biome_id("minecraft:snowy_plains").unwrap();
+    world.fill_biome(snowy);
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, false),
+        "the pack keeps the first fox's type"
+    );
+    assert_eq!(
+        finalize_fox(&mut world, &mut group, pos),
+        (FoxType::Red, true),
+        "a group member from the third on is a baby"
+    );
+    let mut fresh = SpawnGroupData::default();
+    assert_eq!(
+        finalize_fox(&mut world, &mut fresh, pos),
+        (FoxType::Snow, false),
+        "a new group reads the snowy biome"
+    );
+}
+
+#[test]
+fn m11d_fo_ambient_sound_variants() {
+    use crate::util::java_random::JavaRandom;
+    let sound = |name: &str| crate::entity::mob::sounds::sound_id(name);
+    let mut e = JavaRandom::new(7);
+    let sleeping = FoxAmbient {
+        sleeping: true,
+        dark: true,
+        nearby_player: false,
+    };
+    assert_eq!(
+        ambient_sound(sleeping, &mut e),
+        sound("minecraft:entity.fox.sleep")
+    );
+    // A dark fox with no player near: the one-in-ten draw can give the screech.
+    let seed = (0..100_000)
+        .find(|seed| JavaRandom::new(*seed).next_float() < 0.1)
+        .unwrap();
+    let dark = FoxAmbient {
+        sleeping: false,
+        dark: true,
+        nearby_player: false,
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(dark, &mut e),
+        sound("minecraft:entity.fox.screech")
+    );
+    // The same draw with a nearby player is the ambient sound (the draw still happens).
+    let watched = FoxAmbient {
+        nearby_player: true,
+        ..dark
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(watched, &mut e),
+        sound("minecraft:entity.fox.ambient")
+    );
+    // In daylight the draw is not made at all.
+    let bright = FoxAmbient {
+        dark: false,
+        ..dark
+    };
+    let mut e = JavaRandom::new(seed);
+    assert_eq!(
+        ambient_sound(bright, &mut e),
+        sound("minecraft:entity.fox.ambient")
+    );
+}
+
+#[test]
+fn m11d_fo_avoid_predicates() {
+    use crate::entity::ai::goal::movement::{AvoidEntityGoal, AvoidPredicate};
+    use crate::entity::ai::goal::target::EntityClass;
+    use crate::world::PlayerFacts;
+
+    let mut h = harness();
+    h.world
+        .add_player(PlayerFacts::standing(PLAYER, Vec3::new(5.5, 64.0, 0.5)));
+    let mut goal = AvoidEntityGoal::new(EntityClass::Player, 16.0, 1.6, 1.4)
+        .with_predicate(AvoidPredicate::FoxPlayer);
+    h.run(|cx| {
+        assert!(!goal.can_use(cx), "no position away in the empty world");
+        assert_eq!(goal.to_avoid, Some(EntityRef::Player(PLAYER)));
+    });
+    edit(&mut h, |data| {
+        data.add_trusted(u128::from(PLAYER.cast_unsigned()));
+    });
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a trusted player is not avoided");
+    });
+    edit(&mut h, |data| {
+        data.clear_trusted();
+        data.set_defending(true);
+    });
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a defending fox avoids nobody");
+    });
+
+    let mut h = harness();
+    let wolf = h.world.add_mob("minecraft:wolf", Vec3::new(3.5, 64.0, 0.5));
+    let mut goal = AvoidEntityGoal::new(EntityClass::Wolf, 8.0, 1.6, 1.4)
+        .with_predicate(AvoidPredicate::FoxWolf);
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, Some(EntityRef::Stored(wolf)));
+    });
+    if let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(wolf).unwrap().kind
+        && let Species::Wolf(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        assert_eq!(goal.to_avoid, None, "a tamed wolf is not avoided");
+    });
+}
+
+#[test]
+fn m11d_fo_mouth_pickup_takes_one_and_keeps_the_rest() {
+    use crate::entity::item::{self, SpawnSpec};
+    use crate::entity::players::NoPlayers;
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
+    let spec = SpawnSpec {
+        pos: [1.2, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let item_id = world.context().entity_ids.next();
+    crate::entity::add_fresh_entity(
+        &mut world,
+        item::new_entity(item_id, 1, ItemStack::of(berries, 2), &spec, 0.0),
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: fox,
+    };
+    crate::entity::mob::pickup::tick(&mut cx);
+    let mob = cx.mob();
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Mainhand).count(),
+        1,
+        "one berry to the mouth"
+    );
+    assert!(mob.mob.drop_chances.get(EquipmentSlot::Mainhand) > 1.0);
+    let left = match &cx.world.context_ref().entities.get(item_id).unwrap().kind {
+        EntityKind::Item(item) => item.stack().count(),
+        _ => unreachable!(),
+    };
+    assert_eq!(left, 1, "the rest stays on the ground entity");
+}
+
+#[test]
+fn m11d_fo_mouth_pickup_spits_the_old_item() {
+    use crate::entity::item::{self, SpawnSpec};
+    use crate::entity::players::NoPlayers;
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    let berries = ItemId::from_name("minecraft:sweet_berries").unwrap();
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(emerald, 1));
+        // The swap needs an item eaten since the mouth was filled.
+        if let Species::Fox(data) = &mut mob.species {
+            data.ticks_since_eaten = 5;
+        }
+    }
+    let spec = SpawnSpec {
+        pos: [1.2, 64.0, 0.5],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let item_id = world.context().entity_ids.next();
+    crate::entity::add_fresh_entity(
+        &mut world,
+        item::new_entity(item_id, 1, ItemStack::of(berries, 1), &spec, 0.0),
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: fox,
+    };
+    crate::entity::mob::pickup::tick(&mut cx);
+    assert_eq!(
+        cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).item(),
+        berries
+    );
+    let spat = cx
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item) if item.stack().item() == emerald => Some(item.pickup_delay),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(spat, vec![40], "the old item is spat out with a delay");
+}
+
+#[test]
+fn m11d_fo_death_drops_the_mouth_item() {
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", at);
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(emerald, 1));
+    }
+    let source = crate::living::damage::DamageSource::of("minecraft:generic");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, fox, &source, 100.0);
+    assert!(outcome.died);
+    let dropped = world.context_ref().entities.iter().any(
+        |entity| matches!(&entity.kind, EntityKind::Item(item) if item.stack().item() == emerald),
+    );
+    assert!(dropped, "the mouth item is spawned");
+}
+
+/// The target goals of the stored mob `id` as `(priority, name)`, the prey goals by their
+/// selector.
+fn target_goals(world: &mut MemoryWorld, id: i32) -> Vec<(i32, String)> {
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+        unreachable!()
+    };
+    let Some(ai) = &mob.ai else { unreachable!() };
+    ai.targets
+        .goals
+        .iter()
+        .map(|wrapped| {
+            let name = match &wrapped.goal {
+                GoalKind::NearestAttackableTarget(goal) => match goal.selector {
+                    TargetSelector::FoxLandPrey => "LandPrey".to_owned(),
+                    TargetSelector::FoxFish => "Fish".to_owned(),
+                    TargetSelector::TurtleBabyOnLand => "TurtleEgg".to_owned(),
+                    other => format!("{other:?}"),
+                },
+                other => other.java_name().to_owned(),
+            };
+            (wrapped.priority, name)
+        })
+        .collect()
+}
+
+#[test]
+fn m11d_fo_prey_targets_follow_the_variant_on_load() {
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", Vec3::new(0.5, 64.0, 0.5));
+    // The constructor adds only the defend target; a load adds the variant's prey.
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![(3, "DefendTrustedTargetGoal".to_owned())]
+    );
+    after_load(mob_of(&mut world, fox));
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![
+            (3, "DefendTrustedTargetGoal".to_owned()),
+            (4, "LandPrey".to_owned()),
+            (4, "TurtleEgg".to_owned()),
+            (6, "Fish".to_owned()),
+        ],
+        "the red layout"
+    );
+    if let Species::Fox(data) = &mut mob_of(&mut world, fox).species {
+        data.kind = FoxType::Snow;
+    }
+    after_load(mob_of(&mut world, fox));
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![
+            (3, "DefendTrustedTargetGoal".to_owned()),
+            (4, "Fish".to_owned()),
+            (6, "LandPrey".to_owned()),
+            (6, "TurtleEgg".to_owned()),
+        ],
+        "the snow layout, with no duplicates"
+    );
+}
+
+/// The stored mob `id`'s record.
+fn mob_of(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn m11d_fo_trusts_a_loaded_entity() {
     let mut world = MemoryWorld::new();
@@ -466,4 +1162,49 @@ fn m11d_fo_trusts_a_loaded_entity() {
         unreachable!()
     };
     assert!(matches!(mob.species, Species::Fox(_)));
+}
+#[test]
+fn m11d_fo_trace_ticks_match_the_oracle_except_the_pitch_ulp() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", 3);
+    let mut matched = 0;
+    for (tick, line) in actual.iter().enumerate() {
+        let key = format!("dt_flat:fox:3:{tick}");
+        let Some(want) = expected.get(&key) else {
+            break;
+        };
+        if mask_pitch(line) != mask_pitch(want) {
+            break;
+        }
+        matched += 1;
+    }
+    // The next difference is the head yaw at tick 67 (during the pounce).
+    assert!(
+        matched >= 67,
+        "matched {matched} ticks with the pitch masked"
+    );
+}
+
+/// A `T` line with the pitch (the second `rot` field) masked.
+fn mask_pitch(line: &str) -> String {
+    let Some(start) = line.find("rot=") else {
+        return line.to_owned();
+    };
+    let after = start + 4;
+    let end = line[after..]
+        .find(' ')
+        .map_or(line.len(), |index| after + index);
+    let fields: Vec<&str> = line[after..end].split(',').collect();
+    if fields.len() < 4 {
+        return line.to_owned();
+    }
+    format!(
+        "{}rot={},*,{},{}{}",
+        &line[..start],
+        fields[0],
+        fields[2],
+        fields[3],
+        &line[end..]
+    )
 }

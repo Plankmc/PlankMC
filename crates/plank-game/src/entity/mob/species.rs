@@ -376,6 +376,8 @@ impl Species {
                 // M11d FR.
                 | Self::Frog(_)
                 | Self::Tadpole(_)
+                // M11d TT.
+                | Self::Turtle(_)
                 // M11d RD.
                 | Self::Camel(_)
                 // M11d FO.
@@ -385,10 +387,13 @@ impl Species {
         )
     }
 
-    /// `AgeableMob.canBeABaby`: false for the camel husk and the zombie nautilus (no `Age`
-    /// keys, never a baby).
+    /// `AgeableMob.canBeABaby`: false for the camel husk, the zombie nautilus and the frog
+    /// (no `Age` keys, never a baby).
     pub const fn can_be_a_baby(&self) -> bool {
-        !matches!(self, Self::CamelHusk(_) | Self::ZombieNautilus(_))
+        !matches!(
+            self,
+            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_)
+        )
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
@@ -436,6 +441,8 @@ impl Species {
                 | Self::Ocelot(_)
                 // M11d FR: the frog is an `Animal`.
                 | Self::Frog(_)
+                // M11d TT: the turtle is an `Animal`.
+                | Self::Turtle(_)
                 // M11d FO: the fox is an `Animal`.
                 | Self::Fox(_)
                 // M11d HA: the horse is an `Animal` (the abstract horse family base).

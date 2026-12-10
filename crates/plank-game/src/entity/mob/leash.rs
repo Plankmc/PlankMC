@@ -1465,6 +1465,12 @@ mod tests {
         &world.context_ref().entities.get(id).unwrap().base
     }
 
+    /// Teleports a stored entity (its index entry follows).
+    fn relocate(world: &mut MemoryWorld, id: i32, pos: Vec3) {
+        world.context().entities.get_mut(id).unwrap().base.pos = pos;
+        world.context().entities.moved(id);
+    }
+
     fn holder_at(world: &mut MemoryWorld, name: &str, pos: Vec3) -> i32 {
         let id = world.add_mob(name, pos);
         with_mob(world, id, |mob| {
@@ -1748,5 +1754,45 @@ mod tests {
         drop_goals(&mut world, mob);
         assert!(!bind_player_mobs(&mut world, 42, BlockPos::new(2, 64, 2)));
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+    }
+
+    /// A mob in a vehicle: a riding mob keeps its leash (its ride tick still runs the leash
+    /// tick), attaching a leash dismounts it (`Leashable.setLeashedTo` stops riding), and a
+    /// leash that snaps does not.
+    #[test]
+    fn a_mob_in_a_vehicle_keeps_its_leash_but_a_new_attachment_dismounts_it() {
+        use crate::entity::vehicle::{BoatWood, VehicleKind};
+
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(2.0, 64.0, 0.5));
+        let boat = VehicleKind::Boat {
+            wood: BoatWood::Oak,
+            chest: false,
+        }
+        .spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), 0.0)
+        .unwrap();
+
+        // A leashed mob that boards keeps its leash: the ride tick runs the leash tick too.
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+        assert!(crate::entity::mount::mount(&mut world, mob, boat));
+        assert_eq!(base(&world, mob).vehicle, Some(boat));
+        world.step(1);
+        assert!(leash_of(&world, mob).is_some());
+        assert_eq!(base(&world, mob).vehicle, Some(boat));
+
+        // Attaching a leash to a riding mob dismounts it.
+        let other = holder_at(&mut world, "minecraft:chicken", Vec3::new(4.0, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(other)));
+        assert_eq!(base(&world, mob).vehicle, None);
+        assert!(base(&world, boat).passenger_ids.is_empty());
+
+        // A leash that snaps does not dismount: the mob stays in its boat.
+        assert!(crate::entity::mount::mount(&mut world, mob, boat));
+        relocate(&mut world, other, Vec3::new(40.0, 64.0, 0.5));
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(base(&world, mob).vehicle, Some(boat));
     }
 }

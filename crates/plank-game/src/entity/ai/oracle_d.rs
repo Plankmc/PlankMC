@@ -27,30 +27,176 @@ const BOAT: &str = include_str!("testdata/boat.digest");
 const ROOTVEHICLE: &str = include_str!("testdata/rootvehicle.digest");
 /// The pet trace case text copied from the oracle harness (H and T lines).
 const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
+/// The fox trace case text copied from the oracle harness (H, T and U lines).
+const TRACE_FOX: &str = include_str!("testdata/trace_d_fox.txt");
 /// The wolf breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_WOLF: &str = include_str!("testdata/breed_d_wolf.txt");
+/// The fox breed records copied from the oracle harness (B, P, O, E, Q, R lines).
+const BREED_FOX: &str = include_str!("testdata/breed_d_fox.txt");
+/// The frog breed records copied from the oracle harness (B, P, O, E, Q, R lines).
+const BREED_FROG: &str = include_str!("testdata/breed_d_frog.txt");
+/// The frog and tadpole brain trace case text copied from the oracle harness (T lines).
+const TRACE_BRAIN: &str = include_str!("testdata/trace_d_brain.txt");
+
+/// The brain trace lines by digest key `<fixture>:<mob>:<case>:<tick>`.
+pub fn brain_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        TRACE_BRAIN
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.splitn(6, ' ').collect();
+                let [_tag, fx, mob, case, tick, _rest] = fields.as_slice() else {
+                    return None;
+                };
+                Some((format!("{fx}:{mob}:{case}:{tick}"), line.to_owned()))
+            })
+            .collect()
+    })
+}
+
+/// One frog breed case: the two parents' seeded randoms, their pre-breed variant and long
+/// jump cooldown, the outcome, the experience orb's value and the parents' post-breed state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrogBreedRecord {
+    /// The `B` line's parent A random, parent B random and level random seeds.
+    pub seeds: (i64, i64, i64),
+    /// Parent A's and B's variant keys (`P` lines).
+    pub variants: (String, String),
+    /// Parent A's and B's `long_jump_cooling_down` values (`P` lines).
+    pub cooldowns: (i32, i32),
+    /// The `O` line's outcome and extras.
+    pub outcome: String,
+    /// The experience orb's `Value` (`E` line), if any.
+    pub orb_value: Option<i16>,
+    /// The `Q` lines' state text of A and B.
+    pub states: (String, String),
+}
+
+/// Extracts the text after `key` up to the first `,` or `}`.
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line.split_once(key)?.1;
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    Some(rest[..end].trim_matches('"'))
+}
+
+/// The frog breed records by case seed.
+pub fn frog_breed_records() -> &'static std::collections::BTreeMap<i64, FrogBreedRecord> {
+    static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, FrogBreedRecord>> =
+        std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| {
+        #[derive(Default)]
+        struct Partial {
+            seeds: Option<(i64, i64, i64)>,
+            variants: [Option<String>; 2],
+            cooldowns: [Option<i32>; 2],
+            outcome: Option<String>,
+            orb_value: Option<i16>,
+            states: [Option<String>; 2],
+        }
+        let mut partials: std::collections::BTreeMap<i64, Partial> =
+            std::collections::BTreeMap::new();
+        for line in BREED_FROG.lines() {
+            let fields: Vec<&str> = line.splitn(4, ' ').collect();
+            let [tag, _species, seed, rest] = fields.as_slice() else {
+                continue;
+            };
+            let Ok(seed) = seed.parse::<i64>() else {
+                continue;
+            };
+            let entry = partials.entry(seed).or_default();
+            match *tag {
+                "B" => {
+                    let mut seeds = [None; 3];
+                    for part in rest.split(' ') {
+                        let Some((key, value)) = part.split_once('=') else {
+                            continue;
+                        };
+                        let slot = match key {
+                            "pa" => 0,
+                            "pb" => 1,
+                            "pl" => 2,
+                            _ => continue,
+                        };
+                        seeds[slot] = u64::from_str_radix(value, 16).ok();
+                    }
+                    entry.seeds = match seeds {
+                        [Some(a), Some(b), Some(l)] => {
+                            Some((a.cast_signed(), b.cast_signed(), l.cast_signed()))
+                        }
+                        _ => None,
+                    };
+                }
+                "P" => {
+                    let side = usize::from(rest.starts_with('B'));
+                    entry.variants[side] = field(rest, "variant:").map(str::to_owned);
+                    entry.cooldowns[side] =
+                        field(rest, "long_jump_cooling_down:{value:").and_then(|v| v.parse().ok());
+                }
+                "O" => entry.outcome = Some((*rest).to_owned()),
+                "E" => {
+                    entry.orb_value =
+                        field(rest, "Value:").and_then(|v| v.trim_end_matches('s').parse().ok());
+                }
+                "Q" => {
+                    let side = usize::from(rest.starts_with('B'));
+                    entry.states[side] = Some((*rest).to_owned());
+                }
+                _ => {}
+            }
+        }
+        partials
+            .into_iter()
+            .filter_map(|(seed, p)| {
+                Some((
+                    seed,
+                    FrogBreedRecord {
+                        seeds: p.seeds?,
+                        variants: (p.variants[0].clone()?, p.variants[1].clone()?),
+                        cooldowns: (p.cooldowns[0]?, p.cooldowns[1]?),
+                        outcome: p.outcome?,
+                        orb_value: p.orb_value,
+                        states: (p.states[0].clone()?, p.states[1].clone()?),
+                    },
+                ))
+            })
+            .collect()
+    })
+}
 
 /// The wolf breed records, by case seed: every case line in order.
 pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
     static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
         std::sync::OnceLock::new();
-    RECORDS.get_or_init(|| {
-        let mut records: std::collections::BTreeMap<i64, Vec<String>> =
-            std::collections::BTreeMap::new();
-        let mut current = None;
-        for line in BREED_WOLF.lines() {
-            if let Some(rest) = line.strip_prefix("B wolf ")
-                && let Some(seed) = rest.split(' ').next().and_then(|seed| seed.parse().ok())
-            {
-                current = Some(seed);
-                records.insert(seed, Vec::new());
-            }
-            if let Some(record) = current.and_then(|seed| records.get_mut(&seed)) {
-                record.push(line.to_owned());
-            }
+    RECORDS.get_or_init(|| breed_records_of(BREED_WOLF))
+}
+
+/// The fox breed records, by case seed: every case line in order.
+pub fn fox_breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
+    static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
+        std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| breed_records_of(BREED_FOX))
+}
+
+/// The breed records of a copied case text, by case seed: a `B <species> <seed>` line starts
+/// a record and every line up to the next one belongs to it.
+fn breed_records_of(text: &'static str) -> std::collections::BTreeMap<i64, Vec<String>> {
+    let mut records: std::collections::BTreeMap<i64, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut current = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("B ")
+            && let Some(seed) = rest.split(' ').nth(1).and_then(|seed| seed.parse().ok())
+        {
+            current = Some(seed);
+            records.insert(seed, Vec::new());
         }
-        records
-    })
+        if let Some(record) = current.and_then(|seed| records.get_mut(&seed)) {
+            record.push(line.to_owned());
+        }
+    }
+    records
 }
 
 /// The oracle `T` and `U` lines of the pet trace cases, keyed as the digest keys them:
@@ -60,31 +206,53 @@ pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> 
 pub fn trace_lines() -> &'static std::collections::BTreeMap<String, String> {
     static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
         std::sync::OnceLock::new();
-    LINES.get_or_init(|| {
-        let mut lines = std::collections::BTreeMap::new();
-        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for line in TRACE_PETS.lines() {
-            let fields: Vec<&str> = line.splitn(7, ' ').collect();
-            match fields.as_slice() {
-                ["T", fx, mob, case, tick, ..] => {
-                    lines.insert(format!("{fx}:{mob}:{case}:{tick}"), line.to_owned());
-                }
-                ["U", fx, mob, case, "goal", priority, rest] => {
-                    let goal = rest.split(' ').next().unwrap_or("");
-                    let priority = priority.strip_prefix("p=").unwrap_or(priority);
-                    let counter = format!("{fx}:{mob}:{case}:{priority}:{goal}");
-                    let n = seen.entry(counter).or_insert(0);
-                    *n += 1;
-                    lines.insert(
-                        format!("{fx}:{mob}:{case}:U:goal:{priority}:{goal}#{n}"),
-                        line.to_owned(),
-                    );
-                }
-                _ => {}
+    LINES.get_or_init(|| case_lines(TRACE_PETS))
+}
+
+/// The oracle `T` and `U` lines of the fox cases (H, T and U lines), keyed like
+/// [`trace_lines`].
+pub fn fox_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| case_lines(TRACE_FOX))
+}
+
+/// The oracle `T` and `U` lines of a copied case text, keyed as the digest keys them:
+/// `<fixture>:<mob>:<case>:<tick>` for a `T` line and
+/// `<fixture>:<mob>:<case>:U:goal:<priority>:<Goal>#<n>` for a `U` line (`n` counts the same
+/// goal name at that priority within the case).
+fn case_lines(text: &'static str) -> std::collections::BTreeMap<String, String> {
+    let mut lines = std::collections::BTreeMap::new();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.splitn(7, ' ').collect();
+        match fields.as_slice() {
+            ["T", fx, mob, case, tick, ..] => {
+                lines.insert(format!("{fx}:{mob}:{case}:{tick}"), line.to_owned());
             }
+            [
+                "U",
+                fx,
+                mob,
+                case,
+                label @ ("goal" | "target"),
+                priority,
+                rest,
+            ] => {
+                let goal = rest.split(' ').next().unwrap_or("");
+                let priority = priority.strip_prefix("p=").unwrap_or(priority);
+                let counter = format!("{fx}:{mob}:{case}:{label}:{priority}:{goal}");
+                let n = seen.entry(counter).or_insert(0);
+                *n += 1;
+                lines.insert(
+                    format!("{fx}:{mob}:{case}:U:{label}:{priority}:{goal}#{n}"),
+                    line.to_owned(),
+                );
+            }
+            _ => {}
         }
-        lines
-    })
+    }
+    lines
 }
 
 /// A committed digest and the shape it must keep.

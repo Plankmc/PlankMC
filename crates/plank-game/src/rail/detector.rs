@@ -117,11 +117,72 @@ pub fn direct_signal(state: u16, direction: Direction) -> i32 {
     15 * i32::from(get_bool(state, "powered") && direction == Direction::Up)
 }
 
-/// `getAnalogOutputSignal` of the detector: the container minecart's comparator output
-/// (MH) or 0.
-pub fn analog_output(_world: &mut dyn BlockWorld, state: u16, _pos: BlockPos) -> i32 {
-    let _ = state;
+/// `getAnalogOutputSignal` of the detector: the comparator output of the first container
+/// minecart over it (`AbstractContainerMenu.getRedstoneSignalFromContainer` over its slots),
+/// 0 when unpowered, without a container cart or while its loot table is still pending. The
+/// command-block cart's success count comes first in vanilla; the command cart is MH's.
+pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
+    if !get_bool(state, "powered") {
+        return 0;
+    }
+    let carts = minecarts_over(world.as_dyn(), pos);
+    for cart in carts {
+        let Some(container) = vehicle_container(world.as_dyn(), cart) else {
+            continue;
+        };
+        if container.loot_table.is_some() {
+            return 0;
+        }
+        let nbt = container_compound(container);
+        let size = vehicle_container_size(world.as_dyn(), cart).unwrap_or(27);
+        let (contents, _) = crate::container::block_entity::ContainerContents::decode(&nbt, size);
+        return crate::redstone::analog::fill_signal(contents.slots());
+    }
     0
+}
+
+/// The minecart ids whose box intersects the scan box.
+fn minecarts_over(world: &dyn BlockWorld, pos: BlockPos) -> Vec<i32> {
+    world
+        .context_ref()
+        .entities
+        .entities_in(&search_box(pos), |entity| {
+            entity.base.is_alive() && matches!(entity.kind, EntityKind::Vehicle(_))
+        })
+}
+
+/// A container minecart's saved container.
+fn vehicle_container(
+    world: &dyn BlockWorld,
+    id: i32,
+) -> Option<&crate::entity::vehicle::ContainerData> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => vehicle.container(),
+        _ => None,
+    }
+}
+
+/// The number of slots of the vehicle's container.
+fn vehicle_container_size(world: &dyn BlockWorld, id: i32) -> Option<usize> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => vehicle.container_size(),
+        _ => None,
+    }
+}
+
+/// The saved container keys as the compound the block-entity decoder reads.
+fn container_compound(data: &crate::entity::vehicle::ContainerData) -> plank_nbt::Compound {
+    let mut nbt = plank_nbt::Compound::new();
+    if let Some(table) = &data.loot_table {
+        nbt.insert("LootTable", plank_nbt::Tag::String(table.clone()));
+    }
+    if data.loot_table_seed != 0 {
+        nbt.insert("LootTableSeed", plank_nbt::Tag::Long(data.loot_table_seed));
+    }
+    if let Some(items) = &data.items {
+        nbt.insert("Items", items.clone());
+    }
+    nbt
 }
 
 /// `BaseRailBlock.canSurvive`: a rigid top below.
