@@ -31,6 +31,26 @@ const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
 const BREED_WOLF: &str = include_str!("testdata/breed_d_wolf.txt");
 /// The frog breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_FROG: &str = include_str!("testdata/breed_d_frog.txt");
+/// The frog and tadpole brain trace case text copied from the oracle harness (T lines).
+const TRACE_BRAIN: &str = include_str!("testdata/trace_d_brain.txt");
+
+/// The brain trace lines by digest key `<fixture>:<mob>:<case>:<tick>`.
+pub fn brain_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        TRACE_BRAIN
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.splitn(6, ' ').collect();
+                let [_tag, fx, mob, case, tick, _rest] = fields.as_slice() else {
+                    return None;
+                };
+                Some((format!("{fx}:{mob}:{case}:{tick}"), line.to_owned()))
+            })
+            .collect()
+    })
+}
 
 /// One frog breed case: the two parents' seeded randoms, their pre-breed variant and long
 /// jump cooldown, the outcome, the experience orb's value and the parents' post-breed state.
