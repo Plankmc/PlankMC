@@ -55,6 +55,9 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     view.pairing.dirty_on_add = true;
     // Boats and minecarts interpolate precisely (M10 capture: entity_position_sync).
     view.pairing.precise_position = true;
+    // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.
+    view.pairing.passengers.clone_from(&base.passenger_ids);
+    view.pairing.vehicle = base.vehicle;
     Some(view)
 }
 

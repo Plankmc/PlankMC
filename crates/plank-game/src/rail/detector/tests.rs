@@ -11,6 +11,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::{check_pressed, direct_signal, has_minecart_over, search_box, signal};
 use crate::blocks::families::state::get_bool;
+use crate::entity::EntityKind;
 use crate::entity::vehicle::minecart;
 use crate::entity::vehicle::record::MinecartKind;
 use crate::redstone::signal as redstone_signal;
@@ -78,6 +79,59 @@ fn a_minecart_over_the_rail_powers_it_and_schedules_the_recheck() {
         POS,
         block_id(state)
     ));
+}
+
+/// The comparator output reads a container minecart's fill (one full stack: 1 in a chest's
+/// 27 slots, 3 in a hopper's 5).
+#[test]
+fn the_detector_reads_a_container_minecarts_fill() {
+    use crate::entity::vehicle::record::MinecartKind;
+    use crate::entity::vehicle::record::{ContainerData, VehicleData};
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+
+    let mut world = MemoryWorld::new();
+    stone(&mut world, BlockPos::new(0, 63, 0));
+    let state = detector("east_west");
+    world.put(POS, state);
+    let stack = ItemStack::of(ItemId::from_name("minecraft:stone").expect("stone"), 64);
+    let items = crate::container::block_entity::items_tag(&[ItemSlot::Stack(stack)], false)
+        .expect("items")
+        .expect("a list");
+    let mut previous: Option<i32> = None;
+    let mut fill = |world: &mut MemoryWorld, kind: MinecartKind| {
+        if let Some(previous) = previous.take() {
+            world
+                .context()
+                .entities
+                .remove(previous, crate::entity::RemovalReason::Discarded);
+        }
+        let cart =
+            minecart::spawn(world, kind, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO).expect("cart");
+        previous = Some(cart);
+        if let Some(entity) = world.context().entities.get_mut(cart)
+            && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+            && let VehicleData::Minecart(data) = &mut vehicle.data
+        {
+            data.container = Some(ContainerData {
+                items: Some(items.clone()),
+                ..ContainerData::default()
+            });
+        }
+        let state = powered(world);
+        super::analog_output(world, state, POS)
+    };
+    assert_eq!(fill(&mut world, MinecartKind::Chest), 1);
+    assert_eq!(fill(&mut world, MinecartKind::Hopper), 3);
+}
+
+/// Sets the detector at `POS` powered and returns its state.
+fn powered(world: &mut MemoryWorld) -> u16 {
+    let state = world.state(POS);
+    world.put(
+        POS,
+        crate::blocks::families::state::with_bool(state, "powered", true),
+    );
+    world.state(POS)
 }
 
 #[test]

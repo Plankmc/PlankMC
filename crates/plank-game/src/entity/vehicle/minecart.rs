@@ -113,6 +113,18 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     let yaw = yaw(world, id) % 360.0;
     set_yaw(world, id, yaw);
     push_and_pickup_entities(world, id);
+    // `MinecartFurnace.tick` after `super.tick`: the fuel burns and an empty tank clears the push.
+    if is_furnace(world, id) {
+        super::furnace_minecart::tick(world, id);
+    }
+    // `MinecartTNT.tick` after `super.tick`: the fuse and the wall impact.
+    if matches!(kind_of(world, id), Some(MinecartKind::Tnt)) {
+        super::tnt_minecart::tick(world, id);
+    }
+    // `MinecartHopper.tick` after `super.tick`: pull one item while enabled.
+    if matches!(kind_of(world, id), Some(MinecartKind::Hopper)) {
+        super::hopper_minecart::tick(world, id);
+    }
 }
 
 /// `Entity.applyGravity` of a minecart: `motion.y -= gravity` unless `NoGravity`.
@@ -353,6 +365,12 @@ fn come_off_track(world: &mut dyn BlockWorld, id: i32) {
 /// `AbstractMinecart.applyNaturalSlowdown`: the rider/empty factor on x and z, y zeroed, and
 /// the water factor on top.
 fn apply_natural_slowdown(world: &mut dyn BlockWorld, id: i32, movement: Vec3) -> Vec3 {
+    // The furnace cart's override runs before the shared rule.
+    let movement = if is_furnace(world, id) {
+        super::furnace_minecart::apply_natural_slowdown(world, id, movement)
+    } else {
+        movement
+    };
     let factor = if is_vehicle(world, id) {
         SLOWDOWN_WITH_RIDER
     } else {
@@ -367,9 +385,20 @@ fn apply_natural_slowdown(world: &mut dyn BlockWorld, id: i32, movement: Vec3) -
     out
 }
 
-/// `Minecart.activateMinecart`: a powered activator ejects the riders and hurts the cart.
+/// `activateMinecart` of the cart: a rideable cart ejects its riders and is hurt by a
+/// powered activator (`Minecart`), a TNT cart is primed (`MinecartTNT`).
 fn activate_minecart(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, powered: bool) {
+    match kind_of(world, id) {
+        Some(MinecartKind::Rideable) => activate_rideable(world, id, powered),
+        Some(MinecartKind::Tnt) => super::tnt_minecart::activate(world, id, powered),
+        Some(MinecartKind::Hopper) => super::hopper_minecart::activate(world, id, powered),
+        _ => {}
+    }
     let _ = pos;
+}
+
+/// `Minecart.activateMinecart`: a powered activator ejects the riders and hurts the cart.
+fn activate_rideable(world: &mut dyn BlockWorld, id: i32, powered: bool) {
     if !powered {
         return;
     }
@@ -405,6 +434,27 @@ fn foreach_rider(world: &mut dyn BlockWorld, vehicle: i32, riders: &[i32]) {
     }
 }
 
+/// Creates the minecart of a minecart `stack` at `pos` with `motion`: [`spawn`], then the
+/// stack's custom name (`EntityType.createDefaultStackConfig`'s name part; its entity data is
+/// not applied).
+pub fn spawn_from_stack(
+    world: &mut dyn BlockWorld,
+    kind: MinecartKind,
+    pos: Vec3,
+    motion: Vec3,
+    stack: &plank_items::ItemStack,
+) -> Option<i32> {
+    let id = spawn(world, kind, pos, motion)?;
+    if let Some(plank_items::components::ComponentValue::Text(name)) =
+        stack.get(plank_items::ComponentType::CUSTOM_NAME)
+        && let Ok(tag) = plank_items::components::text::text_to_nbt(name)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.custom_name = Some(tag);
+    }
+    Some(id)
+}
+
 /// Creates a live minecart of `kind` at `pos` with `motion` (the materialised entity of a
 /// minecart item or dispenser row), added to the store. Returns its entity id.
 pub fn spawn(
@@ -429,12 +479,17 @@ pub fn spawn(
     let mut base = EntityBase::new(id, uuid, i32::from(type_id), pos, info.width, info.height);
     base.motion = motion;
     base.old_pos = pos;
+    // A container kind always has its container (empty until something is put in it).
+    let mut data = super::record::MinecartData::default();
+    if kind.container_size().is_some() {
+        data.container = Some(super::record::ContainerData::default());
+    }
     let vehicle = super::record::Vehicle {
         kind: super::record::VehicleKind::Minecart(kind),
         damage: 0.0,
         hurt_time: 0,
         hurt_dir: 1,
-        data: super::record::VehicleData::Minecart(super::record::MinecartData::default()),
+        data: super::record::VehicleData::Minecart(data),
         raw: plank_nbt::Compound::new(),
     };
     Some(crate::entity::add_fresh_entity(
@@ -708,12 +763,19 @@ fn apply_effects_from_blocks(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `getMaxSpeed`: `0.2` in water, `0.4` otherwise.
+/// `getMaxSpeed`: `0.2` in water, `0.4` otherwise; a furnace cart takes three quarters in
+/// water or half otherwise (`MinecartFurnace.getMaxSpeed`).
 fn max_speed(world: &dyn BlockWorld, id: i32) -> f64 {
-    if in_water(world, id) {
+    let in_water = in_water(world, id);
+    let base = if in_water {
         MAX_SPEED_IN_WATER
     } else {
         MAX_SPEED_ON_LAND
+    };
+    if is_furnace(world, id) {
+        base * super::furnace_minecart::max_speed_factor(in_water)
+    } else {
+        base
     }
 }
 

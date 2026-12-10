@@ -109,7 +109,8 @@ fn families_cover_every_probe_class() {
     assert_eq!(family(s("sticky_piston")), Family::Piston);
     assert_eq!(family(s("water")), Family::Liquid);
     assert_eq!(family(s("rail")), Family::Rail);
-    assert_eq!(family(s("detector_rail")), Family::Deferred);
+    // M11d MC: detector rails now belong to the rail family.
+    assert_eq!(family(s("detector_rail")), Family::Rail);
     // M10 (design D46): big dripleaf has its family.
     assert_eq!(family(s("big_dripleaf")), Family::BigDripleaf);
     assert_eq!(family(s("big_dripleaf_stem")), Family::BigDripleaf);
@@ -703,23 +704,17 @@ mod m9b {
             assert!(matches!(*milestone, "M10" | "M11"), "{class}: {milestone}");
         }
         let classes: Vec<&str> = DEFERRED.iter().map(|(class, _)| *class).collect();
-        // M10 (design D46) mapped big dripleaf; detector rails wait for vehicles (M11).
+        // M10 (design D46) mapped big dripleaf; M11d MC mapped detector rails.
         assert_eq!(
             classes,
             [
                 "CalibratedSculkSensorBlock",
-                "DetectorRailBlock",
                 "PotentSulfurBlock",
                 "SculkSensorBlock",
                 "SculkShriekerBlock",
             ]
         );
-        for block in [
-            "detector_rail",
-            "sculk_sensor",
-            "sculk_shrieker",
-            "potent_sulfur",
-        ] {
+        for block in ["sculk_sensor", "sculk_shrieker", "potent_sulfur"] {
             assert_eq!(family(s(block)), Family::Deferred, "{block}");
         }
         for (block, expected) in [

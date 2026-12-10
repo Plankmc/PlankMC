@@ -19,9 +19,9 @@
 //! * Waterlogged rails schedule their water tick on every shape update (the families'
 //!   `update_shape` does it for every waterlogged state).
 //!
-//! Detector rails keep their deferred family (M10) but count as rails for their neighbours,
-//! which reshape them like any straight rail ([`state::is_rail`]); of their own hooks only the
-//! removal updates ([`affect_neighbors_after_removal`]) are routed here.
+//! Detector rails are rails like the others since M11d MC: they place, survive and reshape
+//! as a straight rail, and their own redstone (powered while a minecart stands over them) is
+//! [`detector`]'s.
 
 pub mod detector;
 pub mod powered;

@@ -297,8 +297,6 @@ pub enum Family {
 /// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
     ("CalibratedSculkSensorBlock", "M11"),
-    // Vehicles (and with them detector rails) are deferred to M11 or later (M10 D1).
-    ("DetectorRailBlock", "M11"),
     ("PotentSulfurBlock", "M11"),
     ("SculkSensorBlock", "M11"),
     ("SculkShriekerBlock", "M11"),
@@ -542,7 +540,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "PointedDripstoneBlock" | "SulfurSpikeBlock" => F::Speleothem,
         "FireBlock" | "SoulFireBlock" => F::Fire,
         "NetherPortalBlock" => F::NetherPortal,
-        "RailBlock" | "PoweredRailBlock" => F::Rail,
+        "RailBlock" | "PoweredRailBlock" | "DetectorRailBlock" => F::Rail,
         "DaylightDetectorBlock" => F::DaylightDetector,
         "ShelfBlock" => F::Shelf,
         "BigDripleafBlock" | "BigDripleafStemBlock" => F::BigDripleaf,

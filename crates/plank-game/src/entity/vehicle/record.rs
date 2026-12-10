@@ -519,6 +519,9 @@ impl Vehicle {
                         StaticValue::String(command.to_owned()),
                     ));
                 }
+                if let Some(fuse) = raw.int("fuse") {
+                    out.push(("DATA_ID_FUSE", StaticValue::Int(fuse)));
+                }
                 if let Some(output) = raw.get("LastOutput").and_then(static_entity::component) {
                     out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
                 }
