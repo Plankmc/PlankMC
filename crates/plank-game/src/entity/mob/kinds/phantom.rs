@@ -12,9 +12,10 @@
 //! below the sea level), counts 5 ticks (`adjustedTickDelay(10)` halves, as the goal does not update every tick), then swoops: the anchor is moved again, the phase
 //! becomes swoop for `reducedTickDelay((8 + E.nextInt(4)) × 20)` ticks and the swoop sound plays. The sweep
 //! goal flies at the target's middle and hits it on contact (box inflated by 0.2), then
-//! returns to circling (also after a collision or a recent hurt). The circle goal orbits the
-//! anchor at a distance of 5 to 15 and a height of −4 to 5 around it, redrawing them with
-//! chances 1/175, 1/125 and 1/225 a tick (`adjustedTickDelay` halves them). Cats are not simulated yet, so none scares it.
+//! returns to circling (also after a collision or a recent hurt). Every 20 ticks the sweep
+//! searches for cats (alive, box inflated by 16): each hisses and any cat scares it off. The
+//! circle goal orbits the anchor at a distance of 5 to 15 and a height of −4 to 5 around it,
+//! redrawing them with chances 1/175, 1/125 and 1/225 a tick (`adjustedTickDelay` halves them).
 //!
 //! **Controls**: the move control ([`move_control_tick`]) turns at most 4° a tick towards the
 //! move target and eases its speed (0.1 to 1.8 while it faces the target, towards 0.2
@@ -790,7 +791,25 @@ impl PhantomGoal {
                 if !swooping {
                     return false;
                 }
-                let _ = cat_search_tick;
+                // Every 20 ticks: the cats around it hiss; one scares it off.
+                let tick = cx.mob.base().tick_count;
+                if tick > *cat_search_tick {
+                    *cat_search_tick = tick + 20;
+                    let area = inflate(cx.mob.base().bounding_box(), 16.0, 16.0, 16.0);
+                    let cat_type =
+                        crate::entity::types::type_id("minecraft:cat").unwrap_or(i32::MIN);
+                    let cats = cx.mob.living_in_of(
+                        &area,
+                        &|type_id, _| type_id == cat_type,
+                        &mut |facts| facts.alive,
+                    );
+                    for cat in &cats {
+                        if let EntityRef::Stored(id) = cat.entity {
+                            super::cat::hiss_entity(&mut *cx.mob.world, id);
+                        }
+                    }
+                    *is_scared_of_cat = !cats.is_empty();
+                }
                 !*is_scared_of_cat
             }
             Self::CircleAroundAnchor { .. } => {

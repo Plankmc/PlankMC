@@ -1,0 +1,143 @@
+//! CT's cat goal tests: the wiring order, sitting, the lie-on-block search and the ocelot
+//! attack bite.
+
+#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
+
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::ai::goal::feline::{FelineGoal, MoveToBlock, OcelotAttack, SitWhenOrdered};
+use crate::entity::ai::test_support::Harness;
+use crate::entity::EntityKind;
+use crate::world::BlockWorld;
+
+fn cat_harness() -> Harness {
+    Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5))
+}
+
+fn cat_mob(h: &mut Harness) -> &mut CatData {
+    let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(h.id).unwrap().kind
+    else {
+        unreachable!()
+    };
+    match &mut mob.species {
+        Species::Cat(data) => data,
+        _ => unreachable!(),
+    }
+}
+
+fn ground(h: &mut Harness) {
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .on_ground = true;
+}
+
+#[test]
+fn m11d_ct_cat_goal_wiring_order() {
+    let h = cat_harness();
+    let ai = match &h.world.context_ref().entities.get(h.id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.ai.as_deref().unwrap(),
+        _ => unreachable!(),
+    };
+    let goals: Vec<(i32, &str)> = ai
+        .goals
+        .goals
+        .iter()
+        .map(|goal| (goal.priority, goal.goal.java_name()))
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            (1, "FloatGoal"),
+            (1, "PanicGoal"),
+            (2, "SitWhenOrderedToGoal"),
+            (4, "CatTemptGoal"),
+            (5, "CatLieOnBlockGoal"),
+            (6, "FollowOwnerGoal"),
+            (7, "CatSitOnBlockGoal"),
+            (8, "LeapAtTargetGoal"),
+            (9, "OcelotAttackGoal"),
+            (10, "BreedGoal"),
+            (11, "WaterAvoidingRandomStrollGoal"),
+            (12, "LookAtPlayerGoal"),
+            (4, "CatAvoidEntityGoal"),
+        ]
+    );
+    assert!(ai.targets.goals.is_empty());
+}
+
+#[test]
+fn m11d_ct_sit_when_ordered_sits_and_stands() {
+    let mut h = cat_harness();
+    ground(&mut h);
+    cat_mob(&mut h).tame.tame = true;
+    cat_mob(&mut h).tame.sitting = true;
+    let mut goal = SitWhenOrdered;
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    assert!(cat_mob(&mut h).in_sitting_pose);
+    assert!(h.run(|cx| goal.can_continue(cx)));
+    h.run(|cx| goal.stop(cx));
+    assert!(!cat_mob(&mut h).in_sitting_pose);
+
+    // Not ordered and wild: never.
+    cat_mob(&mut h).tame.tame = false;
+    cat_mob(&mut h).tame.sitting = false;
+    assert!(!h.run(|cx| goal.can_use(cx)));
+}
+
+#[test]
+fn m11d_ct_lie_on_block_finds_a_bed() {
+    let mut h = cat_harness();
+    ground(&mut h);
+    cat_mob(&mut h).tame.tame = true;
+    let bed = plank_data::blocks::default_state("minecraft:red_bed").unwrap();
+    let bed = crate::blocks::families::state::with(bed, "part", "foot");
+    // The vertical search of the lie goal starts at -2: the first layer is three below.
+    h.world.put(BlockPos::new(2, 61, 0), bed);
+    let mut goal = MoveToBlock::lie();
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(goal.block_pos, BlockPos::new(2, 61, 0));
+    // A sitting cat never searches.
+    cat_mob(&mut h).tame.sitting = true;
+    let mut sitting = MoveToBlock::lie();
+    assert!(!h.run(|cx| sitting.can_use(cx)));
+}
+
+#[test]
+fn m11d_ct_cat_goal_enum_reports_its_names() {
+    let names: Vec<&str> = FelineGoal::all()
+        .iter()
+        .map(FelineGoal::java_name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "SitWhenOrderedToGoal",
+            "FollowOwnerGoal",
+            "CatLieOnBlockGoal",
+            "CatSitOnBlockGoal",
+            "CatTemptGoal",
+            "CatAvoidEntityGoal",
+            "OcelotAttackGoal",
+        ]
+    );
+}
+
+#[test]
+fn m11d_ct_ocelot_attack_bites_in_reach() {
+    let mut h = Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
+    let prey = h.world.add_mob("minecraft:chicken", Vec3::new(1.5, 64.0, 0.5));
+    let mut goal = OcelotAttack::default();
+    h.run(|cx| {
+        cx.mob
+            .set_target(Some(crate::entity::EntityRef::Stored(prey)), crate::hooks::TargetReason::ClosestEntity);
+    });
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(goal.attack_time, 20, "a bite in reach starts the cooldown");
+}

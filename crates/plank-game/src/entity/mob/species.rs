@@ -370,6 +370,9 @@ impl Species {
                 | Self::Strider(_)
                 // M11d WF.
                 | Self::Wolf(_)
+                // M11d CT.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
         )
     }
 
@@ -416,6 +419,9 @@ impl Species {
                 | Self::ZombieNautilus(_)
                 // M11d WF: the wolf is an Animal.
                 | Self::Wolf(_)
+                // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
         )
     }
 
