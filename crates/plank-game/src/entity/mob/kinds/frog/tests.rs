@@ -7,6 +7,7 @@ use plank_types::Vec3;
 
 use super::*;
 use crate::entity::mob::spawn::{self, SpawnGroupData};
+use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
@@ -144,4 +145,90 @@ fn m11d_fr_frog_sounds_and_food() {
 
     assert!(is_food(item("minecraft:slime_ball")));
     assert!(!is_food(item("minecraft:spider_eye")));
+}
+
+/// The sound ids of the entity sound events so far.
+fn sounds_played(world: &MemoryWorld) -> Vec<u32> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, .. } => Some(*sound),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn m11d_fr_frog_breeding_lays_frogspawn_on_water_near_land() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(plank_types::BlockPos::new(8, 63, 8), water);
+    world.put(plank_types::BlockPos::new(7, 64, 8), stone);
+    let id = world.add_mob("minecraft:frog", AT);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        lay_frogspawn(&mut cx, 0, None);
+    }
+    let frogspawn = plank_data::blocks::default_state("minecraft:frogspawn").unwrap();
+    assert_eq!(world.state(plank_types::BlockPos::new(8, 64, 8)), frogspawn);
+    assert_eq!(
+        sounds_played(&world),
+        vec![sound_id("minecraft:entity.frog.lay_spawn").unwrap()]
+    );
+
+    // A child (a kind that bred one) lays nothing.
+    let mut world = MemoryWorld::new();
+    world.put(plank_types::BlockPos::new(8, 63, 8), water);
+    world.put(plank_types::BlockPos::new(7, 64, 8), stone);
+    let id = world.add_mob("minecraft:frog", AT);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        lay_frogspawn(&mut cx, 0, Some(99));
+    }
+    assert!(plank_data::blocks::is_air(
+        world.state(plank_types::BlockPos::new(8, 64, 8))
+    ));
+    assert!(sounds_played(&world).is_empty());
+
+    // No water near land: nothing is laid.
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:frog", AT);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        lay_frogspawn(&mut cx, 0, None);
+    }
+    assert!(sounds_played(&world).is_empty());
+}
+
+#[test]
+fn m11d_fr_froglight_follows_the_variant() {
+    assert_eq!(froglight("minecraft:cold"), "minecraft:verdant_froglight");
+    assert_eq!(
+        froglight("minecraft:warm"),
+        "minecraft:pearlescent_froglight"
+    );
+    assert_eq!(
+        froglight("minecraft:temperate"),
+        "minecraft:ochre_froglight"
+    );
 }
