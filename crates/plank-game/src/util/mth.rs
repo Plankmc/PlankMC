@@ -56,7 +56,24 @@ pub fn cos(value: impl Into<f64>) -> f32 {
     at(index)
 }
 
-/// `Mth.ASIN_TAB` and `Mth.COS_TAB`.
+/// The `ASIN_TAB`/`COS_TAB` entries where the host libm's `asin`/`cos` differ by one ulp
+/// from `java.lang.Math`'s (the JDK values the oracle ran with), as `(index, asin, cos)`
+/// raw bits. Ten of the 257 entries differ.
+const ATAN_TABLE_FIXES: [(usize, u64, u64); 10] = [
+    (61, 0x3fce_cbd7_5b6c_d8f0, 0x3fef_140a_0a08_6af1),
+    (86, 0x3fd5_ed2a_392b_b50f, 0x3fee_23ea_802b_4b1a),
+    (138, 0x3fe2_37e6_379c_dfc6, 0x3fea_f3d7_561a_9c44),
+    (140, 0x3fe2_841c_e086_2974, 0x3fea_ca75_94d4_4cbd),
+    (161, 0x3fe5_c3c0_c108_f95c, 0x3fe8_e120_22a5_ab3a),
+    (173, 0x3fe7_bea9_496d_5a54, 0x3fe7_9657_6c29_2765),
+    (196, 0x3feb_e786_6d3b_6480, 0x3fe4_95ce_efbd_c28b),
+    (229, 0x3ff1_b7d5_9dd4_0ba2, 0x3fdc_9bbc_9bb9_03fc),
+    (237, 0x3ff2_edf6_fac7_f5b8, 0x3fd8_3220_fb33_564e),
+    (252, 0x3ff6_4cf5_5148_366e, 0x3fc6_89f2_6c6b_01d5),
+];
+
+/// `Mth.ASIN_TAB` and `Mth.COS_TAB`, with the entries the host libm rounds differently
+/// pinned to the JDK's.
 fn atan_tables() -> &'static ([f64; 257], [f64; 257]) {
     static TABLES: OnceLock<([f64; 257], [f64; 257])> = OnceLock::new();
     TABLES.get_or_init(|| {
@@ -67,6 +84,10 @@ fn atan_tables() -> &'static ([f64; 257], [f64; 257]) {
             let value = index as f64 / 256.0;
             *asin = value.asin();
             *cos = asin.cos();
+        }
+        for (index, asin_bits, cos_bits) in ATAN_TABLE_FIXES {
+            asin[index] = f64::from_bits(asin_bits);
+            cos[index] = f64::from_bits(cos_bits);
         }
         (asin, cos)
     })
@@ -176,5 +197,15 @@ mod tests {
             );
         }
         assert!(atan2(f64::NAN, 1.0).is_nan());
+    }
+    /// The atan2 tables carry the JDK's values at the entries where the host libm rounds
+    /// differently (the oracle ran on a `HotSpot` JVM).
+    #[test]
+    fn atan_tables_are_pinned_to_the_jdk() {
+        let (asin, cos) = atan_tables();
+        for (index, asin_bits, cos_bits) in ATAN_TABLE_FIXES {
+            assert_eq!(asin[index].to_bits(), asin_bits, "asin {index}");
+            assert_eq!(cos[index].to_bits(), cos_bits, "cos {index}");
+        }
     }
 }

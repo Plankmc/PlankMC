@@ -592,47 +592,55 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         3,
         GoalKind::Fox(FoxGoal::DefendTrusted(DefendTrustedTargetGoal::new())),
     );
+    // The variant's prey targets (land, turtle egg, fish) are added by `finalizeSpawn` and
+    // on load, as vanilla does.
 }
 
-/// `setTargetGoals`: the prey targets of the variant (a red fox prefers land prey, a snow
-/// fox fish). Vanilla adds one land goal for chickens or rabbits; the shared target goal has
-/// no species predicate, so it is two goals (a known difference). The fish class is not in
-/// the goal library yet.
+/// `setTargetGoals`: the prey targets of the variant. A red fox gets the land prey (one goal
+/// for chickens or rabbits), the turtle egg and the fish at 4, 4 and 6; a snow fox gets the
+/// fish at 4 and the other two at 6. Called from `finalizeSpawn` and from a load.
 pub fn set_target_goals(mob: &mut Mob, kind: FoxType) {
     let Some(ai) = mob.ai.as_deref_mut() else {
         return;
     };
-    ai.targets
-        .goals
-        .retain(|wrapped| !matches!(wrapped.goal, GoalKind::NearestAttackableTarget(_)));
-    let ids: Vec<(i32, &str, TargetSelector)> = [
-        ("minecraft:chicken", TargetSelector::None),
-        ("minecraft:rabbit", TargetSelector::None),
-        ("minecraft:turtle", TargetSelector::TurtleBabyOnLand),
-    ]
-    .into_iter()
-    .filter_map(|(name, selector)| {
-        crate::entity::types::type_id(name).map(|id| (id, name, selector))
-    })
-    .collect();
-    let land_priority = if kind == FoxType::Red { 4 } else { 6 };
-    let turtle_priority = if kind == FoxType::Red { 4 } else { 6 };
-    for (id, name, selector) in ids {
-        let priority = if name == "minecraft:turtle" {
-            turtle_priority
-        } else {
-            land_priority
-        };
+    // Drop the prey goals a previous call (or the constructor) added; the defend goal is a
+    // `Fox` goal and stays.
+    ai.targets.goals.retain(|wrapped| match &wrapped.goal {
+        GoalKind::NearestAttackableTarget(goal) => !matches!(
+            goal.selector,
+            TargetSelector::FoxLandPrey
+                | TargetSelector::FoxFish
+                | TargetSelector::TurtleBabyOnLand
+        ),
+        _ => true,
+    });
+    let add = |ai: &mut MobAi, priority: i32, class: EntityClass, selector: TargetSelector| {
         ai.targets.add(
             priority,
             GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
-                EntityClass::Exact(id),
-                10,
-                false,
-                false,
-                selector,
+                class, 10, false, false, selector,
             )),
         );
+    };
+    match kind {
+        FoxType::Red => {
+            add(ai, 4, EntityClass::Animal, TargetSelector::FoxLandPrey);
+            add(ai, 4, EntityClass::Turtle, TargetSelector::TurtleBabyOnLand);
+            add(ai, 6, EntityClass::AbstractFish, TargetSelector::FoxFish);
+        }
+        FoxType::Snow => {
+            add(ai, 4, EntityClass::AbstractFish, TargetSelector::FoxFish);
+            add(ai, 6, EntityClass::Animal, TargetSelector::FoxLandPrey);
+            add(ai, 6, EntityClass::Turtle, TargetSelector::TurtleBabyOnLand);
+        }
+    }
+}
+
+/// `readAdditionalSaveData`'s `setTargetGoals`: the prey targets follow the loaded type.
+pub fn after_load(mob: &mut Mob) {
+    if let Some(data) = data(&mob.species) {
+        let kind = data.kind;
+        set_target_goals(mob, kind);
     }
 }
 
