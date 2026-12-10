@@ -24,24 +24,29 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
+use crate::entity::ai::LivingFacts;
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::{EntityKind, EntityRef};
 
 /// The `minecraft:frog_variant` registry.
 pub const VARIANT_REGISTRY: &str = "minecraft:frog_variant";
 /// `FrogVariants.TEMPERATE`: the default variant.
 pub const DEFAULT_VARIANT: &str = "minecraft:temperate";
 
-/// `Frog`'s fields: the variant.
+/// `Frog`'s fields: the variant and the tongue target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrogData {
     /// `variant`: a `minecraft:frog_variant` registry key.
     pub variant: &'static str,
+    /// `DATA_TONGUE_TARGET_ID`: the entity the tongue holds (synched only, never saved).
+    pub tongue_target: Option<i32>,
 }
 
 impl Default for FrogData {
     fn default() -> Self {
         Self {
             variant: DEFAULT_VARIANT,
+            tongue_target: None,
         }
     }
 }
@@ -114,40 +119,77 @@ impl super::d1::Hooks for Hooks {
         super::super::drops::base_experience_reward(cx)
     }
 
+    fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
+        ai::register_goals(ai, type_id);
+    }
+
+    fn custom_server_ai_step(
+        &self,
+        cx: &mut crate::entity::ai::AiCx<'_, '_>,
+        brain: Option<&mut crate::entity::ai::brain::Brain>,
+    ) {
+        custom_server_ai_step(cx, brain);
+    }
+
     fn get_breed_offspring(
         &self,
         cx: &mut MobCtx<'_>,
         partner: i32,
     ) -> super::super::breeding::BreedOffspring {
         let _ = (cx, partner);
-        // A frog has no child: the breeding lays frogspawn instead.
+        // A frog has no child: the mother becomes pregnant and lays frogspawn instead.
         super::super::breeding::BreedOffspring::None
     }
 
     fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
-        lay_frogspawn(cx, partner, child);
+        become_pregnant(cx, partner, child);
     }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &["variant"];
 
-/// Writes a frog's synched values into `data`: the variant's registry id, the default
-/// left unset.
+/// Writes a frog's synched values into `data`: the variant's registry id and the tongue
+/// target (an optional unsigned int: `id + 1` as a varint, 0 for none); the defaults stay
+/// unset.
 pub fn sync_data(type_id: i32, frog: &FrogData, data: &mut SynchedData) {
-    let Some(slot) = index(type_id, "DATA_VARIANT_ID") else {
+    if let Some(slot) = index(type_id, "DATA_VARIANT_ID") {
+        if frog.variant == DEFAULT_VARIANT {
+            data.reset(slot);
+        } else {
+            match plank_data::registry::synced_registry(VARIANT_REGISTRY)
+                .and_then(|registry| registry.id_of(frog.variant))
+            {
+                Some(id) => data.set(slot, DataValue::Encoded(super::cat::varint(id))),
+                None => data.reset(slot),
+            }
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_TONGUE_TARGET_ID") {
+        match frog.tongue_target {
+            Some(id) => data.set(
+                slot,
+                DataValue::Encoded(super::cat::varint(u32::try_from(id).unwrap_or(0) + 1)),
+            ),
+            None => data.reset(slot),
+        }
+    }
+}
+
+/// `setTongueTarget(entity)`: the tongue target in the species data and its synched value.
+pub fn set_tongue_target(cx: &mut MobCtx<'_>, target: Option<i32>) {
+    let type_id = cx.type_id();
+    let Some(entity) = cx.world.context().entities.get_mut(cx.id) else {
         return;
     };
-    if frog.variant == DEFAULT_VARIANT {
-        data.reset(slot);
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
         return;
-    }
-    match plank_data::registry::synced_registry(VARIANT_REGISTRY)
-        .and_then(|registry| registry.id_of(frog.variant))
-    {
-        Some(id) => data.set(slot, DataValue::Encoded(super::cat::varint(id))),
-        None => data.reset(slot),
-    }
+    };
+    let Species::Frog(data) = &mut mob.species else {
+        return;
+    };
+    data.tongue_target = target;
+    sync_data(type_id, data, &mut entity.base.data);
 }
 
 /// `Frog.finalizeSpawn`: the variant by the biome's spawn conditions from `L`, then the
@@ -162,6 +204,19 @@ fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData, pos: Vec3) {
     let variant = pick_variant(biome, moon_brightness, fin.l());
     if let Species::Frog(frog) = &mut fin.mob.species {
         frog.variant = variant;
+    }
+    // `FrogAi.initMemories(this, level.getRandom())`.
+    let cooldown = fin
+        .l()
+        .next_int_bounded(ai::TIME_BETWEEN_LONG_JUMPS.1 - ai::TIME_BETWEEN_LONG_JUMPS.0 + 1)
+        + ai::TIME_BETWEEN_LONG_JUMPS.0;
+    if let Some(ai) = fin.mob.ai.as_deref_mut()
+        && let Some(brain) = ai.brain.as_deref_mut()
+    {
+        brain.memories.set(
+            crate::entity::ai::brain::memory::MemoryId::LongJumpCooldownTicks,
+            crate::entity::ai::brain::memory::MemoryValue::Int(cooldown),
+        );
     }
     fin.ageable(group);
     fin.mob_part();
@@ -212,6 +267,30 @@ pub fn is_food(item: ItemId) -> bool {
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
 
+/// `Frog.canEat(entity)`: a cube mob whose size is not 1 cannot be eaten, else the
+/// `#minecraft:frog_food` entity type tag decides.
+pub fn can_eat(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
+    let cube_size = match target.entity {
+        EntityRef::Stored(id) => {
+            cx.world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => mob.species.cube().map(|cube| cube.size),
+                    _ => None,
+                })
+        }
+        EntityRef::Player(_) => None,
+    };
+    if cube_size.is_some_and(|size| size != 1) {
+        return false;
+    }
+    let type_id = u32::try_from(target.type_id).unwrap_or(u32::MAX);
+    plank_data::tags::registry_tag("minecraft:entity_type", "minecraft:frog_food")
+        .is_some_and(|tag| tag.contains(type_id))
+}
+
 /// The froglight a frog of `variant` drops when its tongue eats a magma cube. The variant to
 /// light mapping is the wiki's, not checked against the jar: cold verdant, warm pearlescent,
 /// temperate ochre.
@@ -223,62 +302,38 @@ pub fn froglight(variant: &str) -> &'static str {
     }
 }
 
-/// The breeding of a frog: no child, the mother lays frogspawn on a water surface near land
-/// (`TryLaySpawnOnWaterNearLand`; the brain walk to the water is not delivered, so this runs
-/// at the breeding position instead, a known difference). The block is placed with a full
-/// update (its `onPlace` schedules the hatch) and `frog.lay_spawn` plays.
-pub fn lay_frogspawn(cx: &mut MobCtx<'_>, _partner: i32, child: Option<i32>) {
+/// `Frog.spawnChildFromBreeding`: no child, the mother gets the `is_pregnant` memory (the
+/// `lay_spawn` brain activity then places the frogspawn near water and erases it). The AI is
+/// detached during the breeding behavior, so the memory goes through its inbox and is
+/// visible from the next brain tick.
+pub fn become_pregnant(cx: &mut MobCtx<'_>, _partner: i32, child: Option<i32>) {
     if child.is_some() {
         return;
     }
-    let around = cx.base().block_pos();
-    let Some(spot) = water_surface_near_land(cx.world.as_dyn(), around) else {
-        return;
-    };
-    let Some(state) = plank_data::blocks::default_state("minecraft:frogspawn") else {
-        return;
-    };
-    cx.world
-        .set_block_default(spot, state, crate::world::flags::UpdateFlags::ALL);
-    if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.lay_spawn") {
-        cx.sound(sound, 1.0, 1.0);
-    }
+    cx.mob_mut()
+        .mob
+        .ai_inbox
+        .push(crate::entity::mob::state::AiNote::SetMemory(
+            crate::entity::ai::brain::memory::MemoryId::IsPregnant,
+            crate::entity::ai::brain::memory::MemoryValue::Bool(true),
+            None,
+        ));
 }
 
-/// The water surface near land around `around`: the first air block (scanning the feet level,
-/// one above, one below; then x, z) with water below and a solid horizontal neighbour
-/// (reconstructed from `TryLaySpawnOnWaterNearLand`).
-fn water_surface_near_land(
-    world: &dyn crate::world::BlockWorld,
-    around: plank_types::BlockPos,
-) -> Option<plank_types::BlockPos> {
-    let solid = |at: plank_types::BlockPos| {
-        let state = world.state(at);
-        !plank_data::blocks::is_air(state) && crate::fluids::state::fluid_state(state).is_empty()
-    };
-    for y in [around.y, around.y + 1, around.y - 1] {
-        for x in (around.x - 1)..=(around.x + 1) {
-            for z in (around.z - 1)..=(around.z + 1) {
-                let pos = plank_types::BlockPos::new(x, y, z);
-                if !plank_data::blocks::is_air(world.state(pos)) {
-                    continue;
-                }
-                let below = plank_types::BlockPos::new(x, y - 1, z);
-                if !crate::fluids::state::fluid_state(world.state(below)).is_water() {
-                    continue;
-                }
-                let land = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .any(|&(dx, dz)| solid(plank_types::BlockPos::new(x + dx, y, z + dz)));
-                if land {
-                    return Some(pos);
-                }
-            }
-        }
+/// `Frog.customServerAiStep`: the brain tick, then the activity update.
+pub fn custom_server_ai_step(
+    cx: &mut crate::entity::ai::AiCx<'_, '_>,
+    brain: Option<&mut crate::entity::ai::brain::Brain>,
+) {
+    if let Some(brain) = brain {
+        brain.tick(cx);
+        ai::update_activity(brain);
     }
-    None
 }
 
 #[cfg(test)]
 #[path = "frog/tests.rs"]
 mod tests;
+
+#[path = "frog/ai.rs"]
+mod ai;
