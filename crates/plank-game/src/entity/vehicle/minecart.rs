@@ -435,6 +435,7 @@ pub fn spawn(
         hurt_time: 0,
         hurt_dir: 1,
         data: super::record::VehicleData::Minecart(super::record::MinecartData::default()),
+        leash: None,
         raw: plank_nbt::Compound::new(),
     };
     Some(crate::entity::add_fresh_entity(

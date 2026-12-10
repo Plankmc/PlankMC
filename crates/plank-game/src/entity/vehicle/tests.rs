@@ -8,7 +8,6 @@ use plank_types::Vec3;
 use super::nbt;
 use super::record::{BoatWood, MinecartKind, Vehicle, VehicleKind};
 use super::tick;
-use crate::entity::leash::LeashData;
 use crate::entity::nbt::{Decoded, decode as decode_entity, encode as encode_entity, encode_root};
 use crate::entity::players::NoPlayers;
 use crate::entity::static_entity::StaticValue;
@@ -542,10 +541,13 @@ fn m11d_seam_vehicle_passengers_are_the_base_graph() {
     assert!(saved.get("Passengers").is_none(), "{saved:?}");
 }
 
-/// A boat's `leash` round trips in both saved forms (an entity UUID compound and a knot
-/// block position), and the leash data reads both.
+/// A boat's `leash` is typed on the vehicle record in both saved forms (an entity UUID
+/// compound and a knot block position), round trips losslessly, and a changed or cleared
+/// holder is written or removed.
 #[test]
 fn m11d_seam_vehicle_leash_round_trips() {
+    use crate::entity::leash::Holder;
+
     let entity_form = Tag::Compound(Compound::new().with("UUID", Tag::IntArray(vec![5, 6, 7, 8])));
     let knot_form = Tag::IntArray(vec![6, -60, 4]);
     for leash in [entity_form, knot_form] {
@@ -554,10 +556,28 @@ fn m11d_seam_vehicle_leash_round_trips() {
             panic!("a record");
         };
         assert_eq!(bytes(&encode_entity(&entity).unwrap()), bytes(&stored));
-        let data = LeashData::from_nbt(&entity.base.unknown).expect("a leash");
+        let EntityKind::Vehicle(vehicle) = &entity.kind else {
+            panic!("a vehicle");
+        };
+        let data = vehicle.leash.clone().expect("a leash");
         assert!(data.is_valid(), "{leash:?}");
         assert_eq!(data.to_tag(), Some(leash));
     }
+
+    // A changed holder writes the canonical form in place; a cleared one removes the key.
+    let stored = stored("minecraft:oak_boat").with(
+        "leash",
+        Tag::Compound(Compound::new().with("UUID", Tag::IntArray(vec![5, 6, 7, 8]))),
+    );
+    let mut vehicle = vehicle_of(&stored);
+    vehicle.leash.as_mut().unwrap().set_holder(Some(Holder::Knot(
+        plank_types::BlockPos::new(1, 2, 3),
+    )));
+    let saved = nbt::encode(&vehicle);
+    assert_eq!(saved.get("leash"), Some(&Tag::IntArray(vec![1, 2, 3])));
+    vehicle.leash = None;
+    let saved = nbt::encode(&vehicle);
+    assert!(!saved.contains_key("leash"));
 }
 
 /// The record's drop item follows the kind.
