@@ -1,0 +1,426 @@
+//! WF's focused tests (`m11d_wf`): the wolf codec, synched values, spawn variants, taming,
+//! sitting, collar dye, food, sounds, spawn rules and owner exclusion.
+
+use plank_items::ItemId;
+use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::EntityKind;
+use crate::entity::ai::LivingFacts;
+use crate::entity::data::DataValue;
+use crate::entity::mob::kinds;
+use crate::entity::mob::spawn::{self, SpawnGroupData};
+use crate::entity::players::NoPlayers;
+use crate::hooks::SpawnReason;
+use crate::interaction::place_context::Hand;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+use crate::world::{BlockWorld, PlayerFacts};
+
+const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+const PLAYER: i32 = 5;
+
+fn wolf_type() -> i32 {
+    crate::entity::types::type_id("minecraft:wolf").unwrap()
+}
+
+fn item(name: &str) -> ItemId {
+    ItemId::from_name(name).unwrap()
+}
+
+fn facts(hand: ItemId) -> PlayerFacts {
+    let mut facts = PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = hand;
+    facts
+}
+
+fn world_with(hand: ItemId) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    world.add_player(facts(hand));
+    let id = world.add_mob("minecraft:wolf", AT);
+    (world, id)
+}
+
+fn mob_of(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+fn wolf_of(world: &MemoryWorld, id: i32) -> WolfData {
+    match &mob_of(world, id).species {
+        Species::Wolf(data) => data.clone(),
+        _ => panic!("not a wolf"),
+    }
+}
+
+fn edit_wolf(world: &mut MemoryWorld, id: i32, f: impl FnOnce(&mut WolfData)) {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    let Species::Wolf(data) = &mut mob.species else {
+        panic!("not a wolf")
+    };
+    f(data);
+}
+
+fn interact(world: &mut MemoryWorld, id: i32, hand: Hand) -> InteractionResult {
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    kinds::interact(&mut cx, PLAYER, hand)
+}
+
+fn entity_events(world: &MemoryWorld) -> Vec<i8> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::EntityEvent { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A seed whose first `E.nextInt(3)` is 0 (or not).
+fn seed_with_roll(want_zero: bool) -> i64 {
+    (0..1000)
+        .find(|seed| (JavaRandom::new(*seed).next_int(3) == 0) == want_zero)
+        .unwrap()
+}
+
+#[test]
+fn m11d_wf_codec_round_trips_the_defaults() {
+    let data = WolfData::default();
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(out.get("CollarColor"), Some(&Tag::Byte(14)));
+    assert_eq!(
+        out.get("variant"),
+        Some(&Tag::String("minecraft:pale".to_owned()))
+    );
+    assert_eq!(
+        out.get("sound_variant"),
+        Some(&Tag::String("minecraft:classic".to_owned()))
+    );
+    assert_eq!(out.get("Sitting"), Some(&Tag::Byte(0)));
+    assert_eq!(out.get("Owner"), None);
+    let mut back = WolfData::default();
+    back.load(&out);
+    assert_eq!(back, data);
+}
+
+#[test]
+fn m11d_wf_codec_reads_the_collar_and_normalizes_an_unknown_id() {
+    for (byte, expected) in [(3, 3), (15, 15), (99, 0), (-1, 0)] {
+        let nbt = Compound::new().with("CollarColor", Tag::Byte(byte));
+        let mut data = WolfData::default();
+        data.load(&nbt);
+        assert_eq!(data.collar, expected, "byte {byte}");
+    }
+    let mut data = WolfData::default();
+    data.load(&Compound::new());
+    assert_eq!(data.collar, 14, "the default is red");
+}
+
+#[test]
+fn m11d_wf_codec_reads_known_variants_and_keeps_unknown_ones() {
+    let nbt = Compound::new()
+        .with("variant", "spotted")
+        .with("sound_variant", "minecraft:puglin");
+    let mut data = WolfData::default();
+    data.load(&nbt);
+    assert_eq!(
+        data.variant, "minecraft:spotted",
+        "a bare name gets the namespace"
+    );
+    assert_eq!(data.sound_variant, "minecraft:puglin");
+    let nbt = Compound::new()
+        .with("variant", "minecraft:not_a_wolf")
+        .with("sound_variant", "minecraft:not_a_sound");
+    let mut data = WolfData::default();
+    data.load(&nbt);
+    assert_eq!(data.variant, "minecraft:pale");
+    assert_eq!(data.sound_variant, "minecraft:classic");
+}
+
+#[test]
+fn m11d_wf_codec_preserves_a_malformed_owner() {
+    let raw = Tag::Int(7);
+    let nbt = Compound::new().with("Owner", raw.clone());
+    let mut data = WolfData::default();
+    data.load(&nbt);
+    assert_eq!(data.tame.raw_owner(), Some(&raw));
+    assert!(!data.tame.tame, "a malformed owner leaves it untamed");
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(out.get("Owner"), Some(&raw));
+}
+
+#[test]
+fn m11d_wf_sync_writes_non_defaults() {
+    let type_id = wolf_type();
+    let mut wolf = WolfData {
+        collar: 3,
+        variant: "minecraft:woods",
+        sound_variant: "minecraft:angry",
+        ..WolfData::default()
+    };
+    wolf.tame.tame = true;
+    wolf.tame.sitting = true;
+    let mut data = SynchedData::default();
+    sync_data(type_id, &wolf, &mut data);
+    let flags = index(type_id, "DATA_FLAGS_ID").unwrap();
+    // Bit 1 in-sitting-pose, bit 4 tame.
+    assert_eq!(data.get(flags), Some(&DataValue::Byte(5)));
+    let collar = index(type_id, "DATA_COLLAR_COLOR").unwrap();
+    assert_eq!(data.get(collar), Some(&DataValue::Int(3)));
+    let variant = index(type_id, "DATA_VARIANT_ID").unwrap();
+    assert_eq!(
+        data.get(variant),
+        Some(&DataValue::Encoded(vec![8])),
+        "woods is the ninth variant"
+    );
+    let sound = index(type_id, "DATA_SOUND_VARIANT_ID").unwrap();
+    assert_eq!(
+        data.get(sound),
+        Some(&DataValue::Encoded(vec![0])),
+        "angry is the first sound"
+    );
+}
+
+#[test]
+fn m11d_wf_sync_leaves_defaults_unset() {
+    let mut data = SynchedData::default();
+    sync_data(wolf_type(), &WolfData::default(), &mut data);
+    assert!(data.values().is_empty(), "{:?}", data.values());
+}
+
+#[test]
+fn m11d_wf_finalize_draws_variant_then_sound_then_mob_part() {
+    let mut world = MemoryWorld::new();
+    // Plains: only the pale fallback matches. The chunk must exist for the zoomed biome.
+    world.fill_biome(crate::environment::climate::biome_id("minecraft:plains").unwrap());
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(plank_types::BlockPos::new(8, 63, 8), stone);
+    world.seed_randoms(7, 1234, 9);
+    let mut wolf = spawn::create(&mut world, wolf_type(), AT);
+    let mut group = SpawnGroupData::default();
+    let mut expected = world.context_ref().random.clone();
+    // The variant pick draws even over one survivor.
+    expected.next_int_bounded(1);
+    let sound = expected.next_int_bounded(7);
+    // The ageable part draws no baby roll (the pack group data says no), then Mob's part.
+    expected.triangle(0.0, 0.114_850_000_000_000_01);
+    expected.next_float();
+    spawn::finalize_spawn(&mut world, &mut wolf, SpawnReason::Natural, &mut group);
+    let EntityKind::Mob(mob) = &wolf.kind else {
+        panic!("not a mob")
+    };
+    let Species::Wolf(data) = &mob.species else {
+        panic!("not a wolf")
+    };
+    assert_eq!(data.variant, "minecraft:pale");
+    assert_eq!(
+        data.sound_variant,
+        WOLF_SOUND_VARIANTS[usize::try_from(sound).unwrap()]
+    );
+    assert!(
+        group.ageable.is_some_and(|group| !group.should_spawn_baby),
+        "the pack group data forbids babies"
+    );
+    assert_eq!(
+        world.context().random.next_int_bounded(1000),
+        expected.next_int_bounded(1000),
+        "the level random is exactly where the draws leave it"
+    );
+}
+
+#[test]
+fn m11d_wf_taming_rolls_one_in_three() {
+    let (mut world, id) = world_with(item("minecraft:bone"));
+    world.context().entity_random.set_seed(seed_with_roll(true));
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    let wolf = wolf_of(&world, id);
+    assert!(wolf.tame.tame);
+    assert!(wolf.tame.sitting, "a freshly tamed wolf sits");
+    assert_eq!(wolf.tame.owner, Some(u128::from(PLAYER.cast_unsigned())));
+    assert_eq!(mob_of(&world, id).living.health, 40.0);
+    assert!(
+        (mob_of(&world, id)
+            .living
+            .attributes
+            .base("minecraft:max_health")
+            - 40.0)
+            .abs()
+            < f64::EPSILON
+    );
+    assert_eq!(entity_events(&world), vec![7]);
+    assert_eq!(mob_of(&world, id).mob.target, None);
+
+    let (mut world, id) = world_with(item("minecraft:bone"));
+    world
+        .context()
+        .entity_random
+        .set_seed(seed_with_roll(false));
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert!(!wolf_of(&world, id).tame.tame);
+    assert_eq!(entity_events(&world), vec![6]);
+}
+
+#[test]
+fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+    assert!(wolf_of(&world, id).tame.sitting);
+    interact(&mut world, id, Hand::Main);
+    assert!(!wolf_of(&world, id).tame.sitting);
+    let flags = index(wolf_type(), "DATA_FLAGS_ID").unwrap();
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .data
+            .get(flags),
+        Some(&DataValue::Byte(4)),
+        "not sitting, still tamed: only the tame bit is set"
+    );
+}
+
+#[test]
+fn m11d_wf_a_collar_dye_changes_the_collar() {
+    let (mut world, id) = world_with(item("minecraft:blue_dye"));
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+    assert_eq!(wolf_of(&world, id).collar, 11, "blue");
+    let collar = index(wolf_type(), "DATA_COLLAR_COLOR").unwrap();
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .data
+            .get(collar),
+        Some(&DataValue::Int(11))
+    );
+}
+
+#[test]
+fn m11d_wf_a_tamed_wolf_heals_from_meat() {
+    let (mut world, id) = world_with(item("minecraft:beef"));
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.health = 4.0;
+    }
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+    assert!(mob_of(&world, id).living.health > 4.0);
+}
+
+#[test]
+fn m11d_wf_can_attack_excludes_the_owner() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let owner = world.players()[0];
+    let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));
+    let mut players = NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let owner: LivingFacts = crate::entity::mob::player_facts(&owner);
+    let other: LivingFacts =
+        crate::entity::mob::mob_facts(cx.world.context_ref().entities.get(other).unwrap()).unwrap();
+    assert!(!kinds::can_attack(&cx, &owner), "never its owner");
+    assert!(kinds::can_attack(&cx, &other), "another mob is a target");
+}
+
+#[test]
+fn m11d_wf_sounds_follow_the_sound_variant() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    let classic = super::super::super::sounds::sound_id("minecraft:entity.wolf.ambient");
+    assert_eq!(sounds(mob_of(&world, id)).ambient, classic);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.sound_variant = "minecraft:big";
+    });
+    assert_eq!(
+        sounds(mob_of(&world, id)).ambient,
+        super::super::super::sounds::sound_id("minecraft:entity.wolf_big.ambient")
+    );
+    // A baby uses the baby set of any sound variant.
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.mob.ageable = Some(crate::entity::mob::state::AgeableState {
+            age: -24_000,
+            ..crate::entity::mob::state::AgeableState::default()
+        });
+    }
+    assert_eq!(
+        sounds(mob_of(&world, id)).ambient,
+        super::super::super::sounds::sound_id("minecraft:entity.baby_wolf.ambient")
+    );
+}
+
+#[test]
+fn m11d_wf_spawn_rules_need_a_wolf_floor_and_light() {
+    let mut world = MemoryWorld::new();
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    world.put(plank_types::BlockPos::new(0, 63, 0), grass);
+    assert!(check_spawn_rules(
+        &world,
+        SpawnReason::Natural,
+        plank_types::BlockPos::new(0, 64, 0)
+    ));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(plank_types::BlockPos::new(0, 63, 0), stone);
+    assert!(!check_spawn_rules(
+        &world,
+        SpawnReason::Natural,
+        plank_types::BlockPos::new(0, 64, 0)
+    ));
+}
+
+#[test]
+fn m11d_wf_is_food_is_the_wolf_food_tag() {
+    assert!(is_food(item("minecraft:beef")));
+    assert!(is_food(item("minecraft:rotten_flesh")));
+    assert!(!is_food(item("minecraft:bone")));
+    assert!(kinds::is_food(wolf_type(), item("minecraft:beef")));
+}
