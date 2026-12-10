@@ -18,6 +18,8 @@ use crate::entity::mob::{Mob, MobCtx};
 pub fn tame_data(mob: &Mob) -> Option<&TameData> {
     match &mob.species {
         Species::Wolf(wolf) => Some(&wolf.tame),
+        // M11d CT: the cat embeds the shared tamable base.
+        Species::Cat(cat) => Some(&cat.tame),
         _ => None,
     }
 }
@@ -26,6 +28,8 @@ pub fn tame_data(mob: &Mob) -> Option<&TameData> {
 pub fn tame_data_mut(mob: &mut Mob) -> Option<&mut TameData> {
     match &mut mob.species {
         Species::Wolf(wolf) => Some(&mut wolf.tame),
+        // M11d CT.
+        Species::Cat(cat) => Some(&mut cat.tame),
         _ => None,
     }
 }
@@ -233,14 +237,23 @@ impl SitWhenOrderedToGoal {
 /// Sets `setInSittingPose` on the mob's species data (the synched flag follows).
 fn set_sitting_pose(mob: &mut MobCtx<'_>, value: bool) {
     let type_id = mob.type_id();
-    let wolf = match &mut mob.mob_mut().species {
+    let (wolf, cat) = match &mut mob.mob_mut().species {
         Species::Wolf(wolf) => {
             wolf.sitting_pose = value;
-            wolf.clone()
+            (Some(wolf.clone()), None)
+        }
+        // M11d CT.
+        Species::Cat(cat) => {
+            cat.in_sitting_pose = value;
+            (None, Some(cat.clone()))
         }
         _ => return,
     };
-    crate::entity::mob::kinds::wolf::sync_data(type_id, &wolf, &mut mob.base_mut().data);
+    if let Some(wolf) = wolf {
+        crate::entity::mob::kinds::wolf::sync_data(type_id, &wolf, &mut mob.base_mut().data);
+    } else if let Some(cat) = cat {
+        crate::entity::mob::kinds::cat::sync_data(type_id, &cat, &mut mob.base_mut().data);
+    }
 }
 
 /// `BegGoal`: a wolf looks at a nearby player holding a bone or its food.

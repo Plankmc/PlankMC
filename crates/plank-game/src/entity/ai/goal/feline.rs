@@ -1,9 +1,9 @@
 //! The feline goals (M11d CT): the cat's and ocelot's own goals of the goal library.
 //!
-//! Ported here: `SitWhenOrderedToGoal`, `FollowOwnerGoal`, `CatLieOnBlockGoal` and
-//! `CatSitOnBlockGoal` (both `MoveToBlockGoal`s), `CatTemptGoal` / `OcelotTemptGoal`, the
-//! avoid-players goal gated on the tame/trust flag, `OcelotAttackGoal` and
-//! `CatRelaxOnOwnerGoal` (with the morning gift).
+//! Ported here: `CatLieOnBlockGoal` and `CatSitOnBlockGoal` (both `MoveToBlockGoal`s),
+//! `CatTemptGoal` / `OcelotTemptGoal`, the avoid-players goal gated on the tame/trust flag,
+//! `OcelotAttackGoal` and `CatRelaxOnOwnerGoal` (with the morning gift). The pets' shared
+//! `SitWhenOrderedToGoal` and `FollowOwnerGoal` are in [`super::tame`].
 //!
 //! Not here yet (known differences): the non-tame random target goals (the target library
 //! has no tame gate) and the cat's scare of creepers (the creeper's own avoid goals already
@@ -28,10 +28,6 @@ fn dist_sqr(a: plank_types::Vec3, b: plank_types::Vec3) -> f64 {
 /// One feline goal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FelineGoal {
-    /// `SitWhenOrderedToGoal`.
-    SitWhenOrdered(SitWhenOrdered),
-    /// `FollowOwnerGoal`.
-    FollowOwner(FollowOwner),
     /// `CatLieOnBlockGoal` or `CatSitOnBlockGoal`.
     MoveToBlock(MoveToBlock),
     /// `CatTemptGoal` or `OcelotTemptGoal`.
@@ -48,8 +44,6 @@ impl FelineGoal {
     /// Every goal of the enum, in declaration order (the seam tests).
     pub fn all() -> Vec<Self> {
         vec![
-            Self::SitWhenOrdered(SitWhenOrdered),
-            Self::FollowOwner(FollowOwner::new(1.0, 10.0, 5.0)),
             Self::MoveToBlock(MoveToBlock::lie()),
             Self::MoveToBlock(MoveToBlock::sit()),
             Self::Tempt(Tempt::cat(0.6)),
@@ -62,8 +56,6 @@ impl FelineGoal {
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         match self {
-            Self::SitWhenOrdered(goal) => goal.flags(),
-            Self::FollowOwner(goal) => goal.flags(),
             Self::MoveToBlock(goal) => goal.flags(),
             Self::Tempt(goal) => goal.flags(),
             Self::AvoidPlayers(goal) => goal.flags(),
@@ -75,8 +67,6 @@ impl FelineGoal {
     /// The Java class name.
     pub fn java_name(&self) -> &'static str {
         match self {
-            Self::SitWhenOrdered(goal) => goal.java_name(),
-            Self::FollowOwner(goal) => goal.java_name(),
             Self::MoveToBlock(goal) => goal.java_name(),
             Self::Tempt(goal) => goal.java_name(),
             Self::AvoidPlayers(goal) => goal.java_name(),
@@ -88,8 +78,6 @@ impl FelineGoal {
     /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::SitWhenOrdered(goal) => goal.can_use(cx),
-            Self::FollowOwner(goal) => goal.can_use(cx),
             Self::MoveToBlock(goal) => goal.can_use(cx),
             Self::Tempt(goal) => goal.can_use(cx),
             Self::AvoidPlayers(goal) => goal.can_use(cx),
@@ -101,8 +89,6 @@ impl FelineGoal {
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
-            Self::SitWhenOrdered(goal) => goal.can_continue(cx),
-            Self::FollowOwner(goal) => goal.can_continue(cx),
             Self::MoveToBlock(goal) => goal.can_continue(cx),
             Self::Tempt(goal) => goal.can_continue(cx),
             Self::AvoidPlayers(goal) => goal.can_continue(cx),
@@ -119,8 +105,6 @@ impl FelineGoal {
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
-            Self::SitWhenOrdered(goal) => goal.start(cx),
-            Self::FollowOwner(goal) => goal.start(cx),
             Self::MoveToBlock(goal) => goal.start(cx),
             Self::Tempt(goal) => goal.start(cx),
             Self::AvoidPlayers(goal) => goal.start(cx),
@@ -132,8 +116,6 @@ impl FelineGoal {
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
-            Self::SitWhenOrdered(goal) => goal.stop(cx),
-            Self::FollowOwner(goal) => goal.stop(cx),
             Self::MoveToBlock(goal) => goal.stop(cx),
             Self::Tempt(goal) => goal.stop(cx),
             Self::AvoidPlayers(goal) => goal.stop(cx),
@@ -145,8 +127,6 @@ impl FelineGoal {
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
-            Self::SitWhenOrdered(goal) => goal.tick(cx),
-            Self::FollowOwner(goal) => goal.tick(cx),
             Self::MoveToBlock(goal) => goal.tick(cx),
             Self::Tempt(goal) => goal.tick(cx),
             Self::AvoidPlayers(goal) => goal.tick(cx),
@@ -175,7 +155,7 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
     goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
     goals.add(
         2,
-        GoalKind::Feline(FelineGoal::SitWhenOrdered(SitWhenOrdered)),
+        GoalKind::SitWhenOrderedTo(super::tame::SitWhenOrderedToGoal::new()),
     );
     goals.add(
         3,
@@ -188,7 +168,7 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
     );
     goals.add(
         6,
-        GoalKind::Feline(FelineGoal::FollowOwner(FollowOwner::new(1.0, 10.0, 5.0))),
+        GoalKind::FollowOwner(super::tame::FollowOwnerGoal::new(1.0, 10.0, 5.0)),
     );
     goals.add(
         7,
@@ -251,185 +231,6 @@ pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
         4,
         GoalKind::Feline(FelineGoal::AvoidPlayers(AvoidPlayers::ocelot())),
     );
-}
-
-/// `SitWhenOrderedToGoal`: an ordered cat sits, unless in water or airborne.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SitWhenOrdered;
-
-impl SitWhenOrdered {
-    /// The goal's flags.
-    pub fn flags(&self) -> Flags {
-        MOVE | JUMP
-    }
-
-    /// The Java class name.
-    pub fn java_name(&self) -> &'static str {
-        "SitWhenOrderedToGoal"
-    }
-
-    /// `canUse`: an ordered or tamed cat, not in water, on the ground, and (a loaded owner
-    /// hurt nearby would veto; that fact is not in the player port yet) ordered.
-    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let (ordered, tame) = match cat::data(&cx.mob.mob().species) {
-            Some(data) => (data.tame.sitting, data.tame.tame),
-            None => return false,
-        };
-        if !ordered && !tame {
-            return false;
-        }
-        if cx.mob.base().physics.in_water {
-            return false;
-        }
-        if !cx.mob.base().on_ground {
-            return false;
-        }
-        ordered
-    }
-
-    /// `canContinueToUse`: still ordered.
-    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        cat::data(&cx.mob.mob().species).is_some_and(|data| data.tame.sitting)
-    }
-
-    /// `start`: stops the path and sits.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        cx.nav.stop();
-        cat::set_in_sitting_pose(cx.mob, true);
-    }
-
-    /// `stop`: stands.
-    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        cat::set_in_sitting_pose(cx.mob, false);
-    }
-
-    /// `tick`: nothing.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = cx;
-    }
-}
-
-/// `FollowOwnerGoal`: follows a loaded owner, teleporting when too far.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FollowOwner {
-    /// `speedModifier`.
-    pub speed: f64,
-    /// `startDistance`.
-    pub start_distance: f32,
-    /// `stopDistance`.
-    pub stop_distance: f32,
-    /// `owner`.
-    pub owner: Option<EntityRef>,
-    /// `timeToRecalcPath`.
-    pub time_to_recalc: i32,
-}
-
-impl FollowOwner {
-    /// `new FollowOwnerGoal(tamable, speed, start, stop)`.
-    pub fn new(speed: f64, start: f32, stop: f32) -> Self {
-        Self {
-            speed,
-            start_distance: start,
-            stop_distance: stop,
-            owner: None,
-            time_to_recalc: 0,
-        }
-    }
-
-    /// The goal's flags.
-    pub fn flags(&self) -> Flags {
-        MOVE | super::LOOK
-    }
-
-    /// The Java class name.
-    pub fn java_name(&self) -> &'static str {
-        "FollowOwnerGoal"
-    }
-
-    /// `canUse`: a loaded owner, able to move to it, farther than the start distance.
-    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let Some(data) = cat::data(&cx.mob.mob().species) else {
-            return false;
-        };
-        let Some(owner) = data.tame.owner_entity(cx.mob) else {
-            return false;
-        };
-        if data.tame.unable_to_move_to_owner(cx.mob) {
-            return false;
-        }
-        let Some(facts) = cx.mob.living(owner) else {
-            return false;
-        };
-        if dist_sqr(cx.mob.base().pos, facts.pos)
-            < f64::from(self.start_distance) * f64::from(self.start_distance)
-        {
-            return false;
-        }
-        self.owner = Some(owner);
-        true
-    }
-
-    /// `canContinueToUse`: the path is not done, still able to move and farther than the
-    /// stop distance.
-    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if cx.nav.is_done() {
-            return false;
-        }
-        let Some(owner) = self.owner else {
-            return false;
-        };
-        let Some(data) = cat::data(&cx.mob.mob().species) else {
-            return false;
-        };
-        if data.tame.unable_to_move_to_owner(cx.mob) {
-            return false;
-        }
-        let Some(facts) = cx.mob.living(owner) else {
-            return false;
-        };
-        dist_sqr(cx.mob.base().pos, facts.pos)
-            > f64::from(self.stop_distance) * f64::from(self.stop_distance)
-    }
-
-    /// `start`: the recalc timer.
-    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let _ = cx;
-        self.time_to_recalc = 0;
-    }
-
-    /// `stop`: forgets the owner and stops the path.
-    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.owner = None;
-        cx.nav.stop();
-    }
-
-    /// `tick`: looks at the owner, and every ten ticks (adjusted) teleports when too far or
-    /// walks to it.
-    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(owner) = self.owner else {
-            return;
-        };
-        let data = cat::data(&cx.mob.mob().species).cloned();
-        let far = data
-            .as_ref()
-            .is_some_and(|data| data.tame.should_try_teleport_to_owner(cx.mob));
-        if !far {
-            let head = crate::entity::mob::kinds::max_head_yaw(cx.mob.mob());
-            cx.look.set_look_at_entity(cx.mob, owner, head, 40.0);
-        }
-        self.time_to_recalc -= 1;
-        if self.time_to_recalc > 0 {
-            return;
-        }
-        self.time_to_recalc = reduced_tick_delay(10);
-        if far {
-            if let Some(data) = data {
-                data.tame.teleport_to_owner(cx.mob);
-            }
-        } else {
-            cx.nav.move_to_entity(cx.mob, owner, self.speed);
-        }
-    }
 }
 
 /// Which `MoveToBlockGoal` this is.

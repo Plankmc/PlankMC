@@ -8,9 +8,8 @@ use plank_types::{BlockPos, Vec3};
 use super::*;
 use crate::entity::EntityKind;
 use crate::entity::ai::AiCx;
-use crate::entity::ai::goal::feline::{
-    FelineGoal, MoveToBlock, OcelotAttack, RelaxOnOwner, SitWhenOrdered,
-};
+use crate::entity::ai::goal::feline::{FelineGoal, MoveToBlock, OcelotAttack, RelaxOnOwner};
+use crate::entity::ai::goal::tame::SitWhenOrderedToGoal;
 use crate::entity::ai::test_support::Harness;
 use crate::entity::players::SleepInfo;
 use crate::loot::random::{LegacyRandom, RandomSource};
@@ -83,7 +82,7 @@ fn m11d_ct_sit_when_ordered_sits_and_stands() {
     ground(&mut h);
     cat_mob(&mut h).tame.tame = true;
     cat_mob(&mut h).tame.sitting = true;
-    let mut goal = SitWhenOrdered;
+    let mut goal = SitWhenOrderedToGoal::new();
     assert!(h.run(|cx| goal.can_use(cx)));
     h.run(|cx| goal.start(cx));
     assert!(cat_mob(&mut h).in_sitting_pose);
@@ -124,8 +123,6 @@ fn m11d_ct_cat_goal_enum_reports_its_names() {
     assert_eq!(
         names,
         [
-            "SitWhenOrderedToGoal",
-            "FollowOwnerGoal",
             "CatLieOnBlockGoal",
             "CatSitOnBlockGoal",
             "CatTemptGoal",
