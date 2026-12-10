@@ -255,19 +255,35 @@ fn encode_tree<'a>(
     if entity.base.passenger_ids.is_empty() {
         return Some(out);
     }
-    let mut list: Vec<Tag> = entity
-        .base
-        .passenger_ids
+    if let Some(passengers) =
+        passengers_tag(&entity.base.passenger_ids, &entity.base.passengers, lookup)
+    {
+        out.insert("Passengers", passengers);
+    }
+    Some(out)
+}
+
+/// The single `Passengers` list of a root save, `None` when it is empty: every stored
+/// passenger record of `passenger_ids` in order (recursively), then the opaque
+/// `passengers`. An id without a record (a player is never a stored record) is skipped,
+/// so players never serialize.
+pub(crate) fn passengers_tag<'a>(
+    passenger_ids: &[i32],
+    opaque: &[Compound],
+    lookup: &dyn Fn(i32) -> Option<&'a Entity>,
+) -> Option<Tag> {
+    let mut list: Vec<Tag> = passenger_ids
         .iter()
         .filter_map(|id| lookup(*id))
         .filter_map(|passenger| encode_tree(passenger, lookup))
         .map(Tag::Compound)
         .collect();
-    list.extend(entity.base.passengers.iter().cloned().map(Tag::Compound));
-    if !list.is_empty() {
-        out.insert("Passengers", Tag::List(list));
+    list.extend(opaque.iter().cloned().map(Tag::Compound));
+    if list.is_empty() {
+        None
+    } else {
+        Some(Tag::List(list))
     }
-    Some(out)
 }
 
 /// The simulated passengers of a decoded record (`loadEntityRecursive`'s passengers): each

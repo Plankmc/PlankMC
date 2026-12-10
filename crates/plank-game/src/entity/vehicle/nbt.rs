@@ -1,16 +1,23 @@
 //! The vehicle disk codec (M11d SK-V): reads a stored boat or minecart compound into
 //! the [`Vehicle`] record and writes it back.
 //!
-//! Reading is lenient, like vanilla's `ValueInput` getters: a missing key takes the
-//! default, and any numeric tag type is accepted for a number. The whole compound is
-//! kept in [`Vehicle::raw`], so keys this codec does not model stay stored.
+//! Key ownership:
+//! * The common entity keys, `Passengers` included, belong to the shared entity codec
+//!   in [`crate::entity::nbt`]. The root save writes the passenger graph from
+//!   [`EntityBase`] (`passenger_ids` plus the opaque `passengers`) exactly once; this
+//!   module never writes `Passengers`.
+//! * The kind keys belong to this module.
+//! * [`Vehicle::raw`] is a preservation baseline only: an untouched vehicle keeps its
+//!   stored bytes (key order, tag types, legacy ids and malformed values included).
 //!
-//! Writing puts a modeled key back only when its value changed since the read: an
-//! untouched record returns its stored compound byte for byte (key order, tag types, an
-//! empty `Passengers` list and legacy ids included). A changed key keeps its stored
-//! position; a key that becomes present is inserted in vanilla's kind-key order. A
-//! changed container is normalized to vanilla's either/or form (a loot table with its
-//! nonzero seed, or the item list); an untouched mixed compound stays as stored.
+//! Reading is lenient, like vanilla's `ValueInput` getters: a missing key takes the
+//! default, and any numeric tag type is accepted for a number.
+//!
+//! Writing puts a modeled key back only when its value changed since the read. A
+//! changed key keeps its stored position; a key that becomes present is inserted in
+//! vanilla's kind-key order. A changed container is normalized to vanilla's either/or
+//! form (a loot table with its nonzero seed, or the item list); an untouched mixed
+//! compound stays as stored.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
@@ -18,12 +25,13 @@ use plank_types::Vec3;
 use super::record::{
     BoatData, ContainerData, MinecartData, MinecartKind, Vehicle, VehicleData, VehicleKind,
 };
-use crate::entity::EntityBase;
 use crate::entity::nbt::{read_state_tag, state_tag};
+use crate::entity::{Entity, EntityBase};
 
 /// The kind keys in vanilla's write order (a container's from `ContainerEntity`, a
-/// minecart's display keys from `AbstractMinecart`, `Enabled` from a hopper minecart,
-/// `Passengers` last from `Entity.saveWithoutId`).
+/// minecart's display keys from `AbstractMinecart`, `Enabled` from a hopper minecart).
+/// `Passengers` is not written here: it is the common codec's, and its rank only marks
+/// where vanilla writes it so a newly inserted kind key goes before it.
 const KIND_ORDER: &[&str] = &[
     "DisplayState",
     "DisplayOffset",
@@ -85,7 +93,6 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
         damage: 0.0,
         hurt_time: 0,
         hurt_dir: 1,
-        passengers: passengers(stored),
         data,
         raw: stored.clone(),
     })
@@ -98,13 +105,6 @@ fn decode_container(stored: &Compound) -> ContainerData {
         loot_table_seed: stored.long("LootTableSeed").unwrap_or(0),
         items: stored.get("Items").cloned(),
     }
-}
-
-/// The stored `Passengers` compounds, in order (other tags are kept in the raw list).
-fn passengers(stored: &Compound) -> Vec<Compound> {
-    stored.list("Passengers").map_or_else(Vec::new, |list| {
-        list.iter().filter_map(Tag::as_compound).cloned().collect()
-    })
 }
 
 /// The stored compound with the modeled keys written back (see the module docs).
@@ -139,7 +139,29 @@ pub fn encode(vehicle: &Vehicle) -> Compound {
             }
         }
     }
-    write_passengers(&mut out, &vehicle.passengers);
+    out
+}
+
+/// The final saved compound of a vehicle at the root save: the vehicle's own keys on
+/// the stored baseline, then the single `Passengers` list of the live graph, written
+/// through the shared recursive entity codec from [`EntityBase`]'s `passenger_ids` and
+/// opaque `passengers`.
+///
+/// A rider id without a record (a player is never a stored record) is skipped, and a
+/// detached rider left in the baseline is not resurrected: the list is rebuilt, not
+/// appended to.
+pub fn encode_root<'a>(
+    base: &EntityBase,
+    vehicle: &Vehicle,
+    lookup: &dyn Fn(i32) -> Option<&'a Entity>,
+) -> Compound {
+    let mut out = encode(vehicle);
+    out.remove("Passengers");
+    if let Some(passengers) =
+        crate::entity::nbt::passengers_tag(&base.passenger_ids, &base.passengers, lookup)
+    {
+        out.insert("Passengers", passengers);
+    }
     out
 }
 
@@ -165,6 +187,11 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
 /// Writes the base's `Pos`, `Motion`, `Rotation` and `UUID` back into the record's stored
 /// compound (the bounded common bridge).
 ///
+/// `EntityBase` is the live authority for the common keys, but only these four are
+/// bridged here: every other common key stays as stored until the activation slice
+/// decides its ownership. `Passengers` is never written here; the shared root save owns
+/// it.
+///
 /// The comparison is against the stored compound decoded as the entity loader reads it
 /// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped
 /// motion, a normalized rotation or an unreadable UUID stays untouched on a no-op. A key
@@ -172,7 +199,7 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
 /// (including setting a formerly nondefault value back to its default) is saved. Every
 /// other common key and every unknown key stays as stored.
 #[allow(clippy::float_cmp, reason = "the loader's exact value comparison")]
-pub fn write_base(vehicle: &mut Vehicle, base: &EntityBase) {
+pub fn write_bridged_common_keys(vehicle: &mut Vehicle, base: &EntityBase) {
     let baseline = CommonBaseline::of(&vehicle.raw);
     if baseline.pos != base.pos {
         vehicle
@@ -387,26 +414,6 @@ fn write_container(out: &mut Compound, container: &ContainerData) {
         out.remove("LootTableSeed");
         let items = container.items.clone().unwrap_or(Tag::List(Vec::new()));
         put_modeled(out, "Items", items);
-    }
-}
-
-/// Writes `Passengers` (vanilla drops an empty list, but an untouched empty or odd stored
-/// list is kept).
-fn write_passengers(out: &mut Compound, passengers: &[Compound]) {
-    let stored: Vec<Compound> = out.list("Passengers").map_or_else(Vec::new, |list| {
-        list.iter().filter_map(Tag::as_compound).cloned().collect()
-    });
-    if stored == passengers {
-        return;
-    }
-    if passengers.is_empty() {
-        out.remove("Passengers");
-    } else {
-        put_modeled(
-            out,
-            "Passengers",
-            Tag::List(passengers.iter().cloned().map(Tag::Compound).collect()),
-        );
     }
 }
 
@@ -670,21 +677,23 @@ mod tests {
         }
     }
 
+    /// `Passengers` belongs to `EntityBase` and the shared root save: the vehicle codec
+    /// keeps a stored list untouched (valid, empty and malformed) and never writes one.
     #[test]
-    fn non_player_passengers_round_trip() {
+    fn passengers_stay_with_the_common_codec() {
         let chicken = Compound::new()
             .with("id", "minecraft:chicken")
             .with("Pos", doubles([0.5, -60.0, 0.5]))
             .with("UUID", Tag::IntArray(vec![9, 9, 9, 9]));
-        let boat = stored("minecraft:oak_boat").with(
-            "Passengers",
-            Tag::List(vec![Tag::Compound(chicken.clone())]),
-        );
-        let vehicle = round_trip(&boat);
-        assert_eq!(vehicle.passengers, vec![chicken]);
-        // An empty stored list is kept as stored.
-        let empty = stored("minecraft:oak_boat").with("Passengers", Tag::List(Vec::new()));
-        assert!(round_trip(&empty).passengers.is_empty());
+        for list in [
+            Tag::List(vec![Tag::Compound(chicken)]),
+            Tag::List(Vec::new()),
+            Tag::List(vec![Tag::Int(1)]),
+        ] {
+            let stored = stored("minecraft:oak_boat").with("Passengers", list);
+            let vehicle = round_trip(&stored);
+            assert_eq!(vehicle.raw.get("Passengers"), stored.get("Passengers"));
+        }
     }
 
     /// Unmodeled keys, unusual tag types and the legacy hurt keys are kept as stored; the
@@ -788,7 +797,7 @@ mod tests {
             .with("Paper.SpawnReason", "COMMAND");
         let vehicle = round_trip(&boat);
         assert_eq!(vehicle.id(), Some("minecraft:oak_boat"));
-        assert_eq!(vehicle.passengers.len(), 1);
+        assert!(vehicle.raw.list("Passengers").is_some());
         assert!(vehicle.raw.contains_key("leash"));
     }
 
@@ -903,40 +912,6 @@ mod tests {
             decode(&stored("minecraft:hopper_minecart").with("Enabled", false)).unwrap();
         minecart_mut(&mut vehicle).enabled = true;
         assert_eq!(encode(&vehicle).boolean("Enabled"), Some(true));
-    }
-
-    #[test]
-    fn passengers_insert_replace_remove() {
-        let chicken = Compound::new().with("id", "minecraft:chicken");
-        let cow = Compound::new().with("id", "minecraft:cow");
-
-        // Insert: no stored list, a new passenger goes last.
-        let mut vehicle = decode(&stored("minecraft:oak_boat")).unwrap();
-        vehicle.passengers.push(chicken.clone());
-        let out = encode(&vehicle);
-        assert_eq!(
-            out.list("Passengers"),
-            Some(&[Tag::Compound(chicken.clone())][..])
-        );
-        assert_eq!(out.iter().last().map(|(k, _)| k), Some("Passengers"));
-
-        // Replace in place.
-        let boat = stored("minecraft:oak_boat").with(
-            "Passengers",
-            Tag::List(vec![Tag::Compound(chicken.clone())]),
-        );
-        let mut vehicle = decode(&boat).unwrap();
-        vehicle.passengers = vec![cow.clone()];
-        let out = encode(&vehicle);
-        assert_eq!(out.list("Passengers"), Some(&[Tag::Compound(cow)][..]));
-
-        // Remove.
-        let mut vehicle = decode(&boat).unwrap();
-        vehicle.passengers.clear();
-        assert!(!encode(&vehicle).contains_key("Passengers"));
-
-        // A stored list of non-compounds is kept while the record is untouched.
-        round_trip(&stored("minecraft:oak_boat").with("Passengers", Tag::List(vec![Tag::Int(1)])));
     }
 
     #[test]
@@ -1056,7 +1031,7 @@ mod tests {
                 Tag::List(vec![Tag::Float(90.0), Tag::Float(0.0)]),
             );
         let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(bytes(&vehicle.raw), bytes(&stored));
     }
 
@@ -1076,7 +1051,7 @@ mod tests {
         base.yaw = 45.0;
         base.pitch = -10.0;
         base.uuid = uuid_of([9, 8, 7, 6]);
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(vehicle.raw.numbers("Pos"), Some(vec![1.25, -58.0, 2.5]));
         assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.1, 0.2, -0.3]));
         assert_eq!(vehicle.raw.numbers("Rotation"), Some(vec![45.0, -10.0]));
@@ -1105,7 +1080,7 @@ mod tests {
             .with("Rotation", Tag::String("none".into()));
         let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
         assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(
             vehicle.raw.get("Motion"),
             Some(&Tag::String("not a vector".into()))
@@ -1122,7 +1097,7 @@ mod tests {
         let stored = stored("minecraft:oak_boat").with("Pos", Tag::IntArray(vec![0, -60, 0]));
         let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
         assert_eq!(base.pos, Vec3::new(0.0, -60.0, 0.0));
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(
             vehicle.raw.get("Pos"),
             Some(&Tag::IntArray(vec![0, -60, 0]))
@@ -1186,7 +1161,7 @@ mod tests {
         assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
         assert_eq!(base.pitch, 90.0);
         assert_eq!(base.uuid, 0);
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(bytes(&vehicle.raw), bytes(&stored));
 
         // Wrong lengths read as the default and stay as stored too.
@@ -1194,7 +1169,7 @@ mod tests {
             .with("Motion", Tag::List(vec![Tag::Double(0.0)]))
             .with("Rotation", Tag::List(vec![Tag::Float(0.0)]));
         let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(bytes(&vehicle.raw), bytes(&stored));
     }
 
@@ -1211,7 +1186,7 @@ mod tests {
         base.motion = Vec3::new(0.0, 0.0, 0.0);
         base.pitch = 0.0;
         base.uuid = 0;
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.0, 0.0, 0.0]));
         assert_eq!(vehicle.raw.numbers("Rotation"), Some(vec![0.0, 0.0]));
         assert_eq!(vehicle.raw.int_array("UUID"), Some(&[0, 0, 0, 0][..]));
@@ -1223,7 +1198,62 @@ mod tests {
         let stored = stored("minecraft:oak_boat").with("Motion", "not a vector");
         let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
         base.motion = Vec3::new(0.1, 0.2, 0.3);
-        write_base(&mut vehicle, &base);
+        write_bridged_common_keys(&mut vehicle, &base);
         assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.1, 0.2, 0.3]));
+    }
+
+    /// The root-save form writes Passengers exactly once from the live graph: stored
+    /// records in id order, then opaque passengers; a player id is skipped and a
+    /// detached rider in the baseline is not resurrected.
+    #[test]
+    fn root_save_writes_the_live_passenger_graph_once() {
+        let item = Compound::new()
+            .with("id", "minecraft:item")
+            .with("Pos", doubles([0.0, 64.0, 0.0]))
+            .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with(
+                "Item",
+                Compound::new()
+                    .with("id", "minecraft:diamond")
+                    .with("count", 1_i32),
+            );
+        let crate::entity::nbt::Decoded::Record(mut item) = crate::entity::nbt::decode(&item)
+        else {
+            panic!("an item decodes");
+        };
+        item.base.id = 7;
+        let opaque = Compound::new().with("id", "minecraft:marker");
+        let mut base = EntityBase::new(0, 0, 0, Vec3::default(), 0.0, 0.0);
+        base.passenger_ids = vec![7, 99]; // 99 is a player: no stored record
+        base.passengers = vec![opaque.clone()];
+        let stored = stored("minecraft:oak_boat").with(
+            "Passengers",
+            Tag::List(vec![
+                Tag::Compound(Compound::new().with("id", "minecraft:detached")),
+                Tag::Compound(opaque.clone()),
+            ]),
+        );
+        let vehicle = decode(&stored).unwrap();
+        let lookup = |id: i32| (id == 7).then_some(&*item);
+        let out = encode_root(&base, &vehicle, &lookup);
+        let list = out.list("Passengers").expect("a passenger list");
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            list[0],
+            Tag::Compound(crate::entity::nbt::encode(&item).unwrap())
+        );
+        assert_eq!(list[1], Tag::Compound(opaque));
+    }
+
+    /// With no live change, the root-save form keeps a canonical stored list's bytes.
+    #[test]
+    fn root_save_keeps_unchanged_storage() {
+        let opaque = Compound::new().with("id", "minecraft:marker");
+        let stored = stored("minecraft:oak_boat")
+            .with("Passengers", Tag::List(vec![Tag::Compound(opaque.clone())]));
+        let (base, vehicle) = decode_with_base(&stored).unwrap();
+        assert_eq!(base.passengers, vec![opaque]);
+        let out = encode_root(&base, &vehicle, &|_| None);
+        assert_eq!(bytes(&out), bytes(&stored));
     }
 }

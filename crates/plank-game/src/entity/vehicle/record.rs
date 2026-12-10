@@ -276,8 +276,6 @@ pub struct Vehicle {
     /// `DATA_ID_HURTDIR` (the hurt wobble direction), synched and not saved; 1 by
     /// default.
     pub hurt_dir: i32,
-    /// The opaque `Passengers` entries, in stored order (a player is never saved here).
-    pub passengers: Vec<Compound>,
     /// The family data.
     pub data: VehicleData,
     /// The whole stored compound, written back with the modeled keys updated in place.
