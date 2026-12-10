@@ -92,3 +92,91 @@ fn an_explosion_removes_the_cart() {
     explode(&mut world, id, 0.25);
     assert!(world.context_ref().entities.get(id).is_none());
 }
+
+/// A fire source primes the cart instead of destroying it: the fuse is the entity random's
+/// `nextInt(20) + nextInt(20)`, and the ignition source is kept.
+#[test]
+fn fire_primes_instead_of_dropping() {
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO);
+    let fire = crate::living::damage::DamageSource::of("minecraft:on_fire");
+    assert!(crate::entity::vehicle::tick::hurt(
+        &mut world, id, &fire, 1.0, false
+    ));
+    assert!(
+        world.context_ref().entities.get(id).is_some(),
+        "primed, not dropped"
+    );
+    let fuse = fuse(&world, id);
+    assert!((0..=38).contains(&fuse), "{fuse}");
+    let source = ignition(&world, id);
+    assert_eq!(
+        source.as_ref().map(|s| s.kind.as_str()),
+        Some("minecraft:on_fire")
+    );
+}
+
+/// A plain hit past 40 damage with no speed destroys the cart normally (it leaves the level
+/// and drops its item).
+#[test]
+fn a_plain_hit_above_forty_drops_it() {
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO);
+    let hit = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    assert!(crate::entity::vehicle::tick::hurt(
+        &mut world, id, &hit, 5.0, false
+    ));
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert!(fuse(&world, id) == DEFAULT_FUSE, "nothing to prime");
+}
+
+/// Adds an arrow projectile with `fire_ticks` fire ticks and `motion`.
+fn arrow(world: &mut MemoryWorld, motion: Vec3, fire_ticks: i32) -> i32 {
+    let projectile =
+        crate::entity::projectile::Projectile::for_type("minecraft:arrow").expect("an arrow");
+    let id = world.context().entity_ids.next();
+    let type_id = plank_data::entities::entity_type_id("minecraft:arrow").expect("the arrow type");
+    let mut base = crate::entity::EntityBase::new(
+        id,
+        u128::from(id.cast_unsigned()),
+        i32::from(type_id),
+        Vec3::new(0.5, 64.5, 0.5),
+        0.5,
+        0.5,
+    );
+    base.motion = motion;
+    base.remaining_fire_ticks = fire_ticks;
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Projectile(Box::new(projectile)),
+    });
+    id
+}
+
+fn arrow_source(arrow: i32) -> crate::living::damage::DamageSource {
+    crate::living::damage::DamageSource {
+        kind: "minecraft:arrow".to_owned(),
+        direct: Some(crate::entity::EntityRef::Stored(arrow)),
+        causing: None,
+        position: None,
+    }
+}
+
+#[test]
+fn a_flaming_arrow_explodes_it_at_once() {
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO);
+    let arrow = arrow(&mut world, Vec3::new(0.5, 0.0, 0.0), 100);
+    on_hurt(&mut world, id, &arrow_source(arrow));
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+#[test]
+fn a_cold_arrow_only_hurts_it() {
+    let mut world = MemoryWorld::new();
+    let id = cart(&mut world, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO);
+    let arrow = arrow(&mut world, Vec3::new(0.5, 0.0, 0.0), 0);
+    on_hurt(&mut world, id, &arrow_source(arrow));
+    assert!(world.context_ref().entities.get(id).is_some());
+    assert_eq!(fuse(&world, id), DEFAULT_FUSE);
+}

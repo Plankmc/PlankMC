@@ -7,6 +7,7 @@ use plank_types::{BlockPos, Vec3};
 use super::*;
 use crate::entity::vehicle::minecart;
 use crate::entity::vehicle::record::MinecartKind;
+use crate::menu::Storage;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
@@ -92,6 +93,30 @@ fn it_pulls_from_a_container_above() {
     );
     assert!(suck_in_items(&mut world, cart));
     assert_eq!(summary(&mut world, above), vec![(0, "stone".to_owned(), 2)]);
+    assert_eq!(first_slot(&mut world, cart).map(|s| s.count()), Some(1));
+}
+
+#[test]
+fn it_pulls_from_a_container_minecart_above() {
+    let mut world = MemoryWorld::new();
+    let cart = cart(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    let above = minecart::spawn(
+        &mut world,
+        MinecartKind::Chest,
+        Vec3::new(0.5, 65.0, 0.5),
+        Vec3::ZERO,
+    )
+    .expect("a chest cart");
+    let mut contents = crate::container::block_entity::ContainerContents::empty(27);
+    contents.set(
+        2,
+        plank_items::ItemSlot::from_stack(stack("minecraft:stone", 3)),
+    );
+    crate::entity::vehicle::minecart_container::store_contents(&mut world, above, &contents);
+    assert!(suck_in_items(&mut world, cart));
+    let (_, back) = crate::entity::vehicle::minecart_container::contents(&world, above)
+        .expect("the chest cart");
+    assert_eq!(back.slots()[2].stack().map(ItemStack::count), Some(2));
     assert_eq!(first_slot(&mut world, cart).map(|s| s.count()), Some(1));
 }
 

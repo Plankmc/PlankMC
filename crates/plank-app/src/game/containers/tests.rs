@@ -1534,3 +1534,97 @@ fn chest_boat_interact_opens_the_menu_when_sneaking() {
         TextComponent::translatable("container.chest", Vec::new())
     );
 }
+
+/// M11d MH: a chest minecart's menu is the same entity container target. Its saved `Items`
+/// are lent to the menu and written back, with no open sound (a minecart container has no
+/// opener counter events), and the menu is the generic 9x3 chest one.
+#[test]
+fn chest_minecart_menu_lends_its_container() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let cart = game
+        .state
+        .summon_entity("minecraft:chest_minecart", feet, None)
+        .expect("a chest minecart");
+    let mut contents = ContainerContents::empty(27);
+    contents.set(0, ItemSlot::from_stack(stack("minecraft:diamond", 3)));
+    cart_container_mut(&mut game, cart).set_slots(contents.slots());
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    let sent = game.take(ALEX);
+    assert!(!ids(&sent).contains(&cb::SOUND), "no open sound");
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.menu_type, VarInt(2));
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 63);
+    assert_eq!(
+        content.items[0],
+        encode_stack(&stack("minecraft:diamond", 3))
+    );
+    // A shift-click from the hotbar goes into the cart's first free slot.
+    game.set_item(ALEX, 0, stack("minecraft:stone", 5));
+    game.shift_click(ALEX, 54);
+    game.take(ALEX);
+    game.close(ALEX);
+    let saved = cart_container(&game, cart);
+    assert_eq!(
+        saved[0],
+        ItemSlot::from_stack(stack("minecraft:diamond", 3))
+    );
+    assert_eq!(saved[1], ItemSlot::from_stack(stack("minecraft:stone", 5)));
+    // The menu is closed and the cart stays valid: reopening lends the same slots.
+    assert_eq!(game.open_id(ALEX), None);
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    game.take(ALEX);
+    // Removing the cart invalidates the menu at the next tick and closes it.
+    let _ = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .remove(cart, plank_game::entity::RemovalReason::Discarded);
+    game.ticks(2);
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+/// A minecart's saved container, mutably.
+fn cart_container_mut(
+    game: &mut Game,
+    cart: i32,
+) -> &mut plank_game::entity::vehicle::record::ContainerData {
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(cart)
+        .expect("the cart");
+    let plank_game::entity::EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        panic!("a vehicle")
+    };
+    let plank_game::entity::vehicle::record::VehicleData::Minecart(data) = &mut vehicle.data else {
+        panic!("a minecart")
+    };
+    data.container.as_mut().expect("its container")
+}
+
+/// A minecart's saved slots.
+fn cart_container(game: &Game, cart: i32) -> Vec<ItemSlot> {
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(cart)
+        .expect("the cart");
+    let plank_game::entity::EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle")
+    };
+    let plank_game::entity::vehicle::record::VehicleData::Minecart(data) = &vehicle.data else {
+        panic!("a minecart")
+    };
+    data.container.as_ref().expect("its container").slots(27)
+}

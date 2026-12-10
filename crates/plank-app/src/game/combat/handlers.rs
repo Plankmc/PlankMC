@@ -610,6 +610,26 @@ impl ServerState {
         match outcome {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
+            Use::OpenContainer => {
+                super::super::containers::open_entity_container(self, connection, id);
+                self.swing_for_server(connection, hand);
+            }
+            // The command block cart opens its editor for game masters; the editor is not
+            // implemented (like command block blocks), so the click is only consumed.
+            Use::CommandBlock => {
+                let facts = self
+                    .players
+                    .get(&connection)
+                    .map(|player| (player.game_mode(), player.uuid()));
+                if let Some((mode, uuid)) = facts
+                    && plank_game::interaction::rules::can_use_game_master_blocks(
+                        mode,
+                        self.op_level(uuid),
+                    )
+                {
+                    self.swing_for_server(connection, hand);
+                }
+            }
             Use::ItemUsed => {
                 let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
                 self.consume_hand_item(connection, place_hand);
