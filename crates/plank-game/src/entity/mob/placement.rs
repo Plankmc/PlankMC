@@ -90,6 +90,16 @@ pub fn check_position(
     }
 }
 
+/// Whether the type-rule gate applies to `species`: every typed species except an
+/// unimplemented M11d kind, which keeps the pre-seam generic path (no rule call, so its
+/// generation draws do not change) until its codec is enabled.
+pub fn has_type_rule(species: &Species) -> bool {
+    if matches!(species, Species::Generic) {
+        return false;
+    }
+    species.has_runtime_codec() || !super::kinds::is_d1(species)
+}
+
 /// The registered type-specific spawn rule. `l` is the level random.
 pub fn check_type_rule(
     world: &dyn BlockWorld,
@@ -159,6 +169,9 @@ pub fn check_mob_rule(
         Species::Giant(_) => {
             crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
+        // M11d SK-M: an opaque D1 kind has no goals or codec yet, so a standard spawner
+        // must not create it (a custom spawner bypasses this rule in its caller).
+        species if super::kinds::is_d1(species) && !species.has_runtime_codec() => false,
         _ => {
             let _ = (reason, l);
             true

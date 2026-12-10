@@ -199,8 +199,9 @@ fn attempt(
     let species = Species::for_type(kind);
     let simulated = species.has_runtime_codec();
     let rule_pos = BlockPos::new(floor(fx), top.y, floor(fz));
-    // A typed species has its spawn rule even before its codec; other kinds take it as passed.
-    if !matches!(species, Species::Generic)
+    // A typed species has its spawn rule even before its codec; an unimplemented M11d kind
+    // keeps the pre-seam generic path (see placement::has_type_rule).
+    if placement::has_type_rule(&species)
         && !placement::check_type_rule(world, kind, SpawnReason::ChunkGen, rule_pos, level)
     {
         return Attempt::Stay;
