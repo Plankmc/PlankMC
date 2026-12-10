@@ -287,7 +287,6 @@ fn m11d_seam_vehicle_ticks_outside_every_activation_range() {
 // =============================================================================================
 // Damage and the hurt metadata
 // =============================================================================================
-
 /// Starts a bare boat in a fresh world, returning the world and its id.
 fn boat_world() -> (MemoryWorld, i32) {
     let mut world = MemoryWorld::new();
@@ -444,6 +443,28 @@ fn m11d_seam_vehicle_invulnerable_and_removed() {
         1.0,
         false
     ));
+}
+
+/// The generic non-living hurt path (an explosion, contact or fire) reaches the vehicle
+/// damage rules instead of the item/orb one.
+#[test]
+fn m11d_seam_vehicle_generic_hurt_reaches_the_vehicle() {
+    let (mut world, id) = boat_world();
+    let accepted = crate::entity::physics::inside::hurt_stored(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:explosion"),
+        2.0,
+    );
+    assert!(accepted);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle");
+    };
+    assert_eq!(
+        (vehicle.damage, vehicle.hurt_time, vehicle.hurt_dir),
+        (20.0, 10, -1)
+    );
 }
 
 // =============================================================================================

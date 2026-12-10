@@ -74,3 +74,6 @@ fn data_items(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
