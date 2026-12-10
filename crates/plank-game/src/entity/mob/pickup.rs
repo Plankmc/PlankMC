@@ -140,6 +140,9 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
                                         item.stack(),
                                     )
                                 })
+                        } else if matches!(cx.mob().species, super::species::Species::Fox(_)) {
+                            // FO: `Fox.canHoldItem`.
+                            super::kinds::fox::can_hold_item(cx, item.stack())
                         } else {
                             wants_to_pick_up(type_id, item.stack())
                         }
@@ -165,6 +168,14 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
     let Some(stack) = item_stack(cx, item_entity) else {
         return;
     };
+    // FO: `Fox.pickUpItem` takes one item to its mouth (the rest drops) and spits the old
+    // one out; the take animation follows.
+    if matches!(cx.mob().species, super::species::Species::Fox(_)) {
+        if super::kinds::fox::pick_up_item(cx, &stack) {
+            finish_take(cx, item_entity, &stack, 1);
+        }
+        return;
+    }
     // CU: `SulfurCube.pickUpItem` swallows one item instead of equipping.
     if matches!(cx.mob().species, super::species::Species::SulfurCube(_)) {
         if super::kinds::sulfur_cube::pick_up_item(cx, item_entity, &stack) {
