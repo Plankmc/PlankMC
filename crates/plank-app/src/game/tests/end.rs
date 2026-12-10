@@ -151,12 +151,7 @@ fn frozen_now() -> Instant {
 }
 
 /// Ticks with the frozen clock ([`frozen_now`]).
-fn run_frozen(
-    state: &mut ServerState,
-    storage: &MemoryStorage,
-    channel: &Channel,
-    count: usize,
-) {
+fn run_frozen(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel, count: usize) {
     let at = frozen_now();
     for _ in 0..count {
         state.tick(at);
