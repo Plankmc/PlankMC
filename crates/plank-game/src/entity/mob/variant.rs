@@ -14,8 +14,7 @@
 //!
 //! The parsed registries are cached for the process: the JSON is static generated data.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -99,20 +98,43 @@ struct VariantRegistry {
     entries: Vec<VariantEntry>,
 }
 
-/// The parsed registry `name` (`minecraft:pig_variant`), cached.
+/// The parsed registry `name` (`minecraft:pig_variant`), parsed at first use.
+///
+/// One [`OnceLock`] per known registry: the data is immutable after the first parse, so a
+/// reader never locks and nothing is leaked.
 fn registry(name: &str) -> Option<&'static VariantRegistry> {
-    static CACHE: OnceLock<Mutex<HashMap<String, &'static VariantRegistry>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(registry) = cache.get(name) {
-        return Some(*registry);
-    }
-    let data = plank_data::registry::registry_data(name)?;
-    let parsed: &'static VariantRegistry = Box::leak(Box::new(parse_registry(data)));
-    cache.insert(name.to_owned(), parsed);
-    Some(parsed)
+    static WOLF_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static WOLF_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static PIG_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static PIG_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static FROG_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static CAT_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static CAT_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static COW_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static COW_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static CHICKEN_SOUND_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static CHICKEN_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static ZOMBIE_NAUTILUS_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    static PAINTING_VARIANT: OnceLock<VariantRegistry> = OnceLock::new();
+    let cell = match name {
+        "minecraft:wolf_variant" => &WOLF_VARIANT,
+        "minecraft:wolf_sound_variant" => &WOLF_SOUND_VARIANT,
+        "minecraft:pig_variant" => &PIG_VARIANT,
+        "minecraft:pig_sound_variant" => &PIG_SOUND_VARIANT,
+        "minecraft:frog_variant" => &FROG_VARIANT,
+        "minecraft:cat_variant" => &CAT_VARIANT,
+        "minecraft:cat_sound_variant" => &CAT_SOUND_VARIANT,
+        "minecraft:cow_sound_variant" => &COW_SOUND_VARIANT,
+        "minecraft:cow_variant" => &COW_VARIANT,
+        "minecraft:chicken_sound_variant" => &CHICKEN_SOUND_VARIANT,
+        "minecraft:chicken_variant" => &CHICKEN_VARIANT,
+        "minecraft:zombie_nautilus_variant" => &ZOMBIE_NAUTILUS_VARIANT,
+        "minecraft:painting_variant" => &PAINTING_VARIANT,
+        _ => return None,
+    };
+    Some(cell.get_or_init(|| {
+        parse_registry(plank_data::registry::registry_data(name).unwrap_or_default())
+    }))
 }
 
 /// Parses a registry's entries in registry order.

@@ -200,15 +200,26 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
         })
     });
     let Some(target) = target else {
-        // A missing or mismatched `Attach`: discard the loaded stack, join standing.
-        for id in added.iter().rev() {
-            state.tracking.remove_entity(*id, &mut state.players);
-            state
-                .block_changes
-                .context
-                .entities
-                .remove(*id, RemovalReason::Discarded);
+        // A missing or mismatched `Attach`: discard the loaded root, join standing. Its
+        // passengers are ejected and stay in the level, as `Entity.setRemoved` ejects them
+        // (the RootVehicle oracle's `boat_missing` case keeps the zombie).
+        let riders = state
+            .block_changes
+            .context
+            .entities
+            .get(root)
+            .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+        for rider in riders {
+            if let Some(entity) = state.block_changes.context.entities.get_mut(rider) {
+                entity.base.vehicle = None;
+            }
         }
+        state.tracking.remove_entity(root, &mut state.players);
+        state
+            .block_changes
+            .context
+            .entities
+            .remove(root, RemovalReason::Discarded);
         return;
     };
     let (mut world, mut players) = state.entity_phase_parts();

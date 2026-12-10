@@ -502,6 +502,8 @@ pub struct MemoryPlayer {
     pub ride_input: crate::entity::riding::RideInput,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
     pub jump_power: f32,
+    /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
+    pub shoulders: crate::entity::mob::shoulder::ShoulderData,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -536,6 +538,7 @@ impl MemoryPlayers {
                 vehicle: None,
                 ride_input: crate::entity::riding::RideInput::default(),
                 jump_power: 0.0,
+                shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
             },
         );
     }
@@ -743,6 +746,23 @@ impl PlayerPort for MemoryPlayers {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         if let Some(target) = self.players.get_mut(&player) {
             move_facts(&mut target.facts, pos);
+        }
+    }
+
+    fn shoulders(&self, player: i32) -> crate::entity::mob::shoulder::ShoulderData {
+        self.players.get(&player).map_or_else(
+            crate::entity::mob::shoulder::ShoulderData::default,
+            |player| player.shoulders.clone(),
+        )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: crate::entity::mob::shoulder::ShoulderData,
+    ) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulders = shoulders;
         }
     }
 }

@@ -683,30 +683,51 @@ fn a_riding_player_saves_root_vehicle_and_reattaches_on_rejoin() {
     );
 }
 
-#[test]
-fn a_paper_root_vehicle_document_reattaches_on_join() {
-    // A document written elsewhere (Paper's shape: Attach ints, Entity NBT) loads and the
-    // player reattaches to the directly ridden entity.
+/// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
+/// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
+fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {
     use plank_game::world::BlockWorld as _;
     let mut source = plank_game::world::memory::MemoryWorld::new();
     let pig = source.add_mob("minecraft:pig", plank_types::Vec3::new(100.5, 70.0, -30.5));
     let record = source.context().entities.get(pig).unwrap();
     let pig_uuid = record.base.uuid;
     let entity = plank_game::entity::nbt::encode(record).unwrap();
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "the low 32 bits of the shifted UUID"
-    )]
-    let words: Vec<i32> = [96, 64, 32, 0]
-        .iter()
-        .map(|shift| ((pig_uuid >> shift) as u32).cast_signed())
-        .collect();
     let mut root = plank_nbt::Compound::new();
-    root.insert("Attach", plank_nbt::Tag::IntArray(words));
+    if attach {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the low 32 bits of the shifted UUID"
+        )]
+        let words: Vec<i32> = [96, 64, 32, 0]
+            .iter()
+            .map(|shift| ((pig_uuid >> shift) as u32).cast_signed())
+            .collect();
+        root.insert("Attach", plank_nbt::Tag::IntArray(words));
+    }
     root.insert("Entity", plank_nbt::Tag::Compound(entity));
     let mut raw = plank_nbt::Compound::new();
     raw.insert("RootVehicle", root);
+    (raw, pig_uuid)
+}
 
+/// The pigs of the level as ids.
+fn pig_ids(state: &ServerState) -> Vec<i32> {
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == pig_type)
+        .map(|e| e.base.id)
+        .collect()
+}
+
+#[test]
+fn a_paper_root_vehicle_document_reattaches_on_join() {
+    // A document written elsewhere (Paper's shape: Attach ints, Entity NBT) loads and the
+    // player reattaches to the directly ridden entity.
+    let (raw, _pig_uuid) = paper_root_vehicle(true);
     let (mut state, storage, rx) = state(2);
     storage.script_player(
         uuid_of("Alex"),
@@ -716,17 +737,27 @@ fn a_paper_root_vehicle_document_reattaches_on_join() {
         })),
     );
     join(&mut state, &storage, &rx, 1, "Alex");
-    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
-    let pigs: Vec<i32> = state
-        .block_changes
-        .context
-        .entities
-        .iter()
-        .filter(|e| e.base.type_id == pig_type)
-        .map(|e| e.base.id)
-        .collect();
+    let pigs = pig_ids(&state);
     assert_eq!(pigs.len(), 1, "the saved stack joined once");
     assert_eq!(state.players[&1].vehicle(), Some(pigs[0]));
+}
+
+#[test]
+fn a_root_vehicle_without_its_attach_target_joins_standing() {
+    // The oracle's `boat_missing`: no Attach, so the player stands and the unreachable root
+    // is discarded.
+    let (raw, _pig_uuid) = paper_root_vehicle(false);
+    let (mut state, storage, rx) = state(2);
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: stored_player(),
+            raw: std::sync::Arc::new(raw),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.players[&1].vehicle(), None);
+    assert!(pig_ids(&state).is_empty(), "the unreachable root is gone");
 }
 
 #[test]
