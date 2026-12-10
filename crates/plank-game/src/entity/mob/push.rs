@@ -183,6 +183,13 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     }
     // CU: `SulfurCube.doPush` applies its archetype's contact damage to what it pushed.
     super::kinds::sulfur_cube::contact_damage(cx, other.entity);
+    // M11c2 WD: `Warden.doPush` raises anger at what it pushed (a touch cooldown).
+    if matches!(
+        cx.mob().species,
+        crate::entity::mob::species::Species::Warden(_)
+    ) {
+        super::kinds::warden::do_push(cx, other.entity);
+    }
 }
 
 /// A player's `pushEntities` against the mobs (`ServerPlayer.doTick` runs `aiStep`; the

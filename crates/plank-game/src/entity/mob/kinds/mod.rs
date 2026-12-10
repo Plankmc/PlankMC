@@ -77,6 +77,10 @@ pub mod breeze;
 pub mod breeze_ai;
 // M11c2: the new kinds (`Which::C2`).
 pub mod creaking;
+pub mod warden;
+pub mod warden_ai;
+pub mod warden_anger;
+pub mod warden_sensors;
 
 use plank_items::ItemId;
 use plank_items::components::equippable::EquipmentSlot;
@@ -179,6 +183,7 @@ enum C1 {
 enum C2 {
     Breeze,
     Creaking,
+    Warden,
 }
 
 /// Calls `<kind file>::$hook(args)` for an M11c2 kind.
@@ -187,6 +192,7 @@ macro_rules! c2 {
         match $kind {
             C2::Breeze => breeze::$hook($($arg),*),
             C2::Creaking => creaking::$hook($($arg),*),
+            C2::Warden => warden::$hook($($arg),*),
         }
     };
 }
@@ -289,6 +295,7 @@ impl Which {
             Species::Illusioner(_) => Self::C1(C1::Illusioner),
             Species::Phantom(_) => Self::C1(C1::Phantom),
             Species::Breeze(_) => Self::C2(C2::Breeze),
+            Species::Warden(_) => Self::C2(C2::Warden),
             Species::Wither(_) => Self::C1(C1::Wither),
             Species::Creaking(_) => Self::C2(C2::Creaking),
         }
@@ -801,8 +808,10 @@ pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
         Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),
         _ => Which::Generic,
     };
-    if let Which::C1(kind) = which {
-        c1!(kind, before_remove(world, id));
+    match which {
+        Which::C1(kind) => c1!(kind, before_remove(world, id)),
+        Which::C2(kind) => c2!(kind, before_remove(world, id)),
+        _ => {}
     }
     if let Which::C2(kind) = which {
         c2!(kind, before_remove(world, id));
@@ -965,6 +974,7 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
         Species::Wither(inner) => wither::sync_data(type_id, inner, data),
         Species::Creaking(inner) => creaking::sync_data(type_id, inner, data),
+        Species::Warden(inner) => warden::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1013,6 +1023,7 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
         Which::C2(kind) => match kind {
             C2::Breeze => breeze::KEYS,
             C2::Creaking => creaking::KEYS,
+            C2::Warden => warden::KEYS,
         },
         _ => &[],
     }

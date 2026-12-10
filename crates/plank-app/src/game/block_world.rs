@@ -419,6 +419,25 @@ impl BlockWorld for LevelBlocks<'_> {
         &self.changes.context
     }
 
+    /// A warden's vibration listener lives in its record: route the delivery to it (the
+    /// registry, the entity and its listener state are all in this level's context).
+    fn handle_game_event(
+        &mut self,
+        delivery: plank_game::world::game_event::Delivery,
+        event: plank_game::world::game_event::GameEvent,
+        context: &plank_game::world::game_event::GameEventContext,
+        origin: plank_types::Vec3,
+    ) -> bool {
+        if let Some(owner) = delivery.key.entity_id()
+            && matches!(owner, plank_game::entity::EntityRef::Stored(_))
+        {
+            return plank_game::entity::mob::kinds::warden::handle_game_event(
+                self, delivery, event, context, origin,
+            );
+        }
+        false
+    }
+
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
         self.behaviour
     }

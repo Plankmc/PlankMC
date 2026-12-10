@@ -1034,6 +1034,14 @@ impl BlockWorld for MemoryWorld {
             origin,
             context: *context,
         });
+        // A warden's listener lives in its record: route the delivery to it (M11c2 WD).
+        if let Some(owner) = delivery.key.entity_id()
+            && matches!(owner, crate::entity::EntityRef::Stored(_))
+        {
+            return crate::entity::mob::kinds::warden::handle_game_event(
+                self, delivery, event, context, origin,
+            );
+        }
         // The deliveries are recorded, and real block-entity listeners still run (M11c2 SC).
         super::game_event::route_delivery(self, delivery, event, context, origin)
     }
