@@ -396,7 +396,7 @@ impl ServerState {
     fn spike_crystals(&self, seed: i64) -> Vec<i32> {
         let spikes = plank_game::world::end_spikes::end_spikes(seed);
         let mut found = Vec::new();
-        for spike in spikes.iter() {
+        for spike in &spikes {
             for entity in self.block_changes.context.entities.iter() {
                 if !entity.base.is_alive() || !end_crystal::is_end_crystal(entity) {
                     continue;
