@@ -586,3 +586,273 @@ fn a_hit_crystal_explodes_and_an_invulnerable_one_refuses() {
     assert!(!state.hurt_end_crystal(guarded, None));
     assert!(state.block_changes.context.entities.get(guarded).is_some());
 }
+
+// --- M11c2 OR2: the fight digest -------------------------------------------------------------
+
+/// The official jar's fight digest (committed in plank-game's testdata; its loader is
+/// `plank_game::entity::ai::oracle_or2`).
+const FIGHT_DIGEST: &str =
+    include_str!("../../../../plank-game/src/entity/ai/testdata/fight.digest");
+
+/// A digest file as `<key> <hash>`.
+fn digest_entries(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.rsplit_once(' '))
+        .map(|(key, hash)| (key.to_owned(), hash.to_owned()))
+        .collect()
+}
+
+/// The oracle's `sha16`: the first 8 bytes of SHA-256, in hex.
+fn sha16(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The dragons of the end, as `(id, uuid)`.
+fn dragons(state: &mut ServerState) -> Vec<(i32, u128)> {
+    state
+        .in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && plank_game::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                })
+                .map(|entity| (entity.base.id, entity.base.uuid))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One `F <fx> <idx> <tick>` line of the ritual: stage, time, beam targets (crystals sorted by
+/// position) and the dragon count.
+fn ritual_line(state: &mut ServerState, tick: usize) -> (String, String) {
+    let text = state
+        .in_level(LevelId::END, true, |state| {
+            use plank_game::entity::static_entity::end_crystal;
+            let (stage, time, respawn_crystals) = {
+                let fight = state.world.end_fight.as_ref().expect("the fight");
+                let current = fight.state();
+                (
+                    current.respawn_stage,
+                    current.respawn_time,
+                    current.respawn_crystals.clone(),
+                )
+            };
+            let mut crystals: Vec<((i32, i32, i32), Option<BlockPos>)> = state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && end_crystal::is_end_crystal(entity)
+                        && respawn_crystals.contains(&Uuid::from_u128(entity.base.uuid))
+                })
+                .map(|entity| {
+                    let pos = entity.base.block_pos();
+                    ((pos.x, pos.y, pos.z), end_crystal::beam_target(entity))
+                })
+                .collect();
+            crystals.sort_by_key(|crystal| crystal.0);
+            let beams = crystals
+                .iter()
+                .map(|(_, beam)| {
+                    beam.map_or_else(
+                        || "-".to_owned(),
+                        |pos| format!("{},{},{}", pos.x, pos.y, pos.z),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            let dragons = state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && plank_game::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                })
+                .count();
+            format!(
+                "F c2f_arena 0 {tick} stage={} time={time} beams={beams} dragon={dragons}",
+                stage.map_or_else(|| "none".to_owned(), |stage| stage.name().to_owned())
+            )
+        })
+        .expect("the end is loaded");
+    (format!("F c2f_arena 0 {tick}"), text)
+}
+
+/// One `<kill1|kill2>` line: the egg count around the podium, the gateways, the popped one and
+/// the flags of the fight and its boss bar.
+fn kill_line(state: &mut ServerState, name: &str, before: &[i32]) -> (String, String) {
+    let text = state
+        .in_level(LevelId::END, true, |state| {
+            let (current, visible, players) = {
+                let fight = state.world.end_fight.as_ref().expect("the fight");
+                (
+                    fight.state().clone(),
+                    fight.boss().visible(),
+                    fight.boss().players().len(),
+                )
+            };
+            let egg = plank_data::blocks::default_state("minecraft:dragon_egg").unwrap();
+            let mut eggs = 0;
+            if let Some(location) = current.exit_portal_location {
+                let world = state.level_blocks();
+                for x in -6..=6 {
+                    for y in -4..=8 {
+                        for z in -6..=6 {
+                            if world.state(BlockPos::new(location.x + x, location.y + y, location.z + z))
+                                == egg
+                            {
+                                eggs += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let popped = before.last().copied().unwrap_or(-1);
+            format!(
+                "F c2f_arena 0 {name} egg={eggs} gateways={} popped={popped} previously={} killed={} bar={} players={players}",
+                current.gateways.len(),
+                u8::from(current.previously_killed),
+                u8::from(current.dragon_killed),
+                u8::from(visible)
+            )
+        })
+        .expect("the end is loaded");
+    (format!("F c2f_arena 0 {name}"), text)
+}
+
+/// The end of the ritual: the fight's kill flag and the dragon it summoned.
+fn end_line(state: &mut ServerState) -> (String, String) {
+    let killed = fight(state).dragon_killed;
+    let dragon_count = dragons(state).len();
+    (
+        "F c2f_arena 0 end".to_owned(),
+        format!(
+            "F c2f_arena 0 end killed={} dragon={dragon_count}",
+            u8::from(killed)
+        ),
+    )
+}
+
+/// The fight digest: the first kill's outputs, the 600-tick crystal respawn ritual and the
+/// later kill (no second egg, one gateway less).
+#[test]
+fn m11c2_or2_fight_matches_the_oracle() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        ..EndFightState::new()
+    };
+    let mut world = end_world(Some(&stored));
+    world.seed = 1;
+    let (mut state, storage, rx, _recording) = end_state(world, false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let mut spawned = Vec::new();
+    for _ in 0..200 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        spawned = dragons(&mut state);
+        if !spawned.is_empty() {
+            break;
+        }
+    }
+    let (id, uuid) = *spawned.first().expect("the fight starts its dragon");
+    // First kill through the fight's own event path (the oracle calls setDragonKilled).
+    let before = fight(&state).gateways.clone();
+    state.in_level(LevelId::END, true, |state| {
+        state
+            .block_changes
+            .context
+            .end_fight_events
+            .push(EndFightEvent::DragonKilled { id, uuid });
+    });
+    run_frozen(&mut state, &storage, &rx, 1);
+    let mut lines = vec![kill_line(&mut state, "kill1", &before)];
+    state.in_level(LevelId::END, true, |state| {
+        let mut world = state.level_blocks();
+        plank_game::entity::remove_entity(
+            &mut world,
+            id,
+            plank_game::entity::RemovalReason::Discarded,
+        );
+    });
+    // The ritual: four crystals three blocks out from the portal's centre, one per side.
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (3, 0), (0, 3), (-3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    for tick in 1..=700 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        lines.push(ritual_line(&mut state, tick));
+        if fight(&state).respawn_stage.is_none() {
+            break;
+        }
+    }
+    lines.push(end_line(&mut state));
+    if let Some((id, uuid)) = dragons(&mut state).first().copied() {
+        let before = fight(&state).gateways.clone();
+        state.in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .end_fight_events
+                .push(EndFightEvent::DragonKilled { id, uuid });
+        });
+        run_frozen(&mut state, &storage, &rx, 1);
+        lines.push(kill_line(&mut state, "kill2", &before));
+    }
+    let expected = digest_entries(FIGHT_DIGEST);
+    let mut problems = Vec::new();
+    for (key, line) in &lines {
+        match expected.get(key) {
+            Some(hash) if *hash == sha16(line) => {}
+            Some(_) => problems.push(format!("{key}: plank {line}")),
+            None => problems.push(format!("{key}: not in the digest")),
+        }
+    }
+    for key in expected.keys() {
+        if !lines.iter().any(|(k, _)| k == key) {
+            problems.push(format!("{key}: missing in Plank"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
