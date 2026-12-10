@@ -696,25 +696,7 @@ impl PlayerPort for MemoryPlayers {
                     &mut world.context().entity_random,
                 );
             }
-            PlayerChange::Teleport { pos, .. } => {
-                let facts = &mut target.facts;
-                let (dx, dy, dz) = (
-                    pos.x - facts.feet.x,
-                    pos.y - facts.feet.y,
-                    pos.z - facts.feet.z,
-                );
-                let b = facts.bounding_box;
-                facts.bounding_box = [
-                    b[0] + dx,
-                    b[1] + dy,
-                    b[2] + dz,
-                    b[3] + dx,
-                    b[4] + dy,
-                    b[5] + dz,
-                ];
-                facts.eyes = Vec3::new(facts.eyes.x + dx, facts.eyes.y + dy, facts.eyes.z + dz);
-                facts.feet = pos;
-            }
+            PlayerChange::Teleport { pos, .. } => move_facts(&mut target.facts, pos),
             PlayerChange::Extinguish => target.state.fire_ticks = 0,
             PlayerChange::SetImpulse { impact } => target
                 .state
@@ -761,6 +743,12 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        if let Some(target) = self.players.get_mut(&player) {
+            move_facts(&mut target.facts, pos);
+        }
+    }
+
     fn shoulders(&self, player: i32) -> crate::entity::mob::shoulder::ShoulderData {
         self.players.get(&player).map_or_else(
             crate::entity::mob::shoulder::ShoulderData::default,
@@ -777,6 +765,26 @@ impl PlayerPort for MemoryPlayers {
             target.shoulders = shoulders;
         }
     }
+}
+
+/// Moves a player's facts to the feet position `pos` (the box and eyes follow).
+fn move_facts(facts: &mut PlayerFacts, pos: Vec3) {
+    let (dx, dy, dz) = (
+        pos.x - facts.feet.x,
+        pos.y - facts.feet.y,
+        pos.z - facts.feet.z,
+    );
+    let b = facts.bounding_box;
+    facts.bounding_box = [
+        b[0] + dx,
+        b[1] + dy,
+        b[2] + dz,
+        b[3] + dx,
+        b[4] + dy,
+        b[5] + dz,
+    ];
+    facts.eyes = Vec3::new(facts.eyes.x + dx, facts.eyes.y + dy, facts.eyes.z + dz);
+    facts.feet = pos;
 }
 
 /// The [`LivingCtx`] of a [`MemoryWorld`] player: empty equipment, no abilities; the facts,

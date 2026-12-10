@@ -323,18 +323,50 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
     };
     let pos = entity.base.pos;
     let top = entity.base.bounding_box()[4];
-    if !entity.base.is_alive() {
-        return Vec3::new(
-            passenger.feet.x,
-            passenger.feet.y.max(pos.y),
-            passenger.feet.z,
-        );
+    let portal =
+        crate::blocks::families::state::in_tag(world.state(block_of(pos)), "minecraft:portals");
+    if !entity.base.is_alive() || portal {
+        return fallback_dismount(world, passenger, pos);
     }
     let animal = matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.ageable.is_some());
     if animal && let Some(found) = animal_dismount(world, entity, pos) {
         return found;
     }
     Vec3::new(pos.x, top, pos.z)
+}
+
+/// The dismount of a removed vehicle (or one in a portal): the rider's position at the
+/// higher y, then for a small rider `CollisionGetter.findFreePosition` around it (vanilla's
+/// exact search), else the position itself.
+fn fallback_dismount(world: &dyn BlockWorld, passenger: &PlayerLiving, vehicle: Vec3) -> Vec3 {
+    let target = Vec3::new(
+        passenger.feet.x,
+        passenger.feet.y.max(vehicle.y),
+        passenger.feet.z,
+    );
+    // A player's standing box.
+    let (width, height) = (0.6, 1.8);
+    if width > 4.0 || height > 4.0 {
+        return target;
+    }
+    let half = height / 2.0;
+    let center = Vec3::new(target.x, target.y + half, target.z);
+    let allowed = [
+        center.x - width / 2.0,
+        center.y - half,
+        center.z - width / 2.0,
+        center.x + width / 2.0,
+        center.y + half,
+        center.z + width / 2.0,
+    ];
+    crate::entity::physics::collide::find_free_position(
+        world,
+        &crate::entity::physics::shapes::CollisionContext::empty(),
+        &allowed,
+        center,
+        [width, height, width],
+    )
+    .map_or(target, |found| Vec3::new(found.x, found.y - half, found.z))
 }
 
 /// `Animal.getDismountLocationForPassenger`: the vehicle's facing offsets, for each of the
@@ -537,6 +569,9 @@ fn tick_passenger(
         } else if players.ride_input(rider).sneak {
             // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
             dismount_player(world, players, rider);
+        } else if carries(world.as_dyn(), vehicle, rider) {
+            // `rideTick`'s `positionRider` for a player (no packet: the client predicts it).
+            position_player_rider(world, players, vehicle, rider);
         }
         return;
     }
@@ -620,6 +655,38 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
         mob.mob.body.body_yaw = body;
     }
+}
+
+/// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
+/// its yaw) is the player's feet (a player's vehicle attachment point is the origin). Moved
+/// silently through the port, like `Entity.setPos`.
+fn position_player_rider(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    rider: i32,
+) {
+    let Some(ridden) = world.context_ref().entities.get(vehicle) else {
+        return;
+    };
+    let index = ridden
+        .base
+        .passenger_ids
+        .iter()
+        .position(|id| *id == rider)
+        .unwrap_or(0);
+    let count = ridden.base.passenger_ids.len();
+    let game_time = world.game_time();
+    let point =
+        super::mob::kinds::camel::passenger_attachment(ridden, index, count, false, game_time)
+            .unwrap_or_else(|| passenger_attachment(ridden, index));
+    let attach = rotate_y(point, ridden.base.yaw);
+    let pos = Vec3::new(
+        ridden.base.pos.x + attach.x,
+        ridden.base.pos.y + attach.y,
+        ridden.base.pos.z + attach.z,
+    );
+    players.move_rider(rider, pos);
 }
 
 /// Positions the passengers of `vehicle` (and theirs) after it moved (`teleportPassengers`).

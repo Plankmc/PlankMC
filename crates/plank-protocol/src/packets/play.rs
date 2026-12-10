@@ -855,6 +855,26 @@ pub struct MovePlayerStatusOnly {
     pub flags: u8,
 }
 
+/// `minecraft:move_vehicle` (serverbound): the client moved the vehicle it controls
+/// (`ServerboundMoveVehiclePacket`: its position and rotation, then whether it is on the
+/// ground).
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = sb::MOVE_VEHICLE)]
+pub struct MoveVehicle {
+    /// X.
+    pub x: f64,
+    /// Y.
+    pub y: f64,
+    /// Z.
+    pub z: f64,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// Whether the vehicle is on the ground.
+    pub on_ground: bool,
+}
+
 /// `minecraft:player_loaded` (empty): the client finished loading the world.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::PLAYER_LOADED)]
@@ -970,6 +990,7 @@ serverbound_enum! {
         MovePlayerPosRot(MovePlayerPosRot),
         MovePlayerRot(MovePlayerRot),
         MovePlayerStatusOnly(MovePlayerStatusOnly),
+        MoveVehicle(MoveVehicle),
         PickItemFromBlock(PickItemFromBlock),
         PickItemFromEntity(PickItemFromEntity),
         PlaceRecipe(PlaceRecipe),
@@ -1009,6 +1030,21 @@ mod tests {
         let incoming = decode_exact::<ServerboundCustomPayload>(&bytes[1..]).unwrap();
         assert_eq!(incoming.channel, packet.channel);
         assert_eq!(incoming.data, packet.data);
+    }
+
+    #[test]
+    fn m11d_move_vehicle_round_trips() {
+        let packet = MoveVehicle {
+            x: 1.5,
+            y: 64.0,
+            z: -2.5,
+            yaw: 90.0,
+            pitch: -10.0,
+            on_ground: true,
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::MOVE_VEHICLE).unwrap());
+        assert_eq!(decode_exact::<MoveVehicle>(&bytes[1..]).unwrap(), packet);
     }
 
     #[test]

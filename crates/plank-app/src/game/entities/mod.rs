@@ -919,7 +919,7 @@ impl ServerState {
     /// Adds `record` unpaired (riding `vehicle`, when given), then its simulated passengers
     /// (`loadEntityRecursive`: their constructor draws after the vehicle's), recursively; the
     /// ids join `added` in that order. Returns the record's id.
-    fn add_with_passengers(
+    pub(crate) fn add_with_passengers(
         &mut self,
         mut record: Entity,
         vehicle: Option<i32>,
@@ -1013,7 +1013,7 @@ impl ServerState {
     }
 
     /// Pairs the store's entity `id` with its viewers at once (a spawn, D8).
-    fn pair_store_entity(&mut self, id: i32) {
+    pub(crate) fn pair_store_entity(&mut self, id: i32) {
         let store = &self.block_changes.context.entities;
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;

@@ -223,6 +223,11 @@ pub trait PlayerPort {
     fn set_jump_power(&mut self, player: i32, power: f32) {
         let _ = (player, power);
     }
+    /// `Entity.setPos` of a player rider (M11d SK-R): follows the vehicle's attachment
+    /// point with no packet (the client predicts it). Does nothing by default.
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        let _ = (player, pos);
+    }
     /// The shoulder entities of `player` (`ShoulderEntityLeft`/`ShoulderEntityRight`), empty
     /// by default (M11d SK-M: round trip only until PR makes them live).
     fn shoulders(&self, player: i32) -> super::mob::shoulder::ShoulderData {

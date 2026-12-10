@@ -843,6 +843,65 @@ fn riding_jump_command_stores_and_clears_the_charge() {
 }
 
 #[test]
+fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
+    let (mut game, _alpha, bravo) = settled_pair();
+    let at = game.player(2).pos();
+    let pig = game.state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = game.player(2).entity_id();
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    let mark = packets(&bravo).len();
+    let packet = |x: f64, y: f64| {
+        Serverbound::MoveVehicle(plank_protocol::packets::play::MoveVehicle {
+            x,
+            y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        })
+    };
+    // An accepted move: the vehicle goes where the client put it.
+    game.send(2, packet(at.x, at.y + 1.0));
+    let moved = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
+    assert!((moved.y - (at.y + 1.0)).abs() < 1.0e-6, "{moved:?}");
+    // A move too fast for the vehicle's motion is refused and corrected.
+    game.send(2, packet(at.x + 50.0, at.y + 1.0));
+    let kept = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
+    assert_eq!(kept, moved);
+    assert!(
+        packets(&bravo)
+            .iter()
+            .skip(mark)
+            .any(|(kind, _)| *kind == cb::MOVE_VEHICLE),
+        "the correction packet"
+    );
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();

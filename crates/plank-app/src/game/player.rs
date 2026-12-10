@@ -98,6 +98,10 @@ pub(crate) struct Player {
     /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
     /// ridden mob reads). Not saved.
     ride_input: plank_game::entity::riding::RideInput,
+    /// The `RootVehicle` compound read from the player data at join and written back at
+    /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
+    /// Taken by the join restore.
+    root_vehicle: Option<Compound>,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
     /// Not saved.
     jump_power: f32,
@@ -214,6 +218,12 @@ impl Player {
             portal: None,
             vehicle: None,
             ride_input: plank_game::entity::riding::RideInput::default(),
+            // Read before `raw` moves into its field below.
+            root_vehicle: spawn
+                .raw
+                .as_deref()
+                .and_then(|raw| raw.compound("RootVehicle"))
+                .cloned(),
             jump_power: 0.0,
             seen_credits: spawn
                 .raw
@@ -304,6 +314,16 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
+    }
+
+    /// Takes the saved `RootVehicle` compound: the join restore reads it once.
+    pub(crate) fn take_root_vehicle(&mut self) -> Option<Compound> {
+        self.root_vehicle.take()
+    }
+
+    /// Stores the `RootVehicle` compound to write at the next save (M11d SK-R3).
+    pub(crate) fn set_root_vehicle(&mut self, root_vehicle: Option<Compound>) {
+        self.root_vehicle = root_vehicle;
     }
 
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
@@ -430,6 +450,16 @@ impl Player {
             let mut doc = Arc::unwrap_or_clone(raw);
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
+            // M11d SK-R3: the vehicle stack travels with the player data; without one the
+            // stale key goes (vanilla rebuilds the document, so it never keeps an old stack).
+            match &self.root_vehicle {
+                Some(vehicle) => {
+                    doc.insert("RootVehicle", vehicle.clone());
+                }
+                None => {
+                    doc.remove("RootVehicle");
+                }
+            }
             Arc::new(doc)
         });
         Some(PlayerSave {
@@ -918,7 +948,10 @@ impl Player {
                     self.profile.name
                 );
             }
-            ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
+            ignored @ (S::PlayerCommand(_)
+            | S::PlayerInput(_)
+            | S::MoveVehicle(_)
+            | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
