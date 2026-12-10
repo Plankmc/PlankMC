@@ -527,6 +527,12 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
         || has_effect(&mob.living, "minecraft:water_breathing")
         || has_effect(&mob.living, "minecraft:conduit_power");
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
+    // AX: the axolotl's maximum is 6000, not the shared 300.
+    let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
+        super::kinds::axolotl::MAX_AIR
+    } else {
+        MAX_AIR
+    };
     let mut drowned = false;
     if under_water && !breathes {
         let spared = oxygen_bonus > 0.0
@@ -538,8 +544,8 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             air = 0;
             drowned = true;
         }
-    } else if air < MAX_AIR {
-        air = (air + 4).min(MAX_AIR);
+    } else if air < max_air {
+        air = (air + 4).min(max_air);
     }
     if let Some((base, _)) = mob_mut(world, id) {
         base.air = air;

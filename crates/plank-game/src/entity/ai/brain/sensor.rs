@@ -49,6 +49,8 @@ pub enum SensorKind {
     FrogTemptations,
     /// `IsInWaterSensor` (M11d FR).
     IsInWater,
+    /// `AxolotlAttackablesSensor` (M11d AX).
+    AxolotlAttackables,
 }
 
 impl SensorKind {
@@ -68,6 +70,7 @@ impl SensorKind {
             Self::FrogAttackables => "frog_attackables",
             Self::FrogTemptations => "frog_temptations",
             Self::IsInWater => "is_in_water",
+            Self::AxolotlAttackables => "axolotl_attackables",
         }
     }
 
@@ -101,6 +104,9 @@ impl SensorKind {
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
             Self::FrogAttackables => super::sensors::frog::ATTACKABLES_REQUIRES,
             Self::IsInWater => &[MemoryId::IsInWater],
+            Self::AxolotlAttackables => {
+                crate::entity::mob::kinds::axolotl::ai::ATTACKABLES_REQUIRES
+            }
         }
     }
 }
@@ -215,6 +221,9 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
                     .in_water
                     .then_some(MemoryValue::Bool(true)),
             );
+        }
+        SensorKind::AxolotlAttackables => {
+            crate::entity::mob::kinds::axolotl::ai::scan_attackables(cx, memories);
         }
     }
 }
