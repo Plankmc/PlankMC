@@ -160,7 +160,7 @@ fn m11c1_seam_neutral_hook_outcomes() {
         assert!(shulker || !kinds::overrides_travel(mob), "{name}");
         assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
         if name != "hoglin" && !shulker {
-            assert_eq!(kinds::remove_when_far_away(&mob.species, false), None);
+            assert_eq!(kinds::remove_when_far_away(&mob.species, false, 0), None);
         }
         assert!(!kinds::is_food(
             type_of(name),

@@ -211,13 +211,15 @@ pub(crate) trait Hooks {
         let _ = (world, id);
     }
 
-    /// `removeWhenFarAway`: `None` keeps the shared rule.
+    /// `removeWhenFarAway`: `None` keeps the shared rule. `tick_count` is the mob's
+    /// `tickCount` (the cat and ocelot read it).
     fn remove_when_far_away(
         &self,
         species: &crate::entity::mob::species::Species,
         named: bool,
+        tick_count: i32,
     ) -> Option<bool> {
-        let _ = (species, named);
+        let _ = (species, named, tick_count);
         None
     }
 

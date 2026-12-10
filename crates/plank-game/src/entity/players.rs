@@ -13,7 +13,7 @@
 //! is a level without players.
 
 use plank_data::shapes::Aabb;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::EntityRef;
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -163,6 +163,15 @@ pub enum PlayerChange {
     SetPortalCooldown,
 }
 
+/// A player sleeping in a bed (M11d CT): the bed's block position and the sleep timer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SleepInfo {
+    /// The bed block the player lies in.
+    pub pos: BlockPos,
+    /// `sleepTimer` (ticks spent sleeping).
+    pub timer: i32,
+}
+
 /// A connected player the level does not hold (M12 Q3): in another level, or out of every
 /// level (watching the end credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +246,19 @@ pub trait PlayerPort {
     /// Stores the shoulder entities of `player`. Does nothing by default.
     fn set_shoulders(&mut self, player: i32, shoulders: super::mob::shoulder::ShoulderData) {
         let _ = (player, shoulders);
+    }
+    /// The bed `player` sleeps in, `None` when awake (M11d CT: the cat's relax-on-owner
+    /// goal). `None` by default: a port without sleeping.
+    fn sleeping(&self, player: i32) -> Option<SleepInfo> {
+        let _ = player;
+        None
+    }
+    /// Takes the sleep `player` woke from since the last call (M11d CT: the wake-up
+    /// notification the cat's morning gift reads), `None` when nothing woke. `None` by
+    /// default.
+    fn take_wake_up(&mut self, player: i32) -> Option<SleepInfo> {
+        let _ = player;
+        None
     }
 }
 

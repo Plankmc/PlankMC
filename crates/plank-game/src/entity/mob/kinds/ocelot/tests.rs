@@ -49,7 +49,14 @@ fn m11d_ct_ocelot_trusting_round_trips_and_syncs() {
     assert_eq!(out, Compound::new().with("Trusting", true));
 
     let h = harness();
-    let type_id = h.world.context_ref().entities.get(h.id).unwrap().base.type_id;
+    let type_id = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .type_id;
     let mut synched = crate::entity::data::SynchedData::default();
     sync_data(type_id, &OcelotData::default(), &mut synched);
     assert_eq!(synched.get(index(type_id, "DATA_TRUSTING").unwrap()), None);

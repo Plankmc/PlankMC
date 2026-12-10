@@ -1308,11 +1308,13 @@ pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
     }
 }
 
-/// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule.
-pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
+/// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule. `tick_count` is the
+/// mob's `tickCount` (M11d CT: the cat and ocelot stay until 2400 ticks, and their D1 hook
+/// reads it; the C1 hooks do not).
+pub fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> Option<bool> {
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
-        Which::D1(kind) => d1!(kind, remove_when_far_away(species, named)),
+        Which::D1(kind) => d1!(kind, remove_when_far_away(species, named, tick_count)),
         _ => None,
     }
 }

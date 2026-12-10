@@ -13,10 +13,11 @@
 //! (`SynchedData::set_typed`), as vanilla sends only changed values.
 //!
 //! **Behaviour.** Taming with cat food (one in three), collar dyeing, healing, sitting, the
-//! feline goals ([`super::super::ai::goal::feline`]) and the phantom scare. The remaining
-//! vanilla parts are known differences: the ambient purreow draw (the sound hook has no
-//! random), the morning gift (the player port has no sleeping fact or wake-up callback), the
-//! creeper scare, and the cat's crouching/sprinting poses.
+//! feline goals ([`super::super::ai::goal::feline`]) including the relax-on-owner goal and
+//! its morning gift, the poses from the move speed, and the phantom scare (the creeper scare
+//! is the creeper's own avoid goals). Known differences: the ambient purreow draw (the sound
+//! hook has no random) and the gift item's position (dropped at the cat, not in front of its
+//! body).
 
 use plank_items::ItemId;
 use plank_nbt::{Compound, Tag};
@@ -28,7 +29,7 @@ use super::super::tame::TameData;
 use super::super::{Mob, MobCtx};
 use super::cow::item_tagged;
 use super::sheep;
-use crate::entity::ai::MobAi;
+use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
@@ -95,11 +96,9 @@ impl CatData {
         );
         // A missing or malformed tag reads the default; a numeric id out of range reads
         // white (`byId`'s zero strategy).
-        self.collar_color = nbt
-            .get("CollarColor")
-            .map_or(DEFAULT_COLLAR_COLOR, |tag| {
-                dye_id(tag).unwrap_or(DEFAULT_COLLAR_COLOR)
-            });
+        self.collar_color = nbt.get("CollarColor").map_or(DEFAULT_COLLAR_COLOR, |tag| {
+            dye_id(tag).unwrap_or(DEFAULT_COLLAR_COLOR)
+        });
     }
 
     /// `addAdditionalSaveData` in the source order: the tamable base, the variant, the sound
@@ -141,9 +140,12 @@ fn read_variant(nbt: &Compound, key: &str, registry: &str, current: &mut &'stati
     } else {
         format!("minecraft:{name}")
     };
-    if let Some(found) = plank_data::registry::synced_registry(registry)
-        .and_then(|registry| registry.entries.iter().find(|entry| **entry == name.as_str()))
-    {
+    if let Some(found) = plank_data::registry::synced_registry(registry).and_then(|registry| {
+        registry
+            .entries
+            .iter()
+            .find(|entry| **entry == name.as_str())
+    }) {
         *current = *found;
     }
 }
@@ -278,6 +280,109 @@ pub fn set_lying(cx: &mut MobCtx<'_>, value: bool) {
     update(cx, |data| data.lying = value);
 }
 
+/// `setRelaxStateOne(value)`: the relaxed flag and its synched bit.
+pub fn set_relax_state_one(cx: &mut MobCtx<'_>, value: bool) {
+    update(cx, |data| data.relax_state_one = value);
+}
+
+/// `gameplay/cat_waking_up_gift_chance` at the timeline's night value (the environment
+/// attribute system is not modelled yet; the default is 0 and the night track holds 0.7).
+pub const CAT_WAKING_UP_GIFT_CHANCE: f32 = 0.7;
+
+/// `CatRelaxOnOwnerGoal.giveMorningGift`: the cat randomly teleports around its block
+/// position (three `E` draws), then the `cat_morning_gift` loot table drops at it.
+pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
+    let base = cx.base().block_pos();
+    let x = f64::from(base.x + cx.e().next_int(11) - 5);
+    let y = f64::from(base.y + cx.e().next_int(5) - 2);
+    let z = f64::from(base.z + cx.e().next_int(11) - 5);
+    random_teleport(cx, x, y, z);
+    // The vanilla item position is in front of the cat's body (its yaw); the drop helper
+    // places the item at the cat's feet instead (a known difference).
+    super::chicken::drop_gift(cx, "minecraft:gameplay/cat_morning_gift", None);
+}
+
+/// `Entity.randomTeleport(x, y, z, false, #cat_does_not_teleport_to)`: down to the first
+/// `#entities_can_teleport_to` floor, then the position checks; the cat snaps there and its
+/// navigation stops. False when no position is valid.
+pub fn random_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64) -> bool {
+    use crate::blocks::families::state;
+
+    let limit = f64::from(crate::world::WORLD_BORDER_LIMIT);
+    let x = x.clamp(-limit, limit - f64::from(1.0e-5_f32));
+    let z = z.clamp(-limit, limit - f64::from(1.0e-5_f32));
+    let mut y = y;
+    let mut pos = crate::entity::ai::goal::target::block_of(plank_types::Vec3::new(x, y, z));
+    if !cx.world.is_loaded(pos) {
+        return false;
+    }
+    while pos.y > cx.world.min_y() {
+        pos = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
+        let floor = cx.world.state(pos);
+        if state::in_tag(floor, "minecraft:entities_can_teleport_to") {
+            return check_position_and_teleport(cx, x, y, z, floor);
+        }
+        y -= 1.0;
+    }
+    false
+}
+
+/// `checkPositionAndTeleport`: the floor and every block of the box must not be avoided, the
+/// box free of collisions and liquid, the block under the feet not water; then the teleport.
+fn check_position_and_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64, floor: u16) -> bool {
+    use crate::blocks::families::state;
+
+    let avoided = |block: u16| state::in_tag(block, "minecraft:cat_does_not_teleport_to");
+    if avoided(floor) {
+        return false;
+    }
+    let (width, height) = (cx.base().width, cx.base().height);
+    let half = f64::from(width) / 2.0;
+    let aabb = [
+        x - half,
+        y,
+        z - half,
+        x + half,
+        y + f64::from(height),
+        z + half,
+    ];
+    if !crate::entity::physics::collide::no_collision(
+        cx.world.as_dyn(),
+        &aabb,
+        &crate::entity::physics::shapes::CollisionContext::empty(),
+    ) {
+        return false;
+    }
+    let min = crate::entity::ai::goal::target::block_of(plank_types::Vec3::new(
+        aabb[0], aabb[1], aabb[2],
+    ));
+    let max = crate::entity::ai::goal::target::block_of(plank_types::Vec3::new(
+        aabb[3], aabb[4], aabb[5],
+    ));
+    for bx in min.x..=max.x {
+        for by in min.y..=max.y {
+            for bz in min.z..=max.z {
+                let block = cx.world.state(plank_types::BlockPos::new(bx, by, bz));
+                if !crate::fluids::state::fluid_state(block).is_empty() || avoided(block) {
+                    return false;
+                }
+            }
+        }
+    }
+    // `canRandomlyTeleportTo`: no water under the feet.
+    let below = crate::entity::ai::goal::target::block_of(plank_types::Vec3::new(x, y, z));
+    let below = plank_types::BlockPos::new(below.x, below.y - 1, below.z);
+    if crate::fluids::state::fluid_state(cx.world.state(below)).is_water() {
+        return false;
+    }
+    if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
+        entity.base.pos = plank_types::Vec3::new(x, y, z);
+        entity.base.sync_position = true;
+    }
+    cx.world.context().entities.moved(cx.id);
+    true
+}
+
 /// Changes the cat fields of the mob in `cx` and writes their synched values.
 fn update(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut CatData)) {
     let type_id = cx.type_id();
@@ -320,11 +425,7 @@ pub fn sync_data(type_id: i32, data: &CatData, synched: &mut SynchedData) {
         synched,
     );
     if let Some(slot) = index(type_id, "DATA_COLLAR_COLOR") {
-        synched.set_typed(
-            type_id,
-            slot,
-            DataValue::Int(i32::from(data.collar_color)),
-        );
+        synched.set_typed(type_id, slot, DataValue::Int(i32::from(data.collar_color)));
     }
     if let Some(slot) = index(type_id, "IS_LYING") {
         synched.set_typed(type_id, slot, DataValue::Boolean(data.lying));
@@ -461,7 +562,12 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
 
 /// `Cat.finalizeSpawn`: the generic part, then the variant pick and the sound variant pick
 /// (both from `L`).
-fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData, pos: plank_types::Vec3, _yaw: f32) {
+fn finalize(
+    fin: &mut Finalize<'_, '_>,
+    group: &mut SpawnGroupData,
+    pos: plank_types::Vec3,
+    _yaw: f32,
+) {
     fin.generic(group);
     let block = crate::entity::ai::goal::target::block_of(pos);
     let moon_brightness = fin.world.context_ref().environment.moon_brightness;
@@ -474,19 +580,76 @@ fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData, pos: plank_t
         structure: None,
         moon_brightness,
     };
-    let variant = super::super::variant::pick(VARIANT_REGISTRY, &context, fin.l())
-        .unwrap_or(DEFAULT_VARIANT);
+    let variant =
+        super::super::variant::pick(VARIANT_REGISTRY, &context, fin.l()).unwrap_or(DEFAULT_VARIANT);
     let sound = match plank_data::registry::synced_registry(SOUND_VARIANT_REGISTRY) {
         Some(registry) if !registry.is_empty() => {
             let bound = i32::try_from(registry.len()).unwrap_or(1);
             let index = usize::try_from(fin.l().next_int_bounded(bound)).unwrap_or(0);
-            registry.entry(u32::try_from(index).unwrap_or(0)).unwrap_or(DEFAULT_SOUND_VARIANT)
+            registry
+                .entry(u32::try_from(index).unwrap_or(0))
+                .unwrap_or(DEFAULT_SOUND_VARIANT)
         }
         _ => DEFAULT_SOUND_VARIANT,
     };
     if let Some(data) = data_mut(&mut fin.mob.species) {
         data.variant = variant;
         data.sound_variant = sound;
+    }
+}
+
+/// `Pose.STANDING`'s enum id.
+pub const POSE_STANDING: i32 = 0;
+/// `Pose.CROUCHING`'s enum id.
+pub const POSE_CROUCHING: i32 = 5;
+
+/// `Cat.customServerAiStep`: the pose and the sprint flag follow the move control's speed
+/// modifier (crouching at the tempt speed 0.6, sprinting at 1.33, standing otherwise).
+#[allow(
+    clippy::float_cmp,
+    reason = "vanilla compares the speed modifier exactly"
+)]
+pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>) {
+    let wanted = cx.moves.has_wanted();
+    let speed = cx.moves.speed_modifier;
+    let (pose, sprinting) = if wanted {
+        if speed == 0.6 {
+            (POSE_CROUCHING, false)
+        } else if speed == 1.33 {
+            (POSE_STANDING, true)
+        } else {
+            (POSE_STANDING, false)
+        }
+    } else {
+        (POSE_STANDING, false)
+    };
+    set_pose(cx.mob, pose);
+    set_sprinting(cx.mob, sprinting);
+}
+
+/// `setPose(pose)`: the pose metadata, sent on change.
+fn set_pose(cx: &mut MobCtx<'_>, pose: i32) {
+    let type_id = cx.type_id();
+    let Some(slot) = index(type_id, "DATA_POSE") else {
+        return;
+    };
+    cx.base_mut().data.set(slot, DataValue::Int(pose));
+}
+
+/// `setSprinting(sprinting)`: bit 3 of the shared flags, the other bits kept.
+fn set_sprinting(cx: &mut MobCtx<'_>, sprinting: bool) {
+    let type_id = cx.type_id();
+    let base = cx.base_mut();
+    let Some(slot) = index(type_id, "DATA_SHARED_FLAGS_ID") else {
+        return;
+    };
+    let old = match base.data.get(slot) {
+        Some(DataValue::Byte(flags)) => *flags,
+        _ => 0,
+    };
+    let flags = if sprinting { old | 8 } else { old & !8 };
+    if flags != old || flags != 0 {
+        base.data.set(slot, DataValue::Byte(flags));
     }
 }
 
@@ -542,11 +705,7 @@ impl super::d1::Hooks for Hooks {
         experience_reward(cx)
     }
 
-    fn can_attack(
-        &self,
-        cx: &MobCtx<'_>,
-        target: &crate::entity::ai::LivingFacts,
-    ) -> bool {
+    fn can_attack(&self, cx: &MobCtx<'_>, target: &crate::entity::ai::LivingFacts) -> bool {
         match data(&cx.mob().species) {
             Some(data) => data.tame.can_attack(cx, target),
             None => crate::entity::ai::targeting::can_attack(cx, target),
@@ -555,6 +714,25 @@ impl super::d1::Hooks for Hooks {
 
     fn post_tick(&self, cx: &mut MobCtx<'_>) {
         handle_lie_down(cx);
+    }
+
+    fn custom_server_ai_step(
+        &self,
+        cx: &mut AiCx<'_, '_>,
+        _brain: Option<&mut crate::entity::ai::brain::Brain>,
+    ) {
+        custom_server_ai_step(cx);
+    }
+
+    fn remove_when_far_away(
+        &self,
+        species: &Species,
+        named: bool,
+        tick_count: i32,
+    ) -> Option<bool> {
+        let _ = named;
+        // `Cat.removeWhenFarAway`: a wild cat older than 2400 ticks despawns.
+        data(species).map(|data| !data.tame.tame && tick_count > 2400)
     }
 
     fn get_breed_offspring(
@@ -617,8 +795,8 @@ fn breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> super::super::breeding:
 }
 
 #[cfg(test)]
-#[path = "cat/tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "cat/goals.rs"]
 mod goals;
+#[cfg(test)]
+#[path = "cat/tests.rs"]
+mod tests;

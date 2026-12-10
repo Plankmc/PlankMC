@@ -68,7 +68,7 @@ fn a_camel_husk_is_a_monster_category_animal_that_never_breeds() {
     assert!(!husk.is_baby());
     assert!(!super::super::can_fall_in_love(husk));
     assert_eq!(
-        super::super::remove_when_far_away(&husk.species, false),
+        super::super::remove_when_far_away(&husk.species, false, 0),
         Some(true)
     );
     assert!((super::super::max_head_yaw(husk) - 30.0).abs() < f32::EPSILON);
