@@ -57,4 +57,5 @@ pub mod rail;
 pub mod recipe;
 pub mod redstone;
 pub mod util;
+pub mod village;
 pub mod world;

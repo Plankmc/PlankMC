@@ -21,7 +21,9 @@
 //!   `Patrolling`, `Wave`, `CanJoinRaid` (`RaidId` stays an unknown key: raids are not
 //!   simulated);
 //! * pig: `variant`, `sound_variant`;
-//! * sheep: `Sheared`, `Color` (the dye id as a byte).
+//! * sheep: `Sheared`, `Color` (the dye id as a byte);
+//! * villager and wandering trader (M11e SK-K): the merchant, villager and trader state of
+//!   [`super::kinds::villager`] and [`super::kinds::wandering_trader`].
 //!
 //! A variant is a registry entry name (`minecraft:temperate`); a stored name the registry does
 //! not know keeps the current variant, as vanilla's lookup does.
@@ -200,6 +202,10 @@ pub enum Species {
     Mooshroom(MooshroomData),
     /// `minecraft:copper_golem` (M11d SK-M tranche E).
     CopperGolem(CopperGolemData),
+    /// `minecraft:villager` (M11e SK-K).
+    Villager(VillagerState),
+    /// `minecraft:wandering_trader` (M11e SK-K).
+    WanderingTrader(TraderState),
 }
 
 impl Species {
@@ -298,6 +304,8 @@ impl Species {
             Some("minecraft:dolphin") => Self::Dolphin(DolphinData::default()),
             Some("minecraft:mooshroom") => Self::Mooshroom(MooshroomData::default()),
             Some("minecraft:copper_golem") => Self::CopperGolem(CopperGolemData::default()),
+            Some("minecraft:villager") => Self::Villager(VillagerState::default()),
+            Some("minecraft:wandering_trader") => Self::WanderingTrader(TraderState::default()),
             _ => Self::Generic,
         }
     }
@@ -536,6 +544,11 @@ impl Species {
                 | Self::Illusioner(_)
                 | Self::Phantom(_)
         )
+    }
+
+    /// Whether the species is one of the M11e SK-K kinds (villager, wandering trader).
+    pub const fn is_e1(&self) -> bool {
+        matches!(self, Self::Villager(_) | Self::WanderingTrader(_))
     }
 
     /// A fish's `FromBucket`, `None` for any other species.
@@ -844,6 +857,8 @@ impl Species {
             Self::Dolphin(data) => data.load(nbt),
             Self::Mooshroom(data) => data.load(nbt),
             Self::CopperGolem(data) => data.load(nbt),
+            Self::Villager(data) => data.load(nbt),
+            Self::WanderingTrader(data) => data.load(nbt),
         }
     }
 
@@ -979,6 +994,8 @@ impl Species {
             Self::Dolphin(data) => data.save(out),
             Self::Mooshroom(data) => data.save(out),
             Self::CopperGolem(data) => data.save(out),
+            Self::Villager(data) => data.save(out),
+            Self::WanderingTrader(data) => data.save(out),
         }
     }
 }
@@ -1102,6 +1119,10 @@ pub use super::kinds::happy_ghast::HappyGhastData;
 pub use super::kinds::mooshroom::MooshroomData;
 pub use super::kinds::nautilus::NautilusData;
 pub use super::kinds::sniffer::SnifferData;
+
+// M11e SK-K: the villager and the wandering trader.
+pub use super::kinds::villager::VillagerState;
+pub use super::kinds::wandering_trader::TraderState;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;
