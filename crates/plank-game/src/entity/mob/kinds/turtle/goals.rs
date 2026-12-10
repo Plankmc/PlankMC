@@ -26,6 +26,7 @@ use crate::entity::ai::goal::{
 use crate::entity::ai::navigation::{bottom_center, containing};
 use crate::entity::ai::random_pos;
 use crate::entity::mob::MobCtx;
+use crate::hooks::{Decision, EntityChangeBlock, TurtleGoHome, TurtleLayEgg, TurtleStartDigging};
 use crate::loot::random::RandomSource;
 
 /// One turtle goal.
@@ -192,11 +193,9 @@ impl TurtleGoal {
     }
 }
 
-/// `registerGoals` of the turtle.
+/// `registerGoals` of the turtle: its own goals, the tempt, the look and the stroll (no
+/// `FloatGoal`, like vanilla's turtle).
 pub fn register_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
-    use crate::entity::ai::goal::movement::FloatGoal;
-    let float = FloatGoal::new(&mut ai.navigation);
-    ai.goals.add(0, GoalKind::Float(float));
     TurtleGoal::register_all(ai);
 }
 
@@ -592,7 +591,8 @@ impl LayEgg {
     /// `stop`.
     pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
 
-    /// `tick`: the walk, then the digging counter and the egg.
+    /// `tick`: the walk, then the digging counter and the egg (Paper's
+    /// `TurtleStartDiggingEvent`, `TurtleLayEggEvent` and `EntityChangeBlockEvent`).
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         self.walk.tick(cx, 40);
         let reached = self.walk.reached_target;
@@ -602,29 +602,60 @@ impl LayEgg {
         }
         let lay_egg_counter = data(cx.mob).map_or(0, |turtle| turtle.lay_egg_counter);
         if lay_egg_counter < 1 {
-            set(cx.mob, |turtle| turtle.set_laying_egg(true));
-        } else if lay_egg_counter > adjusted_tick_delay(false, 200) {
-            let pitch = 0.9 + cx.mob.l().next_float() * 0.2;
-            if let Some(sound) =
-                crate::entity::mob::sounds::sound_id("minecraft:entity.turtle.lay_egg")
-            {
-                cx.mob.sound(sound, 0.3, pitch);
+            let event = TurtleStartDigging {
+                entity: cx.mob.id,
+                pos: self.walk.block_pos,
+            };
+            let decision = {
+                let hooks = cx.mob.hooks();
+                let scope = cx.mob.world.context_ref().hook_scope();
+                hooks.ask(|hooks| hooks.turtle_start_digging(scope, &event))
+            };
+            if matches!(decision, Decision::Allow) {
+                set(cx.mob, |turtle| turtle.set_laying_egg(true));
             }
+        } else if lay_egg_counter > adjusted_tick_delay(false, 200) {
             let egg_pos = BlockPos::new(
                 self.walk.block_pos.x,
                 self.walk.block_pos.y + 1,
                 self.walk.block_pos.z,
             );
+            // The egg count is drawn before the events (Paper's order).
             let eggs = cx.mob.e().next_int(4) + 1;
-            if let Some(state) = plank_data::blocks::block("minecraft:turtle_egg")
-                .and_then(|block| block.state_with(&[("eggs", &eggs.to_string())]))
-            {
+            let event = TurtleLayEgg {
+                entity: cx.mob.id,
+                pos: egg_pos,
+                egg_count: eggs,
+            };
+            let decision = {
+                let hooks = cx.mob.hooks();
+                let scope = cx.mob.world.context_ref().hook_scope();
+                hooks.ask(|hooks| hooks.turtle_lay_egg(scope, &event))
+            };
+            let count = match decision {
+                Decision::Allow => Some(eggs),
+                Decision::Cancel => None,
+                Decision::Modify(count) => Some(count),
+            };
+            let state = count.and_then(|count| {
+                let state = plank_data::blocks::block("minecraft:turtle_egg")
+                    .and_then(|block| block.state_with(&[("eggs", &count.to_string())]))?;
+                change_allowed(cx, egg_pos, state).then_some(state)
+            });
+            if let Some(state) = state {
+                let pitch = 0.9 + cx.mob.l().next_float() * 0.2;
+                if let Some(sound) =
+                    crate::entity::mob::sounds::sound_id("minecraft:entity.turtle.lay_egg")
+                {
+                    cx.mob.sound(sound, 0.3, pitch);
+                }
                 cx.mob.world.set_block_default(
                     egg_pos,
                     state,
                     crate::world::flags::UpdateFlags::ALL,
                 );
             }
+            // The bookkeeping runs even when an event cancelled the placement.
             set(cx.mob, |turtle| {
                 turtle.set_has_egg(false);
                 turtle.set_laying_egg(false);
@@ -753,7 +784,8 @@ impl GoHome {
 
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
-        MOVE
+        // `TurtleGoHomeGoal` overrides no flags.
+        Flags::default()
     }
 
     /// The Java class name.
@@ -761,7 +793,8 @@ impl GoHome {
         "TurtleGoHomeGoal"
     }
 
-    /// `canUse`: an adult with an egg, or one in every 700 draws that is far from home.
+    /// `canUse`: an adult with an egg, or one in every 700 draws that is far from home;
+    /// Paper's `TurtleGoHomeEvent` can veto it.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if cx.mob.mob().is_baby() {
             return false;
@@ -769,11 +802,22 @@ impl GoHome {
         let Some(turtle) = data(cx.mob) else {
             return false;
         };
-        if turtle.has_egg {
-            return true;
+        let can = if turtle.has_egg {
+            true
+        } else {
+            let draw = cx.mob.e().next_int(reduced_tick_delay(700));
+            draw == 0 && !closer(turtle.home_pos, cx.mob.base().pos, 64.0)
+        };
+        if !can {
+            return false;
         }
-        let draw = cx.mob.e().next_int(reduced_tick_delay(700));
-        draw == 0 && !closer(turtle.home_pos, cx.mob.base().pos, 64.0)
+        let event = TurtleGoHome { entity: cx.mob.id };
+        let hooks = cx.mob.hooks();
+        let scope = cx.mob.world.context_ref().hook_scope();
+        !matches!(
+            hooks.ask(|hooks| hooks.turtle_go_home(scope, &event)),
+            Decision::Cancel
+        )
     }
 
     /// `start`: going home, not stuck, no tries.
@@ -881,7 +925,8 @@ impl Travel {
 
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
-        MOVE
+        // `TurtleTravelGoal` overrides no flags.
+        Flags::default()
     }
 
     /// The Java class name.
@@ -1065,5 +1110,22 @@ impl RandomStroll {
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         self.stroll.requires_update_every_tick()
+    }
+}
+
+/// Paper's `callEntityChangeBlockEvent(turtle, pos, to)`: whether the egg placement happens.
+fn change_allowed(cx: &mut AiCx<'_, '_>, pos: BlockPos, to: u16) -> bool {
+    let event = EntityChangeBlock {
+        entity: cx.mob.id,
+        pos,
+        to,
+        cancelled: false,
+    };
+    let hooks = cx.mob.hooks();
+    let scope = cx.mob.world.context_ref().hook_scope();
+    match hooks.ask(|hooks| hooks.entity_change_block(scope, &event)) {
+        Decision::Allow => true,
+        Decision::Cancel => false,
+        Decision::Modify(allowed) => allowed,
     }
 }

@@ -230,6 +230,9 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
         recipes::flush_crafted(player);
         recipes::inventory_changed(player);
     }
+    // A mount menu's saddle and armour are its own copies: write them back before the
+    // equipment update.
+    containers::sync_mount_equipment(state, connection);
     deliver_now(state, connection, out);
     state.detect_equipment_updates(connection);
 }
@@ -242,6 +245,7 @@ fn container_close(state: &mut ServerState, connection: ConnectionId) {
     };
     let player_state = player_state(player);
     let mut out = MenuOutput::default();
+    containers::sync_mount_equipment(state, connection);
     containers::with_menus(state, connection, |menus, items, external, _| {
         menus.close(items, external, &player_state, &mut out);
     });

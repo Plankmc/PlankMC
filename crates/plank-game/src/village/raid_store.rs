@@ -13,8 +13,9 @@
 //! is the hook through which village code reaches the store of the level it runs in.
 
 use plank_nbt::Compound;
+use plank_types::BlockPos;
 
-use super::raid::RaidData;
+use super::raid::{RaidData, dist_sqr};
 
 /// `Raids.RAID_FILE_ID`: the saved data's id (also its file name).
 pub const TYPE: &str = "minecraft:raids";
@@ -29,7 +30,8 @@ pub struct RaidsStore {
 }
 
 impl RaidsStore {
-    /// An empty store: no raid, the next id 1 (`Raids.nextId`'s initial value), tick 0.
+    /// An empty store: no raid, the id counter 1 (`Raids.nextId`'s initial value; the first
+    /// raid gets 2), tick 0.
     pub fn new() -> Self {
         Self {
             raids: Vec::new(),
@@ -105,11 +107,10 @@ impl RaidsStore {
         Some(self.raids.remove(index))
     }
 
-    /// `Raids.getUniqueId`: the next id, which it also consumes.
+    /// `Raids.getUniqueId`: `++nextId`, so a fresh store's first raid is 2.
     pub fn next_id(&mut self) -> i32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id
     }
 
     /// The stored next id, without consuming it.
@@ -120,6 +121,30 @@ impl RaidsStore {
     /// The store's tick counter (`Raids.tick`).
     pub fn tick_count(&self) -> i32 {
         self.tick
+    }
+
+    /// `Raids.tick++`: one more level tick, wrapping like Java's int.
+    pub fn advance_tick(&mut self) -> i32 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    /// `Raids.getNearbyRaid`: the nearest **active** raid whose centre is strictly closer
+    /// than `max_dist_sqr` (double distance, ties keep the first stored), or `None`.
+    pub fn get_nearby_raid(&self, pos: BlockPos, max_dist_sqr: i32) -> Option<i32> {
+        let mut closest = None;
+        let mut closest_distance = f64::from(max_dist_sqr);
+        for raid in &self.raids {
+            if !raid.active {
+                continue;
+            }
+            let distance = dist_sqr(raid.center, pos);
+            if distance < closest_distance {
+                closest = Some(raid.id);
+                closest_distance = distance;
+            }
+        }
+        closest
     }
 
     /// The stored keys the store does not own.

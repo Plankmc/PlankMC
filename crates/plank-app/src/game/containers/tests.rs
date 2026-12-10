@@ -1534,3 +1534,271 @@ fn chest_boat_interact_opens_the_menu_when_sneaking() {
         TextComponent::translatable("container.chest", Vec::new())
     );
 }
+
+/// M11d MH: a chest minecart's menu is the same entity container target. Its saved `Items`
+/// are lent to the menu and written back, with no open sound (a minecart container has no
+/// opener counter events), and the menu is the generic 9x3 chest one.
+#[test]
+fn chest_minecart_menu_lends_its_container() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let cart = game
+        .state
+        .summon_entity("minecraft:chest_minecart", feet, None)
+        .expect("a chest minecart");
+    let mut contents = ContainerContents::empty(27);
+    contents.set(0, ItemSlot::from_stack(stack("minecraft:diamond", 3)));
+    cart_container_mut(&mut game, cart).set_slots(contents.slots());
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    let sent = game.take(ALEX);
+    assert!(!ids(&sent).contains(&cb::SOUND), "no open sound");
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.menu_type, VarInt(2));
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 63);
+    assert_eq!(
+        content.items[0],
+        encode_stack(&stack("minecraft:diamond", 3))
+    );
+    // A shift-click from the hotbar goes into the cart's first free slot.
+    game.set_item(ALEX, 0, stack("minecraft:stone", 5));
+    game.shift_click(ALEX, 54);
+    game.take(ALEX);
+    game.close(ALEX);
+    let saved = cart_container(&game, cart);
+    assert_eq!(
+        saved[0],
+        ItemSlot::from_stack(stack("minecraft:diamond", 3))
+    );
+    assert_eq!(saved[1], ItemSlot::from_stack(stack("minecraft:stone", 5)));
+    // The menu is closed and the cart stays valid: reopening lends the same slots.
+    assert_eq!(game.open_id(ALEX), None);
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    game.take(ALEX);
+    // Removing the cart invalidates the menu at the next tick and closes it.
+    let _ = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .remove(cart, plank_game::entity::RemovalReason::Discarded);
+    game.ticks(2);
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+/// A minecart's saved container, mutably.
+fn cart_container_mut(
+    game: &mut Game,
+    cart: i32,
+) -> &mut plank_game::entity::vehicle::record::ContainerData {
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(cart)
+        .expect("the cart");
+    let plank_game::entity::EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+        panic!("a vehicle")
+    };
+    let plank_game::entity::vehicle::record::VehicleData::Minecart(data) = &mut vehicle.data else {
+        panic!("a minecart")
+    };
+    data.container.as_mut().expect("its container")
+}
+
+/// A minecart's saved slots.
+fn cart_container(game: &Game, cart: i32) -> Vec<ItemSlot> {
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(cart)
+        .expect("the cart");
+    let plank_game::entity::EntityKind::Vehicle(vehicle) = &entity.kind else {
+        panic!("a vehicle")
+    };
+    let plank_game::entity::vehicle::record::VehicleData::Minecart(data) = &vehicle.data else {
+        panic!("a minecart")
+    };
+    data.container.as_ref().expect("its container").slots(27)
+}
+
+/// Adds a mob of `name` at `pos` to the level; its id.
+fn add_mob(game: &mut Game, name: &str, pos: plank_types::Vec3) -> i32 {
+    let (mut world, _players) = game.state.entity_phase_parts();
+    let type_id = plank_game::entity::types::type_id(name).unwrap();
+    let entity = plank_game::entity::mob::spawn::create(&mut world, type_id, pos);
+    plank_game::entity::mob::spawn::add_mob(
+        &mut world,
+        entity,
+        plank_game::hooks::SpawnReason::Command,
+    )
+    .unwrap()
+}
+
+/// Mounts the player of `connection` on `mount`.
+fn mount(game: &mut Game, connection: ConnectionId, mount: i32) {
+    let player_id = game.state.players[&connection].entity_id();
+    let (mut world, mut players) = game.state.entity_phase_parts();
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        player_id,
+        mount
+    ));
+}
+
+/// Sends the inventory key.
+fn open_inventory(game: &mut Game, connection: ConnectionId) {
+    let player_id = game.state.players[&connection].entity_id();
+    game.packet(
+        connection,
+        play::Serverbound::PlayerCommand(play::PlayerCommand {
+            entity_id: VarInt(player_id),
+            action: VarInt(play::player_command_action::OPEN_INVENTORY),
+            data: VarInt(0),
+        }),
+    );
+}
+
+fn mount_opens(
+    game: &mut Game,
+    connection: ConnectionId,
+) -> Vec<plank_protocol::packets::play::MountScreenOpen> {
+    decode::<plank_protocol::packets::play::MountScreenOpen>(
+        &game.take(connection),
+        cb::MOUNT_SCREEN_OPEN,
+    )
+}
+
+#[test]
+fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
+    use plank_items::components::equippable::EquipmentSlot;
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let horse = add_mob(&mut game, "minecraft:horse", feet);
+    mount(&mut game, ALEX, horse);
+    // An untamed horse does not open its screen.
+    open_inventory(&mut game, ALEX);
+    assert!(mount_opens(&mut game, ALEX).is_empty());
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+        && let plank_game::entity::mob::species::Species::Horse(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].entity_id, horse);
+    assert_eq!(opens[0].inventory_columns, VarInt(0));
+    let container_id = opens[0].container_id.0;
+    assert_eq!(game.open_id(ALEX), Some(container_id));
+    // A saddle quick-moved from the player's inventory reaches the horse's equipment.
+    game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
+    game.shift_click(ALEX, 2);
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(horse)
+        .unwrap();
+    let plank_game::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Saddle).item(),
+        ItemId::from_name("minecraft:saddle").unwrap()
+    );
+    game.close(ALEX);
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+#[test]
+fn the_inventory_key_opens_a_camels_mount_screen() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let camel = add_mob(&mut game, "minecraft:camel", feet);
+    mount(&mut game, ALEX, camel);
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].entity_id, camel);
+}
+/// M11d BT: Paper's `InventoryOpenEvent` is asked for an entity container's menu (the
+/// player and the entity), and a cancel opens nothing while the window id stays spent.
+#[test]
+fn entity_container_menu_honours_a_cancelled_inventory_open() {
+    use plank_game::hooks::HookId;
+    use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_chest_boat",
+            plank_types::Vec3::new(feet.x + 1.5, feet.y, feet.z),
+            None,
+        )
+        .unwrap();
+    let cart = game
+        .state
+        .summon_entity(
+            "minecraft:chest_minecart",
+            plank_types::Vec3::new(feet.x, feet.y, feet.z + 1.5),
+            None,
+        )
+        .unwrap();
+    game.take_all();
+    let player_id = game.state.players[&ALEX].entity_id();
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::InventoryOpen, Answer::Cancel);
+    game.state.block_changes.context.hooks = hooks.clone();
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    assert_eq!(game.open_id(ALEX), None, "the cancel opens nothing");
+    assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
+    assert!(
+        super::open_entity_container(&mut game.state, ALEX, cart),
+        "the use is consumed"
+    );
+    assert_eq!(
+        game.open_id(ALEX),
+        None,
+        "the cart's cancel opens nothing too"
+    );
+    assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
+    let calls = hooks.calls_of(HookId::InventoryOpen);
+    let ids: Vec<(i32, i32)> = calls
+        .iter()
+        .map(|call| match call {
+            Call::InventoryOpen(_, event) => (event.player.entity_id, event.entity),
+            other => panic!("an inventory.open call: {other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, [(player_id, boat), (player_id, cart)]);
+
+    // The window ids were spent before the events: the next open is past 1.
+    hooks.allow(HookId::InventoryOpen);
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    let sent = game.take(ALEX);
+    assert!(
+        decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0]
+            .container_id
+            .0
+            > 1
+    );
+}

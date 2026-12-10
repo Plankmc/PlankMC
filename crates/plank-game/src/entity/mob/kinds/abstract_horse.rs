@@ -101,12 +101,14 @@ pub const MIN_HEALTH: f64 = 15.0;
 pub const MAX_HEALTH: f64 = 30.0;
 /// `MIN_JUMP_STRENGTH`: `(float)generateJumpStrength(() -> 0)`, the float constant widened.
 pub const MIN_JUMP_STRENGTH: f64 = 0.400_000_005_960_464_5;
-/// `MAX_JUMP_STRENGTH`: `(float)generateJumpStrength(() -> 1)`.
-pub const MAX_JUMP_STRENGTH: f64 = 1.000_000_005_960_464_3;
+/// `MAX_JUMP_STRENGTH`: `(float)generateJumpStrength(() -> 1)`: the double is 1.0000000059…
+/// and rounds to the float 1.0.
+pub const MAX_JUMP_STRENGTH: f64 = 1.0;
 /// `MIN_MOVEMENT_SPEED`: `(float)generateSpeed(() -> 0)`.
 pub const MIN_MOVEMENT_SPEED: f64 = 0.112_499_997_019_767_76;
-/// `MAX_MOVEMENT_SPEED`: `(float)generateSpeed(() -> 1)`.
-pub const MAX_MOVEMENT_SPEED: f64 = 0.337_499_997_019_767_8;
+/// `MAX_MOVEMENT_SPEED`: `(float)generateSpeed(() -> 1)` (the float widens to
+/// 0.3375000059604645).
+pub const MAX_MOVEMENT_SPEED: f64 = 0.337_500_005_960_464_5;
 
 /// The horse's `randomizeAttributes`: draw in vanilla's order, then create the instances in
 /// Paper's save order.
@@ -378,4 +380,30 @@ pub fn with_horse_mut<R>(mob: &mut Mob, f: impl FnOnce(&mut HorseData) -> R) -> 
         _ => return None,
     };
     Some(f(data))
+}
+
+/// `AbstractHorse.dropEquipment`'s inventory: every non-empty stack of the horse's chest
+/// inventory that is not protected from dropping.
+pub fn capture_inventory_drops(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    out: &mut Vec<plank_items::ItemStack>,
+) {
+    let Some(crate::entity::EntityKind::Mob(mob)) =
+        world.context().entities.get_mut(id).map(|e| &mut e.kind)
+    else {
+        return;
+    };
+    let Some(inventory) = with_horse(mob, |horse| horse.inventory.clone()) else {
+        return;
+    };
+    for slot in inventory.slots() {
+        let Some(stack) = slot.stack() else {
+            continue;
+        };
+        if stack.is_empty() || crate::enchant::prevents_equipment_drop(stack) {
+            continue;
+        }
+        out.push(stack.clone());
+    }
 }
