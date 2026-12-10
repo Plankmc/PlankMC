@@ -814,10 +814,16 @@ pub fn tick(
         }
     }
 
-    let Some(view) = resolve_holder(world.as_dyn(), holder) else {
+    let Some(mut view) = resolve_holder(world.as_dyn(), holder) else {
         // Identity kept while the holder is unloaded (the M11d ruling); nothing to do.
         return;
     };
+    // A player's yaw is not in the level facts; the port knows it.
+    if let EntityRef::Player(player_id) = view.holder
+        && let Some(living) = players.living(player_id)
+    {
+        view.yaw = living.yaw;
+    }
     mark_resolved(world, id);
     if !view.alive {
         let reason = if mob_alive(world.as_dyn(), id) {
