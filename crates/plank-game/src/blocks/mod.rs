@@ -42,6 +42,7 @@ pub mod support;
 pub mod tnt;
 pub mod weathering;
 pub mod wind_trigger;
+pub mod wither_build;
 
 use std::borrow::Cow;
 

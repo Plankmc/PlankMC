@@ -503,6 +503,8 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `BUILD_WITHER` (M11c2: a wither skull pattern).
+    BuildWither,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
