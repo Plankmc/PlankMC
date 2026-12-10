@@ -117,6 +117,10 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     if is_furnace(world, id) {
         super::furnace_minecart::tick(world, id);
     }
+    // `MinecartTNT.tick` after `super.tick`: the fuse and the wall impact.
+    if matches!(kind_of(world, id), Some(MinecartKind::Tnt)) {
+        super::tnt_minecart::tick(world, id);
+    }
 }
 
 /// `Entity.applyGravity` of a minecart: `motion.y -= gravity` unless `NoGravity`.
@@ -377,9 +381,19 @@ fn apply_natural_slowdown(world: &mut dyn BlockWorld, id: i32, movement: Vec3) -
     out
 }
 
-/// `Minecart.activateMinecart`: a powered activator ejects the riders and hurts the cart.
+/// `activateMinecart` of the cart: a rideable cart ejects its riders and is hurt by a
+/// powered activator (`Minecart`), a TNT cart is primed (`MinecartTNT`).
 fn activate_minecart(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, powered: bool) {
+    match kind_of(world, id) {
+        Some(MinecartKind::Rideable) => activate_rideable(world, id, powered),
+        Some(MinecartKind::Tnt) => super::tnt_minecart::activate(world, id, powered),
+        _ => {}
+    }
     let _ = pos;
+}
+
+/// `Minecart.activateMinecart`: a powered activator ejects the riders and hurts the cart.
+fn activate_rideable(world: &mut dyn BlockWorld, id: i32, powered: bool) {
     if !powered {
         return;
     }

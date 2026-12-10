@@ -26,6 +26,7 @@ pub mod nbt;
 pub mod rail;
 pub mod record;
 pub mod tick;
+pub mod tnt_minecart;
 
 #[cfg(test)]
 mod tests;
