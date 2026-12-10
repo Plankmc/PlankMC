@@ -1160,7 +1160,25 @@ pub fn destroy_block(
             breaker,
         });
     }
-    set_block(world, pos, fluid_block(state), UpdateFlags::ALL, limit)
+    let destroyed = set_block(world, pos, fluid_block(state), UpdateFlags::ALL, limit);
+    if destroyed {
+        // `Level.destroyBlock`'s game event, with the breaker as its source entity.
+        let context = breaker.map_or_else(
+            || game_event::GameEventContext::of_state(state),
+            |id| {
+                game_event::GameEventContext::of_entity_and_state(
+                    crate::entity::EntityRef::Stored(id),
+                    state,
+                )
+            },
+        );
+        world.post_game_event(
+            game_event::GameEvent::BLOCK_DESTROY,
+            game_event::block_center(pos),
+            &context,
+        );
+    }
+    destroyed
 }
 
 /// `Level.removeBlock`: replaces the block with its fluid (or air), flags 3 (plus 64 for a

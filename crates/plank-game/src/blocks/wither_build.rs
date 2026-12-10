@@ -253,7 +253,11 @@ fn clear_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
             let pos = block_at(found, right, down, 0);
             let old = world.state(pos);
             let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
-            world.set_block(pos, air, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+            // `Level.setBlock` sends nothing when the state does not change (the already-air
+            // cells of the pattern), but the break event plays for every pattern block.
+            if old != air {
+                world.set_block(pos, air, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+            }
             world
                 .context()
                 .events
@@ -270,10 +274,20 @@ fn clear_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
 
 /// `CarvedPumpkinBlock.updatePatternBlocks`: the neighbours of every cleared block hear it.
 fn update_pattern_blocks(world: &mut dyn BlockWorld, found: &PatternMatch) {
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
     for right in 0..PATTERN_SIZE {
         for down in 0..PATTERN_SIZE {
             let pos = block_at(found, right, down, 0);
-            world.block_changed(pos);
+            // `Level.blockUpdated(pos, Blocks.AIR)`: a neighbour update, not a client change.
+            crate::world::updater::update_neighbors_at(
+                world,
+                pos,
+                crate::world::block_id(air),
+                None,
+            );
+            if world.block_entity(pos).is_some() {
+                world.context().block_entities.set_changed(pos);
+            }
         }
     }
 }
