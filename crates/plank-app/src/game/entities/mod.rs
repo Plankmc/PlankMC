@@ -80,7 +80,8 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    EntityDataItem, EntityDataValue, LevelEvent, Sound, SoundEventRef, TakeItemEntity,
+    EntityDataItem, EntityDataValue, LevelEvent, SetEntityLink, Sound, SoundEventRef,
+    TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
@@ -1225,6 +1226,15 @@ impl ServerState {
             EntityEvent::Portal { id, kind, entry } => self.entity_portal(*id, *kind, *entry),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
             // player requests and explosions are handled by the drain itself.
+            // M11d LD: the leash link to the viewers of the leashed entity.
+            EntityEvent::LeashLink { id, holder } => {
+                if let Some(packet) = encode(&SetEntityLink {
+                    source: *id,
+                    dest: *holder,
+                }) {
+                    self.send_to_viewers_and_self(*id, &packet);
+                }
+            }
             EntityEvent::DataDirty { .. }
             | EntityEvent::PlayerHurt { .. }
             | EntityEvent::PlayerPush { .. }

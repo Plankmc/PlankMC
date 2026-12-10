@@ -287,6 +287,12 @@ fn item_use_on(
     if let Some(outcome) = m9b_item_use_on(world, context, hand, stack, hit) {
         return outcome;
     }
+    // M11d LD: a lead on a fence ties the player's mobs to a knot there.
+    if super::lead::is_lead(stack)
+        && let Some(outcome) = super::lead::use_on(world, placer, hit.pos)
+    {
+        return outcome;
+    }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
     let Placed { result, replies } =

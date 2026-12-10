@@ -478,13 +478,19 @@ impl ServerState {
             return;
         }
         self.tracking.set_shift_key(connection, sneaking);
-        self.interact_target(connection, target, hand);
+        self.interact_target(connection, target, hand, sneaking);
         self.detect_equipment_updates(connection);
     }
 
     /// The checks of `interact` after the shift key, then `interactOn` (PASS for every M10
     /// target: nothing happens and nothing swings).
-    fn interact_target(&mut self, connection: ConnectionId, target: i32, hand: i32) {
+    fn interact_target(
+        &mut self,
+        connection: ConnectionId,
+        target: i32,
+        hand: i32,
+        sneaking: bool,
+    ) {
         let Some(target) = self
             .combat_target(target)
             .filter(|t| within_world_border(t.block_pos))
@@ -506,7 +512,35 @@ impl ServerState {
             return;
         }
         if target.kind == TargetKind::Mob && !player.is_spectator() {
-            self.interact_mob(connection, target.entity.id(), hand, &stack);
+            self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
+            return;
+        }
+        // M11d LD: a leash knot moves the player's mobs to it (or its mobs back).
+        let knot = self
+            .block_changes
+            .context
+            .entities
+            .get(target.entity.id())
+            .is_some_and(|entity| {
+                plank_game::entity::static_entity::StaticKind::of_type(entity.base.type_id)
+                    == Some(plank_game::entity::static_entity::StaticKind::LeashKnot)
+            });
+        if knot && !player.is_spectator() {
+            let player_id = player.entity_id();
+            let moved = {
+                let (mut world, _players) = self.entity_phase_parts();
+                plank_game::entity::mob::leash::interact_knot(
+                    &mut world,
+                    target.entity.id(),
+                    EntityRef::Player(player_id),
+                    sneaking,
+                    hand == 0,
+                )
+            };
+            self.drain_entity_events();
+            if moved {
+                self.swing_for_server(connection, hand);
+            }
             return;
         }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
@@ -514,7 +548,14 @@ impl ServerState {
     }
 
     /// M11a: `interactOn` of a mob (see the module documentation).
-    fn interact_mob(&mut self, connection: ConnectionId, id: i32, hand: i32, stack: &ItemStack) {
+    fn interact_mob(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        stack: &ItemStack,
+        sneaking: bool,
+    ) {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -542,6 +583,10 @@ impl ServerState {
             return;
         }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        // M11d LD: `Entity.interact`'s leash branches, before the mob's own interaction.
+        if self.interact_mob_leash(connection, id, hand, stack, sneaking) {
+            return;
+        }
         let egg = spawn_egg_type(stack);
         let result = if egg.is_some() && egg == self.store_type(id) {
             // `Mob.interact`'s spawn egg branch: a baby of its own type.
@@ -611,6 +656,50 @@ impl ServerState {
         if let InteractionResult::Success(SwingSource::Server) = result {
             self.swing_for_server(connection, hand);
         }
+    }
+
+    /// M11d LD: the leash branches of `Entity.interact` (attach, detach, shears) and the hand's
+    /// change; whether they took the interaction.
+    fn interact_mob_leash(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        stack: &ItemStack,
+        sneaking: bool,
+    ) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        let player_id = player.entity_id();
+        let player_uuid = player.uuid().as_u128();
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let leash = {
+            let (mut world, _players) = self.entity_phase_parts();
+            plank_game::entity::mob::leash::interact(
+                &mut world,
+                id,
+                EntityRef::Player(player_id),
+                player_uuid,
+                sneaking,
+                hand == 0,
+                stack,
+            )
+        };
+        let Some(outcome) = leash else {
+            return false;
+        };
+        if outcome.tied {
+            self.consume_hand_item(connection, place_hand);
+        } else if outcome.shears {
+            let before = self.hand_stack_of(connection, place_hand);
+            self.damage_hand_item(connection, place_hand, &before, 1);
+        }
+        self.drain_entity_events();
+        if let InteractionResult::Success(SwingSource::Server) = outcome.result {
+            self.swing_for_server(connection, hand);
+        }
+        true
     }
 
     /// The stack in `hand` of the player on `connection`.

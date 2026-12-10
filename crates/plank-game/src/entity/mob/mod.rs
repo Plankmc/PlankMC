@@ -29,6 +29,7 @@ pub mod drops;
 pub mod equipment;
 pub mod inventory;
 pub mod kinds;
+pub mod leash;
 pub mod living;
 pub mod natural;
 pub mod nbt;
@@ -216,6 +217,13 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
     // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
     if reason == RemovalReason::Killed {
         oozing_on_removed(world, id);
+    }
+    // M11d LD: a destroyed holder unleashes what it held (the HOLDER_GONE path); an unload
+    // keeps the saved identity for the relink. The mob's own leash goes without a drop
+    // (`removeLeash`), its knot notified.
+    leash::leashed_removed(world, id);
+    if reason.should_destroy() {
+        leash::holder_removed(world, id);
     }
     let removed = remove_entity(world, id, reason)?;
     world

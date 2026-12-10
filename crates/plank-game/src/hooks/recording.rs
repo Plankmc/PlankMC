@@ -12,9 +12,9 @@ use super::{
     EntityBreakDoor, EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem,
     EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
     EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
-    InteractEntity, Join, Observed, PickupItem, PreLogin, ProjectileLaunch, PufferFishStateChange,
-    Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock, WitchPotion,
-    WitchThrowPotion,
+    InteractEntity, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
+    PufferFishStateChange, Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock,
+    Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
     EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
@@ -126,6 +126,11 @@ pub enum Call {
     WitchConsumePotion(Scope, WitchPotion),
     /// `entity.witch_throw_potion`.
     WitchThrowPotion(Scope, WitchThrowPotion),
+    // M11d LD.
+    /// `entity.leash`.
+    Leash(Scope, Leash),
+    /// `entity.unleash`.
+    Unleash(Scope, Unleash),
 }
 
 impl Call {
@@ -180,6 +185,8 @@ impl Call {
             Self::WitchReadyPotion(..) => HookId::WitchReadyPotion,
             Self::WitchConsumePotion(..) => HookId::WitchConsumePotion,
             Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
+            Self::Leash(..) => HookId::Leash,
+            Self::Unleash(..) => HookId::Unleash,
         }
     }
 }
@@ -564,6 +571,17 @@ impl GameHooks for RecordingHooks {
 
     fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
         self.record(Call::WitchThrowPotion(scope, *event), |_| None)
+    }
+
+    fn leash(&self, scope: Scope, event: &Leash) -> Decision {
+        self.record(Call::Leash(scope, *event), |_| None)
+    }
+
+    fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        self.record(Call::Unleash(scope, *event), |answer| match answer {
+            Answer::Bool(value) => Some(value),
+            _ => None,
+        })
     }
 }
 
