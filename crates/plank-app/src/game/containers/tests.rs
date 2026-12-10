@@ -1732,3 +1732,55 @@ fn the_inventory_key_opens_a_camels_mount_screen() {
     assert_eq!(opens.len(), 1);
     assert_eq!(opens[0].entity_id, camel);
 }
+/// M11d BT: Paper's `InventoryOpenEvent` is asked for an entity container's menu (the
+/// player and the entity), and a cancel opens nothing while the window id stays spent.
+#[test]
+fn entity_container_menu_honours_a_cancelled_inventory_open() {
+    use plank_game::hooks::HookId;
+    use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_chest_boat",
+            plank_types::Vec3::new(feet.x + 1.5, feet.y, feet.z),
+            None,
+        )
+        .unwrap();
+    let cart = game
+        .state
+        .summon_entity(
+            "minecraft:chest_minecart",
+            plank_types::Vec3::new(feet.x, feet.y, feet.z + 1.5),
+            None,
+        )
+        .unwrap();
+    game.take_all();
+    let player_id = game.state.players[&ALEX].entity_id();
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::InventoryOpen, Answer::Cancel);
+    game.state.block_changes.context.hooks = hooks.clone();
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    assert_eq!(game.open_id(ALEX), None, "the cancel opens nothing");
+    assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart), "the use is consumed");
+    assert_eq!(game.open_id(ALEX), None, "the cart's cancel opens nothing too");
+    assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
+    let calls = hooks.calls_of(HookId::InventoryOpen);
+    let ids: Vec<(i32, i32)> = calls
+        .iter()
+        .map(|call| match call {
+            Call::InventoryOpen(_, event) => (event.player.entity_id, event.entity),
+            other => panic!("an inventory.open call: {other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, [(player_id, boat), (player_id, cart)]);
+
+    // The window ids were spent before the events: the next open is past 1.
+    hooks.allow(HookId::InventoryOpen);
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    let sent = game.take(ALEX);
+    assert!(decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].container_id.0 > 1);
+}

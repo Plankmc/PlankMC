@@ -12,7 +12,7 @@ use super::{
     EntityBreakDoor, EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem,
     EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
     EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
-    InteractEntity, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
+    InteractEntity, InventoryOpen, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
     PufferFishStateChange, Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock,
     Unleash, WitchPotion, WitchThrowPotion,
 };
@@ -131,6 +131,9 @@ pub enum Call {
     Leash(Scope, Leash),
     /// `entity.unleash`.
     Unleash(Scope, Unleash),
+    // M11d BT.
+    /// `inventory.open`.
+    InventoryOpen(Scope, InventoryOpen),
 }
 
 impl Call {
@@ -187,6 +190,7 @@ impl Call {
             Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
             Self::Leash(..) => HookId::Leash,
             Self::Unleash(..) => HookId::Unleash,
+            Self::InventoryOpen(..) => HookId::InventoryOpen,
         }
     }
 }
@@ -582,6 +586,10 @@ impl GameHooks for RecordingHooks {
             Answer::Bool(value) => Some(value),
             _ => None,
         })
+    }
+
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        self.record(Call::InventoryOpen(scope, *event), |_| None)
     }
 }
 

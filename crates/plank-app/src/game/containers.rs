@@ -95,6 +95,7 @@ use plank_game::container::{
 };
 use plank_game::entity::EntityKind;
 use plank_game::entity::vehicle::record::{ContainerData, VehicleData};
+use plank_game::hooks::{InventoryOpen, PlayerRef};
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, distance_to_box_squared,
 };
@@ -1158,12 +1159,43 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             }
         }
     }
-    let Some(player) = state.players.get_mut(&connection) else {
-        return;
+    let (container_id, who, range, counted) = {
+        let Some(player) = state.players.get_mut(&connection) else {
+            return;
+        };
+        (
+            player.inventory_mut().menus.next_container_id(),
+            PlayerRef {
+                entity_id: player.entity_id(),
+                uuid: player.uuid().as_u128(),
+            },
+            interaction_range(player),
+            entity.is_none() && !player.is_spectator(),
+        )
     };
-    let range = interaction_range(player);
-    let counted = entity.is_none() && !player.is_spectator();
-    let container_id = player.inventory_mut().menus.next_container_id();
+    // Paper's `openMenu`: the window id is spent first, then `InventoryOpenEvent` for an
+    // entity's container (a chest boat, a chest or hopper minecart); a cancel opens nothing
+    // (the container's `stopOpen` has no game event in Plank).
+    if let Some(id) = entity {
+        let scope = state.hook_scope();
+        let cancelled = state
+            .block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                hooks.inventory_open(
+                    scope,
+                    &InventoryOpen {
+                        player: who,
+                        entity: id,
+                    },
+                )
+            })
+            .is_cancelled();
+        if cancelled {
+            return;
+        }
+    }
     let menu = match crafter_keys {
         Some((keys, grid)) => {
             let data = CrafterData::of(&keys);

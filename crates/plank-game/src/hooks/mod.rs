@@ -231,6 +231,9 @@ pub enum HookId {
     Leash,
     /// `entity.unleash`: `EntityUnleashEvent`.
     Unleash,
+    // M11d BT.
+    /// `inventory.open`: `InventoryOpenEvent`.
+    InventoryOpen,
 }
 
 impl HookId {
@@ -292,6 +295,7 @@ impl HookId {
             Self::VehicleExit => "entity.vehicle_exit",
             Self::Leash => "entity.leash",
             Self::Unleash => "entity.unleash",
+            Self::InventoryOpen => "inventory.open",
         }
     }
 }
@@ -1235,6 +1239,16 @@ pub struct VehicleExit {
     pub cancellable: bool,
 }
 
+/// `inventory.open`: a player is about to open a container's menu (`InventoryOpenEvent`,
+/// cancellable). The holder is an entity for now (a chest boat); block menus are not wired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryOpen {
+    /// The player opening it.
+    pub player: PlayerRef,
+    /// The entity whose container opens.
+    pub entity: i32,
+}
+
 /// `entity.leash`: a player is about to leash `entity` to `holder` (`PlayerLeashEntityEvent`,
 /// cancellable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1921,6 +1935,16 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// leashed entity is gone (Paper ignores it then); [`Decision::Modify`] sets whether a
     /// lead item drops.
     fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d BT: containers.
+
+    /// `inventory.open` (cancellable): [`Decision::Cancel`] does not open the menu (the
+    /// window id is still spent, as Paper's `openMenu` does). [`Decision::Modify`] is
+    /// ignored.
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }
