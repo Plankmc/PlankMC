@@ -355,11 +355,19 @@ impl EntityStore {
             .collect()
     }
 
-    /// Routes a hit on child hitbox `id` to its parent (M11c2 MP): the parent's id and the
-    /// damage after the part's rule ([`part_damage`]). `None` for anything else.
+    /// Routes a hit on `id` to the damage its living parent takes (M11c2 MP): a child hitbox
+    /// gives its parent and the part's rule ([`part_damage`]); a hit on the parent itself is
+    /// the body's hit (`EnderDragon.hurtServer` always hurts `this.body`), so it keeps its own
+    /// id and takes the body's rule. `None` for anything else.
     pub fn part_route(&self, id: i32, damage: f32) -> Option<(i32, f32)> {
-        let part = self.parts.get(&id)?;
-        Some((part.parent, part_damage(part.head_like, damage)))
+        if let Some(part) = self.parts.get(&id) {
+            return Some((part.parent, part_damage(part.head_like, damage)));
+        }
+        if !self.parts_of.contains_key(&id) {
+            return None;
+        }
+        // The body is never head-like, so its rule is the general one.
+        Some((id, part_damage(false, damage)))
     }
 
     /// The tick list, in order (D7).
