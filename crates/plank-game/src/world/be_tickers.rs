@@ -110,6 +110,12 @@ pub enum TickingKind {
     TrialSpawner,
     /// `minecraft:creaking_heart` (M11c2 CK), only while not uprooted.
     CreakingHeart,
+    /// `minecraft:sculk_sensor` and `minecraft:calibrated_sculk_sensor` (M11c2 SC).
+    SculkSensor,
+    /// `minecraft:sculk_shrieker` (M11c2 SC).
+    SculkShrieker,
+    /// `minecraft:sculk_catalyst` (M11c2 SC).
+    SculkCatalyst,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -135,6 +141,10 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
                 ("minecraft:creaking_heart", T::CreakingHeart),
+                ("minecraft:sculk_sensor", T::SculkSensor),
+                ("minecraft:calibrated_sculk_sensor", T::SculkSensor),
+                ("minecraft:sculk_shrieker", T::SculkShrieker),
+                ("minecraft:sculk_catalyst", T::SculkCatalyst),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -429,6 +439,9 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::CreakingHeart) => {
             crate::block_entity::creaking_heart::ticker(world, pos);
         }
+        Some(
+            TickingKind::SculkSensor | TickingKind::SculkShrieker | TickingKind::SculkCatalyst,
+        ) => crate::block_entity::sculk::ticker(world, pos),
         None => {}
     }
 }

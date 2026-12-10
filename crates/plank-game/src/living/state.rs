@@ -99,6 +99,11 @@ pub struct LivingState {
     pub fall_flying: bool,
     /// `fallFlyTicks`: the ticks spent gliding (M10b B31; not saved).
     pub fall_fly_ticks: i32,
+    /// The experience the death sequence drew, for a sculk catalyst to consume (M11c2 SC;
+    /// transient, not saved).
+    pub pending_experience: i32,
+    /// A sculk catalyst took the experience: the death awards none (M11c2 SC; transient).
+    pub skip_drop_experience: bool,
 }
 
 /// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
@@ -145,6 +150,8 @@ impl LivingState {
             weapons: crate::combat::attack::WeaponMemory::default(),
             fall_flying: false,
             fall_fly_ticks: 0,
+            pending_experience: 0,
+            skip_drop_experience: false,
         }
     }
 
