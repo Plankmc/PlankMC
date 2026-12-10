@@ -143,6 +143,8 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         entity_type,
         cause: source.kind.clone(),
     });
+    // `this.gameEvent(GameEvent.ENTITY_DIE)`, the dying entity as the source.
+    die_event(world, id, pos);
     // (6) The killer's part (Paper runs `killedEntity` after the death event).
     let drop_loot = match source.causing {
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {
@@ -179,6 +181,15 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
     }
+}
+
+/// The `entity_die` game event of the mob `id` dying at `pos`.
+fn die_event(world: &mut dyn BlockWorld, id: i32, pos: plank_types::Vec3) {
+    world.post_game_event(
+        crate::world::game_event::GameEvent::ENTITY_DIE,
+        pos,
+        &crate::world::game_event::GameEventContext::of(crate::entity::EntityRef::Stored(id)),
+    );
 }
 
 /// The main-hand stack of the player behind `source` when the application said which one

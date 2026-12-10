@@ -54,6 +54,17 @@ use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerLiving
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState, SourceEntity};
 
+/// One game event a [`MemoryWorld`] received (M11c2 GX tests): what a recording listener saw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameEventPost {
+    /// The event.
+    pub event: super::game_event::GameEvent,
+    /// Where it was posted (the block centre for block emitters).
+    pub origin: Vec3,
+    /// Its context.
+    pub context: super::game_event::GameEventContext,
+}
+
 /// An in-memory world; see the module documentation.
 #[derive(Debug)]
 pub struct MemoryWorld {
@@ -75,6 +86,8 @@ pub struct MemoryWorld {
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
     /// Game event deliveries routed to this world (M11c2 GE tests).
     game_event_deliveries: Vec<super::game_event::Delivery>,
+    /// The game events posted to this world, for the emitters' tests (M11c2 GX).
+    game_event_records: Vec<GameEventPost>,
 }
 
 impl Default for MemoryWorld {
@@ -108,6 +121,7 @@ impl MemoryWorld {
             behaviour,
             ticker_dispatch: None,
             game_event_deliveries: Vec::new(),
+            game_event_records: Vec::new(),
         }
     }
 
@@ -456,6 +470,29 @@ impl MemoryWorld {
     /// Game event deliveries routed to this world, in order (M11c2 GE tests).
     pub fn game_event_deliveries(&self) -> &[super::game_event::Delivery] {
         &self.game_event_deliveries
+    }
+
+    /// Registers a listener at `pos` with `range` blocks, so posted game events are recorded
+    /// in this world (M11c2 GX tests). The dimension is the world's.
+    pub fn listen(&mut self, pos: BlockPos, range: i32) {
+        self.context
+            .game_events
+            .register(super::game_event::ListenerEntry::block_entity(
+                self.context.environment.dimension,
+                pos,
+                range,
+                super::game_event::DeliveryMode::Unspecified,
+            ));
+    }
+
+    /// The game events posted to this world so far (M11c2 GX tests).
+    pub fn game_events(&self) -> &[GameEventPost] {
+        &self.game_event_records
+    }
+
+    /// The game events posted since the last call, cleared (M11c2 GX tests).
+    pub fn take_game_events(&mut self) -> Vec<GameEventPost> {
+        std::mem::take(&mut self.game_event_records)
     }
 
     /// The chunk at `pos`, if it was created.
@@ -985,11 +1022,16 @@ impl BlockWorld for MemoryWorld {
     fn handle_game_event(
         &mut self,
         delivery: super::game_event::Delivery,
-        _event: super::game_event::GameEvent,
-        _context: &super::game_event::GameEventContext,
-        _origin: Vec3,
+        event: super::game_event::GameEvent,
+        context: &super::game_event::GameEventContext,
+        origin: Vec3,
     ) -> bool {
         self.game_event_deliveries.push(delivery);
+        self.game_event_records.push(GameEventPost {
+            event,
+            origin,
+            context: *context,
+        });
         true
     }
 }

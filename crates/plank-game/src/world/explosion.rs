@@ -85,6 +85,7 @@ use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use rustc_hash::FxHashSet;
 
 /// `Explosion.BlockInteraction`.
@@ -429,6 +430,11 @@ pub fn damage_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> Dam
     reason = "D19 fixes the signature (the W0 seam other packages call)"
 )]
 pub fn explode(world: &mut dyn BlockWorld, params: ExplosionParams) -> ExplosionOutcome {
+    // `this.level.gameEvent(this.source, GameEvent.EXPLODE, this.center)` first.
+    let context = params
+        .source
+        .map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::EXPLODE, params.center, &context);
     let interacts = params.interaction != BlockInteraction::Keep;
     let mut outcome = ExplosionOutcome {
         center: params.center,

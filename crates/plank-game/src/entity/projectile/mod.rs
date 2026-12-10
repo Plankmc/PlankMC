@@ -54,6 +54,7 @@ use super::players::PlayerPort;
 use super::{Entity, EntityKind, EntityRef};
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `AbstractArrow.Pickup` (saved as the `pickup` byte).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -586,6 +587,19 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
 /// `projectile_shoot` game event is not modelled), then [`check_left_owner`]. The kind's tick
 /// runs the entity base tick after it, then [`end_tick`].
 pub fn begin_tick(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    let first = get(world, id).is_some_and(|projectile| !projectile.common.has_been_shot);
+    if first {
+        let position = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos);
+        let owner = owner(world.as_dyn(), players, id);
+        if let Some(position) = position {
+            let context = owner.map_or_else(GameEventContext::default, GameEventContext::of);
+            world.post_game_event(GameEvent::PROJECTILE_SHOOT, position, &context);
+        }
+    }
     if let Some(projectile) = get_mut(world, id) {
         projectile.common.has_been_shot = true;
     }

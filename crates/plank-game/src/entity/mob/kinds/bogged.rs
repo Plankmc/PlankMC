@@ -41,6 +41,7 @@ use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `Bogged`'s fields.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -212,6 +213,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if let Species::Bogged(data) = cx.mob().species.clone() {
         sync_data(type_id, &data, &mut cx.base_mut().data);
     }
+    // `this.gameEvent(GameEvent.SHEAR, player)`.
+    let position = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::SHEAR,
+        position,
+        &GameEventContext::of(EntityRef::Player(player)),
+    );
     InteractionResult::Success(SwingSource::Server)
 }
 

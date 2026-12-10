@@ -51,6 +51,7 @@ use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 use crate::world::explosion::{self, ExplosionParams};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `PrimedTnt.DEFAULT_FUSE_TIME`.
 pub const DEFAULT_FUSE: i32 = 80;
@@ -193,9 +194,12 @@ pub fn prime_owned(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<Owne
     if !can_spawn(world.as_dyn(), at) {
         return None;
     }
+    let source = owner.map(|owner| owner.entity);
     let entity = new_entity(world, at, owner);
     let id = add_fresh_entity(world, entity);
     play_primed_sound(world, at);
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::PRIME_FUSE, block_center(pos), &context);
     Some(id)
 }
 

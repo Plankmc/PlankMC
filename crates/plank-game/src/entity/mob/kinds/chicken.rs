@@ -36,6 +36,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::loot::eval::EntityRoll;
 use crate::util::uuid::insecure_uuid;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `registerGoals` of the chicken (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
@@ -68,6 +69,13 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     let egg = egg_of(chicken.variant);
     if drop_gift(cx, "minecraft:gameplay/chicken_lay", Some(egg)) {
         play_with_pitch(cx, "minecraft:entity.chicken.egg");
+        // `this.gameEvent(GameEvent.ENTITY_PLACE)`.
+        let position = cx.base().pos;
+        cx.world.post_game_event(
+            GameEvent::ENTITY_PLACE,
+            position,
+            &GameEventContext::of(EntityRef::Stored(cx.id)),
+        );
     }
     let next = cx.e().next_int(6000) + 6000;
     if let Species::Chicken(chicken) = &mut cx.mob_mut().species {

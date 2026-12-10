@@ -73,6 +73,7 @@ use crate::living::effects::{MobEffectInstance, effect_id};
 use crate::util::mth::atan2;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// Spigot's `arrow-despawn-rate` (default 1200): an `ALLOWED` arrow's `life` limit.
 pub const ARROW_DESPAWN_RATE: i32 = 1200;
@@ -515,6 +516,12 @@ fn hit_block(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, 
         return;
     }
     on_hit_block(world, players, id, hit, state);
+    // `level.gameEvent(PROJECTILE_LAND, target, Context.of(this, state))` after the block.
+    world.post_game_event(
+        GameEvent::PROJECTILE_LAND,
+        block_center(hit.hit.pos),
+        &GameEventContext::of(EntityRef::Stored(id)).with_state(state),
+    );
 }
 
 /// `AbstractArrow.onHitBlock` (B15): the state remembered, the block's `onProjectileHit`
@@ -696,6 +703,12 @@ fn hit_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32,
     } else {
         on_hit_entity(world, players, id, hit.entity);
     }
+    // `level.gameEvent(PROJECTILE_LAND, location, Context.of(this, null))`.
+    world.post_game_event(
+        GameEvent::PROJECTILE_LAND,
+        hit.location,
+        &GameEventContext::of(EntityRef::Stored(id)),
+    );
 }
 
 /// What a deflection reads about `entity` (a player from the port, a record from the store).

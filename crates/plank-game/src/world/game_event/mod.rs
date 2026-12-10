@@ -40,8 +40,8 @@ use plank_types::BlockPos;
 
 use crate::world::BlockWorld;
 
-pub use dispatch::{Delivery, collect_deliveries, post_game_event};
-pub use events::{GameEvent, GameEventContext, SourceFlags, VibrationTag};
+pub use dispatch::{Delivery, collect_deliveries, post_entity_game_event, post_game_event};
+pub use events::{GameEvent, GameEventContext, SourceFlags, VibrationTag, block_center};
 pub use listener::{DeliveryMode, GameEventListener, ListenerKey, ListenerOwner};
 pub use registry::{GameEventListenerRegistry, ListenerEntry};
 pub use vibration::{
