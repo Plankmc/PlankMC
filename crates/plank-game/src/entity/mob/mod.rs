@@ -18,6 +18,7 @@
 pub mod anger;
 pub mod attack;
 pub mod breeding;
+pub mod bucket;
 #[cfg(test)]
 mod c1_seam_tests;
 pub mod convert;
@@ -26,6 +27,7 @@ pub mod death;
 pub mod despawn;
 pub mod drops;
 pub mod equipment;
+pub mod inventory;
 pub mod kinds;
 pub mod living;
 pub mod natural;
