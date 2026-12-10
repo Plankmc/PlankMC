@@ -421,10 +421,15 @@ impl<'a> Lab<'a> {
 pub(crate) type Body =
     for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
-/// Starts a server of `kind`, joins Alpha, runs `body` and returns its lines.
-pub(crate) fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<String> {
+/// Starts a server of `kind` from `setup`, joins Alpha, runs `body` and returns its lines.
+pub(crate) fn run_with(
+    setup: &TickSetup,
+    kind: Kind,
+    body: Body,
+    started: Option<&dyn Fn()>,
+) -> Vec<String> {
     let server =
-        TickServer::start(kind, &setup()).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
     if let Some(started) = started {
         started();
     }
@@ -444,9 +449,14 @@ pub(crate) fn run(kind: Kind, body: Body, started: Option<&dyn Fn()>) -> Vec<Str
 
 /// Runs `body` on Paper and, beside it, on Plank, and fails with every differing line.
 pub(crate) fn differential(test: &str, body: Body) {
+    differential_with(&setup(), test, body);
+}
+
+/// [`differential`] with the servers started from `setup`.
+pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
     let (paper, plank) = side_by_side(
-        |started| run(Kind::Paper, body, Some(&|| started.now())),
-        || run(Kind::Plank, body, None),
+        |started| run_with(setup, Kind::Paper, body, Some(&|| started.now())),
+        || run_with(setup, Kind::Plank, body, None),
     );
     let problems = diff(&paper, &plank);
     println!(

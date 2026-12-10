@@ -9,6 +9,7 @@
 
 mod block_entities_e2e;
 mod blocks_e2e;
+mod bosses_e2e;
 mod chat_e2e;
 mod commands_e2e;
 mod entities_e2e;

@@ -343,6 +343,10 @@ impl ServerState {
     ) -> (T, Option<BlockMenu>) {
         let obstacles = self.building_obstacles();
         let game_time = self.game_time();
+        // Vanilla's level holds every entity: the player facts are what a game event posted
+        // by the use resolves its source against (a shrieker hearing a sensor's click, for
+        // example).
+        let players = self.level_inputs().players;
         let online: Vec<u128> = self.players.values().map(|p| p.uuid().as_u128()).collect();
         // Container locks test the main hand (`getMainHandItem`), whichever hand is used.
         let main_hand = self.hand_stack(connection, Hand::Main);
@@ -361,7 +365,8 @@ impl ServerState {
                 &mut self.block_changes,
                 game_time,
                 obstacles,
-            );
+            )
+            .with_players(players);
             let interaction = &mut self.interaction;
             interaction
                 .signs
