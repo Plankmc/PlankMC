@@ -51,8 +51,12 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     if matches!(mob.species, super::species::Species::Bat(_)) {
         return None;
     }
-    // M11c2 CK: a frozen creaking is not pushable (nor pushed).
-    if !super::kinds::creaking::is_pushable(mob) {
+    // M11c2 CK: a frozen creaking is not pushable (nor pushed). M11c2 DE: the ender dragon's
+    // `aiStep` never calls `LivingEntity.pushEntities` (its wing and head knockbacks are
+    // separate), so it neither pushes nor is pushed here.
+    if !super::kinds::creaking::is_pushable(mob)
+        || matches!(mob.species, super::species::Species::EnderDragon(_))
+    {
         return None;
     }
     let alive = entity.base.is_alive() && mob.living.health > 0.0;

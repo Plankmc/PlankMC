@@ -70,6 +70,10 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
 
 /// `LivingEntity.die` of the stored mob `id`, killed by `source` (design D7); see the module
 /// documentation. A removed mob, or one already dead, is left alone.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's die, one numbered step after the other"
+)]
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
@@ -136,7 +140,10 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
         cx.sound(sound, volume, pitch);
     }
-    cx.mob_mut().living.dead = true;
+    // The species' own killing blow (the ender dragon keeps one health and starts dying).
+    if !super::kinds::handle_killing_blow(&mut cx) {
+        cx.mob_mut().living.dead = true;
+    }
     let pos = cx.base().pos;
     world.context().observe(|| Observed::EntityDied {
         entity: id,
@@ -251,6 +258,9 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
     // M11c2 CK: a tearing-down creaking has its own 45-tick death.
     if super::kinds::creaking::tick_death(world, id) {
         return true;
+    }
+    if let Some(removed) = super::kinds::tick_death(world, id) {
+        return removed;
     }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;

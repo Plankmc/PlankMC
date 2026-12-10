@@ -213,7 +213,7 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
-            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData),
+            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData::default()),
             Some("minecraft:breeze") => Self::Breeze(BreezeData::default()),
             Some("minecraft:wither") => Self::Wither(WitherData::default()),
             Some("minecraft:creaking") => Self::Creaking(CreakingData::default()),
@@ -293,6 +293,8 @@ impl Species {
                 | Self::Wither(_)
                 // M11c2 CK.
                 | Self::Creaking(_)
+                // M11c2 DE.
+                | Self::EnderDragon(_)
         )
     }
 

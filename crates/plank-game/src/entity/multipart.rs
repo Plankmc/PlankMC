@@ -605,18 +605,19 @@ mod tests {
     }
 
     #[test]
-    fn m11c2_mp_ender_dragon_species_is_the_seam_stub() {
+    fn m11c2_mp_ender_dragon_species_is_the_parent_kind() {
         let type_id = crate::entity::types::type_id("minecraft:ender_dragon").unwrap();
         let species = crate::entity::mob::species::Species::for_type(type_id);
         assert!(matches!(
             &species,
             crate::entity::mob::species::Species::EnderDragon(_)
         ));
-        assert!(!species.has_runtime_codec());
+        // DE filled the dragon's codec and keys in.
+        assert!(species.has_runtime_codec());
         let mut out = plank_nbt::Compound::new();
         species.save(&mut out);
-        assert!(out.is_empty());
-        assert!(crate::entity::mob::kinds::species_keys(&species).is_empty());
+        assert!(!out.is_empty());
+        assert!(!crate::entity::mob::kinds::species_keys(&species).is_empty());
     }
 
     // ---- the store's part registry ----
@@ -735,7 +736,8 @@ mod tests {
         let (mut world, parent, parts) = world_with_parts();
         let head = parts.by_name("head").unwrap().id;
         let before = health(&world, parent);
-        let source = DamageSource::of("minecraft:magic");
+        let mut source = DamageSource::of("minecraft:magic");
+        source.causing = Some(crate::entity::EntityRef::Player(0));
         let outcome = crate::entity::mob::living::hurt_stored(&mut world, head, &source, 4.0);
         assert!(outcome.hurt);
         assert_eq!(health(&world, parent), before - 4.0);
@@ -788,15 +790,18 @@ mod tests {
         assert!(found.contains(&tail.id));
         assert!(!found.contains(&parent));
         // An explosion centred on the tail (the parent's box is more than sixteen blocks below)
-        // hurts only the tail's box: exposure 1 in the air, distance 0, radius 0.5.
+        // hurts only the tail's box: exposure 1 in the air, distance 0, radius 0.5. The dragon
+        // really hurts only from a player cause (DE), so the explosion's source names one.
         let before = health(&world, parent);
+        let mut damage_source = DamageSource::of("minecraft:magic");
+        damage_source.causing = Some(crate::entity::EntityRef::Player(0));
         let params = ExplosionParams {
             center: tail.pos,
             radius: 0.5,
             fire: false,
             interaction: BlockInteraction::Keep,
             source: None,
-            damage_source: Some(DamageSource::of("minecraft:magic")),
+            damage_source: Some(damage_source),
             damage: ExplosionDamage::DEFAULT,
             particles: ExplosionVisuals::DEFAULT,
             sets_impulse: false,
