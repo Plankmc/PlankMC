@@ -95,6 +95,7 @@ use plank_game::container::{
 };
 use plank_game::entity::EntityKind;
 use plank_game::entity::vehicle::record::{ContainerData, VehicleData};
+use plank_game::hooks::{InventoryOpen, PlayerRef};
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
@@ -1215,10 +1216,38 @@ pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId,
             plank_items::components::text::decode_component(&plank_items::ops::NbtOps, &tag, 0).ok()
         })
         .unwrap_or_else(|| TextComponent::translatable("container.chest", Vec::new()));
-    let Some(player) = state.players.get_mut(&connection) else {
-        return;
+    let (container_id, who) = {
+        let Some(player) = state.players.get_mut(&connection) else {
+            return;
+        };
+        (
+            player.inventory_mut().menus.next_container_id(),
+            PlayerRef {
+                entity_id: player.entity_id(),
+                uuid: player.uuid().as_u128(),
+            },
+        )
     };
-    let container_id = player.inventory_mut().menus.next_container_id();
+    // Paper's `openMenu`: the window id is spent first, then `InventoryOpenEvent`; a cancel
+    // opens nothing (the boat's `stopOpen` has no game event in Plank).
+    let scope = state.hook_scope();
+    let cancelled = state
+        .block_changes
+        .context
+        .hooks
+        .ask(|hooks| {
+            hooks.inventory_open(
+                scope,
+                &InventoryOpen {
+                    player: who,
+                    entity: id,
+                },
+            )
+        })
+        .is_cancelled();
+    if cancelled {
+        return;
+    }
     let menu = MenuKind::Generic9x3.new_menu(container_id);
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     let mut out = MenuOutput::default();

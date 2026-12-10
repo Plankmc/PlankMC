@@ -1534,3 +1534,45 @@ fn chest_boat_interact_opens_the_menu_when_sneaking() {
         TextComponent::translatable("container.chest", Vec::new())
     );
 }
+/// M11d BT: Paper's `InventoryOpenEvent` is asked for the chest boat's menu (the player and
+/// the boat), and a cancel opens nothing while the window id stays spent.
+#[test]
+fn chest_boat_menu_honours_a_cancelled_inventory_open() {
+    use plank_game::hooks::HookId;
+    use plank_game::hooks::recording::{Answer, Call, RecordingHooks};
+
+    let mut game = Game::new();
+    let base = game.base;
+    let at = plank_types::Vec3::new(
+        f64::from(base.x) + 0.5,
+        f64::from(base.y),
+        f64::from(base.z) + 0.5,
+    );
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_chest_boat", at, None)
+        .unwrap();
+    game.take_all();
+    let player_id = game.state.players[&ALEX].entity_id();
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::InventoryOpen, Answer::Cancel);
+    game.state.block_changes.context.hooks = hooks.clone();
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    assert_eq!(game.open_id(ALEX), None, "the cancel opens nothing");
+    assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
+    let calls = hooks.calls_of(HookId::InventoryOpen);
+    let [Call::InventoryOpen(_, event)] = calls.as_slice() else {
+        panic!("one inventory.open call: {calls:?}");
+    };
+    assert_eq!(event.entity, boat);
+    assert_eq!(event.player.entity_id, player_id);
+
+    // The window id was spent before the event: the next open is 2, not 1.
+    hooks.allow(HookId::InventoryOpen);
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    let sent = game.take(ALEX);
+    assert_eq!(
+        decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].container_id,
+        VarInt(2)
+    );
+}
