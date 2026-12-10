@@ -84,7 +84,7 @@ impl WanderingTraderData {
     /// Writes the saved data's keys into `out`.
     pub fn save(&self, out: &mut Compound) {
         for (key, tag) in self.to_nbt().iter() {
-            out.insert(key.clone(), tag.clone());
+            out.insert(key, tag.clone());
         }
     }
 }
