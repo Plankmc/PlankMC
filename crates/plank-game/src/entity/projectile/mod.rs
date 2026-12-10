@@ -454,11 +454,14 @@ pub fn entity_box(world: &dyn BlockWorld, entity: EntityRef) -> Option<Aabb> {
             .iter()
             .find(|player| player.entity_id == id)
             .map(|player| player.bounding_box),
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .map(Entity::bounding_box),
+        EntityRef::Stored(id) => {
+            // M11c2 MP: a child hitbox has its own box (it is not a record).
+            let store = &world.context_ref().entities;
+            store
+                .get(id)
+                .map(Entity::bounding_box)
+                .or_else(|| store.part(id).map(|part| part.bounds))
+        }
     }
 }
 
@@ -470,6 +473,10 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
     match entity {
         EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.spectator),
         EntityRef::Stored(id) => {
+            if world.context_ref().entities.is_part(id) {
+                // M11c2 MP: `EnderDragonPart.isPickable` is true (the parent's is not).
+                return true;
+            }
             world
                 .context_ref()
                 .entities
@@ -498,11 +505,14 @@ pub fn can_be_hit_by_projectile(
 ) -> bool {
     let alive = match entity {
         EntityRef::Player(id) => players.living(id).is_some_and(|living| living.alive),
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.base.is_alive()),
+        // M11c2 MP: a child hitbox is alive with its parent.
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            store
+                .resolve(id)
+                .and_then(|record| store.get(record))
+                .is_some_and(|entity| entity.base.is_alive())
+        }
     };
     alive && is_pickable(world, players, entity)
 }

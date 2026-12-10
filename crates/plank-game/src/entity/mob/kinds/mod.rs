@@ -39,6 +39,7 @@ pub mod camel;
 pub mod camel_husk;
 pub mod drowned;
 pub mod elder_guardian;
+pub mod ender_dragon;
 pub mod endermite;
 pub mod evoker;
 pub mod ghast;
@@ -204,7 +205,8 @@ macro_rules! c1 {
 impl Which {
     const fn of(species: &Species) -> Self {
         match species {
-            Species::Generic => Self::Generic,
+            // M11c2 MP seam: the dragon's own kind is DE's; neutral hooks until then.
+            Species::Generic | Species::EnderDragon(_) => Self::Generic,
             Species::Zombie(_) => Self::Zombie,
             Species::Husk(_) => Self::Husk,
             Species::Skeleton(_) => Self::Skeleton,
