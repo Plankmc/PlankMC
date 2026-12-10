@@ -241,6 +241,11 @@ pub trait Navigator {
     fn walkable_at(&mut self, mob: &MobCtx<'_>, x: i32, y: i32, z: i32) -> bool;
     /// The mob's malus for `path_type` (`LandRandomPos`, `GoalUtils`).
     fn malus(&self, path_type: PathType) -> f32;
+    /// Sets the mob's malus for `path_type` (`Mob.setPathfindingMalus`, the goals' temporary
+    /// water cost). Does nothing by default.
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        let _ = (path_type, malus);
+    }
 }
 
 /// A request a [`RecordingNavigator`] recorded.

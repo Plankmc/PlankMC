@@ -77,6 +77,10 @@ pub(super) struct AvatarData {
     pub(super) skin_parts: u8,
     /// Index 17: absorption (M10 D33).
     pub(super) absorption: f32,
+    /// Index 19: the left shoulder parrot's variant (M11d PR).
+    pub(super) shoulder_left: Option<u32>,
+    /// Index 20: the right shoulder parrot's variant (M11d PR).
+    pub(super) shoulder_right: Option<u32>,
 }
 
 impl AvatarData {
@@ -91,10 +95,12 @@ impl AvatarData {
         main_hand: 1,
         skin_parts: 0,
         absorption: 0.0,
+        shoulder_left: None,
+        shoulder_right: None,
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 9] = [
+    pub(super) const INDICES: [u8; 11] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
         player_data::POSE,
@@ -104,6 +110,8 @@ impl AvatarData {
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
         player_data::ABSORPTION,
+        player_data::SHOULDER_PARROT_LEFT,
+        player_data::SHOULDER_PARROT_RIGHT,
     ];
 
     pub(super) fn value(&self, index: u8) -> EntityDataValue {
@@ -116,6 +124,12 @@ impl AvatarData {
             ARROW_COUNT => EntityDataValue::Int(self.arrow_count),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
+            player_data::SHOULDER_PARROT_LEFT => {
+                EntityDataValue::OptionalUnsignedInt(self.shoulder_left)
+            }
+            player_data::SHOULDER_PARROT_RIGHT => {
+                EntityDataValue::OptionalUnsignedInt(self.shoulder_right)
+            }
             _ => EntityDataValue::Byte(self.skin_parts),
         }
     }
@@ -160,6 +174,12 @@ impl SynchedData {
             absorption: living.absorption,
             main_hand: player.main_hand(),
             skin_parts: player.skin_parts(),
+            shoulder_left: plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(
+                &player.shoulders().left,
+            ),
+            shoulder_right: plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(
+                &player.shoulders().right,
+            ),
             ..AvatarData::DEFAULT
         };
         let dirty = values
@@ -922,6 +942,26 @@ impl Tracking {
     pub(in crate::game) fn sync_fall_flying(&mut self, connection: ConnectionId, on: bool) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set_flag(FLAG_FALL_FLYING, on);
+        }
+    }
+
+    /// The shoulder parrots' synched variants (indices 19 and 20, M11d PR) after a shoulder
+    /// change: the next tracker pass sends them.
+    pub(in crate::game) fn sync_shoulder_parrots(
+        &mut self,
+        connection: ConnectionId,
+        shoulders: &plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        let left = plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(&shoulders.left);
+        let right =
+            plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(&shoulders.right);
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked
+                .data
+                .set(player_data::SHOULDER_PARROT_LEFT, |v| v.shoulder_left = left);
+            tracked
+                .data
+                .set(player_data::SHOULDER_PARROT_RIGHT, |v| v.shoulder_right = right);
         }
     }
 

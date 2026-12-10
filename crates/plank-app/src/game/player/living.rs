@@ -576,6 +576,8 @@ impl ServerState {
                     && player.living.use_state.item.item().name() == "minecraft:crossbow"
             });
             self.tick_player_living(connection, &facts);
+            // M11d PR: `ServerPlayer.handleShoulderEntities` after the player's tick.
+            self.handle_player_shoulders(connection);
             if loading {
                 self.detect_equipment_updates(connection);
             }
@@ -613,6 +615,82 @@ impl ServerState {
             self.tracking.sync_effect_data(connection, effect_data);
             self.tracking
                 .sync_effect_flags(connection, invisible, glowing);
+        }
+    }
+
+    /// M11d PR: `ServerPlayer.handleShoulderEntities` and the drop of the shoulder entities
+    /// (after the 20-tick grace) when the player falls, is in water, flies, sleeps or stands in
+    /// powder snow: each saved entity respawns at the player's feet + 0.7 with the player as
+    /// its owner.
+    fn handle_player_shoulders(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.body_removed() {
+            return;
+        }
+        let pos = player.pos();
+        let falling = player.living().fall_distance > 0.5;
+        let flying = player.is_flying();
+        let sleeping = player.sleeping().is_some();
+        let block = plank_types::BlockPos::new(
+            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+            {
+                pos.x.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+            {
+                pos.y.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+            {
+                pos.z.floor() as i32
+            },
+        );
+        let state = self.level_blocks().state(block);
+        let in_water = plank_game::fluids::state::fluid_state(state).is_water();
+        let in_powder_snow =
+            plank_game::blocks::families::state::name(state) == "minecraft:powder_snow";
+        if !(falling || in_water || flying || sleeping || in_powder_snow) {
+            return;
+        }
+        let game_time = self.game_time();
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.shoulders().is_empty() || player.shoulder_time() + 20 >= game_time {
+            return;
+        }
+        let shoulders = player.shoulders().clone();
+        player.set_shoulders(plank_game::entity::mob::shoulder::ShoulderData::default());
+        let owner = player.uuid().as_u128();
+        let pos = player.pos();
+        self.tracking.sync_shoulder_parrots(
+            connection,
+            &plank_game::entity::mob::shoulder::ShoulderData::default(),
+        );
+        for tag in [shoulders.left, shoulders.right] {
+            if tag.is_empty() {
+                continue;
+            }
+            let decoded = plank_game::entity::nbt::decode_with(
+                &tag,
+                &mut self.block_changes.context.entity_random,
+            );
+            let plank_game::entity::nbt::Decoded::Record(entity) = decoded else {
+                continue;
+            };
+            let mut entity = *entity;
+            if let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind
+                && let plank_game::entity::mob::species::Species::Parrot(data) = &mut mob.species
+            {
+                data.tame.set_owner(Some(owner));
+                data.tame.tame = true;
+            }
+            entity.base.pos = Vec3::new(pos.x, pos.y + 0.7, pos.z);
+            entity.base.old_pos = entity.base.pos;
+            entity.base.sync_position = true;
+            self.add_store_entity(entity);
         }
     }
 

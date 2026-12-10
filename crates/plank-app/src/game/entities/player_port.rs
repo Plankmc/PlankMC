@@ -231,6 +231,52 @@ impl PlayerPort for GamePlayers<'_> {
             .and_then(Player::sleeping)
     }
 
+    fn shoulders(
+        &self,
+        player: i32,
+    ) -> plank_game::entity::mob::shoulder::ShoulderData {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(
+                plank_game::entity::mob::shoulder::ShoulderData::default,
+                |p| p.shoulders().clone(),
+            )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        let Some((&connection, p)) = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        p.set_shoulders(shoulders.clone());
+        self.tracking.sync_shoulder_parrots(connection, &shoulders);
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, Player::shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_shoulder_time(time);
+        }
+    }
+
     fn take_wake_up(&mut self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
         self.players
             .values_mut()

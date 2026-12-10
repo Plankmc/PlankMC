@@ -1264,6 +1264,10 @@ impl Navigator for PathNavigation {
     fn malus(&self, path_type: PathType) -> f32 {
         self.malus.get(path_type)
     }
+
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        self.malus.set(path_type, malus);
+    }
 }
 
 /// Whether the collision shapes `old` and `state` at `pos` differ
