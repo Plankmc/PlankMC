@@ -91,6 +91,10 @@ pub struct LeashData {
     /// The elastic leash's angular momentum (26.3 `LeashData.angularMomentum`): runtime state,
     /// never saved, so a load starts at 0 like a fresh attachment.
     angular_momentum: f64,
+    /// Whether the saved holder was resolved at least once since it was read (vanilla's
+    /// `delayedLeashInfo` being replaced by a live holder): runtime only, never saved, so a
+    /// load starts unresolved and restores its holder.
+    resolved: bool,
 }
 
 impl LeashData {
@@ -100,7 +104,18 @@ impl LeashData {
             holder: Some(holder),
             raw: None,
             angular_momentum: 0.0,
+            resolved: true,
         }
+    }
+
+    /// Whether the holder was resolved since the data was read (`delayedLeashInfo` is gone).
+    pub const fn is_resolved(&self) -> bool {
+        self.resolved
+    }
+
+    /// Marks the holder as resolved (a live attachment).
+    pub fn mark_resolved(&mut self) {
+        self.resolved = true;
     }
 
     /// The elastic leash's angular momentum (runtime only, not saved).
@@ -125,6 +140,7 @@ impl LeashData {
             holder: decode(tag),
             raw: Some(tag.clone()),
             angular_momentum: 0.0,
+            resolved: false,
         }
     }
 
@@ -172,6 +188,7 @@ impl LeashData {
     /// so it stays preserved (remove the whole `leash` field explicitly to purge it).
     pub fn set_holder(&mut self, holder: Option<Holder>) {
         self.holder = holder;
+        self.resolved = holder.is_some();
     }
 
     /// The tag to store: the stored tag when the holder did not change, the canonical

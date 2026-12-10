@@ -344,6 +344,24 @@ fn leash_of(world: &dyn BlockWorld, id: i32) -> Option<LeashData> {
     mob.mob.leash.clone()
 }
 
+/// Whether the mob `id`'s leash holder was resolved since its data was read.
+fn holder_resolved(world: &dyn BlockWorld, id: i32) -> bool {
+    leash_of(world, id).is_some_and(|data| data.is_resolved())
+}
+
+/// Marks the mob `id`'s leash holder resolved (a live attachment).
+fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
+    if holder_resolved(world.as_dyn(), id) {
+        return;
+    }
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(data) = mob.mob.leash.as_mut()
+    {
+        data.mark_resolved();
+    }
+}
+
 /// Stores the mob `id`'s leash data (`None` clears it).
 fn store_leash(world: &mut dyn BlockWorld, id: i32, data: Option<LeashData>) {
     let Some(entity) = world.context().entities.get_mut(id) else {
@@ -676,10 +694,19 @@ fn notify_holder_removed(world: &mut dyn BlockWorld, holder: Holder, _reason: Un
 /// The leashable mob ids whose saved holder is `holder` (a spatial query within 32 blocks,
 /// like vanilla's `leashableInArea`, never a full-store scan).
 pub fn leashables_held_by(world: &dyn BlockWorld, holder: Holder) -> Vec<i32> {
-    let Some(view) = resolve_holder(world, holder) else {
-        return Vec::new();
+    // A knot names its block even when its record is gone; an entity is looked up.
+    let centre = match holder {
+        Holder::Knot(pos) => Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        Holder::Entity(_) => match resolve_holder(world, holder) {
+            Some(view) => view.pos,
+            None => return Vec::new(),
+        },
     };
-    leashables_in_area(world, view.pos, holder)
+    leashables_in_area(world, centre, holder)
 }
 
 /// The leashable mob ids within 32 blocks of `centre` whose saved holder is `holder`.
@@ -738,8 +765,8 @@ pub fn tick(
     };
 
     // A knot holder: restore it on its fence when it is missing (vanilla's delayed restore),
-    // and drop what it holds when its fence is gone. An entity holder keeps its identity and
-    // relinks when it loads.
+    // and drop what it holds when its fence is gone or the live knot was removed. An entity
+    // holder keeps its identity and relinks when it loads.
     if let Holder::Knot(pos) = holder {
         if !world.is_loaded(pos) {
             return;
@@ -754,8 +781,19 @@ pub fn tick(
             }
             return;
         }
-        if find_knot(world.as_dyn(), pos).is_none() {
-            get_or_create_knot(world, pos);
+        match find_knot(world.as_dyn(), pos) {
+            Some(_) => mark_resolved(world, id),
+
+            // A live knot that was removed frees its mobs; a saved one is restored.
+            None if holder_resolved(world.as_dyn(), id) => {
+                for held in leashables_held_by(world.as_dyn(), holder) {
+                    drop_leash(world, held, true, UnleashReason::HolderGone);
+                }
+                return;
+            }
+            None => {
+                get_or_create_knot(world, pos);
+            }
         }
     }
 
@@ -763,6 +801,7 @@ pub fn tick(
         // Identity kept while the holder is unloaded (the M11d ruling); nothing to do.
         return;
     };
+    mark_resolved(world, id);
     if !view.alive {
         let reason = if mob_alive(world.as_dyn(), id) {
             UnleashReason::HolderGone
@@ -1523,13 +1562,31 @@ mod tests {
         drop_goals(&mut world, mob);
         let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
         assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
-        // The knot record is lost (as after a reload): the leash still names its block.
+        // As after a reload: the leash comes back from its saved tag, unresolved.
+        let saved = leash_of(&world, mob).unwrap().to_tag().unwrap();
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&saved)));
         remove_entity(&mut world, knot, RemovalReason::Discarded);
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
 
         world.step(1);
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_some());
         assert!(leash_of(&world, mob).is_some());
+    }
+
+    #[test]
+    fn a_removed_live_knot_frees_its_mobs() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        // A plugin removes the live knot: its mobs drop their leads.
+        remove_entity(&mut world, knot, RemovalReason::Discarded);
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
     }
 
     #[test]
