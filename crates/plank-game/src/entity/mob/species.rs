@@ -186,6 +186,20 @@ pub enum Species {
     IronGolem(IronGolemData),
     /// `minecraft:snow_golem` (M11d SK-M tranche D).
     SnowGolem(SnowGolemData),
+    /// `minecraft:sniffer` (M11d SK-M tranche E).
+    Sniffer(SnifferData),
+    /// `minecraft:allay` (M11d SK-M tranche E).
+    Allay(AllayData),
+    /// `minecraft:happy_ghast` (M11d SK-M tranche E).
+    HappyGhast(HappyGhastData),
+    /// `minecraft:nautilus` (M11d SK-M tranche E).
+    Nautilus(NautilusData),
+    /// `minecraft:dolphin` (M11d SK-M tranche E).
+    Dolphin(DolphinData),
+    /// `minecraft:mooshroom` (M11d SK-M tranche E).
+    Mooshroom(MooshroomData),
+    /// `minecraft:copper_golem` (M11d SK-M tranche E).
+    CopperGolem(CopperGolemData),
 }
 
 impl Species {
@@ -277,6 +291,13 @@ impl Species {
             Some("minecraft:panda") => Self::Panda(PandaData::default()),
             Some("minecraft:iron_golem") => Self::IronGolem(IronGolemData::default()),
             Some("minecraft:snow_golem") => Self::SnowGolem(SnowGolemData::default()),
+            Some("minecraft:sniffer") => Self::Sniffer(SnifferData::default()),
+            Some("minecraft:allay") => Self::Allay(AllayData::default()),
+            Some("minecraft:happy_ghast") => Self::HappyGhast(HappyGhastData::default()),
+            Some("minecraft:nautilus") => Self::Nautilus(NautilusData::default()),
+            Some("minecraft:dolphin") => Self::Dolphin(DolphinData::default()),
+            Some("minecraft:mooshroom") => Self::Mooshroom(MooshroomData::default()),
+            Some("minecraft:copper_golem") => Self::CopperGolem(CopperGolemData::default()),
             _ => Self::Generic,
         }
     }
@@ -779,6 +800,13 @@ impl Species {
             Self::Panda(data) => data.load(nbt),
             Self::IronGolem(data) => data.load(nbt),
             Self::SnowGolem(data) => data.load(nbt),
+            Self::Sniffer(data) => data.load(nbt),
+            Self::Allay(data) => data.load(nbt),
+            Self::HappyGhast(data) => data.load(nbt),
+            Self::Nautilus(data) => data.load(nbt),
+            Self::Dolphin(data) => data.load(nbt),
+            Self::Mooshroom(data) => data.load(nbt),
+            Self::CopperGolem(data) => data.load(nbt),
         }
     }
 
@@ -907,6 +935,13 @@ impl Species {
             Self::Panda(data) => data.save(out),
             Self::IronGolem(data) => data.save(out),
             Self::SnowGolem(data) => data.save(out),
+            Self::Sniffer(data) => data.save(out),
+            Self::Allay(data) => data.save(out),
+            Self::HappyGhast(data) => data.save(out),
+            Self::Nautilus(data) => data.save(out),
+            Self::Dolphin(data) => data.save(out),
+            Self::Mooshroom(data) => data.save(out),
+            Self::CopperGolem(data) => data.save(out),
         }
     }
 }
@@ -1021,6 +1056,15 @@ pub use super::kinds::iron_golem::IronGolemData;
 pub use super::kinds::panda::PandaData;
 pub use super::kinds::polar_bear::PolarBearData;
 pub use super::kinds::snow_golem::SnowGolemData;
+// M11d SK-M tranche E: the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and
+// copper golem.
+pub use super::kinds::allay::AllayData;
+pub use super::kinds::copper_golem::CopperGolemData;
+pub use super::kinds::dolphin::DolphinData;
+pub use super::kinds::happy_ghast::HappyGhastData;
+pub use super::kinds::mooshroom::MooshroomData;
+pub use super::kinds::nautilus::NautilusData;
+pub use super::kinds::sniffer::SnifferData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;

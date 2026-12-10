@@ -108,6 +108,16 @@ pub mod panda;
 pub mod polar_bear;
 pub mod snow_golem;
 
+// M11d SK-M tranche E: the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and
+// copper golem.
+pub mod allay;
+pub mod copper_golem;
+pub mod dolphin;
+pub mod happy_ghast;
+pub mod mooshroom;
+pub mod nautilus;
+pub mod sniffer;
+
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
@@ -291,6 +301,13 @@ d1_kinds! {
     Panda => panda,
     IronGolem => iron_golem,
     SnowGolem => snow_golem,
+    Sniffer => sniffer,
+    Allay => allay,
+    HappyGhast => happy_ghast,
+    Nautilus => nautilus,
+    Dolphin => dolphin,
+    Mooshroom => mooshroom,
+    CopperGolem => copper_golem,
 }
 
 /// Calls the hook table method `$hook` of an M11d kind.
@@ -380,6 +397,13 @@ impl Which {
             Species::Panda(_) => Self::D1(D1::Panda),
             Species::IronGolem(_) => Self::D1(D1::IronGolem),
             Species::SnowGolem(_) => Self::D1(D1::SnowGolem),
+            Species::Sniffer(_) => Self::D1(D1::Sniffer),
+            Species::Allay(_) => Self::D1(D1::Allay),
+            Species::HappyGhast(_) => Self::D1(D1::HappyGhast),
+            Species::Nautilus(_) => Self::D1(D1::Nautilus),
+            Species::Dolphin(_) => Self::D1(D1::Dolphin),
+            Species::Mooshroom(_) => Self::D1(D1::Mooshroom),
+            Species::CopperGolem(_) => Self::D1(D1::CopperGolem),
         }
     }
 
@@ -1049,6 +1073,13 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Panda(inner) => panda::sync_data(type_id, inner, data),
         Species::IronGolem(inner) => iron_golem::sync_data(type_id, inner, data),
         Species::SnowGolem(inner) => snow_golem::sync_data(type_id, inner, data),
+        Species::Sniffer(inner) => sniffer::sync_data(type_id, inner, data),
+        Species::Allay(inner) => allay::sync_data(type_id, inner, data),
+        Species::HappyGhast(inner) => happy_ghast::sync_data(type_id, inner, data),
+        Species::Nautilus(inner) => nautilus::sync_data(type_id, inner, data),
+        Species::Dolphin(inner) => dolphin::sync_data(type_id, inner, data),
+        Species::Mooshroom(inner) => mooshroom::sync_data(type_id, inner, data),
+        Species::CopperGolem(inner) => copper_golem::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1115,6 +1146,13 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             D1::Panda => panda::KEYS,
             D1::IronGolem => iron_golem::KEYS,
             D1::SnowGolem => snow_golem::KEYS,
+            D1::Sniffer => sniffer::KEYS,
+            D1::Allay => allay::KEYS,
+            D1::HappyGhast => happy_ghast::KEYS,
+            D1::Nautilus => nautilus::KEYS,
+            D1::Dolphin => dolphin::KEYS,
+            D1::Mooshroom => mooshroom::KEYS,
+            D1::CopperGolem => copper_golem::KEYS,
         },
         _ => &[],
     }
