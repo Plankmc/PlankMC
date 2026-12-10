@@ -811,6 +811,10 @@ pub fn use_item_with(
     if let Some(outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
         return outcome;
     }
+    // M11d BT: `BoatItem.use` places a boat.
+    if let Some(outcome) = super::boat::use_item(world, context, stack, item_use.range) {
+        return outcome;
+    }
     let Some(block) = super::place::block_of_item(stack) else {
         return UseOutcome::of(InteractionResult::Pass);
     };
@@ -1201,6 +1205,106 @@ mod tests {
         );
         assert_eq!(world.state(p(1, 0, 0)), 0);
         assert_eq!(stack.count(), 1);
+    }
+
+    /// M11d BT: a boat item places a boat where the ray hits (water included), facing the
+    /// player; an entity in the pick path or a blocked spot refuses; creative keeps the
+    /// stack.
+    #[test]
+    fn boat_item_places_a_boat() {
+        let boat_ids = |world: &MemoryWorld| -> Vec<i32> {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|e| {
+                    matches!(&e.kind, crate::entity::EntityKind::Vehicle(v)
+                        if matches!(v.kind, crate::entity::vehicle::VehicleKind::Boat { .. }))
+                })
+                .map(|e| e.base.id)
+                .collect()
+        };
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("oak_boat", 2);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        let ids = boat_ids(&world);
+        assert_eq!(ids.len(), 1, "one boat placed");
+        let boat = world.context_ref().entities.get(ids[0]).unwrap();
+        // The ray's tiny residual z (Mth's cosine table) moves the hit off the exact centre.
+        assert!(
+            (boat.base.pos.x - 0.5).abs() < 1.0e-9
+                && boat.base.pos.y == 0.0
+                && (boat.base.pos.z - 0.5).abs() < 1.0e-9,
+            "{:?}",
+            boat.base.pos
+        );
+        assert_eq!(boat.base.yaw, 0.0, "facing the player");
+
+        // Water stops the ray too: the boat lands on its surface.
+        let mut wet = MemoryWorld::new();
+        wet.put(p(0, -1, 0), s("stone"));
+        wet.put(p(0, 0, 0), s("water"));
+        let mut stack = item("oak_boat", 1);
+        let outcome = use_held(&mut wet, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 0);
+        let ids = boat_ids(&wet);
+        assert_eq!(ids.len(), 1);
+        let boat = wet.context_ref().entities.get(ids[0]).unwrap();
+        assert!(
+            (boat.base.pos.y - f64::from(8.0_f32 / 9.0)).abs() < 1.0e-6,
+            "{:?}",
+            boat.base.pos
+        );
+
+        // An entity in the pick path passes: nothing placed, stack kept.
+        let mut held = MemoryWorld::new();
+        held.put(p(0, -1, 0), s("stone"));
+        held.add_mob("minecraft:zombie", Vec3::new(0.5, 0.0, 0.5));
+        let mut stack = item("oak_boat", 2);
+        let outcome = use_held(&mut held, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(stack.count(), 2);
+        assert!(boat_ids(&held).is_empty());
+
+        // A blocked landing fails: a wall where the boat would sit.
+        let mut walled = MemoryWorld::new();
+        walled.put(p(1, 0, 0), s("stone"));
+        walled.put(p(1, 1, 0), s("stone"));
+        let east = Placer {
+            yaw: -90.0,
+            pitch: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let mut stack = item("oak_boat", 1);
+        let outcome = use_held(&mut walled, &east, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, InteractionResult::Fail);
+        assert_eq!(stack.count(), 1);
+        assert!(boat_ids(&walled).is_empty());
+
+        // Creative keeps the stack.
+        let mut creative = MemoryWorld::new();
+        creative.put(p(0, -1, 0), s("stone"));
+        let creative_who = looking_down(GameMode::Creative, 0.5, 0.5);
+        let mut stack = item("oak_boat", 2);
+        let outcome = use_held(
+            &mut creative,
+            &creative_who,
+            &mut stack,
+            &mut ItemUse::new(4.5),
+        );
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 2);
+        assert_eq!(boat_ids(&creative).len(), 1);
+
+        // A non-boat item passes to the other rules.
+        let mut stick = item("stick", 1);
+        let outcome = use_held(&mut world, &who, &mut stick, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, InteractionResult::Pass);
     }
 
     #[test]

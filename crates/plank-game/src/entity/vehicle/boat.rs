@@ -930,28 +930,6 @@ fn stored_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> bo
     }
 }
 
-/// The root of `id`'s vehicle chain, for a stored entity or a player (bounded against a
-/// stored loop).
-fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
-    let mut root = id;
-    for _ in 0..64 {
-        let next = if players.living(root).is_some() {
-            players.vehicle(root)
-        } else {
-            world
-                .context_ref()
-                .entities
-                .get(root)
-                .and_then(|e| e.base.vehicle)
-        };
-        match next {
-            Some(vehicle) => root = vehicle,
-            None => return root,
-        }
-    }
-    root
-}
-
 /// `Entity.push` of the stored `target` by the boat `id`: both move apart.
 fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
     let Some(boat_pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
@@ -1074,11 +1052,13 @@ pub(crate) fn push_and_board(cx: &mut VehicleCtx<'_>) {
                 _ => {}
             });
     }
-    let own_root = root_vehicle(cx.world.as_dyn(), &*cx.players, id);
+    let own_root = crate::entity::mount::root_vehicle(cx.world.as_dyn(), &*cx.players, id);
     let add_new_passengers =
         riding::controlling_player(cx.world.as_dyn(), &*cx.players, id).is_none();
     for candidate in candidates {
-        if root_vehicle(cx.world.as_dyn(), &*cx.players, candidate.id) == own_root {
+        if crate::entity::mount::root_vehicle(cx.world.as_dyn(), &*cx.players, candidate.id)
+            == own_root
+        {
             continue;
         }
         // `if (!entity.hasPassenger(this))`: a stored entity carrying the boat is skipped.
