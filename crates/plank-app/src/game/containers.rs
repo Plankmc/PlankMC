@@ -408,9 +408,30 @@ fn lend<'a>(
 fn run_lent<R>(
     changes: &mut BlockChanges,
     viewing: Option<Viewing>,
+    mount: Option<MountView>,
     ender: &mut EnderItems,
     f: impl FnOnce(Option<&mut dyn Storage>) -> R,
 ) -> (R, Vec<BlockPos>) {
+    // A mount's chest inventory: its slots are lent while the menu works on them.
+    if viewing.is_none()
+        && let Some(view) = mount
+    {
+        use plank_game::entity::mob::kinds::abstract_chested_horse;
+        let mut inventory =
+            abstract_chested_horse::take_inventory(&mut changes.context.entities, view.mount);
+        let result = match inventory.as_mut() {
+            Some(inventory) => f(Some(inventory)),
+            None => f(None),
+        };
+        if let Some(inventory) = inventory {
+            abstract_chested_horse::put_inventory(
+                &mut changes.context.entities,
+                view.mount,
+                inventory,
+            );
+        }
+        return (result, Vec::new());
+    }
     // A vehicle's own container: its slots are lent while the menu works on them.
     if let Some(vehicle) = viewing.and_then(|viewing| viewing.target.entity()) {
         let size = vehicle_container_size(changes, vehicle).unwrap_or(27);
@@ -579,6 +600,12 @@ pub(crate) fn with_menus<R>(
         refresh_crafter(state, connection, &viewing);
         refresh_data(state, connection, &viewing);
     }
+    let mount = state
+        .containers
+        .mounts
+        .get(&connection)
+        .copied()
+        .filter(|mount| open_id == Some(mount.container_id));
     let ServerState {
         players,
         block_changes,
@@ -586,7 +613,7 @@ pub(crate) fn with_menus<R>(
     } = state;
     let player = players.get_mut(&connection)?;
     let inv = player.inventory_mut();
-    let (result, positions) = run_lent(block_changes, viewing, &mut inv.ender, |external| {
+    let (result, positions) = run_lent(block_changes, viewing, mount, &mut inv.ender, |external| {
         f(&mut inv.menus, &mut inv.items, external, valid)
     });
     commit(state, &positions);
@@ -1287,21 +1314,28 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
         return;
     };
     let container_id = player.inventory_mut().menus.next_container_id();
-    let menu = {
+    let (menu, inventory_columns) = {
         let Some(entity) = state.block_changes.context.entities.get(mount) else {
             return;
         };
         let EntityKind::Mob(mob) = &entity.kind else {
             return;
         };
-        plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, 0)
+        let columns = plank_game::entity::mob::kinds::horse::mount_columns(mob);
+        (
+            plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, columns),
+            columns,
+        )
     };
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
-    state
-        .containers
-        .mounts
-        .insert(connection, MountView { container_id, mount });
+    state.containers.mounts.insert(
+        connection,
+        MountView {
+            container_id,
+            mount,
+        },
+    );
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
@@ -1313,7 +1347,7 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
     if let Some(player) = state.players.get_mut(&connection) {
         player.send(&MountScreenOpen {
             container_id: VarInt(container_id),
-            inventory_columns: VarInt(0),
+            inventory_columns: VarInt(i32::try_from(inventory_columns).unwrap_or(0)),
             entity_id: mount,
         });
     }
@@ -1552,6 +1586,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
             let ((), positions) = run_lent(
                 &mut state.block_changes,
                 Some(viewing),
+                None,
                 &mut inv.ender,
                 |external| {
                     inv.menus

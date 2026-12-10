@@ -1709,7 +1709,13 @@ fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
     // A saddle quick-moved from the player's inventory reaches the horse's equipment.
     game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
     game.shift_click(ALEX, 2);
-    let entity = game.state.block_changes.context.entities.get(horse).unwrap();
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(horse)
+        .unwrap();
     let plank_game::entity::EntityKind::Mob(mob) = &entity.kind else {
         panic!()
     };

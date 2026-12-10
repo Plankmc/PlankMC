@@ -681,6 +681,18 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     }
 }
 
+/// `canMate`'s breed class: the exact same species by default; the horse family accepts a
+/// horse and a donkey pair (both ways), while a mule or an undead horse never mates.
+pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
+    match own {
+        Species::Horse(_) | Species::Donkey(_) => {
+            matches!(other, Species::Horse(_) | Species::Donkey(_))
+        }
+        Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
+        own => std::mem::discriminant(own) == std::mem::discriminant(other),
+    }
+}
+
 /// `canFallInLove`: animals through the breeding core.
 pub fn can_fall_in_love(mob: &Mob) -> bool {
     Which::of(&mob.species).is_animal()

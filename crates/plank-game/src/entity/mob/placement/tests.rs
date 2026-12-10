@@ -307,14 +307,9 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
 /// HA's horse has landed since (its codec and type rule exist), so it left the list.
 #[test]
 fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
-    let horse_family = [
-        "donkey",
-        "mule",
-        "skeleton_horse",
-        "zombie_horse",
-        "llama",
-        "trader_llama",
-    ];
+    // HC's four kinds have landed since (their codecs and type rules exist), so only the
+    // llamas remain opaque.
+    let horse_family = ["llama", "trader_llama"];
     let world = floor_world();
     for name in horse_family {
         let mut e = JavaRandom::new(1000);
