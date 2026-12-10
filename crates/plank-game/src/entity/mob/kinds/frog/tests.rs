@@ -552,6 +552,219 @@ fn m11d_fr_frog_long_jump_picks_a_candidate_and_launches() {
     );
 }
 
+/// The frog's `A` and `S` lines and the tadpole's `A` line hash to `mobdata_d.digest`.
+///
+/// Known difference: the tadpole's saved `Age` is the shared ageable counter
+/// (`BABY_START_AGE` based, negative at spawn) while vanilla saves the tadpole's own
+/// 0..24000 counter, and its `FromBucket` is always true in vanilla; its `S` lines cannot
+/// match until the tadpole's age moves out of the shared ageable state (the first half's
+/// representation; see the FR research note).
+#[test]
+fn m11d_fr_mobdata_lines_match_the_oracle() {
+    use crate::entity::mob::tests::{a_line, digest, spawn_line};
+    const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    let mut tadpole_spawns = 0;
+    for entry in DIGEST.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if !matches!(parts.get(1), Some(&("frog" | "tadpole"))) {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => a_line(path),
+            // The tadpole's spawn save is the known difference above.
+            ["S", "tadpole", ..] => {
+                tadpole_spawns += 1;
+                continue;
+            }
+            ["S", path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    "S",
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&line) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert_eq!(checked, 20, "the frog's A and S lines and the tadpole's A");
+    assert_eq!(
+        tadpole_spawns, 18,
+        "the tadpole's S lines (known difference)"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The sensor delays of the oracle's `H` lines, drawn from `sseed` in sensor order, pin the
+/// sensor lists: frog `[11, 9, 4, 13, 5]`, tadpole `[15, 16, 5, 16]`.
+#[test]
+fn m11d_fr_brain_sensor_delays_match_the_oracle() {
+    use crate::entity::ai::brain::Brain;
+    use crate::util::java_random::JavaRandom;
+
+    let frog = Brain::new(&super::ai::brain_spec(frog_type()), &mut JavaRandom::new(0));
+    let mut frog = frog;
+    frog.delay_sensors(&mut JavaRandom::new(226));
+    assert_eq!(
+        frog.sensors()
+            .iter()
+            .map(|sensor| sensor.time_to_tick)
+            .collect::<Vec<_>>(),
+        [11, 9, 4, 13, 5]
+    );
+    let mut tadpole = Brain::new(
+        &super::super::tadpole::brain_spec(),
+        &mut JavaRandom::new(0),
+    );
+    tadpole.delay_sensors(&mut JavaRandom::new(234));
+    assert_eq!(
+        tadpole
+            .sensors()
+            .iter()
+            .map(|sensor| sensor.time_to_tick)
+            .collect::<Vec<_>>(),
+        [15, 16, 5, 16]
+    );
+}
+
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// The 64 frog breed cases of the oracle: the variant and long jump cooldown drawn at spawn
+/// (the `P` lines), then the pregnancy, the experience orb and both parents' state (the `O`,
+/// `E` and `Q` lines), every field but the `R` line.
+#[test]
+fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
+    use crate::entity::mob::breeding;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    const VARIANTS: [&str; 3] = ["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
+    let records = crate::entity::ai::oracle_d::frog_breed_records();
+    assert_eq!(records.len(), 64);
+    for (seed, record) in records {
+        let mut world = MemoryWorld::new();
+        // The parents' spawn draws: L seeded once, E reseeded per parent (the oracle's two
+        // own randoms; Plank shares E, so the test reseeds it between them).
+        world.context().random = LegacyRandom::new(mix(*seed, 4));
+        let mut parents = Vec::new();
+        for (index, side) in [0_i64, 1].into_iter().enumerate() {
+            // The oracle finalizes each parent with a null group: each is a first member.
+            let mut group = SpawnGroupData::default();
+            let mut entity = spawn::create(
+                &mut world,
+                frog_type(),
+                Vec3::new(72.5 + 2.0 * index as f64, 64.0, 72.5),
+            );
+            world.context().entity_random = JavaRandom::new(mix(*seed, side + 1));
+            spawn::finalize_spawn(&mut world, &mut entity, SpawnReason::Breeding, &mut group);
+            let k = usize::try_from((seed + 17 * side).rem_euclid(64)).unwrap() % 3;
+            if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                mob.mob.ageable.as_mut().unwrap().age = 0;
+                mob.mob.ageable.as_mut().unwrap().in_love = 600;
+                let crate::entity::mob::species::Species::Frog(data) = &mut mob.species else {
+                    panic!("not a frog")
+                };
+                data.variant = VARIANTS[k];
+            }
+            parents.push(crate::entity::add_fresh_entity(&mut world, entity));
+        }
+        let (a, b) = (parents[0], parents[1]);
+        // The spawn memories (the P lines' variant and long jump cooldown).
+        {
+            let crate::entity::EntityKind::Mob(mob) =
+                &world.context_ref().entities.get(a).unwrap().kind
+            else {
+                panic!("not a mob")
+            };
+            let crate::entity::mob::species::Species::Frog(data) = &mob.species else {
+                panic!("not a frog")
+            };
+            assert_eq!(data.variant, record.variants.0, "seed {seed} A variant");
+            let brain = mob.ai.as_deref().unwrap().brain.as_deref().unwrap();
+            assert_eq!(
+                brain.memories.int(MemoryId::LongJumpCooldownTicks),
+                Some(record.cooldowns.0),
+                "seed {seed} A cooldown"
+            );
+        }
+        // The breed: the same randoms reseeded, the vanilla path.
+        world.context().random = LegacyRandom::new(record.seeds.2);
+        world.context().entity_random = JavaRandom::new(record.seeds.0);
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        assert_eq!(
+            breeding::spawn_child(&mut cx, b),
+            None,
+            "seed {seed}: no child"
+        );
+        assert!(
+            record.outcome.contains("outcome=pregnant"),
+            "seed {seed}: {}",
+            record.outcome
+        );
+        assert!(record.outcome.contains("experience_orb"));
+        let crate::entity::EntityKind::Mob(mob) =
+            &world.context_ref().entities.get(a).unwrap().kind
+        else {
+            panic!("not a mob")
+        };
+        let ageable = mob.mob.ageable.unwrap();
+        assert_eq!(ageable.age, 6000, "seed {seed}");
+        assert_eq!(ageable.in_love, 0, "seed {seed}");
+        assert!(record.states.0.contains("pregnant=true"));
+        assert!(record.states.1.contains("pregnant=false"));
+        let orbs: Vec<i32> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            orbs,
+            record
+                .orb_value
+                .map(i32::from)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "seed {seed}: the experience orb"
+        );
+    }
+}
+
 #[test]
 fn m11d_fr_froglight_follows_the_variant() {
     assert_eq!(froglight("minecraft:cold"), "minecraft:verdant_froglight");

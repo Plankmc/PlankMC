@@ -381,10 +381,13 @@ impl Species {
         )
     }
 
-    /// `AgeableMob.canBeABaby`: false for the camel husk and the zombie nautilus (no `Age`
-    /// keys, never a baby).
+    /// `AgeableMob.canBeABaby`: false for the camel husk, the zombie nautilus and the frog
+    /// (no `Age` keys, never a baby).
     pub const fn can_be_a_baby(&self) -> bool {
-        !matches!(self, Self::CamelHusk(_) | Self::ZombieNautilus(_))
+        !matches!(
+            self,
+            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_)
+        )
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
