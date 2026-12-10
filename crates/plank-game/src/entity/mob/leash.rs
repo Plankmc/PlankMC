@@ -1620,6 +1620,25 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_holder_frees_the_old_knot() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        let chicken = holder_at(&mut world, "minecraft:chicken", Vec3::new(4.0, 64.0, 0.5));
+
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(chicken)));
+        assert_eq!(
+            leash_of(&world, mob).unwrap().holder(),
+            Some(Holder::Entity(base(&world, chicken).uuid))
+        );
+        // The knot held nothing any more: it is gone.
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+    }
+
+    #[test]
     fn a_lead_on_a_fence_without_held_mobs_does_nothing() {
         let mut world = flat();
         world.put(BlockPos::new(2, 64, 2), fence());
