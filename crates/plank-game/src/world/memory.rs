@@ -496,6 +496,10 @@ pub struct MemoryPlayer {
     pub pitch: f32,
     /// Gliding.
     pub fall_flying: bool,
+    /// The entity id this player rides (M11d SK-R link state).
+    pub vehicle: Option<i32>,
+    /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
+    pub ride_input: crate::entity::riding::RideInput,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -527,6 +531,8 @@ impl MemoryPlayers {
                 yaw: 0.0,
                 pitch: 0.0,
                 fall_flying: false,
+                vehicle: None,
+                ride_input: crate::entity::riding::RideInput::default(),
             },
         );
     }
@@ -710,6 +716,30 @@ impl PlayerPort for MemoryPlayers {
                 .set(impact, crate::living::impulse::IMPACT_GRACE),
             // The memory world's players have no portal cooldown.
             PlayerChange::SetPortalCooldown => {}
+        }
+    }
+
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        self.players.get(&player).and_then(|player| player.vehicle)
+    }
+
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.vehicle = vehicle;
+        }
+    }
+
+    fn ride_input(&self, player: i32) -> crate::entity::riding::RideInput {
+        self.players
+            .get(&player)
+            .map_or_else(crate::entity::riding::RideInput::default, |player| {
+                player.ride_input
+            })
+    }
+
+    fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.ride_input = input;
         }
     }
 }

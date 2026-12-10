@@ -33,6 +33,7 @@ pub mod nbt;
 pub mod pickup;
 pub mod placement;
 pub mod push;
+pub mod saddle;
 pub mod sounds;
 pub mod spawn;
 pub mod spawn_data;

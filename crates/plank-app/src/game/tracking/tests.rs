@@ -796,6 +796,27 @@ fn sneaking_sets_the_flag_then_the_pose() {
 }
 
 #[test]
+fn player_input_is_stored_for_the_rider() {
+    // M11d SK-R: the player-input packet's keys are kept on the player, forwarded to
+    // `PlayerPort::set_ride_input` (the ridden mob reads them back in its travel).
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let flags = input_flags::FORWARD | input_flags::LEFT | input_flags::JUMP | input_flags::SHIFT;
+    game.send(2, Serverbound::PlayerInput(PlayerInput { flags }));
+    let input = game.player(2).ride_input();
+    assert!(input.forward && input.left && input.jump && input.sneak);
+    assert!(!input.backward && !input.right && !input.sprint);
+    // The next packet replaces the stored keys.
+    game.send(
+        2,
+        Serverbound::PlayerInput(PlayerInput {
+            flags: input_flags::SPRINT,
+        }),
+    );
+    let input = game.player(2).ride_input();
+    assert!(input.sprint && !input.forward && !input.sneak);
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();

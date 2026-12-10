@@ -650,14 +650,36 @@ fn the_passenger_tick_drops_only_a_stale_vehicle_entry() {
 
 #[test]
 fn an_unwired_port_refuses_the_mount() {
+    /// The required port methods only: `vehicle`/`set_vehicle` stay at their defaults.
+    struct Unwired(MemoryPlayers);
+
+    impl PlayerPort for Unwired {
+        fn living(&self, player: i32) -> Option<PlayerLiving> {
+            self.0.living(player)
+        }
+
+        fn hurt(
+            &mut self,
+            world: &mut dyn BlockWorld,
+            player: i32,
+            hit: &PlayerHit,
+        ) -> HurtOutcome {
+            self.0.hurt(world, player, hit)
+        }
+
+        fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
+            self.0.apply(world, player, change);
+        }
+    }
+
     let mut world = world();
     world.add_player(PlayerFacts::standing(PLAYER, AT));
-    // `MemoryPlayers` leaves `vehicle`/`set_vehicle` at their defaults: no player side.
-    let mut players = world.memory_players().clone();
+    // The defaults keep no player side, so the mount is refused.
+    let mut players = Unwired(world.memory_players().clone());
     let chicken = world.add_mob("minecraft:chicken", AT);
     assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
     assert!(passengers(entity(&world, chicken)).is_empty());
-    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(players.0.vehicle(PLAYER), None);
 }
 
 #[test]

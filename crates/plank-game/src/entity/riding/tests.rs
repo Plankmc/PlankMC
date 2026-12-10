@@ -1,0 +1,298 @@
+//! The riding core's focused tests (`m11d_seam_riding_*`): the per-player input storage, the
+//! controlling-passenger rule, the rider input read-back, the neutral kind hooks and the
+//! ridden travel steering.
+
+#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
+
+use plank_types::Vec3;
+
+use super::{
+    RiddenDrive, RideInput, controlling_player, on_player_input, ridden_drive, rider_input_of,
+};
+use crate::entity::mob::kinds;
+use crate::entity::mount::{controlling_passenger, mount, mount_player};
+use crate::entity::players::{PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
+use crate::entity::{Entity, EntityKind};
+use crate::living::damage::HurtOutcome;
+use crate::world::memory::MemoryWorld;
+use crate::world::{BlockWorld, PlayerFacts};
+
+const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+const PLAYER: i32 = 100;
+const OTHER: i32 = 101;
+
+fn world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in 0..16 {
+        for z in 0..16 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world
+}
+
+fn entity(world: &MemoryWorld, id: i32) -> &Entity {
+    world.context_ref().entities.get(id).unwrap()
+}
+
+fn mob(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+    match &entity(world, id).kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("a mob"),
+    }
+}
+
+fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("a mob"),
+    }
+}
+
+/// The world with two real players and a mob ridden by [`PLAYER`].
+fn ridden_world(type_name: &str) -> (MemoryWorld, i32) {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    world.add_player(PlayerFacts::standing(OTHER, AT));
+    let vehicle = world.add_mob(type_name, AT);
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, PLAYER, vehicle));
+    *world.memory_players_mut() = players;
+    // No AI: the travel is then driven only by the rider input (a deterministic move).
+    mob_mut(&mut world, vehicle).ai = None;
+    (world, vehicle)
+}
+
+fn input(forward: bool, left: bool) -> RideInput {
+    RideInput {
+        forward,
+        left,
+        jump: true,
+        sneak: false,
+        sprint: false,
+        backward: false,
+        right: false,
+    }
+}
+
+#[test]
+fn m11d_seam_riding_player_input_is_stored_per_player() {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    world.add_player(PlayerFacts::standing(OTHER, AT));
+    let players = world.memory_players_mut();
+    assert_eq!(players.ride_input(PLAYER), RideInput::default());
+    on_player_input(players, PLAYER, input(true, false));
+    on_player_input(players, OTHER, input(false, true));
+    assert_eq!(players.ride_input(PLAYER), input(true, false));
+    assert_eq!(players.ride_input(OTHER), input(false, true));
+    // An unknown player is ignored.
+    on_player_input(players, 999, input(true, true));
+    assert_eq!(players.ride_input(999), RideInput::default());
+}
+
+#[test]
+fn m11d_seam_riding_ride_input_maps_to_vanilla_strafe_and_forward() {
+    let both = RideInput {
+        forward: true,
+        backward: true,
+        left: true,
+        right: true,
+        ..RideInput::default()
+    };
+    assert_eq!(both.xxa(), 0.0);
+    assert_eq!(both.zza(), 0.0);
+    assert_eq!(input(true, false).zza(), 1.0);
+    assert_eq!(input(false, true).xxa(), -1.0);
+    let right = RideInput {
+        right: true,
+        ..RideInput::default()
+    };
+    assert_eq!(right.xxa(), 1.0);
+}
+
+#[test]
+fn m11d_seam_riding_controlling_player_is_the_first_player_passenger() {
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), pig),
+        Some(PLAYER)
+    );
+    // Not a passenger: no controller.
+    let other = world.add_mob("minecraft:pig", AT);
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), other),
+        None
+    );
+}
+
+#[test]
+fn m11d_seam_riding_no_ai_mob_has_no_player_controller() {
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    mob_mut(&mut world, pig).mob.no_ai = true;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), pig),
+        None
+    );
+    assert_eq!(
+        rider_input_of(&world, world.memory_players(), pig),
+        RideInput::default()
+    );
+}
+
+#[test]
+fn m11d_seam_riding_mob_rider_keeps_the_m11c1_mob_controller() {
+    let mut world = world();
+    let spider = world.add_mob("minecraft:spider", AT);
+    let skeleton = world.add_mob("minecraft:skeleton", AT);
+    assert!(mount(&mut world, skeleton, spider));
+    // The mob rule is unchanged and no player controls it.
+    assert_eq!(controlling_passenger(&world, spider), Some(skeleton));
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), spider),
+        None
+    );
+    assert_eq!(
+        rider_input_of(&world, world.memory_players(), spider),
+        RideInput::default()
+    );
+}
+
+#[test]
+fn m11d_seam_riding_rider_input_reads_the_controller() {
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    world
+        .memory_players_mut()
+        .set_ride_input(PLAYER, input(true, true));
+    assert_eq!(
+        rider_input_of(&world, world.memory_players(), pig),
+        input(true, true)
+    );
+    // Sneak is part of the stored input.
+    let sneak = RideInput {
+        sneak: true,
+        ..RideInput::default()
+    };
+    world.memory_players_mut().set_ride_input(PLAYER, sneak);
+    assert!(rider_input_of(&world, world.memory_players(), pig).sneak);
+}
+
+#[test]
+fn m11d_seam_riding_neutral_kind_hooks_do_nothing() {
+    let (world, pig) = ridden_world("minecraft:pig");
+    let pig_record = mob(&world, pig);
+    let given = input(true, true);
+    // The default ridden input is the rider's own strafe and forward.
+    assert_eq!(
+        kinds::ridden_input(pig_record, given),
+        Vec3::new(-1.0, 0.0, 1.0)
+    );
+    assert_eq!(kinds::ridden_speed(pig_record), 0.0);
+    assert!(!kinds::can_use_saddle(pig_record));
+}
+
+#[test]
+fn m11d_seam_riding_ridden_drive_reads_the_kind_and_the_rider() {
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    world
+        .memory_players_mut()
+        .set_ride_input(PLAYER, input(true, false));
+    let drive = ridden_drive(&world, world.memory_players(), pig).unwrap();
+    assert_eq!(
+        drive,
+        RiddenDrive {
+            rider: PLAYER,
+            input: Vec3::new(0.0, 0.0, 1.0),
+            speed: 0.0,
+            jumping: true,
+        }
+    );
+    // Not ridden by a player: no drive.
+    let unridden = world.add_mob("minecraft:pig", AT);
+    assert!(ridden_drive(&world, world.memory_players(), unridden).is_none());
+}
+
+#[test]
+fn m11d_seam_riding_ridden_travel_follows_the_rider_input() {
+    // Forward at yaw 0 moves toward +Z; the no-input run stays put horizontally.
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    mob_mut(&mut world, pig).mob.body.speed = 0.25;
+    world
+        .memory_players_mut()
+        .set_ride_input(PLAYER, input(true, false));
+    let start = entity(&world, pig).base.pos;
+    world.step(5);
+    let moved = entity(&world, pig).base.pos;
+    assert!(
+        moved.z > start.z + 0.1,
+        "forward moved it: {start:?} -> {moved:?}"
+    );
+
+    let (mut still, quiet) = ridden_world("minecraft:pig");
+    mob_mut(&mut still, quiet).mob.body.speed = 0.25;
+    still
+        .memory_players_mut()
+        .set_ride_input(PLAYER, RideInput::default());
+    let start = entity(&still, quiet).base.pos;
+    still.step(5);
+    let moved = entity(&still, quiet).base.pos;
+    assert!(
+        (moved.z - start.z).abs() < 1.0e-3,
+        "no input, no horizontal move: {moved:?}"
+    );
+}
+
+#[test]
+fn m11d_seam_riding_a_port_without_input_storage_rides_nothing() {
+    /// The vehicle link only: the input methods stay at their defaults.
+    struct LinkOnly {
+        inner: crate::world::memory::MemoryPlayers,
+        vehicles: std::collections::BTreeMap<i32, i32>,
+    }
+
+    impl PlayerPort for LinkOnly {
+        fn living(&self, player: i32) -> Option<PlayerLiving> {
+            self.inner.living(player)
+        }
+
+        fn hurt(
+            &mut self,
+            world: &mut dyn BlockWorld,
+            player: i32,
+            hit: &PlayerHit,
+        ) -> HurtOutcome {
+            self.inner.hurt(world, player, hit)
+        }
+
+        fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
+            self.inner.apply(world, player, change);
+        }
+
+        fn vehicle(&self, player: i32) -> Option<i32> {
+            self.vehicles.get(&player).copied()
+        }
+
+        fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+            match vehicle {
+                Some(vehicle) => {
+                    self.vehicles.insert(player, vehicle);
+                }
+                None => {
+                    self.vehicles.remove(&player);
+                }
+            }
+        }
+    }
+
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    let pig = world.add_mob("minecraft:pig", AT);
+    let mut players = LinkOnly {
+        inner: world.memory_players().clone(),
+        vehicles: std::collections::BTreeMap::new(),
+    };
+    assert!(mount_player(&mut world, &mut players, PLAYER, pig));
+    on_player_input(&mut players, PLAYER, input(true, false));
+    assert_eq!(rider_input_of(&world, &players, pig), RideInput::default());
+}

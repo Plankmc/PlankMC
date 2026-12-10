@@ -48,6 +48,7 @@ pub mod physics;
 pub mod players;
 pub mod projectile;
 pub mod push_up;
+pub mod riding;
 pub mod static_entity;
 pub mod store;
 pub mod tnt;
