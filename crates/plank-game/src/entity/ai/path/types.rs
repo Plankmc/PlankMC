@@ -692,6 +692,9 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
             (Nav::Ground, EvalKind::Walk, false, true, true, 16.0, ANIMAL),
         "minecraft:axolotl" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
             &[(PathType::Water, 0.0), (PathType::FireInNeighbor, 16.0), (PathType::Fire, -1.0)]),
+        "minecraft:turtle" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
+            &[(PathType::Water, 0.0), (PathType::DoorIronClosed, -1.0),
+              (PathType::DoorWoodClosed, -1.0), (PathType::DoorOpen, -1.0)]),
         "minecraft:bat" | "minecraft:bogged" | "minecraft:ender_dragon" | "minecraft:ghast"
         | "minecraft:giant" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
         | "minecraft:phantom" | "minecraft:shulker" | "minecraft:skeleton"
