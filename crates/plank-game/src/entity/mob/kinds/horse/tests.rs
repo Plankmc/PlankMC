@@ -338,6 +338,16 @@ fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
     use crate::entity::riding::RideInput;
     let mut world = MemoryWorld::new();
     let id = world.add_mob("minecraft:horse", AT);
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(item("minecraft:saddle"), 1),
+        );
+    }
     let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
     else {
         panic!()
@@ -357,6 +367,23 @@ fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
         ridden_input(mob.as_ref(), input),
         Vec3::new(-0.5, 0.0, -0.25)
     );
+}
+
+#[test]
+fn m11d_ha_unsaddled_horse_is_not_steered() {
+    use crate::entity::riding::RideInput;
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
+    else {
+        panic!()
+    };
+    let input = RideInput {
+        forward: true,
+        ..RideInput::default()
+    };
+    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::ZERO);
+    assert_eq!(ridden_speed(mob), 0.0);
 }
 
 #[test]
@@ -684,6 +711,42 @@ fn m11d_ha_breeding_mixes_the_parents() {
     assert_eq!(
         child.living.attributes.base("minecraft:movement_speed"),
         speed
+    );
+}
+
+#[test]
+fn m11d_ha_horse_menu_shows_the_equipment() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(item("minecraft:saddle"), 1),
+        );
+        mob.mob.equipment.set(
+            EquipmentSlot::Body,
+            ItemStack::of(item("minecraft:iron_horse_armor"), 1),
+        );
+    }
+    let mut players = world.memory_players().clone();
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let menu = horse_menu(&cx, 7).unwrap();
+    assert_eq!(menu.container_id(), 7);
+    assert_eq!(
+        menu.local[crate::menu::horse::SLOT_SADDLE].stack(),
+        Some(&ItemStack::of(item("minecraft:saddle"), 1))
+    );
+    assert_eq!(
+        menu.local[crate::menu::horse::SLOT_BODY_ARMOR].stack(),
+        Some(&ItemStack::of(item("minecraft:iron_horse_armor"), 1))
     );
 }
 

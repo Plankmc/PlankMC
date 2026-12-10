@@ -526,8 +526,13 @@ pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
 }
 
 /// `getRiddenInput`: the rider's keys, halved sideways and quartered backwards; nothing while
-/// standing on the ground without a pending jump.
+/// standing on the ground without a pending jump, and nothing without a saddle (the
+/// controlling-passenger gate of the saddle is applied here, as `getControllingPassenger`
+/// does in vanilla).
 pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+    if !super::super::saddle::is_saddled(mob) {
+        return Vec3::ZERO;
+    }
     let standing = horse_of(mob).is_some_and(|h| {
         h.on_ground
             && h.is_standing()
@@ -545,8 +550,12 @@ pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 
     Vec3::new(sideways, 0.0, f64::from(forward))
 }
 
-/// `getRiddenSpeed`: the movement speed attribute.
+/// `getRiddenSpeed`: the movement speed attribute (0 without a saddle, so an unsaddled
+/// horse is not steered).
 pub fn ridden_speed(mob: &Mob) -> f32 {
+    if !super::super::saddle::is_saddled(mob) {
+        return 0.0;
+    }
     #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
     {
         mob.living.attributes.value("minecraft:movement_speed") as f32
@@ -934,13 +943,24 @@ fn eat_sound(mob: &Mob) -> &'static str {
     }
 }
 
-/// Whether `item` equips in the body slot.
+/// The horse screen's menu: the saddle and body armour of the mob in the menu's local slots
+/// (the app writes them back after each operation) over the chest columns of a chested horse
+/// (0 for the plain horse, whose inventory is empty). The caller lends the mob's inventory as
+/// the menu's external storage and sends the mount screen packet.
+pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
+    horse_of(cx.mob())?;
+    let mut menu = crate::menu::horse::new_menu(container_id, 0);
+    let equipment = &cx.mob().mob.equipment;
+    menu.local[crate::menu::horse::SLOT_SADDLE] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Saddle).clone());
+    menu.local[crate::menu::horse::SLOT_BODY_ARMOR] =
+        plank_items::ItemSlot::from_stack(equipment.get(EquipmentSlot::Body).clone());
+    Some(menu)
+}
+
+/// Whether `item` equips in the body slot of a horse-family mount.
 fn equippable_in_body(item: ItemId) -> bool {
-    matches!(
-        ItemStack::of(item, 1).get(plank_items::ComponentType::EQUIPPABLE),
-        Some(plank_items::ComponentValue::Equippable(equippable))
-            if equippable.slot == EquipmentSlot::Body
-    )
+    crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
 }
 
 #[cfg(test)]
