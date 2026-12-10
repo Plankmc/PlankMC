@@ -969,8 +969,8 @@ fn travel_mob(
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;
-    // FI: a fish's own `travelInWater`.
-    if super::kinds::fish::is_fish(&mob.species) {
+    // FI: a fish's own `travelInWater`; the tadpole inherits it (`AbstractFish`).
+    if super::kinds::fish::travels_like_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
     }
     // ZF: the drowned's own `travelInWater` under water while it wants to swim (the fish's
@@ -988,6 +988,10 @@ fn travel_mob(
             mob,
             entity.base.pos,
         ));
+    }
+    // M11d PX: a frog's own `travelInWater`.
+    if matches!(mob.species, super::species::Species::Frog(_)) {
+        input.frog_swim = true;
     }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {

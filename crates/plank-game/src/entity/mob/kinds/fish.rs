@@ -93,6 +93,13 @@ pub const fn is_fish(species: &Species) -> bool {
     )
 }
 
+/// Whether the species' `travelInWater` is the fish's (`AbstractFish`): the four fish and
+/// the tadpole, which extends `AbstractFish` and keeps its travel (its move control is the
+/// smooth swimming one instead of `FishMoveControl`).
+pub const fn travels_like_fish(species: &Species) -> bool {
+    matches!(species, Species::Tadpole(_)) || is_fish(species)
+}
+
 /// The species' scale of its type's box: the salmon's size, the pufferfish's puff (0.5, 0.7,
 /// else 1); 1 for anything else.
 pub fn dimension_scale(species: &Species) -> f32 {
