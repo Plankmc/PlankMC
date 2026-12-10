@@ -134,6 +134,15 @@ impl PlayerPort for GamePlayers<'_> {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
+            // M11d WF: the last attacker from the last damage source and its stamp.
+            last_hurt_by: living.last_damage.as_ref().and_then(|(source, stamp)| {
+                source
+                    .causing
+                    .or(source.direct)
+                    .map(|entity| (entity, i32::try_from(*stamp).unwrap_or(i32::MAX)))
+            }),
+            // The last mob the player attacked is not tracked by the application yet.
+            last_hurt: None,
         })
     }
 

@@ -108,6 +108,17 @@ impl Default for NavKind {
 }
 
 impl NavKind {
+    /// The Java simple name of the navigation class (the oracle's `N` line).
+    pub const fn java_name(&self) -> &'static str {
+        match self {
+            Self::Ground { .. } => "GroundPathNavigation",
+            Self::Water => "WaterBoundPathNavigation",
+            Self::Fly => "FlyingPathNavigation",
+            Self::Amphibious => "AmphibiousPathNavigation",
+            Self::WallClimber { .. } => "WallClimberNavigation",
+        }
+    }
+
     /// `canNavigateGround`: ground, wall climber and amphibious navigations.
     pub const fn can_navigate_ground(&self) -> bool {
         matches!(
@@ -435,6 +446,26 @@ impl PathNavigation {
     /// The mob's maluses as the navigation keeps them.
     pub fn maluses(&self) -> &Malus {
         &self.malus
+    }
+
+    /// The node evaluator's Java simple name (the oracle's `N` line).
+    pub fn evaluator_name(&self) -> &'static str {
+        match self.evaluator {
+            Evaluator::Walk(_) => "WalkNodeEvaluator",
+            Evaluator::Swim(_) => "SwimNodeEvaluator",
+            Evaluator::Fly(_) => "FlyNodeEvaluator",
+            Evaluator::Amphibious(_) => "AmphibiousNodeEvaluator",
+        }
+    }
+
+    /// `NodeEvaluator.canOpenDoors`.
+    pub fn can_open_doors(&self) -> bool {
+        self.evaluator.flags().can_open_doors
+    }
+
+    /// `NodeEvaluator.canPassDoors`.
+    pub fn can_pass_doors(&self) -> bool {
+        self.evaluator.flags().can_pass_doors
     }
 
     /// Sets the mob's malus for `t` (`setPathfindingMalus`).

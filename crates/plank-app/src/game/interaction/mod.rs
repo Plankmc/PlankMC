@@ -266,6 +266,10 @@ impl ServerState {
     ///   (`caught`).
     ///
     /// The changed stack reaches the player with the next menu broadcast.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one branch per hand-on-mob rule, in vanilla order"
+    )]
     pub(in crate::game) fn use_hand_on_mob(
         &mut self,
         connection: ConnectionId,
@@ -325,6 +329,18 @@ impl ServerState {
         {
             // M11d WF: one dye recolours the collar.
             self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && before.item().name() == "minecraft:wolf_armor"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: the wolf armour goes onto the body slot.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && name == "minecraft:shears"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: shears take the armour off and take one damage.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if let Some(filled) = filled {
             let infinite_materials = self
                 .players

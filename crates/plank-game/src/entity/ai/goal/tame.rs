@@ -5,14 +5,16 @@
 //! knows the species embedding the shared [`TameData`]; a later tamable kind adds its arm
 //! there.
 
-use super::{Flags, JUMP, LOOK, MOVE, adjusted_tick_delay};
+use super::{Flags, JUMP, LOOK, MOVE, TARGET, adjusted_tick_delay};
 use crate::entity::EntityRef;
-use crate::entity::ai::goal::target::dist_sqr;
+use crate::entity::ai::goal::target::{TargetBase, dist_sqr};
+use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts};
 use crate::entity::data::DataValue;
 use crate::entity::mob::species::Species;
 use crate::entity::mob::tame::TameData;
 use crate::entity::mob::{Mob, MobCtx};
+use crate::hooks::TargetReason;
 
 /// The tame state of `mob`, when its species embeds the shared [`TameData`].
 pub fn tame_data(mob: &Mob) -> Option<&TameData> {
@@ -384,4 +386,334 @@ fn set_interested(mob: &mut MobCtx<'_>, value: bool) {
 /// The synched slot of the accessor `name`.
 fn index_of(type_id: i32, name: &str) -> Option<u8> {
     crate::entity::data::index(type_id, name)
+}
+
+/// The owner's living snapshot from the player port, when the owner is a player.
+fn owner_living(
+    cx: &AiCx<'_, '_>,
+    owner: EntityRef,
+) -> Option<crate::entity::players::PlayerLiving> {
+    match owner {
+        EntityRef::Player(id) => cx.mob.players.living(id),
+        EntityRef::Stored(_) => None,
+    }
+}
+
+/// `OwnerHurtByTargetGoal`: the pet attacks whoever hurt its owner.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnerHurtByTargetGoal {
+    /// The shared target rules.
+    pub base: TargetBase,
+    /// `ownerLastHurtBy`.
+    pub owner_last_hurt_by: Option<EntityRef>,
+    /// `timestamp`: the owner hurt-by stamp acted on.
+    pub timestamp: i32,
+}
+
+impl OwnerHurtByTargetGoal {
+    /// `new OwnerHurtByTargetGoal(tamable)`.
+    pub fn new() -> Self {
+        Self {
+            base: TargetBase::new(false, false),
+            ..Self::default()
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "OwnerHurtByTargetGoal"
+    }
+
+    /// `canUse`: a tamed, not sitting pet whose player owner was hurt by something it may
+    /// attack and wants to. The owner's damage source tag (`#no_wolf_retaliation`) is not
+    /// carried by the port.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(data) = tame_data(cx.mob.mob()) else {
+            return false;
+        };
+        if !data.tame || data.sitting {
+            return false;
+        }
+        let Some(owner) = data.owner_entity(cx.mob) else {
+            return false;
+        };
+        let Some(living) = owner_living(cx, owner) else {
+            return false;
+        };
+        let Some((target, timestamp)) = living.last_hurt_by else {
+            return false;
+        };
+        if timestamp == self.timestamp {
+            return false;
+        }
+        let Some(facts) = cx.mob.living(target) else {
+            return false;
+        };
+        if !self
+            .base
+            .can_attack(cx, &facts, &TargetingConditions::default())
+        {
+            return false;
+        }
+        if !wants_to_attack(cx.mob, &facts, owner) {
+            return false;
+        }
+        self.owner_last_hurt_by = Some(target);
+        true
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.base.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the attacker becomes the target and its stamp is remembered.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.mob
+            .set_target(self.owner_last_hurt_by, TargetReason::Unknown);
+        if let Some(data) = tame_data(cx.mob.mob())
+            && let Some(owner) = data.owner_entity(cx.mob)
+            && let Some(living) = owner_living(cx, owner)
+        {
+            self.timestamp = living.last_hurt_by.map_or(0, |(_, stamp)| stamp);
+        }
+        self.base.start();
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.base.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `OwnerHurtTargetGoal`: the pet attacks whoever its owner attacked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OwnerHurtTargetGoal {
+    /// The shared target rules.
+    pub base: TargetBase,
+    /// `ownerLastHurt`.
+    pub owner_last_hurt: Option<EntityRef>,
+    /// `timestamp`: the owner hurt stamp acted on.
+    pub timestamp: i32,
+}
+
+impl OwnerHurtTargetGoal {
+    /// `new OwnerHurtTargetGoal(tamable)`.
+    pub fn new() -> Self {
+        Self {
+            base: TargetBase::new(false, false),
+            ..Self::default()
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "OwnerHurtTargetGoal"
+    }
+
+    /// `canUse`: a tamed, not sitting pet whose player owner last hurt something it may
+    /// attack and wants to.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(data) = tame_data(cx.mob.mob()) else {
+            return false;
+        };
+        if !data.tame || data.sitting {
+            return false;
+        }
+        let Some(owner) = data.owner_entity(cx.mob) else {
+            return false;
+        };
+        let Some(living) = owner_living(cx, owner) else {
+            return false;
+        };
+        let Some((target, timestamp)) = living.last_hurt else {
+            return false;
+        };
+        if timestamp == self.timestamp {
+            return false;
+        }
+        let Some(facts) = cx.mob.living(target) else {
+            return false;
+        };
+        if !self
+            .base
+            .can_attack(cx, &facts, &TargetingConditions::default())
+        {
+            return false;
+        }
+        if !wants_to_attack(cx.mob, &facts, owner) {
+            return false;
+        }
+        self.owner_last_hurt = Some(target);
+        true
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.base.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`: the victim becomes the target and its stamp is remembered.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        cx.mob
+            .set_target(self.owner_last_hurt, TargetReason::OwnerAttackedTarget);
+        if let Some(data) = tame_data(cx.mob.mob())
+            && let Some(owner) = data.owner_entity(cx.mob)
+            && let Some(living) = owner_living(cx, owner)
+        {
+            self.timestamp = living.last_hurt.map_or(0, |(_, stamp)| stamp);
+        }
+        self.base.start();
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.base.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
+}
+
+/// `TamableAnimal.wantsToAttack(target, owner)` of the wolf (the only pet with goals): never a
+/// creeper, ghast or armor stand; another wolf only when untamed or owned by someone else; a
+/// player only when the owner is a player and may harm it (teams are not modelled, so always);
+/// never a tamed horse or a tamed tamable animal.
+fn wants_to_attack(cx: &MobCtx<'_>, target: &LivingFacts, owner: EntityRef) -> bool {
+    let name = crate::entity::types::type_name(target.type_id);
+    if matches!(
+        name,
+        Some("minecraft:creeper" | "minecraft:ghast" | "minecraft:armor_stand")
+    ) {
+        return false;
+    }
+    if target.is_player {
+        // `Player.canHarmPlayer`: the same player is never attacked; teams are not modelled.
+        return owner != target.entity;
+    }
+    let EntityRef::Stored(id) = target.entity else {
+        return true;
+    };
+    let Some(entity) = cx.world.context_ref().entities.get(id) else {
+        return true;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return true;
+    };
+    match &mob.species {
+        // Another wolf: only an untamed one or one of another owner.
+        Species::Wolf(wolf) => {
+            !wolf.tame.tame || wolf.tame.owner != crate::entity::mob::anger::uuid_of(cx, owner)
+        }
+        // A tamed tamable animal is never attacked (the tamed horse is a later package).
+        species => tame_of(species).is_none_or(|data| !data.tame),
+    }
+}
+
+/// The tame state a species embeds, if any (the wolf for now).
+fn tame_of(species: &Species) -> Option<&TameData> {
+    match species {
+        Species::Wolf(wolf) => Some(&wolf.tame),
+        _ => None,
+    }
+}
+
+/// `NonTameRandomTargetGoal`: a random target only while the pet is not tamed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NonTameRandomTargetGoal {
+    /// The wrapped nearest-attackable target goal.
+    pub inner: super::target::NearestAttackableTargetGoal,
+}
+
+impl NonTameRandomTargetGoal {
+    /// `new NonTameRandomTargetGoal(mob, type, mustSee, subselector)`.
+    pub fn new(
+        class: super::target::EntityClass,
+        must_see: bool,
+        selector: super::target::TargetSelector,
+    ) -> Self {
+        Self {
+            inner: super::target::NearestAttackableTargetGoal::new(
+                class, 10, must_see, false, selector,
+            ),
+        }
+    }
+
+    /// The goal's flags.
+    pub fn flags(&self) -> Flags {
+        TARGET
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "NonTameRandomTargetGoal"
+    }
+
+    /// `canUse`: an untamed pet, then the wrapped search (which draws its interval roll).
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        tame_data(cx.mob.mob()).is_some_and(|data| !data.tame) && self.inner.can_use(cx)
+    }
+
+    /// `canContinueToUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.inner.can_continue(cx)
+    }
+
+    /// `isInterruptable`.
+    pub fn is_interruptable(&self) -> bool {
+        true
+    }
+
+    /// `start`.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.start(cx);
+    }
+
+    /// `stop`.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.stop(cx);
+    }
+
+    /// `tick`.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.inner.tick(cx);
+    }
+
+    /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        false
+    }
 }

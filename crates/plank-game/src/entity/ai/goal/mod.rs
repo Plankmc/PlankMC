@@ -134,6 +134,12 @@ pub enum GoalKind {
     SitWhenOrderedTo(tame::SitWhenOrderedToGoal),
     /// M11d WF: `BegGoal`.
     Beg(tame::BegGoal),
+    /// M11d WF: `OwnerHurtByTargetGoal`.
+    OwnerHurtBy(tame::OwnerHurtByTargetGoal),
+    /// M11d WF: `OwnerHurtTargetGoal`.
+    OwnerHurt(tame::OwnerHurtTargetGoal),
+    /// M11d WF: `NonTameRandomTargetGoal`.
+    NonTameRandomTarget(tame::NonTameRandomTargetGoal),
     /// M11d WF: `ResetUniversalAngerTargetGoal`.
     ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal),
     /// A scripted goal for the selector's tests.
@@ -193,6 +199,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.flags(),
             Self::SitWhenOrderedTo(goal) => goal.flags(),
             Self::Beg(goal) => goal.flags(),
+            Self::OwnerHurtBy(goal) => goal.flags(),
+            Self::OwnerHurt(goal) => goal.flags(),
+            Self::NonTameRandomTarget(goal) => goal.flags(),
             Self::ResetUniversalAnger(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
@@ -250,6 +259,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.java_name(),
             Self::SitWhenOrderedTo(goal) => goal.java_name(),
             Self::Beg(goal) => goal.java_name(),
+            Self::OwnerHurtBy(goal) => goal.java_name(),
+            Self::OwnerHurt(goal) => goal.java_name(),
+            Self::NonTameRandomTarget(goal) => goal.java_name(),
             Self::ResetUniversalAnger(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
@@ -307,6 +319,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.can_use(cx),
             Self::SitWhenOrderedTo(goal) => goal.can_use(cx),
             Self::Beg(goal) => goal.can_use(cx),
+            Self::OwnerHurtBy(goal) => goal.can_use(cx),
+            Self::OwnerHurt(goal) => goal.can_use(cx),
+            Self::NonTameRandomTarget(goal) => goal.can_use(cx),
             Self::ResetUniversalAnger(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
@@ -364,6 +379,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.can_continue(cx),
             Self::SitWhenOrderedTo(goal) => goal.can_continue(cx),
             Self::Beg(goal) => goal.can_continue(cx),
+            Self::OwnerHurtBy(goal) => goal.can_continue(cx),
+            Self::OwnerHurt(goal) => goal.can_continue(cx),
+            Self::NonTameRandomTarget(goal) => goal.can_continue(cx),
             Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
@@ -421,6 +439,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.is_interruptable(),
             Self::SitWhenOrderedTo(goal) => goal.is_interruptable(),
             Self::Beg(goal) => goal.is_interruptable(),
+            Self::OwnerHurtBy(goal) => goal.is_interruptable(),
+            Self::OwnerHurt(goal) => goal.is_interruptable(),
+            Self::NonTameRandomTarget(goal) => goal.is_interruptable(),
             Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
@@ -478,6 +499,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.start(cx),
             Self::SitWhenOrderedTo(goal) => goal.start(cx),
             Self::Beg(goal) => goal.start(cx),
+            Self::OwnerHurtBy(goal) => goal.start(cx),
+            Self::OwnerHurt(goal) => goal.start(cx),
+            Self::NonTameRandomTarget(goal) => goal.start(cx),
             Self::ResetUniversalAnger(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
@@ -535,6 +559,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.stop(cx),
             Self::SitWhenOrderedTo(goal) => goal.stop(cx),
             Self::Beg(goal) => goal.stop(cx),
+            Self::OwnerHurtBy(goal) => goal.stop(cx),
+            Self::OwnerHurt(goal) => goal.stop(cx),
+            Self::NonTameRandomTarget(goal) => goal.stop(cx),
             Self::ResetUniversalAnger(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
@@ -592,6 +619,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.tick(cx),
             Self::SitWhenOrderedTo(goal) => goal.tick(cx),
             Self::Beg(goal) => goal.tick(cx),
+            Self::OwnerHurtBy(goal) => goal.tick(cx),
+            Self::OwnerHurt(goal) => goal.tick(cx),
+            Self::NonTameRandomTarget(goal) => goal.tick(cx),
             Self::ResetUniversalAnger(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
@@ -649,6 +679,9 @@ impl GoalKind {
             Self::FollowOwner(goal) => goal.requires_update_every_tick(),
             Self::SitWhenOrderedTo(goal) => goal.requires_update_every_tick(),
             Self::Beg(goal) => goal.requires_update_every_tick(),
+            Self::OwnerHurtBy(goal) => goal.requires_update_every_tick(),
+            Self::OwnerHurt(goal) => goal.requires_update_every_tick(),
+            Self::NonTameRandomTarget(goal) => goal.requires_update_every_tick(),
             Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
