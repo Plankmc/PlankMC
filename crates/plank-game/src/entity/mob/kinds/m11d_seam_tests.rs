@@ -1,0 +1,242 @@
+//! M11d SK-M tranche A: the seam commit's focused tests (`m11d_seam_mob`).
+//!
+//! Tranche A registers the horse family and the llamas as neutral species. These tests
+//! pin the registration, the opaque codec and the neutral hook outcomes; the horse
+//! behaviour itself is HA/LL's. A kind whose package has landed (`has_runtime_codec`) is
+//! skipped by the neutral assertions and covered by its own package tests, as in M11c1.
+
+use plank_nbt::Compound;
+use plank_types::Vec3;
+
+use super::super::species::Species;
+use super::super::{Mob, MobCtx};
+use crate::entity::ai::MobAi;
+use crate::entity::lightning::ThunderOutcome;
+use crate::entity::mob::kinds;
+use crate::entity::players::NoPlayers;
+use crate::entity::{EntityKind, EntityRef};
+use crate::living::damage::DamageSource;
+use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
+
+/// The horse family and the llamas of tranche A.
+const HORSE_FAMILY: [&str; 7] = [
+    "horse",
+    "donkey",
+    "mule",
+    "skeleton_horse",
+    "zombie_horse",
+    "llama",
+    "trader_llama",
+];
+
+fn type_of(name: &str) -> i32 {
+    crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap()
+}
+
+fn mob_of(world: &MemoryWorld, id: i32) -> &Mob {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// A kind whose package has not landed: the seam's neutral assertions still own it. The
+/// package flips `has_runtime_codec` in its kind file when it takes over.
+fn still_neutral(species: &Species) -> bool {
+    !species.has_runtime_codec()
+}
+
+#[test]
+fn m11d_seam_mob_horse_family_is_registered() {
+    for name in HORSE_FAMILY {
+        let species = Species::for_type(type_of(name));
+        let mapped = match name {
+            "horse" => matches!(species, Species::Horse(_)),
+            "donkey" => matches!(species, Species::Donkey(_)),
+            "mule" => matches!(species, Species::Mule(_)),
+            "skeleton_horse" => matches!(species, Species::SkeletonHorse(_)),
+            "zombie_horse" => matches!(species, Species::ZombieHorse(_)),
+            "llama" => matches!(species, Species::Llama(_)),
+            "trader_llama" => matches!(species, Species::TraderLlama(_)),
+            _ => false,
+        };
+        assert!(mapped, "{name} maps to its own species");
+        assert_ne!(species, Species::Generic, "{name} has its own species");
+    }
+}
+
+#[test]
+fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
+    use super::{D1, Which};
+    let expected = [
+        ("horse", D1::Horse),
+        ("donkey", D1::Donkey),
+        ("mule", D1::Mule),
+        ("skeleton_horse", D1::SkeletonHorse),
+        ("zombie_horse", D1::ZombieHorse),
+        ("llama", D1::Llama),
+        ("trader_llama", D1::TraderLlama),
+    ];
+    for (name, kind) in expected {
+        let species = Species::for_type(type_of(name));
+        assert!(Which::of(&species) == Which::D1(kind), "{name}");
+    }
+}
+
+#[test]
+fn m11d_seam_mob_horse_family_is_opaque() {
+    let mut nbt = Compound::new();
+    nbt.insert("Variant", 3);
+    nbt.insert("ChestedHorse", true);
+    for name in HORSE_FAMILY {
+        let mut species = Species::for_type(type_of(name));
+        if !still_neutral(&species) {
+            continue;
+        }
+        assert!(
+            !species.has_runtime_codec(),
+            "{name} is opaque until its package"
+        );
+        let fresh = species.clone();
+        species.load(&nbt);
+        assert_eq!(species, fresh, "{name} reads no species key yet");
+        let mut out = Compound::new();
+        species.save(&mut out);
+        assert!(out.is_empty(), "{name} saves no species key yet");
+        assert!(kinds::species_keys(&species).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn m11d_seam_mob_horse_family_reaches_the_species_sync_data_route() {
+    for name in HORSE_FAMILY {
+        let species = Species::for_type(type_of(name));
+        assert!(kinds::is_d1(&species), "{name} is a D1 kind");
+        assert!(
+            kinds::has_species_sync_data(&species),
+            "{name} reaches spawn's species sync_data"
+        );
+    }
+    // The M11c1 family keeps its route.
+    assert!(kinds::has_species_sync_data(&Species::for_type(type_of(
+        "drowned"
+    ))));
+}
+
+#[test]
+fn m11d_seam_mob_neutral_hooks_do_nothing() {
+    for name in HORSE_FAMILY {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
+        let mob = mob_of(&world, id);
+        if !still_neutral(&mob.species) {
+            continue;
+        }
+        assert!(
+            (kinds::max_head_yaw(mob) - 75.0).abs() < f32::EPSILON,
+            "{name}"
+        );
+        assert!(!kinds::overrides_travel(mob), "{name}");
+        assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
+        assert_eq!(
+            kinds::remove_when_far_away(&mob.species, false),
+            None,
+            "{name}"
+        );
+        assert_eq!(
+            kinds::sounds(mob, type_of(name)),
+            super::super::sounds::MobSoundSet::default(),
+            "{name}"
+        );
+        let mut ai = MobAi::default();
+        kinds::register_goals(&mob.species, &mut ai, type_of(name));
+        assert!(ai.brain.is_none(), "{name} registers no brain yet");
+        // The constructor's species draws leave E untouched.
+        let mut seeded = JavaRandom::new(1234);
+        let mut untouched = seeded.clone();
+        kinds::constructor_draws(&mob.species, &mut ai, &mut seeded);
+        assert_eq!(
+            seeded.next_int(1000),
+            untouched.next_int(1000),
+            "{name} draws nothing"
+        );
+    }
+}
+
+#[test]
+fn m11d_seam_mob_neutral_damage_hooks() {
+    for name in HORSE_FAMILY {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
+        if !still_neutral(&mob_of(&world, id).species) {
+            continue;
+        }
+        let other = world.add_mob("minecraft:zombie", Vec3::new(3.5, 64.0, 0.5));
+        let source = DamageSource {
+            direct: Some(EntityRef::Stored(id)),
+            causing: Some(EntityRef::Stored(id)),
+            ..DamageSource::of("minecraft:mob_attack")
+        };
+        assert!(
+            kinds::killed_entity(&mut world, id, other, &source),
+            "{name}"
+        );
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            kinds::thunder_hit(&mut cx, 0),
+            ThunderOutcome::Base,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn m11d_seam_mob_existing_species_are_untouched() {
+    assert!(matches!(Species::for_type(type_of("cow")), Species::Cow(_)));
+    assert!(Species::for_type(type_of("cow")).has_runtime_codec());
+    assert!(matches!(Species::for_type(type_of("pig")), Species::Pig(_)));
+    assert!(matches!(
+        Species::for_type(type_of("chicken")),
+        Species::Chicken(_)
+    ));
+    assert!(matches!(
+        Species::for_type(type_of("camel_husk")),
+        Species::CamelHusk(_)
+    ));
+    assert!(matches!(
+        Species::for_type(type_of("zombie_nautilus")),
+        Species::ZombieNautilus(_)
+    ));
+}
+
+/// The hook names dispatched through `marker` (`c1!` or `d1!`) in the `kinds` module.
+fn dispatched_hooks(source: &str, marker: &str) -> Vec<String> {
+    let mut hooks: Vec<String> = source
+        .lines()
+        .filter_map(|line| {
+            let at = line.find(marker)?;
+            let rest = line[at + marker.len()..].strip_prefix("(kind, ")?;
+            let end = rest.find('(')?;
+            Some(rest[..end].to_owned())
+        })
+        .collect();
+    hooks.sort();
+    hooks.dedup();
+    hooks
+}
+
+#[test]
+fn m11d_seam_mob_d1_dispatches_every_c1_hook() {
+    let source = include_str!("mod.rs");
+    let c1 = dispatched_hooks(source, "c1!");
+    let d1 = dispatched_hooks(source, "d1!");
+    assert_eq!(c1, d1, "the C1 and D1 families dispatch the same hooks");
+    assert!(c1.len() >= 30, "the parser found the call sites: {c1:?}");
+}
