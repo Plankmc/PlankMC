@@ -348,7 +348,7 @@ fn fox_of_mut<'a>(cx: &'a mut MobCtx<'_>) -> Option<&'a mut FoxData> {
 }
 
 /// Changes the fox fields of the mob in `cx` and writes its synched values.
-fn update(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut FoxData)) {
+pub(super) fn update(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut FoxData)) {
     let type_id = cx.type_id();
     let data = match fox_of_mut(cx) {
         Some(data) => {
@@ -832,6 +832,8 @@ impl super::d1::Hooks for Hooks {
         move_control_skips(cx)
     }
 }
+
+pub mod goals;
 
 #[cfg(test)]
 #[path = "fox/tests.rs"]
