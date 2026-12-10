@@ -171,6 +171,10 @@ pub fn check_mob_rule(
         Species::Giant(_) => {
             crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
+        // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
+        Species::Rabbit(_) => {
+            super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
         // M11d/M11e SK: an opaque kind of a reserved family has no goals or codec yet, so a
         // standard spawner must not create it (a custom spawner bypasses this rule in its
         // caller).

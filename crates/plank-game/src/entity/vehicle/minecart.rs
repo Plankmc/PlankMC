@@ -2,9 +2,9 @@
 //! rails, off-rail drag, the powered/activator rail effects, pushing and the rider weight.
 //!
 //! The default of 26.3 is the old behaviour (the experimental improved movement is a
-//! documented difference, D2). Per tick: gravity ([`apply_gravity`]), the rail cell under the
-//! cart (`getCurrentBlockPosOrRailBelow`), then the on-rail movement ([`move_along_track`]) or
-//! the off-rail one ([`come_off_track`]); on an activator rail the cart is activated; then the
+//! documented difference, D2). Per tick: gravity (`apply_gravity`), the rail cell under the
+//! cart (`getCurrentBlockPosOrRailBelow`), then the on-rail movement (`move_along_track`) or
+//! the off-rail one (`come_off_track`); on an activator rail the cart is activated; then the
 //! block contact pass at the cart's position, the yaw and flip update and the push/pickup of
 //! nearby entities.
 //!
@@ -124,6 +124,10 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     // `MinecartHopper.tick` after `super.tick`: pull one item while enabled.
     if matches!(kind_of(world, id), Some(MinecartKind::Hopper)) {
         super::hopper_minecart::tick(world, id);
+    }
+    // `MinecartSpawner.tick` after `super.tick`: the cart's spawner ticks.
+    if matches!(kind_of(world, id), Some(MinecartKind::Spawner)) {
+        super::spawner_minecart::tick(world, id);
     }
 }
 
@@ -363,8 +367,14 @@ fn come_off_track(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// `AbstractMinecart.applyNaturalSlowdown`: the rider/empty factor on x and z, y zeroed, and
-/// the water factor on top.
+/// the water factor on top. A container cart overrides it ([`super::minecart_container`]).
 fn apply_natural_slowdown(world: &mut dyn BlockWorld, id: i32, movement: Vec3) -> Vec3 {
+    if matches!(
+        kind_of(world, id),
+        Some(MinecartKind::Chest | MinecartKind::Hopper)
+    ) {
+        return super::minecart_container::apply_natural_slowdown(world, id, movement);
+    }
     // The furnace cart's override runs before the shared rule.
     let movement = if is_furnace(world, id) {
         super::furnace_minecart::apply_natural_slowdown(world, id, movement)
@@ -392,6 +402,9 @@ fn activate_minecart(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, powered
         Some(MinecartKind::Rideable) => activate_rideable(world, id, powered),
         Some(MinecartKind::Tnt) => super::tnt_minecart::activate(world, id, powered),
         Some(MinecartKind::Hopper) => super::hopper_minecart::activate(world, id, powered),
+        Some(MinecartKind::CommandBlock) => {
+            super::command_minecart::activate(world, id, powered);
+        }
         _ => {}
     }
     let _ = pos;

@@ -1,6 +1,6 @@
-//! The `ride.digest` replay (M11d RD, after MC's minecart replay): the pig boost, the
-//! strider boost and the camel dash cases of the ride-input oracle, replayed in a
-//! [`MemoryWorld`] and compared field by field with the committed case text.
+//! The `ride.digest` replay (M11d RD, after MC's minecart replay): the horse jump, the pig
+//! boost, the strider boost and the camel dash cases of the ride-input oracle, replayed in
+//! a [`MemoryWorld`] and compared field by field with the committed case text.
 //!
 //! The oracle (`RideGolden`) mounts a real, unconnected `ServerPlayer` on a saddled mob of a
 //! flat stone fixture, scripts the player's `zza`/`xxa`/sprint windows and calls
@@ -100,7 +100,7 @@ struct Case {
     ticks: Vec<(i32, Vec<(String, String)>)>,
 }
 
-/// Parses the committed case text into the three cases.
+/// Parses the committed case text into the cases.
 fn cases() -> Vec<Case> {
     let mut heads: BTreeMap<String, Fields> = BTreeMap::new();
     let mut ticks: BTreeMap<String, TickLines> = BTreeMap::new();
@@ -126,6 +126,34 @@ fn cases() -> Vec<Case> {
     }
     let mut out = Vec::new();
     for (label, mob, start, yaw, item, windows, jump, boost) in [
+        (
+            "horse_jump",
+            "horse",
+            (6, 0, 8),
+            -90.0_f32,
+            None,
+            vec![Window {
+                start: 0,
+                end: 40,
+                bits: 4,
+            }],
+            Some((2, 90)),
+            None,
+        ),
+        (
+            "horse_jump_half",
+            "horse",
+            (6, 0, 8),
+            -90.0_f32,
+            None,
+            vec![Window {
+                start: 0,
+                end: 40,
+                bits: 4,
+            }],
+            Some((2, 45)),
+            None,
+        ),
         (
             "pig_boost",
             "pig",
@@ -489,8 +517,15 @@ fn dump(world: &MemoryWorld, id: i32, tick: i32) -> Vec<(String, String)> {
         ("jmp".to_owned(), u8::from(mob.mob.body.jumping).to_string()),
         (
             "jp".to_owned(),
-            crate::entity::mob::kinds::camel::state(mob)
-                .map_or_else(|| "-".to_owned(), |camel| hx32(camel.jump_pending)),
+            crate::entity::mob::kinds::camel::state(mob).map_or_else(
+                || {
+                    crate::entity::mob::kinds::abstract_horse::with_horse(mob, |horse| {
+                        hx32(horse.player_jump_pending_scale)
+                    })
+                    .unwrap_or_else(|| "-".to_owned())
+                },
+                |camel| hx32(camel.jump_pending),
+            ),
         ),
         (
             "jc".to_owned(),

@@ -294,3 +294,122 @@ fn ticks_write_the_mob() {
         assert_ne!(cx.mob.base().pitch, 30.0);
     });
 }
+
+/// The smooth swimming control of the frog, tadpole, dolphin and nautilus kinds.
+fn smooth_control() -> SmoothSwimming {
+    SmoothSwimming::new(85.0, 10.0, 0.02, 0.1, true)
+}
+
+fn smooth_input(pos: Vec3, in_water: bool) -> SmoothInput {
+    SmoothInput {
+        pos,
+        yaw: 0.0,
+        pitch: 0.0,
+        movement_speed: 0.25,
+        in_water,
+    }
+}
+
+#[test]
+fn smooth_swimming_buoyancy_needs_water_and_gravity() {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut moves = MoveControl::default();
+    assert_eq!(
+        smooth_control()
+            .step(&mut moves, &smooth_input(pos, false), false)
+            .lift,
+        0.0
+    );
+    assert_eq!(
+        smooth_control()
+            .step(&mut moves, &smooth_input(pos, true), false)
+            .lift,
+        0.005
+    );
+    // The axolotl's control has no buoyancy.
+    let axolotl = SmoothSwimming::new(85.0, 10.0, 0.1, 0.5, false);
+    assert_eq!(
+        axolotl
+            .step(&mut moves, &smooth_input(pos, true), false)
+            .lift,
+        0.0
+    );
+}
+
+#[test]
+fn smooth_swimming_idle_zeroes_every_input() {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut moves = MoveControl::default();
+    let out = smooth_control().step(&mut moves, &smooth_input(pos, true), false);
+    assert_eq!(out.yaw, None);
+    assert_eq!(out.pitch, None);
+    assert_eq!(out.speed, Some(0.0));
+    assert_eq!(out.zza, Some(0.0));
+    assert_eq!(out.yya, Some(0.0));
+    assert_eq!(out.xxa, Some(0.0));
+    // A finished navigation idles even with a wanted position, and the operation stays.
+    moves.set_wanted_position(10.5, 64.0, 0.5, 1.0);
+    let out = smooth_control().step(&mut moves, &smooth_input(pos, true), true);
+    assert_eq!(out.speed, Some(0.0));
+    assert_eq!(moves.operation, MoveOperation::MoveTo);
+}
+
+#[test]
+fn smooth_swimming_in_water_turns_pitches_and_sets_the_swim_inputs() {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut moves = MoveControl::default();
+    moves.set_wanted_position(10.5, 65.0, 0.5, 1.0);
+    let out = smooth_control().step(&mut moves, &smooth_input(pos, true), false);
+    // Facing +x is yaw -90: the turn is capped at 10 the long way round (350).
+    assert_eq!(out.yaw, Some(350.0));
+    // The target is one above ten ahead: the pitch turns toward -5.71 by at most 5.
+    assert_eq!(out.pitch, Some(-5.0));
+    let speed = 0.25_f32;
+    assert!((out.speed.unwrap() - speed * 0.02).abs() < 1.0e-9);
+    let radians = -5.0 * (std::f32::consts::PI / 180.0);
+    assert_eq!(out.zza, Some(crate::util::mth::cos(radians) * speed));
+    assert_eq!(out.yya, Some(-crate::util::mth::sin(radians) * speed));
+    // Not consumed: the next tick keeps driving.
+    assert_eq!(moves.operation, MoveOperation::MoveTo);
+}
+
+#[test]
+fn smooth_swimming_out_of_water_slows_by_the_turn_left() {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut moves = MoveControl::default();
+    moves.set_wanted_position(10.5, 64.0, 0.5, 1.0);
+    let mut facing = smooth_input(pos, false);
+    facing.yaw = 270.0;
+    let out = smooth_control().step(&mut moves, &facing, false);
+    assert_eq!(out.yaw, Some(270.0));
+    assert_eq!(out.speed, Some(0.025));
+    assert_eq!(out.zza, Some(0.025));
+    assert_eq!(out.yya, None);
+    // 20 degrees left to turn: the factor is 1 - (20 - 10) / 50 = 0.8.
+    let mut moves = MoveControl::default();
+    moves.set_wanted_position(10.5, 64.0, 0.5, 1.0);
+    let mut turning = smooth_input(pos, false);
+    turning.yaw = 290.0;
+    let out = smooth_control().step(&mut moves, &turning, false);
+    assert_eq!(out.yaw, Some(280.0));
+    assert!((out.speed.unwrap() - 0.02).abs() < 1.0e-8);
+}
+
+#[test]
+fn smooth_swimming_tick_writes_the_mob() {
+    let mut h = Harness::new("minecraft:tadpole", Vec3::new(0.5, 64.0, 0.5));
+    h.run(|cx| {
+        cx.mob.base_mut().physics.in_water = true;
+        cx.mob.base_mut().yaw = 0.0;
+        cx.mob.base_mut().motion = Vec3::new(0.0, -0.0005, 0.0);
+        cx.moves.set_wanted_position(10.5, 65.0, 0.5, 1.0);
+        smooth_control().tick(cx.moves, cx.mob, false);
+        assert!((cx.mob.base().motion.y - 0.0045).abs() < 1.0e-12);
+        assert_eq!(cx.mob.base().yaw, 350.0);
+        assert_eq!(cx.mob.base().pitch, -5.0);
+        assert_eq!(cx.mob.mob().mob.body.head_yaw, 350.0);
+        assert_eq!(cx.mob.mob().mob.body.body_yaw, 350.0);
+        assert!(cx.mob.mob().mob.body.yya > 0.0);
+        assert_eq!(cx.moves.operation, MoveOperation::MoveTo);
+    });
+}
