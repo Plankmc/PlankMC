@@ -150,6 +150,8 @@ pub enum GoalKind {
     Turtle(crate::entity::mob::kinds::turtle::goals::TurtleGoal),
     /// M11d RB: the rabbit's own goals.
     Rabbit(crate::entity::mob::kinds::rabbit::goals::RabbitGoal),
+    /// M11d BE: the bee's own goals.
+    Bee(crate::entity::mob::kinds::bee::goals::BeeGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -215,6 +217,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.flags(),
             Self::Turtle(goal) => goal.flags(),
             Self::Rabbit(goal) => goal.flags(),
+            Self::Bee(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -279,6 +282,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.java_name(),
             Self::Turtle(goal) => goal.java_name(),
             Self::Rabbit(goal) => goal.java_name(),
+            Self::Bee(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -343,6 +347,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.can_use(cx),
             Self::Turtle(goal) => goal.can_use(cx),
             Self::Rabbit(goal) => goal.can_use(cx),
+            Self::Bee(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -407,6 +412,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
             Self::Turtle(goal) => goal.can_continue(cx),
             Self::Rabbit(goal) => goal.can_continue(cx),
+            Self::Bee(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -471,6 +477,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
             Self::Turtle(goal) => goal.is_interruptable(),
             Self::Rabbit(goal) => goal.is_interruptable(),
+            Self::Bee(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -535,6 +542,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.start(cx),
             Self::Turtle(goal) => goal.start(cx),
             Self::Rabbit(goal) => goal.start(cx),
+            Self::Bee(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -599,6 +607,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.stop(cx),
             Self::Turtle(goal) => goal.stop(cx),
             Self::Rabbit(goal) => goal.stop(cx),
+            Self::Bee(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -663,6 +672,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.tick(cx),
             Self::Turtle(goal) => goal.tick(cx),
             Self::Rabbit(goal) => goal.tick(cx),
+            Self::Bee(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -727,6 +737,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
             Self::Turtle(goal) => goal.requires_update_every_tick(),
             Self::Rabbit(goal) => goal.requires_update_every_tick(),
+            Self::Bee(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }
