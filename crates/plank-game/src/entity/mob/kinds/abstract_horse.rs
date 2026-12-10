@@ -1,24 +1,381 @@
-//! The `AbstractHorse` base (M11d SK-M seam, tranche A): the data every horse-family kind
-//! embeds.
+//! The `AbstractHorse` base (M11d HA): the data every horse-family kind embeds, its saved
+//! keys and the shared stat and temper rules.
 //!
-//! HA implements the horse behaviour in [`super::horse`]; HC and LL embed [`HorseData`].
-//! At the seam it is empty: its fields, load and save are filled in when the owning package
-//! lands.
+//! **Saved keys** ([`HorseData`]): `EatingHaystack`, `Bred`, `Temper`, `Tame` and `Owner`
+//! (through [`TameData`] with [`TameKeys::ABSTRACT_HORSE`], which keeps a legacy owner tag
+//! verbatim), and `Variant` for the plain horse only (the packed colour and markings; the
+//! other family kinds carry `None` and their own variant keys in their wrapper data).
+//!
+//! **Attributes** ([`randomize_attributes`]): the horse draws its maximum health, movement
+//! speed and jump strength from the level random in vanilla's order, then creates the
+//! attribute instances in the order Paper saves them (`follow_range`, `movement_speed`,
+//! `jump_strength`, `max_health`), so the saved `attributes` list matches the oracle.
+//!
+//! **Offspring** ([`create_offspring_attribute`]): each parent's base clamped to the
+//! attribute range, the average plus the parent spread and a 0.15 margin times a
+//! three-draw quality, mirrored back inside the range when it overshoots.
+//!
+//! HA implements the horse behaviour in [`super::horse`]; HC and LL embed [`HorseData`] in
+//! their own species data.
+
+use plank_items::ItemId;
 use plank_nbt::Compound;
 
-/// `AbstractHorse`'s own fields (the tamed flags, temper, eating state, owner, jump bar and
-/// inventory). The SK-M seam keeps it empty; HA owns it from now on.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct HorseData {}
+use super::super::Mob;
+use super::super::inventory::MobInventory;
+use super::super::species::Species;
+use super::super::tame::{TameData, TameKeys};
+use crate::attribute::map::AttributeMap;
+use crate::loot::random::RandomSource;
+
+/// `AbstractHorse.MAX_TEMPER`.
+pub const MAX_TEMPER: i32 = 100;
+
+/// `HORSE_FOOD`'s eat values: `(item name, heal, age-up seconds, temper)` in the source's
+/// check order (wheat, sugar, hay block, apple, red mushroom, carrot, golden carrot, golden
+/// apple and enchanted golden apple).
+const FOOD: [(&str, f32, i32, i32); 9] = [
+    ("minecraft:wheat", 2.0, 20, 3),
+    ("minecraft:sugar", 1.0, 30, 3),
+    ("minecraft:hay_block", 20.0, 180, 0),
+    ("minecraft:apple", 3.0, 60, 3),
+    ("minecraft:red_mushroom", 3.0, 0, 3),
+    ("minecraft:carrot", 3.0, 60, 3),
+    ("minecraft:golden_carrot", 4.0, 60, 5),
+    ("minecraft:golden_apple", 10.0, 240, 10),
+    ("minecraft:enchanted_golden_apple", 10.0, 240, 10),
+];
+
+/// The attribute names the horse base writes.
+pub mod names {
+    /// `minecraft:max_health`.
+    pub const MAX_HEALTH: &str = "minecraft:max_health";
+    /// `minecraft:movement_speed`.
+    pub const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
+    /// `minecraft:jump_strength`.
+    pub const JUMP_STRENGTH: &str = "minecraft:jump_strength";
+    /// `minecraft:follow_range`.
+    pub const FOLLOW_RANGE: &str = "minecraft:follow_range";
+}
+
+/// The order Paper's attribute map iterates in for the horse family (a hash order that is
+/// stable for this key set): the order the `attributes` list is saved in.
+pub const ATTRIBUTE_SAVE_ORDER: [&str; 4] = [
+    names::FOLLOW_RANGE,
+    names::MOVEMENT_SPEED,
+    names::JUMP_STRENGTH,
+    names::MAX_HEALTH,
+];
+
+/// `generateMaxHealth`: `15 + f(8) + f(9)`, where `f` is `nextInt`.
+pub fn generate_max_health(random: &mut dyn RandomSource) -> f32 {
+    let first = random.next_int_bounded(8);
+    let second = random.next_int_bounded(9);
+    #[allow(clippy::cast_precision_loss, reason = "small bounded ints")]
+    {
+        15.0 + first as f32 + second as f32
+    }
+}
+
+/// `generateJumpStrength`: `0.4F + d × 0.2 + d × 0.2 + d × 0.2` (the float `0.4F` widened to
+/// a double before the sum, as Java does).
+pub fn generate_jump_strength(random: &mut dyn RandomSource) -> f64 {
+    f64::from(0.4_f32)
+        + random.next_double() * 0.2
+        + random.next_double() * 0.2
+        + random.next_double() * 0.2
+}
+
+/// `generateSpeed`: `(0.45F + d × 0.3 + d × 0.3 + d × 0.3) × 0.25`.
+pub fn generate_speed(random: &mut dyn RandomSource) -> f64 {
+    (f64::from(0.45_f32)
+        + random.next_double() * 0.3
+        + random.next_double() * 0.3
+        + random.next_double() * 0.3)
+        * 0.25
+}
+
+/// `MIN_HEALTH`: `generateMaxHealth(i -> 0)`.
+pub const MIN_HEALTH: f64 = 15.0;
+/// `MAX_HEALTH`: `generateMaxHealth(i -> i - 1)`.
+pub const MAX_HEALTH: f64 = 30.0;
+/// `MIN_JUMP_STRENGTH`: `(float)generateJumpStrength(() -> 0)`, the float constant widened.
+pub const MIN_JUMP_STRENGTH: f64 = 0.400_000_005_960_464_5;
+/// `MAX_JUMP_STRENGTH`: `(float)generateJumpStrength(() -> 1)`.
+pub const MAX_JUMP_STRENGTH: f64 = 1.000_000_005_960_464_3;
+/// `MIN_MOVEMENT_SPEED`: `(float)generateSpeed(() -> 0)`.
+pub const MIN_MOVEMENT_SPEED: f64 = 0.112_499_997_019_767_76;
+/// `MAX_MOVEMENT_SPEED`: `(float)generateSpeed(() -> 1)`.
+pub const MAX_MOVEMENT_SPEED: f64 = 0.337_499_997_019_767_8;
+
+/// The horse's `randomizeAttributes`: draw in vanilla's order, then create the instances in
+/// Paper's save order.
+pub fn randomize_attributes(attributes: &mut AttributeMap, random: &mut dyn RandomSource) {
+    let max_health = generate_max_health(random);
+    let speed = generate_speed(random);
+    let jump = generate_jump_strength(random);
+    for name in ATTRIBUTE_SAVE_ORDER {
+        attributes.touch(name);
+    }
+    attributes.set_base(names::MAX_HEALTH, f64::from(max_health));
+    attributes.set_base(names::MOVEMENT_SPEED, speed);
+    attributes.set_base(names::JUMP_STRENGTH, jump);
+}
+
+/// `Mth.clamp`.
+fn clamp(value: f64, min: f64, max: f64) -> f64 {
+    value.max(min).min(max)
+}
+
+/// `AbstractHorse.createOffspringAttribute`: the average of the clamped parents plus the
+/// spread times a three-draw quality, mirrored back inside the range when it overshoots.
+pub fn create_offspring_attribute(
+    parent_a: f64,
+    parent_b: f64,
+    range_min: f64,
+    range_max: f64,
+    mut next_double: impl FnMut() -> f64,
+) -> f64 {
+    assert!(range_max > range_min, "Incorrect range for an attribute");
+    let parent_a = clamp(parent_a, range_min, range_max);
+    let parent_b = clamp(parent_b, range_min, range_max);
+    let margin = 0.15 * (range_max - range_min);
+    let range = (parent_a - parent_b).abs() + margin * 2.0;
+    // Java's `(a + b) / 2.0`; `f64::midpoint` can round differently.
+    #[allow(clippy::manual_midpoint, reason = "vanilla's exact float average")]
+    let average = (parent_a + parent_b) / 2.0;
+    let baby_quality = (next_double() + next_double() + next_double()) / 3.0 - 0.5;
+    let new_value = average + range * baby_quality;
+    if new_value > range_max {
+        range_max - (new_value - range_max)
+    } else if new_value < range_min {
+        range_min + (range_min - new_value)
+    } else {
+        new_value
+    }
+}
+
+/// The food values of `item`: `(heal, age-up seconds, temper)`.
+pub fn food_values(item: ItemId) -> Option<(f32, i32, i32)> {
+    FOOD.iter().find_map(|(name, heal, age_up, temper)| {
+        (ItemId::from_name(name) == Some(item)).then_some((*heal, *age_up, *temper))
+    })
+}
+
+/// Whether `item` is horse food (`#minecraft:horse_food`).
+pub fn is_food(item: ItemId) -> bool {
+    super::cow::item_tagged(item, "minecraft:horse_food")
+}
+
+/// `AbstractHorse`'s fields, shared by every horse-family kind.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent horse flags"
+)]
+pub struct HorseData {
+    /// `Owner` and `Tame` (the tamable base's codec with the abstract horse's keys).
+    pub tame: TameData,
+    /// `eating` (`EatingHaystack`, the synched eating flag).
+    pub eating: bool,
+    /// `bred` (`Bred`).
+    pub bred: bool,
+    /// `temper`.
+    pub temper: i32,
+    /// The plain horse's packed `Variant` (`colour | markings << 8`); `None` for the other
+    /// family kinds, whose own variant keys live in their wrapper data.
+    pub variant: Option<i32>,
+    /// The chest inventory (`Items`): written by a chested horse or llama, never by the
+    /// plain horse.
+    pub inventory: MobInventory,
+    /// `eatingCounter`.
+    pub eating_counter: i32,
+    /// `mouthCounter`.
+    pub mouth_counter: i32,
+    /// `getFlag(64)`: the open mouth.
+    pub open_mouth: bool,
+    /// `standCounter`.
+    pub stand_counter: i32,
+    /// `tailCounter`.
+    pub tail_counter: i32,
+    /// `sprintCounter`.
+    pub sprint_counter: i32,
+    /// `eatAnim`.
+    pub eat_anim: f32,
+    /// `eatAnimO`.
+    pub eat_anim_o: f32,
+    /// `standAnim`.
+    pub stand_anim: f32,
+    /// `standAnimO`.
+    pub stand_anim_o: f32,
+    /// `mouthAnim`.
+    pub mouth_anim: f32,
+    /// `mouthAnimO`.
+    pub mouth_anim_o: f32,
+    /// `playerJumpPendingScale`: the jump bar's charge.
+    pub player_jump_pending_scale: f32,
+    /// `allowStandSliding`.
+    pub allow_stand_sliding: bool,
+    /// `canGallop` (false for a chested horse).
+    pub can_gallop: bool,
+    /// `gallopSoundCounter`.
+    pub gallop_sound_counter: i32,
+    /// `onGround` as the last `aiStep` saw it (not saved): `getRiddenInput` reads it.
+    pub on_ground: bool,
+}
+
+impl Default for HorseData {
+    fn default() -> Self {
+        Self {
+            tame: TameData::default(),
+            eating: false,
+            bred: false,
+            temper: 0,
+            variant: None,
+            inventory: MobInventory::horse(),
+            eating_counter: 0,
+            mouth_counter: 0,
+            open_mouth: false,
+            stand_counter: 0,
+            tail_counter: 0,
+            sprint_counter: 0,
+            eat_anim: 0.0,
+            eat_anim_o: 0.0,
+            stand_anim: 0.0,
+            stand_anim_o: 0.0,
+            mouth_anim: 0.0,
+            mouth_anim_o: 0.0,
+            player_jump_pending_scale: 0.0,
+            allow_stand_sliding: false,
+            can_gallop: true,
+            gallop_sound_counter: 0,
+            on_ground: false,
+        }
+    }
+}
 
 impl HorseData {
-    /// `readAdditionalSaveData`'s `AbstractHorse` part (none yet).
+    /// `readAdditionalSaveData`'s `AbstractHorse` part (the shared family keys).
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.eating = nbt.boolean("EatingHaystack").unwrap_or(false);
+        self.bred = nbt.boolean("Bred").unwrap_or(false);
+        self.temper = nbt.int("Temper").unwrap_or(0);
+        self.tame.load_with(nbt, TameKeys::ABSTRACT_HORSE);
     }
 
-    /// `addAdditionalSaveData`'s `AbstractHorse` part (none yet).
+    /// `addAdditionalSaveData`'s `AbstractHorse` part (the shared family keys).
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        out.insert("EatingHaystack", self.eating);
+        out.insert("Bred", self.bred);
+        out.insert("Temper", self.temper);
+        self.tame.save_with(out, TameKeys::ABSTRACT_HORSE);
     }
+
+    /// `Horse.readAdditionalSaveData`: the shared keys, then the packed `Variant`.
+    pub fn load_horse(&mut self, nbt: &Compound) {
+        self.load(nbt);
+        self.variant = nbt.int("Variant");
+    }
+
+    /// `Horse.addAdditionalSaveData`: the shared keys, then the packed `Variant`.
+    pub fn save_horse(&self, out: &mut Compound) {
+        self.save(out);
+        if let Some(variant) = self.variant {
+            out.insert("Variant", variant);
+        }
+    }
+
+    /// `isTamed`.
+    pub const fn is_tamed(&self) -> bool {
+        self.tame.tame
+    }
+
+    /// `setTamed`.
+    pub const fn set_tamed(&mut self, tamed: bool) {
+        self.tame.tame = tamed;
+    }
+
+    /// `isEating`.
+    pub const fn is_eating(&self) -> bool {
+        self.eating
+    }
+
+    /// `setEating`.
+    pub const fn set_eating(&mut self, eating: bool) {
+        self.eating = eating;
+    }
+
+    /// `isBred`.
+    pub const fn is_bred(&self) -> bool {
+        self.bred
+    }
+
+    /// `setBred`.
+    pub const fn set_bred(&mut self, bred: bool) {
+        self.bred = bred;
+    }
+
+    /// `isStanding`.
+    pub const fn is_standing(&self) -> bool {
+        self.stand_counter > 0
+    }
+
+    /// `modifyTemper`: clamped to 0..=100.
+    pub fn modify_temper(&mut self, amount: i32) -> i32 {
+        self.temper = (self.temper + amount).clamp(0, MAX_TEMPER);
+        self.temper
+    }
+
+    /// `getInventorySize` for the horse family's columns (a plain horse has none).
+    pub const fn inventory_size(columns: usize) -> usize {
+        columns * 3
+    }
+}
+
+/// The horse base a wrapper species data exposes (HC and LL implement it for theirs).
+pub trait HorseBase {
+    /// The `AbstractHorse` fields.
+    fn horse(&self) -> &HorseData;
+    /// The `AbstractHorse` fields, mutable.
+    fn horse_mut(&mut self) -> &mut HorseData;
+}
+
+impl HorseBase for HorseData {
+    fn horse(&self) -> &HorseData {
+        self
+    }
+
+    fn horse_mut(&mut self) -> &mut HorseData {
+        self
+    }
+}
+
+/// `mob`'s horse base, for every horse-family species.
+pub fn with_horse<R>(mob: &Mob, f: impl FnOnce(&HorseData) -> R) -> Option<R> {
+    let data = match &mob.species {
+        Species::Horse(data) => data,
+        Species::Donkey(data) => &data.horse,
+        Species::Mule(data) => &data.horse,
+        Species::SkeletonHorse(data) => &data.horse,
+        Species::ZombieHorse(data) => &data.horse,
+        Species::Llama(data) => &data.horse,
+        Species::TraderLlama(data) => &data.llama.horse,
+        _ => return None,
+    };
+    Some(f(data))
+}
+
+/// [`with_horse`] with a mutable base.
+pub fn with_horse_mut<R>(mob: &mut Mob, f: impl FnOnce(&mut HorseData) -> R) -> Option<R> {
+    let data = match &mut mob.species {
+        Species::Horse(data) => data,
+        Species::Donkey(data) => &mut data.horse,
+        Species::Mule(data) => &mut data.horse,
+        Species::SkeletonHorse(data) => &mut data.horse,
+        Species::ZombieHorse(data) => &mut data.horse,
+        Species::Llama(data) => &mut data.horse,
+        Species::TraderLlama(data) => &mut data.llama.horse,
+        _ => return None,
+    };
+    Some(f(data))
 }

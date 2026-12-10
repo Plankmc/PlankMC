@@ -1,0 +1,535 @@
+//! HA's focused tests (`m11d_ha`): the horse codec, variant packing, stat draws, temper and
+//! taming, saddle and armour, offspring genetics and the `mobdata_d` horse lines.
+
+use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::mob::kinds::abstract_horse::{self, HorseData};
+use crate::entity::mob::tame::{TameData, TameKeys};
+use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
+
+const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+const PLAYER: i32 = 5;
+
+fn horse_type() -> i32 {
+    crate::entity::types::type_id("minecraft:horse").unwrap()
+}
+
+fn item(name: &str) -> ItemId {
+    ItemId::from_name(name).unwrap()
+}
+
+fn horse_of(world: &dyn BlockWorld, id: i32) -> HorseData {
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob")
+    };
+    match &mob.species {
+        Species::Horse(data) => data.clone(),
+        _ => panic!("not a horse"),
+    }
+}
+
+fn edit_horse(world: &mut dyn BlockWorld, id: i32, f: impl FnOnce(&mut HorseData)) {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    let Species::Horse(data) = &mut mob.species else {
+        panic!("not a horse")
+    };
+    f(data);
+}
+
+fn entity_events(world: &dyn BlockWorld) -> Vec<i8> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::EntityEvent { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn m11d_ha_codec_round_trips_the_defaults() {
+    let data = HorseData::default();
+    let mut out = Compound::new();
+    data.save_horse(&mut out);
+    assert_eq!(out.get("EatingHaystack"), Some(&Tag::Byte(0)));
+    assert_eq!(out.get("Bred"), Some(&Tag::Byte(0)));
+    assert_eq!(out.get("Temper"), Some(&Tag::Int(0)));
+    assert_eq!(out.get("Tame"), Some(&Tag::Byte(0)));
+    assert_eq!(out.get("Owner"), None);
+    assert_eq!(out.get("Variant"), None, "no variant is stored yet");
+    let mut back = HorseData::default();
+    back.load_horse(&out);
+    assert_eq!(back, data);
+}
+
+#[test]
+fn m11d_ha_codec_reads_the_horse_keys() {
+    let owner = Tag::IntArray(vec![1, 2, 3, 4]);
+    let nbt = Compound::new()
+        .with("EatingHaystack", true)
+        .with("Bred", true)
+        .with("Temper", 42)
+        .with("Tame", true)
+        .with("Owner", owner.clone())
+        .with("Variant", 773);
+    let mut data = HorseData::default();
+    data.load_horse(&nbt);
+    assert!(data.eating && data.bred);
+    assert_eq!(data.temper, 42);
+    assert!(data.is_tamed());
+    assert_eq!(
+        data.tame.owner,
+        Some((1_u128 << 96) | (2 << 64) | (3 << 32) | 4)
+    );
+    assert_eq!(data.variant, Some(773));
+    let mut out = Compound::new();
+    data.save_horse(&mut out);
+    assert_eq!(out.get("Owner"), Some(&owner));
+    assert_eq!(out.get("Variant"), Some(&Tag::Int(773)));
+}
+
+#[test]
+fn m11d_ha_codec_keeps_a_legacy_owner_verbatim() {
+    // The 26.3 owner codec is a UUID; an old world's player name is kept as it was.
+    let nbt = Compound::new()
+        .with("Tame", true)
+        .with("Owner", Tag::String("Notch".to_owned()));
+    let mut data = HorseData::default();
+    data.load(&nbt);
+    assert!(data.is_tamed());
+    assert_eq!(data.tame.owner, None);
+    assert_eq!(
+        data.tame.raw_owner(),
+        Some(&Tag::String("Notch".to_owned()))
+    );
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(out.get("Owner"), Some(&Tag::String("Notch".to_owned())));
+}
+
+#[test]
+fn m11d_ha_variant_packs_colour_and_markings() {
+    assert_eq!(packed_variant(5, 3), 773);
+    assert_eq!(packed_variant(0, 0), 0);
+    assert_eq!(packed_variant(6, 4), 1030);
+    assert_eq!(variant_colour(773), 5);
+    assert_eq!(variant_markings(773), 3);
+    assert_eq!(variant_colour(1030), 6);
+    assert_eq!(variant_markings(1030), 4);
+}
+
+/// The stat draws of a fresh `LegacyRandom(0)`: health from `nextInt(8) = 5` and
+/// `nextInt(9) = 7`, speed and jump from the next six doubles, saved in Paper's hash order.
+#[test]
+fn m11d_ha_attribute_draws_match_the_oracle_seed_0() {
+    let mut state = crate::living::LivingState::new_mob(horse_type());
+    let mut random = LegacyRandom::new(0);
+    abstract_horse::randomize_attributes(&mut state.attributes, &mut random);
+    assert_eq!(state.attributes.base("minecraft:max_health"), 27.0);
+    assert_eq!(
+        state.attributes.base("minecraft:movement_speed"),
+        0.219_629_310_480_209_87
+    );
+    assert_eq!(
+        state.attributes.base("minecraft:jump_strength"),
+        0.663_190_578_363_378_5
+    );
+    let mut out = Compound::new();
+    state.attributes.write_nbt(&mut out);
+    let ids: Vec<String> = out
+        .list("attributes")
+        .unwrap()
+        .iter()
+        .filter_map(|entry| match entry {
+            Tag::Compound(entry) => entry.string("id").map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "minecraft:follow_range",
+            "minecraft:movement_speed",
+            "minecraft:jump_strength",
+            "minecraft:max_health"
+        ],
+        "the saved order is Paper's"
+    );
+}
+
+#[test]
+fn m11d_ha_food_values_and_temper() {
+    assert_eq!(
+        abstract_horse::food_values(item("minecraft:wheat")),
+        Some((2.0, 20, 3))
+    );
+    assert_eq!(
+        abstract_horse::food_values(item("minecraft:hay_block")),
+        Some((20.0, 180, 0))
+    );
+    assert_eq!(
+        abstract_horse::food_values(item("minecraft:golden_carrot")),
+        Some((4.0, 60, 5))
+    );
+    assert_eq!(abstract_horse::food_values(item("minecraft:stone")), None);
+    let mut data = HorseData::default();
+    assert_eq!(data.modify_temper(98), 98);
+    assert_eq!(data.modify_temper(5), 100, "clamped to the maximum");
+    assert_eq!(data.modify_temper(-200), 0, "clamped to zero");
+}
+
+#[test]
+fn m11d_ha_food_tag_is_the_horse_food_tag() {
+    assert!(abstract_horse::is_food(item("minecraft:wheat")));
+    assert!(abstract_horse::is_food(item("minecraft:golden_apple")));
+    assert!(!abstract_horse::is_food(item("minecraft:stone")));
+    assert!(kinds_is_food(item("minecraft:apple")));
+}
+
+fn kinds_is_food(food: ItemId) -> bool {
+    crate::entity::mob::kinds::is_food(horse_type(), food)
+}
+
+#[test]
+fn m11d_ha_offspring_attribute_mixes_the_parents() {
+    // A hand-computed value: both parents clamped into 15..=30, the average plus the spread
+    // times a three-draw quality from `LegacyRandom(42)`.
+    let mut random = LegacyRandom::new(42);
+    let value =
+        abstract_horse::create_offspring_attribute(28.0, 22.0, 15.0, 30.0, || random.next_double());
+    assert_eq!(value, 25.768_273_124_938_805);
+    let mut random = LegacyRandom::new(42);
+    let jump = abstract_horse::create_offspring_attribute(
+        0.745_588_217_450_887_3,
+        0.705_403_961_982_148_7,
+        abstract_horse::MIN_JUMP_STRENGTH,
+        abstract_horse::MAX_JUMP_STRENGTH,
+        || random.next_double(),
+    );
+    assert_eq!(jump, 0.741_606_722_669_974_4);
+}
+
+#[test]
+fn m11d_ha_offspring_mirrors_an_overshoot() {
+    // Both parents at the maximum: the average is the maximum and any positive quality
+    // mirrors back below it.
+    let mut random = LegacyRandom::new(7);
+    let value =
+        abstract_horse::create_offspring_attribute(30.0, 30.0, 15.0, 30.0, || random.next_double());
+    #[allow(
+        clippy::manual_range_contains,
+        reason = "the mirrored range is half-open"
+    )]
+    {
+        assert!(value < 30.0 && value >= 15.0, "{value}");
+    }
+    let mut random = LegacyRandom::new(7);
+    let low =
+        abstract_horse::create_offspring_attribute(15.0, 15.0, 15.0, 30.0, || random.next_double());
+    assert!(low > 15.0 && low <= 30.0, "{low}");
+}
+
+#[test]
+fn m11d_ha_synched_flags_follow_the_data() {
+    let type_id = horse_type();
+    let mut data = SynchedData::default();
+    let mut horse = HorseData::default();
+    sync_data(type_id, &horse, &mut data);
+    assert_eq!(data.get(index(type_id, "DATA_ID_FLAGS").unwrap()), None);
+    horse.tame.tame = true;
+    horse.eating = true;
+    sync_data(type_id, &horse, &mut data);
+    let flags = data.get(index(type_id, "DATA_ID_FLAGS").unwrap());
+    assert_eq!(flags, Some(&DataValue::Byte(FLAG_TAME | FLAG_EATING)));
+    horse.variant = Some(773);
+    sync_data(type_id, &horse, &mut data);
+    assert_eq!(
+        data.get(index(type_id, "DATA_ID_TYPE_VARIANT").unwrap()),
+        Some(&DataValue::Int(773))
+    );
+}
+
+#[test]
+fn m11d_ha_interact_equips_a_saddle_on_a_tamed_horse() {
+    use crate::interaction::place_context::Hand;
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:saddle");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| data.tame.tame = true);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let result = kinds_interact(&mut cx, Hand::Main);
+    assert!(result.consumes_action(), "{result:?}");
+    let entity = cx.world.context_ref().entities.get(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    assert!(!mob.mob.equipment.get(EquipmentSlot::Saddle).is_empty());
+}
+
+fn kinds_interact(cx: &mut MobCtx<'_>, hand: Hand) -> InteractionResult {
+    crate::entity::mob::kinds::interact(cx, PLAYER, hand)
+}
+
+#[test]
+fn m11d_ha_failed_taming_roll_raises_the_temper_and_throws_the_rider() {
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| data.temper = 0);
+    world.seed_randoms(18, 0, 0);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(crate::entity::mount::mount_player(
+        cx.world, cx.players, PLAYER, id
+    ));
+    taming_roll(&mut cx, PLAYER);
+    assert_eq!(cx.players.vehicle(PLAYER), None, "the rider is thrown");
+    assert_eq!(horse_of(cx.world, id).temper, 5);
+    assert!(entity_events(cx.world).contains(&6), "the angry event");
+}
+
+#[test]
+fn m11d_ha_successful_taming_roll_tames_the_horse() {
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| {
+        data.temper = abstract_horse::MAX_TEMPER;
+    });
+    world.seed_randoms(18, 0, 0);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    taming_roll(&mut cx, PLAYER);
+    let data = horse_of(cx.world, id);
+    assert!(data.is_tamed());
+    assert_eq!(data.tame.owner, Some(u128::from(PLAYER.cast_unsigned())));
+    assert!(entity_events(cx.world).contains(&7), "the heart event");
+}
+
+#[test]
+fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
+    use crate::entity::riding::RideInput;
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
+    else {
+        panic!()
+    };
+    let input = RideInput {
+        forward: true,
+        right: true,
+        ..RideInput::default()
+    };
+    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::new(0.5, 0.0, 1.0));
+    let input = RideInput {
+        backward: true,
+        left: true,
+        ..RideInput::default()
+    };
+    assert_eq!(
+        ridden_input(mob.as_ref(), input),
+        Vec3::new(-0.5, 0.0, -0.25)
+    );
+}
+
+#[test]
+fn m11d_ha_jump_bar_hooks_charge_and_launch() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| data.tame.tame = true);
+    let saddle = item("minecraft:saddle");
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!()
+    };
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Saddle, plank_items::ItemStack::of(saddle, 1));
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(can_jump(cx.mob()));
+    on_player_jump(&mut cx, 90);
+    assert_eq!(
+        horse_of(cx.world, id).player_jump_pending_scale,
+        1.0,
+        "a full charge"
+    );
+    handle_start_jump(&mut cx, 1.0);
+    assert!(horse_of(cx.world, id).is_standing());
+}
+
+/// The oracle's canonical form for the lists whose order is a JVM hash order: the entries of
+/// every `attributes:[...]` and `modifiers:[...]` list sorted (`d-digests.py`'s
+/// `sort_list_field`).
+fn sorted_lists(line: &str) -> String {
+    let mut line = line.to_owned();
+    for field in ["attributes", "modifiers"] {
+        line = sort_list_field(&line, field);
+    }
+    line
+}
+
+/// Sorts every top-level entry of each `field:[...]` list of `line`.
+fn sort_list_field(line: &str, field: &str) -> String {
+    let prefix = format!("{field}:[");
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(&prefix) {
+        let start = at + prefix.len() - 1;
+        let Some(end) = matching_bracket(&rest[start..]) else {
+            break;
+        };
+        let mut entries = split_top(&rest[start + 1..start + end]);
+        entries.sort_unstable();
+        out.push_str(&rest[..at]);
+        out.push_str(&prefix);
+        out.push_str(&entries.join(","));
+        out.push(']');
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The index of the `]` matching the `[` at index 0, outside quoted strings.
+fn matching_bracket(text: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' | '{' => depth += 1,
+                ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// Splits at depth 0 of `{}` and `[]`, outside quoted strings.
+fn split_top(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            },
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// The horse's `A` and `S` lines hash to `mobdata_d.digest`.
+#[test]
+fn m11d_ha_mobdata_lines_match_the_oracle() {
+    use crate::entity::mob::tests::{digest, spawn_line};
+    use crate::hooks::SpawnReason;
+    const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for entry in DIGEST.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if parts.get(1) != Some(&"horse") {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => crate::entity::mob::tests::a_line(path),
+            [tag @ ("S" | "P"), path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    tag,
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&sorted_lists(&line)) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert!(checked >= 19, "the A and S lines ({checked})");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn m11d_ha_tame_keys_are_the_abstract_horse_ones() {
+    assert_eq!(TameKeys::ABSTRACT_HORSE.owner, "Owner");
+    assert_eq!(TameKeys::ABSTRACT_HORSE.sitting, None);
+    assert_eq!(TameKeys::ABSTRACT_HORSE.tame, Some("Tame"));
+    let mut tame = TameData::default();
+    tame.load_with(
+        &Compound::new().with("Tame", true),
+        TameKeys::ABSTRACT_HORSE,
+    );
+    assert!(tame.tame);
+}

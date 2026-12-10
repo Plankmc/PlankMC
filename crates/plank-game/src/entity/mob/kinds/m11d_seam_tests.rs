@@ -212,6 +212,9 @@ fn m11d_seam_mob_d1_family_coverage_is_complete() {
 
 #[test]
 fn m11d_seam_mob_d1_kinds_are_opaque() {
+    // HA's shared `AbstractHorse` base owns the common horse-family keys for every family
+    // member, even before each member's own package; the rest stays opaque.
+    const HORSE_BASE: [&str; 4] = ["EatingHaystack", "Bred", "Temper", "Tame"];
     let mut nbt = Compound::new();
     nbt.insert("Variant", 3);
     nbt.insert("ChestedHorse", true);
@@ -226,10 +229,18 @@ fn m11d_seam_mob_d1_kinds_are_opaque() {
         );
         let fresh = species.clone();
         species.load(&nbt);
+        // The shared base reads only its own keys (absent here); `Variant` and
+        // `ChestedHorse` are not read by a kind that does not own them.
         assert_eq!(species, fresh, "{name} reads no species key yet");
         let mut out = Compound::new();
         species.save(&mut out);
-        assert!(out.is_empty(), "{name} saves no species key yet");
+        for key in HORSE_BASE {
+            out.remove(key);
+        }
+        assert!(
+            out.is_empty(),
+            "{name} saves no species key of its own yet: {out:?}"
+        );
         assert!(kinds::species_keys(&species).is_empty(), "{name}");
     }
 }

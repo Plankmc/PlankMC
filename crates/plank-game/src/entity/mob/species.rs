@@ -373,6 +373,8 @@ impl Species {
                 // M11d CT.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d HA.
+                | Self::Horse(_)
         )
     }
 
@@ -422,6 +424,8 @@ impl Species {
                 // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d HA: the horse is an `Animal` (the abstract horse family base).
+                | Self::Horse(_)
         )
     }
 
@@ -786,7 +790,7 @@ impl Species {
                     data.scute_time = time;
                 }
             }
-            Self::Horse(data) => data.load(nbt),
+            Self::Horse(data) => data.load_horse(nbt),
             Self::Donkey(data) => data.load(nbt),
             Self::Mule(data) => data.load(nbt),
             Self::SkeletonHorse(data) => data.load(nbt),
@@ -921,7 +925,7 @@ impl Species {
                 out.insert("ExplosionRadius", data.explosion_radius);
                 out.insert("ignited", data.ignited);
             }
-            Self::Horse(data) => data.save(out),
+            Self::Horse(data) => data.save_horse(out),
             Self::Donkey(data) => data.save(out),
             Self::Mule(data) => data.save(out),
             Self::SkeletonHorse(data) => data.save(out),
