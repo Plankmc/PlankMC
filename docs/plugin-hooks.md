@@ -81,6 +81,8 @@ planned.
 | `PlayerBucketFillEvent` (milking) | `player.bucket_fill` | yes: bucket kept, inventory resent | none | none | Wired | CC, the cow's interact (`kinds/cow.rs`) |
 | `PlayerEggThrowEvent` | `player.egg_throw` | no | `HatchChange { hatching, count, entity_type }` | none | Wired | CC, the egg hit (`entity/projectile/throwable.rs`) |
 | `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Wired | MB, `remove_entity` for mobs |
+| `PlayerLeashEntityEvent` | `entity.leash` | yes: not attached, the lead is kept | none | none | Wired | LD, `entity/mob/leash.rs` `interact`, `bind_player_mobs` and `interact_knot` |
+| `EntityUnleashEvent`, `PlayerUnleashEntityEvent` | `entity.unleash` | yes: the leash stays (ignored when the holder or the leashed entity is gone) | `bool`: whether a lead drops | none | Wired | LD, `entity/mob/leash.rs` `drop_leash` |
 
 ## M11b WPS: witch, pig and sheep
 

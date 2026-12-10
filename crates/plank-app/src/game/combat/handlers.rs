@@ -534,6 +534,7 @@ impl ServerState {
                     target.entity.id(),
                     EntityRef::Player(player_id),
                     sneaking,
+                    hand == 0,
                 )
             };
             self.drain_entity_events();
@@ -681,6 +682,7 @@ impl ServerState {
                 EntityRef::Player(player_id),
                 player_uuid,
                 sneaking,
+                hand == 0,
                 stack,
             )
         };
