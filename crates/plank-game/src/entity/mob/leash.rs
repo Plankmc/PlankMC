@@ -50,7 +50,7 @@ use crate::entity::ai::{MobAi, Navigator};
 use crate::entity::leash::{
     AXIS_SPECIFIC_ELASTICITY, ENTITY_ATTACHMENT_POINT, Holder, LEASH_ELASTIC_DIST,
     LEASH_TOO_FAR_DIST, LEASHER_ATTACHMENT_POINT, LeashData, MAXIMUM_ALLOWED_LEASHED_DIST,
-    STIFFNESS, TORSIONAL_ELASTICITY,
+    SHARED_QUAD_ATTACHMENT_POINTS, STIFFNESS, TORSIONAL_ELASTICITY,
 };
 use crate::entity::players::PlayerPort;
 use crate::entity::static_entity::{StaticEntity, StaticKind};
@@ -64,6 +64,10 @@ pub use crate::hooks::UnleashReason;
 
 /// A resolved leash holder as the rules read it.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the holder"
+)]
 pub struct HolderView {
     /// The holder's entity reference (a stored record or a player).
     pub holder: EntityRef,
@@ -81,6 +85,8 @@ pub struct HolderView {
     pub no_ai: bool,
     /// The holder is a fence knot.
     pub is_knot: bool,
+    /// The holder supports the quad leash as a holder (a ghast).
+    pub quad_holder: bool,
     /// The knot's block, or the holder's block.
     pub block: BlockPos,
     /// Whether the holder can interact with the level (`canInteractWithLevel`).
@@ -146,41 +152,24 @@ fn multiply(v: Vec3, other: Vec3) -> Vec3 {
     Vec3::new(v.x * other.x, v.y * other.y, v.z * other.z)
 }
 
-/// `Mth.sin`: the 65536-entry float table, `(float)Math.sin(i / 10430.378350470453)`.
-fn mth_sin(value: f32) -> f32 {
-    sin_table(value * 10430.378)
-}
-
-/// `Mth.cos`: the same table a quarter turn later.
-fn mth_cos(value: f32) -> f32 {
-    sin_table(value * 10430.378 + 16384.0)
-}
-
-/// One lookup of vanilla's sine table (the index truncated and masked to 16 bits).
-fn sin_table(scaled: f32) -> f32 {
-    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) of a float")]
-    let index = (scaled as i32) & 0xFFFF;
-    #[allow(clippy::cast_possible_truncation, reason = "the table stores floats")]
-    let value = (f64::from(index) / 10_430.378_350_470_453).sin() as f32;
-    value
-}
-
-/// `Vec3.yRot`: rotates the lateral components by `radians` (a float angle, as Java's
-/// `Mth.cos`/`Mth.sin` return floats).
+/// `Vec3.yRot`: rotates the lateral components by `radians` (a float angle; vanilla uses
+/// `Mth.cos`/`Mth.sin`, the exact table of [`crate::util::mth`]).
 fn y_rot(v: Vec3, radians: f32) -> Vec3 {
-    let cos = f64::from(mth_cos(radians));
-    let sin = f64::from(mth_sin(radians));
+    let cos = f64::from(crate::util::mth::cos(radians));
+    let sin = f64::from(crate::util::mth::sin(radians));
     Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
 }
 
 /// The centre of a box (`AABB.getCenter`).
 fn box_center(b: &[f64; 6]) -> Vec3 {
-    Vec3::new(
-        f64::midpoint(b[0], b[3]),
-        f64::midpoint(b[1], b[4]),
-        f64::midpoint(b[2], b[5]),
-    )
+    // `Mth.lerp(0.5, min, max)` = `min + 0.5 * (max - min)`, as AABB.getCenter computes it.
+    let mid = |min: f64, max: f64| min + 0.5 * (max - min);
+    Vec3::new(mid(b[0], b[3]), mid(b[1], b[4]), mid(b[2], b[5]))
 }
+
+/// `(float)(Math.PI / 180.0)`: degrees to radians with vanilla's float rounding.
+#[allow(clippy::cast_possible_truncation, reason = "Java's float cast")]
+const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
 
 /// `Mth.floor`.
 #[allow(
@@ -208,12 +197,14 @@ fn stored_view(world: &dyn BlockWorld, id: i32) -> Option<HolderView> {
         height: base.height,
         no_ai: false,
         is_knot: false,
+        quad_holder: false,
         block: base.block_pos(),
         alive: base.is_alive(),
     };
     match &entity.kind {
         EntityKind::Mob(mob) => {
             view.no_ai = mob.mob.no_ai;
+            view.quad_holder = supports_quad_leash_as_holder(mob);
             view.alive = view.alive && mob.living.health > 0.0 && !mob.living.is_dead_or_dying();
         }
         EntityKind::Static(stored) => {
@@ -241,6 +232,7 @@ fn player_view(facts: &PlayerFacts) -> HolderView {
         height,
         no_ai: false,
         is_knot: false,
+        quad_holder: false,
         block: BlockPos::new(
             floor(facts.feet.x),
             floor(facts.feet.y),
@@ -428,6 +420,31 @@ fn is_water_animal(species: &entity::mob::species::Species) -> bool {
             | Species::Nautilus(_)
             | Species::ZombieNautilus(_)
     )
+}
+
+/// `supportQuadLeash`: the mobs with four leash attachment points (the horses, the llamas,
+/// the sniffer and, outside the mobs, the boat).
+pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
+    use entity::mob::species::Species;
+    entity_mob(world, id).is_some_and(|mob| {
+        matches!(
+            mob.species,
+            Species::Horse(_)
+                | Species::Donkey(_)
+                | Species::Mule(_)
+                | Species::SkeletonHorse(_)
+                | Species::ZombieHorse(_)
+                | Species::Llama(_)
+                | Species::TraderLlama(_)
+                | Species::Sniffer(_)
+        )
+    })
+}
+
+/// `supportQuadLeashAsHolder`: the ghast and happy ghast hold leashes at four points.
+pub fn supports_quad_leash_as_holder(mob: &entity::mob::Mob) -> bool {
+    use entity::mob::species::Species;
+    matches!(mob.species, Species::Ghast(_) | Species::HappyGhast(_))
 }
 
 /// The mob's elastic distance: 6, or 10 for a ghast or happy ghast.
@@ -797,10 +814,16 @@ pub fn tick(
         }
     }
 
-    let Some(view) = resolve_holder(world.as_dyn(), holder) else {
+    let Some(mut view) = resolve_holder(world.as_dyn(), holder) else {
         // Identity kept while the holder is unloaded (the M11d ruling); nothing to do.
         return;
     };
+    // A player's yaw is not in the level facts; the port knows it.
+    if let EntityRef::Player(player_id) = view.holder
+        && let Some(living) = players.living(player_id)
+    {
+        view.yaw = living.yaw;
+    }
     mark_resolved(world, id);
     if !view.alive {
         let reason = if mob_alive(world.as_dyn(), id) {
@@ -890,6 +913,10 @@ fn close_range(
     let Some(ai) = ai else {
         return;
     };
+    // `shouldStayCloseToLeashHolder() && !isPanicking()`: a panicking mob is not steered.
+    if crate::entity::ai::goal::animal::is_panicking(ai) {
+        return;
+    }
     ai.goals.enable_flag(MOVE);
     let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
         return;
@@ -919,41 +946,57 @@ fn check_elastic(
     };
     let base = &entity.base;
     let current_movement = base.motion;
-    let entity_y_rot = base.yaw * (std::f32::consts::PI / 180.0);
+    let entity_y_rot = base.yaw * DEG_TO_RAD;
     let entity_dimensions = Vec3::new(
         f64::from(base.width),
         f64::from(base.height),
         f64::from(base.width),
     );
-    let holder_y_rot = holder.yaw * (std::f32::consts::PI / 180.0);
+    let holder_y_rot = holder.yaw * DEG_TO_RAD;
     let holder_dimensions = Vec3::new(
         f64::from(holder.width),
         f64::from(holder.height),
         f64::from(holder.width),
     );
+    // Quad leashing: a quad-capable pair uses the four shared points, a quarter each.
+    let quad = holder.quad_holder && supports_quad_leash(world.as_dyn(), id);
+    let points: &[Vec3] = if quad {
+        &SHARED_QUAD_ATTACHMENT_POINTS
+    } else {
+        &[ENTITY_ATTACHMENT_POINT]
+    };
+    let leasher_points: &[Vec3] = if quad {
+        &SHARED_QUAD_ATTACHMENT_POINTS
+    } else {
+        &[LEASHER_ATTACHMENT_POINT]
+    };
     let mut force = Vec3::ZERO;
     let mut torque = 0.0;
     let mut any = false;
-    // One attachment pair (no quad leash yet).
-    let (entity_point, leasher_point) = (ENTITY_ATTACHMENT_POINT, LEASHER_ATTACHMENT_POINT);
-    let entity_attach_vector = y_rot(multiply(entity_point, entity_dimensions), -entity_y_rot);
-    let entity_attach_pos = add(base.pos, entity_attach_vector);
-    let leasher_attach_vector = y_rot(multiply(leasher_point, holder_dimensions), -holder_y_rot);
-    let leasher_attach_pos = add(holder.pos, leasher_attach_vector);
-    if let Some((wrench_force, wrench_torque)) = dampened_spring(
-        leasher_attach_pos,
-        entity_attach_pos,
-        slack,
-        current_movement,
-        entity_attach_vector,
-    ) {
-        force = add(force, wrench_force);
-        torque += wrench_torque;
-        any = true;
+    for (entity_point, leasher_point) in points.iter().zip(leasher_points) {
+        let entity_attach_vector = y_rot(multiply(*entity_point, entity_dimensions), -entity_y_rot);
+        let entity_attach_pos = add(base.pos, entity_attach_vector);
+        let leasher_attach_vector =
+            y_rot(multiply(*leasher_point, holder_dimensions), -holder_y_rot);
+        let leasher_attach_pos = add(holder.pos, leasher_attach_vector);
+        if let Some((wrench_force, wrench_torque)) = dampened_spring(
+            leasher_attach_pos,
+            entity_attach_pos,
+            slack,
+            current_movement,
+            entity_attach_vector,
+        ) {
+            force = add(force, wrench_force);
+            torque += wrench_torque;
+            any = true;
+        }
     }
     if !any {
         return false;
     }
+    let scale_factor = if quad { 0.25 } else { 1.0 };
+    force = scale(force, scale_factor);
+    torque *= scale_factor;
     data.add_angular_momentum(TORSIONAL_ELASTICITY * torque);
     let holder_movement = if holder.no_ai {
         Vec3::ZERO
@@ -988,8 +1031,9 @@ fn dampened_spring(
     // `Wrench.torqueFromForce`: leverArm.z * force.x - leverArm.x * force.z.
     let torque = lever_arm.z * displacement.x - lever_arm.x * displacement.z;
     if dot(object_motion, displacement) >= 0.0 {
-        // `SPRING_DAMPENING` is 0.7, so a motion along the pull keeps 0.3 of it.
-        displacement = scale(displacement, 0.3);
+        // `SPRING_DAMPENING` is 0.7, so a motion along the pull keeps 0.3 of it (`0.3F`,
+        // widened).
+        displacement = scale(displacement, f64::from(0.3_f32));
     }
     Some((displacement, torque))
 }
@@ -1031,13 +1075,12 @@ fn angular_friction(world: &dyn BlockWorld, id: i32) -> f64 {
     if entity.base.on_ground {
         let pos = entity.base.pos;
         let below = BlockPos::new(floor(pos.x), floor(pos.y - 0.500_001), floor(pos.z));
-        f64::from(crate::entity::physics::support::friction(
-            world.state(below),
-        )) * 0.91
+        // `getFriction() * 0.91F` is a float product, then widened to double.
+        f64::from(crate::entity::physics::support::friction(world.state(below)) * 0.91)
     } else if entity.base.physics.in_water || in_lava(world, id) {
-        0.8
+        f64::from(0.8_f32)
     } else {
-        0.91
+        f64::from(0.91_f32)
     }
 }
 
@@ -1375,6 +1418,8 @@ fn cut_all(world: &mut dyn BlockWorld, id: i32) -> bool {
     cut
 }
 
+#[cfg(test)]
+mod digest;
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::default_state;

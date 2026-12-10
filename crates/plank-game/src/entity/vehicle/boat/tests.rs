@@ -236,11 +236,11 @@ fn m11d_bt_boat_steering_constants() {
     let radians = 0.0_f32;
     assert_eq!(
         after.motion.z,
-        f64::from(0.04_f32 * crate::entity::item::mth_cos(radians))
+        f64::from(0.04_f32 * crate::util::mth::cos(radians))
     );
     assert_eq!(
         after.motion.x,
-        f64::from(0.04_f32 * crate::entity::item::mth_sin(-radians))
+        f64::from(0.04_f32 * crate::util::mth::sin(-radians))
     );
     let data = boat_data(&world, id);
     assert!(data.paddle_left && data.paddle_right);
@@ -258,13 +258,13 @@ fn m11d_bt_boat_steering_constants() {
     assert_eq!(after.yaw, yaw);
     assert_eq!(
         after.motion.x,
-        f64::from(0.04_f32 * crate::entity::item::mth_sin(0.0))
-            + f64::from(0.005_f32 * crate::entity::item::mth_sin(-radians))
+        f64::from(0.04_f32 * crate::util::mth::sin(0.0))
+            + f64::from(0.005_f32 * crate::util::mth::sin(-radians))
     );
     assert_eq!(
         after.motion.z,
-        f64::from(0.04_f32 * crate::entity::item::mth_cos(0.0))
-            + f64::from(0.005_f32 * crate::entity::item::mth_cos(radians))
+        f64::from(0.04_f32 * crate::util::mth::cos(0.0))
+            + f64::from(0.005_f32 * crate::util::mth::cos(radians))
     );
     let data = boat_data(&world, id);
     assert!(!data.paddle_left && data.paddle_right);

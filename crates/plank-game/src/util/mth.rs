@@ -6,6 +6,56 @@ use std::sync::OnceLock;
 /// `Mth.FRAC_BIAS`.
 const FRAC_BIAS: f64 = f64::from_bits(4_805_340_802_404_319_232);
 
+/// The scale of the sine table (`Mth`'s `65536 / (2 pi)`).
+const SIN_SCALE: f64 = 10_430.378_350_470_453;
+/// The quarter-turn offset of `Mth.cos`.
+const COS_OFFSET: f64 = 16_384.0;
+
+/// `Mth.SIN`: 65536 samples of one sine period, `(float) Math.sin(i / 10430.378350470453)`.
+fn sin_table() -> &'static [f32] {
+    static TABLE: OnceLock<Box<[f32]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = vec![0.0; 65_536].into_boxed_slice();
+        for (index, slot) in table.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "index below 65536")]
+            let angle = index as f64 / SIN_SCALE;
+            #[allow(clippy::cast_possible_truncation, reason = "the table holds floats")]
+            let value = angle.sin() as f32;
+            *slot = value;
+        }
+        table
+    })
+}
+
+/// The table entry at `index` (the 16-bit mask of Java's `& 65535`).
+fn at(index: i32) -> f32 {
+    let index = usize::try_from(index & 0xFFFF).unwrap_or(0);
+    sin_table()[index]
+}
+
+/// `Mth.sin(value)`: the table at `(int)((long)(value * 10430.378350470453) & 65535L)`.
+/// Vanilla takes a double, so a float argument (a rotation in radians) is widened first.
+pub fn sin(value: impl Into<f64>) -> f32 {
+    let value = value.into();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java's (int) of the masked long"
+    )]
+    let index = ((value * SIN_SCALE) as i64 & 0xFFFF) as i32;
+    at(index)
+}
+
+/// `Mth.cos(value)`: the same table a quarter turn later.
+pub fn cos(value: impl Into<f64>) -> f32 {
+    let value = value.into();
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java's (int) of the masked long"
+    )]
+    let index = ((value * SIN_SCALE + COS_OFFSET) as i64 & 0xFFFF) as i32;
+    at(index)
+}
+
 /// `Mth.ASIN_TAB` and `Mth.COS_TAB`.
 fn atan_tables() -> &'static ([f64; 257], [f64; 257]) {
     static TABLES: OnceLock<([f64; 257], [f64; 257])> = OnceLock::new();
@@ -68,7 +118,45 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+
+    /// The SHA-256 of the official jar's `Mth.SIN` table, one
+    /// `Integer.toHexString(Float.floatToRawIntBits(value))` per line (LF): the dump of the
+    /// oracle harness `MthGolden` against server jar 26.3
+    /// (SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c).
+    const JAVA_SIN_TABLE_SHA256: &str =
+        "a984cc0b6ea6afe5021aee95d3321a05b4443b3e8392066ab2539b560c5bcd06";
+
+    /// The whole table is bit-identical to the official jar's.
+    #[test]
+    fn the_sine_table_matches_the_official_jar() {
+        let mut hasher = Sha256::new();
+        for value in sin_table() {
+            hasher.update(format!("{:x}\n", value.to_bits()).as_bytes());
+        }
+        let hash = format!("{:x}", hasher.finalize());
+        assert_eq!(hash, JAVA_SIN_TABLE_SHA256);
+    }
+
+    /// The index rule: vanilla's float scaling and the 16-bit mask, with a quarter turn for
+    /// the cosine.
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "Java's long cast")]
+    fn sin_and_cos_follow_the_index_rule() {
+        assert_eq!(sin(0.0).to_bits(), 0);
+        assert_eq!(cos(0.0), sin_table()[16_384]);
+        // A float argument widens exactly like Java's float-to-double call.
+        assert_eq!(sin(1.5_f32), sin(f64::from(1.5_f32)));
+        assert_eq!(cos(-2.25_f32), cos(f64::from(-2.25_f32)));
+        // The cosine index is the sine one a quarter turn later.
+        let x = 0.7_f64;
+        assert_eq!(
+            (x * SIN_SCALE) as i64 + 16_384,
+            (x * SIN_SCALE + COS_OFFSET) as i64
+        );
+    }
 
     #[test]
     fn mth_atan2_matches_the_real_function() {

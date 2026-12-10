@@ -505,8 +505,8 @@ pub fn control_boat(world: &mut dyn BlockWorld, id: i32) {
         acceleration -= 0.005;
     }
     let radians = yaw * (std::f32::consts::PI / 180.0);
-    let sin = crate::entity::item::mth_sin(-radians);
-    let cos = crate::entity::item::mth_cos(radians);
+    let sin = crate::util::mth::sin(-radians);
+    let cos = crate::util::mth::cos(radians);
     motion.x += f64::from(sin * acceleration);
     motion.z += f64::from(cos * acceleration);
     let paddle_left = (data.input_right && !data.input_left) || data.input_up;

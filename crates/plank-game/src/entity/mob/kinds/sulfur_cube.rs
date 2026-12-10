@@ -1071,7 +1071,7 @@ pub fn buoyancy(
         fluids.lava
     };
     #[allow(clippy::cast_precision_loss, reason = "a tick count")]
-    let wobble = 0.2_f32 * crate::entity::item::mth_sin(entity.base.tick_count as f32 * 0.4);
+    let wobble = 0.2_f32 * crate::util::mth::sin(entity.base.tick_count as f32 * 0.4);
     let immersion = height - f64::from(entity.base.height) * 0.2 + f64::from(wobble);
     if immersion > 0.0 {
         let lift = immersion.min(1.0) * f64::from(0.04_f32);

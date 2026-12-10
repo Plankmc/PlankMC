@@ -95,12 +95,8 @@ fn the_vehicle_ticks_its_rider_once_and_positions_it() {
     let rider = entity(&world, zombie).base.clone();
     assert_eq!(rider.tick_count, 1, "ticked once, by its vehicle");
     let radians = -ridden.yaw * (std::f32::consts::PI / 180.0);
-    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
-        radians,
-    )));
-    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
-        radians,
-    )));
+    let cos = f64::from(crate::util::mth::cos(radians));
+    let sin = f64::from(crate::util::mth::sin(radians));
     let (ax, az) = (f64::from(-0.1_f32) * sin, f64::from(-0.1_f32) * cos);
     let expected = Vec3::new(
         ridden.pos.x + ax,
@@ -877,12 +873,8 @@ fn m11d_seam_riding_the_vehicle_positions_its_player_rider() {
     // The chicken's passenger point (0, 0.7, -0.1), rotated by its yaw, is the player's feet.
     let ridden = entity(&world, chicken).base.clone();
     let radians = -ridden.yaw * (std::f32::consts::PI / 180.0);
-    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
-        radians,
-    )));
-    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
-        radians,
-    )));
+    let cos = f64::from(crate::util::mth::cos(radians));
+    let sin = f64::from(crate::util::mth::sin(radians));
     let z = f64::from(-0.1_f32);
     let facts = players.inner.get(PLAYER).unwrap().facts;
     assert_eq!(

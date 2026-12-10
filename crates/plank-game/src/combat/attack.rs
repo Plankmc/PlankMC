@@ -31,9 +31,9 @@ use plank_types::{BlockPos, Vec3};
 
 use crate::enchant;
 use crate::entity::EntityRef;
-use crate::entity::item::{mth_cos, mth_sin};
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
+use crate::util::mth::{cos, sin};
 use crate::world::explosion::ExplosionParams;
 
 /// What a player keeps for its weapons between ticks (M10b; not saved, as vanilla).
@@ -427,7 +427,7 @@ fn in_item_tag(stack: &ItemStack, tag: &str) -> bool {
 /// `(sin(yaw), −cos(yaw))` through vanilla's sine table: the direction an attack pushes.
 pub fn yaw_direction(yaw: f32) -> (f64, f64) {
     let radians = yaw * DEGREES_TO_RADIANS;
-    (f64::from(mth_sin(radians)), -f64::from(mth_cos(radians)))
+    (f64::from(sin(radians)), -f64::from(cos(radians)))
 }
 /// The durability a hit costs `weapon` (`weapon.item_damage_per_attack`; `None` without the
 /// component: `hurtEnemy` returns false and nothing is lost).
