@@ -138,6 +138,8 @@ pub enum Species {
     Illusioner(IllusionerData),
     /// `minecraft:phantom` (M11c1).
     Phantom(PhantomData),
+    /// `minecraft:ender_dragon` (M11c2 MP seam).
+    EnderDragon(EnderDragonData),
 }
 
 impl Species {
@@ -205,6 +207,7 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
+            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData),
             _ => Self::Generic,
         }
     }
@@ -596,6 +599,7 @@ impl Species {
             Self::Vex(data) => data.load(nbt),
             Self::Illusioner(data) => data.load(nbt),
             Self::Phantom(data) => data.load(nbt),
+            Self::EnderDragon(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -726,6 +730,7 @@ impl Species {
             Self::Vex(data) => data.save(out),
             Self::Illusioner(data) => data.save(out),
             Self::Phantom(data) => data.save(out),
+            Self::EnderDragon(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -843,6 +848,7 @@ pub use super::kinds::bogged::BoggedData;
 pub use super::kinds::camel_husk::CamelHuskData;
 pub use super::kinds::drowned::DrownedData;
 pub use super::kinds::elder_guardian::ElderGuardianData;
+pub use super::kinds::ender_dragon::EnderDragonData;
 pub use super::kinds::enderman::EndermanData;
 pub use super::kinds::endermite::EndermiteData;
 pub use super::kinds::evoker::EvokerData;

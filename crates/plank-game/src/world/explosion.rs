@@ -707,6 +707,36 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
             }
         }
     }
+    // M11c2 MP: vanilla's `getEntities` also returns the multipart parts (`dragonParts`),
+    // after the records. A part is a victim of its own: its box and position are the part's,
+    // and its hurt routes to the parent.
+    for part in entities.parts_in(&area) {
+        if Some(part.parent) == source {
+            continue;
+        }
+        let Some(entity) = entities.get(part.parent) else {
+            continue;
+        };
+        if !entity.base.is_alive() {
+            continue;
+        }
+        // `Entity.getEyeHeight`: the dimensions' height times 0.85.
+        let eye = (part.bounds[4] - part.bounds[1]) * 0.85;
+        out.push(Victim {
+            entity: EntityRef::Stored(part.id),
+            feet: part.pos,
+            aim: Vec3::new(part.pos.x, part.pos.y + eye, part.pos.z),
+            bounding_box: part.bounds,
+            context: CollisionContext {
+                entity: Some(EntityRef::Stored(part.id)),
+                entity_bottom: part.pos.y,
+                descending: false,
+                ..CollisionContext::empty()
+            },
+            recorded: false,
+            flying: false,
+        });
+    }
     out
 }
 
@@ -723,14 +753,15 @@ pub fn hurt_entities(
     let center = params.center;
     let source = damage_source(world.as_dyn(), params);
     for victim in victims(world.as_dyn(), params) {
-        if let EntityRef::Stored(id) = victim.entity
-            && !world
-                .context_ref()
-                .entities
-                .get(id)
-                .is_some_and(|e| e.base.is_alive())
-        {
-            continue;
+        if let EntityRef::Stored(id) = victim.entity {
+            let store = &world.context_ref().entities;
+            let alive = store
+                .resolve(id)
+                .and_then(|record| store.get(record))
+                .is_some_and(|e| e.base.is_alive());
+            if !alive {
+                continue;
+            }
         }
         let distance = victim.feet.distance_squared(center).sqrt();
         let d = distance / diameter;
@@ -807,6 +838,12 @@ pub fn hurt_entities(
 /// is invulnerable (`Projectile.hurtServer`; fireballs and wind charges do nothing), a cloud
 /// does nothing, anything else follows [`inside::hurt_stored`].
 pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: f32) {
+    // M11c2 MP: a child hitbox has no record of its own; the mob pipeline routes the hit to
+    // its parent with the part's rule.
+    if world.context_ref().entities.is_part(id) {
+        crate::entity::mob::living::hurt_stored(world, id, source, amount);
+        return;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };

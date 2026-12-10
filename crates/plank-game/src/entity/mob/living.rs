@@ -235,6 +235,12 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
+    // M11c2 MP: a hit on a multipart entity's child hitbox routes to the parent with the
+    // part's rule (`EnderDragonPart.hurtServer` delegates to `EnderDragon.hurt`).
+    let (id, amount) = match world.context_ref().entities.part_route(id, amount) {
+        Some((parent, damage)) => (parent, damage),
+        None => (id, amount),
+    };
     // ES: the enderman's `hurtServer` before the living one (projectile evasion).
     if let Some(outcome) = super::kinds::before_hurt(world, id, source, amount) {
         return outcome;
