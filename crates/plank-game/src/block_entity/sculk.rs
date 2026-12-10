@@ -200,10 +200,7 @@ impl SculkLive {
     pub fn tick(&mut self, world: &mut dyn BlockWorld, pos: BlockPos) {
         match &mut self.kind {
             SculkKind::Sensor(sensor) => sensor.listener.tick(world),
-            SculkKind::Shrieker(shrieker) => {
-                shrieker::tick_tracker(world, pos);
-                shrieker.listener.tick(world);
-            }
+            SculkKind::Shrieker(shrieker) => shrieker.listener.tick(world),
             SculkKind::Catalyst(catalyst) => {
                 catalyst.listener.spreader.update_cursors(world, pos, true);
             }
@@ -384,12 +381,9 @@ impl GameEventListener for CatalystListener {
         let Some(EntityRef::Stored(id)) = context.source else {
             return false;
         };
-        let Some((consumed, pending)) = world.context_ref().entities.get(id).and_then(|entity| {
+        let Some(consumed) = world.context_ref().entities.get(id).and_then(|entity| {
             if let crate::entity::EntityKind::Mob(mob) = &entity.kind {
-                Some((
-                    mob.living.skip_drop_experience,
-                    mob.living.pending_experience,
-                ))
+                Some(mob.living.skip_drop_experience)
             } else {
                 None
             }
@@ -397,13 +391,18 @@ impl GameEventListener for CatalystListener {
             return false;
         };
         if !consumed {
-            if pending > 0 {
+            // `mob.getExperienceReward(level, killer)`: drawn here, at the event, whatever the
+            // player credit or the mob_drops rule; the later drop skips it.
+            let experience_would_drop = crate::entity::mob::drops::experience_reward(world, id);
+            if crate::entity::mob::drops::should_drop_experience(world.as_dyn(), id)
+                && experience_would_drop > 0
+            {
                 let at = BlockPos::new(
                     crate::world::game_event::registry::floor_to_i32(source_position.x),
                     crate::world::game_event::registry::floor_to_i32(source_position.y + 0.5),
                     crate::world::game_event::registry::floor_to_i32(source_position.z),
                 );
-                self.spreader.add_cursors(at, pending);
+                self.spreader.add_cursors(at, experience_would_drop);
             }
             if let Some(entity) = world.context().entities.get_mut(id)
                 && let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
@@ -557,19 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn a_shrieker_counts_warnings_from_its_saved_state() {
-        let mut world = MemoryWorld::new();
-        let pos = BlockPos::new(4, 0, 4);
-        with_block_entity(&mut world, pos, "sculk_shrieker", "sculk_shrieker");
-        assert!(crate::block_entity::ensure(&mut world, pos).is_some());
-        assert!(crate::blocks::sculk::shrieker::try_warn(&mut world, pos));
-        assert_eq!(
-            world.block_entity(pos).unwrap().nbt.int("warning_level"),
-            Some(1)
-        );
-    }
-
-    #[test]
     fn the_saved_form_round_trips_through_a_block_entity() {
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(1, 2, 3);
@@ -659,14 +645,6 @@ mod tests {
             crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(5.5, 0.5, 0.5));
         crate::entity::mob::spawn::sync_data(&mut entity);
         let id = crate::entity::add_fresh_entity(&mut world, entity);
-        if let Some(crate::entity::EntityKind::Mob(mob)) = world
-            .context()
-            .entities
-            .get_mut(id)
-            .map(|entity| &mut entity.kind)
-        {
-            mob.living.pending_experience = 5;
-        }
         world.post_game_event(
             GameEvent::ENTITY_DIE,
             Vec3::new(5.5, 0.5, 0.5),

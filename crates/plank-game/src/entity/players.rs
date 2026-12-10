@@ -191,6 +191,21 @@ pub trait PlayerPort {
         let _ = uuid;
         None
     }
+    /// The warden spawn tracker of the player (M11c2 SC), `None` when the level has no such
+    /// player.
+    fn warden_tracker(&self, player: i32) -> Option<crate::blocks::sculk::warden::WardenTracker> {
+        let _ = player;
+        None
+    }
+    /// Sets the player's warden spawn tracker now (M11c2 SC).
+    fn set_warden_tracker(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        tracker: crate::blocks::sculk::warden::WardenTracker,
+    ) {
+        let _ = (world, player, tracker);
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.

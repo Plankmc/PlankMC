@@ -222,6 +222,9 @@ pub struct WorldContext {
     pub vibration_particles: Vec<game_event::VibrationParticle>,
     /// The shrieker-to-warden summon (the GE no-op until WD installs its own).
     pub shriek_warden: std::sync::Arc<dyn game_event::ShriekWarden>,
+    /// The warden spawn tracker changes the sculk shriekers asked for (M11c2 SC), applied to
+    /// the players by the application and cleared after.
+    pub warden_tracker_updates: Vec<(i32, crate::blocks::sculk::warden::WardenTracker)>,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -282,6 +285,7 @@ impl WorldContext {
             game_events: game_event::GameEventListenerRegistry::new(),
             vibration_particles: Vec::new(),
             shriek_warden: std::sync::Arc::new(game_event::NoShriekWarden),
+            warden_tracker_updates: Vec::new(),
         }
     }
 
@@ -586,6 +590,8 @@ pub struct PlayerFacts {
     pub uuid: u128,
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
     pub time_since_rest: i32,
+    /// The player's warden spawn tracker (M11c2 SC: the shrieker's warning levels).
+    pub warden_tracker: crate::blocks::sculk::warden::WardenTracker,
 }
 
 impl PlayerFacts {
@@ -617,6 +623,7 @@ impl PlayerFacts {
             armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
             time_since_rest: 0,
+            warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
         }
     }
 }

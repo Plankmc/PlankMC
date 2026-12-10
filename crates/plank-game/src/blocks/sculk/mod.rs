@@ -23,6 +23,7 @@ pub mod sensor;
 pub mod shrieker;
 pub mod spreader;
 pub mod vein;
+pub mod warden;
 
 pub use spreader::{ChargeCursor, FaceSet, SHRIEKER_PLACEMENT_RATE, SculkSpreader, decay_penalty};
 

@@ -572,6 +572,7 @@ fn player_snapshot(
                 ],
                 uuid: player.uuid().as_u128(),
                 time_since_rest: player.time_since_rest(),
+                warden_tracker: player.warden_tracker(),
             }
         })
         .collect()
