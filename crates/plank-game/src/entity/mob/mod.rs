@@ -38,6 +38,7 @@ pub mod spawn;
 pub mod spawn_data;
 pub mod species;
 pub mod state;
+pub mod tame;
 #[cfg(test)]
 mod tests;
 pub mod tick;
