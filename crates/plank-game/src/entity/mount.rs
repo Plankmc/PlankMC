@@ -100,7 +100,7 @@ pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
 /// The player is not in the entity store, so its side of the link lives in the
 /// [`PlayerPort`] ([`PlayerPort::vehicle`]): both sides are set together. The kept vanilla
 /// rules are: not the same id, a living stored vehicle and player, no loop through the
-/// vehicle's own vehicle chain, the vehicle's capacity ([`can_add_passenger`]), and the
+/// vehicle's own vehicle chain, the vehicle's capacity (`can_add_passenger`), and the
 /// player leaving its old vehicle first (the old vehicle-side entry is dropped only after
 /// the new link is written). Vanilla's `addPassenger` order is kept too: a player goes
 /// first unless the first passenger is already a player. The `canRide` gate (sneaking,

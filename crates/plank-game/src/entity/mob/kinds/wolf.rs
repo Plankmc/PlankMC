@@ -10,7 +10,7 @@
 //! tame), the collar colour int, and the wolf variant and sound variant holder ids as
 //! varints; a value equal to its slot's default stays unset.
 //!
-//! **Spawn** ([`Hooks::finalize`]): the wolf variant is picked by spawn-condition priority
+//! **Spawn** (`Hooks::finalize`): the wolf variant is picked by spawn-condition priority
 //! from the level random `L` (one bounded draw even for a single survivor), then the sound
 //! variant uniformly from `L`, then the ageable part with the pack group data
 //! (`shouldSpawnBaby` false: no baby roll) and `Mob`'s part.

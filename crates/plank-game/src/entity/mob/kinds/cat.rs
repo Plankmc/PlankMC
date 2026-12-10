@@ -13,7 +13,7 @@
 //! (`SynchedData::set_typed`), as vanilla sends only changed values.
 //!
 //! **Behaviour.** Taming with cat food (one in three), collar dyeing, healing, sitting, the
-//! feline goals ([`super::super::ai::goal::feline`]) including the relax-on-owner goal and
+//! feline goals (`super::super::ai::goal::feline`) including the relax-on-owner goal and
 //! its morning gift, the poses from the move speed, and the phantom scare (the creeper scare
 //! is the creeper's own avoid goals). Known differences: the ambient purreow draw (the sound
 //! hook has no random) and the gift item's position (dropped at the cat, not in front of its

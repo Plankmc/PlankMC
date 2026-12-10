@@ -195,7 +195,7 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
 /// here; the shared root save owns it.
 ///
 /// The comparison is against the stored compound decoded as the entity loader reads it
-/// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped motion, a
+/// (`CommonBaseline`), not against the raw tags: a wrong-length vector, a clamped motion, a
 /// normalized rotation or an unreadable UUID stays untouched on a no-op. A key is written in
 /// place when the base differs from that baseline, so a meaningful change (including setting
 /// a formerly nondefault value back to its default) is saved.

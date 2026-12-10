@@ -7,7 +7,7 @@
 //!
 //! `EntityGetter.getEntityCollisions(source, area)`: the area is inflated by 1e-7 and an
 //! entity is kept when `source.canCollideWith(entity)` holds, i.e. when it can be collided
-//! with and is not a passenger of the same vehicle ([`Entity::isPassengerOfSameVehicle`]:
+//! with and is not a passenger of the same vehicle (`Entity::isPassengerOfSameVehicle`:
 //! `getRootVehicle()` equality). A mover that is a player has no stored root vehicle, so a
 //! collider is excluded when its passenger subtree holds the player.
 //!
