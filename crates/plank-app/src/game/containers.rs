@@ -1248,6 +1248,18 @@ pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId,
     if cancelled {
         return;
     }
+    show_chest_boat_menu(state, connection, id, container_id, title);
+}
+
+/// The menu half of [`open_chest_boat`]: the previous menu closes, the vehicle viewing is
+/// registered, the menu opens and its screen and content are sent.
+fn show_chest_boat_menu(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    id: i32,
+    container_id: i32,
+    title: TextComponent,
+) {
     let menu = MenuKind::Generic9x3.new_menu(container_id);
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     let mut out = MenuOutput::default();
