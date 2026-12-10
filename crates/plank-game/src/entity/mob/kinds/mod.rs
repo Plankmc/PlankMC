@@ -982,6 +982,44 @@ pub fn travel(
 }
 
 // =============================================================================================
+// M11d SK-R: the riding hooks (one dispatch each)
+// =============================================================================================
+
+/// `getRiddenInput(controller, selfInput)` of a player-controlled mob: the kind's steering
+/// vector. Only the D1 family dispatches it for now; every other species gets the neutral
+/// default (the rider's strafe and forward) until its riding package adds an arm.
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+    match Which::of(&mob.species) {
+        Which::D1(kind) => kind.hooks().ridden_input(mob, input),
+        _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
+    }
+}
+
+/// `getRiddenSpeed(controller)` of a player-controlled mob: the kind's speed. The neutral
+/// default is the mob's current speed.
+pub fn ridden_speed(mob: &Mob) -> f32 {
+    match Which::of(&mob.species) {
+        Which::D1(kind) => kind.hooks().ridden_speed(mob),
+        _ => mob.mob.body.speed,
+    }
+}
+
+/// `tickRidden(controller, riddenInput)`: the kind's ridden step of the controlled mob.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().tick_ridden(cx, rider, input);
+    }
+}
+
+/// `Saddleable.isSaddleable()`: whether the mob's kind can wear a saddle.
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    match Which::of(&mob.species) {
+        Which::D1(kind) => kind.hooks().can_use_saddle(mob),
+        _ => false,
+    }
+}
+
+// =============================================================================================
 // M11c1 SK: the new hook points (one dispatch each)
 // =============================================================================================
 

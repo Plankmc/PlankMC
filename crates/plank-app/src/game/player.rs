@@ -95,6 +95,9 @@ pub(crate) struct Player {
     /// The entity id this player rides (M11d SK-R link state), `None` when standing. Not
     /// saved here: clearing on unload and the `RootVehicle` lifecycle are later slices.
     vehicle: Option<i32>,
+    /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
+    /// ridden mob reads). Not saved.
+    ride_input: plank_game::entity::riding::RideInput,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -207,6 +210,7 @@ impl Player {
             portal_cooldown: spawn.portal_cooldown,
             portal: None,
             vehicle: None,
+            ride_input: plank_game::entity::riding::RideInput::default(),
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -285,6 +289,17 @@ impl Player {
     /// packet, tracking or world effect.
     pub(crate) fn set_vehicle(&mut self, vehicle: Option<i32>) {
         self.vehicle = vehicle;
+    }
+
+    /// The movement keys of the last player-input packet (M11d SK-R).
+    pub(crate) fn ride_input(&self) -> plank_game::entity::riding::RideInput {
+        self.ride_input
+    }
+
+    /// Stores the movement keys of a player-input packet (M11d SK-R). State only: the
+    /// ridden mob reads them on its next travel.
+    pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
+        self.ride_input = input;
     }
 
     /// The level the player is in.

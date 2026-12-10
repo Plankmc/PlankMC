@@ -220,4 +220,29 @@ pub(crate) trait Hooks {
         let _ = (species, named);
         None
     }
+
+    /// `getRiddenInput(controller, selfInput)`: the steering vector of a player-controlled
+    /// mob. The neutral default is the rider's own strafe and forward.
+    fn ridden_input(&self, mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+        let _ = mob;
+        Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza()))
+    }
+
+    /// `getRiddenSpeed(controller)`: the speed of a player-controlled mob. The neutral
+    /// default keeps the mob's current speed.
+    fn ridden_speed(&self, mob: &Mob) -> f32 {
+        mob.mob.body.speed
+    }
+
+    /// `tickRidden(controller, riddenInput)`: the kind's per-tick ridden step (rotation from
+    /// the rider's look, boost, dash). Neutral: nothing.
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+        let _ = (cx, rider, input);
+    }
+
+    /// `Saddleable.isSaddleable()`: whether the kind can wear a saddle. Neutral: false.
+    fn can_use_saddle(&self, mob: &Mob) -> bool {
+        let _ = mob;
+        false
+    }
 }

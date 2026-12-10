@@ -141,7 +141,7 @@ impl PlayerPort for GamePlayers<'_> {
         self.players
             .values()
             .find(|p| p.entity_id() == player && !p.is_disconnected())
-            .and_then(|p| p.vehicle())
+            .and_then(super::super::player::Player::vehicle)
     }
 
     fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
@@ -151,6 +151,25 @@ impl PlayerPort for GamePlayers<'_> {
             .find(|p| p.entity_id() == player && !p.is_disconnected())
         {
             p.set_vehicle(vehicle);
+        }
+    }
+
+    fn ride_input(&self, player: i32) -> plank_game::entity::riding::RideInput {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(plank_game::entity::riding::RideInput::default, |p| {
+                p.ride_input()
+            })
+    }
+
+    fn set_ride_input(&mut self, player: i32, input: plank_game::entity::riding::RideInput) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_ride_input(input);
         }
     }
 

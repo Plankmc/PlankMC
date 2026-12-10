@@ -640,7 +640,7 @@ fn ai_step(
     }
     jump(world, id, fluids, can_float);
     if !no_ai {
-        travel_mob(world, id, fluids, can_float);
+        travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
@@ -875,9 +875,22 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     }
 }
 
+/// A riding hook's `f64` input component as the `f32` drive field (the value is 0 or ±1).
+#[allow(clippy::cast_possible_truncation, reason = "the ride input is 0 or ±1")]
+fn narrow(value: f64) -> f32 {
+    value as f32
+}
+
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
-/// distance, then TR's travel with the mob's drive; a landing with a fall hurts.
-fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+/// distance, then TR's travel with the mob's drive (from a player controller's input through
+/// the riding hooks when one controls it); a landing with a fall hurts.
+fn travel_mob(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    fluids: FluidHeights,
+    can_float: bool,
+) {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
     // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
     // motion and input are kept.
@@ -887,6 +900,17 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     });
     if refuse && let Some((base, _)) = mob_mut(world, id) {
         base.motion = Vec3::new(0.0, base.motion.y, 0.0);
+    }
+    // M11d SK-R: a player-controlled mob travels from its rider's input through the kind
+    // hooks (`LivingEntity.travelRidden`: the kind's tick-ridden, then its speed and input).
+    let ridden = crate::entity::riding::ridden_drive(world.as_dyn(), &*players, id);
+    if let Some(ridden) = ridden {
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut *players,
+            id,
+        };
+        super::kinds::tick_ridden(&mut cx, ridden.rider, ridden.input);
     }
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -898,13 +922,23 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     let own_travel = super::kinds::overrides_travel(mob);
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
-    let drive = Drive {
-        xxa: if refuse { 0.0 } else { body.xxa },
-        yya: body.yya,
-        zza: if refuse { 0.0 } else { body.zza },
-        speed: body.speed,
-        jumping: body.jumping,
-        can_float,
+    let drive = match ridden {
+        Some(ridden) => Drive {
+            xxa: narrow(ridden.input.x),
+            yya: narrow(ridden.input.y),
+            zza: narrow(ridden.input.z),
+            speed: ridden.speed,
+            jumping: ridden.jumping,
+            can_float,
+        },
+        None => Drive {
+            xxa: if refuse { 0.0 } else { body.xxa },
+            yya: body.yya,
+            zza: if refuse { 0.0 } else { body.zza },
+            speed: body.speed,
+            jumping: body.jumping,
+            can_float,
+        },
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;

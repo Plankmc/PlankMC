@@ -202,6 +202,17 @@ pub trait PlayerPort {
     fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
         let _ = (player, vehicle);
     }
+    /// The movement keys `player` last sent (M11d SK-R: the rider's input of a ridden mob).
+    /// Empty by default: a port that does not track the player-input packet.
+    fn ride_input(&self, player: i32) -> super::riding::RideInput {
+        let _ = player;
+        super::riding::RideInput::default()
+    }
+    /// Stores the player-input packet's keys for `player` (M11d SK-R). Does nothing by
+    /// default; a port through which players ride must override both methods.
+    fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
+        let _ = (player, input);
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.

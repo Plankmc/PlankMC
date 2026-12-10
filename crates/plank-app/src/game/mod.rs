@@ -35,6 +35,7 @@ mod player;
 mod player_data;
 mod portal;
 mod recipes;
+mod riding;
 mod secure_chat;
 mod spawn_prep;
 mod spawning;

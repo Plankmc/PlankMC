@@ -123,10 +123,12 @@ fn wrap_degrees(degrees: f32) -> f32 {
 /// What tracking needs from a serverbound packet, taken before the packet is handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PacketInput {
-    /// `player_input`: whether the shift key is down.
+    /// `player_input`: the held movement keys.
     Input {
         /// The `SHIFT` flag.
         shift: bool,
+        /// Every key flag (see `input_flags`).
+        flags: u8,
     },
     /// `player_command` with its action.
     Command(i32),
@@ -144,6 +146,7 @@ impl PacketInput {
         match packet {
             S::PlayerInput(p) => Self::Input {
                 shift: p.flags & input_flags::SHIFT != 0,
+                flags: p.flags,
             },
             S::PlayerCommand(p) => Self::Command(p.action.0),
             S::Punch(_) => Self::Punch,
@@ -346,9 +349,15 @@ impl Tracking {
         let loaded = player.client_loaded();
         let after = player.pos();
         match input {
-            // `handlePlayerInput`: `setShiftKeyDown` once the client has loaded.
-            PacketInput::Input { shift } if loaded => {
-                tracked.data.set_flag(FLAG_SHIFT_KEY_DOWN, shift);
+            // `handlePlayerInput`: the last client input is always kept (the ridden mob
+            // reads it); `setShiftKeyDown` runs once the client has loaded.
+            PacketInput::Input { shift, flags } => {
+                if let Some(player) = players.get_mut(&connection) {
+                    super::riding::on_player_input(player, flags);
+                }
+                if loaded {
+                    tracked.data.set_flag(FLAG_SHIFT_KEY_DOWN, shift);
+                }
             }
             // `handlePlayerCommand`: sprinting toggles a flag and the speed modifier.
             PacketInput::Command(action) if loaded => {
