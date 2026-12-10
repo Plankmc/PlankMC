@@ -4,18 +4,25 @@
 
 #![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
 
+use std::collections::BTreeMap;
+
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
-use super::{carries, dismount, mount, passengers, vehicle};
+use super::{
+    carries, controlling_passenger, dismount, dismount_player, mount, mount_player,
+    on_removing_with_players, passengers, tick_passengers, vehicle,
+};
 use crate::entity::index::Visibility;
 use crate::entity::mob::spawn::{self, SpawnGroupData, ZombieGroup};
 use crate::entity::mob::species::Species;
 use crate::entity::nbt::{self, Decoded};
+use crate::entity::players::{PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
 use crate::entity::{Entity, EntityKind, RemovalReason};
 use crate::hooks::{Decision, EntitySpawn, GameHooks, Scope, SpawnReason};
+use crate::living::damage::HurtOutcome;
 use crate::loot::random::RandomSource;
-use crate::world::BlockWorld;
-use crate::world::memory::MemoryWorld;
+use crate::world::memory::{MemoryPlayers, MemoryWorld};
+use crate::world::{BlockWorld, PlayerFacts};
 
 const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
 
@@ -457,4 +464,168 @@ fn a_controlled_vehicle_walks_where_its_rider_sends_it() {
         .goals
         .disabled;
     assert_ne!(flags_off & crate::entity::ai::goal::MOVE, 0);
+}
+
+/// The memory players plus the player side of the rider link (`vehicle`), which
+/// [`MemoryPlayers`] does not track yet. Mount functions read and write it through
+/// [`PlayerPort`].
+struct RidingPlayers {
+    inner: MemoryPlayers,
+    vehicles: BTreeMap<i32, i32>,
+}
+
+impl RidingPlayers {
+    fn new(inner: MemoryPlayers) -> Self {
+        Self {
+            inner,
+            vehicles: BTreeMap::new(),
+        }
+    }
+}
+
+impl PlayerPort for RidingPlayers {
+    fn living(&self, player: i32) -> Option<PlayerLiving> {
+        self.inner.living(player)
+    }
+
+    fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
+        self.inner.hurt(world, player, hit)
+    }
+
+    fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
+        self.inner.apply(world, player, change);
+    }
+
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        self.vehicles.get(&player).copied()
+    }
+
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        match vehicle {
+            Some(vehicle) => {
+                self.vehicles.insert(player, vehicle);
+            }
+            None => {
+                self.vehicles.remove(&player);
+            }
+        }
+    }
+}
+
+const PLAYER: i32 = 100;
+const OTHER: i32 = 101;
+
+/// The block world plus two real players in the port.
+fn riding_world() -> (MemoryWorld, RidingPlayers) {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    world.add_player(PlayerFacts::standing(OTHER, AT));
+    let players = RidingPlayers::new(world.memory_players().clone());
+    (world, players)
+}
+
+#[test]
+fn a_player_mounts_and_dismounts_both_sides() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(!mount_player(&mut world, &mut players, PLAYER, PLAYER));
+    assert!(!mount_player(&mut world, &mut players, PLAYER, 9999));
+    assert!(!mount_player(&mut world, &mut players, 999, chicken));
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(players.vehicle(PLAYER), Some(chicken));
+    assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+    assert!(carries(&world, chicken, PLAYER));
+    assert!(
+        !mount_player(&mut world, &mut players, PLAYER, chicken),
+        "the same vehicle again"
+    );
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    assert!(!dismount_player(&mut world, &mut players, PLAYER));
+}
+
+#[test]
+fn a_player_obeys_the_vehicle_capacity() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(
+        !mount_player(&mut world, &mut players, OTHER, chicken),
+        "a chicken has one seat"
+    );
+}
+
+#[test]
+fn a_player_leaves_its_old_vehicle_first() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    let pig = world.add_mob("minecraft:pig", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(mount_player(&mut world, &mut players, PLAYER, pig));
+    assert_eq!(players.vehicle(PLAYER), Some(pig));
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    assert_eq!(passengers(entity(&world, pig)), &[PLAYER]);
+}
+
+#[test]
+fn a_player_takes_the_first_seat_unless_a_player_has_it() {
+    let (mut world, mut players) = riding_world();
+    let camel = world.add_mob("minecraft:camel_husk", AT);
+    let husk = world.add_mob("minecraft:husk", AT);
+    assert!(mount(&mut world, husk, camel));
+    assert!(mount_player(&mut world, &mut players, PLAYER, camel));
+    assert_eq!(passengers(entity(&world, camel)), &[PLAYER, husk]);
+    assert!(mount_player(&mut world, &mut players, OTHER, camel));
+    assert_eq!(passengers(entity(&world, camel)), &[PLAYER, husk, OTHER]);
+}
+
+#[test]
+fn a_player_link_does_not_disturb_a_mob_controlled_vehicle() {
+    let (mut world, mut players) = riding_world();
+    let camel = world.add_mob("minecraft:camel_husk", AT);
+    let husk = world.add_mob("minecraft:husk", AT);
+    assert!(mount(&mut world, husk, camel));
+    assert_eq!(controlling_passenger(&world, camel), Some(husk));
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(controlling_passenger(&world, camel), Some(husk));
+    assert_eq!(vehicle(entity(&world, husk)), Some(camel));
+}
+
+#[test]
+fn the_passenger_tick_keeps_a_player_link() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    tick_passengers(&mut world, &mut players, chicken, true);
+    assert_eq!(players.vehicle(PLAYER), Some(chicken));
+    assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+}
+
+#[test]
+fn removing_a_vehicle_clears_its_player_and_mob_riders() {
+    let (mut world, mut players) = riding_world();
+    let camel = world.add_mob("minecraft:camel_husk", AT);
+    let husk = world.add_mob("minecraft:husk", AT);
+    assert!(mount(&mut world, husk, camel));
+    assert!(mount_player(&mut world, &mut players, PLAYER, camel));
+    on_removing_with_players(&mut world, &mut players, camel, true);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(vehicle(entity(&world, husk)), None);
+    assert!(passengers(entity(&world, camel)).is_empty());
+}
+
+#[test]
+fn a_dismount_clears_a_link_whose_vehicle_is_gone() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    // A removal that bypassed the player-aware path leaves the player side stale.
+    world
+        .context()
+        .entities
+        .remove(chicken, RemovalReason::Discarded);
+    assert!(dismount_player(&mut world, &mut players, PLAYER));
+    assert_eq!(players.vehicle(PLAYER), None);
 }
