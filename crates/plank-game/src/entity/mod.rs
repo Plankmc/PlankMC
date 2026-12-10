@@ -38,6 +38,7 @@ pub mod falling_block;
 pub mod fangs;
 pub mod index;
 pub mod item;
+pub mod leash;
 pub mod lightning;
 pub mod mob;
 pub mod mount;
@@ -51,6 +52,7 @@ pub mod static_entity;
 pub mod store;
 pub mod tnt;
 pub mod types;
+pub mod vehicle;
 
 use std::collections::HashMap;
 use std::sync::Arc;

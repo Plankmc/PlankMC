@@ -159,7 +159,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     state.can_pick_up_loot = stored.boolean("CanPickUpLoot").unwrap_or(false);
     state.persistence_required = stored.boolean("PersistenceRequired").unwrap_or(false);
     state.drop_chances = DropChances::from_nbt(stored);
-    state.leash = stored.get("leash").cloned();
+    state.leash = crate::entity::leash::LeashData::from_nbt(stored);
     let radius = stored.int("home_radius").unwrap_or(-1);
     state.home = (radius >= 0).then(|| {
         let pos = match stored.int_array("home_pos") {
@@ -243,7 +243,7 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     out.insert("PersistenceRequired", state.persistence_required);
     state.drop_chances.write_nbt(out);
     if let Some(leash) = &state.leash {
-        out.insert("leash", leash.clone());
+        leash.write_nbt(out);
     }
     if let Some((pos, radius)) = state.home {
         out.insert("home_radius", radius);

@@ -6,6 +6,7 @@ use plank_types::BlockPos;
 use super::equipment::{DropChances, Equipment};
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
+use crate::entity::leash::LeashData;
 
 /// `Mob`'s fields that stay in the record (design §3.1).
 #[derive(Debug, Clone, PartialEq)]
@@ -37,8 +38,9 @@ pub struct MobState {
     pub aware: bool,
     /// The aggressive flag (mob flags bit 4).
     pub aggressive: bool,
-    /// The leash, round-tripped (behaviour in M11d).
-    pub leash: Option<plank_nbt::Tag>,
+    /// The leash, typed: the saved attachment (an entity holder UUID or a knot block
+    /// position) with its stored tag for a faithful round trip (behaviour in M11d).
+    pub leash: Option<LeashData>,
     /// The home position and radius.
     pub home: Option<(BlockPos, i32)>,
     /// `DeathLootTable` and `DeathLootTableSeed`.
