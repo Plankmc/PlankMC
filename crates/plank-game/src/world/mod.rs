@@ -220,14 +220,29 @@ pub struct WorldContext {
     pub game_events: game_event::GameEventListenerRegistry,
     /// Vibration particles sent by listeners, drained by the application.
     pub vibration_particles: Vec<game_event::VibrationParticle>,
-    /// The shrieker-to-warden summon (the GE no-op until WD installs its own).
+    /// The shrieker-to-warden summon (the warden kind's [`crate::entity::mob::kinds::warden::WardenSummoner`]).
     pub shriek_warden: std::sync::Arc<dyn game_event::ShriekWarden>,
+    /// Darkness pulses queued by rules that hold no player port (the shrieker, M11c2 WD):
+    /// the application drains them into the players while it holds the port.
+    pub darkness_pulses: Vec<DarknessPulse>,
     /// The end fight's signals from the entity rules to the application's fight manager
     /// (DF), drained each tick: the dragon's death, which the saved data alone cannot see.
     pub end_fight_events: Vec<EndFightEvent>,
     /// The warden spawn tracker changes the sculk shriekers asked for (M11c2 SC), applied to
     /// the players by the application and cleared after.
     pub warden_tracker_updates: Vec<(i32, crate::blocks::sculk::warden::WardenTracker)>,
+}
+
+/// A darkness pulse queued in [`WorldContext::darkness_pulses`] by a rule with no player port
+/// (the shrieker, M11c2 WD): the application applies it to the players around.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DarknessPulse {
+    /// Where the pulse comes from.
+    pub position: Vec3,
+    /// Its radius in blocks.
+    pub radius: i32,
+    /// The entity behind it, if any.
+    pub source: Option<crate::entity::EntityRef>,
 }
 
 /// A signal from the entity rules to the end's fight manager (DF).
@@ -300,7 +315,8 @@ impl WorldContext {
             // M11c2 (GE).
             game_events: game_event::GameEventListenerRegistry::new(),
             vibration_particles: Vec::new(),
-            shriek_warden: std::sync::Arc::new(game_event::NoShriekWarden),
+            shriek_warden: std::sync::Arc::new(crate::entity::mob::kinds::warden::WardenSummoner),
+            darkness_pulses: Vec::new(),
             end_fight_events: Vec::new(),
             warden_tracker_updates: Vec::new(),
         }
@@ -399,6 +415,8 @@ pub struct Rules {
     pub spawner_blocks_work: bool,
     /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
     pub spawn_patrols: bool,
+    /// `spawn_wardens` (default on; M11c2 WD: the shrieker's warden).
+    pub spawn_wardens: bool,
 }
 
 impl Default for Rules {
@@ -438,6 +456,7 @@ impl Default for Rules {
             spawn_phantoms: true,
             spawner_blocks_work: true,
             spawn_patrols: true,
+            spawn_wardens: true,
         }
     }
 }

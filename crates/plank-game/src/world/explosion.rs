@@ -788,6 +788,10 @@ pub fn hurt_entities(
                 continue;
             }
         }
+        // M11c2 WD: `Warden.ignoreExplosion` while digging or emerging.
+        if crate::entity::mob::kinds::warden::ignores_explosion(world.as_dyn(), victim.entity) {
+            continue;
+        }
         let distance = victim.feet.distance_squared(center).sqrt();
         let d = distance / diameter;
         if d > 1.0 {

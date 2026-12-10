@@ -794,6 +794,9 @@ impl ServerState {
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
             level::entities(&mut world, &mut players);
+            // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
+            // the player port is held.
+            plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
         }
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);

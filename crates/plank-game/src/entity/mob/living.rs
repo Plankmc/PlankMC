@@ -514,6 +514,8 @@ pub fn sound_volume(type_id: i32) -> f32 {
         Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
         // M11c1 NF: `Ghast.getSoundVolume`.
         Some("minecraft:ghast") => 5.0,
+        // M11c2 WD: `Warden.getSoundVolume`.
+        Some("minecraft:warden") => super::kinds::warden::SOUND_VOLUME,
         _ => 1.0,
     }
 }

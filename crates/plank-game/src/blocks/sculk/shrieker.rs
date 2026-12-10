@@ -12,7 +12,7 @@
 //! The shrieker saves the last warning level (`warning_level`), as vanilla does; the tracker
 //! itself is the player's (saved in the player data).
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use crate::blocks::families::state;
 use crate::blocks::sculk::SCULK_SHRIEKER;
@@ -104,14 +104,15 @@ fn shriek(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, source: Option<
     );
 }
 
-/// `SculkShriekerBlockEntity.canRespond`: can summon, not peaceful, warden spawning on (the
-/// `doWardenSpawning` game rule is not in Plank's rules yet: WD owns it).
+/// `SculkShriekerBlockEntity.canRespond`: can summon, not peaceful, warden spawning on.
 pub fn can_respond(world: &dyn BlockWorld, state: u16) -> bool {
-    state::get_bool(state, "can_summon") && world.context_ref().environment.difficulty != 0
+    state::get_bool(state, "can_summon")
+        && world.context_ref().environment.difficulty != 0
+        && world.context_ref().rules.spawn_wardens
 }
 
 /// `SculkShriekerBlockEntity.tryRespond`: summon a warden at warning 4, or play the reply
-/// sound; the darkness around is WD's.
+/// sound, then the darkness around (applied by the application, which holds the player port).
 pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
     let state = world.state(pos);
     let warning = warning_level(world.as_dyn(), pos);
@@ -121,6 +122,20 @@ pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
     if !try_summon_warden(world, pos, warning) {
         play_warden_reply_sound(world, pos, warning);
     }
+    // `Warden.applyDarknessAround(level, Vec3.atCenterOf(pos), null, 40)`: no player port in a
+    // block tick, so the pulse waits in the level's outbox for the entity phase.
+    world
+        .context()
+        .darkness_pulses
+        .push(crate::world::DarknessPulse {
+            position: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ),
+            radius: DARKNESS_RADIUS,
+            source: None,
+        });
 }
 
 /// `SculkShriekerBlockEntity.trySummonWarden`: at warning 4, the level's
