@@ -1249,8 +1249,20 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     let wolf = super::kinds::wolf::ambient_facts(mob, world.game_time());
     // M11d FO: `Fox.getAmbientSound` (sleep, the night screech draw, ambient).
     let fox = super::kinds::fox::ambient_facts(mob, entity.base.bounding_box(), &*world);
+    // M11d TT: `Turtle.getAmbientSound` (the land ambient on land, on ground and adult).
+    let turtle = matches!(mob.species, super::species::Species::Turtle(_)).then(|| {
+        super::kinds::turtle::ambient_override(
+            entity.base.physics.in_water,
+            entity.base.on_ground,
+            mob.is_baby(),
+        )
+    });
     let species_sound = if wolf.is_none() && fox.is_none() {
-        super::living::species_sound(mob, type_id, SoundKind::Ambient)
+        let base = super::living::species_sound(mob, type_id, SoundKind::Ambient);
+        match turtle {
+            Some(land) => land.or(base),
+            None => base,
+        }
     } else {
         None
     };

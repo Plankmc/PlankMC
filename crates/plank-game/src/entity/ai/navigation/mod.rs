@@ -1240,7 +1240,12 @@ impl Navigator for PathNavigation {
                 plank_data::shapes::Face::Up,
                 plank_data::physics::SupportType::Full,
             ),
-            NavKind::Amphibious => !plank_data::blocks::is_air(world.state(below)),
+            NavKind::Amphibious => {
+                match crate::entity::mob::kinds::turtle::stable_destination(mob, pos) {
+                    Some(stable) => stable,
+                    None => !plank_data::blocks::is_air(world.state(below)),
+                }
+            }
         }
     }
 

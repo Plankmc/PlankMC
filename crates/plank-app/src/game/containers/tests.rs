@@ -1709,7 +1709,13 @@ fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
     // A saddle quick-moved from the player's inventory reaches the horse's equipment.
     game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
     game.shift_click(ALEX, 2);
-    let entity = game.state.block_changes.context.entities.get(horse).unwrap();
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(horse)
+        .unwrap();
     let plank_game::entity::EntityKind::Mob(mob) = &entity.kind else {
         panic!()
     };
@@ -1765,8 +1771,15 @@ fn entity_container_menu_honours_a_cancelled_inventory_open() {
     super::open_chest_boat(&mut game.state, ALEX, boat);
     assert_eq!(game.open_id(ALEX), None, "the cancel opens nothing");
     assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
-    assert!(super::open_entity_container(&mut game.state, ALEX, cart), "the use is consumed");
-    assert_eq!(game.open_id(ALEX), None, "the cart's cancel opens nothing too");
+    assert!(
+        super::open_entity_container(&mut game.state, ALEX, cart),
+        "the use is consumed"
+    );
+    assert_eq!(
+        game.open_id(ALEX),
+        None,
+        "the cart's cancel opens nothing too"
+    );
     assert!(decode::<OpenScreen>(&game.take(ALEX), cb::OPEN_SCREEN).is_empty());
     let calls = hooks.calls_of(HookId::InventoryOpen);
     let ids: Vec<(i32, i32)> = calls
@@ -1782,5 +1795,10 @@ fn entity_container_menu_honours_a_cancelled_inventory_open() {
     hooks.allow(HookId::InventoryOpen);
     super::open_chest_boat(&mut game.state, ALEX, boat);
     let sent = game.take(ALEX);
-    assert!(decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].container_id.0 > 1);
+    assert!(
+        decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0]
+            .container_id
+            .0
+            > 1
+    );
 }

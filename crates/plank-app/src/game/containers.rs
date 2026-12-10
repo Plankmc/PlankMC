@@ -1330,10 +1330,13 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
     };
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
-    state
-        .containers
-        .mounts
-        .insert(connection, MountView { container_id, mount });
+    state.containers.mounts.insert(
+        connection,
+        MountView {
+            container_id,
+            mount,
+        },
+    );
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };

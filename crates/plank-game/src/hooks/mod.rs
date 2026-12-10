@@ -234,6 +234,15 @@ pub enum HookId {
     // M11d BT.
     /// `inventory.open`: `InventoryOpenEvent`.
     InventoryOpen,
+    // M11d TT.
+    /// `entity.turtle_go_home`: Paper's `TurtleGoHomeEvent`.
+    TurtleGoHome,
+    /// `entity.turtle_start_digging`: Paper's `TurtleStartDiggingEvent`.
+    TurtleStartDigging,
+    /// `entity.turtle_lay_egg`: Paper's `TurtleLayEggEvent`.
+    TurtleLayEgg,
+    /// `entity.fertilize_egg`: Paper's `EntityFertilizeEggEvent`.
+    EntityFertilizeEgg,
 }
 
 impl HookId {
@@ -296,6 +305,10 @@ impl HookId {
             Self::Leash => "entity.leash",
             Self::Unleash => "entity.unleash",
             Self::InventoryOpen => "inventory.open",
+            Self::TurtleGoHome => "entity.turtle_go_home",
+            Self::TurtleStartDigging => "entity.turtle_start_digging",
+            Self::TurtleLayEgg => "entity.turtle_lay_egg",
+            Self::EntityFertilizeEgg => "entity.fertilize_egg",
         }
     }
 }
@@ -1289,6 +1302,44 @@ pub struct Unleash {
     pub drop: bool,
 }
 
+/// `entity.turtle_go_home`: a turtle is about to go home (Paper's `TurtleGoHomeEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleGoHome {
+    /// The turtle.
+    pub entity: i32,
+}
+
+/// `entity.turtle_start_digging`: a turtle on its egg spot is about to start digging
+/// (Paper's `TurtleStartDiggingEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleStartDigging {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+}
+
+/// `entity.turtle_lay_egg`: a turtle finished digging (Paper's `TurtleLayEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleLayEgg {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+    /// How many eggs (1 to 4).
+    pub egg_count: i32,
+}
+
+/// `entity.fertilize_egg`: two turtles bred, the mother about to carry its egg (Paper's
+/// `EntityFertilizeEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityFertilizeEgg {
+    /// The mother (the animal that ran the breed goal).
+    pub mother: i32,
+    /// The father.
+    pub father: i32,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -1945,6 +1996,36 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// window id is still spent, as Paper's `openMenu` does). [`Decision::Modify`] is
     /// ignored.
     fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d TT: turtles.
+
+    /// `entity.turtle_go_home` (cancellable): [`Decision::Cancel`] keeps the go-home goal from
+    /// starting.
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_start_digging` (cancellable): [`Decision::Cancel`] does not start the
+    /// dig and leaves the egg flag alone.
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_lay_egg` (cancellable): [`Decision::Cancel`] places no egg (the turtle
+    /// still ends its laying and enters love); [`Decision::Modify`] sets the egg count.
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.fertilize_egg` (cancellable): [`Decision::Cancel`] leaves the mother without an
+    /// egg (the breed bookkeeping already ran, a known difference from Paper's early return).
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }
