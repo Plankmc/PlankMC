@@ -630,6 +630,100 @@ fn m11d_bt_boat_boards_a_mob_and_pushes_boats() {
     );
 }
 
+/// A destroyed chest boat scatters its contents (three level-random draws per slot, empty
+/// ones included); an unloaded one drops nothing, and a pending loot table is not rolled.
+#[test]
+fn m11d_bt_boat_chest_contents_drop_on_destroy() {
+    use crate::entity::RemovalReason;
+    use crate::loot::random::{LegacyRandom, RandomSource};
+
+    let boat_with_one_item = |world: &mut MemoryWorld, loot: bool| {
+        let id = spawn(world, "minecraft:oak_chest_boat", Vec3::new(8.5, 64.0, 8.5));
+        let mut entry = plank_items::ItemStack::of(
+            plank_items::ItemId::from_name("minecraft:stone").unwrap(),
+            3,
+        )
+        .to_nbt()
+        .unwrap();
+        entry.insert("Slot", plank_nbt::Tag::Byte(4));
+        if let Some(container) = super::boat_mut(world, id).and_then(|d| d.container.as_mut()) {
+            container.items = Some(plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(entry)]));
+            if loot {
+                container.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
+            }
+        }
+        id
+    };
+
+    // Killed: the contents scatter and the random advances exactly as vanilla draws.
+    let mut world = MemoryWorld::new();
+    let id = boat_with_one_item(&mut world, false);
+    world.seed_randoms(0, 7, 0);
+    let mut expected = LegacyRandom::new(7);
+    for slot in 0..27 {
+        let _ = expected.next_double();
+        let _ = expected.next_double();
+        let _ = expected.next_double();
+        if slot == 4 {
+            let _ = expected.next_int_bounded(21);
+            let _ = expected.triangle(0.0, 0.114_850_001_711_398_36);
+            let _ = expected.triangle(0.2, 0.114_850_001_711_398_36);
+            let _ = expected.triangle(0.0, 0.114_850_001_711_398_36);
+        }
+    }
+    crate::entity::remove_entity(&mut world, id, RemovalReason::Killed);
+    let drops: Vec<_> = world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter(|event| matches!(event, crate::world::events::WorldEvent::SpawnItem { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(drops.len(), 1, "{drops:?}");
+    let crate::world::events::WorldEvent::SpawnItem { stack, .. } = &drops[0] else {
+        unreachable!()
+    };
+    assert_eq!(stack.count(), 3);
+    assert_eq!(world.context().random.next_long(), expected.next_long());
+
+    // Unloaded: no drop, no draw.
+    let mut world = MemoryWorld::new();
+    let id = boat_with_one_item(&mut world, false);
+    world.seed_randoms(0, 7, 0);
+    crate::entity::remove_entity(&mut world, id, RemovalReason::UnloadedToChunk);
+    assert!(
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .all(|event| !matches!(event, crate::world::events::WorldEvent::SpawnItem { .. }))
+    );
+    assert_eq!(
+        world.context().random.next_long(),
+        LegacyRandom::new(7).next_long()
+    );
+
+    // A pending loot table: nothing drops (the block containers' known difference).
+    let mut world = MemoryWorld::new();
+    let id = boat_with_one_item(&mut world, true);
+    world.seed_randoms(0, 7, 0);
+    crate::entity::remove_entity(&mut world, id, RemovalReason::Killed);
+    assert!(
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .all(|event| !matches!(event, crate::world::events::WorldEvent::SpawnItem { .. }))
+    );
+    assert_eq!(
+        world.context().random.next_long(),
+        LegacyRandom::new(7).next_long()
+    );
+}
+
 /// The entity events of the world's outbox (sounds among them).
 fn sounds(world: &MemoryWorld) -> Vec<crate::entity::events::EntityEvent> {
     world

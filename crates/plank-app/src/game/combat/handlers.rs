@@ -543,8 +543,44 @@ impl ServerState {
             }
             return;
         }
+        // M11d BT: a chest boat's menu, after the ride attempt (a player with a free seat
+        // boards unless sneaking; the ride itself is wired elsewhere).
+        if target.kind == TargetKind::Vehicle
+            && self.chest_boat_use(connection, target.entity.id(), sneaking)
+        {
+            return;
+        }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
         tracing::trace!("connection {connection}: interact_on passes");
+    }
+
+    /// `AbstractChestBoat.interact`'s container part (M11d BT): a chest boat opens its
+    /// three-row menu unless the player could take a seat and is not sneaking. Whether the
+    /// click was handled.
+    fn chest_boat_use(&mut self, connection: ConnectionId, id: i32, sneaking: bool) -> bool {
+        let chest = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|entity| {
+                matches!(&entity.kind, EntityKind::Vehicle(vehicle)
+                    if matches!(vehicle.kind, plank_game::entity::vehicle::VehicleKind::Boat { chest: true, .. }))
+            });
+        if !chest {
+            return false;
+        }
+        let can_board = {
+            let world = self.level_blocks();
+            world.context_ref().entities.get(id).is_some_and(|entity| {
+                plank_game::entity::vehicle::boat::can_add_passenger(&world, entity) == Some(true)
+            })
+        };
+        if !sneaking && can_board {
+            return false;
+        }
+        super::super::containers::open_chest_boat(self, connection, id);
+        true
     }
 
     /// M11a: `interactOn` of a mob (see the module documentation).

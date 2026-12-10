@@ -1118,6 +1118,47 @@ struct Candidate {
     forbidden: bool,
 }
 
+// =============================================================================================
+// Removal
+// =============================================================================================
+
+/// `AbstractChestBoat.remove`'s contents drop: `Containers.dropContents` scatters every
+/// container slot at the boat's position with the level random (three draws per slot, empty
+/// ones included). A pending loot table is not rolled - the block containers' known
+/// difference - so nothing drops then.
+pub fn on_remove(world: &mut dyn BlockWorld, id: i32) {
+    let Some((pos, container)) = world.context_ref().entities.get(id).and_then(|entity| {
+        let crate::entity::EntityKind::Vehicle(vehicle) = &entity.kind else {
+            return None;
+        };
+        let VehicleData::Boat(data) = &vehicle.data else {
+            return None;
+        };
+        Some((entity.base.block_pos(), data.container.clone()))
+    }) else {
+        return;
+    };
+    let Some(container) = container else {
+        return;
+    };
+    if container.loot_table.is_some() {
+        return;
+    }
+    let slots = container.slots(27);
+    let mut events = Vec::new();
+    for slot in slots {
+        let stack = slot
+            .stack()
+            .cloned()
+            .unwrap_or(plank_items::ItemStack::EMPTY);
+        crate::loot::drops::scatter(&mut world.context().random, &mut events, pos, stack);
+    }
+    let outbox = &mut world.context().events;
+    for event in events {
+        outbox.push(event);
+    }
+}
+
 /// `ejectPassengers()`: every rider stops riding.
 fn eject_passengers(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let riders = world
