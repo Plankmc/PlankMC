@@ -121,6 +121,10 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     if matches!(kind_of(world, id), Some(MinecartKind::Tnt)) {
         super::tnt_minecart::tick(world, id);
     }
+    // `MinecartHopper.tick` after `super.tick`: pull one item while enabled.
+    if matches!(kind_of(world, id), Some(MinecartKind::Hopper)) {
+        super::hopper_minecart::tick(world, id);
+    }
 }
 
 /// `Entity.applyGravity` of a minecart: `motion.y -= gravity` unless `NoGravity`.
@@ -387,6 +391,7 @@ fn activate_minecart(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, powered
     match kind_of(world, id) {
         Some(MinecartKind::Rideable) => activate_rideable(world, id, powered),
         Some(MinecartKind::Tnt) => super::tnt_minecart::activate(world, id, powered),
+        Some(MinecartKind::Hopper) => super::hopper_minecart::activate(world, id, powered),
         _ => {}
     }
     let _ = pos;
@@ -474,12 +479,17 @@ pub fn spawn(
     let mut base = EntityBase::new(id, uuid, i32::from(type_id), pos, info.width, info.height);
     base.motion = motion;
     base.old_pos = pos;
+    // A container kind always has its container (empty until something is put in it).
+    let mut data = super::record::MinecartData::default();
+    if kind.container_size().is_some() {
+        data.container = Some(super::record::ContainerData::default());
+    }
     let vehicle = super::record::Vehicle {
         kind: super::record::VehicleKind::Minecart(kind),
         damage: 0.0,
         hurt_time: 0,
         hurt_dir: 1,
-        data: super::record::VehicleData::Minecart(super::record::MinecartData::default()),
+        data: super::record::VehicleData::Minecart(data),
         raw: plank_nbt::Compound::new(),
     };
     Some(crate::entity::add_fresh_entity(

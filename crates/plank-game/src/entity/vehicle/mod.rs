@@ -21,6 +21,7 @@ use crate::world::BlockWorld;
 
 pub mod boat;
 pub mod furnace_minecart;
+pub mod hopper_minecart;
 pub mod minecart;
 pub mod nbt;
 pub mod rail;
