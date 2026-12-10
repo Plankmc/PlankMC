@@ -623,6 +623,11 @@ pub fn add_fresh_entity(world: &mut dyn BlockWorld, entity: Entity) -> i32 {
 /// `Entity.remove(reason)`: takes the entity `id` out of the store and, when it was visible,
 /// queues [`events::EntityEvent::Removed`]. Returns the removed record.
 pub fn remove_entity(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    // The family's removal hook before the riding part: a chest boat (or container minecart)
+    // drops its contents when destroyed (`AbstractChestBoat.remove`).
+    if reason.should_destroy() {
+        vehicle::tick::remove_kind(world, id);
+    }
     // M11b (design D11): `setRemoved`'s riding part (the unload paths keep the relation, which
     // the vehicle's save carries).
     if !matches!(

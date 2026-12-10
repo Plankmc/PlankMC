@@ -376,6 +376,8 @@ impl Species {
                 // M11d FR.
                 | Self::Frog(_)
                 | Self::Tadpole(_)
+                // M11d TT.
+                | Self::Turtle(_)
                 // M11d RD.
                 | Self::Camel(_)
                 // M11d FO.
@@ -436,6 +438,8 @@ impl Species {
                 | Self::Ocelot(_)
                 // M11d FR: the frog is an `Animal`.
                 | Self::Frog(_)
+                // M11d TT: the turtle is an `Animal`.
+                | Self::Turtle(_)
                 // M11d FO: the fox is an `Animal`.
                 | Self::Fox(_)
                 // M11d HA: the horse is an `Animal` (the abstract horse family base).

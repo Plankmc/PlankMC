@@ -5,8 +5,9 @@
 //! * **Turtle eggs** (random tick, on `#sand`): when the `turtle_egg_hatch_chance` attribute
 //!   is above 0 and `next_float()` of the level random is below it, hatch 0 → 1 → 2 (flags 2,
 //!   Paper's write before the crack sound, volume 0.7, pitch 0.9..1.1 from the tick's random);
-//!   at hatch 2 the egg stays and rolls again on later ticks. `onPlace` on sand sends level
-//!   event 2012 (data 15), on every state change like vanilla's.
+//!   at hatch 2 the hatch runs: the hatch sound, the block removed, then for each egg a level
+//!   event 2001 and a baby turtle at a fixed offset with its home at the egg. `onPlace` on
+//!   sand sends level event 2012 (data 15), on every state change like vanilla's.
 //! * **Sniffer eggs** (scheduled ticks): `onPlace` (every state change) sends 3009 when boosted
 //!   (`#sniffer_egg_hatch_boost` below) and schedules a tick at a third of the hatch time
 //!   (24000, boosted 12000: Paper's `entities.sniffer.hatch-time` and `boosted-hatch-time` at
@@ -188,6 +189,47 @@ fn turtle_egg(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mu
             CRACK_VOLUME,
             pitch,
         );
+    } else {
+        hatch_turtle_eggs(world, state, pos, random);
+    }
+}
+
+/// `TurtleEggBlock`'s hatch: the hatch sound, the block removed, then per egg a level event
+/// 2001 with the old state and a baby turtle at `x + 0.3 + i·0.2, y, z + 0.3` (yaw and pitch
+/// 0) whose home is the egg's block. Paper's `BlockFadeEvent` and the add's spawn event are
+/// not in this repo's hook table; the turtles are added with the `EGG` reason.
+fn hatch_turtle_eggs(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    random: &mut SimpleRandom,
+) {
+    let pitch = crack_pitch(random);
+    play_sound(
+        world,
+        pos,
+        "minecraft:entity.turtle.egg_hatch",
+        CRACK_VOLUME,
+        pitch,
+    );
+    crate::world::remove_block(world, pos, false);
+    let Some(type_id) = crate::entity::types::type_id("minecraft:turtle") else {
+        return;
+    };
+    let eggs = get_int(state, "eggs").unwrap_or(1);
+    for i in 0..eggs {
+        level_event(world, 2001, pos, i32::from(state));
+        #[allow(clippy::cast_precision_loss, reason = "an egg index below four")]
+        let x = f64::from(pos.x) + 0.3 + f64::from(i) * 0.2;
+        let spawn_pos = plank_types::Vec3::new(x, f64::from(pos.y), f64::from(pos.z) + 0.3);
+        let mut turtle = crate::entity::mob::spawn::create(world, type_id, spawn_pos);
+        crate::entity::mob::kinds::turtle::set_baby(&mut turtle);
+        crate::entity::mob::kinds::turtle::set_home_pos(&mut turtle, pos);
+        turtle.base.yaw = 0.0;
+        turtle.base.pitch = 0.0;
+        turtle.base.old_yaw = 0.0;
+        turtle.base.old_pitch = 0.0;
+        crate::entity::mob::spawn::add_mob(world, turtle, crate::hooks::SpawnReason::Egg);
     }
 }
 
@@ -313,6 +355,7 @@ mod tests {
     use plank_data::blocks::{block, default_state};
 
     use super::*;
+    use crate::entity::mob::species::Species;
     use crate::loot::random::LegacyRandom;
     use crate::world::memory::MemoryWorld;
 
@@ -402,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn turtle_egg_holds_at_2() {
+    fn turtle_egg_cracks_then_hatches() {
         let mut world = MemoryWorld::new();
         world.put(p(8, 63, 8), s("sand"));
         world.put(AT, s("turtle_egg"));
@@ -416,7 +459,7 @@ mod tests {
         assert_eq!(hatch(&world), 0);
 
         // At chance 1 every tick passes: 0 → 1 → 2, flags 2, the crack sound after the write
-        // with its pitch from the tick's random; then the egg holds at 2.
+        // with its pitch from the tick's random.
         world.context().environment.turtle_egg_hatch_chance = 1.0;
         let crack = sound_id("minecraft:entity.turtle.egg_crack").unwrap();
         for expected in 1..=2 {
@@ -427,15 +470,6 @@ mod tests {
             assert_eq!(sounds(&world).last(), Some(&(crack, CRACK_VOLUME, pitch)));
         }
         assert_eq!(world.changed(), &[AT, AT]);
-        let sounds_before = sounds(&world).len();
-        let level = world.context_ref().random.clone();
-        for _ in 0..50 {
-            random_tick_at(&mut world, AT, &mut random);
-        }
-        assert_eq!(hatch(&world), 2);
-        assert_eq!(world.state(AT), sw("turtle_egg", &[("hatch", "2")]));
-        assert_eq!(sounds(&world).len(), sounds_before, "no hatch sound");
-        assert_ne!(world.context_ref().random, level, "it keeps rolling");
 
         // Off sand nothing cracks.
         let mut world = MemoryWorld::new();
@@ -452,6 +486,72 @@ mod tests {
         world.put(AT, s("turtle_egg"));
         on_place(&mut world, s("turtle_egg"), AT, 0, false);
         assert_eq!(level_events(&world), vec![(TURTLE_EGG_PLACEMENT, 15)]);
+    }
+
+    /// The hatch at stage 2: the hatch sound with the tick random's pitch, the block removed,
+    /// one level event 2001 per egg with the old state and one baby turtle per egg at its
+    /// fixed offset with its home at the egg.
+    #[test]
+    fn turtle_egg_hatches_babies() {
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("sand"));
+        let egg = sw("turtle_egg", &[("hatch", "2"), ("eggs", "3")]);
+        world.put(AT, egg);
+        world.context().environment.turtle_egg_hatch_chance = 1.0;
+        let mut random = SimpleRandom::new(5);
+        let mut expected = random.clone();
+        random_tick_at(&mut world, AT, &mut random);
+        let pitch = 0.9 + expected.next_float() * 0.2;
+        let hatch_sound = sound_id("minecraft:entity.turtle.egg_hatch").unwrap();
+        assert_eq!(
+            sounds(&world).last(),
+            Some(&(hatch_sound, CRACK_VOLUME, pitch))
+        );
+        assert!(plank_data::blocks::is_air(world.state(AT)));
+        assert_eq!(
+            level_events(&world),
+            vec![
+                (2001, i32::from(egg)),
+                (2001, i32::from(egg)),
+                (2001, i32::from(egg))
+            ]
+        );
+        assert_eq!(entities(&world, "turtle"), 3);
+        let type_id = crate::entity::types::type_id("minecraft:turtle").unwrap();
+        let turtles: Vec<&crate::entity::Entity> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| entity.base.type_id == type_id)
+            .collect();
+        for (i, turtle) in turtles.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "an egg index below four")]
+            let offset = 0.3 + i as f64 * 0.2;
+            assert!((turtle.base.pos.x - (8.0 + offset)).abs() < 1e-9);
+            assert_eq!(turtle.base.pos.y, 64.0);
+            assert!((turtle.base.pos.z - 8.3).abs() < 1e-9);
+            assert_eq!(turtle.base.yaw, 0.0);
+            let crate::entity::EntityKind::Mob(mob) = &turtle.kind else {
+                panic!("a turtle mob");
+            };
+            assert_eq!(
+                mob.mob.ageable.unwrap().age,
+                crate::entity::mob::breeding::BABY_START_AGE
+            );
+            let Species::Turtle(data) = &mob.species else {
+                panic!("a turtle species");
+            };
+            assert_eq!(data.home_pos, AT);
+        }
+        // No drops: the block is just removed.
+        assert!(
+            !world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(event, WorldEvent::DropResources { .. }))
+        );
     }
 
     #[test]

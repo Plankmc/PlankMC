@@ -13,9 +13,9 @@
 //!   entities, flags 3).
 //! * Turtle egg trampling ([`turtle_egg_step_on`], [`turtle_egg_fall_on`]): stepping (not
 //!   carefully) breaks an egg one time in 100, falling one time in 3, for a living entity (a
-//!   player, or any with `mob_griefing`; turtles, bats and zombies are M11's and never here):
-//!   the break sound (0.7, `0.9 + 0.2 × nextFloat`), then one egg less (flags 2, level event
-//!   2001) or the block destroyed without drops.
+//!   player, or any with `mob_griefing`): a turtle or a bat never breaks eggs by stepping and
+//!   a zombie never by falling: the break sound (0.7, `0.9 + 0.2 × nextFloat`), then one egg
+//!   less (flags 2, level event 2001) or the block destroyed without drops.
 //!
 //! The fall damage itself stays the base `fallOn` (the caller's).
 
@@ -199,7 +199,8 @@ pub fn turn_to_dirt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     world.set_block_default(pos, dirt, UpdateFlags::ALL);
 }
 
-/// `TurtleEggBlock.stepOn`: one time in 100, unless the entity steps carefully.
+/// `TurtleEggBlock.stepOn`: one time in 100, unless the entity steps carefully or is a
+/// turtle or a bat.
 pub fn turtle_egg_step_on(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -213,19 +214,53 @@ pub fn turtle_egg_step_on(
             .any(|p| p.entity_id == id && p.sneaking),
         EntityRef::Stored(_) => false,
     };
-    if !careful {
+    if !careful && !is_turtle_or_bat(world.as_dyn(), entity) {
         destroy_egg(world, state, pos, entity, 100);
     }
 }
 
-/// `TurtleEggBlock.fallOn`'s trampling: one time in 3 (the damage is the base `fallOn`'s).
+/// `TurtleEggBlock.fallOn`'s trampling: one time in 3 (the damage is the base `fallOn`'s),
+/// never for a zombie.
 pub fn turtle_egg_fall_on(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     entity: EntityRef,
 ) {
-    destroy_egg(world, state, pos, entity, 3);
+    if !is_zombie(world.as_dyn(), entity) {
+        destroy_egg(world, state, pos, entity, 3);
+    }
+}
+
+/// The `minecraft:entity_type` name of a stored entity (`None` for a player or an unknown id).
+fn entity_type_name(world: &dyn BlockWorld, entity: EntityRef) -> Option<&'static str> {
+    let EntityRef::Stored(id) = entity else {
+        return None;
+    };
+    let type_id = world.context_ref().entities.get(id)?.base.type_id;
+    crate::entity::types::type_name(type_id)
+}
+
+/// `entity instanceof Turtle || entity instanceof Bat`: never breaks eggs.
+fn is_turtle_or_bat(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    matches!(
+        entity_type_name(world, entity),
+        Some("minecraft:turtle" | "minecraft:bat")
+    )
+}
+
+/// `entity instanceof Zombie` (the husk, drowned and zombie villager included): never
+/// tramples eggs by falling.
+fn is_zombie(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    matches!(
+        entity_type_name(world, entity),
+        Some(
+            "minecraft:zombie"
+                | "minecraft:husk"
+                | "minecraft:drowned"
+                | "minecraft:zombie_villager"
+        )
+    )
 }
 
 /// `destroyEgg(level, state, pos, entity, chance)`: the entity may break eggs, then the draw.

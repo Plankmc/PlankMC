@@ -570,9 +570,11 @@ fn m11d_seam_vehicle_leash_round_trips() {
         Tag::Compound(Compound::new().with("UUID", Tag::IntArray(vec![5, 6, 7, 8]))),
     );
     let mut vehicle = vehicle_of(&stored);
-    vehicle.leash.as_mut().unwrap().set_holder(Some(Holder::Knot(
-        plank_types::BlockPos::new(1, 2, 3),
-    )));
+    vehicle
+        .leash
+        .as_mut()
+        .unwrap()
+        .set_holder(Some(Holder::Knot(plank_types::BlockPos::new(1, 2, 3))));
     let saved = nbt::encode(&vehicle);
     assert_eq!(saved.get("leash"), Some(&Tag::IntArray(vec![1, 2, 3])));
     vehicle.leash = None;

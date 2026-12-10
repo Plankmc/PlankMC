@@ -794,6 +794,16 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let Some(target) = self.players.get_mut(&player) else {
+            return 0.0;
+        };
+        let (yaw, correction) =
+            crate::entity::vehicle::boat::turn_rider_yaw(target.yaw, delta_rotation, body_yaw);
+        target.yaw = yaw;
+        correction
+    }
+
     fn shoulders(&self, player: i32) -> crate::entity::mob::shoulder::ShoulderData {
         self.players.get(&player).map_or_else(
             crate::entity::mob::shoulder::ShoulderData::default,
