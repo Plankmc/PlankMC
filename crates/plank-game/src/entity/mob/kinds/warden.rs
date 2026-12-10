@@ -30,7 +30,7 @@
 //! darkness when they have none, a weaker one, or one ending within 199 ticks.
 //!
 //! **Spawn**: no natural entries (the deep dark has none); a shrieker summons one through
-//! [`WardenSummoner`] (the GE [`ShriekWarden`] stub), `/summon` works. `finalizeSpawn` gives
+//! `WardenSummoner` (the GE `ShriekWarden` stub), `/summon` works. `finalizeSpawn` gives
 //! the 1200-tick dig cooldown; a TRIGGERED spawn also emerges (pose, 134 ticks, agitated
 //! sound). It never despawns by distance.
 //!

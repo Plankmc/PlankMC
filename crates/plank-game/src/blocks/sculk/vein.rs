@@ -1,12 +1,12 @@
 //! The sculk vein (M11c2 SC): vanilla's `SculkVeinBlock` and the multiface spreader it uses.
 //!
-//! [`spread_all`] is `MultifaceSpreader.spreadAll`: for every direction the source block has a
+//! `spread_all` is `MultifaceSpreader.spreadAll`: for every direction the source block has a
 //! face towards (or every direction when the source is not a vein), spread towards every
 //! direction. One placement walks the spread types in order ([`SpreadType`]: the same
 //! position, the same plane, wrapped around) and places the vein state the multiface rules
 //! allow ([`get_state_for_placement`]).
 //!
-//! The vein's config ([`SculkVeinSpreaderConfig`]'s rules, as free functions here) also
+//! The vein's config (`SculkVeinSpreaderConfig`'s rules, as free functions here) also
 //! decides what a placement may replace: not sculk, a catalyst or a moving piston; a
 //! non-water fluid or fire never; and a block two blocks away from the source only when the
 //! face behind the placement is not sturdy.

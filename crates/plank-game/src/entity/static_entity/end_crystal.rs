@@ -1,7 +1,7 @@
 //! End crystals (M11c2 DF): the static crystal's beam target and its destruction.
 //!
 //! A crystal is M10's stored static entity: its saved keys (`beam_target` or the older
-//! `BeamTarget`, `ShowBottom`) live in [`StaticEntity::raw`], and its `Invulnerable` flag in
+//! `BeamTarget`, `ShowBottom`) live in `StaticEntity::raw`, and its `Invulnerable` flag in
 //! the base entity. The dragon fight (in the application) owns when a crystal explodes and
 //! what the fight does about it; this module has the crystal's own rules:
 //!

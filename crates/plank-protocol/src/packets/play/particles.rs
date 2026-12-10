@@ -45,7 +45,7 @@ pub mod particle_type {
     pub const INFESTED: i32 = 40;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
     pub const TRAIL: i32 = 59;
-    /// `minecraft:vibration` ([`VibrationParticle`]): the signal flying to a listener.
+    /// `minecraft:vibration` (`VibrationParticle`): the signal flying to a listener.
     pub const VIBRATION: i32 = 58;
     /// `minecraft:item_slime` (no option): oozing.
     pub const ITEM_SLIME: i32 = 62;

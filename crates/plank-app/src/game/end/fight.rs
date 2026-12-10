@@ -394,7 +394,7 @@ impl ServerState {
 
     /// The end crystals above the ten spikes, in spike order then store order.
     fn spike_crystals(&self, seed: i64) -> Vec<i32> {
-        let spikes = plank_worldgen::feature::end::end_spikes(seed);
+        let spikes = plank_game::world::end_spikes::end_spikes(seed);
         let mut found = Vec::new();
         for spike in spikes.iter() {
             for entity in self.block_changes.context.entities.iter() {
@@ -540,7 +540,7 @@ impl ServerState {
                 let start_of_beam = time % PILLAR_INTERVAL == 0;
                 let end_of_beam = time % PILLAR_INTERVAL == PILLAR_INTERVAL - 1;
                 if start_of_beam || end_of_beam {
-                    let spikes = plank_worldgen::feature::end::end_spikes(fight.seed);
+                    let spikes = plank_game::world::end_spikes::end_spikes(fight.seed);
                     let index = usize::try_from(time / PILLAR_INTERVAL).unwrap_or(usize::MAX);
                     if let Some(spike) = spikes.get(index) {
                         if start_of_beam {
@@ -604,7 +604,7 @@ impl ServerState {
 
     /// One spike's ritual step: clear its top, explode, and regenerate it with a crystal.
     fn regenerate_spike(&mut self, seed: i64, index: usize) {
-        let Some(spike) = plank_worldgen::feature::end::end_spikes(seed)
+        let Some(spike) = plank_game::world::end_spikes::end_spikes(seed)
             .get(index)
             .copied()
         else {

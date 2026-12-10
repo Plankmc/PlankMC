@@ -6,7 +6,7 @@
 //!
 //! 1. a cursor further than 1024 blocks (chessboard) from the catalyst is dropped;
 //! 2. [`ChargeCursor::update`]: with an update delay, one less; otherwise the block under the
-//!    cursor is asked (through [`SculkBehaviour`]) to spread a vein and to use the charge, then
+//!    cursor is asked (through `SculkBehaviour`) to spread a vein and to use the charge, then
 //!    the cursor may move to a random neighbour (the shuffled 18 non-corner offsets), the
 //!    block's decay delay and spread delay update;
 //! 3. cursors that end on the same position merge (unless world generation, or past 1000
@@ -545,7 +545,7 @@ fn valid_movement_pos(
     (sculk_position != pos).then_some(sculk_position)
 }
 
-/// Whether the block of `state` implements [`SculkBehaviour`] (it always does in Plank, but
+/// Whether the block of `state` implements `SculkBehaviour` (it always does in Plank, but
 /// vanilla's check is `instanceof`, and the moving piston for instance does not).
 pub fn is_sculk_behaviour_block(state: u16) -> bool {
     matches!(

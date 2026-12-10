@@ -53,6 +53,7 @@
 pub mod be_tickers;
 pub mod block_events;
 pub mod difficulty;
+pub mod end_spikes;
 pub mod events;
 pub mod explosion;
 pub mod features;

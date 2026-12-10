@@ -22,7 +22,6 @@ use super::level::{FeatureLevel, UPDATE_ALL, UPDATE_CLIENTS, offset, step};
 use super::nether::{between_closed, block_name, default_state, field, same_block};
 use super::provider::with_property;
 use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
-use crate::random::Random;
 
 /// Decodes the feature types of this family; `None` for other types.
 pub(super) fn decode(
@@ -89,38 +88,14 @@ fn bool_or(object: &Map<String, Value>, name: &str, default: bool) -> Result<boo
 
 // --- end_spike ---------------------------------------------------------------------------------
 
-/// One obsidian spike of the end's central island (`EndSpikeFeature.EndSpike`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EndSpike {
-    /// Block X of the spike's axis.
-    pub center_x: i32,
-    /// Block Z of the spike's axis.
-    pub center_z: i32,
-    /// Radius of the obsidian disc.
-    pub radius: i32,
-    /// One above the top obsidian block: the crystal's bedrock sits at this Y.
-    pub height: i32,
-    /// Whether an iron-bar cage surrounds the crystal.
-    pub guarded: bool,
-}
-
-impl EndSpike {
-    /// Whether the spike's axis is in the chunk holding `pos` (`isCenterWithinChunk`).
-    pub const fn is_center_within_chunk(&self, pos: BlockPos) -> bool {
-        pos.x >> 4 == self.center_x >> 4 && pos.z >> 4 == self.center_z >> 4
-    }
-}
-
-/// The number of spikes and their distance from the origin.
-const SPIKE_COUNT: i32 = 10;
-const SPIKE_DISTANCE: f64 = 42.0;
+pub use plank_game::world::end_spikes::EndSpike;
 
 /// The ten spikes of a world (`EndSpikeFeature.getSpikesForLevel`). The world seed picks a
 /// 16-bit key, and the key shuffles the spike sizes; results are cached per key, as vanilla's
 /// spike cache does.
 pub fn end_spikes(seed: i64) -> Arc<[EndSpike]> {
     static CACHE: OnceLock<Mutex<HashMap<i64, Arc<[EndSpike]>>>> = OnceLock::new();
-    let key = Random::legacy(seed).next_long() & 0xffff;
+    let key = plank_game::world::end_spikes::spike_key(seed);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(cache) = cache.lock()
         && let Some(found) = cache.get(&key)
@@ -134,32 +109,9 @@ pub fn end_spikes(seed: i64) -> Arc<[EndSpike]> {
     spikes
 }
 
-/// `SpikeCacheLoader.load`: sizes 0..10 shuffled by a legacy random seeded with the key, laid
-/// out on a circle of radius 42.
-#[allow(clippy::cast_possible_truncation)] // Java's `Mth.floor` of a small double
+/// `SpikeCacheLoader.load`, shared with the dragon fight through the domain crate.
 fn spikes_for_key(key: i64) -> Arc<[EndSpike]> {
-    let mut sizes: Vec<i32> = (0..SPIKE_COUNT).collect();
-    let mut random = Random::legacy(key);
-    for i in (2..=SPIKE_COUNT).rev() {
-        let swap_to = random.next_int_bounded(i);
-        sizes.swap(
-            usize::try_from(i - 1).unwrap_or(0),
-            usize::try_from(swap_to).unwrap_or(0),
-        );
-    }
-    (0..SPIKE_COUNT)
-        .map(|i| {
-            let angle = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 10.0 * f64::from(i));
-            let size = sizes[usize::try_from(i).unwrap_or(0)];
-            EndSpike {
-                center_x: (SPIKE_DISTANCE * angle.cos()).floor() as i32,
-                center_z: (SPIKE_DISTANCE * angle.sin()).floor() as i32,
-                radius: 2 + size / 3,
-                height: 76 + size * 3,
-                guarded: size == 1 || size == 2,
-            }
-        })
-        .collect()
+    plank_game::world::end_spikes::spikes_for_key(key).into()
 }
 
 /// `end_spike`: the spikes whose axis is in the origin's chunk, either listed in the
