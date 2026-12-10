@@ -15,6 +15,7 @@ pub mod memory;
 pub mod nbt;
 pub mod sensor;
 pub mod sensors;
+pub mod villager;
 
 use activity::{Activity, ActivitySpec};
 use behavior::{BehaviorNode, BehaviorStatus};
@@ -260,5 +261,7 @@ impl Brain {
     }
 }
 
+#[cfg(test)]
+mod m11e_seam_tests;
 #[cfg(test)]
 mod tests;

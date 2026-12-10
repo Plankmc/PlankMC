@@ -27,13 +27,15 @@ const STROLL_MAX_XZ: i32 = 8;
 /// `StrollAroundPoi.STROLL_MAX_Y_DIST`.
 const STROLL_MAX_Y: i32 = 6;
 
-/// The home in this level within `max_distance` of the body (`closerToCenterThan`).
-fn home_near(
+/// The POI in `memory` (this level) within `max_distance` of the body
+/// (`closerToCenterThan`).
+fn poi_near(
     cx: &AiCx<'_, '_>,
     memories: &Memories,
+    memory: MemoryId,
     max_distance: i32,
 ) -> Option<plank_types::BlockPos> {
-    let Some(MemoryValue::GlobalPos { dimension, pos }) = memories.get(MemoryId::Home) else {
+    let Some(MemoryValue::GlobalPos { dimension, pos }) = memories.get(memory) else {
         return None;
     };
     if dimension != cx.mob.environment().dimension {
@@ -49,14 +51,19 @@ fn home_near(
     (crate::entity::ai::brain::behaviors::distance_sqr(center, body) < max * max).then_some(*pos)
 }
 
-const STROLL: &[Access] = &[
-    Access::Registered(MemoryId::WalkTarget),
-    Access::Present(MemoryId::Home),
-];
+/// The accessors of both strolls: a walk target may exist, the POI must.
+const fn accessors(memory: MemoryId) -> [Access; 2] {
+    [
+        Access::Registered(MemoryId::WalkTarget),
+        Access::Present(memory),
+    ]
+}
 
 /// `StrollToPoi.create(HOME, speed, closeEnough, maxDistance)` (see the module documentation).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrollToPoi {
+    /// The POI memory strolled to.
+    pub memory: MemoryId,
     /// `speedModifier`.
     pub speed: f32,
     /// `closeEnoughDist`.
@@ -70,6 +77,7 @@ pub struct StrollToPoi {
 impl Default for StrollToPoi {
     fn default() -> Self {
         Self {
+            memory: MemoryId::Home,
             speed: 0.6,
             close_enough: 2,
             max_distance: 100,
@@ -79,25 +87,53 @@ impl Default for StrollToPoi {
 }
 
 impl StrollToPoi {
-    /// The memories its accessors read.
-    pub const REQUIRED: &'static [MemoryId] = &[MemoryId::WalkTarget, MemoryId::Home];
+    /// The memories every instance's accessors read (`register` adds the POI).
+    pub const REQUIRED: &'static [MemoryId] = &[MemoryId::WalkTarget];
 
-    /// The node.
-    pub const fn node(speed: f32, close_enough: i32, max_distance: i32) -> BehaviorNode {
-        BehaviorNode::OneShot(OneShotKind::StrollToPoi(Self {
+    /// Registers the memories its accessors read.
+    pub fn register(&self, register: &mut dyn FnMut(MemoryId)) {
+        register(MemoryId::WalkTarget);
+        register(self.memory);
+    }
+
+    /// The one-shot for `memory` (`StrollToPoi.create(memory, speed, closeEnough,
+    /// maxDistance)`).
+    pub const fn kind_at(
+        memory: MemoryId,
+        speed: f32,
+        close_enough: i32,
+        max_distance: i32,
+    ) -> OneShotKind {
+        OneShotKind::StrollToPoi(Self {
+            memory,
             speed,
             close_enough,
             max_distance,
             next_ok_start: 0,
-        }))
+        })
+    }
+
+    /// The node for `memory`.
+    pub const fn node_at(
+        memory: MemoryId,
+        speed: f32,
+        close_enough: i32,
+        max_distance: i32,
+    ) -> BehaviorNode {
+        BehaviorNode::OneShot(Self::kind_at(memory, speed, close_enough, max_distance))
+    }
+
+    /// The node around the home (the piglin brute's call).
+    pub const fn node(speed: f32, close_enough: i32, max_distance: i32) -> BehaviorNode {
+        Self::node_at(MemoryId::Home, speed, close_enough, max_distance)
     }
 
     /// The one-shot's trigger: whether it ran.
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
-        if !memories.accessors(STROLL) {
+        if !memories.accessors(&accessors(self.memory)) {
             return false;
         }
-        let Some(home) = home_near(cx, memories, self.max_distance) else {
+        let Some(home) = poi_near(cx, memories, self.memory, self.max_distance) else {
             return false;
         };
         if time <= self.next_ok_start {
@@ -119,6 +155,8 @@ impl StrollToPoi {
 /// `StrollAroundPoi.create(HOME, speed, maxDistance)` (see the module documentation).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StrollAroundPoi {
+    /// The POI memory strolled around.
+    pub memory: MemoryId,
     /// `speedModifier`.
     pub speed: f32,
     /// `maxDistanceFromPoi`.
@@ -130,6 +168,7 @@ pub struct StrollAroundPoi {
 impl Default for StrollAroundPoi {
     fn default() -> Self {
         Self {
+            memory: MemoryId::Home,
             speed: 0.6,
             max_distance: 5,
             next_ok_start: 0,
@@ -138,24 +177,41 @@ impl Default for StrollAroundPoi {
 }
 
 impl StrollAroundPoi {
-    /// The memories its accessors read.
-    pub const REQUIRED: &'static [MemoryId] = &[MemoryId::WalkTarget, MemoryId::Home];
+    /// The memories every instance's accessors read (`register` adds the POI).
+    pub const REQUIRED: &'static [MemoryId] = &[MemoryId::WalkTarget];
 
-    /// The node.
-    pub const fn node(speed: f32, max_distance: i32) -> BehaviorNode {
-        BehaviorNode::OneShot(OneShotKind::StrollAroundPoi(Self {
+    /// Registers the memories its accessors read.
+    pub fn register(&self, register: &mut dyn FnMut(MemoryId)) {
+        register(MemoryId::WalkTarget);
+        register(self.memory);
+    }
+
+    /// The one-shot for `memory` (`StrollAroundPoi.create(memory, speed, maxDistance)`).
+    pub const fn kind_at(memory: MemoryId, speed: f32, max_distance: i32) -> OneShotKind {
+        OneShotKind::StrollAroundPoi(Self {
+            memory,
             speed,
             max_distance,
             next_ok_start: 0,
-        }))
+        })
+    }
+
+    /// The node for `memory`.
+    pub const fn node_at(memory: MemoryId, speed: f32, max_distance: i32) -> BehaviorNode {
+        BehaviorNode::OneShot(Self::kind_at(memory, speed, max_distance))
+    }
+
+    /// The node around the home (the piglin brute's call).
+    pub const fn node(speed: f32, max_distance: i32) -> BehaviorNode {
+        Self::node_at(MemoryId::Home, speed, max_distance)
     }
 
     /// The one-shot's trigger: whether it ran.
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
-        if !memories.accessors(STROLL) {
+        if !memories.accessors(&accessors(self.memory)) {
             return false;
         }
-        if home_near(cx, memories, self.max_distance).is_none() {
+        if poi_near(cx, memories, self.memory, self.max_distance).is_none() {
             return false;
         }
         if time <= self.next_ok_start {

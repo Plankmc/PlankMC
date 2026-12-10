@@ -16,6 +16,8 @@ pub enum EntityFilter {
     Any,
     /// Entities of the named type (`create(type, maxDist)`).
     Type(&'static str),
+    /// Entities of a mob category (`create(category, maxDist)`).
+    Category(plank_data::entities::MobCategory),
     /// `PiglinAi.isPlayerHoldingLovedItem`.
     PlayerHoldingLovedItem,
 }
@@ -26,6 +28,8 @@ impl EntityFilter {
         match self {
             Self::Any => true,
             Self::Type(name) => crate::entity::types::type_name(facts.type_id) == Some(name),
+            Self::Category(category) => crate::entity::types::info(facts.type_id)
+                .is_some_and(|info| info.category == category),
             Self::PlayerHoldingLovedItem => {
                 crate::entity::ai::brain::sensors::piglin::holds_loved_item(facts)
             }
