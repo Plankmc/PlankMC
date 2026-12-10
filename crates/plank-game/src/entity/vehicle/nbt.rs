@@ -1175,19 +1175,19 @@ mod tests {
     /// a wrong length, an invalid UUID) is not rewritten on a no-op.
     #[test]
     fn base_write_keeps_normalized_stored_values() {
-        let stored = stored("minecraft:minecart")
+        let cart = stored("minecraft:minecart")
             .with("Motion", doubles([20.0, 0.0, 0.0]))
             .with(
                 "Rotation",
                 Tag::List(vec![Tag::Float(10.0), Tag::Float(180.0)]),
             )
             .with("UUID", Tag::IntArray(vec![1, 2, 3]));
-        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        let (base, mut vehicle) = decode_with_base(&cart).expect("a vehicle");
         assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
         assert_eq!(base.pitch, 90.0);
         assert_eq!(base.uuid, 0);
         write_base(&mut vehicle, &base);
-        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+        assert_eq!(bytes(&vehicle.raw), bytes(&cart));
 
         // Wrong lengths read as the default and stay as stored too.
         let stored = stored("minecraft:oak_boat")
