@@ -17,7 +17,31 @@
 //! details and the recommended integration contract).
 
 use plank_nbt::{Compound, Tag};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
+
+/// The distance beyond which the leash breaks (`Leashable.LEASH_TOO_FAR_DIST`).
+pub const LEASH_TOO_FAR_DIST: f64 = 12.0;
+/// The slack distance of the elastic leash (`Leashable.LEASH_ELASTIC_DIST`).
+pub const LEASH_ELASTIC_DIST: f64 = 6.0;
+/// The farthest a holder may be for a leash to attach (`Leashable.MAXIMUM_ALLOWED_LEASHED_DIST`).
+pub const MAXIMUM_ALLOWED_LEASHED_DIST: f64 = 16.0;
+/// Per-axis elasticity of the spring's force (`Leashable.AXIS_SPECIFIC_ELASTICITY`).
+pub const AXIS_SPECIFIC_ELASTICITY: Vec3 = Vec3::new(0.8, 0.2, 0.8);
+/// Where the leash attaches to the leashed entity, in box fractions.
+pub const ENTITY_ATTACHMENT_POINT: Vec3 = Vec3::new(0.0, 0.5, 0.5);
+/// Where the leash attaches to the holder, in box fractions.
+pub const LEASHER_ATTACHMENT_POINT: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+/// The four attachment points shared by a quad-leashable pair.
+pub const SHARED_QUAD_ATTACHMENT_POINTS: [Vec3; 4] = [
+    Vec3::new(-0.5, 0.5, 0.5),
+    Vec3::new(-0.5, 0.5, -0.5),
+    Vec3::new(0.5, 0.5, -0.5),
+    Vec3::new(0.5, 0.5, 0.5),
+];
+/// How much the angular momentum is scaled per torque (`Leashable.TORSIONAL_ELASTICITY`).
+pub const TORSIONAL_ELASTICITY: f64 = 10.0;
+/// The share of the holder's relative velocity added to the pull (`Leashable.STIFFNESS`).
+pub const STIFFNESS: f64 = 0.11;
 
 /// Who holds a leash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,6 +88,9 @@ pub struct LeashData {
     holder: Option<Holder>,
     /// The stored tag, kept verbatim for a faithful write back.
     raw: Option<Tag>,
+    /// The elastic leash's angular momentum (26.3 `LeashData.angularMomentum`): runtime state,
+    /// never saved, so a load starts at 0 like a fresh attachment.
+    angular_momentum: f64,
 }
 
 impl LeashData {
@@ -72,7 +99,23 @@ impl LeashData {
         Self {
             holder: Some(holder),
             raw: None,
+            angular_momentum: 0.0,
         }
+    }
+
+    /// The elastic leash's angular momentum (runtime only, not saved).
+    pub const fn angular_momentum(&self) -> f64 {
+        self.angular_momentum
+    }
+
+    /// Adds `delta` to the angular momentum (`leashData.angularMomentum += delta`).
+    pub fn add_angular_momentum(&mut self, delta: f64) {
+        self.angular_momentum += delta;
+    }
+
+    /// Multiplies the angular momentum by `friction` (`leashData.angularMomentum *= friction`).
+    pub fn dampen_angular_momentum(&mut self, friction: f64) {
+        self.angular_momentum *= friction;
     }
 
     /// Reads a `leash` tag value. Never fails: a tag this codec does not understand is
@@ -81,6 +124,7 @@ impl LeashData {
         Self {
             holder: decode(tag),
             raw: Some(tag.clone()),
+            angular_momentum: 0.0,
         }
     }
 

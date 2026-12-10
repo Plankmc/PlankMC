@@ -8,6 +8,7 @@ pub mod consume;
 pub mod destroy_speed;
 pub mod dig;
 pub mod item_use;
+pub mod lead;
 pub mod place;
 pub mod place_context;
 pub mod rules;

@@ -50,8 +50,8 @@ use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::{
     Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
-    PlayerCombatEnter, RemoveMobEffect, SetHealth, Sound, SoundEventRef, TakeItemEntity,
-    UpdateMobEffect, relative,
+    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, Sound, SoundEventRef,
+    TakeItemEntity, UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::{GameMode, Identifier, Vec3};
@@ -842,6 +842,24 @@ impl GamePlayers<'_> {
                     tick::ignite_for_ticks(p.living_mut(), ticks);
                 }
             }
+            // M11d LD: the leash link to the viewers of the leashed entity.
+            EntityEvent::LeashLink { id, holder } => {
+                if let Some(packet) = encode(&SetEntityLink {
+                    source: id,
+                    dest: holder,
+                }) {
+                    match self.connection_of(id) {
+                        Some(connection) => self.tracking.send_to_player_viewers_and_self(
+                            connection,
+                            &packet,
+                            self.players,
+                        ),
+                        None => self
+                            .tracking
+                            .send_to_entity_viewers(id, &packet, self.players),
+                    }
+                }
+            }
             EntityEvent::DataDirty { .. }
             | EntityEvent::AddTransientBlock { .. }
             | EntityEvent::Explode(_)
@@ -865,6 +883,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
             .is_some_and(Visibility::is_loaded),
         EntityEvent::Removed { .. }
         | EntityEvent::GameEventTo { .. }
+        | EntityEvent::LeashLink { .. }
         | EntityEvent::DataDirty { .. }
         | EntityEvent::MotionSync { .. }
         | EntityEvent::PositionSync { .. }

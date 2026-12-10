@@ -407,7 +407,7 @@ impl ServerState {
 
     /// `hurtAndBreak(amount, player, hand)` of the `before` stack in `hand` (a creative player's
     /// is spared): the stack stored back, the hand's break event when it broke.
-    fn damage_hand_item(
+    pub(in crate::game) fn damage_hand_item(
         &mut self,
         connection: ConnectionId,
         hand: Hand,

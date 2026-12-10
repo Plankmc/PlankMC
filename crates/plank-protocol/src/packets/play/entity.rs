@@ -81,6 +81,16 @@ pub struct SetPassengers {
     pub passengers: Vec<VarInt>,
 }
 
+/// `minecraft:set_entity_link`: the leash holder of an entity (`dest` 0 unleashes it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_ENTITY_LINK)]
+pub struct SetEntityLink {
+    /// The leashed entity's id.
+    pub source: i32,
+    /// The holder's entity id, 0 for none.
+    pub dest: i32,
+}
+
 // =============================================================================================
 // Movement
 // =============================================================================================
