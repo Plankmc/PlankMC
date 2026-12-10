@@ -8,8 +8,8 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use super::{
-    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, can_add_passenger, control_boat,
-    float_boat, get_status, passenger_attachment,
+    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, VehicleCtx, can_add_passenger,
+    control_boat, float_boat, get_status, passenger_attachment,
 };
 use crate::entity::mount::mount;
 use crate::entity::players::NoPlayers;
@@ -149,7 +149,7 @@ fn m11d_bt_boat_status_water_land_and_air() {
 // =============================================================================================
 
 /// In the air the boat keeps 0.9 of its lateral motion and gravity pulls it down; on water the
-/// buoyancy lift is `(waterLevel Ã¢Ë†â€™ y) / height` and the motion is 0.9 damped.
+/// buoyancy lift is `(waterLevel ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ y) / height` and the motion is 0.9 damped.
 #[test]
 fn m11d_bt_boat_float_gravity_and_buoyancy() {
     let mut world = MemoryWorld::new();
@@ -218,7 +218,7 @@ fn m11d_bt_boat_land_friction_halves_under_a_player() {
 // Steering
 // =============================================================================================
 
-/// Forward accelerates 0.04 along the facing; a lone left key turns Ã¢Ë†â€™1 degree and accelerates
+/// Forward accelerates 0.04 along the facing; a lone left key turns ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢1 degree and accelerates
 /// 0.005 sideways; the paddles follow the input.
 #[test]
 fn m11d_bt_boat_steering_constants() {
@@ -274,7 +274,7 @@ fn m11d_bt_boat_steering_constants() {
 // Seats
 // =============================================================================================
 
-/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and Ã¢Ë†â€™0.6 (the chest
+/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢0.6 (the chest
 /// boat's at 0.15) and `rideHeight` is a third of the boat's height, rotated by its yaw.
 #[test]
 fn m11d_bt_boat_two_seats_and_chest_capacity() {
@@ -334,6 +334,57 @@ fn m11d_bt_boat_eye_in_water_refuses_a_passenger() {
     let dry = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 70.0, 8.5));
     let entity = world.context_ref().entities.get(dry).unwrap();
     assert_eq!(can_add_passenger(&world, entity), Some(true));
+}
+
+/// A boat over a bubble column counts its bubble time down; at the end the up column boosts
+/// it (event 72) and the down column pulls it down (event 71).
+#[test]
+fn m11d_bt_boat_bubble_column_boosts_and_pulls() {
+    let mut world = MemoryWorld::new();
+    let column = plank_data::blocks::default_state("minecraft:bubble_column").unwrap();
+    world.put(
+        BlockPos::new(8, 64, 8),
+        crate::blocks::families::state::with_bool(column, "drag", false),
+    );
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+    let mut players = NoPlayers;
+    for tick in 1..=60 {
+        let mut cx = VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        super::bubble_step(&mut cx);
+        if tick < 60 {
+            assert_eq!(boat_data(&world, id).bubble_time, 60 - tick);
+        }
+    }
+    assert_eq!(boat_data(&world, id).bubble_time, 0);
+    assert_eq!(base(&world, id).motion.y, 0.6);
+    let events = world.context_ref().events.entities.events().to_vec();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        crate::entity::events::EntityEvent::EntityEvent { event: 72, .. }
+    )));
+
+    let mut world = MemoryWorld::new();
+    let drag = crate::blocks::families::state::with_bool(column, "drag", true);
+    world.put(BlockPos::new(8, 64, 8), drag);
+    let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+    for _ in 0..60 {
+        let mut cx = VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        super::bubble_step(&mut cx);
+    }
+    assert_eq!(base(&world, id).motion.y, -0.7);
+    let events = world.context_ref().events.entities.events().to_vec();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        crate::entity::events::EntityEvent::EntityEvent { event: 71, .. }
+    )));
 }
 
 // =============================================================================================

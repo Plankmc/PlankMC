@@ -36,9 +36,9 @@ use sha2::{Digest, Sha256};
 
 use super::{BoatStatus, VehicleCtx, control_boat, ground_friction, water_level_above};
 use crate::entity::players::NoPlayers;
-use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::entity::vehicle::VehicleKind;
 use crate::entity::{EntityKind, mount};
+use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
