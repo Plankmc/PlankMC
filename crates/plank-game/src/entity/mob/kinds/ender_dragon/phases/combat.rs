@@ -14,7 +14,7 @@
 )]
 
 use crate::entity::EntityRef;
-use crate::entity::mob::kinds::ender_dragon::flight::DragonPath;
+use crate::entity::mob::kinds::ender_dragon::flight::{DragonNode, DragonPath, mth_floor_double};
 use crate::entity::mob::kinds::ender_dragon::movement::normalize;
 use crate::entity::mob::kinds::ender_dragon::phases::{DragonPhase, PhaseCx, PhaseOutcome};
 use crate::interaction::place_context::{mth_cos, mth_sin};
@@ -54,6 +54,11 @@ impl StrafePhase {
         let Some(target_pos) = living_position(cx, attack_target) else {
             return PhaseOutcome::to(DragonPhase::HoldingPattern);
         };
+        // `DragonStrafePlayerPhase.setTarget` runs right after the phase switch: the dragon's
+        // path ends on the player's block so the strafe dives at them.
+        if self.path.is_none() && self.target.is_none() {
+            self.set_target(cx, attack_target);
+        }
         if self.path.as_ref().is_some_and(DragonPath::is_done) {
             let x_target = target_pos.x;
             let z_target = target_pos.z;
@@ -99,6 +104,30 @@ impl StrafePhase {
             self.fireball_charge -= 1;
         }
         PhaseOutcome::NONE
+    }
+
+    /// `setTarget(target)`: the path from the closest node to the player's node, ending on
+    /// the player's block (its height offset above the player's feet).
+    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, target: EntityRef) {
+        let Some(target_pos) = living_position(cx, target) else {
+            return;
+        };
+        let current = cx.find_closest_node();
+        let target_node = cx.find_closest_node_at(target_pos.x, target_pos.y, target_pos.z);
+        let final_x = mth_floor_double(target_pos.x);
+        let final_z = mth_floor_double(target_pos.z);
+        let (body_x, body_z) = (cx.body.pos.x, cx.body.pos.z);
+        let xd = f64::from(final_x) - body_x;
+        let zd = f64::from(final_z) - body_z;
+        let sd = (xd * xd + zd * zd).sqrt();
+        // `Math.min(0.4F + sd / 80.0 - 1.0, 10.0)` in double.
+        let ho = (f64::from(0.4_f32) + sd / 80.0 - 1.0).min(10.0);
+        let final_node = DragonNode::new(final_x, mth_floor_double(target_pos.y + ho), final_z);
+        self.path = cx.find_path(current, target_node, Some(final_node));
+        if let Some(path) = &mut self.path {
+            path.advance();
+            self.navigate(cx);
+        }
     }
 
     /// `findNewTarget`.

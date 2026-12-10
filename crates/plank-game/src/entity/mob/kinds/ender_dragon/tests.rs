@@ -818,3 +818,86 @@ fn m11c2_de_hover_holds_its_position() {
     assert_eq!(h.states.hover.target, Some(Vec3::new(3.5, 70.0, 4.5)));
     assert!(h.states.is_sitting());
 }
+
+// =============================================================================================
+// The strafe
+// =============================================================================================
+
+/// A world with a dragon high above a stand at the podium, in the strafe phase.
+fn strafe_world() -> (crate::world::memory::MemoryWorld, i32) {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.put(BlockPos::new(0, -61, 0), fixture::state("stone"));
+    let id = world.add_mob(TYPE, Vec3::new(0.5, -48.0, 0.5));
+    assert!(parts::ensure(&mut world, id));
+    world.add_player(crate::world::PlayerFacts::standing(
+        0,
+        Vec3::new(0.5, -60.0, 0.5),
+    ));
+    world.context().entity_random.set_seed(7);
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::StrafePlayer);
+    record::of_mut(&mut world, id).unwrap().phases.strafe_target = Some(EntityRef::Player(0));
+    (world, id)
+}
+
+/// `DragonStrafePlayerPhase.setTarget` builds the path to the player: its last node is the
+/// player's block, so the dragon dives at the player instead of circling the ring above.
+#[test]
+fn m11c2_de_strafe_path_ends_at_the_player() {
+    let (mut world, id) = strafe_world();
+    world.step(1);
+    let data = record::of(&world, id).unwrap();
+    let path = data.phases.strafe.path.as_ref().expect("a path");
+    // x and z of the player's block, Y at floor(-60 + min(0.4 + 0/80 - 1, 10)).
+    assert_eq!(path.target, (0, -61, 0));
+}
+
+/// The strafe ends: the dragon dives at the player, lines up and goes back to the holding
+/// pattern (the fireball entity itself is not simulated).
+#[test]
+fn m11c2_de_strafe_returns_to_holding() {
+    let (mut world, id) = strafe_world();
+    let mut phase = phases::DragonPhase::StrafePlayer;
+    for _ in 0..1600 {
+        world.step(1);
+        let crate::entity::mob::species::Species::EnderDragon(data) = &mob(&world, id).species
+        else {
+            panic!("not a dragon")
+        };
+        phase = data.phase();
+        if phase != phases::DragonPhase::StrafePlayer {
+            break;
+        }
+    }
+    assert_ne!(
+        phase,
+        phases::DragonPhase::StrafePlayer,
+        "the strafe never ended"
+    );
+}
+
+/// Paper: a hovering dragon does not fly at all (`EnderDragon.aiStep` skips the movement
+/// block for the hover phase, "Don't move when hovering"), so its position never changes.
+/// Vanilla would drift it around its fixed target; the path length adds up even when the net
+/// displacement stays small.
+#[test]
+fn m11c2_de_hover_does_not_move_paper() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let pos = |world: &crate::world::memory::MemoryWorld| {
+        world.context_ref().entities.get(id).unwrap().base.pos
+    };
+    let start = pos(&world);
+    let mut last = start;
+    let mut travel = 0.0;
+    // The hover lasts until the fourth 60-damage hit (136 s at 20 ticks).
+    for _ in 0..2720 {
+        world.step(1);
+        let now = pos(&world);
+        travel += (now.x - last.x).hypot(now.z - last.z);
+        last = now;
+    }
+    assert_eq!(last, start, "a hovering dragon stays put");
+    assert_eq!(travel, 0.0, "a hovering dragon has no path length");
+}
