@@ -29,10 +29,11 @@ use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::abstract_horse::{self, HorseData};
+use super::horse::goals::{HorseGoal, MountPanicGoal, RandomStandGoal, RunAroundLikeCrazyGoal};
 use crate::attribute::map::AttributeMap;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
-use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal, TemptGoal};
+use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, TemptGoal};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
@@ -178,22 +179,18 @@ pub const KEYS: &[&str] = &[
     "Variant",
 ];
 
-/// `registerGoals`: the shared goals that exist as goal kinds. The horse-only goals
-/// (`RunAroundLikeCrazy`, the mount panic, `RandomStand`) have no `GoalKind` yet.
+/// `registerGoals`: the horse family's goals in vanilla's call order (the order the trace
+/// lines list them): the `AbstractHorse` goals, then `addBehaviourGoals`.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
-    goals.add(0, GoalKind::Float(float));
-    goals.add(1, GoalKind::Panic(PanicGoal::new(1.2)));
-    goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(
-        3,
-        GoalKind::Tempt(TemptGoal::for_tag(
-            1.25,
-            "minecraft:horse_tempt_items",
-            false,
+        1,
+        GoalKind::Horse(HorseGoal::RunAroundLikeCrazy(
+            RunAroundLikeCrazyGoal::new(1.2),
         )),
     );
+    goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(4, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
     goals.add(
         6,
@@ -206,6 +203,24 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     goals.add(
         8,
         GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+    // `canPerformRearing` is true for the horse family.
+    goals.add(
+        9,
+        GoalKind::Horse(HorseGoal::RandomStand(RandomStandGoal::new())),
+    );
+    goals.add(0, GoalKind::Float(float));
+    goals.add(
+        1,
+        GoalKind::Horse(HorseGoal::MountPanic(MountPanicGoal::new(1.2))),
+    );
+    goals.add(
+        3,
+        GoalKind::Tempt(TemptGoal::for_tag(
+            1.25,
+            "minecraft:horse_tempt_items",
+            false,
+        )),
     );
     let _ = type_id;
 }
@@ -567,8 +582,8 @@ pub fn ridden_speed(mob: &Mob) -> f32 {
     }
 }
 
-/// `tickRidden(controller, riddenInput)`: the look turns the horse, a charged jump launches
-/// on the ground, and an untamed horse's taming roll runs.
+/// `tickRidden(controller, riddenInput)`: the look turns the horse and a charged jump
+/// launches on the ground. The taming ride is `RunAroundLikeCrazyGoal`'s, not this method's.
 pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     let (yaw, pitch) = cx
         .players
@@ -602,7 +617,6 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     if let Some(scale) = jump {
         execute_riders_jump(cx, scale, input);
     }
-    taming_roll(cx, rider);
 }
 
 /// `executeRidersJump(amount, input)`: the jump impulse from the jump strength and the block
@@ -634,30 +648,6 @@ fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32, input: Vec3) {
     let base = cx.base_mut();
     base.motion = next;
     base.needs_sync = true;
-}
-
-/// `RunAroundLikeCrazyGoal.tick`: while an untamed horse carries a player, every 50 ticks
-/// the taming roll (temper over 100) decides; a failure raises the temper by 5, throws the
-/// rider and rears with event 6.
-fn taming_roll(cx: &mut MobCtx<'_>, rider: i32) {
-    if horse_of(cx.mob()).is_none_or(HorseData::is_tamed) {
-        return;
-    }
-    if cx.e().next_int(50) != 0 {
-        return;
-    }
-    let temper = horse_of(cx.mob()).map_or(0, |h| h.temper);
-    if cx.e().next_int(abstract_horse::MAX_TEMPER) < temper {
-        tame_with_name(cx, rider);
-        return;
-    }
-    if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        horse.modify_temper(5);
-    }
-    crate::entity::mount::dismount_player(cx.world, cx.players, rider);
-    make_mad(cx);
-    cx.entity_event(6);
-    refresh(cx);
 }
 
 /// `tameWithName(player)`: the owner, the tamed flag, event 7.
@@ -970,3 +960,5 @@ fn equippable_in_body(item: ItemId) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+pub mod goals;

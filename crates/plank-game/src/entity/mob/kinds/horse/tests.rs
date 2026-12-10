@@ -7,6 +7,7 @@ use plank_types::Vec3;
 use super::*;
 use crate::entity::mob::kinds::abstract_horse::{self, HorseData};
 use crate::entity::mob::tame::{TameData, TameKeys};
+use crate::entity::players::PlayerPort;
 use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
@@ -290,25 +291,100 @@ fn kinds_interact(cx: &mut MobCtx<'_>, hand: Hand) -> InteractionResult {
 }
 
 #[test]
+fn m11d_ha_goal_list_is_vanilla_order() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    let list: Vec<(i32, &str)> = mob
+        .ai
+        .as_ref()
+        .unwrap()
+        .goals
+        .goals
+        .iter()
+        .map(|wrapped| (wrapped.priority, wrapped.goal.java_name()))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            (1, "RunAroundLikeCrazyGoal"),
+            (2, "BreedGoal"),
+            (4, "FollowParentGoal"),
+            (6, "WaterAvoidingRandomStrollGoal"),
+            (7, "LookAtPlayerGoal"),
+            (8, "RandomLookAroundGoal"),
+            (9, "RandomStandGoal"),
+            (0, "FloatGoal"),
+            (1, "MountPanicGoal"),
+            (3, "TemptGoal"),
+        ],
+        "the AbstractHorse goals then addBehaviourGoals, in call order"
+    );
+}
+
+/// Runs `f` with an [`AiCx`] over the horse `id` and the AI parts of `ai`.
+fn with_horse_ai<R>(
+    world: &mut MemoryWorld,
+    players: &mut crate::world::memory::MemoryPlayers,
+    id: i32,
+    ai: &mut crate::entity::ai::MobAi,
+    f: impl FnOnce(&mut crate::entity::ai::AiCx<'_, '_>) -> R,
+) -> R {
+    let mut mob = MobCtx {
+        world,
+        players,
+        id,
+    };
+    let mut parts = crate::entity::ai::AiParts {
+        navigation: &mut ai.navigation,
+        moves: &mut ai.moves,
+        look: &mut ai.look,
+        jump: &mut ai.jump,
+        body: &mut ai.body,
+        sensing: &mut ai.sensing,
+    };
+    let mut cx = parts.cx(&mut mob);
+    f(&mut cx)
+}
+
+/// Mounts the player [`PLAYER`] on the horse `id`.
+fn mount(world: &mut MemoryWorld, id: i32) {
+    let mut players = world.memory_players().clone();
+    assert!(crate::entity::mount::mount_player(
+        world,
+        &mut players,
+        PLAYER,
+        id
+    ));
+    *world.memory_players_mut() = players;
+}
+
+/// The first seed whose next `nextInt(bound)` is `wanted`.
+fn seed_for(bound: i32, wanted: i32) -> i64 {
+    (0..10_000)
+        .find(|seed| crate::util::java_random::JavaRandom::new(*seed).next_int(bound) == wanted)
+        .unwrap()
+}
+
+#[test]
 fn m11d_ha_failed_taming_roll_raises_the_temper_and_throws_the_rider() {
     let mut world = MemoryWorld::new();
     world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
     let id = world.add_mob("minecraft:horse", AT);
     edit_horse(&mut world, id, |data| data.temper = 0);
-    world.seed_randoms(18, 0, 0);
+    mount(&mut world, id);
+    // The goal's tick gate is `nextInt(adjustedTickDelay(50))` = `nextInt(25)`.
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(seed_for(25, 0));
     let mut players = world.memory_players().clone();
-    let mut cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id,
-    };
-    assert!(crate::entity::mount::mount_player(
-        cx.world, cx.players, PLAYER, id
-    ));
-    taming_roll(&mut cx, PLAYER);
-    assert_eq!(cx.players.vehicle(PLAYER), None, "the rider is thrown");
-    assert_eq!(horse_of(cx.world, id).temper, 5);
-    assert!(entity_events(cx.world).contains(&6), "the angry event");
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut goal = goals::RunAroundLikeCrazyGoal::new(1.2);
+    with_horse_ai(&mut world, &mut players, id, &mut ai, |cx| goal.tick(cx));
+    assert_eq!(players.vehicle(PLAYER), None, "the rider is thrown");
+    assert_eq!(horse_of(&world, id).temper, 5);
+    assert!(entity_events(&world).contains(&6), "the angry event");
 }
 
 #[test]
@@ -319,19 +395,50 @@ fn m11d_ha_successful_taming_roll_tames_the_horse() {
     edit_horse(&mut world, id, |data| {
         data.temper = abstract_horse::MAX_TEMPER;
     });
-    world.seed_randoms(18, 0, 0);
+    mount(&mut world, id);
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(seed_for(25, 0));
     let mut players = world.memory_players().clone();
-    let mut cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id,
-    };
-    taming_roll(&mut cx, PLAYER);
-    let data = horse_of(cx.world, id);
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut goal = goals::RunAroundLikeCrazyGoal::new(1.2);
+    with_horse_ai(&mut world, &mut players, id, &mut ai, |cx| goal.tick(cx));
+    let data = horse_of(&world, id);
     assert!(data.is_tamed());
     assert_eq!(data.tame.owner, Some(u128::from(PLAYER.cast_unsigned())));
-    assert!(entity_events(cx.world).contains(&7), "the heart event");
+    assert!(entity_events(&world).contains(&7), "the heart event");
 }
+
+#[test]
+fn m11d_ha_random_stand_goal_draws_and_rears() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut goal = goals::RandomStandGoal::new();
+    assert_eq!(goal.next_stand, -goals::AMBIENT_STAND_INTERVAL);
+    // After the increment the counter is 1000: every `nextInt(1000)` is below it, so only the
+    // second roll (`nextInt(10) == 0`) decides.
+    goal.next_stand = 999;
+    let seed = (0..10_000)
+        .find(|seed| {
+            let mut random = crate::util::java_random::JavaRandom::new(*seed);
+            random.next_int(1000);
+            random.next_int(10) == 0
+        })
+        .unwrap();
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(seed);
+    let mut players = world.memory_players().clone();
+    assert!(with_horse_ai(
+        &mut world,
+        &mut players,
+        id,
+        &mut ai,
+        |cx| goal.can_use(cx)
+    ));
+    assert_eq!(goal.next_stand, -goals::AMBIENT_STAND_INTERVAL);
+    with_horse_ai(&mut world, &mut players, id, &mut ai, |cx| goal.start(cx));
+    assert_eq!(horse_of(&world, id).stand_counter, 20);
+    assert!(horse_of(&world, id).is_standing());
+}
+
 
 #[test]
 fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
