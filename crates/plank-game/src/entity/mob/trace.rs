@@ -181,6 +181,10 @@ fn before(fixture: &Fixture, idx: usize) -> (i64, u32) {
     (ticks, entities)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the oracle case setup and its trace loop"
+)]
 pub(crate) fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
     let Some(case) = fixture
         .cases

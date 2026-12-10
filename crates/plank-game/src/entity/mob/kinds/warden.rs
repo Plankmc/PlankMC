@@ -54,7 +54,7 @@ use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::{DataValue, SynchedData};
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
-use crate::entity::players::{NoPlayers, PlayerChange};
+use crate::entity::players::{NoPlayers, PlayerChange, PlayerPort};
 use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
@@ -112,6 +112,8 @@ pub const XP_REWARD: i32 = 5;
 pub const GAME_EVENT_LISTENER_RANGE: i32 = 16;
 /// `Warden.getSoundVolume`.
 pub const SOUND_VOLUME: f32 = 4.0;
+/// `Warden.getSecondsToDisableBlocking`.
+pub const SHIELD_DISABLE_SECONDS: f32 = 5.0;
 /// The digging/emerging box height (`EntityDimensions.fixed(width, 1.0F)`).
 pub const DIGGING_HEIGHT: f32 = 1.0;
 
@@ -534,6 +536,29 @@ pub fn can_target_entity(world: &mut dyn BlockWorld, id: i32, entity: EntityRef)
         id,
     };
     can_target(&cx, entity)
+}
+
+/// Whether `entity` is a stored warden.
+pub fn is_warden(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    let EntityRef::Stored(id) = entity else {
+        return false;
+    };
+    matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Mob(mob)) if data(mob).is_some()
+    )
+}
+
+/// `Warden.ignoreExplosion`: a digging or emerging warden is neither hurt nor pushed by an
+/// explosion.
+pub fn ignores_explosion(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    let EntityRef::Stored(id) = entity else {
+        return false;
+    };
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob.is_digging_or_emerging(),
+        _ => false,
+    }
 }
 
 /// `BlockPos.containing(pos)`.
@@ -1045,14 +1070,35 @@ pub fn before_remove(world: &mut dyn BlockWorld, id: i32) {
 /// adventure within 20 blocks get darkness 260 when they have none, a weaker one or one
 /// ending within 199 ticks.
 pub fn apply_darkness_around(cx: &mut MobCtx<'_>) {
+    let source = Some(EntityRef::Stored(cx.id));
+    let position = cx.base().pos;
+    apply_darkness(
+        &mut *cx.world,
+        &mut *cx.players,
+        position,
+        DARKNESS_RADIUS,
+        DARKNESS_DURATION,
+        source,
+    );
+}
+
+/// `MobEffectUtil.addEffectToPlayersAround` with the darkness effect: every survival or
+/// adventure player within `radius` of `position` whose darkness is absent, weaker or ending
+/// within the display limit gets `duration` ticks of it.
+pub fn apply_darkness(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    position: Vec3,
+    radius: i32,
+    duration: i32,
+    source: Option<EntityRef>,
+) {
     let Some(darkness) = plank_data::effects::mob_effect_id("minecraft:darkness") else {
         return;
     };
     let darkness = u32::from(darkness);
-    let pos = cx.base().pos;
-    let radius = f64::from(DARKNESS_RADIUS);
-    let candidates: Vec<i32> = cx
-        .world
+    let radius = f64::from(radius);
+    let candidates: Vec<i32> = world
         .players()
         .iter()
         .filter(|player| {
@@ -1061,9 +1107,9 @@ pub fn apply_darkness_around(cx: &mut MobCtx<'_>) {
                 plank_types::GameMode::Survival | plank_types::GameMode::Adventure
             ) && {
                 let (dx, dy, dz) = (
-                    player.feet.x - pos.x,
-                    player.feet.y - pos.y,
-                    player.feet.z - pos.z,
+                    player.feet.x - position.x,
+                    player.feet.y - position.y,
+                    player.feet.z - position.z,
                 );
                 dx * dx + dy * dy + dz * dz < radius * radius
             }
@@ -1073,7 +1119,7 @@ pub fn apply_darkness_around(cx: &mut MobCtx<'_>) {
     let affected: Vec<i32> = candidates
         .into_iter()
         .filter(|&player| {
-            let current = cx.players.living(player).and_then(|living| {
+            let current = players.living(player).and_then(|living| {
                 living
                     .effect_levels
                     .iter()
@@ -1083,13 +1129,24 @@ pub fn apply_darkness_around(cx: &mut MobCtx<'_>) {
             current.is_none_or(|(amplifier, duration)| darkness_applies(amplifier, duration))
         })
         .collect();
-    let source = Some(EntityRef::Stored(cx.id));
     for &player in &affected {
-        let effect = MobEffectInstance::with_flags(darkness, DARKNESS_DURATION, 0, false, false);
-        cx.players.apply(
-            &mut *cx.world,
-            player,
-            PlayerChange::AddEffect { effect, source },
+        let effect = MobEffectInstance::with_flags(darkness, duration, 0, false, false);
+        players.apply(world, player, PlayerChange::AddEffect { effect, source });
+    }
+}
+
+/// Drains the level's queued darkness pulses (a rule without a player port queued them)
+/// into the players: the application runs it while it holds the player port.
+pub fn drain_darkness_pulses(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
+    let pulses = std::mem::take(&mut world.context().darkness_pulses);
+    for pulse in pulses {
+        apply_darkness(
+            world,
+            players,
+            pulse.position,
+            pulse.radius,
+            DARKNESS_DURATION,
+            pulse.source,
         );
     }
 }

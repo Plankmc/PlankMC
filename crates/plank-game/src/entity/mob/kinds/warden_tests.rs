@@ -615,3 +615,148 @@ fn m11c2_wd_anger_sort_order() {
     assert_eq!(anger.anger_of(EntityRef::Stored(zombie)), 99);
     assert_eq!(anger.anger_of(EntityRef::Player(900)), 89);
 }
+
+// =============================================================================================
+// FW2 wiring and the fixed differences
+// =============================================================================================
+
+/// A shrieker at warning 4 summons a warden through the installed summoner and queues the
+/// darkness pulse; a level below 4 does not.
+#[test]
+fn m11c2_wd_shrieker_wiring() {
+    use crate::blocks::sculk::shrieker;
+    use crate::world::memory::MemoryWorld;
+    use plank_types::BlockPos;
+
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 0, 0);
+    let state = crate::blocks::families::state::with_bool(
+        crate::blocks::families::state::default_of(shrieker::BLOCK).unwrap(),
+        "can_summon",
+        true,
+    );
+    world.put(pos, state);
+    world.put_block_entity(
+        pos,
+        plank_world::BlockEntity::new_at(
+            plank_items::registry::id_of("minecraft:block_entity_type", "minecraft:sculk_shrieker")
+                .unwrap(),
+            pos.x,
+            pos.y,
+            pos.z,
+        )
+        .unwrap(),
+    );
+    // The WorldContext default is the warden summoner.
+    assert!(!shrieker::try_summon_warden(&mut world, pos, 3));
+    assert!(!world.context_ref().entities.iter().any(|e| {
+        matches!(&e.kind, EntityKind::Mob(mob) if matches!(mob.species, Species::Warden(_)))
+    }));
+    // Warning 4: the warden emerges and the darkness pulse waits for the entity phase.
+    assert!(shrieker::try_summon_warden(&mut world, pos, 4));
+    assert!(world.context_ref().entities.iter().any(|e| {
+        matches!(&e.kind, EntityKind::Mob(mob) if matches!(mob.species, Species::Warden(_)))
+    }));
+    if let Some(entity) = world.block_entity_quiet_mut(pos) {
+        entity.nbt.insert(shrieker::WARNING_LEVEL, 4);
+    }
+    shrieker::try_respond(&mut world, pos);
+    assert_eq!(world.context_ref().darkness_pulses.len(), 1);
+    let pulse = world.context_ref().darkness_pulses[0];
+    assert_eq!(pulse.radius, shrieker::DARKNESS_RADIUS);
+}
+
+/// The queued darkness pulse reaches the players when the application drains it.
+#[test]
+fn m11c2_wd_darkness_pulse_applies() {
+    use crate::entity::players::PlayerPort;
+    use crate::world::DarknessPulse;
+    use crate::world::memory::MemoryWorld;
+
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(
+        5,
+        Vec3::new(0.5, 64.0, 0.5),
+    ));
+    world.context().darkness_pulses.push(DarknessPulse {
+        position: Vec3::new(0.5, 64.0, 0.5),
+        radius: 20,
+        source: None,
+    });
+    let mut players = world.memory_players().clone();
+    super::drain_darkness_pulses(&mut world, &mut players);
+    let living = players.living(5).unwrap();
+    let darkness = u32::from(plank_data::effects::mob_effect_id("minecraft:darkness").unwrap());
+    assert!(
+        living
+            .effect_levels
+            .iter()
+            .any(|&(effect, amplifier, duration)| {
+                effect == darkness && amplifier == 0 && duration == super::DARKNESS_DURATION
+            })
+    );
+    assert!(world.context_ref().darkness_pulses.is_empty());
+}
+
+/// A digging or emerging warden is ignored by explosions; a standing one is not.
+#[test]
+fn m11c2_wd_explosion_ignore() {
+    use crate::entity::EntityRef;
+
+    let mut h = Harness::new("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    h.mob(|cx| {
+        let me = EntityRef::Stored(cx.id);
+        assert!(!super::ignores_explosion(cx.world.as_dyn(), me));
+        if let Some(data) = super::data_mut(cx.mob_mut()) {
+            data.pose = WardenPose::Emerging;
+        }
+        assert!(super::ignores_explosion(cx.world.as_dyn(), me));
+    });
+}
+
+/// The warden's hit disables a shield for 5 seconds; another mob's keeps the weapon's time.
+#[test]
+fn m11c2_wd_shield_disable() {
+    use crate::entity::EntityRef;
+    use crate::living::damage::DamageSource;
+    use crate::world::memory::MemoryWorld;
+
+    let mut world = MemoryWorld::new();
+    let warden = world.add_mob("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 0.5));
+    let weapon = plank_items::ItemStack::default();
+    let mut source = DamageSource::of("minecraft:mob_attack");
+    source.direct = Some(EntityRef::Stored(warden));
+    assert_eq!(
+        crate::combat::shield::disable_seconds(&world, &source, &weapon),
+        super::SHIELD_DISABLE_SECONDS
+    );
+    source.direct = Some(EntityRef::Stored(zombie));
+    assert_eq!(
+        crate::combat::shield::disable_seconds(&world, &source, &weapon),
+        0.0
+    );
+}
+
+/// The warden's sound volume is 4.
+#[test]
+fn m11c2_wd_sound_volume() {
+    assert_eq!(
+        crate::entity::mob::living::sound_volume(type_of("warden")),
+        super::SOUND_VOLUME
+    );
+}
+
+/// 26.3 has no warden-specific effect immunity: only the entity-tag rules apply (the
+/// warden is in none of them).
+#[test]
+fn m11c2_wd_no_extra_effect_immunity() {
+    let warden = u32::try_from(type_of("warden")).unwrap();
+    for effect in ["minecraft:poison", "minecraft:darkness", "minecraft:wither"] {
+        let effect = u32::from(plank_data::effects::mob_effect_id(effect).unwrap());
+        assert!(
+            crate::living::effects::can_be_affected(warden, effect),
+            "{effect}"
+        );
+    }
+}
