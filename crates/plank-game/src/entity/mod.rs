@@ -235,7 +235,8 @@ pub struct EntityBase {
     pub requires_precise_position: bool,
     /// The synched data values and their dirty bits (D12).
     pub data: data::SynchedData,
-    /// The `Passengers` list, kept opaque (D9): the passengers no codec reads.
+    /// The `Passengers` list, kept opaque (D9): the authoritative opaque passengers,
+    /// written once by the root save next to the stored passenger ids.
     pub passengers: Vec<Compound>,
     /// M11b (design D11): the stored vehicle this entity rides ([`mount`]).
     pub vehicle: Option<i32>,
