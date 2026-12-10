@@ -376,6 +376,10 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         self.changes.context.block_entities.invalidate(pos);
+        self.changes
+            .context
+            .game_events
+            .unregister_block_entities_at(pos);
         self.changes.context.tickers.remove(pos);
         let chunk = self.chunk_mut(pos)?;
         // Only unshare (and dirty) the block entities when there is one to remove.

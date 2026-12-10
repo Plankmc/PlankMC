@@ -296,12 +296,9 @@ pub enum Family {
 /// Probe classes that are not implemented yet, with the milestone that implements them
 /// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("CalibratedSculkSensorBlock", "M11"),
     // Vehicles (and with them detector rails) are deferred to M11 or later (M10 D1).
     ("DetectorRailBlock", "M11"),
     ("PotentSulfurBlock", "M11"),
-    ("SculkSensorBlock", "M11"),
-    ("SculkShriekerBlock", "M11"),
 ];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
@@ -374,7 +371,9 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "HeavyCoreBlock"
         | "WaterloggedTransparentBlock"
         | "WeatheringCopperGrateBlock"
-        | "MangroveRootsBlock" => F::Waterlogged,
+        | "MangroveRootsBlock"
+        | "SculkSensorBlock"
+        | "SculkShriekerBlock" => F::Waterlogged,
         "RotatedPillarBlock"
         | "InfestedRotatedPillarBlock"
         | "HayBlock"
@@ -395,7 +394,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "VaultBlock"
         | "CopperGolemStatueBlock"
         | "WeatheringCopperGolemStatueBlock" => F::Facing(FacingRule::HorizontalOpposite),
-        "DecoratedPotBlock" => F::Facing(FacingRule::Horizontal),
+        "DecoratedPotBlock" | "CalibratedSculkSensorBlock" => F::Facing(FacingRule::Horizontal),
         "DispenserBlock" | "DropperBlock" | "BarrelBlock" | "CommandBlock" => {
             F::Facing(FacingRule::LookOpposite)
         }
@@ -1059,6 +1058,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             _ if super::lightning_rod::is_rod(state) => {
                 super::lightning_rod::on_place(world, state, pos, old);
             }
+            // M11c2 SC: a placed powered sensor resets its power.
+            _ if super::sculk::is_sensor(state) => {
+                super::sculk::sensor::on_place(world, state, pos, old, moved);
+            }
             _ => {}
         }
     }
@@ -1134,6 +1137,11 @@ impl BlockBehaviour for FamiliesBehaviour {
 
     fn tick(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         use Reactor as R;
+        // M11c2 SC: the sculk sensor, shrieker and catalyst own their scheduled ticks.
+        if crate::blocks::sculk::handles_block_entity(state) {
+            crate::blocks::sculk::tick(world, state, pos);
+            return;
+        }
         match reactor(state) {
             R::Liquid => fluids::block::tick(world, state, pos),
             R::BubbleColumn => fluids::bubble::tick(world, state, pos),
@@ -1330,6 +1338,9 @@ impl BlockBehaviour for FamiliesBehaviour {
 
     fn is_signal_source(&self, state: u16) -> bool {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return true;
+        }
         match reactor(state) {
             R::Wire => wire::is_signal_source(state),
             R::RedstoneTorch => torch::is_signal_source(state),
@@ -1357,6 +1368,9 @@ impl BlockBehaviour for FamiliesBehaviour {
         direction: Direction,
     ) -> i32 {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return crate::blocks::sculk::sensor::signal(world, state, pos, direction);
+        }
         match reactor(state) {
             R::Wire => wire::signal(world, state, pos, direction),
             R::RedstoneTorch => torch::signal(world, state, pos, direction),
@@ -1386,6 +1400,9 @@ impl BlockBehaviour for FamiliesBehaviour {
         direction: Direction,
     ) -> i32 {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return crate::blocks::sculk::sensor::direct_signal(world, state, pos, direction);
+        }
         match reactor(state) {
             R::Wire => wire::direct_signal(world, state, pos, direction),
             R::RedstoneTorch => torch::direct_signal(world, state, pos, direction),
@@ -1454,6 +1471,10 @@ impl BlockBehaviour for FamiliesBehaviour {
     }
 
     fn step_on(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+        if crate::blocks::sculk::handles_block_entity(state) {
+            crate::blocks::sculk::step_on(world, state, pos, entity);
+            return;
+        }
         match reactor(state) {
             Reactor::RedstoneOre => ore::step_on(world, state, pos, entity),
             _ => crate::blocks::contact::step_on(world, state, pos, entity),

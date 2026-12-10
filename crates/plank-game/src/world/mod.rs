@@ -775,8 +775,7 @@ pub trait BlockWorld {
         context: &game_event::GameEventContext,
         origin: Vec3,
     ) -> bool {
-        let _ = (delivery, event, context, origin);
-        false
+        game_event::route_delivery(self.as_dyn_mut(), delivery, event, context, origin)
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.

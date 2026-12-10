@@ -35,6 +35,7 @@ pub mod lightning_rod;
 pub mod projectile_hit;
 pub mod reactor;
 pub mod respawn_anchor;
+pub mod sculk;
 pub mod shape_update;
 pub mod shelf;
 pub mod sign;

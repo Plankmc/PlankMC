@@ -181,6 +181,37 @@ impl GameEventListenerRegistry {
             }
         }
     }
+
+    /// Removes every block-entity listener whose owner lies in `chunk` (its chunk unloads).
+    pub fn unregister_block_entities_in(&mut self, chunk: plank_types::ChunkPos) {
+        let stale: Vec<ListenerKey> = self
+            .listeners
+            .keys()
+            .copied()
+            .filter(|key| {
+                key.owner
+                    .block_pos()
+                    .is_some_and(|pos| pos.chunk() == chunk)
+            })
+            .collect();
+        for key in stale {
+            self.unregister(key);
+        }
+    }
+
+    /// Removes the block-entity listener at `pos` (its block entity was removed), whatever
+    /// dimension the key names.
+    pub fn unregister_block_entities_at(&mut self, pos: plank_types::BlockPos) {
+        let stale: Vec<ListenerKey> = self
+            .listeners
+            .keys()
+            .copied()
+            .filter(|key| key.owner.block_pos() == Some(pos))
+            .collect();
+        for key in stale {
+            self.unregister(key);
+        }
+    }
 }
 
 /// The section of a position (floor division by 16 through an arithmetic shift).

@@ -108,6 +108,12 @@ pub enum TickingKind {
     Spawner,
     /// `minecraft:trial_spawner`.
     TrialSpawner,
+    /// `minecraft:sculk_sensor` and `minecraft:calibrated_sculk_sensor` (M11c2 SC).
+    SculkSensor,
+    /// `minecraft:sculk_shrieker` (M11c2 SC).
+    SculkShrieker,
+    /// `minecraft:sculk_catalyst` (M11c2 SC).
+    SculkCatalyst,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -132,6 +138,10 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:shulker_box", T::ShulkerBox),
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
+                ("minecraft:sculk_sensor", T::SculkSensor),
+                ("minecraft:calibrated_sculk_sensor", T::SculkSensor),
+                ("minecraft:sculk_shrieker", T::SculkShrieker),
+                ("minecraft:sculk_catalyst", T::SculkCatalyst),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -419,6 +429,9 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
         Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
         Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
+        Some(
+            TickingKind::SculkSensor | TickingKind::SculkShrieker | TickingKind::SculkCatalyst,
+        ) => crate::block_entity::sculk::ticker(world, pos),
         None => {}
     }
 }

@@ -70,6 +70,10 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
 
 /// `LivingEntity.die` of the stored mob `id`, killed by `source` (design D7); see the module
 /// documentation. A removed mob, or one already dead, is left alone.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear pass of Paper's death order"
+)]
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
@@ -89,6 +93,13 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         drops.insert(0, skull.clone());
     }
     let mut experience = super::drops::experience(world, id);
+    // The experience is drawn once, here; a sculk catalyst that hears the death below takes
+    // it (M11c2 SC) instead of the orbs.
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.living.pending_experience = experience;
+    }
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
         * super::living::pitch_factor(facts.type_id);
@@ -145,6 +156,11 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     });
     // `this.gameEvent(GameEvent.ENTITY_DIE)`, the dying entity as the source.
     die_event(world, id, pos);
+    if world.context_ref().entities.get(id).is_some_and(
+        |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.skip_drop_experience),
+    ) {
+        experience = 0;
+    }
     // (6) The killer's part (Paper runs `killedEntity` after the death event).
     let drop_loot = match source.causing {
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {

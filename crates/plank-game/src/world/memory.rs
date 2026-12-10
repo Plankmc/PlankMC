@@ -145,6 +145,7 @@ impl MemoryWorld {
         context.fluid_ticks.unregister_chunk(pos);
         context.tickers.unload_chunk(pos);
         context.block_entities.unload_chunk(pos);
+        context.game_events.unregister_block_entities_in(pos);
     }
 
     /// Makes a loaded chunk block and entity ticking, or not: scheduled ticks, block events,
@@ -955,6 +956,7 @@ impl BlockWorld for MemoryWorld {
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         self.context.block_entities.invalidate(pos);
+        self.context.game_events.unregister_block_entities_at(pos);
         self.context.tickers.remove(pos);
         self.chunks
             .get_mut(&pos.chunk())?
@@ -1032,7 +1034,8 @@ impl BlockWorld for MemoryWorld {
             origin,
             context: *context,
         });
-        true
+        // The deliveries are recorded, and real block-entity listeners still run (M11c2 SC).
+        super::game_event::route_delivery(self, delivery, event, context, origin)
     }
 }
 

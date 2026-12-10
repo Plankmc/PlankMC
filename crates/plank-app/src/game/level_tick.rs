@@ -162,6 +162,7 @@ impl ServerState {
         context.fluid_ticks.unregister_chunk(pos);
         context.block_entities.unload_chunk(pos);
         context.tickers.unload_chunk(pos);
+        context.game_events.unregister_block_entities_in(pos);
         self.world.chunks.ticking.forget(pos);
     }
 
