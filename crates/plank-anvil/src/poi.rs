@@ -81,6 +81,273 @@ fn record_pos(record: &Tag) -> Option<[i32; 3]> {
     values.try_into().ok()
 }
 
+// --- authoritative sections (M11e PO) -------------------------------------------------------
+
+/// The record key of a point's position (`BlockPos.CODEC`).
+pub const POS: &str = "pos";
+
+/// The record key of a point's type (`point_of_interest_type` registry id).
+pub const TYPE: &str = "type";
+
+/// The record key of a point's free tickets.
+pub const FREE_TICKETS: &str = "free_tickets";
+
+/// One stored point of interest: its position, its type name and its free tickets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPoiRecord {
+    /// The block position.
+    pub pos: BlockPos,
+    /// The `minecraft:point_of_interest_type` registry id, e.g. `minecraft:home`.
+    pub kind: String,
+    /// The tickets still free (the type's capacity minus the taken ones).
+    pub free_tickets: i32,
+}
+
+/// One stored POI section: its section Y, its `Valid` flag and its records.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoredPoiSection {
+    /// The section Y (the decimal key under `Sections`).
+    pub y: i32,
+    /// `Valid`: whether the records are known to match the section's blocks.
+    pub valid: bool,
+    /// `Records`, in stored order.
+    pub records: Vec<StoredPoiRecord>,
+}
+
+/// Whether `name` is a point-of-interest type of this version's registry.
+pub fn is_known_type(name: &str) -> bool {
+    plank_data::registry::static_registry("minecraft:point_of_interest_type").is_some_and(
+        |registry| {
+            (0..registry.len())
+                .any(|id| u32::try_from(id).ok().and_then(|id| registry.entry(id)) == Some(name))
+        },
+    )
+}
+
+/// The `Valid` flag of a stored section: the lenient boolean codec (`Valid` absent or of
+/// another type is `false`).
+fn valid_flag(section: &Compound) -> bool {
+    matches!(section.get(VALID), Some(Tag::Byte(value)) if *value != 0)
+}
+
+/// A stored record as the game sees it, `None` when it has no readable position or type.
+fn stored_record(record: &Tag) -> Option<StoredPoiRecord> {
+    let [x, y, z] = record_pos(record)?;
+    let compound = record.as_compound()?;
+    let kind = compound.string(TYPE)?.to_owned();
+    Some(StoredPoiRecord {
+        pos: BlockPos::new(x, y, z),
+        kind,
+        free_tickets: compound.int(FREE_TICKETS).unwrap_or(0),
+    })
+}
+
+/// The records of one stored section, in stored order.
+///
+/// Records without a readable position or type are skipped (they are kept on disk by
+/// [`store_section`]).
+fn stored_records(section: &Compound) -> Vec<StoredPoiRecord> {
+    section
+        .list(RECORDS)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(stored_record)
+        .collect()
+}
+
+/// One stored section, `None` when the record has no section at `y`.
+pub fn section(root: &Compound, y: i32) -> Option<StoredPoiSection> {
+    let section = root.compound(SECTIONS)?.compound(&y.to_string())?;
+    Some(StoredPoiSection {
+        y,
+        valid: valid_flag(section),
+        records: stored_records(section),
+    })
+}
+
+/// Every stored section, sorted by section Y.
+pub fn sections(root: &Compound) -> Vec<StoredPoiSection> {
+    let Some(sections) = root.compound(SECTIONS) else {
+        return Vec::new();
+    };
+    let mut ys: Vec<i32> = sections
+        .iter()
+        .filter_map(|(key, tag)| {
+            key.parse::<i32>()
+                .ok()
+                .filter(|_| tag.as_compound().is_some())
+        })
+        .collect();
+    ys.sort_unstable();
+    ys.into_iter().filter_map(|y| section(root, y)).collect()
+}
+
+/// Merges `section` into the record: it becomes `Valid:1b` with exactly its records (each
+/// written as `pos`, `type` and `free_tickets`), and `true` is returned when the record changed.
+///
+/// Lossless: the section keeps every key it had besides `Valid` and `Records`; a record at the
+/// same position keeps its unknown keys; stored records of types this version does not know
+/// (and records without a readable position or type) are kept as they are. Records of known
+/// types at positions not listed are dropped (the caller owns those positions now). A section
+/// absent from the record is created; other sections and root keys are untouched.
+pub fn store_section(root: &mut Compound, section: &StoredPoiSection) -> bool {
+    let key = section.y.to_string();
+    let old = root
+        .compound(SECTIONS)
+        .and_then(|sections| sections.compound(&key))
+        .cloned()
+        .unwrap_or_default();
+    let mut out = old;
+    out.insert(VALID, section.valid);
+    let old_records = match out.remove(RECORDS) {
+        Some(Tag::List(records)) => records,
+        _ => Vec::new(),
+    };
+    let mut known_by_pos: BTreeMap<[i32; 3], Tag> = BTreeMap::new();
+    let mut kept: Vec<Tag> = Vec::new();
+    for record in old_records {
+        match stored_record(&record) {
+            Some(stored) if is_known_type(&stored.kind) => {
+                let key = [stored.pos.x, stored.pos.y, stored.pos.z];
+                // A duplicate position keeps the last stored record, like the records map.
+                known_by_pos.insert(key, record);
+            }
+            // Unknown type or unreadable: kept verbatim.
+            _ => kept.push(record),
+        }
+    }
+    let mut records = Vec::with_capacity(section.records.len() + kept.len());
+    for record in &section.records {
+        let key = [record.pos.x, record.pos.y, record.pos.z];
+        let mut compound = match known_by_pos.remove(&key) {
+            Some(Tag::Compound(mut compound)) => {
+                compound.insert(POS, Tag::IntArray(key.to_vec()));
+                compound
+            }
+            _ => Compound::new().with(POS, Tag::IntArray(key.to_vec())),
+        };
+        compound.insert(TYPE, record.kind.clone());
+        compound.insert(FREE_TICKETS, record.free_tickets);
+        records.push(Tag::Compound(compound));
+    }
+    records.extend(kept);
+    out.insert(RECORDS, Tag::List(records));
+    let sections = root.compound_entry(SECTIONS);
+    let changed = sections.get(&key) != Some(&Tag::Compound(out.clone()));
+    sections.insert(key, Tag::Compound(out));
+    changed
+}
+
+/// [`store_section`] for several sections; `true` when any changed.
+pub fn store_sections(root: &mut Compound, list: &[StoredPoiSection]) -> bool {
+    let mut changed = false;
+    for section in list {
+        changed |= store_section(root, section);
+    }
+    changed
+}
+
+/// Whether a palette may hold a point of interest: any state accepted by `has`.
+pub fn palette_may_have_poi(palette: &plank_world::Palette, has: impl Fn(u16) -> bool) -> bool {
+    let has = |id: u32| u16::try_from(id).is_ok_and(&has);
+    match palette {
+        plank_world::Palette::Single(id) => has(*id),
+        plank_world::Palette::Indirect(ids) => ids.iter().any(|id| has(*id)),
+        plank_world::Palette::Global => true,
+    }
+}
+
+/// Rebuilds every invalid stored section of `root` from `chunk`'s blocks, like vanilla's
+/// `PoiSection.refresh` at FULL: each point-of-interest block becomes a record, keeping the
+/// stored record (type and tickets) at a surviving position, and the section becomes
+/// `Valid:1b`. `type_of` maps a block state to its POI type name and ticket capacity.
+///
+/// Only sections of the chunk's height are rebuilt; other stored sections are untouched.
+/// `true` when the record changed.
+pub fn rebuild_invalid(
+    root: &mut Compound,
+    chunk: &plank_world::Chunk,
+    type_of: impl Fn(u16) -> Option<(&'static str, i32)>,
+) -> bool {
+    let Some(sections) = root.compound(SECTIONS) else {
+        return false;
+    };
+    let mut ys: Vec<i32> = sections
+        .iter()
+        .filter_map(|(key, tag)| {
+            key.parse::<i32>()
+                .ok()
+                .filter(|_| tag.as_compound().is_some())
+        })
+        .collect();
+    ys.sort_unstable();
+    let min_section = chunk.min_section_y();
+    let mut changed = false;
+    for y in ys {
+        let Some(section_tag) = root
+            .compound(SECTIONS)
+            .and_then(|s| s.compound(&y.to_string()))
+        else {
+            continue;
+        };
+        if valid_flag(section_tag) {
+            continue;
+        }
+        let index = y.wrapping_sub(min_section);
+        let Ok(index) = usize::try_from(index) else {
+            continue;
+        };
+        let Some(blocks) = chunk.sections().get(index) else {
+            continue;
+        };
+        let maybe =
+            palette_may_have_poi(blocks.blocks().palette(), |state| type_of(state).is_some());
+        let mut old_by_pos: BTreeMap<[i32; 3], StoredPoiRecord> = BTreeMap::new();
+        for record in stored_records(section_tag) {
+            old_by_pos.insert([record.pos.x, record.pos.y, record.pos.z], record);
+        }
+        let mut records = Vec::new();
+        if maybe {
+            let chunk_pos = chunk.pos();
+            // `SectionPos.blocksInside`: X fastest, then Y, then Z.
+            for z in 0..16usize {
+                for local_y in 0..16usize {
+                    for x in 0..16usize {
+                        let Some((kind, max_tickets)) = type_of(blocks.block(x, local_y, z)) else {
+                            continue;
+                        };
+                        let pos = BlockPos::new(
+                            (chunk_pos.x << 4) + i32::try_from(x).unwrap_or(0),
+                            (y << 4) + i32::try_from(local_y).unwrap_or(0),
+                            (chunk_pos.z << 4) + i32::try_from(z).unwrap_or(0),
+                        );
+                        // A surviving position keeps its stored record wholesale (type and
+                        // tickets), exactly like vanilla's `refresh` reusing the old record.
+                        let record =
+                            old_by_pos
+                                .remove(&[pos.x, pos.y, pos.z])
+                                .unwrap_or(StoredPoiRecord {
+                                    pos,
+                                    kind: kind.to_owned(),
+                                    free_tickets: max_tickets,
+                                });
+                        records.push(record);
+                    }
+                }
+            }
+        }
+        changed |= store_section(
+            root,
+            &StoredPoiSection {
+                y,
+                valid: true,
+                records,
+            },
+        );
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
