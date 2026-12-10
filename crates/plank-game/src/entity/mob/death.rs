@@ -93,13 +93,6 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         drops.insert(0, skull.clone());
     }
     let mut experience = super::drops::experience(world, id);
-    // The experience is drawn once, here; a sculk catalyst that hears the death below takes
-    // it (M11c2 SC) instead of the orbs.
-    if let Some(entity) = world.context().entities.get_mut(id)
-        && let EntityKind::Mob(mob) = &mut entity.kind
-    {
-        mob.living.pending_experience = experience;
-    }
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
         * super::living::pitch_factor(facts.type_id);

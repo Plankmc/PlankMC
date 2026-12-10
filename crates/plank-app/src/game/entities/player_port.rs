@@ -34,6 +34,7 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::players::{
@@ -148,6 +149,24 @@ impl PlayerPort for GamePlayers<'_> {
             won_game: p.won_game(),
             seen_credits: p.seen_credits(),
         })
+    }
+
+    fn warden_tracker(&self, player: i32) -> Option<WardenTracker> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player)
+            .map(Player::warden_tracker)
+    }
+
+    fn set_warden_tracker(
+        &mut self,
+        _world: &mut dyn BlockWorld,
+        player: i32,
+        tracker: WardenTracker,
+    ) {
+        if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
+            p.set_warden_tracker(tracker);
+        }
     }
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {

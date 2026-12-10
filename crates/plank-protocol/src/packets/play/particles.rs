@@ -45,6 +45,8 @@ pub mod particle_type {
     pub const INFESTED: i32 = 40;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
     pub const TRAIL: i32 = 59;
+    /// `minecraft:vibration` ([`VibrationParticle`]): the signal flying to a listener.
+    pub const VIBRATION: i32 = 58;
     /// `minecraft:item_slime` (no option): oozing.
     pub const ITEM_SLIME: i32 = 62;
     /// `minecraft:item_cobweb` (no option): weaving.
@@ -105,11 +107,78 @@ pub struct TrailParticle {
     pub duration: VarInt,
 }
 
+/// Ids of the `minecraft:position_source_type` registry.
+pub mod position_source_type {
+    /// `minecraft:block` (a packed block position long).
+    pub const BLOCK: i32 = 0;
+    /// `minecraft:entity` (an entity id and a vertical offset).
+    pub const ENTITY: i32 = 1;
+}
+
+/// Where a vibration is going (`PositionSource`), as its stream codec writes it: the registry
+/// id of the type, then its fields.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PositionSource {
+    /// A block position, packed like `BlockPos.asLong` (a big-endian long).
+    Block(i64),
+    /// An entity, by network id, with a vertical offset.
+    Entity {
+        /// The entity id.
+        id: VarInt,
+        /// The vertical offset (`yOffset`).
+        y_offset: f32,
+    },
+}
+
+impl Encode for PositionSource {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match *self {
+            Self::Block(pos) => {
+                VarInt(position_source_type::BLOCK).encode(out)?;
+                pos.encode(out)
+            }
+            Self::Entity { id, y_offset } => {
+                VarInt(position_source_type::ENTITY).encode(out)?;
+                id.encode(out)?;
+                y_offset.encode(out)
+            }
+        }
+    }
+}
+
+impl Decode for PositionSource {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        match VarInt::decode(input)?.0 {
+            position_source_type::BLOCK => Ok(Self::Block(i64::decode(input)?)),
+            position_source_type::ENTITY => Ok(Self::Entity {
+                id: VarInt::decode(input)?,
+                y_offset: f32::decode(input)?,
+            }),
+            other => Err(DecodeError::InvalidValue {
+                what: "position source type (not modelled)",
+                value: other.into(),
+            }),
+        }
+    }
+}
+
+/// The option of `minecraft:vibration` (`VibrationParticleOption`): where the vibration flies
+/// and how many ticks it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
+pub struct VibrationParticle {
+    /// Where it ends.
+    pub destination: PositionSource,
+    /// The arrival time in ticks (`arrivalInTicks`).
+    pub arrival_ticks: VarInt,
+}
+
 /// A particle type with its option (`ParticleTypes.STREAM_CODEC`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleOptions {
     /// `minecraft:trail`.
     Trail(TrailParticle),
+    /// `minecraft:vibration`: the signal flying to a listener (M11c2 SC).
+    Vibration(VibrationParticle),
     /// `minecraft:entity_effect` (`ColorParticleOption`): the colour as `0xAARRGGBB` (a plain
     /// int; status effects use alpha 255, or 38 when ambient).
     EntityEffect(u32),
@@ -138,6 +207,7 @@ impl ParticleOptions {
     pub const fn type_id(&self) -> i32 {
         match self {
             Self::Trail(_) => particle_type::TRAIL,
+            Self::Vibration(_) => particle_type::VIBRATION,
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Block(_) => particle_type::BLOCK,
             Self::Simple(id) => *id,
@@ -155,6 +225,10 @@ impl Encode for ParticleOptions {
             Self::Trail(trail) => {
                 VarInt(particle_type::TRAIL).encode(out)?;
                 trail.encode(out)
+            }
+            Self::Vibration(vibration) => {
+                VarInt(particle_type::VIBRATION).encode(out)?;
+                vibration.encode(out)
             }
             Self::EntityEffect(argb) => {
                 VarInt(particle_type::ENTITY_EFFECT).encode(out)?;
@@ -176,6 +250,7 @@ impl Decode for ParticleOptions {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         match VarInt::decode(input)?.0 {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
+            particle_type::VIBRATION => Ok(Self::Vibration(VibrationParticle::decode(input)?)),
             particle_type::ENTITY_EFFECT => {
                 Ok(Self::EntityEffect(i32::decode(input)?.cast_unsigned()))
             }
@@ -289,6 +364,36 @@ mod tests {
         assert_eq!(bytes[81..], [1, 0]);
         assert_eq!(bytes.len(), 83);
         assert_eq!(decode_exact::<LevelParticles>(&bytes[1..]).unwrap(), packet);
+    }
+
+    #[test]
+    fn m11c2_particles_vibration_layout() {
+        // The particle id 58, the position source type 0, the packed block long, the ticks.
+        let block = ParticleOptions::Vibration(VibrationParticle {
+            destination: PositionSource::Block(plank_types::BlockPos::new(1, 2, 3).pack()),
+            arrival_ticks: VarInt(40),
+        });
+        let mut out = Vec::new();
+        block.encode(&mut out).unwrap();
+        let mut expected = vec![58, 0];
+        expected.extend_from_slice(&plank_types::BlockPos::new(1, 2, 3).pack().to_be_bytes());
+        expected.push(40);
+        assert_eq!(out, expected);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), block);
+
+        // An entity destination: type 1, the entity id, the float offset, the ticks.
+        let entity = ParticleOptions::Vibration(VibrationParticle {
+            destination: PositionSource::Entity {
+                id: VarInt(7),
+                y_offset: 0.5,
+            },
+            arrival_ticks: VarInt(3),
+        });
+        let mut out = Vec::new();
+        entity.encode(&mut out).unwrap();
+        assert_eq!(out, [58, 1, 7, 0x3F, 0x00, 0x00, 0x00, 3]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), entity);
+        assert_eq!(entity.type_id(), particle_type::VIBRATION);
     }
 
     #[test]

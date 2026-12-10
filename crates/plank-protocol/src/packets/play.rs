@@ -80,7 +80,7 @@ pub use living::{
     PlayerCombatEnter, PlayerCombatKill, RemoveMobEffect, Respawn, SetExperience, SetHealth,
     UpdateMobEffect,
 };
-pub use particles::{LevelParticles, ParticleOptions, TrailParticle};
+pub use particles::{LevelParticles, ParticleOptions, TrailParticle, VibrationParticle};
 pub use recipe::{
     OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,
     RecipeBookChangeSettings, RecipeBookRemove, RecipeBookSeenRecipe, RecipeBookSettings,

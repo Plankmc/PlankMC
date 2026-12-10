@@ -1,26 +1,22 @@
-//! The sculk shrieker (M11c2 SC): vanilla's `SculkShriekerBlock` and the warning tracker of
-//! its block entity.
+//! The sculk shrieker (M11c2 SC): vanilla's `SculkShriekerBlock` and the warning level of its
+//! block entity.
 //!
 //! A player stepping on a shrieker, or a vibration from a player arriving at it, makes it
-//! [`try_shriek`]: when `can_summon` and not peaceful, it warns (the player's warden spawn
-//! tracker in vanilla; here the shrieker's own saved counters, see [`try_warn`]), then
-//! `shriek`s: the `shrieking` state, a 90-tick tick, level event 3007 and the `shriek` game
-//! event. The tick ends the shrieking and [`try_respond`]s: with a warning level and a free
-//! warden spot it asks [`ShriekWarden`](crate::world::game_event::ShriekWarden) to summon one
-//! (WD installs the real implementation), otherwise it plays the reply sound.
+//! [`try_shriek`]: when `can_summon` and not peaceful, it warns through the players' warden
+//! spawn trackers ([`crate::blocks::sculk::warden`]), then `shriek`s: the `shrieking` state, a
+//! 90-tick tick, level event 3007 and the `shriek` game event. The tick ends the shrieking
+//! and [`try_respond`]s: with a warning level and a free warden spot it asks
+//! [`ShriekWarden`](crate::world::game_event::ShriekWarden) to summon one (WD installs the
+//! real implementation), otherwise it plays the reply sound.
 //!
-//! # Warning tracker
-//!
-//! Vanilla keeps a [`WardenSpawnTracker`] on every player (`ticksSinceLastWarning`,
-//! `warningLevel`, `cooldownTicks`; one warning per 200 ticks, the level decreases every
-//! 12000). Plank has no player tracker yet, so SC keeps those three counters in the
-//! shrieker's block entity NBT (`warning_level` is vanilla's own shrieker key; the other two
-//! are saved here as a known difference). WD may move them to the player later.
+//! The shrieker saves the last warning level (`warning_level`), as vanilla does; the tracker
+//! itself is the player's (saved in the player data).
 
 use plank_types::BlockPos;
 
 use crate::blocks::families::state;
 use crate::blocks::sculk::SCULK_SHRIEKER;
+use crate::blocks::sculk::warden;
 use crate::entity::EntityRef;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
@@ -30,27 +26,13 @@ use crate::world::ticks::schedule_block_tick;
 
 /// `SculkShriekerBlockEntity.SHRIEKING_TICKS`.
 pub const SHRIEKING_TICKS: i32 = 90;
-/// `WardenSpawnTracker.MAX_WARNING_LEVEL`.
-pub const MAX_WARNING_LEVEL: i32 = 4;
-/// `WardenSpawnTracker.WARNING_LEVEL_INCREASE_COOLDOWN`.
-pub const WARNING_LEVEL_INCREASE_COOLDOWN: i32 = 200;
-/// `WardenSpawnTracker.DECREASE_WARNING_LEVEL_EVERY_INTERVAL`.
-pub const DECREASE_WARNING_LEVEL_EVERY_INTERVAL: i32 = 12000;
-/// `WardenSpawnTracker.PLAYER_SEARCH_RADIUS`.
-pub const PLAYER_SEARCH_RADIUS: f64 = 16.0;
-/// `WardenSpawnTracker.WARNING_CHECK_DIAMETER`: the box the nearby-warden check covers.
-pub const WARNING_CHECK_DIAMETER: f64 = 48.0;
 /// `SculkShriekerBlockEntity.WARNING_SOUND_RADIUS`.
 pub const WARNING_SOUND_RADIUS: i32 = 10;
 /// `SculkShriekerBlockEntity.DARKNESS_RADIUS` (applied by WD).
 pub const DARKNESS_RADIUS: i32 = 40;
 
-/// The NBT keys of the warning tracker.
+/// The shrieker's saved warning level.
 pub const WARNING_LEVEL: &str = "warning_level";
-/// Ticks since the last warning (a `WardenSpawnTracker` key saved on the shrieker here).
-pub const TICKS_SINCE_LAST_WARNING: &str = "ticks_since_last_warning";
-/// The warning cooldown (a `WardenSpawnTracker` key saved on the shrieker here).
-pub const COOLDOWN_TICKS: &str = "cooldown_ticks";
 
 /// `SculkShriekerBlock.stepOn`: a player on the shrieker makes it shriek.
 pub fn step_on(world: &mut dyn BlockWorld, _state: u16, pos: BlockPos, entity: EntityRef) {
@@ -72,32 +54,10 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     try_respond(world, pos);
 }
 
-/// `WardenSpawnTracker.tick` of the shrieker's tracker: the warning level decreases every
-/// 12000 ticks, the cooldown counts down every tick.
-pub fn tick_tracker(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let Some(entity) = world.block_entity(pos) else {
-        return;
-    };
-    let ticks_since = entity.nbt.int(TICKS_SINCE_LAST_WARNING).unwrap_or(0);
-    let warning = entity.nbt.int(WARNING_LEVEL).unwrap_or(0);
-    let cooldown = entity.nbt.int(COOLDOWN_TICKS).unwrap_or(0);
-    let (warning, ticks_since) = if ticks_since >= DECREASE_WARNING_LEVEL_EVERY_INTERVAL {
-        ((warning - 1).clamp(0, MAX_WARNING_LEVEL), 0)
-    } else {
-        (warning, ticks_since + 1)
-    };
-    let cooldown = if cooldown > 0 { cooldown - 1 } else { 0 };
-    if let Some(entity) = world.block_entity_quiet_mut(pos) {
-        entity.nbt.insert(TICKS_SINCE_LAST_WARNING, ticks_since);
-        entity.nbt.insert(WARNING_LEVEL, warning);
-        entity.nbt.insert(COOLDOWN_TICKS, cooldown);
-    }
-}
-
 /// `SculkShriekerBlockEntity.tryShriek`: warns (or skips the warning when it cannot respond)
 /// and shrieks.
 pub fn try_shriek(world: &mut dyn BlockWorld, pos: BlockPos, player: Option<EntityRef>) {
-    let Some(_player) = player else {
+    let Some(player) = player else {
         return;
     };
     let state = world.state(pos);
@@ -105,9 +65,19 @@ pub fn try_shriek(world: &mut dyn BlockWorld, pos: BlockPos, player: Option<Enti
         return;
     }
     set_warning(world, pos, 0);
-    if !can_respond(world.as_dyn(), state) || try_warn(world, pos) {
-        shriek(world, pos, state, player);
+    if !can_respond(world.as_dyn(), state) || try_warn(world, pos, player.id()).is_some() {
+        shriek(world, pos, state, Some(player));
     }
+}
+
+/// `SculkShriekerBlockEntity.tryToWarn`: the players' warden spawn trackers warn, and the
+/// shrieker keeps the new warning level.
+pub fn try_warn(world: &mut dyn BlockWorld, pos: BlockPos, trigger: i32) -> Option<i32> {
+    let level = warden::try_warn(world, pos, trigger);
+    if let Some(level) = level {
+        set_warning(world, pos, level);
+    }
+    level
 }
 
 /// `SculkShriekerBlockEntity.shriek`: the shrieking state, the 90-tick tick, level event
@@ -156,7 +126,7 @@ pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
 /// `SculkShriekerBlockEntity.trySummonWarden`: at warning 4, the level's
 /// [`ShriekWarden`](crate::world::game_event::ShriekWarden).
 pub fn try_summon_warden(world: &mut dyn BlockWorld, pos: BlockPos, warning: i32) -> bool {
-    if warning < MAX_WARNING_LEVEL {
+    if warning < warden::MAX_WARNING_LEVEL {
         return false;
     }
     let summon = world.context_ref().shriek_warden.clone();
@@ -193,32 +163,6 @@ fn play_warden_reply_sound(world: &mut dyn BlockWorld, pos: BlockPos, warning: i
         });
 }
 
-/// `WardenSpawnTracker.tryWarn`: no nearby warden, no cooldown, then one warning level up and
-/// a 200-tick cooldown; the new warning level. The tracker is the shrieker's (see the module
-/// documentation), not the player's.
-pub fn try_warn(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
-    if has_nearby_warden(world.as_dyn(), pos) {
-        return false;
-    }
-    let Some(entity) = world.block_entity(pos) else {
-        return false;
-    };
-    let cooldown = entity.nbt.int(COOLDOWN_TICKS).unwrap_or(0);
-    if cooldown > 0 {
-        return false;
-    }
-    let warning = entity.nbt.int(WARNING_LEVEL).unwrap_or(0);
-    let warning = (warning + 1).clamp(0, MAX_WARNING_LEVEL);
-    if let Some(entity) = world.block_entity_quiet_mut(pos) {
-        entity.nbt.insert(TICKS_SINCE_LAST_WARNING, 0);
-        entity
-            .nbt
-            .insert(COOLDOWN_TICKS, WARNING_LEVEL_INCREASE_COOLDOWN);
-        entity.nbt.insert(WARNING_LEVEL, warning);
-    }
-    true
-}
-
 /// The warning level saved by the shrieker at `pos`.
 pub fn warning_level(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
     world
@@ -227,26 +171,11 @@ pub fn warning_level(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
         .unwrap_or(0)
 }
 
-fn set_warning(world: &mut dyn BlockWorld, pos: BlockPos, level: i32) {
+/// Writes the shrieker's saved warning level.
+pub fn set_warning(world: &mut dyn BlockWorld, pos: BlockPos, level: i32) {
     if let Some(entity) = world.block_entity_quiet_mut(pos) {
         entity.nbt.insert(WARNING_LEVEL, level);
     }
-}
-
-/// `WardenSpawnTracker.hasNearbyWarden`: a warden in the 48-block box around the shrieker.
-fn has_nearby_warden(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    let center = (
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.5,
-        f64::from(pos.z) + 0.5,
-    );
-    world.context_ref().entities.iter().any(|entity| {
-        let p = entity.base.pos;
-        (p.x - center.0).abs() < WARNING_CHECK_DIAMETER / 2.0
-            && (p.y - center.1).abs() < WARNING_CHECK_DIAMETER / 2.0
-            && (p.z - center.2).abs() < WARNING_CHECK_DIAMETER / 2.0
-            && crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:warden")
-    })
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer`: the player of a source entity, through its
@@ -310,28 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn warning_tracker_counts_up_and_decays() {
-        let mut world = MemoryWorld::new();
-        let pos = p(0, 0, 0);
-        shrieker(&mut world, pos, true);
-        assert!(try_warn(&mut world, pos));
-        assert_eq!(warning_level(&world, pos), 1);
-        // On cooldown: no second warning.
-        assert!(!try_warn(&mut world, pos));
-        for _ in 0..WARNING_LEVEL_INCREASE_COOLDOWN {
-            tick_tracker(&mut world, pos);
-        }
-        assert!(try_warn(&mut world, pos));
-        assert_eq!(warning_level(&world, pos), 2);
-        // The level decreases after 12000 ticks without a warning (the check runs at the
-        // start of the 12001st tick).
-        for _ in 0..=DECREASE_WARNING_LEVEL_EVERY_INTERVAL {
-            tick_tracker(&mut world, pos);
-        }
-        assert_eq!(warning_level(&world, pos), 1);
-    }
-
-    #[test]
     fn shriek_sets_the_state_and_plays_the_level_event() {
         let mut world = MemoryWorld::new();
         world.set_game_time(20);
@@ -353,30 +260,21 @@ mod tests {
     }
 
     #[test]
-    fn a_nearby_warden_blocks_the_warning() {
+    fn a_player_vibration_warns_the_player_tracker() {
         let mut world = MemoryWorld::new();
         let pos = p(0, 0, 0);
         shrieker(&mut world, pos, true);
-        // A warden ten blocks away: `hasNearbyWarden` refuses the warning.
-        assert!(!has_nearby_warden(&world, pos));
-        let warden = crate::entity::types::type_id("minecraft:warden").unwrap();
-        let state = plank_data::blocks::default_state("minecraft:tnt").unwrap();
-        let entity = crate::entity::Entity {
-            base: crate::entity::EntityBase::new(
-                1,
-                0x100,
-                warden,
-                plank_types::Vec3::new(10.5, 0.5, 10.5),
-                0.98,
-                0.98,
-            ),
-            kind: crate::entity::EntityKind::PrimedTnt(crate::entity::tnt::PrimedTnt::new(
-                state, None,
-            )),
-        };
-        world.context().entities.add(entity);
-        assert!(has_nearby_warden(&world, pos));
-        assert!(!try_warn(&mut world, pos));
-        assert_eq!(warning_level(&world, pos), 0);
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            plank_types::Vec3::new(4.0, 0.0, 0.0),
+        ));
+        assert_eq!(try_warn(&mut world, pos, 7), Some(1));
+        assert_eq!(warning_level(&world, pos), 1);
+        let updates = world.context_ref().warden_tracker_updates.clone();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0, 7);
+        assert!(updates[0].1.on_cooldown());
+        // The cooldown refuses the next warning.
+        assert_eq!(try_warn(&mut world, pos, 7), None);
     }
 }
