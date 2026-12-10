@@ -680,6 +680,92 @@ fn unknown_keys_round_trip() {
     );
 }
 
+/// SK-V: a loaded mob's `leash` is typed leash data, and both 26.3 saved shapes - the
+/// holder UUID compound and the knot block position - keep their exact tag bytes on a
+/// no-op entity round trip, extension keys and order included.
+#[test]
+fn leash_loads_typed_and_round_trips() {
+    use crate::entity::leash::Holder;
+
+    let mut world = oracle_world(2);
+    let chicken = oracle_mob(&mut world, "chicken");
+    let base = encode(&chicken).expect("encodes");
+    let forms = [
+        (
+            Tag::Compound(
+                Compound::new()
+                    .with("Paper.First", 1_i32)
+                    .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+                    .with("Bukkit.Last", "x"),
+            ),
+            Holder::Entity(
+                [1_u32, 2, 3, 4]
+                    .into_iter()
+                    .fold(0_u128, |acc, part| (acc << 32) | u128::from(part)),
+            ),
+        ),
+        (
+            Tag::IntArray(vec![6, -60, 4]),
+            Holder::Knot(BlockPos::new(6, -60, 4)),
+        ),
+    ];
+    for (tag, holder) in forms {
+        let mut stored = base.clone();
+        stored.insert("leash", tag.clone());
+        let Decoded::Record(loaded) = decode_with(&stored, &mut JavaRandom::new(0)) else {
+            panic!("a chicken decodes");
+        };
+        let leash = the_mob(&loaded).mob.leash.as_ref().expect("a typed leash");
+        assert_eq!(leash.holder(), Some(holder), "{tag:?}");
+        let again = encode(&loaded).expect("encodes again");
+        assert_eq!(
+            plank_nbt::to_network_bytes(again.get("leash").expect("kept")).unwrap(),
+            plank_nbt::to_network_bytes(&tag).unwrap(),
+            "{tag:?}"
+        );
+        assert_eq!(canon_compound(&stored), canon_compound(&again));
+    }
+}
+
+/// SK-V: a malformed or unknown stored leash has no holder but is kept, and an absent
+/// one stays absent: `Some(LeashData)` does not mean an active leash.
+#[test]
+fn malformed_leash_is_preserved() {
+    let mut world = oracle_world(2);
+    let cow = oracle_mob(&mut world, "cow");
+    let base = encode(&cow).expect("encodes");
+    for tag in [
+        Tag::IntArray(vec![1, 2]),
+        Tag::Compound(Compound::new().with("UUID", Tag::IntArray(vec![1, 2, 3]))),
+        Tag::Compound(
+            Compound::new()
+                .with("X", 1_i32)
+                .with("Y", 2_i32)
+                .with("Z", 3_i32),
+        ),
+        Tag::String("oak".into()),
+    ] {
+        let mut stored = base.clone();
+        stored.insert("leash", tag.clone());
+        let Decoded::Record(loaded) = decode_with(&stored, &mut JavaRandom::new(0)) else {
+            panic!("a cow decodes");
+        };
+        let leash = the_mob(&loaded).mob.leash.as_ref().expect("kept as data");
+        assert_eq!(leash.holder(), None, "{tag:?}");
+        let again = encode(&loaded).expect("encodes again");
+        assert_eq!(
+            plank_nbt::to_network_bytes(again.get("leash").expect("kept")).unwrap(),
+            plank_nbt::to_network_bytes(&tag).unwrap(),
+            "{tag:?}"
+        );
+    }
+    let Decoded::Record(loaded) = decode_with(&base, &mut JavaRandom::new(0)) else {
+        panic!("a cow decodes");
+    };
+    assert!(the_mob(&loaded).mob.leash.is_none());
+    assert!(!encode(&loaded).expect("encodes").contains_key("leash"));
+}
+
 /// Other mob types stay static entities.
 #[test]
 fn other_mobs_stay_static() {
