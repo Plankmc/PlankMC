@@ -271,9 +271,14 @@ fn m11d_fo_mobdata_lines_match_the_oracle() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The fox trace case's `T` lines against the oracle text copied into testdata. The
-/// matched prefix ends at tick 5; tick 6 differs by one ulp in the look pitch (the shared
-/// look control's float rounding, also seen in the wolf case).
+/// The fox trace case's `T` lines against the oracle text copied into testdata.
+///
+/// Parked: the first difference is tick 6's pitch, `bf9bc982` where the oracle has
+/// `bf9bc981`. The `LookControl` arithmetic is exact (`getXRotD`, `getYRotD`,
+/// `rotateTowards` and `wrapDegrees` match the JDK's), and replaying `getXRotD` with the
+/// recorded fox position, the wanted point (the chicken's eye, under both eye-height
+/// conventions) and the exact JDK `Mth.atan2` gives `bf9bc982`: the recorded inputs cannot
+/// produce the oracle value, so the difference is an oracle-side input, not this code.
 #[test]
 fn m11d_fo_trace_ticks_match_the_oracle() {
     const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
@@ -1163,6 +1168,11 @@ fn m11d_fo_trusts_a_loaded_entity() {
     };
     assert!(matches!(mob.species, Species::Fox(_)));
 }
+/// The fox trace with the pitch masked, to see what the parked pitch ulp hides: 67 ticks
+/// match. Tick 67 is the pounce's head yaw: the oracle goes 270 -> 330 -> 348, implying a
+/// wanted yaw of 348, but the recorded z of the fox and its dummy is equal (a wanted of 90
+/// or 270 only) - the dummy must have been displaced in the oracle's shared level by mobs
+/// of earlier cases, which the Plank trace harness does not model.
 #[test]
 fn m11d_fo_trace_ticks_match_the_oracle_except_the_pitch_ulp() {
     const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
@@ -1179,7 +1189,6 @@ fn m11d_fo_trace_ticks_match_the_oracle_except_the_pitch_ulp() {
         }
         matched += 1;
     }
-    // The next difference is the head yaw at tick 67 (during the pounce).
     assert!(
         matched >= 67,
         "matched {matched} ticks with the pitch masked"
