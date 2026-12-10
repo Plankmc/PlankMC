@@ -364,6 +364,7 @@ fn save_load_each_kind() {
                 "tnt"
             }
             EntityKind::Static(_) => "static",
+            EntityKind::Vehicle(_) => "vehicle",
             EntityKind::Item(_) => "item",
             EntityKind::Projectile(_) => "projectile",
             EntityKind::AreaEffectCloud(_) => "cloud",

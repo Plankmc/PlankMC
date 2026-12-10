@@ -184,20 +184,21 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
     Some((base, vehicle))
 }
 
-/// Writes the base's `Pos`, `Motion`, `Rotation` and `UUID` back into the record's stored
-/// compound (the bounded common bridge).
+/// Writes the live common values of the base back into the record's stored compound: the
+/// position, motion, rotation, UUID, on-ground flag, fall distance, fire, air, portal
+/// cooldown and invulnerable time.
 ///
-/// `EntityBase` is the live authority for the common keys, but only these four are
-/// bridged here: every other common key stays as stored until the activation slice
-/// decides its ownership. `Passengers` is never written here; the shared root save owns
-/// it.
+/// `EntityBase` is the live authority for the common keys; only the values a simulated
+/// vehicle can change are bridged here, and only when they differ from what the loader read.
+/// Every other common key (the name, tags, custom data, invulnerability) stays as stored,
+/// owned by the raw compound until a later slice needs it. `Passengers` is never written
+/// here; the shared root save owns it.
 ///
 /// The comparison is against the stored compound decoded as the entity loader reads it
-/// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped
-/// motion, a normalized rotation or an unreadable UUID stays untouched on a no-op. A key
-/// is written in place when the base differs from that baseline, so a meaningful change
-/// (including setting a formerly nondefault value back to its default) is saved. Every
-/// other common key and every unknown key stays as stored.
+/// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped motion, a
+/// normalized rotation or an unreadable UUID stays untouched on a no-op. A key is written in
+/// place when the base differs from that baseline, so a meaningful change (including setting
+/// a formerly nondefault value back to its default) is saved.
 #[allow(clippy::float_cmp, reason = "the loader's exact value comparison")]
 pub fn write_bridged_common_keys(vehicle: &mut Vehicle, base: &EntityBase) {
     let baseline = CommonBaseline::of(&vehicle.raw);
@@ -221,6 +222,40 @@ pub fn write_bridged_common_keys(vehicle: &mut Vehicle, base: &EntityBase) {
             ]),
         );
     }
+    if baseline.fall_distance != base.fall_distance {
+        vehicle
+            .raw
+            .insert("fall_distance", Tag::Double(pos_zero(base.fall_distance)));
+    }
+    if baseline.fire != base.remaining_fire_ticks {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (short) cast")]
+        vehicle
+            .raw
+            .insert("Fire", Tag::Short(base.remaining_fire_ticks as i16));
+    }
+    if baseline.air != base.air {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (short) cast")]
+        vehicle.raw.insert("Air", Tag::Short(base.air as i16));
+    }
+    if baseline.on_ground != base.on_ground {
+        vehicle
+            .raw
+            .insert("OnGround", Tag::Byte(i8::from(base.on_ground)));
+    }
+    if baseline.portal_cooldown != base.portal_cooldown {
+        vehicle
+            .raw
+            .insert("PortalCooldown", Tag::Int(base.portal_cooldown));
+    }
+    if baseline.invulnerable_time != base.invulnerable_time {
+        if base.invulnerable_time > 0 {
+            vehicle
+                .raw
+                .insert("invulnerable_time", Tag::Int(base.invulnerable_time));
+        } else {
+            vehicle.raw.remove("invulnerable_time");
+        }
+    }
     if baseline.uuid != base.uuid {
         vehicle
             .raw
@@ -231,9 +266,9 @@ pub fn write_bridged_common_keys(vehicle: &mut Vehicle, base: &EntityBase) {
 /// `Entity.load`'s motion clamp.
 const MAX_LOADED_MOTION: f64 = 10.0;
 
-/// The four common values as the entity loader reads them from a stored compound: the
-/// baseline a write compares against, so a stored form the loader normalizes is not
-/// mistaken for a change.
+/// The common values as the entity loader reads them from a stored compound: the baseline a
+/// write compares against, so a stored form the loader normalizes is not mistaken for a
+/// change.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CommonBaseline {
     /// `Pos`.
@@ -242,12 +277,24 @@ struct CommonBaseline {
     motion: Vec3,
     /// `Rotation`: finite yaw, pitch wrapped and clamped to ±90.
     rotation: (f32, f32),
+    /// `fall_distance`, 0 when absent.
+    fall_distance: f64,
+    /// `Fire`, 0 when absent.
+    fire: i32,
+    /// `Air`, the loader's 300 when absent.
+    air: i32,
+    /// `OnGround`, false when absent.
+    on_ground: bool,
+    /// `PortalCooldown`, 0 when absent.
+    portal_cooldown: i32,
+    /// `invulnerable_time`, 0 when absent.
+    invulnerable_time: i32,
     /// `UUID`, when it is four ints.
     uuid: u128,
 }
 
 impl CommonBaseline {
-    /// Reads the four values exactly as `entity::nbt`'s common decode does;
+    /// Reads the values exactly as `entity::nbt`'s common decode does;
     /// `baseline_matches_the_common_decode` keeps the two in step.
     fn of(stored: &Compound) -> Self {
         let motion = stored_vec3(stored, "Motion").map_or_else(Vec3::default, |motion| {
@@ -258,6 +305,12 @@ impl CommonBaseline {
             pos: stored_vec3(stored, "Pos").unwrap_or_default(),
             motion,
             rotation: stored_rotation(stored).unwrap_or((0.0, 0.0)),
+            fall_distance: stored.double("fall_distance").unwrap_or(0.0),
+            fire: i32::from(stored.short("Fire").unwrap_or(0)),
+            air: stored.short("Air").map_or(300, i32::from),
+            on_ground: stored.boolean("OnGround").unwrap_or(false),
+            portal_cooldown: stored.int("PortalCooldown").unwrap_or(0),
+            invulnerable_time: stored.int("invulnerable_time").unwrap_or(0),
             uuid: stored_uuid(stored).unwrap_or(0),
         }
     }

@@ -1,0 +1,169 @@
+//! The vehicle tick and damage (M11d SK-V): the shared prologue of a boat's and a
+//! minecart's tick (the hurt wobble and the damage decay), the damage rules of
+//! `VehicleEntity.hurtServer` and the destroy drop, and the hook surface BT and MC fill in.
+//!
+//! The family physics (boats floating and steering, minecarts on rails) is BT's and MC's:
+//! their tick hook is a no-op here. Passengers are ticked by the entity phase after the
+//! vehicle (`mount::tick_passengers`), not here.
+//!
+//! The synched hurt values (`DATA_ID_HURT`, `DATA_ID_HURTDIR`, `DATA_ID_DAMAGE`) live on the
+//! [`Vehicle`] record; the tracker derives them from it ([`Vehicle::synched_values`]).
+
+use plank_items::ops::NbtOps;
+use plank_items::{ItemId, ItemStack};
+
+use super::record::{Vehicle, VehicleKind};
+use crate::entity::players::PlayerPort;
+use crate::entity::{Entity, EntityKind, RemovalReason, remove_entity};
+use crate::living::damage::DamageSource;
+use crate::world::BlockWorld;
+
+/// The damage above which a vehicle is destroyed (`VehicleEntity.hurtServer`): 40.
+pub const DESTROY_DAMAGE: f32 = 40.0;
+/// The hurt wobble time a hit sets (`hurtServer`): 10 ticks.
+pub const HURT_TIME: i32 = 10;
+/// The damage multiplier of a hit (`damage × 10`).
+pub const DAMAGE_SCALE: f32 = 10.0;
+
+/// The context a vehicle kind's hooks receive; BT and MC fill the hooks in.
+pub struct VehicleCtx<'a> {
+    /// The level.
+    pub world: &'a mut dyn BlockWorld,
+    /// The vehicle's entity id.
+    pub id: i32,
+}
+
+impl VehicleCtx<'_> {
+    /// The vehicle's kind, `None` when the record left the store.
+    pub fn kind(&self) -> Option<VehicleKind> {
+        match &self.world.context_ref().entities.get(self.id)?.kind {
+            EntityKind::Vehicle(vehicle) => Some(vehicle.kind),
+            _ => None,
+        }
+    }
+}
+
+/// The kind's tick hook: a boat's float and steering, a minecart's rail movement. Nothing in
+/// SK-V.
+pub fn tick_kind(_cx: &mut VehicleCtx<'_>) {}
+
+/// The kind's hook when its record is removed: BT/MC drop their contents. Nothing in SK-V.
+pub fn remove_kind(_cx: &mut VehicleCtx<'_>) {}
+
+/// One vehicle tick (`AbstractBoat.tick` / `AbstractMinecart.tick` prologue, then the kind's
+/// hook): the hurt wobble decays, the damage decays by one, then the family tick.
+pub fn tick(world: &mut dyn BlockWorld, _players: &mut dyn PlayerPort, id: i32) {
+    {
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+            return;
+        };
+        if vehicle.hurt_time > 0 {
+            vehicle.hurt_time -= 1;
+        }
+        if vehicle.damage > 0.0 {
+            vehicle.damage -= 1.0;
+        }
+    }
+    tick_kind(&mut VehicleCtx { world, id });
+}
+
+/// `VehicleEntity.hurtServer` on the stored vehicle `id`: `source` deals `amount`, and
+/// `creative` is the attacker's instabuild flag. The hurt wobble flips, the timer resets,
+/// the damage grows by ten times the amount; a creative attacker discards the vehicle and
+/// more than 40 damage destroys it (dropping its item). Returns whether the hit was
+/// accepted: a record still in the store but already removed answers true with no change
+/// (vanilla's `isRemoved` branch), an id no longer in the store answers false.
+pub fn hurt(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    source: &DamageSource,
+    amount: f32,
+    creative: bool,
+) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    if !entity.base.is_alive() {
+        return true;
+    }
+    if invulnerable_to(entity, source, creative) {
+        return false;
+    }
+    let damage = {
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return true;
+        };
+        let base = &mut entity.base;
+        let EntityKind::Vehicle(vehicle) = &mut entity.kind else {
+            return true;
+        };
+        vehicle.hurt_dir = -vehicle.hurt_dir;
+        vehicle.hurt_time = HURT_TIME;
+        vehicle.damage += amount * DAMAGE_SCALE;
+        // `markHurt`: the tracker sends the changed motion; the synched values changed too.
+        base.sync_velocity = true;
+        base.needs_sync = true;
+        vehicle.damage
+    };
+    if creative || damage <= DESTROY_DAMAGE {
+        if creative {
+            remove_entity(world, id, RemovalReason::Discarded);
+        }
+    } else {
+        destroy(world, id);
+    }
+    true
+}
+
+/// `Entity.isInvulnerableToBase` for a vehicle: a removed one, an `Invulnerable` one unless
+/// the source bypasses it or a creative player deals it. (The fire and fall immunity rules
+/// need the damage-type tags and the entity type tags; SK-V has no fire or fall damage.)
+fn invulnerable_to(entity: &Entity, source: &DamageSource, creative: bool) -> bool {
+    !entity.base.is_alive()
+        || (entity.base.invulnerable
+            && !source.is_tagged("minecraft:bypasses_invulnerability")
+            && !creative)
+}
+
+/// `VehicleEntity.destroy(level, source)`: kills the vehicle and drops its item (with its
+/// custom name) at its position when the entity-drops rule is on.
+pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        return;
+    };
+    let pos = [entity.base.pos.x, entity.base.pos.y, entity.base.pos.z];
+    let item_name = vehicle.kind.drop_item();
+    let custom_name = entity.base.custom_name.clone();
+    remove_entity(world, id, RemovalReason::Killed);
+    if !world.context_ref().rules.entity_drops {
+        return;
+    }
+    let Some(item) = ItemId::from_name(&item_name) else {
+        return;
+    };
+    let mut stack = ItemStack::of(item, 1);
+    if let Some(name) = custom_name
+        && let Ok(value) = plank_items::components::ComponentValue::decode(
+            plank_items::ComponentType::CUSTOM_NAME,
+            &NbtOps,
+            &name,
+        )
+    {
+        stack.set(plank_items::ComponentType::CUSTOM_NAME, value);
+    }
+    crate::entity::mob::death::spawn_at_location(world, pos, stack);
+}
+
+/// The vehicle's stored record, for the hooks.
+pub fn vehicle(world: &dyn BlockWorld, id: i32) -> Option<&Vehicle> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => Some(vehicle),
+        _ => None,
+    }
+}

@@ -60,6 +60,7 @@ mod projectile_view;
 mod pufferfish;
 mod static_view;
 mod summon;
+mod vehicle_view;
 
 use std::collections::BTreeSet;
 
@@ -591,6 +592,7 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
             view
         }),
         EntityKind::Static(_) => static_view::view(entity),
+        EntityKind::Vehicle(_) => vehicle_view::view(entity),
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
         // M11a: TK's mob view; the generic view until it lands.
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
