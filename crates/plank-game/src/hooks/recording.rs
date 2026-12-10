@@ -17,8 +17,9 @@ use super::{
     Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
-    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
-    SlimeSplit,
+    BellResonate, BellRing, EndermanAttackPlayer, EndermanEscape, EntityChangeBlock,
+    EntityTeleport, RaidTrigger, SlimePathfind, SlimeSplit, VillagerAcquireTrade,
+    VillagerCareerChange, VillagerReplenishTrade,
 };
 use crate::entity::EntityRef;
 
@@ -131,6 +132,19 @@ pub enum Call {
     Leash(Scope, Leash),
     /// `entity.unleash`.
     Unleash(Scope, Unleash),
+    // M11e SK-W.
+    /// `villager.acquire_trade`.
+    VillagerAcquireTrade(Scope, VillagerAcquireTrade),
+    /// `villager.replenish_trade`.
+    VillagerReplenishTrade(Scope, VillagerReplenishTrade),
+    /// `villager.career_change`.
+    VillagerCareerChange(Scope, VillagerCareerChange),
+    /// `raid.trigger`.
+    RaidTrigger(Scope, RaidTrigger),
+    /// `bell.ring`.
+    BellRing(Scope, BellRing),
+    /// `bell.resonate`.
+    BellResonate(Scope, BellResonate),
 }
 
 impl Call {
@@ -187,6 +201,12 @@ impl Call {
             Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
             Self::Leash(..) => HookId::Leash,
             Self::Unleash(..) => HookId::Unleash,
+            Self::VillagerAcquireTrade(..) => HookId::VillagerAcquireTrade,
+            Self::VillagerReplenishTrade(..) => HookId::VillagerReplenishTrade,
+            Self::VillagerCareerChange(..) => HookId::VillagerCareerChange,
+            Self::RaidTrigger(..) => HookId::RaidTrigger,
+            Self::BellRing(..) => HookId::BellRing,
+            Self::BellResonate(..) => HookId::BellResonate,
         }
     }
 }
@@ -227,6 +247,9 @@ pub enum Answer {
     Explosion(f32, bool),
     /// `Modify` with a dye id (`entity.sheep_dye_wool`).
     Dye(u8),
+    // M11e SK-W.
+    /// `Modify` with an entity list (`bell.resonate`).
+    Entities(Vec<i32>),
 }
 
 /// Logs every call and post-event; answers [`Decision::Allow`] unless told otherwise with
@@ -582,6 +605,52 @@ impl GameHooks for RecordingHooks {
             Answer::Bool(value) => Some(value),
             _ => None,
         })
+    }
+
+    fn villager_acquire_trade(&self, scope: Scope, event: &VillagerAcquireTrade) -> Decision {
+        self.record(Call::VillagerAcquireTrade(scope, event.clone()), |_| None)
+    }
+
+    fn villager_replenish_trade(
+        &self,
+        scope: Scope,
+        event: &VillagerReplenishTrade,
+    ) -> Decision<i32> {
+        self.record(
+            Call::VillagerReplenishTrade(scope, *event),
+            |answer| match answer {
+                Answer::Int(value) => Some(value),
+                _ => None,
+            },
+        )
+    }
+
+    fn villager_career_change(&self, scope: Scope, event: &VillagerCareerChange) -> Decision<i32> {
+        self.record(
+            Call::VillagerCareerChange(scope, *event),
+            |answer| match answer {
+                Answer::Int(value) => Some(value),
+                _ => None,
+            },
+        )
+    }
+
+    fn raid_trigger(&self, scope: Scope, event: &RaidTrigger) -> Decision {
+        self.record(Call::RaidTrigger(scope, *event), |_| None)
+    }
+
+    fn bell_ring(&self, scope: Scope, event: &BellRing) -> Decision {
+        self.record(Call::BellRing(scope, *event), |_| None)
+    }
+
+    fn bell_resonate(&self, scope: Scope, event: &BellResonate) -> Decision<Vec<i32>> {
+        self.record(
+            Call::BellResonate(scope, event.clone()),
+            |answer| match answer {
+                Answer::Entities(entities) => Some(entities),
+                _ => None,
+            },
+        )
     }
 }
 

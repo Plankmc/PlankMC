@@ -231,6 +231,25 @@ pub enum HookId {
     Leash,
     /// `entity.unleash`: `EntityUnleashEvent`.
     Unleash,
+    // M11e SK-W (villagers and raids).
+    /// `villager.acquire_trade`: `VillagerAcquireTradeEvent`.
+    VillagerAcquireTrade,
+    /// `villager.replenish_trade`: `VillagerReplenishTradeEvent`.
+    VillagerReplenishTrade,
+    /// `villager.career_change`: `VillagerCareerChangeEvent`.
+    VillagerCareerChange,
+    /// `raid.trigger`: `RaidTriggerEvent`.
+    RaidTrigger,
+    /// `raid.spawn_wave`: `RaidSpawnWaveEvent` (observed).
+    RaidSpawnWave,
+    /// `raid.finish`: `RaidFinishEvent` (observed).
+    RaidFinish,
+    /// `raid.stop`: `RaidStopEvent` (observed).
+    RaidStop,
+    /// `bell.ring`: `BellRingEvent`.
+    BellRing,
+    /// `bell.resonate`: `BellResonateEvent`.
+    BellResonate,
 }
 
 impl HookId {
@@ -292,6 +311,15 @@ impl HookId {
             Self::VehicleExit => "entity.vehicle_exit",
             Self::Leash => "entity.leash",
             Self::Unleash => "entity.unleash",
+            Self::VillagerAcquireTrade => "villager.acquire_trade",
+            Self::VillagerReplenishTrade => "villager.replenish_trade",
+            Self::VillagerCareerChange => "villager.career_change",
+            Self::RaidTrigger => "raid.trigger",
+            Self::RaidSpawnWave => "raid.spawn_wave",
+            Self::RaidFinish => "raid.finish",
+            Self::RaidStop => "raid.stop",
+            Self::BellRing => "bell.ring",
+            Self::BellResonate => "bell.resonate",
         }
     }
 }
@@ -523,6 +551,8 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `RAID` (M11e: a raid wave's raider).
+    Raid,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -1275,6 +1305,102 @@ pub struct Unleash {
     pub drop: bool,
 }
 
+/// `villager.acquire_trade`: a villager or wandering trader is about to gain an offer
+/// (`VillagerAcquireTradeEvent`, cancellable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VillagerAcquireTrade {
+    /// The merchant.
+    pub villager: i32,
+    /// The profession's `minecraft:villager_profession` registry id.
+    pub profession: i32,
+    /// The villager's level (1 to 5).
+    pub level: i32,
+    /// The index of the offer in the trade table it comes from (the owning package defines
+    /// it).
+    pub trade: i32,
+}
+
+/// `villager.replenish_trade`: a restock is about to refresh a merchant's offer
+/// (`VillagerReplenishTradeEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VillagerReplenishTrade {
+    /// The merchant.
+    pub villager: i32,
+    /// The index of the offer in the merchant's list.
+    pub offer: i32,
+    /// The uses left before the restock.
+    pub uses: i32,
+}
+
+/// Why a villager's career changes (Paper's `VillagerCareerChangeEvent.ChangeReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CareerChangeReason {
+    /// `EMPLOYED`: the villager gained employment.
+    Employed,
+    /// `LOSING_JOB`: it lost its job (too little experience, its job site gone).
+    LosingJob,
+}
+
+/// `villager.career_change`: a villager is about to change profession
+/// (`VillagerCareerChangeEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VillagerCareerChange {
+    /// The villager.
+    pub villager: i32,
+    /// The new profession's `minecraft:villager_profession` registry id.
+    pub profession: i32,
+    /// Why.
+    pub reason: CareerChangeReason,
+}
+
+/// `raid.trigger`: a raid is about to start (`RaidTriggerEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaidTrigger {
+    /// The raid.
+    pub raid: i32,
+    /// The player whose omen starts it.
+    pub player: PlayerRef,
+    /// The village centre.
+    pub center: BlockPos,
+    /// The omen level it starts at.
+    pub omen_level: i32,
+}
+
+/// Why a raid stopped (Paper's `RaidStopEvent.Reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RaidStopReason {
+    /// `PEACE`: the difficulty became peaceful.
+    Peace,
+    /// `TIMEOUT`: it ran too long without a result.
+    Timeout,
+    /// `FINISHED`: it finished.
+    Finished,
+    /// `UNSPAWNABLE`: no place could spawn its raiders.
+    Unspawnable,
+    /// `NOT_IN_VILLAGE`: its centre is no longer a village.
+    NotInVillage,
+}
+
+/// `bell.ring`: a bell is about to ring (`BellRingEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BellRing {
+    /// The bell.
+    pub pos: BlockPos,
+    /// The hit direction.
+    pub direction: crate::world::Direction,
+    /// The entity that rang it, if any.
+    pub entity: Option<i32>,
+}
+
+/// `bell.resonate`: a bell's resonance is about to reveal entities (`BellResonateEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BellResonate {
+    /// The bell.
+    pub pos: BlockPos,
+    /// The entities to reveal (entity ids); the hook may change the list.
+    pub entities: Vec<i32>,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -1438,6 +1564,32 @@ pub enum Observed {
         entity: i32,
         /// Why.
         cause: RemovalReason,
+    },
+    // M11e SK-W (villagers and raids).
+    /// A raid spawned a wave (Paper's `RaidSpawnWaveEvent`).
+    RaidWaveSpawned {
+        /// The raid.
+        raid: i32,
+        /// The wave index (`groupsSpawned`).
+        wave: i32,
+        /// The wave's leader, if one.
+        leader: Option<i32>,
+        /// The raiders of the wave.
+        raiders: Vec<i32>,
+    },
+    /// A raid finished and made its winners heroes (Paper's `RaidFinishEvent`).
+    RaidFinished {
+        /// The raid.
+        raid: i32,
+        /// The winners.
+        winners: Vec<PlayerRef>,
+    },
+    /// A raid stopped (Paper's `RaidStopEvent`).
+    RaidStopped {
+        /// The raid.
+        raid: i32,
+        /// Why.
+        reason: RaidStopReason,
     },
 }
 
@@ -1921,6 +2073,53 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// leashed entity is gone (Paper ignores it then); [`Decision::Modify`] sets whether a
     /// lead item drops.
     fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11e SK-W: villagers and raids.
+
+    /// `villager.acquire_trade` (cancellable): [`Decision::Cancel`] drops the new offer.
+    /// [`Decision::Modify`] is ignored.
+    fn villager_acquire_trade(&self, scope: Scope, event: &VillagerAcquireTrade) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `villager.replenish_trade` (cancellable): [`Decision::Cancel`] skips the restock;
+    /// [`Decision::Modify`] changes the bonus the offer's uses gain.
+    fn villager_replenish_trade(
+        &self,
+        scope: Scope,
+        event: &VillagerReplenishTrade,
+    ) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `villager.career_change` (cancellable): [`Decision::Cancel`] keeps the profession;
+    /// [`Decision::Modify`] sets another `minecraft:villager_profession` registry id.
+    fn villager_career_change(&self, scope: Scope, event: &VillagerCareerChange) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `raid.trigger` (cancellable): [`Decision::Cancel`] starts no raid. [`Decision::Modify`]
+    /// is ignored.
+    fn raid_trigger(&self, scope: Scope, event: &RaidTrigger) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `bell.ring` (cancellable): [`Decision::Cancel`] does not ring the bell (the click still
+    /// swings). [`Decision::Modify`] is ignored.
+    fn bell_ring(&self, scope: Scope, event: &BellRing) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `bell.resonate`: [`Decision::Modify`] replaces the entities the resonance reveals.
+    fn bell_resonate(&self, scope: Scope, event: &BellResonate) -> Decision<Vec<i32>> {
         let _ = (scope, event);
         Decision::Allow
     }

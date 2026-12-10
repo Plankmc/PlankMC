@@ -47,6 +47,7 @@ mod spawning;
 mod tick_rate;
 mod tracking;
 mod update_tags;
+mod village;
 mod world;
 #[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
 mod world_state;
@@ -1399,6 +1400,8 @@ impl ServerState {
         self.update_ticking_levels();
         // M12 (D3): the end's fight, without the dragon.
         self.tick_end_fight();
+        // M11e (SK-W): the level's raids; RS fills the tick.
+        self.world.raids.tick();
         if runs {
             let players = self.player_facts();
             let level_spawn = self.world.level_state.spawn().pos;
