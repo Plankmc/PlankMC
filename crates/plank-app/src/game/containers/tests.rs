@@ -1424,3 +1424,113 @@ fn furnace_recipe_book_places_the_input() {
     assert!(contents.get(0).is_empty());
     assert_eq!(hotbar(&game), Some(stack("minecraft:iron_ore", 5)));
 }
+
+/// M11d BT: a chest boat opens its 27-slot menu (the chest title, the generic 9x3 type),
+/// lending the boat's own saved items; a shift click writes them back to the boat, and the
+/// menu closes when the boat leaves.
+#[test]
+fn chest_boat_menu_lends_and_writes_back_its_container() {
+    let mut game = Game::new();
+    let base = game.base;
+    let at = plank_types::Vec3::new(
+        f64::from(base.x) + 0.5,
+        f64::from(base.y),
+        f64::from(base.z) + 0.5,
+    );
+    let nbt = Compound::new().with("Items", items_list(&[(0, "minecraft:dirt", 5)]));
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_chest_boat", at, Some(&nbt))
+        .unwrap();
+    game.take_all();
+    super::open_chest_boat(&mut game.state, ALEX, boat);
+    let sent = game.take(ALEX);
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.menu_type, VarInt(2), "generic 9x3");
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 63);
+    assert_eq!(content.items[0], encode_stack(&stack("minecraft:dirt", 5)));
+
+    let container_of = |game: &Game| {
+        game.state
+            .block_changes
+            .context
+            .entities
+            .get(boat)
+            .and_then(|entity| match &entity.kind {
+                plank_game::entity::EntityKind::Vehicle(vehicle) => match &vehicle.data {
+                    plank_game::entity::vehicle::record::VehicleData::Boat(data) => {
+                        data.container.clone()
+                    }
+                    plank_game::entity::vehicle::record::VehicleData::Minecart(_) => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    };
+    game.shift_click(ALEX, 0);
+    assert!(
+        container_of(&game).slots(27).iter().all(ItemSlot::is_empty),
+        "the click wrote back: {:?}",
+        container_of(&game)
+    );
+    assert!((0..36).any(|slot| {
+        game.state.players[&ALEX]
+            .inventory()
+            .items
+            .stack(slot)
+            .is_some_and(|held| held.count() == 5)
+    }));
+
+    // Removing the boat invalidates the menu at the next tick and closes it.
+    let _ = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .remove(boat, plank_game::entity::RemovalReason::Discarded);
+    game.ticks(2);
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+/// M11d BT: sneaking at a chest boat opens its menu through the interact packet (a player
+/// with a free seat and no sneak would ride instead, wired elsewhere).
+#[test]
+fn chest_boat_interact_opens_the_menu_when_sneaking() {
+    let mut game = Game::new();
+    let base = game.base;
+    let at = plank_types::Vec3::new(
+        f64::from(base.x) + 0.5,
+        f64::from(base.y),
+        f64::from(base.z) + 0.5,
+    );
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_chest_boat", at, None)
+        .unwrap();
+    game.take_all();
+    // The client reports itself loaded before interactions are handled.
+    game.packet(ALEX, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+    game.state
+        .handle_interact(ALEX, boat, 0, plank_types::Vec3::default(), true);
+    assert!(
+        game.open_id(ALEX).is_some(),
+        "sneak interact opens a menu: boat={:?} player={:?}",
+        game.state
+            .block_changes
+            .context
+            .entities
+            .get(boat)
+            .map(|e| (e.base.pos, e.base.is_alive())),
+        game.state.players[&ALEX].pos(),
+    );
+    let sent = game.take(ALEX);
+    assert_eq!(
+        decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+}

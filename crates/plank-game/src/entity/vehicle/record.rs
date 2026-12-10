@@ -323,6 +323,32 @@ pub struct ContainerData {
     pub items: Option<Tag>,
 }
 
+impl ContainerData {
+    /// The container's `size` slots, decoded from the kept `Items` list: an entry outside
+    /// the container is ignored, one that does not decode stays locked.
+    pub fn slots(&self, size: usize) -> Vec<plank_items::ItemSlot> {
+        let list: &[Tag] = match &self.items {
+            Some(Tag::List(list)) => list,
+            _ => &[],
+        };
+        plank_items::slot::decode_slot_list(list, size).0
+    }
+
+    /// Writes `slots` back as the `Items` list: the non-empty entries with their `Slot`
+    /// index, in slot order (an all-empty container has no list).
+    pub fn set_slots(&mut self, slots: &[plank_items::ItemSlot]) {
+        let mut list = Vec::new();
+        for (index, slot) in slots.iter().enumerate() {
+            let Some(mut compound) = slot.to_nbt().ok().flatten() else {
+                continue;
+            };
+            compound.insert("Slot", Tag::Byte(i8::try_from(index).unwrap_or(i8::MAX)));
+            list.push(Tag::Compound(compound));
+        }
+        self.items = (!list.is_empty()).then_some(Tag::List(list));
+    }
+}
+
 /// `AbstractBoat.Status`: the boat's medium this tick, from the water levels
 /// sampled across its box.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -382,6 +408,9 @@ pub struct BoatData {
     pub is_above_bubble_column: bool,
     /// `bubbleColumnDirectionIsDown`.
     pub bubble_column_direction_is_down: bool,
+    /// `paddlePositions`: the two paddles' sweep phase (radians), reset while a paddle is
+    /// idle (M11d BT: the paddle sound at the quarter turn).
+    pub paddle_positions: [f32; 2],
 }
 
 /// A minecart's own state.
