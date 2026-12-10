@@ -908,7 +908,8 @@ pub use super::kinds::zombie_nautilus::ZombieNautilusData;
 pub use super::kinds::zombie_villager::ZombieVillagerData;
 pub use super::kinds::zombified_piglin::ZombifiedPiglinData;
 // M11d SK-M: the horse family and the llamas.
-pub use super::kinds::abstract_horse::{ChestData, HorseData};
+pub use super::kinds::abstract_chested_horse::ChestData;
+pub use super::kinds::abstract_horse::HorseData;
 pub use super::kinds::donkey::DonkeyData;
 pub use super::kinds::llama::LlamaData;
 pub use super::kinds::mule::MuleData;

@@ -215,3 +215,28 @@ fn m11d_seam_mob_existing_species_are_untouched() {
         Species::ZombieNautilus(_)
     ));
 }
+
+/// The hook names dispatched through `marker` (`c1!` or `d1!`) in the `kinds` module.
+fn dispatched_hooks(source: &str, marker: &str) -> Vec<String> {
+    let mut hooks: Vec<String> = source
+        .lines()
+        .filter_map(|line| {
+            let at = line.find(marker)?;
+            let rest = line[at + marker.len()..].strip_prefix("(kind, ")?;
+            let end = rest.find('(')?;
+            Some(rest[..end].to_owned())
+        })
+        .collect();
+    hooks.sort();
+    hooks.dedup();
+    hooks
+}
+
+#[test]
+fn m11d_seam_mob_d1_dispatches_every_c1_hook() {
+    let source = include_str!("mod.rs");
+    let c1 = dispatched_hooks(source, "c1!");
+    let d1 = dispatched_hooks(source, "d1!");
+    assert_eq!(c1, d1, "the C1 and D1 families dispatch the same hooks");
+    assert!(c1.len() >= 30, "the parser found the call sites: {c1:?}");
+}

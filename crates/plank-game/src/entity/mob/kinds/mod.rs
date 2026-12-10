@@ -74,7 +74,9 @@ pub mod zombie_villager;
 pub mod zombified_piglin;
 
 // M11d SK-M: the horse family and the llamas (tranche A).
+pub mod abstract_chested_horse;
 pub mod abstract_horse;
+mod d1;
 pub mod donkey;
 pub mod horse;
 pub mod llama;
@@ -220,30 +222,41 @@ macro_rules! c1 {
     };
 }
 
-/// The M11d kinds of the SK-M tranche A, without their fields.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum D1 {
-    Horse,
-    Donkey,
-    Mule,
-    SkeletonHorse,
-    ZombieHorse,
-    Llama,
-    TraderLlama,
+/// The M11d kinds of this round and their hook tables, from one list: the enum and its
+/// dispatch cannot drift apart.
+macro_rules! d1_kinds {
+    ($($variant:ident => $module:ident),* $(,)?) => {
+        /// The M11d kinds of the SK-M family, without their fields.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum D1 {
+            $($variant),*
+        }
+
+        impl D1 {
+            /// The kind's hook table.
+            fn hooks(self) -> &'static dyn d1::Hooks {
+                match self {
+                    $(D1::$variant => &$module::Hooks),*
+                }
+            }
+        }
+    };
 }
 
-/// Calls `<kind file>::$hook(args)` for an M11d kind.
+d1_kinds! {
+    Horse => horse,
+    Donkey => donkey,
+    Mule => mule,
+    SkeletonHorse => skeleton_horse,
+    ZombieHorse => zombie_horse,
+    Llama => llama,
+    TraderLlama => trader_llama,
+}
+
+/// Calls the hook table method `$hook` of an M11d kind.
 macro_rules! d1 {
     ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
-        match $kind {
-            D1::Horse => horse::$hook($($arg),*),
-            D1::Donkey => donkey::$hook($($arg),*),
-            D1::Mule => mule::$hook($($arg),*),
-            D1::SkeletonHorse => skeleton_horse::$hook($($arg),*),
-            D1::ZombieHorse => zombie_horse::$hook($($arg),*),
-            D1::Llama => llama::$hook($($arg),*),
-            D1::TraderLlama => trader_llama::$hook($($arg),*),
-        }
+        $kind.hooks().$hook($($arg),*)
     };
 }
 
