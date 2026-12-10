@@ -49,6 +49,9 @@ pub struct EntityStore {
     entities: FxHashMap<i32, Slot>,
     /// The ids of the records, ascending (the iteration order of [`EntityStore::iter`]).
     ids: BTreeSet<i32>,
+    /// The record ids by UUID (M11d SK-M: the owner and reference lookup is a map read,
+    /// never a scan of every record).
+    uuids: FxHashMap<u128, i32>,
     /// The tick list, in order (D7).
     tick_list: Vec<i32>,
     /// The ids in the tick list (its membership test, which the entity phase asks for every
@@ -104,6 +107,7 @@ impl EntityStore {
     pub fn add(&mut self, entity: Entity) -> i32 {
         self.touch_records();
         let id = entity.id();
+        let uuid = entity.base.uuid;
         if self.entities.contains_key(&id) {
             self.remove(id, RemovalReason::Discarded);
         }
@@ -128,7 +132,14 @@ impl EntityStore {
             },
         );
         self.ids.insert(id);
+        self.uuids.insert(uuid, id);
         id
+    }
+
+    /// The id of the record with UUID `uuid`, if it is in the store (M11d SK-M: the owner
+    /// lookup of a pet).
+    pub fn id_of_uuid(&self, uuid: u128) -> Option<i32> {
+        self.uuids.get(&uuid).copied()
     }
 
     /// Files the mob `id` as navigating (once).
@@ -178,6 +189,9 @@ impl EntityStore {
         self.touch_records();
         let mut entity = *self.entities.remove(&id)?.entity;
         self.ids.remove(&id);
+        if self.uuids.get(&entity.base.uuid) == Some(&id) {
+            self.uuids.remove(&entity.base.uuid);
+        }
         if matches!(entity.kind, super::EntityKind::Mob(_)) {
             self.remove_navigating(id);
         }

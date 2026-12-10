@@ -60,8 +60,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::species::{
-    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, GlowSquidData,
-    PIG_SOUND_VARIANTS, PIG_VARIANTS, Species,
+    CHICKEN_SOUND_VARIANTS, COW_SOUND_VARIANTS, GlowSquidData, PIG_SOUND_VARIANTS, Species,
 };
 use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
@@ -594,13 +593,25 @@ impl Finalize<'_, '_> {
 
     /// The cow's, chicken's or pig's variant and sound variant.
     pub(crate) fn variants(&mut self, block: BlockPos) {
-        let (warm, cold) = self.farm_climate(block);
-        let (variants, sounds): (&[&'static str], &[&'static str]) = match &self.mob.species {
-            Species::Cow(_) => (COW_VARIANTS, COW_SOUND_VARIANTS),
-            Species::Pig(_) => (PIG_VARIANTS, PIG_SOUND_VARIANTS),
-            _ => (CHICKEN_VARIANTS, CHICKEN_SOUND_VARIANTS),
+        // The moon brightness is the level's; a structure context is not tracked at spawn
+        // yet, so structure-gated variants fall back to their lower priorities.
+        let moon_brightness = self.world.context_ref().environment.moon_brightness;
+        let biome_id = crate::environment::biome_zoom::biome_at(&*self.world, block);
+        let biome = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|registry| registry.entry(biome_id))
+            .unwrap_or("minecraft:plains");
+        let context = super::variant::VariantContext {
+            biome,
+            structure: None,
+            moon_brightness,
         };
-        let variant = pick_variant(variants, warm, cold, self.l());
+        let (registry, sounds): (&str, &[&'static str]) = match &self.mob.species {
+            Species::Cow(_) => ("minecraft:cow_variant", COW_SOUND_VARIANTS),
+            Species::Pig(_) => ("minecraft:pig_variant", PIG_SOUND_VARIANTS),
+            _ => ("minecraft:chicken_variant", CHICKEN_SOUND_VARIANTS),
+        };
+        let variant =
+            super::variant::pick(registry, &context, self.l()).unwrap_or(super::species::TEMPERATE);
         let bound = i32::try_from(sounds.len()).unwrap_or(1);
         let sound = sounds[usize::try_from(self.l().next_int_bounded(bound)).unwrap_or(0)];
         match &mut self.mob.species {
@@ -1156,37 +1167,6 @@ const ARMOUR: [(&str, &str, &str); 24] = [
     ("diamond", "leggings", "minecraft:diamond_leggings"),
     ("diamond", "boots", "minecraft:diamond_boots"),
 ];
-
-/// `VariantUtils.selectVariantToSpawn` over a farm animal's variants (registry order): cold
-/// and warm have priority 1 with their biome condition, temperate priority 0 with none; the
-/// entries of the highest priority that holds stay, and one is drawn with `nextInt`.
-fn pick_variant(
-    variants: &[&'static str],
-    warm: bool,
-    cold: bool,
-    random: &mut dyn RandomSource,
-) -> &'static str {
-    let high: Vec<&'static str> = variants
-        .iter()
-        .copied()
-        .filter(|v| (*v == "minecraft:warm" && warm) || (*v == "minecraft:cold" && cold))
-        .collect();
-    let selected: Vec<&'static str> = if high.is_empty() {
-        variants
-            .iter()
-            .copied()
-            .filter(|v| *v == super::species::TEMPERATE)
-            .collect()
-    } else {
-        high
-    };
-    let bound = i32::try_from(selected.len()).unwrap_or(1);
-    let index = usize::try_from(random.next_int_bounded(bound)).unwrap_or(0);
-    selected
-        .get(index)
-        .copied()
-        .unwrap_or(super::species::TEMPERATE)
-}
 
 /// `EntityType.spawn(level, pos, reason)`: creates a mob of type `type_id` at the centre of
 /// `pos`, picks its yaw from the level random (`nextFloat × 360`, wrapped, copied to the head

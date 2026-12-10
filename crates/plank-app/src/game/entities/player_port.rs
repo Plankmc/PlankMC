@@ -141,7 +141,7 @@ impl PlayerPort for GamePlayers<'_> {
         self.players
             .values()
             .find(|p| p.entity_id() == player && !p.is_disconnected())
-            .and_then(|p| p.vehicle())
+            .and_then(Player::vehicle)
     }
 
     fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {

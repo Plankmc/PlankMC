@@ -44,6 +44,7 @@ mod tests;
 pub mod tick;
 #[cfg(test)]
 pub(crate) mod trace;
+pub mod variant;
 
 use std::sync::Arc;
 
