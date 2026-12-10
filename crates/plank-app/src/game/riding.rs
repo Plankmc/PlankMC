@@ -9,6 +9,7 @@ use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
 use plank_game::entity::store::EntityStore;
+use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, input_flags};
@@ -62,6 +63,29 @@ pub(crate) fn on_move_vehicle(
         return;
     };
     player.handle_move_vehicle(packet, &mut world);
+}
+
+/// `FoodOnAStickItem.use` (M11d RD): when the player rides a mob it controls and `stack` is
+/// that mob's steering item (a carrot on a stick for a pig, a warped fungus on a stick for a
+/// strider), the mob boosts and the stack wears, becoming a fishing rod when it breaks.
+/// Whether a boost started (the caller stores the changed stack).
+pub(crate) fn try_use_on_a_stick(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    stack: &mut ItemStack,
+    creative: bool,
+) -> bool {
+    let Some(player_id) = state.players.get(&connection).map(Player::entity_id) else {
+        return false;
+    };
+    let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mob::steer::use_on_a_stick(
+        &mut world,
+        &mut players,
+        player_id,
+        stack,
+        creative,
+    )
 }
 
 /// A forced dismount of the player on `connection` (death, dimension change): the exit

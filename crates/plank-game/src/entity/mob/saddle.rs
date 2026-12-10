@@ -12,6 +12,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use super::kinds;
 use super::sounds::sound_id;
 use super::{Mob, MobCtx};
+use crate::interaction::place_context::Hand;
 
 /// The `minecraft:saddle` item (looked up once).
 fn saddle_item() -> Option<ItemId> {
@@ -27,13 +28,38 @@ pub fn is_saddled(mob: &Mob) -> bool {
 
 /// `Saddleable.isSaddleable`: an alive adult whose kind allows a saddle (`can_use_saddle`).
 pub fn is_saddleable(cx: &MobCtx<'_>) -> bool {
-    let mob = cx.mob();
+    is_saddleable_mob(cx.mob())
+}
+
+/// [`is_saddleable`] without a mob context (the dispenser row reads the record).
+pub fn is_saddleable_mob(mob: &Mob) -> bool {
     !mob.is_baby() && mob.living.health > 0.0 && kinds::can_use_saddle(mob)
 }
 
 /// `Saddleable.equipSaddle`: writes a saddle into the saddle slot and plays the saddle sound.
 /// Whether it equipped: only a saddleable, unsaddled mob.
 pub fn equip_saddle(cx: &mut MobCtx<'_>) -> bool {
+    equip_saddle_with_sound(cx, true)
+}
+
+/// [`equip_saddle`] without the equip sound: the dispenser path, where vanilla sets the slot
+/// directly.
+pub fn equip_saddle_silently(cx: &mut MobCtx<'_>) -> bool {
+    equip_saddle_with_sound(cx, false)
+}
+
+/// The equip sound of `mob`'s saddle (`getEquipSound`): the pig's by default, the strider's,
+/// the camel's and the camel husk's.
+pub fn saddle_sound(mob: &Mob) -> &'static str {
+    match mob.species {
+        super::species::Species::Strider(_) => "minecraft:entity.strider.saddle",
+        super::species::Species::Camel(_) => "minecraft:entity.camel.saddle",
+        super::species::Species::CamelHusk(_) => "minecraft:entity.camel_husk.saddle",
+        _ => "minecraft:entity.pig.saddle",
+    }
+}
+
+fn equip_saddle_with_sound(cx: &mut MobCtx<'_>, sound: bool) -> bool {
     if is_saddled(cx.mob()) || !is_saddleable(cx) {
         return false;
     }
@@ -44,11 +70,19 @@ pub fn equip_saddle(cx: &mut MobCtx<'_>) -> bool {
         .mob
         .equipment
         .set(EquipmentSlot::Saddle, ItemStack::of(saddle, 1));
-    // The shared saddle sound; a kind with its own (horse, strider) refines it later.
-    if let Some(sound) = sound_id("minecraft:entity.pig.saddle") {
+    if sound && let Some(sound) = sound_id(saddle_sound(cx.mob())) {
         cx.sound(sound, 1.0, 1.0);
     }
     true
+}
+
+/// `ItemStack.interactLivingEntity`'s saddle equip: the saddle held by `player` in `hand`
+/// equips into the mob's saddle slot (the item is consumed by the caller).
+pub fn try_equip_from_use(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
+    if super::steer::held_item(cx.world.as_dyn(), player, hand).name() != "minecraft:saddle" {
+        return false;
+    }
+    equip_saddle(cx)
 }
 
 #[cfg(test)]
@@ -70,16 +104,13 @@ mod tests {
             players: &mut players,
             id: pig,
         };
-        // The neutral kind hook allows no saddle yet.
-        assert!(!is_saddleable(&cx));
+        // M11d RD: the pig is saddleable now.
+        assert!(is_saddleable(&cx));
         assert!(!is_saddled(cx.mob()));
-        assert!(!equip_saddle(&mut cx));
-        // A saddle already in the slot is seen (loot, spawn NBT or a later kind's equip).
-        cx.mob_mut().mob.equipment.set(
-            EquipmentSlot::Saddle,
-            ItemStack::of(saddle_item().unwrap(), 1),
-        );
+        assert!(equip_saddle(&mut cx));
         assert!(is_saddled(cx.mob()));
+        // A saddled mob takes no second saddle.
+        assert!(!equip_saddle(&mut cx));
         // A baby is never saddleable.
         cx.mob_mut().mob.ageable = Some(crate::entity::mob::state::AgeableState {
             age: -1,

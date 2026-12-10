@@ -99,6 +99,8 @@ pub(in crate::game) struct HandOnMob<'a> {
     pub age_lock_toggled: bool,
     /// The filled bucket of a caught fish (M11b FI).
     pub caught: Option<ItemStack>,
+    /// The held saddle equipped into an unsaddled mob (M11d RD).
+    pub saddle_equipped: bool,
     /// The mob's answer.
     pub result: plank_game::interaction::use_on::InteractionResult,
 }
@@ -282,6 +284,7 @@ impl ServerState {
             before,
             age_lock_toggled,
             caught,
+            saddle_equipped,
             result,
         } = used;
         let item = before.item();
@@ -381,6 +384,9 @@ impl ServerState {
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
+        } else if saddle_equipped {
+            // M11d RD: the saddle went into the mob's saddle slot.
+            self.consume_hand_item(connection, hand);
         } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
             || (age_lock_toggled && name == "minecraft:golden_dandelion")
         {

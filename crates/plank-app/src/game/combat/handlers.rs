@@ -548,6 +548,10 @@ impl ServerState {
     }
 
     /// M11a: `interactOn` of a mob (see the module documentation).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one branch per mob interaction rule, in vanilla order"
+    )]
     fn interact_mob(
         &mut self,
         connection: ConnectionId,
@@ -602,6 +606,16 @@ impl ServerState {
             let before = self.hand_stack_of(connection, place_hand);
             let age_locked = self.age_locked(id);
             let mob_type = self.store_type(id);
+            // M11d RD: whether a held saddle could equip (the mob was unsaddled before).
+            let saddled_before =
+                self.block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .is_some_and(|entity| match &entity.kind {
+                        EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
+                        _ => false,
+                    });
             // M11b FI: the bucket a water bucket would catch this fish in, taken before the
             // fish leaves the level.
             // M11c1 CU: an empty bucket catches a sulfur cube the same way.
@@ -634,6 +648,9 @@ impl ServerState {
                 && let Some(mob_type) = mob_type
             {
                 let toggled = age_locked != self.age_locked(id);
+                let saddle_equipped = before.item().name() == "minecraft:saddle"
+                    && !saddled_before
+                    && result.consumes_action();
                 self.use_hand_on_mob(
                     connection,
                     place_hand,
@@ -642,6 +659,7 @@ impl ServerState {
                         before: &before,
                         age_lock_toggled: toggled,
                         caught,
+                        saddle_equipped,
                         result,
                     },
                 );
