@@ -472,6 +472,8 @@ fn a_controlled_vehicle_walks_where_its_rider_sends_it() {
 struct RidingPlayers {
     inner: MemoryPlayers,
     vehicles: BTreeMap<i32, i32>,
+    /// Whether `set_vehicle` writes; false simulates a failed player-data write.
+    persist: bool,
 }
 
 impl RidingPlayers {
@@ -479,6 +481,7 @@ impl RidingPlayers {
         Self {
             inner,
             vehicles: BTreeMap::new(),
+            persist: true,
         }
     }
 }
@@ -501,6 +504,9 @@ impl PlayerPort for RidingPlayers {
     }
 
     fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        if !self.persist {
+            return;
+        }
         match vehicle {
             Some(vehicle) => {
                 self.vehicles.insert(player, vehicle);
@@ -571,17 +577,22 @@ fn a_player_leaves_its_old_vehicle_first() {
 #[test]
 fn a_player_takes_the_first_seat_unless_a_player_has_it() {
     let (mut world, mut players) = riding_world();
+    // A mob driver first: the player takes seat 0 (two riders, no legacy third seat).
     let camel = world.add_mob("minecraft:camel_husk", AT);
     let husk = world.add_mob("minecraft:husk", AT);
     assert!(mount(&mut world, husk, camel));
     assert!(mount_player(&mut world, &mut players, PLAYER, camel));
     assert_eq!(passengers(entity(&world, camel)), &[PLAYER, husk]);
-    assert!(mount_player(&mut world, &mut players, OTHER, camel));
-    assert_eq!(passengers(entity(&world, camel)), &[PLAYER, husk, OTHER]);
+
+    // A player first: the next player is appended, not inserted.
+    let other_camel = world.add_mob("minecraft:camel_husk", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, other_camel));
+    assert!(mount_player(&mut world, &mut players, OTHER, other_camel));
+    assert_eq!(passengers(entity(&world, other_camel)), &[PLAYER, OTHER]);
 }
 
 #[test]
-fn a_player_link_does_not_disturb_a_mob_controlled_vehicle() {
+fn a_player_mount_elsewhere_leaves_mob_control_alone() {
     let (mut world, mut players) = riding_world();
     let camel = world.add_mob("minecraft:camel_husk", AT);
     let husk = world.add_mob("minecraft:husk", AT);
@@ -601,6 +612,97 @@ fn the_passenger_tick_keeps_a_player_link() {
     tick_passengers(&mut world, &mut players, chicken, true);
     assert_eq!(players.vehicle(PLAYER), Some(chicken));
     assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+}
+
+#[test]
+fn the_passenger_tick_drops_only_a_stale_vehicle_entry() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    // Unset: the vehicle lists the player but the port has no link.
+    world
+        .context()
+        .entities
+        .get_mut(chicken)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(PLAYER);
+    tick_passengers(&mut world, &mut players, chicken, true);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    assert_eq!(players.vehicle(PLAYER), None);
+
+    // Different vehicle: the player really rides the pig; the chicken entry is stale.
+    let pig = world.add_mob("minecraft:pig", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, pig));
+    world
+        .context()
+        .entities
+        .get_mut(chicken)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(PLAYER);
+    tick_passengers(&mut world, &mut players, chicken, true);
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    assert_eq!(players.vehicle(PLAYER), Some(pig));
+    assert_eq!(passengers(entity(&world, pig)), &[PLAYER]);
+}
+
+#[test]
+fn an_unwired_port_refuses_the_mount() {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    // `MemoryPlayers` leaves `vehicle`/`set_vehicle` at their defaults: no player side.
+    let mut players = world.memory_players().clone();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    assert_eq!(players.vehicle(PLAYER), None);
+}
+
+#[test]
+fn a_failed_player_write_keeps_the_previous_link() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    let pig = world.add_mob("minecraft:pig", AT);
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    players.persist = false;
+    assert!(!mount_player(&mut world, &mut players, PLAYER, pig));
+    assert_eq!(players.vehicle(PLAYER), Some(chicken));
+    assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+    assert!(passengers(entity(&world, pig)).is_empty());
+    // A failed clear keeps both sides too.
+    assert!(!dismount_player(&mut world, &mut players, PLAYER));
+    assert_eq!(players.vehicle(PLAYER), Some(chicken));
+    assert_eq!(passengers(entity(&world, chicken)), &[PLAYER]);
+}
+
+#[test]
+fn a_dead_player_or_a_removed_vehicle_cannot_mount() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    players.inner.get_mut(PLAYER).unwrap().facts.alive = false;
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert!(passengers(entity(&world, chicken)).is_empty());
+    players.inner.get_mut(PLAYER).unwrap().facts.alive = true;
+    world
+        .context()
+        .entities
+        .remove(chicken, RemovalReason::Discarded);
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+}
+
+#[test]
+fn removing_a_vehicle_unlinks_its_riders_without_destroy() {
+    let (mut world, mut players) = riding_world();
+    let camel = world.add_mob("minecraft:camel_husk", AT);
+    let husk = world.add_mob("minecraft:husk", AT);
+    assert!(mount(&mut world, husk, camel));
+    assert!(mount_player(&mut world, &mut players, PLAYER, camel));
+    on_removing_with_players(&mut world, &mut players, camel, false);
+    assert_eq!(players.vehicle(PLAYER), None);
+    assert_eq!(vehicle(entity(&world, husk)), None);
+    assert!(passengers(entity(&world, camel)).is_empty());
 }
 
 #[test]
