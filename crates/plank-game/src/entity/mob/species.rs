@@ -741,6 +741,10 @@ impl Species {
 
     /// Writes the species keys into `out`, in vanilla's order (Paper's keys where Paper
     /// writes them).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per species, each a line or two"
+    )]
     pub fn save(&self, out: &mut Compound) {
         match self {
             Self::Generic | Self::Spider(_) | Self::CaveSpider(_) | Self::Squid(_) => {}

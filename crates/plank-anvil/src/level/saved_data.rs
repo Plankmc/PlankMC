@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    BorderSettings, ClockSnapshot, EndFightState, GameRuleSetting, LevelId, SpawnPoint,
-    StoredPortalTicket, WeatherSnapshot,
+    BorderSettings, ClockSnapshot, DragonRespawnStage, EndFightState, GameRuleSetting, LevelId,
+    SpawnPoint, StoredPortalTicket, WeatherSnapshot,
 };
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode, Identifier};
 use tracing::warn;
@@ -237,14 +237,20 @@ pub(super) fn write_portal_tickets(data: &mut Compound, tickets: &[StoredPortalT
 
 // --- ender dragon fight ---------------------------------------------------------------------
 
-/// Reads the `ender_dragon_fight` values Plank owns from the document's `data`, as vanilla's
-/// codec does: the three flags default to `true`, `false` and `false`, and the optional
-/// location and the gateway list are lenient (a value that does not decode is absent).
+/// Reads the `ender_dragon_fight` values from the document's `data`, as vanilla's codec does:
+/// the three flags default to `true`, `false` and `false`, `respawn_time` to 0, and the
+/// optional stage, UUIDs, location and gateway list are lenient (a value that does not decode
+/// is absent).
 pub(super) fn read_end_fight(data: &Compound) -> EndFightState {
     EndFightState {
         needs_state_scanning: data.boolean("needs_state_scanning").unwrap_or(true),
         dragon_killed: data.boolean("dragon_killed").unwrap_or(false),
         previously_killed: data.boolean("previously_killed").unwrap_or(false),
+        respawn_stage: data
+            .string("respawn_stage")
+            .and_then(DragonRespawnStage::from_name),
+        respawn_time: data.int("respawn_time").unwrap_or(0),
+        dragon_uuid: data.get("dragon_uuid").and_then(uuid_tag),
         exit_portal_location: data
             .get("exit_portal_location")
             .and_then(int_stream)
@@ -254,20 +260,40 @@ pub(super) fn read_end_fight(data: &Compound) -> EndFightState {
             .get("gateways")
             .and_then(int_stream)
             .unwrap_or_default(),
+        respawn_crystals: data
+            .get("respawn_crystals")
+            .and_then(|tag| match tag {
+                Tag::List(items) => items.iter().map(uuid_tag).collect(),
+                _ => None,
+            })
+            .unwrap_or_default(),
     }
 }
 
-/// Merges the owned `ender_dragon_fight` values into the document's `data`, keeping every
-/// other key (the dragon's UUID, the respawn stage, time and crystals). A key vanilla's codec
-/// omits (the exit portal before it is known, an empty gateway list) is removed; the always
-/// present ones (the flags and `respawn_time`) are written, in the codec's order for a new
-/// document.
+/// Merges the `ender_dragon_fight` values into the document's `data`. A key vanilla's codec
+/// omits (the stage outside a ritual, the dragon's UUID before it exists, the exit portal
+/// before it is known, an empty gateway or crystal list) is removed; the always present ones
+/// (the flags and `respawn_time`) are written, in the codec's order for a new document.
 pub(super) fn write_end_fight(data: &mut Compound, state: &EndFightState) {
     data.insert("needs_state_scanning", state.needs_state_scanning);
     data.insert("dragon_killed", state.dragon_killed);
     data.insert("previously_killed", state.previously_killed);
-    if !data.contains_key("respawn_time") {
-        data.insert("respawn_time", 0i32);
+    match state.respawn_stage {
+        Some(stage) => {
+            data.insert("respawn_stage", stage.name());
+        }
+        None => {
+            data.remove("respawn_stage");
+        }
+    }
+    data.insert("respawn_time", state.respawn_time);
+    match state.dragon_uuid {
+        Some(uuid) => {
+            data.insert("dragon_uuid", uuid_to_ints(uuid).to_vec());
+        }
+        None => {
+            data.remove("dragon_uuid");
+        }
     }
     match state.exit_portal_location {
         Some(pos) => {
@@ -285,6 +311,28 @@ pub(super) fn write_end_fight(data: &mut Compound, state: &EndFightState) {
             Tag::List(state.gateways.iter().map(|&g| Tag::Int(g)).collect()),
         );
     }
+    if state.respawn_crystals.is_empty() {
+        data.remove("respawn_crystals");
+    } else {
+        data.insert(
+            "respawn_crystals",
+            Tag::List(
+                state
+                    .respawn_crystals
+                    .iter()
+                    .map(|&uuid| Tag::IntArray(uuid_to_ints(uuid).to_vec()))
+                    .collect(),
+            ),
+        );
+    }
+}
+
+/// A UUID stored in vanilla's four-int form (`UUIDUtil.CODEC`), from an `IntArray` or a
+/// numeric list.
+fn uuid_tag(tag: &Tag) -> Option<Uuid> {
+    let ints = int_stream(tag)?;
+    let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
+    Some(uuid_from_ints([a, b, c, d]))
 }
 
 // --- world clocks ---------------------------------------------------------------------------

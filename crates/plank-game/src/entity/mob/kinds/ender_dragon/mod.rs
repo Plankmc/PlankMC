@@ -223,6 +223,32 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     let _ = (cx, source, outcome);
 }
 
+/// `EnderDragon.onCrystalDestroyed`'s phase part, called by the fight (DF) when a crystal is
+/// destroyed: the holding pattern strafes the player that broke it when it can attack them.
+/// The nearest-crystal self-damage is a known difference (the fight has no damage source of
+/// the explosion to route yet).
+pub fn on_crystal_destroyed(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) {
+    let Some(player) = player else {
+        return;
+    };
+    let attackable = world
+        .players()
+        .iter()
+        .any(|p| p.entity_id == player && p.alive && !p.spectator);
+    if !attackable {
+        return;
+    }
+    let holding = record::of(world, id)
+        .is_some_and(|data| data.phases.current == phases::DragonPhase::HoldingPattern);
+    if !holding {
+        return;
+    }
+    if let Some(data) = record::of_mut(world, id) {
+        data.set_phase(phases::DragonPhase::StrafePlayer);
+        data.phases.strafe_target = Some(EntityRef::Player(player));
+    }
+}
+
 /// The dragon's killing blow (`EnderDragon.handleKillingBlow`): unless it is sitting, it keeps
 /// one health and enters the dying phase instead of dying. Returns whether it took over.
 pub fn handle_killing_blow(cx: &mut MobCtx<'_>) -> bool {
@@ -259,6 +285,11 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let _ = (cx, player, hand);
     InteractionResult::Pass
+}
+
+/// Discards the dragon `id` (the scan of a world with no exit portal does `dragon.discard()`).
+pub fn remove_dragon(world: &mut dyn BlockWorld, id: i32) {
+    crate::entity::mob::remove_mob(world, id, crate::entity::RemovalReason::Discarded);
 }
 
 /// `canAttack(target)`: `target.canBeSeenAsEnemy()`.

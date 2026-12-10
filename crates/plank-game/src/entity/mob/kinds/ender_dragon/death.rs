@@ -101,6 +101,16 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> Option<bool> {
                 entity_type,
                 cause: "minecraft:player_attack".to_owned(),
             });
+        // The fight manager (DF) activates the exit portal, the egg and the next gateway.
+        let uuid = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(0, |entity| entity.base.uuid);
+        world
+            .context()
+            .end_fight_events
+            .push(crate::world::EndFightEvent::DragonKilled { id, uuid });
         mob::remove_mob(world, id, RemovalReason::Killed);
         return Some(true);
     }

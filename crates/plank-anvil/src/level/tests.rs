@@ -1812,8 +1812,12 @@ fn fight_state() -> plank_ports::EndFightState {
         needs_state_scanning: false,
         dragon_killed: false,
         previously_killed: false,
+        respawn_stage: Some(plank_ports::DragonRespawnStage::SummoningPillars),
+        respawn_time: 40,
+        dragon_uuid: Some(Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888)),
         exit_portal_location: Some(BlockPos::new(0, 61, 0)),
         gateways: vec![7, 0, 19, 3],
+        respawn_crystals: vec![Uuid::from_u128(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0000)],
     }
 }
 
@@ -1855,13 +1859,27 @@ fn the_end_fight_is_written_the_way_vanilla_stores_it_and_read_back() {
             "needs_state_scanning",
             "dragon_killed",
             "previously_killed",
+            "respawn_stage",
             "respawn_time",
+            "dragon_uuid",
             "exit_portal_location",
-            "gateways"
+            "gateways",
+            "respawn_crystals"
         ]
     );
     assert_eq!(data.boolean("needs_state_scanning"), Some(false));
-    assert_eq!(data.int("respawn_time"), Some(0));
+    assert_eq!(data.string("respawn_stage"), Some("summoning_pillars"));
+    assert_eq!(data.int("respawn_time"), Some(40));
+    let stored_uuid = match data.get("dragon_uuid") {
+        Some(Tag::IntArray(values)) => <[i32; 4]>::try_from(values.clone())
+            .ok()
+            .map(uuid_from_ints),
+        _ => None,
+    };
+    assert_eq!(
+        stored_uuid,
+        Some(Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888))
+    );
     assert_eq!(
         data.get("exit_portal_location"),
         Some(&Tag::IntArray(vec![0, 61, 0]))
@@ -1892,7 +1910,7 @@ fn the_end_fight_is_written_the_way_vanilla_stores_it_and_read_back() {
 }
 
 #[test]
-fn a_saved_fight_keeps_the_keys_plank_does_not_own_and_drops_omitted_ones() {
+fn a_saved_fight_reads_every_key_keeps_unknown_ones_and_drops_omitted_ones() {
     let world = World::copy_of("flat");
     let path = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
     let uuid = Tag::IntArray(vec![1, 2, 3, 4]);
@@ -1902,6 +1920,8 @@ fn a_saved_fight_keeps_the_keys_plank_does_not_own_and_drops_omitted_ones() {
     stored.insert("respawn_stage", "summoning_pillars");
     stored.insert("dragon_uuid", uuid.clone());
     stored.insert("exit_portal_location", vec![1, 2, 3]);
+    stored.insert("respawn_crystals", Tag::List(vec![uuid.clone()]));
+    stored.insert("a_future_key", "kept");
     put(&path, &saved_data::wrap(stored));
 
     let (mut documents, info) = world.read();
@@ -1911,16 +1931,26 @@ fn a_saved_fight_keeps_the_keys_plank_does_not_own_and_drops_omitted_ones() {
         .find(|data| data.level == LevelId::END)
         .and_then(|data| data.end_fight.clone())
         .unwrap();
-    // The flags default as vanilla's codec does, the location decodes, the list is empty.
+    // The flags default as vanilla's codec does; every stored key decodes.
     assert!(read.needs_state_scanning);
     assert!(!read.dragon_killed && !read.previously_killed);
+    assert_eq!(
+        read.respawn_stage,
+        Some(plank_ports::DragonRespawnStage::SummoningPillars)
+    );
+    assert_eq!(read.respawn_time, 40);
+    assert_eq!(read.dragon_uuid, Some(uuid_from_ints([1, 2, 3, 4])));
     assert_eq!(read.exit_portal_location, Some(BlockPos::new(1, 2, 3)));
+    assert_eq!(read.respawn_crystals, [uuid_from_ints([1, 2, 3, 4])]);
     assert!(read.gateways.is_empty());
 
     documents.apply_save(
         &end_save(plank_ports::EndFightState {
+            respawn_stage: None,
+            dragon_uuid: None,
             exit_portal_location: None,
             gateways: Vec::new(),
+            respawn_crystals: Vec::new(),
             ..fight_state()
         }),
         5,
@@ -1928,10 +1958,12 @@ fn a_saved_fight_keeps_the_keys_plank_does_not_own_and_drops_omitted_ones() {
     documents.write_level(LevelId::END).unwrap();
     let data = data_of(&path);
     assert_eq!(data.int("respawn_time"), Some(40));
-    assert_eq!(data.string("respawn_stage"), Some("summoning_pillars"));
-    assert_eq!(data.get("dragon_uuid"), Some(&uuid));
+    assert!(!data.contains_key("respawn_stage"));
+    assert!(!data.contains_key("dragon_uuid"));
     assert!(!data.contains_key("exit_portal_location"));
     assert!(!data.contains_key("gateways"));
+    assert!(!data.contains_key("respawn_crystals"));
+    assert_eq!(data.string("a_future_key"), Some("kept"));
     assert_eq!(data.boolean("needs_state_scanning"), Some(false));
 }
 

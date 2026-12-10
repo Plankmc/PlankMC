@@ -222,6 +222,22 @@ pub struct WorldContext {
     pub vibration_particles: Vec<game_event::VibrationParticle>,
     /// The shrieker-to-warden summon (the GE no-op until WD installs its own).
     pub shriek_warden: std::sync::Arc<dyn game_event::ShriekWarden>,
+    /// The end fight's signals from the entity rules to the application's fight manager
+    /// (DF), drained each tick: the dragon's death, which the saved data alone cannot see.
+    pub end_fight_events: Vec<EndFightEvent>,
+}
+
+/// A signal from the entity rules to the end's fight manager (DF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndFightEvent {
+    /// The dragon `id` (UUID `uuid`) finished its death animation and leaves the level: the
+    /// fight activates the exit portal, spawns the egg and gateway and marks the kill.
+    DragonKilled {
+        /// The dragon's entity id.
+        id: i32,
+        /// The dragon's UUID, to check it is the fight's own dragon.
+        uuid: u128,
+    },
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -282,6 +298,7 @@ impl WorldContext {
             game_events: game_event::GameEventListenerRegistry::new(),
             vibration_particles: Vec::new(),
             shriek_warden: std::sync::Arc::new(game_event::NoShriekWarden),
+            end_fight_events: Vec::new(),
         }
     }
 
