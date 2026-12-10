@@ -523,6 +523,10 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `BUILD_IRONGOLEM` (M11d IG: a pumpkin pattern's iron golem).
+    BuildIronGolem,
+    /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
+    BuildSnowman,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.

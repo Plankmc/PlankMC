@@ -384,6 +384,9 @@ impl Species {
                 | Self::Fox(_)
                 // M11d HA.
                 | Self::Horse(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
         )
     }
 
