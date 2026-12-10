@@ -91,6 +91,14 @@ pub mod cat;
 pub mod ocelot;
 pub mod wolf;
 
+// M11d SK-M tranche C: the fox, rabbit, turtle, frog, tadpole and parrot species.
+pub mod fox;
+pub mod frog;
+pub mod parrot;
+pub mod rabbit;
+pub mod tadpole;
+pub mod turtle;
+
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
@@ -261,6 +269,12 @@ d1_kinds! {
     Cat => cat,
     Ocelot => ocelot,
     Camel => camel_species,
+    Fox => fox,
+    Rabbit => rabbit,
+    Turtle => turtle,
+    Frog => frog,
+    Tadpole => tadpole,
+    Parrot => parrot,
 }
 
 /// Calls the hook table method `$hook` of an M11d kind.
@@ -337,6 +351,12 @@ impl Which {
             Species::Cat(_) => Self::D1(D1::Cat),
             Species::Ocelot(_) => Self::D1(D1::Ocelot),
             Species::Camel(_) => Self::D1(D1::Camel),
+            Species::Fox(_) => Self::D1(D1::Fox),
+            Species::Rabbit(_) => Self::D1(D1::Rabbit),
+            Species::Turtle(_) => Self::D1(D1::Turtle),
+            Species::Frog(_) => Self::D1(D1::Frog),
+            Species::Tadpole(_) => Self::D1(D1::Tadpole),
+            Species::Parrot(_) => Self::D1(D1::Parrot),
         }
     }
 
@@ -993,6 +1013,12 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Cat(inner) => cat::sync_data(type_id, inner, data),
         Species::Ocelot(inner) => ocelot::sync_data(type_id, inner, data),
         Species::Camel(inner) => camel_species::sync_data(type_id, inner, data),
+        Species::Fox(inner) => fox::sync_data(type_id, inner, data),
+        Species::Rabbit(inner) => rabbit::sync_data(type_id, inner, data),
+        Species::Turtle(inner) => turtle::sync_data(type_id, inner, data),
+        Species::Frog(inner) => frog::sync_data(type_id, inner, data),
+        Species::Tadpole(inner) => tadpole::sync_data(type_id, inner, data),
+        Species::Parrot(inner) => parrot::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1046,6 +1072,12 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             D1::Cat => cat::KEYS,
             D1::Ocelot => ocelot::KEYS,
             D1::Camel => camel_species::KEYS,
+            D1::Fox => fox::KEYS,
+            D1::Rabbit => rabbit::KEYS,
+            D1::Turtle => turtle::KEYS,
+            D1::Frog => frog::KEYS,
+            D1::Tadpole => tadpole::KEYS,
+            D1::Parrot => parrot::KEYS,
         },
         _ => &[],
     }

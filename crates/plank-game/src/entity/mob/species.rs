@@ -160,6 +160,18 @@ pub enum Species {
     Ocelot(OcelotData),
     /// `minecraft:camel` (M11d SK-M tranche B).
     Camel(CamelData),
+    /// `minecraft:fox` (M11d SK-M tranche C).
+    Fox(FoxData),
+    /// `minecraft:rabbit` (M11d SK-M tranche C).
+    Rabbit(RabbitData),
+    /// `minecraft:turtle` (M11d SK-M tranche C).
+    Turtle(TurtleData),
+    /// `minecraft:frog` (M11d SK-M tranche C).
+    Frog(FrogData),
+    /// `minecraft:tadpole` (M11d SK-M tranche C).
+    Tadpole(TadpoleData),
+    /// `minecraft:parrot` (M11d SK-M tranche C).
+    Parrot(ParrotData),
 }
 
 impl Species {
@@ -238,6 +250,12 @@ impl Species {
             Some("minecraft:cat") => Self::Cat(CatData::default()),
             Some("minecraft:ocelot") => Self::Ocelot(OcelotData::default()),
             Some("minecraft:camel") => Self::Camel(CamelData::default()),
+            Some("minecraft:fox") => Self::Fox(FoxData::default()),
+            Some("minecraft:rabbit") => Self::Rabbit(RabbitData::default()),
+            Some("minecraft:turtle") => Self::Turtle(TurtleData::default()),
+            Some("minecraft:frog") => Self::Frog(FrogData::default()),
+            Some("minecraft:tadpole") => Self::Tadpole(TadpoleData::default()),
+            Some("minecraft:parrot") => Self::Parrot(ParrotData::default()),
             _ => Self::Generic,
         }
     }
@@ -727,6 +745,12 @@ impl Species {
             Self::Cat(data) => data.load(nbt),
             Self::Ocelot(data) => data.load(nbt),
             Self::Camel(data) => data.load(nbt),
+            Self::Fox(data) => data.load(nbt),
+            Self::Rabbit(data) => data.load(nbt),
+            Self::Turtle(data) => data.load(nbt),
+            Self::Frog(data) => data.load(nbt),
+            Self::Tadpole(data) => data.load(nbt),
+            Self::Parrot(data) => data.load(nbt),
         }
     }
 
@@ -842,6 +866,12 @@ impl Species {
             Self::Cat(data) => data.save(out),
             Self::Ocelot(data) => data.save(out),
             Self::Camel(data) => data.save(out),
+            Self::Fox(data) => data.save(out),
+            Self::Rabbit(data) => data.save(out),
+            Self::Turtle(data) => data.save(out),
+            Self::Frog(data) => data.save(out),
+            Self::Tadpole(data) => data.save(out),
+            Self::Parrot(data) => data.save(out),
         }
     }
 }
@@ -941,6 +971,13 @@ pub use super::kinds::camel_species::CamelData;
 pub use super::kinds::cat::CatData;
 pub use super::kinds::ocelot::OcelotData;
 pub use super::kinds::wolf::WolfData;
+// M11d SK-M tranche C: the fox, rabbit, turtle, frog, tadpole and parrot.
+pub use super::kinds::fox::FoxData;
+pub use super::kinds::frog::FrogData;
+pub use super::kinds::parrot::ParrotData;
+pub use super::kinds::rabbit::RabbitData;
+pub use super::kinds::tadpole::TadpoleData;
+pub use super::kinds::turtle::TurtleData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;
