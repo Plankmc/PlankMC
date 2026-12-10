@@ -113,6 +113,20 @@ impl super::d1::Hooks for Hooks {
     fn experience_reward(&self, cx: &mut MobCtx<'_>) -> i32 {
         super::super::drops::base_experience_reward(cx)
     }
+
+    fn get_breed_offspring(
+        &self,
+        cx: &mut MobCtx<'_>,
+        partner: i32,
+    ) -> super::super::breeding::BreedOffspring {
+        let _ = (cx, partner);
+        // A frog has no child: the breeding lays frogspawn instead.
+        super::super::breeding::BreedOffspring::None
+    }
+
+    fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
+        lay_frogspawn(cx, partner, child);
+    }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
@@ -196,6 +210,73 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
 pub fn is_food(item: ItemId) -> bool {
     plank_data::tags::static_tag("minecraft:item", "minecraft:frog_food")
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// The froglight a frog of `variant` drops when its tongue eats a magma cube. The variant to
+/// light mapping is the wiki's, not checked against the jar: cold verdant, warm pearlescent,
+/// temperate ochre.
+pub fn froglight(variant: &str) -> &'static str {
+    match variant {
+        "minecraft:cold" => "minecraft:verdant_froglight",
+        "minecraft:warm" => "minecraft:pearlescent_froglight",
+        _ => "minecraft:ochre_froglight",
+    }
+}
+
+/// The breeding of a frog: no child, the mother lays frogspawn on a water surface near land
+/// (`TryLaySpawnOnWaterNearLand`; the brain walk to the water is not delivered, so this runs
+/// at the breeding position instead, a known difference). The block is placed with a full
+/// update (its `onPlace` schedules the hatch) and `frog.lay_spawn` plays.
+pub fn lay_frogspawn(cx: &mut MobCtx<'_>, _partner: i32, child: Option<i32>) {
+    if child.is_some() {
+        return;
+    }
+    let around = cx.base().block_pos();
+    let Some(spot) = water_surface_near_land(cx.world.as_dyn(), around) else {
+        return;
+    };
+    let Some(state) = plank_data::blocks::default_state("minecraft:frogspawn") else {
+        return;
+    };
+    cx.world
+        .set_block_default(spot, state, crate::world::flags::UpdateFlags::ALL);
+    if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.lay_spawn") {
+        cx.sound(sound, 1.0, 1.0);
+    }
+}
+
+/// The water surface near land around `around`: the first air block (scanning the feet level,
+/// one above, one below; then x, z) with water below and a solid horizontal neighbour
+/// (reconstructed from `TryLaySpawnOnWaterNearLand`).
+fn water_surface_near_land(
+    world: &dyn crate::world::BlockWorld,
+    around: plank_types::BlockPos,
+) -> Option<plank_types::BlockPos> {
+    let solid = |at: plank_types::BlockPos| {
+        let state = world.state(at);
+        !plank_data::blocks::is_air(state) && crate::fluids::state::fluid_state(state).is_empty()
+    };
+    for y in [around.y, around.y + 1, around.y - 1] {
+        for x in (around.x - 1)..=(around.x + 1) {
+            for z in (around.z - 1)..=(around.z + 1) {
+                let pos = plank_types::BlockPos::new(x, y, z);
+                if !plank_data::blocks::is_air(world.state(pos)) {
+                    continue;
+                }
+                let below = plank_types::BlockPos::new(x, y - 1, z);
+                if !crate::fluids::state::fluid_state(world.state(below)).is_water() {
+                    continue;
+                }
+                let land = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .any(|&(dx, dz)| solid(plank_types::BlockPos::new(x + dx, y, z + dz)));
+                if land {
+                    return Some(pos);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
