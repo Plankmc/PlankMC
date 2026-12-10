@@ -1227,15 +1227,27 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     }
     // A resting bat's `getAmbientSound` draws first (M11b BJ).
     let resting_bat = super::kinds::bat::mob_resting(mob);
-    let Some(sound) = super::living::species_sound(mob, type_id, SoundKind::Ambient) else {
-        return;
+    // M11d WF: `Wolf.getAmbientSound` (the anger branch, else one nextInt(3) draw).
+    let wolf = super::kinds::wolf::ambient_facts(mob, world.game_time());
+    let species_sound = if wolf.is_none() {
+        super::living::species_sound(mob, type_id, SoundKind::Ambient)
+    } else {
+        None
     };
     let volume = super::living::sound_volume(type_id);
     let baby = mob.is_baby();
     let random = &mut world.context().entity_random;
-    if resting_bat && random.next_int(4) != 0 {
+    let sound = if let Some(wolf) = wolf {
+        super::kinds::wolf::ambient_sound(wolf, random)
+    } else {
+        if resting_bat && random.next_int(4) != 0 {
+            return;
+        }
+        species_sound
+    };
+    let Some(sound) = sound else {
         return;
-    }
+    };
     let pitch = super::living::voice_pitch(random, baby) * super::living::pitch_factor(type_id);
     let mut players = NoPlayers;
     let mut cx = MobCtx {

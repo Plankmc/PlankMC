@@ -290,17 +290,30 @@ pub fn set_relax_state_one(cx: &mut MobCtx<'_>, value: bool) {
 pub const CAT_WAKING_UP_GIFT_CHANCE: f32 = 0.7;
 
 /// `CatRelaxOnOwnerGoal.giveMorningGift`: the cat randomly teleports around its block
-/// position (three `E` draws), then the `cat_morning_gift` loot table drops at it.
+/// position (three `E` draws), then the `cat_morning_gift` loot drops in front of its body.
 pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
     let base = cx.base().block_pos();
     let x = f64::from(base.x + cx.e().next_int(11) - 5);
     let y = f64::from(base.y + cx.e().next_int(5) - 2);
     let z = f64::from(base.z + cx.e().next_int(11) - 5);
     random_teleport(cx, x, y, z);
-    // The vanilla item position is in front of the cat's body (its yaw); the drop helper
-    // places the item at the cat's feet instead (a known difference).
-    super::chicken::drop_gift(cx, "minecraft:gameplay/cat_morning_gift", None);
+    // The loot first (its table draws), then each stack at the vanilla spot in front of the
+    // cat: x − sin(yBodyRot), y, z + cos(yBodyRot), with the body yaw in degrees.
+    let stacks = super::chicken::gift_stacks(cx, "minecraft:gameplay/cat_morning_gift", None);
+    let pos = cx.base().block_pos();
+    let rot = cx.mob().mob.body.body_yaw;
+    let rad = rot * DEG_TO_RAD;
+    let x = f64::from(pos.x) - f64::from(crate::entity::item::mth_sin(rad));
+    let y = f64::from(pos.y);
+    let z = f64::from(pos.z) + f64::from(crate::entity::item::mth_cos(rad));
+    for stack in stacks {
+        super::chicken::spawn_at(cx, stack, plank_types::Vec3::new(x, y, z));
+    }
 }
+
+/// `(float) (Math.PI / 180.0)`.
+#[allow(clippy::cast_possible_truncation, reason = "vanilla's float constant")]
+const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
 
 /// `Entity.randomTeleport(x, y, z, false, #cat_does_not_teleport_to)`: down to the first
 /// `#entities_can_teleport_to` floor, then the position checks; the cat snaps there and its
@@ -770,21 +783,33 @@ fn breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> super::super::breeding:
         Some(crate::entity::EntityKind::Mob(mob)) => data(&mob.species).cloned(),
         _ => None,
     };
+    // The parent entity random's draws first, as vanilla's `getBreedOffspring` (the child
+    // constructor draws from its own random there): the variant boolean, then the collar mix
+    // from `L` when the first parent is tame.
+    let (variant, collar) = match &theirs {
+        Some(theirs) => {
+            let first = cx.e().next_boolean();
+            let collar = if own.tame.tame {
+                Some(sheep::mixed_color(
+                    own.collar_color,
+                    theirs.collar_color,
+                    cx.l(),
+                ))
+            } else {
+                None
+            };
+            (if first { own.variant } else { theirs.variant }, collar)
+        }
+        None => (own.variant, None),
+    };
     let mut child = super::super::spawn::create(cx.world, type_id, pos);
-    let first = cx.e().next_boolean();
-    let variant = match &theirs {
-        Some(theirs) if !first => theirs.variant,
-        _ => own.variant,
-    };
-    let collar = match &theirs {
-        Some(theirs) => sheep::mixed_color(own.collar_color, theirs.collar_color, cx.l()),
-        None => own.collar_color,
-    };
     if let crate::entity::EntityKind::Mob(mob) = &mut child.kind
         && let Species::Cat(data) = &mut mob.species
     {
         data.variant = variant;
-        data.collar_color = collar;
+        if let Some(collar) = collar {
+            data.collar_color = collar;
+        }
         if own.tame.tame {
             data.tame.owner = own.tame.owner;
             data.tame.tame = true;
