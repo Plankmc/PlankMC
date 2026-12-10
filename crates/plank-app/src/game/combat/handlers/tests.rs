@@ -424,6 +424,23 @@ fn interact_mounts_an_empty_vehicle() {
         .unwrap();
     scene.interact(2, chest, false);
     assert_eq!(scene.state.players[&2].vehicle(), None);
+    // A furnace minecart takes coal: the hand item is consumed and the fuel set.
+    let furnace = scene
+        .state
+        .summon_entity(
+            "minecraft:furnace_minecart",
+            Vec3::new(2.0, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    scene.hold(1, stack("minecraft:coal"));
+    scene.interact(1, furnace, false);
+    assert_eq!(scene.state.players[&1].main_hand_stack().count(), 0);
+    let blocks = scene.state.level_blocks();
+    assert_eq!(
+        plank_game::entity::vehicle::furnace_minecart::fuel(&blocks, furnace),
+        plank_game::entity::vehicle::furnace_minecart::FUEL_TICKS_PER_ITEM
+    );
 }
 
 #[test]

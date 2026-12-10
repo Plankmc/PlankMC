@@ -66,6 +66,7 @@ use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSna
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::{MobCtx, kinds};
 use plank_game::entity::store::Visibility;
+use plank_game::entity::vehicle::Use;
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
@@ -515,9 +516,9 @@ impl ServerState {
             self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
             return;
         }
-        // M11d MC/BT: a boat or minecart takes the player as its rider.
+        // M11d MC/BT: a boat or minecart takes the player as its rider, a furnace cart fuel.
         if target.kind == TargetKind::Vehicle && !player.is_spectator() {
-            self.interact_vehicle(connection, target.entity.id(), hand, sneaking);
+            self.interact_vehicle(connection, target.entity.id(), hand, sneaking, &stack);
             return;
         }
         // M11d LD: a leash knot moves the player's mobs to it (or its mobs back).
@@ -553,9 +554,17 @@ impl ServerState {
     }
 
     /// M11d MC/BT: `interactOn` of a boat or minecart. Paper's interact event first, then the
-    /// shared mount path ([`plank_game::entity::vehicle::interact`]); a successful mount
-    /// swings the arm. A cancelled event leaves the vehicle as it is.
-    fn interact_vehicle(&mut self, connection: ConnectionId, id: i32, hand: i32, sneaking: bool) {
+    /// shared vehicle use ([`plank_game::entity::vehicle::interact`]): a mount or an accepted
+    /// item swings the arm, an accepted item is consumed. A cancelled event leaves the
+    /// vehicle as it is.
+    fn interact_vehicle(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        sneaking: bool,
+        stack: &ItemStack,
+    ) {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -581,12 +590,25 @@ impl ServerState {
         if cancelled {
             return;
         }
-        let mounted = {
+        let outcome = {
             let (mut world, mut players) = self.entity_phase_parts();
-            plank_game::entity::vehicle::interact(&mut world, &mut players, id, player_id, sneaking)
+            plank_game::entity::vehicle::interact(
+                &mut world,
+                &mut players,
+                id,
+                player_id,
+                sneaking,
+                stack,
+            )
         };
-        if mounted {
-            self.swing_for_server(connection, hand);
+        match outcome {
+            Use::Pass => {}
+            Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
+            Use::ItemUsed => {
+                let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+                self.consume_hand_item(connection, place_hand);
+                self.swing_for_server(connection, hand);
+            }
         }
     }
 

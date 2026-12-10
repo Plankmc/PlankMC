@@ -579,6 +579,7 @@ fn the_offset_lookup_moves_along_the_track() {
 /// A minecart item clicked on a rail spawns its cart at the rail's centre (half a block
 /// higher on a slope) and is used; on anything else the use fails.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one dispatch, three placements")]
 fn placing_a_minecart_item_on_a_rail_spawns_it() {
     use crate::blocks::sign::SignEditors;
     use crate::interaction::place_context::{Hand, Hit, Placer};

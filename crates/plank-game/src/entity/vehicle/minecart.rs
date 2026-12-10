@@ -113,6 +113,10 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     let yaw = yaw(world, id) % 360.0;
     set_yaw(world, id, yaw);
     push_and_pickup_entities(world, id);
+    // `MinecartFurnace.tick` after `super.tick`: the fuel burns and an empty tank clears the push.
+    if is_furnace(world, id) {
+        super::furnace_minecart::tick(world, id);
+    }
 }
 
 /// `Entity.applyGravity` of a minecart: `motion.y -= gravity` unless `NoGravity`.
@@ -353,6 +357,12 @@ fn come_off_track(world: &mut dyn BlockWorld, id: i32) {
 /// `AbstractMinecart.applyNaturalSlowdown`: the rider/empty factor on x and z, y zeroed, and
 /// the water factor on top.
 fn apply_natural_slowdown(world: &mut dyn BlockWorld, id: i32, movement: Vec3) -> Vec3 {
+    // The furnace cart's override runs before the shared rule.
+    let movement = if is_furnace(world, id) {
+        super::furnace_minecart::apply_natural_slowdown(world, id, movement)
+    } else {
+        movement
+    };
     let factor = if is_vehicle(world, id) {
         SLOWDOWN_WITH_RIDER
     } else {
@@ -729,12 +739,19 @@ fn apply_effects_from_blocks(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `getMaxSpeed`: `0.2` in water, `0.4` otherwise.
+/// `getMaxSpeed`: `0.2` in water, `0.4` otherwise; a furnace cart takes three quarters in
+/// water or half otherwise (`MinecartFurnace.getMaxSpeed`).
 fn max_speed(world: &dyn BlockWorld, id: i32) -> f64 {
-    if in_water(world, id) {
+    let in_water = in_water(world, id);
+    let base = if in_water {
         MAX_SPEED_IN_WATER
     } else {
         MAX_SPEED_ON_LAND
+    };
+    if is_furnace(world, id) {
+        base * super::furnace_minecart::max_speed_factor(in_water)
+    } else {
+        base
     }
 }
 
