@@ -4,21 +4,22 @@
 //! attackables, frog temptations, is in water.
 //!
 //! Activities (requirements in the design note):
-//! - CORE (0..4): panic (2.0), look at the target (45..90), move to the walk target
+//! - `CORE` (0..4): panic (2.0), look at the target (45..90), move to the walk target
 //!   (150..250), count down the temptation and long jump cooldowns.
-//! - IDLE (0, 0, 1..4; no mid jump, not in water): look at a player sometimes, make love,
+//! - `IDLE` (0, 0, 1..4; no mid jump, not in water): look at a player sometimes, make love,
 //!   follow a temptation (1.25), start attacking the nearest attackable unless breeding,
 //!   find land (6, 1.0), then a run-one of stroll, walk to the look, croak and on-ground.
-//! - SWIM (0..3, 5; no mid jump, in water): the same first steps with find land (8, 1.5), then
-//!   an ordered try-all of swim-stroll, stroll, walk to the look and in-water.
-//! - LAY_SPAWN (0..4; no mid jump, pregnant): find land near liquid (8, 1.0) then lay the spawn.
-//! - TONGUE (0, 1; attack target, erased on stop): stop attacking an invalid target, then
+//! - `SWIM` (0..3, 5; no mid jump, in water): the same first steps with find land (8, 1.5),
+//!   then an ordered try-all of swim-stroll, stroll, walk to the look and in-water.
+//! - `LAY_SPAWN` (0..4; no mid jump, pregnant): find land near liquid (8, 1.0) then lay the
+//!   spawn.
+//! - `TONGUE` (0, 1; attack target, erased on stop): stop attacking an invalid target, then
 //!   shoot the tongue.
-//! - LONG_JUMP (0, 1; no tempting player, breed target, long jump cooldown or water): the mid
-//!   jump and the preferred-block jump.
+//! - `LONG_JUMP` (0, 1; no tempting player, breed target, long jump cooldown or water): the
+//!   mid jump and the preferred-block jump.
 //!
-//! After each brain tick the activity is the first valid of TONGUE, LAY_SPAWN, LONG_JUMP, SWIM
-//! and IDLE (`updateActivity`).
+//! After each brain tick the activity is the first valid of `TONGUE`, `LAY_SPAWN`,
+//! `LONG_JUMP`, `SWIM` and `IDLE` (`updateActivity`).
 
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::BrainSpec;
@@ -57,6 +58,10 @@ pub const SENSORS: &[SensorKind] = &[
 pub const TIME_BETWEEN_LONG_JUMPS: (i32, i32) = (100, 140);
 
 /// `FrogAi.getActivities`: the frog brain of type `type_id`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one spec literal, one block per activity"
+)]
 pub fn brain_spec(type_id: i32) -> BrainSpec {
     let core = ActivitySpec::from_priority(
         Activity::Core,
@@ -208,7 +213,8 @@ pub fn brain_spec(type_id: i32) -> BrainSpec {
     }
 }
 
-/// `FrogAi.updateActivity`: the first valid of TONGUE, LAY_SPAWN, LONG_JUMP, SWIM and IDLE.
+/// `FrogAi.updateActivity`: the first valid of `TONGUE`, `LAY_SPAWN`, `LONG_JUMP`, `SWIM`
+/// and `IDLE`.
 pub fn update_activity(brain: &mut crate::entity::ai::brain::Brain) {
     brain.set_active_activity_to_first_valid(&[
         Activity::Tongue,

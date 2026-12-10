@@ -680,7 +680,11 @@ fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
             let mut entity = spawn::create(
                 &mut world,
                 frog_type(),
-                Vec3::new(72.5 + 2.0 * index as f64, 64.0, 72.5),
+                Vec3::new(
+                    72.5 + 2.0 * f64::from(u32::try_from(index).unwrap()),
+                    64.0,
+                    72.5,
+                ),
             );
             world.context().entity_random = JavaRandom::new(mix(*seed, side + 1));
             spawn::finalize_spawn(&mut world, &mut entity, SpawnReason::Breeding, &mut group);

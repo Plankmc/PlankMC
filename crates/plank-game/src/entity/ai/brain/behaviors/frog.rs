@@ -537,6 +537,10 @@ impl LongJumpToPreferredBlock {
 
     /// `checkExtraStartConditions`: on the ground, out of water and lava, not on honey. A
     /// failure halves the next cooldown into the memory.
+    #[allow(
+        clippy::manual_midpoint,
+        reason = "vanilla's integer division of the sampled cooldown"
+    )]
     pub fn check_extra_start_conditions(
         &mut self,
         cx: &mut AiCx<'_, '_>,
@@ -590,6 +594,10 @@ impl LongJumpToPreferredBlock {
     /// `canStillUse`: the initial position (exact), tries left, not in water and a candidate
     /// or a chosen jump. When not, it halves the cooldown and erases the look target (unless a
     /// mid jump is already set).
+    #[allow(
+        clippy::manual_midpoint,
+        reason = "vanilla's integer division of the sampled cooldown"
+    )]
     pub fn can_still_use(
         &mut self,
         cx: &mut AiCx<'_, '_>,
@@ -995,10 +1003,10 @@ impl ShootTongue {
         let Some(target) = memories.entity(MemoryId::AttackTarget) else {
             return false;
         };
-        let can_pathfind = self.can_pathfind_to_target(cx, target);
+        let can_pathfind = can_pathfind_to_target(cx, target);
         if !can_pathfind {
             memories.erase(MemoryId::AttackTarget);
-            self.add_unreachable_target(cx, memories, target);
+            add_unreachable_target(memories, target);
         }
         let eatable = cx
             .mob
@@ -1088,50 +1096,45 @@ impl ShootTongue {
             TongueState::Done => {}
         }
     }
+}
 
-    /// `canPathfindToTarget`: a path to the target that gets within the eating distance.
-    fn can_pathfind_to_target(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
-        cx.nav
-            .create_path_to_entity(cx.mob, target, 0)
-            .is_some_and(|path| f64::from(path.dist_to_target) < EATING_DISTANCE)
-    }
+/// `canPathfindToTarget`: a path to the target that gets within the eating distance.
+fn can_pathfind_to_target(cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
+    cx.nav
+        .create_path_to_entity(cx.mob, target, 0)
+        .is_some_and(|path| f64::from(path.dist_to_target) < EATING_DISTANCE)
+}
 
-    /// `addUnreachableTargetToMemory`: the target appended (the oldest dropped at 5), kept
-    /// for 100 ticks.
-    fn add_unreachable_target(
-        &mut self,
-        _: &mut AiCx<'_, '_>,
-        memories: &mut Memories,
-        target: EntityRef,
-    ) {
-        let mut unreachable = memories
-            .entities(MemoryId::UnreachableTongueTargets)
-            .to_vec();
-        let should_add = !unreachable.contains(&target);
-        if unreachable.len() == MAX_UNREACHABLE_TONGUE_TARGETS && should_add {
-            unreachable.remove(0);
-        }
-        if should_add {
-            unreachable.push(target);
-        }
-        memories.set_with_expiry(
-            MemoryId::UnreachableTongueTargets,
-            MemoryValue::Entities(unreachable),
-            UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION,
-        );
+/// `addUnreachableTargetToMemory`: the target appended (the oldest dropped at 5), kept for
+/// 100 ticks.
+fn add_unreachable_target(memories: &mut Memories, target: EntityRef) {
+    let mut unreachable = memories
+        .entities(MemoryId::UnreachableTongueTargets)
+        .to_vec();
+    let should_add = !unreachable.contains(&target);
+    if unreachable.len() == MAX_UNREACHABLE_TONGUE_TARGETS && should_add {
+        unreachable.remove(0);
     }
+    if should_add {
+        unreachable.push(target);
+    }
+    memories.set_with_expiry(
+        MemoryId::UnreachableTongueTargets,
+        MemoryValue::Entities(unreachable),
+        UNREACHABLE_TONGUE_TARGETS_COOLDOWN_DURATION,
+    );
 }
 
 /// The entity id of a reference (players have one too).
-fn entity_id(entity: EntityRef) -> Option<i32> {
+fn entity_id(entity: EntityRef) -> i32 {
     match entity {
-        EntityRef::Stored(id) | EntityRef::Player(id) => Some(id),
+        EntityRef::Stored(id) | EntityRef::Player(id) => id,
     }
 }
 
 /// `setTongueTarget(entity)` / `eraseTongueTarget()`.
 fn set_tongue_target(cx: &mut AiCx<'_, '_>, target: Option<EntityRef>) {
-    frog::set_tongue_target(cx.mob, target.and_then(entity_id));
+    frog::set_tongue_target(cx.mob, target.map(entity_id));
 }
 
 /// `new WalkTarget(target.position(), 2.0, 0)`: a point tracker on the target.

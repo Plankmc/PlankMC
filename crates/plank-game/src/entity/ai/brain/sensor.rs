@@ -88,7 +88,7 @@ impl SensorKind {
                 MemoryId::NearestVisibleLivingEntities,
             ],
             Self::HurtBy => &[MemoryId::HurtBy, MemoryId::HurtByEntity],
-            Self::FoodTemptations => &[MemoryId::TemptingPlayer],
+            Self::FoodTemptations | Self::FrogTemptations => &[MemoryId::TemptingPlayer],
             Self::NearestAdult => &[
                 MemoryId::NearestVisibleAdult,
                 MemoryId::NearestVisibleLivingEntities,
@@ -100,7 +100,6 @@ impl SensorKind {
             Self::PiglinSpecific => super::sensors::piglin::REQUIRES,
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
             Self::FrogAttackables => super::sensors::frog::ATTACKABLES_REQUIRES,
-            Self::FrogTemptations => &[MemoryId::TemptingPlayer],
             Self::IsInWater => &[MemoryId::IsInWater],
         }
     }
