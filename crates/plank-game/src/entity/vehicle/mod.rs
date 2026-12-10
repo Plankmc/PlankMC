@@ -65,8 +65,8 @@ pub enum Use {
 /// A rideable minecart takes a player unless sneaking or already carrying one
 /// (`Minecart.interact`); a boat takes up to its seats unless sneaking or out of control for
 /// 60 ticks (`AbstractBoat.interact`); a furnace minecart takes a furnace-fuel item
-/// (`MinecartFurnace.interact`). The container vehicles' menus are the container package's,
-/// so they pass here.
+/// (`MinecartFurnace.interact`); a chest or hopper minecart asks the app to open its container
+/// menu; a command block cart asks it for the game-master editor click.
 pub fn interact(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
