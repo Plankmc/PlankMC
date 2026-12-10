@@ -165,73 +165,115 @@ pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
 /// Writes the base's `Pos`, `Motion`, `Rotation` and `UUID` back into the record's stored
 /// compound (the bounded common bridge).
 ///
-/// A key is replaced in place only when its stored value differs from the base's, so an
-/// untouched vehicle keeps its exact tag types and key order; every other common key and
-/// every unknown key stays as stored. An unreadable or missing stored value is left alone
-/// while the base holds its default, so a form the base could not read is never lost by
-/// accident.
+/// The comparison is against the stored compound decoded as the entity loader reads it
+/// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped
+/// motion, a normalized rotation or an unreadable UUID stays untouched on a no-op. A key
+/// is written in place when the base differs from that baseline, so a meaningful change
+/// (including setting a formerly nondefault value back to its default) is saved. Every
+/// other common key and every unknown key stays as stored.
+#[allow(clippy::float_cmp, reason = "the loader's exact value comparison")]
 pub fn write_base(vehicle: &mut Vehicle, base: &EntityBase) {
-    write_vec3(&mut vehicle.raw, "Pos", base.pos);
-    write_vec3(&mut vehicle.raw, "Motion", base.motion);
-    write_rotation(&mut vehicle.raw, base.yaw, base.pitch);
-    write_uuid(&mut vehicle.raw, base.uuid);
+    let baseline = CommonBaseline::of(&vehicle.raw);
+    if baseline.pos != base.pos {
+        vehicle
+            .raw
+            .insert("Pos", vector_tag([base.pos.x, base.pos.y, base.pos.z]));
+    }
+    if baseline.motion != base.motion {
+        vehicle.raw.insert(
+            "Motion",
+            vector_tag([base.motion.x, base.motion.y, base.motion.z]),
+        );
+    }
+    if baseline.rotation != (base.yaw, base.pitch) {
+        vehicle.raw.insert(
+            "Rotation",
+            Tag::List(vec![
+                Tag::Float(pos_zero_f(base.yaw)),
+                Tag::Float(pos_zero_f(base.pitch)),
+            ]),
+        );
+    }
+    if baseline.uuid != base.uuid {
+        vehicle
+            .raw
+            .insert("UUID", crate::entity::item::uuid_tag(base.uuid));
+    }
 }
 
-/// Writes a three-double vector unless the stored one already reads as it.
-#[allow(clippy::float_cmp, reason = "exact stored-value comparison")]
-fn write_vec3(out: &mut Compound, key: &str, value: Vec3) {
-    let target = [value.x, value.y, value.z];
-    match out.numbers(key) {
-        Some(stored) => {
-            if stored.len() == 3 && stored.iter().zip(target).all(|(a, b)| *a == b) {
-                return;
-            }
-        }
-        None => {
-            if target == [0.0; 3] {
-                return;
-            }
-        }
-    }
-    out.insert(
-        key,
-        Tag::List(target.map(|v| Tag::Double(pos_zero(v))).to_vec()),
-    );
+/// `Entity.load`'s motion clamp.
+const MAX_LOADED_MOTION: f64 = 10.0;
+
+/// The four common values as the entity loader reads them from a stored compound: the
+/// baseline a write compares against, so a stored form the loader normalizes is not
+/// mistaken for a change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CommonBaseline {
+    /// `Pos`.
+    pos: Vec3,
+    /// `Motion`, clamped like the loader.
+    motion: Vec3,
+    /// `Rotation`: finite yaw, pitch wrapped and clamped to ±90.
+    rotation: (f32, f32),
+    /// `UUID`, when it is four ints.
+    uuid: u128,
 }
 
-/// Writes a rotation (two floats) unless the stored one already reads as it.
-#[allow(clippy::float_cmp, reason = "exact stored-value comparison")]
-fn write_rotation(out: &mut Compound, yaw: f32, pitch: f32) {
-    let target = [f64::from(yaw), f64::from(pitch)];
-    match out.numbers("Rotation") {
-        Some(stored) => {
-            if stored.len() == 2 && stored.iter().zip(target).all(|(a, b)| *a == b) {
-                return;
-            }
-        }
-        None => {
-            if target == [0.0, 0.0] {
-                return;
-            }
+impl CommonBaseline {
+    /// Reads the four values exactly as `entity::nbt`'s common decode does;
+    /// `baseline_matches_the_common_decode` keeps the two in step.
+    fn of(stored: &Compound) -> Self {
+        let motion = stored_vec3(stored, "Motion").map_or_else(Vec3::default, |motion| {
+            let clamp = |v: f64| if v.abs() > MAX_LOADED_MOTION { 0.0 } else { v };
+            Vec3::new(clamp(motion.x), clamp(motion.y), clamp(motion.z))
+        });
+        Self {
+            pos: stored_vec3(stored, "Pos").unwrap_or_default(),
+            motion,
+            rotation: stored_rotation(stored).unwrap_or((0.0, 0.0)),
+            uuid: stored_uuid(stored).unwrap_or(0),
         }
     }
-    out.insert(
-        "Rotation",
-        Tag::List(vec![
-            Tag::Float(pos_zero_f(yaw)),
-            Tag::Float(pos_zero_f(pitch)),
-        ]),
-    );
 }
 
-/// Writes a UUID unless the stored int array already holds it.
-fn write_uuid(out: &mut Compound, uuid: u128) {
-    match out.int_array("UUID") {
-        Some(parts @ [_, _, _, _]) if uuid_of(parts) == uuid => return,
-        none if none.is_none() && uuid == 0 => return,
-        _ => {}
+/// `Vec3.CODEC` over a numeric collection: exactly three finite components.
+fn stored_vec3(stored: &Compound, key: &str) -> Option<Vec3> {
+    match stored.numbers(key)?.as_slice() {
+        [x, y, z] if x.is_finite() && y.is_finite() && z.is_finite() => Some(Vec3::new(*x, *y, *z)),
+        _ => None,
     }
-    out.insert("UUID", crate::entity::item::uuid_tag(uuid));
+}
+
+/// `Vec2.CODEC` for the rotation, normalized as `Entity.load` does.
+#[allow(clippy::cast_possible_truncation, reason = "floats on disk")]
+fn stored_rotation(stored: &Compound) -> Option<(f32, f32)> {
+    match stored.numbers("Rotation")?.as_slice() {
+        [yaw, pitch] => {
+            let (yaw, pitch) = (*yaw as f32, *pitch as f32);
+            Some((
+                if yaw.is_finite() { yaw } else { 0.0 },
+                if pitch.is_finite() {
+                    (pitch % 360.0).clamp(-90.0, 90.0)
+                } else {
+                    0.0
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// `UUIDUtil.CODEC`: four ints, most significant first.
+fn stored_uuid(stored: &Compound) -> Option<u128> {
+    match stored.int_array("UUID")? {
+        parts @ [_, _, _, _] => Some(uuid_of(parts)),
+        _ => None,
+    }
+}
+
+/// Three doubles, a zero of either sign written as the shared positive tag.
+fn vector_tag(v: [f64; 3]) -> Tag {
+    Tag::List(v.map(|c| Tag::Double(pos_zero(c))).to_vec())
 }
 
 /// A UUID from its four big-endian ints (`UUIDUtil.uuidFromIntArray`).
@@ -1101,5 +1143,87 @@ mod tests {
         assert!(no_pos.remove("Pos").is_some());
         assert!(decode(&no_pos).is_some());
         assert!(decode_with_base(&no_pos).is_none());
+    }
+
+    /// The write baseline agrees with the common decode it mirrors (the guard against
+    /// the two drifting apart).
+    #[test]
+    #[allow(clippy::float_cmp, reason = "the loader's exact values")]
+    fn baseline_matches_the_common_decode() {
+        let cases = [
+            stored("minecraft:oak_boat"),
+            stored("minecraft:minecart").with("Motion", doubles([20.0, -0.1, 0.0])),
+            stored("minecraft:oak_boat")
+                .with("UUID", Tag::IntArray(vec![1, 2, 3]))
+                .with("Pos", Tag::IntArray(vec![0, -60, 0])),
+            stored("minecraft:oak_boat").with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(f32::NAN), Tag::Float(180.0)]),
+            ),
+        ];
+        for compound in cases {
+            let (base, _) = decode_with_base(&compound).expect("a vehicle");
+            let baseline = CommonBaseline::of(&compound);
+            assert_eq!(baseline.pos, base.pos, "{compound:?}");
+            assert_eq!(baseline.motion, base.motion, "{compound:?}");
+            assert_eq!(baseline.rotation, (base.yaw, base.pitch), "{compound:?}");
+            assert_eq!(baseline.uuid, base.uuid, "{compound:?}");
+        }
+    }
+
+    /// A stored value the loader normalizes (clamped motion, wrapped and clamped pitch,
+    /// a wrong length, an invalid UUID) is not rewritten on a no-op.
+    #[test]
+    fn base_write_keeps_normalized_stored_values() {
+        let stored = stored("minecraft:minecart")
+            .with("Motion", doubles([20.0, 0.0, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(10.0), Tag::Float(180.0)]),
+            )
+            .with("UUID", Tag::IntArray(vec![1, 2, 3]));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(base.pitch, 90.0);
+        assert_eq!(base.uuid, 0);
+        write_base(&mut vehicle, &base);
+        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+
+        // Wrong lengths read as the default and stay as stored too.
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", Tag::List(vec![Tag::Double(0.0)]))
+            .with("Rotation", Tag::List(vec![Tag::Float(0.0)]));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        write_base(&mut vehicle, &base);
+        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+    }
+
+    /// A base change away from a readable stored value still writes, even to the default.
+    #[test]
+    fn base_write_still_writes_meaningful_changes() {
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", doubles([0.5, 0.0, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(0.0), Tag::Float(45.0)]),
+            );
+        let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        base.motion = Vec3::new(0.0, 0.0, 0.0);
+        base.pitch = 0.0;
+        base.uuid = 0;
+        write_base(&mut vehicle, &base);
+        assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.0, 0.0, 0.0]));
+        assert_eq!(vehicle.raw.numbers("Rotation"), Some(vec![0.0, 0.0]));
+        assert_eq!(vehicle.raw.int_array("UUID"), Some(&[0, 0, 0, 0][..]));
+    }
+
+    /// An unreadable stored value is written when the base carries a real value.
+    #[test]
+    fn base_write_writes_when_unreadable_and_base_is_set() {
+        let stored = stored("minecraft:oak_boat").with("Motion", "not a vector");
+        let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        base.motion = Vec3::new(0.1, 0.2, 0.3);
+        write_base(&mut vehicle, &base);
+        assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.1, 0.2, 0.3]));
     }
 }
