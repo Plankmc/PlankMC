@@ -533,3 +533,180 @@ fn m11d_ha_tame_keys_are_the_abstract_horse_ones() {
     );
     assert!(tame.tame);
 }
+
+#[test]
+fn m11d_ha_jump_impulse_uses_the_jump_strength() {
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |data| {
+        data.tame.tame = true;
+        data.player_jump_pending_scale = 1.0;
+    });
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.on_ground = true;
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(item("minecraft:saddle"), 1),
+        );
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    // The player faces yaw 0, so the forward push is +z.
+    tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
+    let motion = cx.base().motion;
+    assert_eq!(
+        motion.y,
+        f64::from(0.7_f32),
+        "the jump strength in the open air"
+    );
+    assert_eq!(motion.z, f64::from(0.4_f32));
+    assert_eq!(motion.x, 0.0);
+    assert_eq!(horse_of(cx.world, id).player_jump_pending_scale, 0.0);
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one end-to-end breeding case")]
+fn m11d_ha_breeding_mixes_the_parents() {
+    use crate::entity::mob::breeding::BreedOffspring;
+    use crate::entity::players::NoPlayers;
+    let mut world = MemoryWorld::new();
+    let a = world.add_mob("minecraft:horse", AT);
+    let b = world.add_mob("minecraft:horse", Vec3::new(2.5, 64.0, 8.5));
+    let parents = [
+        (
+            a,
+            packed_variant(2, 0),
+            28.0,
+            0.745_588_217_450_887_3,
+            0.194_296_981_840_304_08,
+        ),
+        (
+            b,
+            packed_variant(6, 1),
+            22.0,
+            0.705_403_961_982_148_7,
+            0.164_803_921_759_099_44,
+        ),
+    ];
+    for (id, variant, health, jump, speed) in parents {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        let Species::Horse(data) = &mut mob.species else {
+            panic!()
+        };
+        data.variant = Some(variant);
+        mob.living
+            .attributes
+            .set_base("minecraft:max_health", health);
+        mob.living
+            .attributes
+            .set_base("minecraft:jump_strength", jump);
+        mob.living
+            .attributes
+            .set_base("minecraft:movement_speed", speed);
+        mob.mob.ageable.as_mut().unwrap().in_love = 600;
+    }
+    // A seed whose variant draws (after the child's constructor draws) take the first parent's.
+    let chosen = (0..1000)
+        .find(|seed| {
+            let mut probe = crate::util::java_random::JavaRandom::new(*seed);
+            crate::util::uuid::insecure_uuid(&mut probe);
+            probe.next_float();
+            probe.next_int(9) < 4 && probe.next_int(5) < 2
+        })
+        .unwrap();
+    world.seed_randoms(chosen, 0, 0);
+    // The expected offspring, replayed from a copy of E: the child's constructor, the two
+    // variant draws, then the three attributes in vanilla's order.
+    let mut expected = world.context_ref().entity_random.clone();
+    crate::util::uuid::insecure_uuid(&mut expected);
+    expected.next_float();
+    assert!(expected.next_int(9) < 4);
+    assert!(expected.next_int(5) < 2);
+    let health = abstract_horse::create_offspring_attribute(
+        28.0,
+        22.0,
+        abstract_horse::MIN_HEALTH,
+        abstract_horse::MAX_HEALTH,
+        || expected.next_double(),
+    );
+    let jump = abstract_horse::create_offspring_attribute(
+        0.745_588_217_450_887_3,
+        0.705_403_961_982_148_7,
+        abstract_horse::MIN_JUMP_STRENGTH,
+        abstract_horse::MAX_JUMP_STRENGTH,
+        || expected.next_double(),
+    );
+    let speed = abstract_horse::create_offspring_attribute(
+        0.194_296_981_840_304_08,
+        0.164_803_921_759_099_44,
+        abstract_horse::MIN_MOVEMENT_SPEED,
+        abstract_horse::MAX_MOVEMENT_SPEED,
+        || expected.next_double(),
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: a,
+    };
+    let child = get_breed_offspring(&mut cx, b);
+    let BreedOffspring::Child(child) = child else {
+        panic!("a horse child")
+    };
+    let crate::entity::EntityKind::Mob(child) = &child.kind else {
+        panic!()
+    };
+    let Species::Horse(data) = &child.species else {
+        panic!()
+    };
+    assert_eq!(
+        data.variant,
+        Some(packed_variant(2, 0)),
+        "the first parent's colour and markings"
+    );
+    assert_eq!(child.living.attributes.base("minecraft:max_health"), health);
+    assert_eq!(
+        child.living.attributes.base("minecraft:jump_strength"),
+        jump
+    );
+    assert_eq!(
+        child.living.attributes.base("minecraft:movement_speed"),
+        speed
+    );
+}
+
+#[test]
+fn m11d_ha_breeding_a_donkey_makes_a_mule() {
+    use crate::entity::mob::breeding::BreedOffspring;
+    use crate::entity::players::NoPlayers;
+    let mut world = MemoryWorld::new();
+    let horse = world.add_mob("minecraft:horse", AT);
+    let donkey = world.add_mob("minecraft:donkey", Vec3::new(2.5, 64.0, 8.5));
+    world.seed_randoms(42, 0, 0);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: horse,
+    };
+    let child = get_breed_offspring(&mut cx, donkey);
+    let BreedOffspring::Child(child) = child else {
+        panic!("a mule child")
+    };
+    let crate::entity::EntityKind::Mob(child) = &child.kind else {
+        panic!()
+    };
+    assert!(matches!(child.species, Species::Mule(_)));
+}
