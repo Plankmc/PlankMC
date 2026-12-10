@@ -886,6 +886,10 @@ fn narrow(value: f64) -> f32 {
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
 /// distance, then TR's travel with the mob's drive (from a player controller's input through
 /// the riding hooks when one controls it); a landing with a fall hurts.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the travel's whole pipeline in vanilla order"
+)]
 fn travel_mob(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -906,14 +910,33 @@ fn travel_mob(
     // M11d SK-R: a player-controlled mob travels from its rider's input through the kind
     // hooks (`LivingEntity.travelRidden`: the kind's tick-ridden, then its speed and input).
     let ridden = crate::entity::riding::ridden_drive(world.as_dyn(), &*players, id);
-    if let Some(ridden) = ridden {
-        let mut cx = MobCtx {
-            world: &mut *world,
-            players: &mut *players,
-            id,
-        };
-        super::kinds::tick_ridden(&mut cx, ridden.rider, ridden.input);
-    }
+    let ridden = if let Some(mut ridden) = ridden {
+        {
+            let mut cx = MobCtx {
+                world: &mut *world,
+                players: &mut *players,
+                id,
+            };
+            super::kinds::tick_ridden(&mut cx, ridden.rider, ridden.input);
+        }
+        // `travelRidden` computes the speed after `tickRidden` (the boost has ticked).
+        if let Some(speed) = crate::entity::riding::ridden_speed_of(world.as_dyn(), &*players, id) {
+            ridden.speed = speed;
+        }
+        // `setSpeed(getRiddenSpeed(controller))`: the mob keeps the ridden speed after the
+        // tick (the oracle records it).
+        if let Some(EntityKind::Mob(mob)) = world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|entity| &mut entity.kind)
+        {
+            mob.mob.body.speed = ridden.speed;
+        }
+        Some(ridden)
+    } else {
+        None
+    };
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
@@ -932,6 +955,7 @@ fn travel_mob(
             speed: ridden.speed,
             jumping: ridden.jumping,
             can_float,
+            player_ridden: true,
         },
         None => Drive {
             xxa: if refuse { 0.0 } else { body.xxa },
@@ -940,6 +964,7 @@ fn travel_mob(
             speed: body.speed,
             jumping: body.jumping,
             can_float,
+            player_ridden: false,
         },
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);

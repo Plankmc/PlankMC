@@ -440,6 +440,8 @@ impl Species {
                 | Self::Fox(_)
                 // M11d HA: the horse is an `Animal` (the abstract horse family base).
                 | Self::Horse(_)
+                // M11d RD: the camel is an `Animal` with `AgeableState`.
+                | Self::Camel(_)
         )
     }
 

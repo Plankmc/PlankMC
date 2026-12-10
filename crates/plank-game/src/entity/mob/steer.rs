@@ -71,14 +71,16 @@ impl BoostState {
         }
     }
 
-    /// `ItemBasedSteering.boostFactor`: `1 + 1.15 sin(elapsed / total · π)` while boosting.
+    /// `ItemBasedSteering.boostFactor`: `1 + 1.15 sin(elapsed / total · π)` while boosting,
+    /// with vanilla's `Mth.sin` table.
     #[allow(clippy::cast_precision_loss, reason = "the boost counters are small")]
     pub fn factor(&self) -> f32 {
         if !self.boosting {
             return 1.0;
         }
         let ratio = self.boost_time as f32 / self.boost_time_total as f32;
-        1.0 + 1.15 * (ratio * std::f32::consts::PI).sin()
+        let angle = ratio * std::f32::consts::PI;
+        1.0 + 1.15 * crate::interaction::place_context::mth_sin(f64::from(angle))
     }
 }
 
@@ -105,6 +107,16 @@ pub fn boost_state_mut(mob: &mut Mob) -> Option<&mut BoostState> {
 pub fn tick_boost(mob: &mut Mob) {
     if let Some(state) = boost_state_mut(mob) {
         state.tick();
+    }
+}
+
+/// [`tick_boost`] plus the synched `DATA_BOOST_TIME`: the slot clears when the boost ends.
+pub fn tick_boost_synced(cx: &mut super::MobCtx<'_>) {
+    tick_boost(cx.mob_mut());
+    if boost_state(cx.mob()).is_some_and(|state| !state.boosting)
+        && let Some(slot) = crate::entity::data::index(cx.type_id(), "DATA_BOOST_TIME")
+    {
+        cx.base_mut().data.reset(slot);
     }
 }
 
@@ -237,5 +249,7 @@ fn fishing_rod_from(old: &ItemStack) -> ItemStack {
     ItemStack::new(rod, 1, patch)
 }
 
+#[cfg(test)]
+mod ride_tests;
 #[cfg(test)]
 mod tests;
