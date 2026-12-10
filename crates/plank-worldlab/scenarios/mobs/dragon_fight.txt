@@ -1,0 +1,61 @@
+# M11c2 world lab: the ender dragon over the end arena (M11C2 plan 4.4).
+#
+# A mobs scenario runs in the lab's flat overworld, so the end arena is staged there: an
+# end stone island, the exit portal set piece of a won fight (bedrock podium, the active
+# end portal, the dragon egg on it, and a gateway) and the dragon itself. The fight manager
+# lives in the end level; its activation of the portal, the egg and the gateway after a kill
+# is exercised by the `bosses_e2e` suite in the end, while this scenario measures the dragon
+# entity: four end crystals heal it, they are destroyed at 90 s, player hits bring it down
+# and its 200-tick death animation runs (the dragon is gone by the mark at 175 s).
+#
+# Three immune stands (Resistance IV) near the centre keep the dragon, which flies the
+# 20..60 block rings around (0, 0), inside Paper's activation range and the ticking chunks.
+# The watchers catch a crystal explosion (power 6) or the death animation reaching the
+# portal, the egg or the gateway.
+
+name     dragon_fight
+runs     10
+seconds  180
+snapshot 5
+time     6000
+difficulty normal
+
+stand    0 -60 0 tough
+stand    26 -60 26 tough
+stand    -26 -60 -26 tough
+
+fill     -24 -61 -24 24 -61 24 minecraft:end_stone
+fill     -2 -60 6 2 -60 10 minecraft:bedrock
+fill     -1 -60 7 1 -60 9 minecraft:end_portal
+set      0 -59 8 minecraft:dragon_egg
+fill     8 -60 4 10 -60 6 minecraft:bedrock
+set      9 -60 5 minecraft:end_gateway
+set      9 -59 5 minecraft:bedrock
+
+# Four crystals on the ring the dragon heals from, then the dragon above the centre.
+mob      crystals minecraft:end_crystal 4 0 -54 0 6 8
+mob      dragon   minecraft:ender_dragon 1 0 -48 0 0 0
+
+boss     crystals
+boss     dragon
+mark     90
+mark     175
+
+watch    portal  0 -60 8
+watch    egg     0 -59 8
+watch    gateway 9 -60 5
+
+# The crystals go first (their explosions hurt the dragon too), then five player hits
+# (a killing blow on a sitting dragon leaves it at one health and needs another).
+at 90  kill @e[type=minecraft:end_crystal]
+at 100 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
+at 112 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
+at 124 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
+at 136 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
+at 148 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
+
+# The dragon is a boss with 200 health and slow snapshots: generous floors on counts,
+# displacement and travel; the crystal and dragon shares are the interesting ones.
+count_floor  2
+disp_floor   6
+travel_floor 20
