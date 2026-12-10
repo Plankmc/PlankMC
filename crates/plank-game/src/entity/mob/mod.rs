@@ -181,6 +181,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Strider(_) => (0.45, 0.85, 0.4375),
         // M11d CT: `Cat.BABY_DIMENSIONS` and `Ocelot.BABY_DIMENSIONS`.
         Species::Cat(_) | Species::Ocelot(_) => (0.3, 0.35, 0.343_75),
+        // M11d FR: a tadpole is always a baby but has its own small box, not a frog's half.
+        Species::Tadpole(_) => (width, height, eye),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

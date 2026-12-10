@@ -373,6 +373,9 @@ impl Species {
                 // M11d CT.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FR.
+                | Self::Frog(_)
+                | Self::Tadpole(_)
         )
     }
 
@@ -385,7 +388,8 @@ impl Species {
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
     /// [`super::state::AgeableState`] that is not an `Animal`.
     pub const fn is_ageable_water_creature(&self) -> bool {
-        matches!(self, Self::Squid(_) | Self::GlowSquid(_))
+        // M11d FR: the tadpole is a `WaterAnimal` with an age.
+        matches!(self, Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_))
     }
 
     /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
@@ -399,6 +403,8 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
+                // M11d FR: the tadpole is a `WaterAnimal`.
+                | Self::Tadpole(_)
         )
     }
 
@@ -422,6 +428,8 @@ impl Species {
                 // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FR: the frog is an `Animal`.
+                | Self::Frog(_)
         )
     }
 

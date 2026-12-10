@@ -15,8 +15,9 @@
 //!   at hatch 2 it re-schedules the same delay instead of hatching (Paper's `rescheduleTick`,
 //!   no 3009).
 //! * **Frogspawn** (scheduled ticks): `onPlace` schedules 3600 + `next_int(8400)` of the level
-//!   random; the tick destroys an unsupported frogspawn (no drops), otherwise it re-schedules
-//!   that delay instead of hatching.
+//!   random; the tick destroys an unsupported frogspawn (no drops), otherwise it hatches: the
+//!   block is destroyed (level event 2001), the hatch sound plays, and 2 to 5 tadpoles are
+//!   placed inside it (each drawing its position and yaw from the level random).
 //! * **Dried ghasts** (random and scheduled ticks): a random tick of a waterlogged one or one
 //!   with hydration above 0 schedules a tick in 5000 when none is pending (no `onPlace`).
 //!   Waterlogged, the tick raises the hydration (flags 2) with `block.dried_ghast.transition`
@@ -110,7 +111,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         }
         FROGSPAWN => {
             if can_survive(world.as_dyn(), state, pos) {
-                schedule_frogspawn_tick(world, state, pos);
+                hatch_frogspawn(world, pos);
             } else {
                 destroy_block(world, pos, false, None, UPDATE_LIMIT);
             }
@@ -230,6 +231,41 @@ fn schedule_frogspawn_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos
     let span = FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY;
     let delay = FROGSPAWN_MIN_DELAY + world.context().random.next_int_bounded(span);
     schedule_block_tick(world, pos, state, delay);
+}
+
+/// `FrogspawnBlock.hatchFrogspawn`: destroy the block (level event 2001), play the hatch
+/// sound, then place `2 + nextInt(3)` tadpoles inside the block. Each tadpole draws its
+/// position (three doubles) and yaw (a float) from the level random, then is added without
+/// `finalizeSpawn` (as vanilla's `addFreshEntityWithPassengers`); its age is set to the baby
+/// start explicitly. Paper's `FrogspawnHatchEvent` is not in this repo's hook table.
+fn hatch_frogspawn(world: &mut dyn BlockWorld, pos: BlockPos) {
+    destroy_block(world, pos, false, None, UPDATE_LIMIT);
+    play_sound(world, pos, "minecraft:block.frogspawn.hatch", 1.0, 1.0);
+    let Some(type_id) = crate::entity::types::type_id("minecraft:tadpole") else {
+        return;
+    };
+    let count = 2 + world.context().random.next_int_bounded(3);
+    for _ in 0..count {
+        let (x, y, z, yaw) = {
+            let random = &mut world.context().random;
+            (
+                f64::from(pos.x) + random.next_double(),
+                f64::from(pos.y) + random.next_double(),
+                f64::from(pos.z) + random.next_double(),
+                random.next_float() * 360.0,
+            )
+        };
+        let mut tadpole =
+            crate::entity::mob::spawn::create(world, type_id, plank_types::Vec3::new(x, y, z));
+        crate::entity::mob::kinds::tadpole::set_baby(&mut tadpole);
+        tadpole.base.yaw = yaw;
+        tadpole.base.old_yaw = yaw;
+        if let crate::entity::EntityKind::Mob(mob) = &mut tadpole.kind {
+            mob.mob.body.head_yaw = yaw;
+            mob.mob.body.body_yaw = yaw;
+        }
+        crate::entity::mob::spawn::add_mob(world, tadpole, crate::hooks::SpawnReason::Default);
+    }
 }
 
 /// The crack pitch: `0.9 + next_float() · 0.2`.
@@ -467,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn frogspawn_reschedules() {
+    fn frogspawn_hatches() {
         let mut world = world_on("water");
         // The water source sits in a stone basin, so it does not flow while ticks run.
         for basin in [
@@ -482,32 +518,33 @@ mod tests {
         world.context().random = LegacyRandom::new(7);
         let mut expected = LegacyRandom::new(7);
         world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
-        let next_delay = |random: &mut LegacyRandom| {
-            i64::from(
-                FROGSPAWN_MIN_DELAY
-                    + random.next_int_bounded(FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY),
-            )
-        };
-        assert_eq!(pending(&world, AT), Some(next_delay(&mut expected)));
-        // Each hatch step keeps the frogspawn and schedules a new delay; no sound.
-        for _ in 0..3 {
-            run_pending(&mut world);
-            assert_eq!(world.state(AT), s("frogspawn"));
-            let delay = pending(&world, AT).unwrap();
-            assert_eq!(delay, next_delay(&mut expected));
-            assert!(
-                (i64::from(FROGSPAWN_MIN_DELAY)..i64::from(FROGSPAWN_MAX_DELAY)).contains(&delay)
-            );
-        }
-        assert!(sounds(&world).is_empty());
-        // Unsupported (the water gone): the tick destroys it without drops.
-        world.put(p(8, 63, 8), s("stone"));
+        // Placement schedules 3600 + nextInt(8400) of the level random.
+        let delay = i64::from(
+            FROGSPAWN_MIN_DELAY
+                + expected.next_int_bounded(FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY),
+        );
+        assert_eq!(pending(&world, AT), Some(delay));
+        assert_eq!(entities(&world, "tadpole"), 0);
+
+        // The tick hatches: the block is destroyed (2001), the sound plays, and 2 to 5
+        // tadpoles are placed, each drawing three doubles and a float from the level random.
         run_pending(&mut world);
         assert!(plank_data::blocks::is_air(world.state(AT)));
+        let hatch = sound_id("minecraft:block.frogspawn.hatch").unwrap();
+        assert_eq!(sounds(&world).last(), Some(&(hatch, 1.0, 1.0)));
         assert_eq!(
             level_events(&world),
             vec![(2001, i32::from(s("frogspawn")))]
         );
+        let count = 2 + expected.next_int_bounded(3);
+        for _ in 0..count {
+            expected.next_double();
+            expected.next_double();
+            expected.next_double();
+            expected.next_float();
+        }
+        assert_eq!(entities(&world, "tadpole"), usize::try_from(count).unwrap());
+        assert_eq!(world.context_ref().random, expected);
         assert!(
             !world
                 .context_ref()
@@ -516,6 +553,24 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, WorldEvent::DropResources { .. }))
         );
+
+        // Unsupported (the water gone): the tick destroys it without hatching.
+        world.put(p(8, 63, 8), s("stone"));
+        world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
+        run_pending(&mut world);
+        assert!(plank_data::blocks::is_air(world.state(AT)));
+        assert_eq!(entities(&world, "tadpole"), usize::try_from(count).unwrap());
+    }
+
+    /// The number of stored mobs of type `name`.
+    fn entities(world: &MemoryWorld, name: &str) -> usize {
+        let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| entity.base.type_id == type_id)
+            .count()
     }
 
     #[test]
