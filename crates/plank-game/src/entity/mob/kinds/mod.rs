@@ -85,6 +85,12 @@ pub mod skeleton_horse;
 pub mod trader_llama;
 pub mod zombie_horse;
 
+// M11d SK-M tranche B: the wolf, cat, ocelot and camel species.
+pub mod camel_species;
+pub mod cat;
+pub mod ocelot;
+pub mod wolf;
+
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
@@ -251,6 +257,10 @@ d1_kinds! {
     ZombieHorse => zombie_horse,
     Llama => llama,
     TraderLlama => trader_llama,
+    Wolf => wolf,
+    Cat => cat,
+    Ocelot => ocelot,
+    Camel => camel_species,
 }
 
 /// Calls the hook table method `$hook` of an M11d kind.
@@ -323,6 +333,10 @@ impl Which {
             Species::ZombieHorse(_) => Self::D1(D1::ZombieHorse),
             Species::Llama(_) => Self::D1(D1::Llama),
             Species::TraderLlama(_) => Self::D1(D1::TraderLlama),
+            Species::Wolf(_) => Self::D1(D1::Wolf),
+            Species::Cat(_) => Self::D1(D1::Cat),
+            Species::Ocelot(_) => Self::D1(D1::Ocelot),
+            Species::Camel(_) => Self::D1(D1::Camel),
         }
     }
 
@@ -975,6 +989,10 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::ZombieHorse(inner) => zombie_horse::sync_data(type_id, inner, data),
         Species::Llama(inner) => llama::sync_data(type_id, inner, data),
         Species::TraderLlama(inner) => trader_llama::sync_data(type_id, inner, data),
+        Species::Wolf(inner) => wolf::sync_data(type_id, inner, data),
+        Species::Cat(inner) => cat::sync_data(type_id, inner, data),
+        Species::Ocelot(inner) => ocelot::sync_data(type_id, inner, data),
+        Species::Camel(inner) => camel_species::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -1024,6 +1042,10 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             D1::ZombieHorse => zombie_horse::KEYS,
             D1::Llama => llama::KEYS,
             D1::TraderLlama => trader_llama::KEYS,
+            D1::Wolf => wolf::KEYS,
+            D1::Cat => cat::KEYS,
+            D1::Ocelot => ocelot::KEYS,
+            D1::Camel => camel_species::KEYS,
         },
         _ => &[],
     }

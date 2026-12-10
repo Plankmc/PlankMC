@@ -152,6 +152,14 @@ pub enum Species {
     Llama(LlamaData),
     /// `minecraft:trader_llama` (M11d SK-M).
     TraderLlama(TraderLlamaData),
+    /// `minecraft:wolf` (M11d SK-M tranche B).
+    Wolf(WolfData),
+    /// `minecraft:cat` (M11d SK-M tranche B).
+    Cat(CatData),
+    /// `minecraft:ocelot` (M11d SK-M tranche B).
+    Ocelot(OcelotData),
+    /// `minecraft:camel` (M11d SK-M tranche B).
+    Camel(CamelData),
 }
 
 impl Species {
@@ -226,6 +234,10 @@ impl Species {
             Some("minecraft:zombie_horse") => Self::ZombieHorse(ZombieHorseData::default()),
             Some("minecraft:llama") => Self::Llama(LlamaData::default()),
             Some("minecraft:trader_llama") => Self::TraderLlama(TraderLlamaData::default()),
+            Some("minecraft:wolf") => Self::Wolf(WolfData::default()),
+            Some("minecraft:cat") => Self::Cat(CatData::default()),
+            Some("minecraft:ocelot") => Self::Ocelot(OcelotData::default()),
+            Some("minecraft:camel") => Self::Camel(CamelData::default()),
             _ => Self::Generic,
         }
     }
@@ -711,6 +723,10 @@ impl Species {
             Self::ZombieHorse(data) => data.load(nbt),
             Self::Llama(data) => data.load(nbt),
             Self::TraderLlama(data) => data.load(nbt),
+            Self::Wolf(data) => data.load(nbt),
+            Self::Cat(data) => data.load(nbt),
+            Self::Ocelot(data) => data.load(nbt),
+            Self::Camel(data) => data.load(nbt),
         }
     }
 
@@ -822,6 +838,10 @@ impl Species {
             Self::ZombieHorse(data) => data.save(out),
             Self::Llama(data) => data.save(out),
             Self::TraderLlama(data) => data.save(out),
+            Self::Wolf(data) => data.save(out),
+            Self::Cat(data) => data.save(out),
+            Self::Ocelot(data) => data.save(out),
+            Self::Camel(data) => data.save(out),
         }
     }
 }
@@ -916,6 +936,11 @@ pub use super::kinds::mule::MuleData;
 pub use super::kinds::skeleton_horse::SkeletonHorseData;
 pub use super::kinds::trader_llama::TraderLlamaData;
 pub use super::kinds::zombie_horse::ZombieHorseData;
+// M11d SK-M tranche B: the wolf, cat, ocelot and camel species.
+pub use super::kinds::camel_species::CamelData;
+pub use super::kinds::cat::CatData;
+pub use super::kinds::ocelot::OcelotData;
+pub use super::kinds::wolf::WolfData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;

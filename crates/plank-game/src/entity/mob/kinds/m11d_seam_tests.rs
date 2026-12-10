@@ -20,8 +20,9 @@ use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
-/// The horse family and the llamas of tranche A.
-const HORSE_FAMILY: [&str; 7] = [
+/// The D1 kinds registered so far: the horse family and llamas (tranche A), then the wolf,
+/// the cat, the ocelot and the camel (tranche B).
+const D1_TYPES: [&str; 11] = [
     "horse",
     "donkey",
     "mule",
@@ -29,6 +30,10 @@ const HORSE_FAMILY: [&str; 7] = [
     "zombie_horse",
     "llama",
     "trader_llama",
+    "wolf",
+    "cat",
+    "ocelot",
+    "camel",
 ];
 
 fn type_of(name: &str) -> i32 {
@@ -50,7 +55,7 @@ fn still_neutral(species: &Species) -> bool {
 
 #[test]
 fn m11d_seam_mob_horse_family_is_registered() {
-    for name in HORSE_FAMILY {
+    for name in D1_TYPES {
         let species = Species::for_type(type_of(name));
         let mapped = match name {
             "horse" => matches!(species, Species::Horse(_)),
@@ -60,6 +65,10 @@ fn m11d_seam_mob_horse_family_is_registered() {
             "zombie_horse" => matches!(species, Species::ZombieHorse(_)),
             "llama" => matches!(species, Species::Llama(_)),
             "trader_llama" => matches!(species, Species::TraderLlama(_)),
+            "wolf" => matches!(species, Species::Wolf(_)),
+            "cat" => matches!(species, Species::Cat(_)),
+            "ocelot" => matches!(species, Species::Ocelot(_)),
+            "camel" => matches!(species, Species::Camel(_)),
             _ => false,
         };
         assert!(mapped, "{name} maps to its own species");
@@ -78,6 +87,10 @@ fn m11d_seam_mob_horse_family_maps_to_the_right_d1_kind() {
         ("zombie_horse", D1::ZombieHorse),
         ("llama", D1::Llama),
         ("trader_llama", D1::TraderLlama),
+        ("wolf", D1::Wolf),
+        ("cat", D1::Cat),
+        ("ocelot", D1::Ocelot),
+        ("camel", D1::Camel),
     ];
     for (name, kind) in expected {
         let species = Species::for_type(type_of(name));
@@ -90,7 +103,7 @@ fn m11d_seam_mob_horse_family_is_opaque() {
     let mut nbt = Compound::new();
     nbt.insert("Variant", 3);
     nbt.insert("ChestedHorse", true);
-    for name in HORSE_FAMILY {
+    for name in D1_TYPES {
         let mut species = Species::for_type(type_of(name));
         if !still_neutral(&species) {
             continue;
@@ -111,7 +124,7 @@ fn m11d_seam_mob_horse_family_is_opaque() {
 
 #[test]
 fn m11d_seam_mob_horse_family_reaches_the_species_sync_data_route() {
-    for name in HORSE_FAMILY {
+    for name in D1_TYPES {
         let species = Species::for_type(type_of(name));
         assert!(kinds::is_d1(&species), "{name} is a D1 kind");
         assert!(
@@ -127,7 +140,7 @@ fn m11d_seam_mob_horse_family_reaches_the_species_sync_data_route() {
 
 #[test]
 fn m11d_seam_mob_neutral_hooks_do_nothing() {
-    for name in HORSE_FAMILY {
+    for name in D1_TYPES {
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         let mob = mob_of(&world, id);
@@ -167,7 +180,7 @@ fn m11d_seam_mob_neutral_hooks_do_nothing() {
 
 #[test]
 fn m11d_seam_mob_neutral_damage_hooks() {
-    for name in HORSE_FAMILY {
+    for name in D1_TYPES {
         let mut world = MemoryWorld::new();
         let id = world.add_mob(&format!("minecraft:{name}"), Vec3::new(0.5, 64.0, 0.5));
         if !still_neutral(&mob_of(&world, id).species) {
@@ -209,6 +222,11 @@ fn m11d_seam_mob_existing_species_are_untouched() {
     assert!(matches!(
         Species::for_type(type_of("camel_husk")),
         Species::CamelHusk(_)
+    ));
+    // Tranche B registers the camel species without changing the husk's.
+    assert!(matches!(
+        Species::for_type(type_of("camel")),
+        Species::Camel(_)
     ));
     assert!(matches!(
         Species::for_type(type_of("zombie_nautilus")),
