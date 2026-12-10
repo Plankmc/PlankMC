@@ -92,12 +92,6 @@ pub struct VillagerState {
 impl VillagerState {
     /// `Villager.BREEDING_FOOD_THRESHOLD`: the food points a pair needs.
     pub const BREEDING_FOOD_THRESHOLD: i32 = 12;
-    /// `Villager.MAX_GOSSIP_TOPICS`.
-    pub const MAX_GOSSIP_TOPICS: i32 = 10;
-    /// `Villager.GOSSIP_COOLDOWN`: the ticks between two gossip exchanges.
-    pub const GOSSIP_COOLDOWN: i64 = 1200;
-    /// `Villager.GOSSIP_DECAY_INTERVAL`.
-    pub const GOSSIP_DECAY_INTERVAL: i64 = 24000;
     /// `Villager.TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING`.
     pub const TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING: i64 = 24000;
     /// The restock cooldown: a second restock needs 2400 ticks since the first.
@@ -227,30 +221,11 @@ impl VillagerState {
         self.allowed_to_restock(game_time)
     }
 
-    /// `maybeDecayGossip`'s clock: at the first call it only records the time, after the
-    /// interval it records it again and returns true (the caller decays the container, GP's).
-    pub fn maybe_decay_gossip(&mut self, game_time: i64) -> bool {
-        if self.last_gossip_decay == 0 {
-            self.last_gossip_decay = game_time;
-            false
-        } else if game_time
-            >= self
-                .last_gossip_decay
-                .saturating_add(Self::GOSSIP_DECAY_INTERVAL)
-        {
-            self.last_gossip_decay = game_time;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Whether a gossip exchange with a partner whose last exchange was `other_last` may
-    /// happen at `timestamp` (`Villager.gossip`'s two cooldown checks: this villager's and
-    /// the partner's).
-    pub fn can_gossip(&self, timestamp: i64, other_last: i64) -> bool {
-        let ready = |last: i64| timestamp < last || timestamp >= last + Self::GOSSIP_COOLDOWN;
-        ready(self.last_gossip_time) && ready(other_last)
+    /// `maybeDecayGossip`: at the first call it only records the time, after the interval it
+    /// decays the container and records it again (`GossipContainer.maybeDecay`).
+    pub fn maybe_decay_gossip(&mut self, game_time: i64) {
+        self.gossips
+            .maybe_decay(&mut self.last_gossip_decay, game_time);
     }
 
     /// The food points of the inventory.
@@ -333,10 +308,15 @@ impl VillagerState {
             && self.inventory.can_add_item(stack)
     }
 
-    /// The player reputation from the gossip container (`getPlayerReputation`): the sum of
-    /// each entry's value times its type's weight (GP's typed model; none yet, so 0).
-    pub fn player_reputation(&self, _player_uuid: u128) -> i32 {
-        0
+    /// `getPlayerReputation`: the weighted sum of the stored gossip (each value times its
+    /// type's weight).
+    pub fn player_reputation(&self, player_uuid: u128) -> i32 {
+        use crate::village::gossip::GossipType;
+        let reputation = self.gossips.reputation_of(player_uuid);
+        GossipType::ALL
+            .iter()
+            .map(|kind| reputation.get(*kind) * kind.weight())
+            .sum()
     }
 }
 
@@ -437,9 +417,9 @@ impl super::e1::Hooks for Hooks {
 /// The brain spec is BA's (it needs the schedule API); the loot pickup flag is the
 /// constructor's, set in the spawn code.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let _ = type_id;
     use crate::entity::ai::Navigator;
     use crate::entity::ai::path::types::PathType;
+    let _ = type_id;
     ai.navigation.set_can_open_doors(true);
     ai.navigation.set_can_float(true);
     ai.navigation.set_malus(PathType::FireInNeighbor, 16.0);
@@ -524,9 +504,18 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if let Some(brain) = brain {
         brain.tick(cx);
     }
-    // `lastTradedPlayer`: the TRADE reputation event is GP's; the happy particles are here.
+    // `lastTradedPlayer`: the TRADE reputation event and the happy particles; the
+    // special-price update is TR's.
     let traded = state_mut(cx.mob.mob_mut()).and_then(|state| state.last_traded_player.take());
-    if traded.is_some() {
+    if let Some(player) = traded {
+        let uuid = player_uuid(cx.mob, player);
+        if let Some(uuid) = uuid
+            && let Some(state) = state_mut(cx.mob.mob_mut())
+        {
+            state
+                .gossips
+                .on_reputation_event(crate::village::gossip::ReputationEvent::Trade, uuid);
+        }
         cx.mob.entity_event(14);
     }
     // The raid splash roll is drawn every tick (its outcome is RS's): keep the entity
@@ -535,7 +524,11 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
         let _roll = cx.mob.e().next_int(100);
     }
     let stop = state(cx.mob.mob()).is_some_and(|state| {
-        state.is_trading() && state.offers.as_ref().is_none_or(|o| o.is_empty())
+        state.is_trading()
+            && state
+                .offers
+                .as_ref()
+                .is_none_or(crate::village::offers::MerchantOffers::is_empty)
     });
     if stop && let Some(state) = state_mut(cx.mob.mob_mut()) {
         state.stop_trading();
@@ -558,9 +551,9 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         }
     }
     let game_time = cx.game_time();
-    // The gossip container's decay is GP's: when it lands, a due result decays it here.
-    let _decay_due =
-        state_mut(cx.mob_mut()).is_some_and(|state| state.maybe_decay_gossip(game_time));
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.maybe_decay_gossip(game_time);
+    }
 }
 
 /// `AbstractVillager.playCelebrateSound` and the villager's sounds: sleeping is silent (not
@@ -686,22 +679,48 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
     }
 }
 
-/// `Villager.releaseAllPois`: the HOME, JOB_SITE, POTENTIAL_JOB_SITE and MEETING_POINT
-/// tickets. The POI manager's release (PO) is not in this base, so nothing is released yet;
-/// the memories are left so it can release them later.
+/// `Villager.releaseAllPois`: the `HOME`, `JOB_SITE`, `POTENTIAL_JOB_SITE` and
+/// `MEETING_POINT` tickets. The POI manager's release (PO) is not in this base, so nothing is
+/// released yet; the memories are left so it can release them later.
 pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
     let _ = (world, id);
 }
 
-/// `Villager.actuallyHurt`'s reputation part: a player's hurt angers the villager (entity
-/// event 13). The VILLAGER_HURT reputation event is GP's.
+/// `Villager.actuallyHurt`'s reputation part: the hurt adds `VILLAGER_HURT` gossip about the
+/// attacker, and a player's hurt angers the villager (entity event 13).
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     if !outcome.hurt {
         return;
     }
+    if let Some(by) = source.causing
+        && let Some(uuid) = entity_uuid(cx, by)
+        && let Some(state) = state_mut(cx.mob_mut())
+    {
+        state
+            .gossips
+            .on_reputation_event(crate::village::gossip::ReputationEvent::VillagerHurt, uuid);
+    }
     if matches!(source.causing, Some(EntityRef::Player(_))) && cx.is_alive() {
         cx.entity_event(13);
     }
+}
+
+/// The UUID of a stored mob or player entity (the reputation events' source).
+fn entity_uuid(cx: &MobCtx<'_>, entity: EntityRef) -> Option<u128> {
+    match entity {
+        EntityRef::Player(id) => cx.players.living(id).map(|living| living.uuid),
+        EntityRef::Stored(id) => cx
+            .world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.uuid),
+    }
+}
+
+/// The UUID of the player `id` through the port.
+fn player_uuid(cx: &MobCtx<'_>, id: i32) -> Option<u128> {
+    cx.players.living(id).map(|living| living.uuid)
 }
 
 /// `AbstractVillager.die`'s stop-trading and `Villager.die`'s POI release, on a death removal.

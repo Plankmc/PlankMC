@@ -106,7 +106,13 @@ impl Mob {
     }
 
     /// `getSoundSource`: hostile for every `Enemy`, neutral for every other mob.
-    pub const fn sound_source(&self) -> SoundSource {
+    pub fn sound_source(&self) -> SoundSource {
+        // M11d RB: the killer bunny is hostile (`Rabbit.getSoundSource`).
+        if let Species::Rabbit(data) = &self.species
+            && data.variant == crate::entity::mob::kinds::rabbit::RabbitVariant::Evil
+        {
+            return SoundSource::Hostile;
+        }
         // `Mob.getSoundSource`: every `Enemy` is hostile, the ones that are not `Monster`s
         // too (the hoglin, the cubes, the ghast, the phantom and the shulker).
         if self.species.is_monster()
@@ -192,6 +198,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
             height * kinds::turtle::BABY_SCALE,
             eye * kinds::turtle::BABY_SCALE,
         ),
+        // M11d RB: `Rabbit.BABY_DIMENSIONS`.
+        Species::Rabbit(_) => (0.24, 0.4, 0.39),
         // M11e VC: `Villager.BABY_DIMENSIONS`.
         Species::Villager(_) => (0.49, 0.98, 0.63),
         _ => (width * 0.5, height * 0.5, eye * 0.5),

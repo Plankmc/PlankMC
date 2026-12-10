@@ -12,14 +12,15 @@ use super::{
     EntityBreakDoor, EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem,
     EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
     EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
-    InteractEntity, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
+    InteractEntity, InventoryOpen, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
     PufferFishStateChange, Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock,
     Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
     BellResonate, BellRing, EndermanAttackPlayer, EndermanEscape, EntityChangeBlock,
-    EntityTeleport, RaidTrigger, SlimePathfind, SlimeSplit, VillagerAcquireTrade,
-    VillagerCareerChange, VillagerReplenishTrade,
+    EntityFertilizeEgg, EntityTeleport, RaidTrigger, SlimePathfind, SlimeSplit, TurtleGoHome,
+    TurtleLayEgg, TurtleStartDigging, VillagerAcquireTrade, VillagerCareerChange,
+    VillagerReplenishTrade,
 };
 use crate::entity::EntityRef;
 
@@ -145,6 +146,18 @@ pub enum Call {
     BellRing(Scope, BellRing),
     /// `bell.resonate`.
     BellResonate(Scope, BellResonate),
+    // M11d BT.
+    /// `inventory.open`.
+    InventoryOpen(Scope, InventoryOpen),
+    // M11d TT.
+    /// `entity.turtle_go_home`.
+    TurtleGoHome(Scope, TurtleGoHome),
+    /// `entity.turtle_start_digging`.
+    TurtleStartDigging(Scope, TurtleStartDigging),
+    /// `entity.turtle_lay_egg`.
+    TurtleLayEgg(Scope, TurtleLayEgg),
+    /// `entity.fertilize_egg`.
+    EntityFertilizeEgg(Scope, EntityFertilizeEgg),
 }
 
 impl Call {
@@ -207,6 +220,11 @@ impl Call {
             Self::RaidTrigger(..) => HookId::RaidTrigger,
             Self::BellRing(..) => HookId::BellRing,
             Self::BellResonate(..) => HookId::BellResonate,
+            Self::InventoryOpen(..) => HookId::InventoryOpen,
+            Self::TurtleGoHome(..) => HookId::TurtleGoHome,
+            Self::TurtleStartDigging(..) => HookId::TurtleStartDigging,
+            Self::TurtleLayEgg(..) => HookId::TurtleLayEgg,
+            Self::EntityFertilizeEgg(..) => HookId::EntityFertilizeEgg,
         }
     }
 }
@@ -651,6 +669,29 @@ impl GameHooks for RecordingHooks {
                 _ => None,
             },
         )
+    }
+
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        self.record(Call::InventoryOpen(scope, *event), |_| None)
+    }
+
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        self.record(Call::TurtleGoHome(scope, *event), |_| None)
+    }
+
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        self.record(Call::TurtleStartDigging(scope, *event), |_| None)
+    }
+
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        self.record(Call::TurtleLayEgg(scope, *event), |answer| match answer {
+            Answer::Int(count) => Some(count),
+            _ => None,
+        })
+    }
+
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        self.record(Call::EntityFertilizeEgg(scope, *event), |_| None)
     }
 }
 

@@ -552,20 +552,13 @@ fn m11d_fr_frog_long_jump_picks_a_candidate_and_launches() {
     );
 }
 
-/// The frog's `A` and `S` lines and the tadpole's `A` line hash to `mobdata_d.digest`.
-///
-/// Known difference: the tadpole's saved `Age` is the shared ageable counter
-/// (`BABY_START_AGE` based, negative at spawn) while vanilla saves the tadpole's own
-/// 0..24000 counter, and its `FromBucket` is always true in vanilla; its `S` lines cannot
-/// match until the tadpole's age moves out of the shared ageable state (the first half's
-/// representation; see the FR research note).
+/// The frog's and the tadpole's `A` and `S` lines hash to `mobdata_d.digest`.
 #[test]
 fn m11d_fr_mobdata_lines_match_the_oracle() {
     use crate::entity::mob::tests::{a_line, digest, spawn_line};
     const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
     let mut failures = Vec::new();
     let mut checked = 0;
-    let mut tadpole_spawns = 0;
     for entry in DIGEST.lines() {
         let Some((key, expected)) = entry.rsplit_once(' ') else {
             continue;
@@ -576,11 +569,6 @@ fn m11d_fr_mobdata_lines_match_the_oracle() {
         }
         let line = match parts.as_slice() {
             ["A", path] => a_line(path),
-            // The tadpole's spawn save is the known difference above.
-            ["S", "tadpole", ..] => {
-                tadpole_spawns += 1;
-                continue;
-            }
             ["S", path, difficulty, seed] => {
                 let level = match *difficulty {
                     "easy" => 1,
@@ -602,11 +590,7 @@ fn m11d_fr_mobdata_lines_match_the_oracle() {
             failures.push(format!("{key}\n  plank: {line}"));
         }
     }
-    assert_eq!(checked, 20, "the frog's A and S lines and the tadpole's A");
-    assert_eq!(
-        tadpole_spawns, 18,
-        "the tadpole's S lines (known difference)"
-    );
+    assert_eq!(checked, 38, "the A and S lines of both kinds");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -769,6 +753,38 @@ fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
     }
 }
 
+/// `Frog.travelInWater`: the input at the mob's speed, the move, ×0.9, with no water
+/// gravity and no sink (unlike the generic water travel).
+#[test]
+fn m11d_px_frog_travel_in_water_scales_the_motion_by_09() {
+    use crate::entity::physics::fluid::FluidHeights;
+    use crate::living::travel::{Drive, TravelInput, travel_stored};
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:frog", AT);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    let fluids = FluidHeights {
+        water: 6.0,
+        lava: 0.0,
+        in_water: true,
+        in_lava: false,
+    };
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let mut input = TravelInput::for_mob(entity, fluids, Drive::default());
+    input.frog_swim = true;
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::new(0.1, 0.02, 0.0);
+    travel_stored(&mut world, id, &input).unwrap();
+    let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+    assert!((motion.x - 0.09).abs() < 1.0e-12, "{motion:?}");
+    assert!((motion.y - 0.018).abs() < 1.0e-12, "{motion:?}");
+}
+
 /// The brain trace cases against the oracle's `T` lines: every tick of the matched prefix is
 /// identical, and the first divergence is not before the prefix.
 ///
@@ -776,18 +792,24 @@ fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
 /// activity, the failed first attempt and its cooldown, the idle fallback, and the second
 /// attempt at tick 55. From tick 57 the real jump's vector and rotation differ.
 ///
-/// `dt_water` frog 5 matches 1 tick: the frog has ground navigation in Plank, not vanilla's
-/// amphibious one, so its in-water movement diverges at once (a known difference).
+/// `dt_water` frog 5 matches 34 ticks: the smooth swimming control's buoyancy and pitch with
+/// the frog's own `travelInWater` (×0.9, no water gravity) reproduce the oracle exactly up to
+/// tick 33. Tick 34 differs by one ulp of the yaw (`439c2752` against `439c2751`), the
+/// accumulated `rotlerp` rounding - the same class as the turtle's parked two-ulp yaw.
 ///
-/// The `dt_water` tadpole 3 case cannot run yet: the first half's age representation starts
-/// at 0, so the tadpole converts into a frog on the first step (see the research note).
+/// `dt_water` tadpole 3 matches 2 ticks: tick 1 is the smooth control's buoyancy plus the
+/// fish travel (`0.005 × 0.9 − 0.005 = −0.0005`). At tick 2 Plank's tadpole already has a
+/// path to its stroll target (16,4,14) while the oracle starts navigating at tick 3 toward
+/// another one (3,6,17): the stroll's target differs, a brain difference outside the water
+/// movement.
 #[test]
 fn m11d_fr_brain_trace_prefix_matches_the_oracle() {
     const FX: &str = include_str!("../../../ai/testdata/d_brain.fx");
     let expected = crate::entity::ai::oracle_d::brain_trace_lines();
     for (fixture, mob, case, matched_prefix) in [
         ("dt_brain", "frog", 3usize, 57usize),
-        ("dt_water", "frog", 5, 1),
+        ("dt_water", "tadpole", 3, 2),
+        ("dt_water", "frog", 5, 34),
     ] {
         let actual = crate::entity::mob::trace::run_case_in(&[FX], fixture, case);
         assert_eq!(actual.len(), 121, "{fixture}:{mob}:{case}");
@@ -795,9 +817,19 @@ fn m11d_fr_brain_trace_prefix_matches_the_oracle() {
             expected.get(&format!("{fixture}:{mob}:{case}:{tick}")) != Some(*line)
         });
         let matched = first.map_or(121, |(tick, _)| tick);
+        let (plank, oracle) = match first {
+            Some((tick, line)) => (
+                line.clone(),
+                expected
+                    .get(&format!("{fixture}:{mob}:{case}:{tick}"))
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            None => (String::new(), String::new()),
+        };
         assert!(
             matched >= matched_prefix,
-            "{fixture}:{mob}:{case}: first divergence at tick {matched}, expected the {matched_prefix}-tick prefix"
+            "{fixture}:{mob}:{case}: first divergence at tick {matched}, expected the {matched_prefix}-tick prefix\n  plank:  {plank}\n  oracle: {oracle}"
         );
     }
 }

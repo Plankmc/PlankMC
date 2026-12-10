@@ -86,6 +86,7 @@ impl VillagerData {
     }
 
     /// `withType`.
+    #[must_use]
     pub const fn with_type(self, villager_type: u32) -> Self {
         Self {
             villager_type,
@@ -94,11 +95,13 @@ impl VillagerData {
     }
 
     /// `withProfession`.
+    #[must_use]
     pub const fn with_profession(self, profession: u32) -> Self {
         Self { profession, ..self }
     }
 
     /// `withLevel`.
+    #[must_use]
     pub fn with_level(self, level: i32) -> Self {
         Self {
             level: if level < Self::MIN_LEVEL {

@@ -234,6 +234,14 @@ pub enum EntityEvent {
         /// Paper's `silentDeath` (no death sound).
         silent: bool,
     },
+    /// M11d MH: a command block entity (a minecart) runs `command`. The dispatcher lives in
+    /// the application, so the domain queues the request and the drain parses and runs it.
+    CommandBlock {
+        /// The entity id.
+        id: i32,
+        /// The command, without its leading slash.
+        command: String,
+    },
 }
 
 /// The outbox; see the module documentation.

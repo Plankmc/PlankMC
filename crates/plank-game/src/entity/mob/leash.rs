@@ -20,7 +20,7 @@
 //! * `whenLeashedTo` sets a mob's home to the holder's block (radius 5);
 //! * over 12 blocks the lead breaks ([`UnleashReason::Distance`], the lead-break sound at the
 //!   holder, the MOVE goal flag off);
-//! * over `6 - holder width - mob width` the elastic spring pulls the mob (see [`spring`]);
+//! * over `6 - holder width - mob width` the elastic spring pulls the mob (see `spring`);
 //! * otherwise the mob follows the holder: MOVE enabled, navigation to within 2 blocks at
 //!   speed 1;
 //! * finally the mob's yaw turns by the angular momentum and the momentum is dampened by the

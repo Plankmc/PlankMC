@@ -8,7 +8,7 @@ use plank_types::Vec3;
 
 use super::*;
 use crate::entity::EntityKind;
-use crate::entity::mob::breeding;
+use crate::entity::data::index;
 use crate::entity::mob::spawn::{self, SpawnGroupData};
 use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
@@ -37,7 +37,10 @@ fn age(world: &MemoryWorld, id: i32) -> i32 {
     let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
         panic!("not a mob")
     };
-    mob.mob.ageable.unwrap().age
+    let crate::entity::mob::species::Species::Tadpole(data) = &mob.species else {
+        panic!("not a tadpole")
+    };
+    data.age
 }
 
 fn set_age(world: &mut MemoryWorld, id: i32, value: i32) {
@@ -45,7 +48,10 @@ fn set_age(world: &mut MemoryWorld, id: i32, value: i32) {
     let EntityKind::Mob(mob) = &mut entity.kind else {
         panic!("not a mob")
     };
-    mob.mob.ageable.as_mut().unwrap().age = value;
+    let crate::entity::mob::species::Species::Tadpole(data) = &mut mob.species else {
+        panic!("not a tadpole")
+    };
+    data.age = value;
 }
 
 fn interact(world: &mut MemoryWorld, id: i32, hand: Hand) -> InteractionResult {
@@ -64,49 +70,46 @@ fn world_with(hand: ItemId) -> (MemoryWorld, i32) {
     facts.hands[0] = hand;
     world.add_player(facts);
     let id = world.add_mob("minecraft:tadpole", AT);
-    set_age(&mut world, id, BABY_START_AGE);
     (world, id)
 }
 
 #[test]
-fn m11d_fr_tadpole_codec_round_trips_the_bucket_flag() {
+fn m11d_fr_tadpole_codec_round_trips_its_own_age() {
     let data = TadpoleData::default();
     let mut out = Compound::new();
     data.save(&mut out);
-    assert_eq!(out.get("FromBucket"), Some(&Tag::Byte(0)));
-    let mut back = TadpoleData::default();
-    back.load(&out);
-    assert_eq!(back, data);
-
-    let data = TadpoleData { from_bucket: true };
-    let mut out = Compound::new();
-    data.save(&mut out);
+    assert_eq!(out.get("Age"), Some(&Tag::Int(0)));
     assert_eq!(out.get("FromBucket"), Some(&Tag::Byte(1)));
     let mut back = TadpoleData::default();
     back.load(&out);
     assert_eq!(back, data);
+
+    let data = TadpoleData { age: 12_345 };
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(out.get("Age"), Some(&Tag::Int(12_345)));
+    let mut back = TadpoleData::default();
+    back.load(&out);
+    assert_eq!(back, data);
 }
 
 #[test]
-fn m11d_fr_tadpole_sync_writes_the_bucket_flag() {
+fn m11d_fr_tadpole_sync_leaves_from_bucket_at_its_default() {
     let type_id = tadpole_type();
     let slot = index(type_id, "FROM_BUCKET").unwrap();
     let mut data = SynchedData::default();
-    sync_data(type_id, &TadpoleData::default(), &mut data);
-    assert_eq!(data.get(slot), None);
-    let mut data = SynchedData::default();
-    sync_data(type_id, &TadpoleData { from_bucket: true }, &mut data);
-    assert_eq!(data.get(slot), Some(&DataValue::Boolean(true)));
+    sync_data(type_id, &TadpoleData { age: 100 }, &mut data);
+    assert_eq!(
+        data.get(slot),
+        None,
+        "setFromBucket is a no-op for a tadpole"
+    );
 }
 
 #[test]
-fn m11d_fr_tadpole_finalize_makes_it_a_baby_then_mob_part() {
+fn m11d_fr_tadpole_finalize_keeps_age_zero_then_mob_part() {
     let mut world = MemoryWorld::new();
     world.fill_biome(crate::environment::climate::biome_id("minecraft:plains").unwrap());
-    world.put(
-        plank_types::BlockPos::new(8, 63, 8),
-        plank_data::blocks::default_state("minecraft:water").unwrap(),
-    );
     world.seed_randoms(7, 1234, 9);
     let mut tadpole = spawn::create(&mut world, tadpole_type(), AT);
     let mut group = SpawnGroupData::default();
@@ -118,7 +121,11 @@ fn m11d_fr_tadpole_finalize_makes_it_a_baby_then_mob_part() {
     let EntityKind::Mob(mob) = &tadpole.kind else {
         panic!("not a mob")
     };
-    assert_eq!(mob.mob.ageable.unwrap().age, BABY_START_AGE);
+    let crate::entity::mob::species::Species::Tadpole(data) = &mob.species else {
+        panic!("not a tadpole")
+    };
+    assert_eq!(data.age, 0, "a fresh tadpole");
+    assert_eq!(mob.mob.ageable.unwrap().age, 0, "the shared age stays 0");
     assert_eq!(
         world.context().random.next_int_bounded(1000),
         expected.next_int_bounded(1000),
@@ -132,8 +139,8 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
     world.fill_biome(crate::environment::climate::biome_id("minecraft:desert").unwrap());
     world.seed_randoms(7, 1234, 9);
     let id = world.add_mob("minecraft:tadpole", AT);
-    // A young tadpole does not grow.
-    set_age(&mut world, id, -1);
+    // A young tadpole only gets one tick older.
+    set_age(&mut world, id, 100);
     {
         let mut players = NoPlayers;
         let mut cx = MobCtx {
@@ -143,10 +150,12 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
         };
         assert!(!grow(&mut cx));
     }
+    assert_eq!(age(&world, id), 101);
     assert!(world.context_ref().entities.get(id).is_some());
 
-    // At age 0 it converts to a frog, which takes the biome's variant (warm in a desert).
-    set_age(&mut world, id, 0);
+    // The last tick converts it to a frog, which takes the biome's variant (warm in a
+    // desert).
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
     {
         let mut players = NoPlayers;
         let mut cx = MobCtx {
@@ -170,41 +179,41 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
         panic!("not a frog")
     };
     assert_eq!(data.variant, "minecraft:warm");
+
+    // An age-locked tadpole never grows.
+    let id = world.add_mob("minecraft:tadpole", AT);
+    set_age(&mut world, id, 100);
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob")
+    };
+    mob.mob.ageable.as_mut().unwrap().age_locked = true;
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(!grow(&mut cx));
+    }
+    assert_eq!(age(&world, id), 100);
 }
 
 #[test]
-fn m11d_fr_tadpole_eats_a_slime_ball_to_grow_faster() {
+fn m11d_fr_tadpole_eats_frog_food_to_grow_faster() {
     let (mut world, id) = world_with(item("minecraft:slime_ball"));
     let result = interact(&mut world, id, Hand::Main);
     assert_eq!(result, InteractionResult::Success(SwingSource::Server));
-    // A tenth of the remaining seconds: 1200 s / 10 = 120 s = 2400 ticks.
-    assert_eq!(age(&world, id), BABY_START_AGE + 2400);
-    assert_eq!(
-        world
-            .context_ref()
-            .entities
-            .get(id)
-            .map(|entity| match &entity.kind {
-                EntityKind::Mob(mob) => mob.mob.ageable.unwrap().forced_age,
-                _ => 0,
-            }),
-        Some(2400)
-    );
-    assert_eq!(
-        breeding::age(match &world.context_ref().entities.get(id).unwrap().kind {
-            EntityKind::Mob(mob) => mob.as_ref(),
-            _ => panic!("not a mob"),
-        }),
-        BABY_START_AGE + 2400
-    );
+    // A tenth of the remaining seconds: 24000 ticks = 1200 s, a tenth is 120 s = 2400 ticks.
+    assert_eq!(age(&world, id), 2400);
 
-    // Another item passes to the breeding core.
+    // Another item passes to the bucket or breeding core.
     let (mut world, id) = world_with(item("minecraft:carrot"));
     assert_eq!(
         interact(&mut world, id, Hand::Main),
         InteractionResult::Pass
     );
-    assert_eq!(age(&world, id), BABY_START_AGE);
+    assert_eq!(age(&world, id), 0);
 }
 
 #[test]
@@ -237,4 +246,18 @@ fn m11d_fr_tadpole_sounds() {
     assert_eq!(set.hurt, sound_id("minecraft:entity.tadpole.hurt"));
     assert_eq!(set.death, sound_id("minecraft:entity.tadpole.death"));
     assert_eq!(set.step, None);
+}
+
+/// The tadpole extends `AbstractFish`, so its `travelInWater` is the fish's; its move
+/// control is the smooth swimming one, not `FishMoveControl`.
+#[test]
+fn m11d_fr_tadpole_travels_like_a_fish() {
+    use crate::entity::mob::kinds::fish::{is_fish, travels_like_fish};
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:tadpole", AT);
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+        panic!("not a mob")
+    };
+    assert!(travels_like_fish(&mob.species));
+    assert!(!is_fish(&mob.species));
 }

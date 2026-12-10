@@ -1,0 +1,40 @@
+# M11e OR tranche 3 (custom spawners); official vanilla 26.3 server jar; SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c.
+# Runner image eclipse-temurin:25; two independent runs.
+# Hash is the first 8 bytes (16 lowercase hex digits) of SHA-256 over the exact UTF-8 canonical line.
+# Canonical line = raw line with entity Rotation values masked (own unseeded constructor random), UUID list values masked, and attributes/modifiers lists sorted (map hash order). Seeded random fingerprints are kept.
+# WanderingTraderSpawner: gamerule off, no player, one seeded tick, and a seed search that records the first successful spawn and replays it (trader + two leashed llamas, saved spawn delay/chance, spawner and level random fingerprints). The spawner's own random is seeded explicitly; players are unconnected ServerPlayers in level.players() only.
+# CatSpawner: village path with occupied home POIs and a meeting point, the five-cat cap, no homes, and the swamp-hut path with a real generated swamp hut StructureStart registered in the chunk map (the gate check is printed). Seeds are searched for the first spawn and replayed.
+# VillageSiege: midnight roll, setup and zombie spawns at the roll marker (18000) with a 5x5 grid of occupied meeting POIs, and a day control. Zombie lines keep position, yaw, baby flag and health only: the zombie's own random is unseeded, so its equipment NBT is not reproducible.
+C cat_hut pos=20,0,24#1 1983308c537923ac
+C cat_village pos=20,-124,-23#1 8dc770e75def05fb
+H e3_spawner 0#1 9ae69c7f05c09863
+H e3_spawner 1#1 f9980908c4ae426b
+H e3_spawner 2#1 ba936f92f4a9559f
+H e3_spawner 3#1 b84dcbac1a788db8
+H e3_spawner 4#1 b40ebdbac29ac42d
+H e3_spawner 5#1 5979f46c84240f6d
+H e3_spawner 6#1 8b2dbd66a35dd887
+H e3_spawner 7#1 8d23c9e19f6a0e4f
+H e3_spawner 8#1 fc34bb0222b09f3e
+H e3_spawner 9#1 975028beadc726eb
+K cat_hut gateAtPiece0=true#1 44ebe996527609f5
+K cat_hut seed=0#1 bf00a1aa01219122
+K cat_hut valid=true#1 38dda5bcb6fe9fd3
+K cat_village replay#1 1119399786812eb6
+K cat_village seed=0#1 7f4de7919735fcdb
+K cat_village_full seed=0#1 de1f463a728997ef
+K cat_village_nohomes seed=0#1 aada798d21ace269
+M trader_search trader_llama#1 d8397a79d14dafab
+M trader_search trader_llama#2 ab0bab7313aa45b9
+M trader_search wandering_trader#1 ae8192fdc3420071
+S siege seed=0#1 4f66cce3bb041d34
+S siege_day seed=0#1 f3ae2b642277c32f
+W trader_no_player seed=0#1 5e83d8138e65a5ae
+W trader_off seed=0#1 dcaa4cfb7251c142
+W trader_once seed=0#1 4ce61b42587f1853
+W trader_search base=0#1 41b43d264f5d8d7e
+W trader_search replay#1 a260e03ac0c7b36e
+Z siege pos=17,-124,-28#1 9d2b1f17c7936160
+Z siege pos=20,-124,-19#1 ffb9081807f36d8f
+Z siege pos=24,-124,-13#1 05a03d16be7a3d04
+Z siege pos=28,-124,-21#1 98fb18ecc4b0ed64

@@ -1,6 +1,6 @@
 //! The horse inventory menu (`HorseInventoryMenu`, M11d HA): the saddle and body-armour
 //! slots over the menu's own local slots, the chest slots of a chested horse or llama over
-//! the lent [`MobInventory`], and the player's inventory.
+//! the lent `MobInventory`, and the player's inventory.
 //!
 //! | Menu slot | Content |
 //! |---|---|

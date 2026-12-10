@@ -418,27 +418,29 @@ fn m11e_vc_restock_counters() {
 
 #[test]
 fn m11e_vc_gossip_clocks() {
-    let mut state = VillagerState::default();
-    assert!(
-        !state.maybe_decay_gossip(100),
-        "the first call records the time"
-    );
-    assert_eq!(state.last_gossip_decay, 100);
-    assert!(!state.maybe_decay_gossip(100 + VillagerState::GOSSIP_DECAY_INTERVAL - 1));
-    assert!(state.maybe_decay_gossip(100 + VillagerState::GOSSIP_DECAY_INTERVAL));
-    assert_eq!(
-        state.last_gossip_decay,
-        100 + VillagerState::GOSSIP_DECAY_INTERVAL
-    );
-    assert!(!state.maybe_decay_gossip(100 + VillagerState::GOSSIP_DECAY_INTERVAL + 1));
+    use crate::village::gossip::GossipType;
 
-    state.last_gossip_time = 1200;
-    assert!(!state.can_gossip(1200, 0), "the villager just gossiped");
-    assert!(!state.can_gossip(2399, 0), "the cooldown is 1200 ticks");
-    assert!(state.can_gossip(2400, 0));
-    assert!(!state.can_gossip(2400, 1201), "the partner just did");
-    assert!(!state.can_gossip(2400, 2400));
-    assert!(state.can_gossip(3600, 2400));
+    let mut state = VillagerState::default();
+    state.gossips.add(7, GossipType::Trading, 10);
+    // The first call only records the time; the decay is 24000 ticks later.
+    state.maybe_decay_gossip(100);
+    assert_eq!(state.last_gossip_decay, 100);
+    state.maybe_decay_gossip(100 + 24_000 - 1);
+    assert_eq!(state.gossips.reputation_of(7).get(GossipType::Trading), 10);
+    state.maybe_decay_gossip(100 + 24_000);
+    assert_eq!(
+        state.gossips.reputation_of(7).get(GossipType::Trading),
+        8,
+        "the trading decay is 2"
+    );
+    assert_eq!(state.last_gossip_decay, 100 + 24_000);
+
+    // Reputation is each value times its type's weight.
+    let mut state = VillagerState::default();
+    state.gossips.add(9, GossipType::MajorPositive, 4);
+    state.gossips.add(9, GossipType::MinorNegative, 3);
+    assert_eq!(state.player_reputation(9), 4 * 5 - 3);
+    assert_eq!(state.player_reputation(10), 0);
 }
 
 #[test]
@@ -808,6 +810,165 @@ fn m11e_vc_never_despawns() {
 }
 
 // =============================================================================================
+// Oracle-backed checks (the M11e OR digests)
+// =============================================================================================
+
+/// The committed M11e mob data digest (the villager `A`/`N`/`S`/`V` lines).
+const MOBDATA_DIGEST: &str = include_str!("../../../ai/testdata/m11e_mobdata.digest");
+/// The committed M11e gossip digest (the villager `V` exchange and `W` decay lines).
+const GOSSIP_DIGEST: &str = include_str!("../../../ai/testdata/m11e_gossip.digest");
+/// The committed M11e breeding/curing digest (the villager `B`, `K` and `F` lines).
+const BREED_CURE_DIGEST: &str = include_str!("../../../ai/testdata/m11e_breed_cure.digest");
+
+/// The keys of a committed digest: comments and blank lines dropped, the last field (the
+/// hash) cut off.
+fn digest_keys(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#') && !line.trim().is_empty())
+        .filter_map(|line| line.rsplit_once(' ').map(|(key, _hash)| key))
+        .collect()
+}
+
+#[test]
+fn m11e_vc_oracle_mobdata_covers_every_villager_case() {
+    let keys = digest_keys(MOBDATA_DIGEST);
+    for key in [
+        "A villager",
+        "N villager",
+        "S villager easy 0",
+        "S villager hard 5",
+    ] {
+        assert!(keys.contains(&key), "{key}");
+    }
+    // Every profession x level x difficulty x seed of the villager data capture.
+    let registry = plank_data::registry::static_registry(PROFESSIONS).unwrap();
+    let mut checked = 0;
+    for name in registry.entries.iter().map(|entry| {
+        let entry: &str = entry;
+        entry.strip_prefix("minecraft:").unwrap_or(entry)
+    }) {
+        for level in 1..=5 {
+            for difficulty in ["easy", "normal", "hard"] {
+                for seed in 0..4 {
+                    let key = format!("V {name} {level} {difficulty} {seed}");
+                    assert!(keys.contains(&key.as_str()), "{key}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 900);
+    // The villager's own S cases: three difficulties, six seeds.
+    let s_lines = keys
+        .iter()
+        .filter(|key| key.starts_with("S villager "))
+        .count();
+    assert_eq!(s_lines, 18);
+}
+
+#[test]
+fn m11e_vc_oracle_gossip_clock_boundaries() {
+    // The W lines of the M11e gossip capture: maybeDecayGossip's clock at the 24000
+    // boundary. Each row is (game time, clock before, clock after).
+    for (game_time, before, after) in [
+        (0i64, 0i64, 0i64),
+        (23_999, 0, 23_999),
+        (24_000, 23_999, 23_999),
+        (47_999, 23_999, 47_999),
+        (48_000, 47_999, 47_999),
+    ] {
+        let mut state = VillagerState {
+            last_gossip_decay: before,
+            ..VillagerState::default()
+        };
+        state.maybe_decay_gossip(game_time);
+        assert_eq!(state.last_gossip_decay, after, "gameTime={game_time}");
+    }
+    // The six exchange timestamps of the capture exist in the digest.
+    let keys = digest_keys(GOSSIP_DIGEST);
+    for timestamp in [0, 1199, 1200, 2400, 3599, 3600] {
+        let prefix = format!("V timestamp={timestamp} ");
+        assert!(keys.iter().any(|key| key.starts_with(&prefix)), "{prefix}");
+    }
+}
+
+#[test]
+fn m11e_vc_oracle_breed_and_food_boundaries() {
+    // The K lines: with an empty inventory canBreed needs 12 food points.
+    for food in 0..=14 {
+        let state = VillagerState {
+            food_level: food,
+            ..VillagerState::default()
+        };
+        assert_eq!(state.can_breed(false, 0), food >= 12, "food={food}");
+        assert!(state.wants_more_food(), "food={food}");
+    }
+    // bread 3 x 4 points (and carrot 5 x 1) are enough.
+    let mut state = VillagerState::default();
+    state.inventory.add_item(stack("minecraft:bread", 3));
+    assert!(state.can_breed(false, 0));
+    state.inventory.add_item(stack("minecraft:carrot", 5));
+    assert!(state.can_breed(false, 0));
+    state.food_level = 11;
+    assert!(state.can_breed(false, 0));
+    assert!(!state.can_breed(false, -1), "a baby cannot breed");
+    assert!(!state.can_breed(true, 0), "a sleeping villager cannot");
+    // The digest holds the 16 offspring cases, all the source's type (its roll range).
+    let keys = digest_keys(BREED_CURE_DIGEST);
+    for seed in 0..16 {
+        let key = format!("B seed={seed} child=type=desert#1");
+        assert!(keys.contains(&key.as_str()), "{key}");
+    }
+}
+
+#[test]
+fn m11e_vc_oracle_finalize_fingerprints() {
+    use crate::entity::mob::spawn::{self, SpawnGroupData};
+    use crate::hooks::SpawnReason;
+    use crate::loot::random::RandomSource;
+
+    // The S villager / V lines of the M11e mob data capture: the level random's next long
+    // after finalize, then the entity random's. They depend only on the seed (the profession
+    // and level set before a V finalize draw nothing).
+    let cases: [(i64, u64, u64); 4] = [
+        (0, 0x4f1d_f039_8ce9_70b7, 0xb5ce_adaf_3f35_da2f),
+        (1, 0x0946_b8f0_552c_f1e5, 0xb5c8_cec1_8415_25cf),
+        (2, 0xdacc_5ecc_fc62_6e5c, 0xb5da_6b88_b577_42ef),
+        (3, 0x94f5_2783_c4a5_ef8a, 0xb5d4_8c9b_fa56_8e8f),
+    ];
+    for (seed, expected_level, expected_entity) in cases {
+        for profession_name in ["minecraft:none", "minecraft:farmer"] {
+            let mut world = MemoryWorld::new();
+            let type_id = type_of("villager");
+            let mut entity = spawn::create(&mut world, type_id, Vec3::new(0.5, 64.0, 0.5));
+            if let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(state) = super::state_mut(mob)
+            {
+                state.data.profession = profession(profession_name);
+                state.data.level = 3;
+            }
+            world.seed_randoms(seed + 1000, seed, 0);
+            spawn::finalize_spawn(
+                &mut world,
+                &mut entity,
+                SpawnReason::Natural,
+                &mut SpawnGroupData::default(),
+            );
+            assert_eq!(
+                world.context().random.next_long().cast_unsigned(),
+                expected_level,
+                "seed {seed} level"
+            );
+            assert_eq!(
+                world.context().entity_random.next_long().cast_unsigned(),
+                expected_entity,
+                "seed {seed} entity"
+            );
+        }
+    }
+}
+
+// =============================================================================================
 // The full record and its tick
 // =============================================================================================
 
@@ -843,7 +1004,8 @@ fn villager_entity_nbt() -> Compound {
 fn m11e_vc_entity_nbt_round_trips() {
     let stored = villager_entity_nbt();
     let mut e = JavaRandom::new(0);
-    let crate::entity::nbt::Decoded::Record(record) = crate::entity::nbt::decode_with(&stored, &mut e)
+    let crate::entity::nbt::Decoded::Record(record) =
+        crate::entity::nbt::decode_with(&stored, &mut e)
     else {
         panic!("the villager decodes into a record")
     };
@@ -862,7 +1024,10 @@ fn m11e_vc_entity_nbt_round_trips() {
     for key in super::KEYS {
         assert_eq!(encoded.get(key), stored.get(key), "{key}");
     }
-    assert_eq!(encoded.get("PluginCustomKey"), stored.get("PluginCustomKey"));
+    assert_eq!(
+        encoded.get("PluginCustomKey"),
+        stored.get("PluginCustomKey")
+    );
 }
 
 #[test]
