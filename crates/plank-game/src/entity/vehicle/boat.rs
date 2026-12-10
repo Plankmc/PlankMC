@@ -35,11 +35,12 @@ use plank_types::{BlockPos, Vec3};
 
 use super::record::{BoatData, BoatStatus, VehicleData, VehicleKind};
 use super::tick::VehicleCtx;
+use crate::blocks::families::state;
 use crate::entity::physics::movement::{self, MoveFacts, MoverType, move_with};
 use crate::entity::physics::{collide, inside, shapes, support};
 use crate::entity::players::PlayerPort;
 use crate::entity::{riding, types};
-use crate::fluids::state::fluid_at;
+use crate::fluids::state::{fluid_at, fluid_state};
 use crate::world::BlockWorld;
 
 /// `TIME_TO_EJECT`: ticks under water before the passengers are ejected.
@@ -230,7 +231,9 @@ fn check_in_water(world: &dyn BlockWorld, data: &mut BoatData, aabb: &Aabb) -> b
                 let pos = BlockPos::new(x, y, z);
                 let fluid = fluid_at(world, pos);
                 if fluid.is_water() {
-                    let height = f64::from(y) + f64::from(fluid.height(world, pos));
+                    // Java sums the block Y and the fluid height as floats, then widens.
+                    #[allow(clippy::cast_precision_loss, reason = "a block coordinate")]
+                    let height = f64::from(y as f32 + fluid.height(world, pos));
                     data.water_level = height.max(data.water_level);
                     in_water |= aabb[1] < height;
                 }
@@ -348,11 +351,16 @@ fn get_status(world: &dyn BlockWorld, data: &mut BoatData, aabb: &Aabb) -> BoatS
 
 /// `floatBoat()`: gravity, the medium's friction and the buoyancy. A boat that just entered
 /// the water is snapped to the surface when nothing blocks it.
+#[allow(clippy::too_many_lines, reason = "vanilla's floatBoat, step by step")]
+#[allow(
+    clippy::erasing_op,
+    reason = "vanilla zeroes the motion by multiplying by 0.0, which keeps its sign"
+)]
 pub fn float_boat(world: &mut dyn BlockWorld, id: i32, player_controls: bool) {
     let Some(mut data) = boat(world, id).cloned() else {
         return;
     };
-    let Some((mut pos, mut motion, height, no_gravity, aabb)) =
+    let Some((pos, mut motion, height, no_gravity, aabb)) =
         world.context_ref().entities.get(id).map(|e| {
             (
                 e.base.pos,
@@ -368,9 +376,9 @@ pub fn float_boat(world: &mut dyn BlockWorld, id: i32, player_controls: bool) {
     let gravity = if no_gravity { 0.0 } else { GRAVITY };
     let mut vspeed = -gravity;
     let mut buoyancy = 0.0_f64;
-    if data.old_status == BoatStatus::InAir
-        && data.status != BoatStatus::InAir
-        && data.status != BoatStatus::OnLand
+    if data.old_status == Some(BoatStatus::InAir)
+        && data.status != Some(BoatStatus::InAir)
+        && data.status != Some(BoatStatus::OnLand)
     {
         data.water_level = pos.y + f64::from(height);
         let target_y =
@@ -387,34 +395,62 @@ pub fn float_boat(world: &mut dyn BlockWorld, id: i32, player_controls: bool) {
             )
         };
         if collide::no_collision(world, &moved, &context) {
-            pos.y = target_y;
-            motion.y = 0.0;
+            // Paper moves the boat instead of teleporting it (`this.move(MoverType.SELF,
+            // new Vec3(0.0, targetY - this.getY(), 0.0))`).
+            let mut state = world
+                .context()
+                .entities
+                .get_mut(id)
+                .map_or_else(movement::MoveState::default, |e| {
+                    std::mem::take(&mut e.base.physics)
+                });
+            let facts = move_facts(no_gravity);
+            move_with(
+                world,
+                id,
+                &mut state,
+                &facts,
+                MoverType::SelfMove,
+                Vec3::new(0.0, target_y - pos.y, 0.0),
+            );
+            if let Some(entity) = world.context().entities.get_mut(id) {
+                entity.base.physics = state;
+            }
+            // `setDeltaMovement(multiply(1.0, 0.0, 1.0))`: the post-move x/z, y zeroed
+            // (keeping its sign).
+            motion = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or(motion, |e| e.base.motion);
+            motion.y *= 0.0;
             data.last_yd = 0.0;
-            set_pos(world, id, pos);
         }
-        data.status = BoatStatus::InWater;
+        data.status = Some(BoatStatus::InWater);
     } else {
         let inv_friction: f32;
         match data.status {
-            BoatStatus::InWater => {
+            Some(BoatStatus::InWater) => {
                 buoyancy = (data.water_level - pos.y) / f64::from(height);
                 inv_friction = 0.9;
             }
-            BoatStatus::UnderFlowingWater => {
+            Some(BoatStatus::UnderFlowingWater) => {
                 vspeed = -7.0e-4;
                 inv_friction = 0.9;
             }
-            BoatStatus::UnderWater => {
-                buoyancy = 0.01;
+            Some(BoatStatus::UnderWater) => {
+                buoyancy = f64::from(0.01_f32);
                 inv_friction = 0.45;
             }
-            BoatStatus::InAir => inv_friction = 0.9,
-            BoatStatus::OnLand => {
+            Some(BoatStatus::InAir) => inv_friction = 0.9,
+            Some(BoatStatus::OnLand) => {
                 inv_friction = data.land_friction;
                 if player_controls {
                     data.land_friction /= 2.0;
                 }
             }
+            // A null status matches no branch: the initial 0.05 stays (vanilla).
+            None => inv_friction = 0.05,
         }
         motion.x *= f64::from(inv_friction);
         motion.y += vspeed;
@@ -491,12 +527,19 @@ pub fn control_boat(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `Entity.setPos`: the position and the index entry following it.
-fn set_pos(world: &mut dyn BlockWorld, id: i32, pos: Vec3) {
-    if let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) {
-        base.pos = pos;
+/// The `MoveFacts` of a boat: gravity 0.04 (0 with `NoGravity`), air drag 1.0, no step.
+fn move_facts(no_gravity: bool) -> MoveFacts {
+    MoveFacts {
+        gravity: if no_gravity { 0.0 } else { GRAVITY },
+        air_drag: AIR_DRAG,
+        below_offset: support::BELOW_OFFSET,
+        living: false,
+        max_up_step: 0.0,
+        suppresses_bounce: false,
+        no_physics: false,
+        falling_block: false,
+        bounciness: 0.0,
     }
-    world.context().entities.moved(id);
 }
 
 // =============================================================================================
@@ -505,6 +548,17 @@ fn set_pos(world: &mut dyn BlockWorld, id: i32, pos: Vec3) {
 
 /// The family tick of a boat, run by [`super::tick::tick`] after the hurt and damage decay.
 pub fn tick(cx: &mut VehicleCtx<'_>) {
+    status_step(cx);
+    read_rider_input(cx);
+    fluid_and_float(cx);
+    control_boat(cx.world, cx.id);
+    move_step(cx);
+    bubble_step(cx);
+}
+
+/// The top of `AbstractBoat.tick`: the status and old status, the out-of-control counter
+/// and the ejection at 60 ticks under water.
+pub(crate) fn status_step(cx: &mut VehicleCtx<'_>) {
     let id = cx.id;
     let Some(mut data) = boat(cx.world, id).cloned() else {
         return;
@@ -519,10 +573,10 @@ pub fn tick(cx: &mut VehicleCtx<'_>) {
         return;
     };
     data.old_status = data.status;
-    data.status = get_status(cx.world, &mut data, &aabb);
+    data.status = Some(get_status(cx.world, &mut data, &aabb));
     if matches!(
         data.status,
-        BoatStatus::UnderWater | BoatStatus::UnderFlowingWater
+        Some(BoatStatus::UnderWater | BoatStatus::UnderFlowingWater)
     ) {
         data.out_of_control_ticks += 1.0;
     } else {
@@ -534,17 +588,34 @@ pub fn tick(cx: &mut VehicleCtx<'_>) {
     if boat(cx.world, id).is_some_and(|d| d.out_of_control_ticks >= TIME_TO_EJECT) {
         eject_passengers(cx.world, cx.players, id);
     }
-    // The rider's keys, and the paddles cleared without a player controller.
+}
+
+/// The rider's keys into the boat's input fields.
+fn read_rider_input(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
     let input = riding::rider_input_of(cx.world, &*cx.players, id);
-    let player_controls = riding::controlling_player(cx.world, &*cx.players, id).is_some();
     if let Some(data) = boat_mut(cx.world, id) {
         data.input_left = input.left;
         data.input_right = input.right;
         data.input_up = input.forward;
         data.input_down = input.backward;
-        if !player_controls {
+    }
+}
+
+/// `AbstractBoat.tick`'s fluid interaction and float: the paddles cleared without a player
+/// first passenger, the water push, then [`float_boat`].
+pub(crate) fn fluid_and_float(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
+    let player_controls = riding::controlling_player(cx.world, &*cx.players, id).is_some();
+    if !player_controls {
+        let changed = boat_mut(cx.world, id).is_some_and(|data| {
+            let changed = data.paddle_left || data.paddle_right;
             data.paddle_left = false;
             data.paddle_right = false;
+            changed
+        });
+        if changed && let Some(entity) = cx.world.context().entities.get_mut(id) {
+            entity.base.needs_sync = true;
         }
     }
     // `Entity.baseTick`'s fluid interaction: the water push, "in water" and the fall reset.
@@ -553,8 +624,84 @@ pub fn tick(cx: &mut VehicleCtx<'_>) {
         crate::entity::EntityRef::Stored(id),
     );
     float_boat(cx.world, id, player_controls);
-    control_boat(cx.world, id);
-    move_boat(cx.world, id);
+}
+
+/// `AbstractBoat.tick`'s `move(MoverType.SELF, motion)` and the block contact pass.
+pub(crate) fn move_step(cx: &mut VehicleCtx<'_>) {
+    move_boat(cx.world, cx.id);
+}
+
+/// `tickBubbleColumn()`: the bubble time of a column the boat sits on top of (nothing above
+/// it), and its end: eject downwards or boost upwards.
+pub(crate) fn bubble_step(cx: &mut VehicleCtx<'_>) {
+    let id = cx.id;
+    let Some(mut data) = boat(cx.world, id).cloned() else {
+        return;
+    };
+    let Some(aabb) = cx
+        .world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(crate::entity::Entity::bounding_box)
+    else {
+        return;
+    };
+    // `BubbleColumnBlock.entityInside` with nothing above: `onAboveBubbleColumn`.
+    for pos in inside::between_closed(&aabb) {
+        let state = cx.world.state(pos);
+        if state::name(state) != "minecraft:bubble_column" {
+            continue;
+        }
+        let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+        let above_state = cx.world.state(above);
+        if !shapes::default_collision_shape(above_state).is_empty()
+            || !fluid_state(above_state).is_empty()
+        {
+            continue;
+        }
+        data.is_above_bubble_column = true;
+        data.bubble_column_direction_is_down = state::get_bool(state, "drag");
+        if data.bubble_time == 0 {
+            data.bubble_time = BUBBLE_TIME;
+        }
+    }
+    if !data.is_above_bubble_column {
+        data.bubble_time = 0;
+    }
+    let mut finish = None;
+    if data.bubble_time > 0 {
+        data.bubble_time -= 1;
+        let diff = BUBBLE_TIME - data.bubble_time - 1;
+        if diff > 0 && data.bubble_time == 0 {
+            data.bubble_time = 0;
+            finish = Some(data.bubble_column_direction_is_down);
+        }
+        data.is_above_bubble_column = false;
+    }
+    if let Some(stored) = boat_mut(cx.world, id) {
+        *stored = data;
+    }
+    let Some(down) = finish else {
+        return;
+    };
+    if down {
+        eject_passengers(cx.world, cx.players, id);
+    }
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::EntityEvent {
+            id,
+            event: if down { 71 } else { 72 },
+        });
+    if !down && let Some(base) = cx.world.context().entities.get_mut(id).map(|e| &mut e.base) {
+        base.motion.y = 0.6;
+    }
+    if down && let Some(base) = cx.world.context().entities.get_mut(id).map(|e| &mut e.base) {
+        base.motion.y += -0.7;
+    }
 }
 
 /// `ejectPassengers()`: every rider stops riding.
@@ -598,17 +745,7 @@ fn move_boat(world: &mut dyn BlockWorld, id: i32) {
     if let Some(entity) = world.context().entities.get_mut(id) {
         entity.base.fall_distance = 0.0;
     }
-    let facts = MoveFacts {
-        gravity: if no_gravity { 0.0 } else { GRAVITY },
-        air_drag: AIR_DRAG,
-        below_offset: support::BELOW_OFFSET,
-        living: false,
-        max_up_step: 0.0,
-        suppresses_bounce: false,
-        no_physics: false,
-        falling_block: false,
-        bounciness: 0.0,
-    };
+    let facts = move_facts(no_gravity);
     let outcome = move_with(world, id, &mut state, &facts, MoverType::SelfMove, motion);
     state.in_water = in_water;
     let Some((pos, on_ground, riding)) = world.context_ref().entities.get(id).map(|e| {
@@ -646,8 +783,25 @@ fn move_boat(world: &mut dyn BlockWorld, id: i32) {
             data.last_yd = motion.y;
         }
     }
-    inside::apply_recorded_effects(world, id);
+    // Paper runs `applyEffectsFromBlocks` twice per tick, over the same movements.
+    let movements = world
+        .context()
+        .entities
+        .get_mut(id)
+        .map_or_else(Vec::new, |entity| {
+            let (old, pos) = (entity.base.old_pos, entity.base.pos);
+            entity.base.physics.take_movements(old, pos)
+        });
+    for _ in 0..2 {
+        inside::apply_effects_from_movements(
+            world,
+            crate::entity::EntityRef::Stored(id),
+            &movements,
+        );
+    }
 }
 
+#[cfg(test)]
+mod replay;
 #[cfg(test)]
 mod tests;

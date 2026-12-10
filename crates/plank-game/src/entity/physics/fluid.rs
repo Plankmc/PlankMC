@@ -1,4 +1,4 @@
-//! Entities in fluids (M10 design D11, EN §1.6): `Entity.updateInWaterStateAndDoFluidPushing`
+//! Entities in fluids (M10 design D11, EN Â§1.6): `Entity.updateInWaterStateAndDoFluidPushing`
 //! and `updateFluidOnEyes`.
 //!
 //! Water first, then lava, each a scan of the blocks in the box (deflated by 0.001) holding
@@ -13,10 +13,10 @@
 //!
 //! Touching water resets the fall distance and, on entering (not on the first tick), plays the
 //! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
-//! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
-//! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
-//! `4 × (1 + width × 20)` doubles on the entity random (rounded up as the loop runs), and
-//! game event `splash` (not modelled, M11).
+//! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, âˆš(0.2 vxÂ² + vyÂ² + 0.2 vzÂ²) Ã— 0.2)`
+//! and the pitch `1 Â± 0.4` from the entity random, then the particle draws:
+//! `1 + width * 20` rounds of 3 doubles (the bubble loop) then 2 (the splash loop) on
+//! the entity random (rounded up as each loop runs), and
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
@@ -52,7 +52,7 @@ pub struct FluidHeights {
 
 /// `Entity.updateInWaterStateAndDoFluidPushing` (and the lava part) for `entity`: pushes it
 /// and returns the heights. A stored entity is changed in the store (motion, fall distance,
-/// "in water"; its first tick, `tick_count` ≤ 1, plays no splash); for a player only the
+/// "in water"; its first tick, `tick_count` â‰¤ 1, plays no splash); for a player only the
 /// heights are read (PL runs [`update_body`] on its own body).
 pub fn update_fluid_state(world: &mut dyn BlockWorld, entity: EntityRef) -> FluidHeights {
     match entity {
@@ -250,12 +250,20 @@ fn splash(world: &mut dyn BlockWorld, body: &ContactBody) {
     play_entity_sound(world, body, sound, volume, pitch);
     let rounds = particle_rounds(body.width);
     let random = &mut world.context().entity_random;
-    for _ in 0..rounds * 4 {
+    // The bubble loop: xo, zo and the motion's y drop.
+    for _ in 0..rounds {
+        random.next_double();
+        random.next_double();
+        random.next_double();
+    }
+    // The splash loop: xo and zo.
+    for _ in 0..rounds {
+        random.next_double();
         random.next_double();
     }
 }
 
-/// How many times each particle loop of the splash runs: `i < 1 + width × 20` (floats).
+/// How many times each particle loop of the splash runs: `i < 1 + width Ã— 20` (floats).
 #[allow(clippy::cast_precision_loss, reason = "small loop counts")]
 pub fn particle_rounds(width: f32) -> u32 {
     let limit = 1.0 + width * 20.0;
@@ -266,7 +274,7 @@ pub fn particle_rounds(width: f32) -> u32 {
     i
 }
 
-/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (`eyeY − 1/9` in a water
+/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (`eyeY âˆ’ 1/9` in a water
 /// block, below the water's surface).
 pub fn eyes_in_water(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     let eyes = match entity {
@@ -354,7 +362,7 @@ mod tests {
         world.context_ref().entities.get(id).unwrap().base.motion
     }
 
-    /// Stone under a 3 × 3 area at y = 0; a source at (0, 1, 0) with flowing water (amount 7)
+    /// Stone under a 3 Ã— 3 area at y = 0; a source at (0, 1, 0) with flowing water (amount 7)
     /// east of it.
     fn stream() -> MemoryWorld {
         let mut world = MemoryWorld::new();
@@ -370,8 +378,8 @@ mod tests {
 
     #[test]
     fn water_push_normalised_minimum() {
-        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 − 0.001 ≥ 0.4): the
-        // normalised flow × 0.014 is shorter than 0.0045? No: 0.014 is kept as is.
+        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 âˆ’ 0.001 â‰¥ 0.4): the
+        // normalised flow Ã— 0.014 is shorter than 0.0045? No: 0.014 is kept as is.
         let mut world = stream();
         let id = spawn(&mut world, Vec3::new(1.5, 1.0, 0.5), Vec3::ZERO);
         let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
@@ -386,7 +394,7 @@ mod tests {
         update_fluid_state(&mut world, EntityRef::Stored(id));
         assert!((motion(&world, id).x - WATER_PUSH).abs() < 1e-12);
         // A player's push is not normalised: the averaged flow (scaled by the small height)
-        // × 0.014 is under 0.0045 with no lateral motion, so it is stretched to 0.0045.
+        // Ã— 0.014 is under 0.0045 with no lateral motion, so it is stretched to 0.0045.
         let mut world = stream();
         let mut body = ContactBody {
             entity: EntityRef::Player(77),
@@ -480,7 +488,7 @@ mod tests {
         let mut world = MemoryWorld::new();
         world.put(BlockPos::new(0, 0, 0), water(0));
         world.context().entity_random = JavaRandom::new(42);
-        // S7: an item entering water after a 6-block fall (vy −0.5697...): volume 0.1139.
+        // S7: an item entering water after a 6-block fall (vy âˆ’0.5697...): volume 0.1139.
         let vy = -0.569_729_47;
         let id = spawn(
             &mut world,
@@ -489,7 +497,8 @@ mod tests {
         );
         let mut expected = JavaRandom::new(42);
         let pitch = 1.0 + (expected.next_float() - expected.next_float()) * 0.4;
-        for _ in 0..24 {
+        // Both particle loops of `doWaterSplashEffect`: 3 doubles then 2 per round.
+        for _ in 0..6 * 3 + 6 * 2 {
             expected.next_double();
         }
         let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
