@@ -128,6 +128,32 @@ fn m11d_hc_zombie_horse_natural_spawn_brings_its_zombie() {
     );
 }
 
+/// The jockey is built on a scratch entity random (vanilla's unseeded rider random): a
+/// zombie horse leaves `E` exactly where a donkey with the same seed leaves it.
+#[test]
+fn m11d_hc_zombie_horse_jockey_leaves_the_entity_random_alone() {
+    use crate::hooks::SpawnReason;
+    use crate::util::java_random::JavaRandom;
+    fn final_long(name: &str, seed: i64) -> i64 {
+        let mut world = MemoryWorld::new();
+        world.context().random = crate::loot::random::LegacyRandom::new(seed);
+        world.context().entity_random = JavaRandom::new(seed + 1000);
+        let mut entity = crate::entity::mob::spawn::create(&mut world, type_of(name), AT);
+        let local =
+            crate::world::difficulty::DifficultyInstance::at(&world, BlockPos::new(8, 64, 8));
+        crate::entity::mob::spawn::finalize_with(
+            &mut world,
+            &mut entity,
+            SpawnReason::Natural,
+            &mut crate::entity::mob::spawn::SpawnGroupData::default(),
+            local,
+        );
+        world.context().entity_random.next_long()
+    }
+    assert_eq!(final_long("zombie_horse", 0), final_long("donkey", 0));
+    assert_eq!(final_long("zombie_horse", 3), final_long("donkey", 3));
+}
+
 #[test]
 fn m11d_hc_skeleton_trap_triggers_near_a_player() {
     let mut world = MemoryWorld::new();
