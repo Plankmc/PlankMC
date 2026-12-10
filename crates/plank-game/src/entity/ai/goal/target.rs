@@ -170,6 +170,9 @@ pub enum TargetSelector {
     FoxLandPrey,
     /// M11d FO: the fox's fish prey, a schooling fish.
     FoxFish,
+    /// M11d LL: `LlamaAttackWolfGoal`'s untamed wolf (the tame test needs the wolf's data and
+    /// is a documented difference; every wolf is a candidate here).
+    WolfNotTame,
 }
 
 impl TargetSelector {
@@ -199,6 +202,12 @@ impl TargetSelector {
                     Some("minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish")
                 )
             }),
+            Self::WolfNotTame => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:wolf")
+                )
+            }),
         }
     }
 
@@ -215,7 +224,8 @@ impl TargetSelector {
             | Self::Attackable
             | Self::WolfPrey
             | Self::FoxLandPrey
-            | Self::FoxFish => true,
+            | Self::FoxFish
+            | Self::WolfNotTame => true,
         }
     }
 }
