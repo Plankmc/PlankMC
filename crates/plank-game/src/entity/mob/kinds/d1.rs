@@ -245,4 +245,21 @@ pub(crate) trait Hooks {
         let _ = mob;
         false
     }
+
+    /// `getBreedOffspring(level, partner)`: the kind's child (another species for a mule,
+    /// its genetics for a horse), the core's generic child, or none (an egg layer).
+    fn get_breed_offspring(
+        &self,
+        cx: &mut MobCtx<'_>,
+        partner: i32,
+    ) -> super::super::breeding::BreedOffspring {
+        let _ = (cx, partner);
+        super::super::breeding::BreedOffspring::Generic
+    }
+
+    /// The kind's own spawn after a breeding (an egg, tadpoles), once the parents'
+    /// bookkeeping is done and the child (if any) exists.
+    fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
+        let _ = (cx, partner, child);
+    }
 }

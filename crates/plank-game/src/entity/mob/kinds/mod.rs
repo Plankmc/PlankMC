@@ -1019,6 +1019,23 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     }
 }
 
+/// `getBreedOffspring(level, partner)`: the kind's child, the core's generic one, or none
+/// (an egg layer). Only the D1 family dispatches it for now; every other species gets the
+/// generic child until its breeding package adds an arm.
+pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> breeding::BreedOffspring {
+    match Which::of(&cx.mob().species) {
+        Which::D1(kind) => kind.hooks().get_breed_offspring(cx, partner),
+        _ => breeding::BreedOffspring::Generic,
+    }
+}
+
+/// The kind's own spawn after a breeding (an egg, tadpoles), after the parents' bookkeeping.
+pub fn on_bred(cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().on_bred(cx, partner, child);
+    }
+}
+
 // =============================================================================================
 // M11c1 SK: the new hook points (one dispatch each)
 // =============================================================================================

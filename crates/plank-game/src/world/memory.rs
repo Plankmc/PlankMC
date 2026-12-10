@@ -500,6 +500,8 @@ pub struct MemoryPlayer {
     pub vehicle: Option<i32>,
     /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
     pub ride_input: crate::entity::riding::RideInput,
+    /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
+    pub shoulders: crate::entity::mob::shoulder::ShoulderData,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -533,6 +535,7 @@ impl MemoryPlayers {
                 fall_flying: false,
                 vehicle: None,
                 ride_input: crate::entity::riding::RideInput::default(),
+                shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
             },
         );
     }
@@ -740,6 +743,23 @@ impl PlayerPort for MemoryPlayers {
     fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
         if let Some(target) = self.players.get_mut(&player) {
             target.ride_input = input;
+        }
+    }
+
+    fn shoulders(&self, player: i32) -> crate::entity::mob::shoulder::ShoulderData {
+        self.players.get(&player).map_or_else(
+            crate::entity::mob::shoulder::ShoulderData::default,
+            |player| player.shoulders.clone(),
+        )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: crate::entity::mob::shoulder::ShoulderData,
+    ) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulders = shoulders;
         }
     }
 }
