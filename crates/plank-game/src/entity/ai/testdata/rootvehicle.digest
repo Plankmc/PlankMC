@@ -1,0 +1,23 @@
+# M11d RootVehicle oracle (official jar 26.3): a riding player saved, logged out and
+# loaded back on the fixed fixture of fixtures-rootvehicle/rootvehicle.fx; one entry per
+# case, key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the K lines and the
+# R fingerprint, joined with one LF and no trailing LF, encoded as UTF-8.
+# The path is the server's own: PlayerDataStorage.save writes the .dat file,
+# PlayerList.remove is the logout, and TagValueInput + ServerPlayer.load +
+# loadAndSpawnParentVehicle are the join steps (placeNewPlayer needs a connection and is
+# the harness gap, together with the connection-only tail of startRiding/removeVehicle
+# and the rider's own tick). K lines print structural facts only: saved= whether a
+# RootVehicle compound was written, attach= its Attach UUID, types/uuids= the root and its
+# recursive Passengers, players_in_passengers= players found there, player_vehicle= and
+# passengers= the live vehicle, level_stack/level_types= non-removed non-player
+# entities in the level, standing=.
+# Entity UUIDs are fixed by the harness; raw NBT is never hashed (it holds unseeded
+# entity fields). boat_missing loads the same tag with Attach removed: the player must
+# join standing and the unreachable stack must be discarded.
+# Provenance: official server jar 26.3 SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+# runtime OpenJDK 25.0.5.1; fixture rootvehicle.fx SHA-256 b3dbce43d842d4a369316c6f5e51f293c767fbb8156834a75fb3f78a18156d7a;
+# two independent runs matched byte for byte.
+dm_rootveh:boat_zombie 50fb6c6562de2a57
+dm_rootveh:horse_player ffc2f1cbe08a4279
+dm_rootveh:boat_missing 088da7028994bb75
