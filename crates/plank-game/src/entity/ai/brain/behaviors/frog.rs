@@ -648,7 +648,7 @@ impl LongJumpToPreferredBlock {
             }
             let center = Vec3::new(
                 f64::from(target.x) + 0.5,
-                f64::from(target.y),
+                f64::from(target.y) + 0.5,
                 f64::from(target.z) + 0.5,
             );
             let Some(jump_vector) = calculate_optimal_jump_vector(cx, center) else {
@@ -713,7 +713,7 @@ impl LongJumpToPreferredBlock {
 /// `LongJumpUtil.calculateOptimalJumpVector`: the first angle (65, 70, 75, 80) with a
 /// possible jump. Vanilla shuffles the angles with an unseeded random; Plank keeps the list
 /// order (known difference).
-fn calculate_optimal_jump_vector(cx: &mut AiCx<'_, '_>, target: Vec3) -> Option<Vec3> {
+pub(crate) fn calculate_optimal_jump_vector(cx: &mut AiCx<'_, '_>, target: Vec3) -> Option<Vec3> {
     let max_jump_velocity = {
         #[allow(
             clippy::cast_possible_truncation,
@@ -847,7 +847,7 @@ fn is_clear_transition(
 
 /// `FrogAi.isAcceptableLandingSpot`: the free target with a prefer-jump block (or a normal
 /// landing) around it.
-fn acceptable_landing_spot(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
+pub(crate) fn acceptable_landing_spot(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
     let below = BlockPos::new(target.x, target.y - 1, target.z);
     let above = BlockPos::new(target.x, target.y + 1, target.z);
     let fluid_empty = |state| crate::fluids::state::fluid_state(state).is_empty();

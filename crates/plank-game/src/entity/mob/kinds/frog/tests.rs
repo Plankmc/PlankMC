@@ -363,6 +363,196 @@ fn m11d_fr_frog_brain_spec_matches_the_oracle_shape() {
 }
 
 #[test]
+fn m11d_fr_frog_tongue_eats_and_drops_the_variant_froglight() {
+    use crate::entity::ai::brain::behaviors::frog::{ShootTongue, TongueState};
+
+    let mut h = Harness::new("minecraft:frog", AT);
+    let cube = h
+        .world
+        .add_mob("minecraft:magma_cube", Vec3::new(9.0, 64.0, 8.5));
+    // A small cube has one health; the size-based health is the cube kind's spawn part.
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut h.world.context().entities.get_mut(cube).unwrap().kind
+    {
+        mob.living.health = 1.0;
+    }
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::AttackTarget,
+        MemoryId::IsPanicking,
+    ] {
+        memories.register(memory);
+    }
+    memories.set(
+        MemoryId::AttackTarget,
+        MemoryValue::Entity(crate::entity::EntityRef::Stored(cube)),
+    );
+    let mut tongue = ShootTongue {
+        eat_animation_timer: 0,
+        calculate_path_counter: 10,
+        tongue_sound: "minecraft:entity.frog.tongue",
+        eat_sound: "minecraft:entity.frog.eat",
+        state: TongueState::MoveToTarget,
+    };
+    h.run(|cx| tongue.tick(cx, &mut memories, 0));
+    assert_eq!(tongue.state, TongueState::CatchAnimation);
+    for _ in 0..7 {
+        h.run(|cx| tongue.tick(cx, &mut memories, 0));
+    }
+    assert_eq!(tongue.state, TongueState::EatAnimation);
+    let froglights: Vec<String> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            crate::entity::EntityKind::Item(item) => Some(item.stack().item().name().to_owned()),
+            _ => None,
+        })
+        .filter(|name| name.ends_with("_froglight"))
+        .collect();
+    let attack = h.mob(|cx| cx.attribute("minecraft:attack_damage"));
+    let cube_state = h
+        .world
+        .context_ref()
+        .entities
+        .get(cube)
+        .map(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => format!("hp {}", mob.living.health),
+            kind => format!("{kind:?}"),
+        });
+    assert_eq!(
+        froglights,
+        ["minecraft:ochre_froglight"],
+        "attack={attack} cube={cube_state:?}"
+    );
+}
+
+#[test]
+fn m11d_fr_frog_can_eat_only_small_cubes_and_food() {
+    let mut world = MemoryWorld::new();
+    let frog = world.add_mob("minecraft:frog", AT);
+    let small = world.add_mob("minecraft:magma_cube", Vec3::new(9.0, 64.0, 8.5));
+    let big = world.add_mob("minecraft:slime", Vec3::new(10.0, 64.0, 8.5));
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(big).unwrap().kind
+        && let Some(cube) = mob.species.cube_mut()
+    {
+        cube.size = 2;
+    }
+    let cow = world.add_mob("minecraft:cow", Vec3::new(11.0, 64.0, 8.5));
+    let facts = |world: &MemoryWorld, id: i32| {
+        crate::entity::mob::mob_facts(world.context_ref().entities.get(id).unwrap()).unwrap()
+    };
+    let (small, big, cow) = (facts(&world, small), facts(&world, big), facts(&world, cow));
+    let mut players = NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: frog,
+    };
+    assert!(can_eat(&cx, &small));
+    assert!(!can_eat(&cx, &big), "a cube of size 2");
+    assert!(!can_eat(&cx, &cow), "not frog food");
+}
+
+#[test]
+fn m11d_fr_frog_long_jump_picks_a_candidate_and_launches() {
+    use crate::entity::ai::brain::behavior::BehaviorNode;
+    use crate::entity::ai::brain::behaviors::frog::LongJumpToPreferredBlock;
+
+    let mut h = Harness::new("minecraft:frog", AT);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in 0..=16 {
+        for z in 0..=16 {
+            h.world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    h.run(|cx| cx.mob.base_mut().on_ground = true);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::LookTarget,
+        MemoryId::LongJumpCooldownTicks,
+        MemoryId::LongJumpMidJump,
+    ] {
+        memories.register(memory);
+    }
+    let BehaviorNode::Leaf(mut leaf) = LongJumpToPreferredBlock::frog_node() else {
+        panic!("a timed leaf")
+    };
+    assert!(h.run(|cx| {
+        leaf.behavior
+            .check_extra_start_conditions(cx, &mut memories)
+    }));
+    h.run(|cx| leaf.behavior.start(cx, &mut memories, 0));
+    let crate::entity::ai::brain::behavior::BehaviorKind::LongJumpToPreferredBlock(inner) =
+        &mut leaf.behavior
+    else {
+        panic!("a long jump")
+    };
+    assert!(!inner.jump_candidates.is_empty(), "start seeded the box");
+    // The preferred-block draw comes from E; force the plain path so the first tick picks.
+    inner.currently_wanting_preferred_ones = false;
+    h.run(|cx| leaf.behavior.tick(cx, &mut memories, 0));
+    let crate::entity::ai::brain::behavior::BehaviorKind::LongJumpToPreferredBlock(inner) =
+        &leaf.behavior
+    else {
+        panic!("a long jump")
+    };
+    assert!(
+        inner.chosen_jump.is_some(),
+        "one tick picked a jump: tries={} candidates={}",
+        inner.find_jump_tries,
+        inner.jump_candidates.len()
+    );
+    let mut launched = false;
+    for time in 0..=80 {
+        h.run(|cx| leaf.behavior.tick(cx, &mut memories, time));
+        if memories.has(MemoryId::LongJumpMidJump) {
+            launched = true;
+            break;
+        }
+    }
+    let crate::entity::ai::brain::behavior::BehaviorKind::LongJumpToPreferredBlock(inner) =
+        &leaf.behavior
+    else {
+        panic!("a long jump")
+    };
+    let (jump_strength, gravity) = h.mob(|cx| {
+        (
+            cx.attribute("minecraft:jump_strength"),
+            cx.attribute("minecraft:gravity"),
+        )
+    });
+    // The frog at 8.5,64,8.5 and a candidate one block east at the same height.
+    let probe = h.run(|cx| {
+        let target = plank_types::BlockPos::new(9, 64, 8);
+        let acceptable =
+            crate::entity::ai::brain::behaviors::frog::acceptable_landing_spot(cx, target);
+        let vector = crate::entity::ai::brain::behaviors::frog::calculate_optimal_jump_vector(
+            cx,
+            plank_types::Vec3::new(9.5, 64.0, 8.5),
+        );
+        (acceptable, vector)
+    });
+    assert!(
+        probe.0 && probe.1.is_some(),
+        "probe acceptable={} vector={:?}",
+        probe.0,
+        probe.1
+    );
+    assert!(
+        launched,
+        "tries={} candidates={} chosen={:?} jump_strength={jump_strength} gravity={gravity}",
+        inner.find_jump_tries,
+        inner.jump_candidates.len(),
+        inner.chosen_jump
+    );
+}
+
+#[test]
 fn m11d_fr_froglight_follows_the_variant() {
     assert_eq!(froglight("minecraft:cold"), "minecraft:verdant_froglight");
     assert_eq!(
