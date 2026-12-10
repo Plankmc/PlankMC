@@ -142,6 +142,8 @@ pub enum GoalKind {
     NonTameRandomTarget(tame::NonTameRandomTargetGoal),
     /// M11d WF: `ResetUniversalAngerTargetGoal`.
     ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal),
+    /// M11d RB: the rabbit's own goals.
+    Rabbit(crate::entity::mob::kinds::rabbit::goals::RabbitGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -203,6 +205,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.flags(),
             Self::NonTameRandomTarget(goal) => goal.flags(),
             Self::ResetUniversalAnger(goal) => goal.flags(),
+            Self::Rabbit(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -263,6 +266,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.java_name(),
             Self::NonTameRandomTarget(goal) => goal.java_name(),
             Self::ResetUniversalAnger(goal) => goal.java_name(),
+            Self::Rabbit(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -323,6 +327,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.can_use(cx),
             Self::NonTameRandomTarget(goal) => goal.can_use(cx),
             Self::ResetUniversalAnger(goal) => goal.can_use(cx),
+            Self::Rabbit(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -383,6 +388,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.can_continue(cx),
             Self::NonTameRandomTarget(goal) => goal.can_continue(cx),
             Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
+            Self::Rabbit(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -443,6 +449,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.is_interruptable(),
             Self::NonTameRandomTarget(goal) => goal.is_interruptable(),
             Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
+            Self::Rabbit(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -503,6 +510,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.start(cx),
             Self::NonTameRandomTarget(goal) => goal.start(cx),
             Self::ResetUniversalAnger(goal) => goal.start(cx),
+            Self::Rabbit(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -563,6 +571,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.stop(cx),
             Self::NonTameRandomTarget(goal) => goal.stop(cx),
             Self::ResetUniversalAnger(goal) => goal.stop(cx),
+            Self::Rabbit(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -623,6 +632,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.tick(cx),
             Self::NonTameRandomTarget(goal) => goal.tick(cx),
             Self::ResetUniversalAnger(goal) => goal.tick(cx),
+            Self::Rabbit(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -683,6 +693,7 @@ impl GoalKind {
             Self::OwnerHurt(goal) => goal.requires_update_every_tick(),
             Self::NonTameRandomTarget(goal) => goal.requires_update_every_tick(),
             Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
+            Self::Rabbit(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

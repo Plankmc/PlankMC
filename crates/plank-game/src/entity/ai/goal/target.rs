@@ -49,6 +49,8 @@ pub enum EntityClass {
     Exact(i32),
     /// `Mob` (M11c1 IP, IS): every living entity but players and armor stands.
     Mob,
+    /// `Monster`: the monster species (M11d RB, the rabbit's avoid goal).
+    Monster,
     /// `LivingEntity` (M11c1 IP): every living entity.
     Living,
 }
@@ -125,6 +127,7 @@ impl EntityClass {
                 type_id != ids.player
                     && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
             }
+            Self::Monster => crate::entity::mob::species::Species::for_type(type_id).is_monster(),
             Self::Living => true,
         }
     }

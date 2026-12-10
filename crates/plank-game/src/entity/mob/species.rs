@@ -380,6 +380,8 @@ impl Species {
                 | Self::Camel(_)
                 // M11d FO.
                 | Self::Fox(_)
+                // M11d RB.
+                | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
         )
@@ -442,6 +444,8 @@ impl Species {
                 | Self::Horse(_)
                 // M11d RD: the camel is an `Animal` with `AgeableState`.
                 | Self::Camel(_)
+                // M11d RB: the rabbit is an `Animal`.
+                | Self::Rabbit(_)
         )
     }
 

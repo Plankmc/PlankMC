@@ -195,6 +195,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     }
     // M11c1 PG: the piglins' `CanPickUpLoot` default and the baby's speed bonus.
     super::kinds::piglin::after_load(mob, stored);
+    // M11d RB: `setVariant`'s killer bunny side effects after a load.
+    super::kinds::rabbit::after_load(mob);
     // M11c1 PH: `Phantom.readAdditionalSaveData`'s `setPhantomSize`.
     super::kinds::phantom::after_load(mob, stored);
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed

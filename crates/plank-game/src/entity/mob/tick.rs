@@ -99,7 +99,7 @@ fn has_effect(living: &crate::living::LivingState, name: &str) -> bool {
 }
 
 /// The amplifier of the effect `name`, if active.
-fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
+pub(crate) fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
     if living.effects.is_empty() {
         return None;
     }
@@ -640,7 +640,7 @@ fn ai_step(
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }
-    jump(world, id, fluids, can_float);
+    jump(world, id, fluids, can_float, ai.as_deref_mut());
     if !no_ai {
         travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
@@ -748,14 +748,22 @@ pub fn server_ai_step(
         parts.look.tick(&mut mob_cx, nav_done);
     }
 
-    parts.jump.tick(&mut mob_cx);
+    if !super::kinds::jump_control_tick(&mut mob_cx, &mut *parts.jump) {
+        parts.jump.tick(&mut mob_cx);
+    }
 }
 
 /// The jump part of `aiStep` (vanilla's branch order): a jumping mob in deep water or lava
 /// swims up (`jumpInLiquid`), else jumps from the ground once its delay is over (with
 /// Paper's `entity.jump` hook: a cancel clears `jumping`); a mob that does not jump has no
 /// delay.
-fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+fn jump(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fluids: FluidHeights,
+    can_float: bool,
+    ai: Option<&mut MobAi>,
+) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -807,7 +815,7 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
         }
         return;
     }
-    jump_from_ground(world, id);
+    jump_from_ground(world, id, ai);
     if let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.body.no_jump_delay = 10;
     }
@@ -815,9 +823,13 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
-pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32, ai: Option<&mut MobAi>) {
     // ES: the slime's own `jumpFromGround`.
     if super::kinds::slime::jump_from_ground(world, id) {
+        return;
+    }
+    // M11d: a kind's own jump (the rabbit's hop power).
+    if super::kinds::jump_from_ground(world, id, ai) {
         return;
     }
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
