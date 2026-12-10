@@ -72,7 +72,7 @@ const FLAG_EATING: u8 = 16;
 const FLAG_TAME: u8 = 2;
 
 /// The state of a camel (and of a camel husk).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent flags of the camel and the horse base"
@@ -84,6 +84,10 @@ pub struct CamelState {
     pub dashing: bool,
     /// `dashCooldown`.
     pub dash_cooldown: i32,
+    /// `playerJumpPendingScale`: the stored jump charge to execute on the next travel (RD).
+    pub jump_pending: f32,
+    /// `refuseToMove()` as the last tick left it (the riding hooks run during the next tick).
+    pub refusing: bool,
     /// `isEating` (`EatingHaystack`).
     pub eating: bool,
     /// `eatingCounter`.
@@ -146,10 +150,11 @@ impl CamelState {
     }
 }
 
-/// The camel state of `mob`, if it is a camel.
+/// The camel state of `mob`, if it is a camel or a camel husk.
 pub fn state(mob: &Mob) -> Option<&CamelState> {
     match &mob.species {
         Species::CamelHusk(data) => Some(&data.camel),
+        Species::Camel(data) => Some(&data.camel),
         _ => None,
     }
 }
@@ -157,6 +162,7 @@ pub fn state(mob: &Mob) -> Option<&CamelState> {
 fn state_mut(mob: &mut Mob) -> Option<&mut CamelState> {
     match &mut mob.species {
         Species::CamelHusk(data) => Some(&mut data.camel),
+        Species::Camel(data) => Some(&mut data.camel),
         _ => None,
     }
 }
@@ -168,11 +174,15 @@ pub fn refuses_to_move(mob: &Mob, game_time: i64) -> bool {
 
 /// The box of a camel in its pose (`getDefaultDimensions`): `None` while standing.
 pub fn sitting_dimensions(species: &Species, width: f32, height: f32) -> Option<(f32, f32, f32)> {
-    match species {
-        Species::CamelHusk(data) if data.camel.sitting() => {
-            Some((width, height - SITTING_HEIGHT_DIFFERENCE, 0.845))
-        }
-        _ => None,
+    let camel = match species {
+        Species::CamelHusk(data) => &data.camel,
+        Species::Camel(data) => &data.camel,
+        _ => return None,
+    };
+    if camel.sitting() {
+        Some((width, height - SITTING_HEIGHT_DIFFERENCE, 0.845))
+    } else {
+        None
     }
 }
 
@@ -342,6 +352,13 @@ fn dash_ready_sound(mob: &Mob) -> &'static str {
     match mob.species {
         Species::CamelHusk(_) => "minecraft:entity.camel_husk.dash_ready",
         _ => "minecraft:entity.camel.dash_ready",
+    }
+}
+
+fn dash_sound(mob: &Mob) -> &'static str {
+    match mob.species {
+        Species::CamelHusk(_) => "minecraft:entity.camel_husk.dash",
+        _ => "minecraft:entity.camel.dash",
     }
 }
 
@@ -724,6 +741,11 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_some_and(CamelState::sitting) && cx.base().physics.in_water {
         stand_up_instantly(cx);
     }
+    // Cache the refusal for the riding hooks, which run without the game time.
+    let time = cx.game_time();
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.refusing = state.refuses_to_move(time);
+    }
 }
 
 /// `Camel.travel`'s refusal: on the ground while it refuses to move, the horizontal motion and
@@ -852,6 +874,207 @@ fn body_anchor_y(camel: &CamelState, front: bool, height: f32, game_time: i64) -
 /// `canAddPassenger`: a camel takes passengers while it has at most two.
 pub const MAX_PASSENGERS_BEFORE_ADD: usize = 2;
 
+// =============================================================================================
+// Riding (M11d RD)
+// =============================================================================================
+
+/// `Saddleable.isSaddleable`: the camel family (the helper checks adult and alive).
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    state(mob).is_some()
+}
+
+/// `getControllingPassenger() instanceof Player`: a saddled camel.
+pub fn player_controls(mob: &Mob) -> bool {
+    super::super::saddle::is_saddled(mob)
+}
+
+/// `getRiddenInput`: zero while it refuses to move, else the horse input: the strafe halved,
+/// the forward key, the backward key quartered.
+pub fn ridden_input(
+    mob: &Mob,
+    input: crate::entity::riding::RideInput,
+    game_time: i64,
+) -> plank_types::Vec3 {
+    if state(mob).is_none_or(|camel| camel.refuses_to_move(game_time)) {
+        return plank_types::Vec3::ZERO;
+    }
+    let mut forward = input.zza();
+    if forward <= 0.0 {
+        forward *= 0.25;
+    }
+    plank_types::Vec3::new(f64::from(input.xxa() * 0.5), 0.0, f64::from(forward))
+}
+
+/// `getRiddenSpeed`: the movement speed, plus 0.1 while the rider sprints with the dash ready.
+pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
+    let speed = mob.living.attributes.value("minecraft:movement_speed");
+    let bonus = if rider_sprinting && state(mob).is_none_or(|camel| camel.dash_cooldown == 0) {
+        0.1_f32
+    } else {
+        0.0
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
+    {
+        speed as f32 + bonus
+    }
+}
+
+/// `tickRidden`: stand up when the rider pushes forward, the rider's rotation unless it
+/// refuses to move, then a pending jump on the ground.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
+    let Some(rider_living) = cx.players.living(rider) else {
+        return;
+    };
+    let Some(camel) = state(cx.mob()).cloned() else {
+        return;
+    };
+    let time = cx.game_time();
+    let forward = cx.players.ride_input(rider).zza() > 0.0;
+    if forward && camel.sitting() && !camel.in_pose_transition(time) {
+        stand_up(cx);
+    }
+    let (yaw, pitch) = if camel.refuses_to_move(time) {
+        (cx.base().yaw, cx.base().pitch)
+    } else {
+        (rider_living.yaw, rider_living.pitch * 0.5)
+    };
+    {
+        let base = cx.base_mut();
+        base.yaw = yaw;
+        base.pitch = pitch;
+        base.old_yaw = yaw;
+    }
+    {
+        let body = &mut cx.mob_mut().mob.body;
+        body.head_yaw = yaw;
+        body.old_head_yaw = yaw;
+        body.body_yaw = yaw;
+        body.old_body_yaw = yaw;
+    }
+    if cx.base().on_ground && camel.jump_pending > 0.0 {
+        execute_riders_jump(cx, camel.jump_pending);
+        if let Some(state) = state_mut(cx.mob_mut()) {
+            state.jump_pending = 0.0;
+        }
+    }
+}
+
+/// `executeRidersJump`: the dash impulse along the look direction (horizontal part
+/// normalised) scaled by `22.2222 * amount * movement_speed`, plus `1.4285 * amount *
+/// jump_power` up; the cooldown starts and the dash flag is set.
+fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32) {
+    let (pos, yaw, pitch, bounding_box) = {
+        let base = cx.base();
+        (base.pos, base.yaw, base.pitch, base.bounding_box())
+    };
+    let block_factor =
+        crate::living::travel::block_jump_factor(cx.world.as_dyn(), pos, &bounding_box);
+    let jump_power = crate::living::travel::jump_power(
+        cx.mob().living.attributes.value("minecraft:jump_strength"),
+        block_factor,
+        None,
+    );
+    let look = crate::interaction::clip::view_vector(pitch, yaw);
+    let horizontal = {
+        let length = (look.x * look.x + look.z * look.z).sqrt();
+        if length < 1.0e-4 {
+            (0.0, 0.0)
+        } else {
+            (look.x / length, look.z / length)
+        }
+    };
+    let movement = cx.mob().living.attributes.value("minecraft:movement_speed");
+    let amount = f64::from(amount);
+    let horizontal_scale = 22.2222 * amount * movement;
+    let vertical = 1.4285 * amount * f64::from(jump_power);
+    {
+        let base = cx.base_mut();
+        base.motion = plank_types::Vec3::new(
+            base.motion.x + horizontal.0 * horizontal_scale,
+            base.motion.y + vertical,
+            base.motion.z + horizontal.1 * horizontal_scale,
+        );
+        base.needs_sync = true;
+    }
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.dash_cooldown = DASH_COOLDOWN_TICKS;
+        state.dashing = true;
+    }
+    refresh(cx);
+}
+
+/// `PlayerRideableJumping.canJump`: not while refusing to move, and saddled.
+pub fn can_jump(mob: &Mob) -> bool {
+    state(mob).is_some_and(|camel| !camel.refusing) && super::super::saddle::is_saddled(mob)
+}
+
+/// `onPlayerJump(jumpAmount)`: with a saddle, the dash ready and on the ground, stores the
+/// jump scale for the next travel.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    let on_ground = cx.base().on_ground;
+    let scale = crate::entity::riding::jump_pending_scale(power);
+    if !super::super::saddle::is_saddled(cx.mob()) || !on_ground {
+        return;
+    }
+    if let Some(state) = state_mut(cx.mob_mut())
+        && state.dash_cooldown <= 0
+    {
+        state.jump_pending = scale;
+    }
+}
+
+/// `handleStartJump`: the dash sound, the entity-action game event and the dash flag.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, _scale: f32) {
+    if let Some(sound) = super::super::sounds::sound_id(dash_sound(cx.mob())) {
+        cx.sound(sound, 1.0, 1.0);
+    }
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.dashing = true;
+    }
+    refresh(cx);
+}
+
+/// `handleStopJump`: nothing.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    let _ = cx;
+}
+
+/// `getJumpCooldown`: the dash cooldown (the camel's jump cooldown).
+pub fn jump_cooldown(mob: &Mob) -> i32 {
+    state(mob).map_or(0, |camel| camel.dash_cooldown)
+}
+
+/// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
+/// passengers; a sneaking player would open the horse screen, which is not modelled here.
+pub fn interact(
+    cx: &mut MobCtx<'_>,
+    player: i32,
+    hand: crate::interaction::place_context::Hand,
+) -> crate::interaction::use_on::InteractionResult {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+    let held = super::super::steer::held_item(cx.world.as_dyn(), player, hand);
+    if super::super::saddle::try_equip_from_use(cx, player, hand) {
+        return InteractionResult::Success(SwingSource::Server);
+    }
+    if is_food(held) {
+        return InteractionResult::Pass;
+    }
+    let passengers = cx.base().passenger_ids.len();
+    let baby = cx.mob().is_baby();
+    if passengers < 2
+        && !baby
+        && crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id)
+    {
+        return InteractionResult::Consume;
+    }
+    InteractionResult::Pass
+}
+
+/// `isFood`: `#minecraft:camel_food`.
+pub fn is_food(item: plank_items::ItemId) -> bool {
+    super::cow::item_tagged(item, "minecraft:camel_food")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -895,5 +1118,214 @@ mod tests {
         let low = body_anchor_y(&sitting, true, 2.375 - 1.43, 10_000);
         let bottom = 1.43_f32 - (1.43_f32 - 0.2);
         assert_eq!(low, f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(bottom));
+    }
+
+    // M11d RD: the camel riding half.
+
+    const M11D_PLAYER: i32 = 900;
+
+    /// The mob of the world's `id`.
+    fn m11d_mob(world: &crate::world::memory::MemoryWorld, id: i32) -> &Mob {
+        match &world.context_ref().entities.get(id).unwrap().kind {
+            crate::entity::EntityKind::Mob(mob) => mob,
+            _ => panic!("a mob"),
+        }
+    }
+
+    /// The mob of the world's `id`, mutable.
+    fn m11d_mob_mut(world: &mut crate::world::memory::MemoryWorld, id: i32) -> &mut Mob {
+        match &mut world.context().entities.get_mut(id).unwrap().kind {
+            crate::entity::EntityKind::Mob(mob) => mob,
+            _ => panic!("a mob"),
+        }
+    }
+
+    /// A world with one player and `type_name` at the origin, saddled and ridden by the player.
+    fn m11d_ridden(type_name: &str) -> (crate::world::memory::MemoryWorld, i32) {
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let mob = world.add_mob(type_name, plank_types::Vec3::new(0.5, 64.0, 0.5));
+        m11d_mob_mut(&mut world, mob).mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Saddle,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                1,
+            ),
+        );
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            M11D_PLAYER,
+            mob
+        ));
+        *world.memory_players_mut() = players;
+        (world, mob)
+    }
+
+    #[test]
+    fn m11d_rd_camel_state_is_shared_with_the_husk() {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        let camel = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let husk = world.add_mob(
+            "minecraft:camel_husk",
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        );
+        for id in [camel, husk] {
+            let mut players = world.memory_players().clone();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            sit_down(&mut cx);
+        }
+        for id in [camel, husk] {
+            let state = state(m11d_mob(&world, id)).unwrap();
+            assert!(state.sitting(), "entity {id}");
+            let species = &m11d_mob(&world, id).species;
+            assert!(
+                sitting_dimensions(species, 1.7, 2.375).is_some(),
+                "entity {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn m11d_rd_camel_input_is_zero_while_sitting() {
+        use crate::entity::riding::RideInput;
+        let (world, camel) = m11d_ridden("minecraft:camel");
+        let mob = m11d_mob(&world, camel);
+        let input = RideInput {
+            forward: true,
+            ..RideInput::default()
+        };
+        assert_eq!(
+            ridden_input(mob, input, world.game_time()),
+            plank_types::Vec3::new(0.0, 0.0, 1.0)
+        );
+        let sitting = CamelState {
+            last_pose_tick: -100,
+            ..CamelState::default()
+        };
+        // Sitting: no input at all.
+        assert_eq!(
+            ridden_input(
+                &Mob {
+                    species: Species::Camel(crate::entity::mob::species::CamelData {
+                        camel: sitting.clone()
+                    }),
+                    ..mob.clone()
+                },
+                input,
+                1000
+            ),
+            plank_types::Vec3::ZERO
+        );
+        // In a pose transition: still refused.
+        let transitioning = CamelState {
+            last_pose_tick: 1000,
+            ..CamelState::default()
+        };
+        assert_eq!(
+            ridden_input(
+                &Mob {
+                    species: Species::Camel(crate::entity::mob::species::CamelData {
+                        camel: transitioning
+                    }),
+                    ..mob.clone()
+                },
+                input,
+                1010
+            ),
+            plank_types::Vec3::ZERO
+        );
+    }
+
+    #[test]
+    fn m11d_rd_camel_dash_charges_and_impulses() {
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        world
+            .context()
+            .entities
+            .get_mut(camel)
+            .unwrap()
+            .base
+            .on_ground = true;
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::riding::on_jump_command(
+            &mut world,
+            &mut players,
+            M11D_PLAYER,
+            true,
+            100
+        ));
+        let state = self::state(m11d_mob(&world, camel)).unwrap().clone();
+        assert!(state.dashing);
+        assert_eq!(state.jump_pending, 1.0);
+        // The travel executes the pending dash: an upward and forward impulse, the cooldown.
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: camel,
+        };
+        tick_ridden(&mut cx, M11D_PLAYER, plank_types::Vec3::ZERO);
+        let base = cx.base();
+        assert!(base.motion.y > 0.0, "{:?}", base.motion);
+        assert!(base.motion.z > 0.0, "{:?}", base.motion);
+        let state = self::state(cx.mob()).unwrap().clone();
+        assert_eq!(state.dash_cooldown, DASH_COOLDOWN_TICKS);
+        assert_eq!(state.jump_pending, 0.0);
+    }
+
+    #[test]
+    fn m11d_rd_camel_takes_two_players_and_stands_up_to_ride() {
+        use crate::interaction::place_context::Hand;
+        use crate::interaction::use_on::InteractionResult;
+        use crate::world::PlayerFacts;
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        world.add_player(PlayerFacts::standing(
+            901,
+            plank_types::Vec3::new(3.5, 64.0, 0.5),
+        ));
+        world.add_player(PlayerFacts::standing(
+            902,
+            plank_types::Vec3::new(4.5, 64.0, 0.5),
+        ));
+        // A second player mounts, a third is refused.
+        for (player, expected) in [
+            (901, InteractionResult::Consume),
+            (902, InteractionResult::Pass),
+        ] {
+            let mut players = world.memory_players().clone();
+            let result = {
+                let mut cx = MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id: camel,
+                };
+                interact(&mut cx, player, Hand::Main)
+            };
+            *world.memory_players_mut() = players;
+            assert_eq!(result, expected, "{player}");
+        }
+        assert_eq!(
+            world
+                .context_ref()
+                .entities
+                .get(camel)
+                .unwrap()
+                .base
+                .passenger_ids
+                .len(),
+            2
+        );
     }
 }

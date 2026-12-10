@@ -134,8 +134,11 @@ pub fn ridden_drive(
     };
     Some(RiddenDrive {
         rider,
-        input: super::mob::kinds::ridden_input(mob, input),
-        speed: super::mob::kinds::ridden_speed(mob),
+        input: super::mob::kinds::ridden_input(mob, input, world.game_time()),
+        speed: super::mob::kinds::ridden_speed(
+            mob,
+            super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting),
+        ),
         jumping: input.jump,
     })
 }

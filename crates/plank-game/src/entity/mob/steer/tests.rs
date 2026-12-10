@@ -214,7 +214,7 @@ fn m11d_rd_steer_strider_cold_speed_and_gate() {
     #[allow(clippy::cast_possible_truncation, reason = "the hook returns f32")]
     {
         assert!(
-            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider))
+            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider), false)
                 - (speed * 0.55) as f32)
                 .abs()
                 < 1.0e-6
@@ -228,7 +228,7 @@ fn m11d_rd_steer_strider_cold_speed_and_gate() {
     #[allow(clippy::cast_possible_truncation, reason = "the hook returns f32")]
     {
         assert!(
-            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider))
+            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider), false)
                 - (speed * 0.35) as f32)
                 .abs()
                 < 1.0e-6

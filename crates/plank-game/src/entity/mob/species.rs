@@ -373,6 +373,8 @@ impl Species {
                 // M11d CT.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d RD.
+                | Self::Camel(_)
         )
     }
 

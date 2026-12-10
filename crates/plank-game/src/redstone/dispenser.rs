@@ -1863,4 +1863,36 @@ mod tests {
         assert_eq!(spawned(&world)[0].item, "water_bucket");
         assert!(summary(&mut world, P).is_empty());
     }
+
+    /// M11d RD: the saddle row equips the first saddleable entity in front, with a guaranteed
+    /// drop and persistence; with none it drops the saddle.
+    #[test]
+    fn m11d_rd_dispenser_equips_a_saddle() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("saddle", 2))]);
+        let pig = world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "saddle".into(), 1)]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(pig).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert!(crate::entity::mob::saddle::is_saddled(mob));
+        assert!(mob.mob.persistence_required);
+        assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Saddle), 2.0);
+        // The entity is already saddled: the next saddle is dropped.
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "saddle");
+        // No entity in front: dropped.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("saddle", 1))]);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "saddle");
+    }
 }

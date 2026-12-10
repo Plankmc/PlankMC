@@ -224,15 +224,22 @@ pub(crate) trait Hooks {
     }
 
     /// `getRiddenInput(controller, selfInput)`: the steering vector of a player-controlled
-    /// mob. The neutral default is the rider's own strafe and forward.
-    fn ridden_input(&self, mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
-        let _ = mob;
+    /// mob. The neutral default is the rider's own strafe and forward. `game_time` lets a kind
+    /// read its pose (a camel's refusal to move).
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        game_time: i64,
+    ) -> Vec3 {
+        let _ = (mob, game_time);
         Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza()))
     }
 
     /// `getRiddenSpeed(controller)`: the speed of a player-controlled mob. The neutral
-    /// default keeps the mob's current speed.
-    fn ridden_speed(&self, mob: &Mob) -> f32 {
+    /// default keeps the mob's current speed. `rider_sprinting` is the controller's sprint key.
+    fn ridden_speed(&self, mob: &Mob, rider_sprinting: bool) -> f32 {
+        let _ = rider_sprinting;
         mob.mob.body.speed
     }
 

@@ -218,10 +218,10 @@ fn m11d_seam_riding_neutral_kind_hooks_do_nothing() {
     let given = input(true, true);
     // The default ridden input is the rider's own strafe and forward.
     assert_eq!(
-        kinds::ridden_input(cow_record, given),
+        kinds::ridden_input(cow_record, given, 0),
         Vec3::new(-1.0, 0.0, 1.0)
     );
-    assert_eq!(kinds::ridden_speed(cow_record), 0.0);
+    assert_eq!(kinds::ridden_speed(cow_record, false), 0.0);
     assert!(!kinds::can_use_saddle(cow_record));
 }
 
