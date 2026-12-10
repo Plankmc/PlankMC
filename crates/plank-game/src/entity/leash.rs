@@ -48,9 +48,16 @@ impl Holder {
 
 /// The leash attachment of an entity: the typed holder and the stored tag.
 ///
+/// `Some(LeashData)` only means the `leash` key exists: a tag this codec does not
+/// understand is kept with no holder and is not an active leash, so callers ask
+/// [`holder`](Self::holder) (or [`is_valid`](Self::is_valid)) before treating it as one.
+///
 /// The fields are private so that the holder and the tag cannot disagree silently; the
 /// accessors are [`holder`](Self::holder) and [`raw`](Self::raw), and
 /// [`set_holder`](Self::set_holder) marks an intentional change.
+///
+/// Equality includes the stored tag: two values with the same holder but different
+/// stored forms compare unequal. Compare [`holder`](Self::holder) to compare holders.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeashData {
     /// The decoded holder, `None` when the stored tag is not a valid form.
@@ -78,6 +85,8 @@ impl LeashData {
     }
 
     /// Reads the `leash` key of a stored entity compound; `None` when it has none.
+    /// `Some` for every present tag, malformed forms included: then [`holder`](Self::holder)
+    /// is `None` and the tag is only preserved, not an active leash.
     pub fn from_nbt(stored: &Compound) -> Option<Self> {
         stored.get("leash").map(Self::from_tag)
     }
@@ -113,13 +122,20 @@ impl LeashData {
         self.raw.as_ref()
     }
 
-    /// Sets the holder. The next write normalizes the stored form to it.
+    /// Sets the holder. The next write normalizes a valid stored form to it.
+    ///
+    /// `None` clears only a holder that decoded: a malformed stored tag has no holder,
+    /// so it stays preserved (remove the whole `leash` field explicitly to purge it).
     pub fn set_holder(&mut self, holder: Option<Holder>) {
         self.holder = holder;
     }
 
     /// The tag to store: the stored tag when the holder did not change, the canonical
     /// form of a changed one, `None` when a decoded holder was cleared.
+    ///
+    /// Changing a stored `UUID` compound to a knot holder writes the bare position array
+    /// and necessarily drops the compound's extension keys, which that shape cannot
+    /// carry.
     pub fn to_tag(&self) -> Option<Tag> {
         match &self.raw {
             None => self.holder.map(canonical),
@@ -211,8 +227,9 @@ fn canonical(holder: Holder) -> Tag {
 }
 
 /// `holder` in `raw`'s shape: a stored compound keeps its extension keys in order and its
-/// `UUID` in place (appended when absent); any other shape becomes canonical (an int
-/// array cannot carry extensions).
+/// `UUID` in place (appended when absent); any other shape becomes canonical. Changing a
+/// compound to a knot therefore necessarily drops the compound-only extras: a knot is a
+/// bare int array.
 fn with_holder(raw: &Tag, holder: Holder) -> Tag {
     match (raw, holder) {
         (Tag::Compound(compound), Holder::Entity(uuid)) => {
@@ -301,6 +318,86 @@ mod tests {
         assert_eq!(LeashData::from_tag(&in_field).to_tag(), Some(in_field));
     }
 
+    /// `Number.intValue`: floats truncate toward zero (not floor), longs keep the low
+    /// 32 bits, byte and long arrays are int streams, and one non-number fails a list.
+    #[test]
+    fn numeric_coercion_follows_java() {
+        #[allow(clippy::cast_possible_truncation, reason = "the 32-bit quarters")]
+        fn parts(uuid: u128) -> [i32; 4] {
+            [
+                (uuid >> 96) as i32,
+                (uuid >> 64) as i32,
+                (uuid >> 32) as i32,
+                uuid as i32,
+            ]
+        }
+
+        fn entity_parts(tag: Tag) -> Option<[i32; 4]> {
+            let in_field = Tag::Compound(Compound::new().with("UUID", tag));
+            match LeashData::from_tag(&in_field).holder()? {
+                Holder::Entity(uuid) => Some(parts(uuid)),
+                Holder::Knot(_) => None,
+            }
+        }
+
+        // Float/Double.intValue truncates toward zero: -1.5 is -1, where
+        // `Tag::to_int` would floor to -2.
+        assert_eq!(
+            entity_parts(Tag::List(vec![
+                Tag::Float(-1.5),
+                Tag::Float(0.5),
+                Tag::Float(2.9),
+                Tag::Float(3.0),
+            ])),
+            Some([-1, 0, 2, 3])
+        );
+        assert_eq!(
+            entity_parts(Tag::List(vec![
+                Tag::Double(-1.5),
+                Tag::Double(0.5),
+                Tag::Double(2.9),
+                Tag::Double(3.0),
+            ])),
+            Some([-1, 0, 2, 3])
+        );
+
+        // Long.intValue keeps the low 32 bits.
+        assert_eq!(
+            entity_parts(Tag::List(vec![
+                Tag::Long(0x1_0000_0001),
+                Tag::Long(-1),
+                Tag::Long(i64::MIN),
+                Tag::Long(0),
+            ])),
+            Some([1, -1, 0, 0])
+        );
+
+        // Byte and long arrays are int streams too.
+        assert_eq!(
+            entity_parts(Tag::ByteArray(vec![1, -2, 3, 4])),
+            Some([1, -2, 3, 4])
+        );
+        assert_eq!(
+            entity_parts(Tag::LongArray(vec![1, 2, -3, 4])),
+            Some([1, 2, -3, 4])
+        );
+        assert_eq!(
+            LeashData::from_tag(&Tag::LongArray(vec![6, -60, 4])).holder(),
+            Some(Holder::Knot(BlockPos::new(6, -60, 4)))
+        );
+
+        // One non-number fails the whole list.
+        assert_eq!(
+            entity_parts(Tag::List(vec![
+                Tag::Int(1),
+                Tag::String("x".into()),
+                Tag::Int(3),
+                Tag::Int(4),
+            ])),
+            None
+        );
+    }
+
     #[test]
     fn unknown_extensions_keep_their_order() {
         let tag = Tag::Compound(
@@ -342,9 +439,12 @@ mod tests {
             Tag::List(vec![Tag::Int(1), Tag::String("x".into()), Tag::Int(3)]),
         ];
         for tag in forms {
-            let data = LeashData::from_tag(&tag);
+            let mut data = LeashData::from_tag(&tag);
             assert_eq!(data.holder(), None, "{tag:?}");
             assert!(!data.is_valid(), "{tag:?}");
+            assert_eq!(data.to_tag(), Some(tag.clone()), "{tag:?}");
+            // Clearing only clears a decoded holder: a malformed form stays.
+            data.set_holder(None);
             assert_eq!(data.to_tag(), Some(tag.clone()), "{tag:?}");
             let mut out = Compound::new().with("leash", tag.clone());
             data.write_nbt(&mut out);
