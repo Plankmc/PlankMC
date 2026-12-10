@@ -295,8 +295,8 @@ fn a_kind_without_a_child_still_ages_the_parents_and_draws_the_experience() {
 
 #[test]
 fn the_d1_default_offspring_is_generic() {
-    let mut h = harness("wolf", Vec3::new(0.5, 64.0, 0.5));
-    let partner = add_mob(&mut h, "wolf", Vec3::new(1.5, 64.0, 0.5));
+    let mut h = harness("sniffer", Vec3::new(0.5, 64.0, 0.5));
+    let partner = add_mob(&mut h, "sniffer", Vec3::new(1.5, 64.0, 0.5));
     assert!(matches!(
         h.mob(|mob| crate::entity::mob::kinds::get_breed_offspring(mob, partner)),
         BreedOffspring::Generic

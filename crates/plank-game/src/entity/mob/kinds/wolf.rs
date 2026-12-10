@@ -25,22 +25,38 @@ use plank_items::ItemId;
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
+use super::super::anger::{self, NeutralAnger};
 use super::super::species::{
     CLASSIC, DEFAULT_COLLAR, PALE, Species, WOLF_SOUND_VARIANTS, WOLF_VARIANTS,
 };
 use super::super::tame::TameData;
 use super::super::{Mob, MobCtx};
 use crate::entity::EntityRef;
+use crate::entity::ai::MobAi;
+use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::animal::{BreedGoal, PanicGoal};
+use crate::entity::ai::goal::combat::{LeapAtTargetGoal, MeleeAttackGoal, MeleeKind};
+use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
+use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::tame::{BegGoal, FollowOwnerGoal, SitWhenOrderedToGoal};
+use crate::entity::ai::goal::target::{
+    EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetSelector,
+};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 
-/// `Wolf`'s fields: the tamable base, the collar, the variant and the sound variant.
+/// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
+/// variants.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WolfData {
-    /// `TamableAnimal`: `Owner` and `Sitting`.
+    /// `TamableAnimal`: `Owner` and `Sitting` (the ordered-to-sit flag).
     pub tame: TameData,
+    /// `setInSittingPose`: the synched sitting pose (not saved; read from `Sitting`).
+    pub sitting_pose: bool,
+    /// `NeutralMob`: the persistent anger.
+    pub anger: NeutralAnger,
     /// `CollarColor`: the dye id (0 to 15; red 14 by default).
     pub collar: u8,
     /// The `minecraft:wolf_variant` key (`pale` by default).
@@ -53,6 +69,12 @@ impl Default for WolfData {
     fn default() -> Self {
         Self {
             tame: TameData::default(),
+            sitting_pose: false,
+            // A fresh mob is not angry: the synched anger end time's default is -1.
+            anger: NeutralAnger {
+                end_time: -1,
+                ..NeutralAnger::default()
+            },
             collar: DEFAULT_COLLAR,
             variant: PALE,
             sound_variant: CLASSIC,
@@ -65,6 +87,8 @@ impl WolfData {
     /// `sound_variant` (the last only when the registry holds it).
     pub fn load(&mut self, nbt: &Compound) {
         self.tame.load(nbt);
+        // `readAdditionalSaveData` ends with `setInSittingPose(orderedToSit)`.
+        self.sitting_pose = self.tame.sitting;
         read_variant(nbt, "variant", WOLF_VARIANTS, &mut self.variant);
         // `DyeColor.byId`: an id outside 0..15 is the first colour (white).
         self.collar = match nbt.byte("CollarColor") {
@@ -74,6 +98,7 @@ impl WolfData {
             },
             None => DEFAULT_COLLAR,
         };
+        self.anger.load(nbt);
         read_variant(
             nbt,
             "sound_variant",
@@ -82,12 +107,13 @@ impl WolfData {
         );
     }
 
-    /// `addAdditionalSaveData`: the tamable base, then `CollarColor`, `variant` and
-    /// `sound_variant` in the source order.
+    /// `addAdditionalSaveData`: the tamable base, then `CollarColor`, `variant`, the
+    /// persistent anger and `sound_variant` in the source order.
     pub fn save(&self, out: &mut Compound) {
         self.tame.save(out);
         out.insert("CollarColor", Tag::Byte(self.collar.cast_signed()));
         out.insert("variant", Tag::String(self.variant.to_owned()));
+        self.anger.save(out);
         out.insert("sound_variant", Tag::String(self.sound_variant.to_owned()));
     }
 }
@@ -111,6 +137,10 @@ fn read_variant(nbt: &Compound, key: &str, known: &[&'static str], current: &mut
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
+    fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
+        register_goals(ai, type_id);
+    }
+
     fn finalize(
         &self,
         fin: &mut super::super::spawn::Finalize<'_, '_>,
@@ -166,6 +196,49 @@ impl super::d1::Hooks for Hooks {
         interact(cx, player, hand)
     }
 
+    fn pre_ai_step(&self, cx: &mut MobCtx<'_>) {
+        anger::tick_initial(cx);
+    }
+
+    fn ai_step(&self, cx: &mut MobCtx<'_>) {
+        // `Wolf.aiStep`: the persistent anger update on the server.
+        anger::update_persistent_anger(cx, true);
+    }
+
+    fn before_hurt(
+        &self,
+        world: &mut dyn crate::world::BlockWorld,
+        id: i32,
+        _source: &crate::living::damage::DamageSource,
+        _amount: f32,
+    ) -> Option<crate::living::damage::HurtOutcome> {
+        // `Wolf.hurtServer`: a hurt wolf stands up (the ordered flag is cleared before the
+        // hurt; the sit goal clears the pose).
+        let entity = world.context().entities.get_mut(id)?;
+        let type_id = entity.base.type_id;
+        let cleared = if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
+            && let Species::Wolf(wolf) = &mut mob.species
+            && wolf.tame.sitting
+        {
+            wolf.tame.sitting = false;
+            Some(wolf.clone())
+        } else {
+            None
+        };
+        if let Some(wolf) = cleared {
+            sync_data(type_id, &wolf, &mut entity.base.data);
+        }
+        None
+    }
+
+    fn get_breed_offspring(
+        &self,
+        cx: &mut MobCtx<'_>,
+        partner: i32,
+    ) -> super::super::breeding::BreedOffspring {
+        get_breed_offspring(cx, partner)
+    }
+
     fn is_food(&self, item: ItemId) -> bool {
         is_food(item)
     }
@@ -188,14 +261,17 @@ pub const KEYS: &[&str] = &[
     "Sitting",
     "CollarColor",
     "variant",
+    "anger_end_time",
+    "angry_at",
+    "AngerTime",
     "sound_variant",
 ];
 
-/// Writes a wolf's synched values into `data`: the tamable flags, the collar, the variant
-/// and the sound variant (registry holder ids); defaults stay unset.
+/// Writes a wolf's synched values into `data`: the tamable flags, the collar, the anger end
+/// time, the variant and the sound variant (registry holder ids); defaults stay unset.
 pub fn sync_data(type_id: i32, wolf: &WolfData, data: &mut SynchedData) {
     if let Some(slot) = index(type_id, "DATA_FLAGS_ID") {
-        let flags = u8::from(wolf.tame.sitting) | (u8::from(wolf.tame.tame) << 2);
+        let flags = u8::from(wolf.sitting_pose) | (u8::from(wolf.tame.tame) << 2);
         if flags == 0 {
             data.reset(slot);
         } else {
@@ -207,6 +283,19 @@ pub fn sync_data(type_id: i32, wolf: &WolfData, data: &mut SynchedData) {
             data.reset(slot);
         } else {
             data.set(slot, DataValue::Int(i32::from(wolf.collar)));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_ANGER_END_TIME") {
+        // A fresh anger state is 0; the slot's default is -1 and only a future end time is
+        // angry, so anything not positive stays unset.
+        if wolf.anger.end_time <= 0 {
+            data.reset(slot);
+        } else {
+            // A LONG serializer: eight big-endian bytes.
+            data.set(
+                slot,
+                DataValue::Encoded(wolf.anger.end_time.to_be_bytes().to_vec()),
+            );
         }
     }
     for (name, value, registry, default) in [
@@ -245,6 +334,7 @@ pub fn check_spawn_rules(
 
 /// `Wolf.mobInteract`: see the module documentation.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
@@ -260,29 +350,36 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             let health = cx.mob().living.health;
             cx.mob_mut().living.health = (health + heal).min(max);
             play_eating_sound(cx);
-            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
+            return InteractionResult::Success(SwingSource::Client);
         }
+        // The wolf armour equip and repair branches are not modelled yet.
         if !item_tagged(item, "minecraft:wolf_collar_dyes") || !owned {
+            // `super.mobInteract`: the animal's breeding, before the sitting toggle.
+            let bred = super::super::breeding::interact(cx, player, hand);
+            if bred.consumes_action() {
+                return bred;
+            }
             if owned {
                 wolf.tame.sitting = !wolf.tame.sitting;
+                wolf.sitting_pose = wolf.tame.sitting;
                 set_wolf_data(cx, &wolf);
                 cx.mob_mut().mob.body.jumping = false;
                 stop_navigation(cx);
                 cx.set_target(None, TargetReason::Unknown);
-                return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
+                return InteractionResult::Success(SwingSource::Client);
             }
-            return InteractionResult::Pass;
+            return bred;
         }
         let color = super::sheep::dye_of(item).unwrap_or(DEFAULT_COLLAR);
         if color != wolf.collar {
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
-            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
+            return InteractionResult::Success(SwingSource::Client);
         }
         return InteractionResult::Pass;
     }
     // Untamed: a bone tames one in three (the server side only).
-    if item.name() != "minecraft:bone" {
+    if item.name() != "minecraft:bone" || anger::is_angry(cx) {
         return InteractionResult::Pass;
     }
     if cx.e().next_int(3) == 0 {
@@ -295,20 +392,136 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         wolf.tame.set_owner(uuid);
         wolf.tame.tame = true;
         wolf.tame.sitting = true;
+        wolf.sitting_pose = true;
         set_wolf_data(cx, &wolf);
-        // `applyTamingSideEffects`: the tamed max health and full health.
-        cx.mob_mut()
-            .living
-            .attributes
-            .set_base("minecraft:max_health", 40.0);
-        cx.mob_mut().living.health = 40.0;
+        apply_taming_side_effects(cx);
         stop_navigation(cx);
         cx.set_target(None, TargetReason::Unknown);
         cx.entity_event(7);
     } else {
         cx.entity_event(6);
     }
-    InteractionResult::Success(crate::interaction::use_on::SwingSource::Server)
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.
+fn apply_taming_side_effects(cx: &mut MobCtx<'_>) {
+    cx.mob_mut()
+        .living
+        .attributes
+        .set_base("minecraft:max_health", 40.0);
+    cx.mob_mut().living.health = 40.0;
+}
+
+/// `registerGoals` in insertion order; the goals the goal library has. Missing: the wolf's
+/// avoid-llama goal and the two owner-hurt target goals (the player port carries no owner
+/// hurt memory), and the pack's non-tame prey goals.
+pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let float = FloatGoal::new(&mut ai.navigation);
+    let goals = &mut ai.goals;
+    goals.add(1, GoalKind::Float(float));
+    goals.add(1, GoalKind::Panic(PanicGoal::new(1.5)));
+    goals.add(2, GoalKind::SitWhenOrderedTo(SitWhenOrderedToGoal::new()));
+    goals.add(4, GoalKind::LeapAtTarget(LeapAtTargetGoal::new(0.4)));
+    goals.add(
+        5,
+        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, true)),
+    );
+    goals.add(
+        6,
+        GoalKind::FollowOwner(FollowOwnerGoal::new(1.0, 10.0, 2.0)),
+    );
+    goals.add(7, GoalKind::Breed(BreedGoal::new(1.0)));
+    goals.add(
+        8,
+        GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0)),
+    );
+    goals.add(9, GoalKind::Beg(BegGoal::new(8.0)));
+    goals.add(
+        10,
+        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0)),
+    );
+    goals.add(
+        10,
+        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+    let _ = type_id;
+    let targets = &mut ai.targets;
+    targets.add(
+        3,
+        GoalKind::HurtByTarget(HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new())),
+    );
+    targets.add(
+        4,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
+            EntityClass::Player,
+            10,
+            true,
+            false,
+            TargetSelector::AngryAt,
+        )),
+    );
+    targets.add(
+        8,
+        GoalKind::ResetUniversalAnger(anger::ResetUniversalAngerGoal::new(true)),
+    );
+}
+
+/// `Wolf.getBreedOffspring`: a wolf child with a parent's variant, the tamed parent's owner
+/// and a mixed collar, and a random sound variant.
+pub fn get_breed_offspring(
+    cx: &mut MobCtx<'_>,
+    partner: i32,
+) -> super::super::breeding::BreedOffspring {
+    use super::super::breeding::BreedOffspring;
+    let Some(own) = wolf_data(cx) else {
+        return BreedOffspring::Generic;
+    };
+    let partner_wolf = match cx
+        .world
+        .context_ref()
+        .entities
+        .get(partner)
+        .map(|entity| &entity.kind)
+    {
+        Some(crate::entity::EntityKind::Mob(mob)) => match &mob.species {
+            Species::Wolf(data) => Some(data.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(partner_wolf) = partner_wolf else {
+        return BreedOffspring::Generic;
+    };
+    let type_id = cx.type_id();
+    let pos = cx.base().pos;
+    let mut child = super::super::spawn::create(cx.world, type_id, pos);
+    // `this.random.nextBoolean()`: this parent's variant or the partner's.
+    let variant = if cx.e().next_boolean() {
+        own.variant
+    } else {
+        partner_wolf.variant
+    };
+    if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind
+        && let Species::Wolf(child_wolf) = &mut child_mob.species
+    {
+        child_wolf.variant = variant;
+        if own.tame.tame {
+            child_wolf.tame.set_owner(own.tame.owner);
+            child_wolf.tame.tame = true;
+            // `setTame(true, true)` applies the taming side effects.
+            child_mob
+                .living
+                .attributes
+                .set_base("minecraft:max_health", 40.0);
+            child_mob.living.health = 40.0;
+            child_wolf.collar = super::sheep::mixed_color(own.collar, partner_wolf.collar, cx.l());
+        }
+        let bound = i32::try_from(WOLF_SOUND_VARIANTS.len()).unwrap_or(1);
+        child_wolf.sound_variant =
+            WOLF_SOUND_VARIANTS[usize::try_from(cx.e().next_int(bound)).unwrap_or(0)];
+    }
+    BreedOffspring::Child(Box::new(child))
 }
 
 /// `isFood`: `#minecraft:wolf_food`.

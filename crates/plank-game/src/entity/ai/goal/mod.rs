@@ -15,6 +15,7 @@ pub mod patrol;
 pub mod raider;
 pub mod ranged;
 pub mod selector;
+pub mod tame;
 pub mod target;
 
 use super::{AiCx, LivingFacts};
@@ -124,6 +125,14 @@ pub enum GoalKind {
     Patrol(patrol::PatrolGoal),
     /// M11c1: `RangedCrossbowAttackGoal` (IP).
     CrossbowAttack(crossbow::CrossbowAttackGoal),
+    /// M11d WF: `FollowOwnerGoal`.
+    FollowOwner(tame::FollowOwnerGoal),
+    /// M11d WF: `SitWhenOrderedToGoal`.
+    SitWhenOrderedTo(tame::SitWhenOrderedToGoal),
+    /// M11d WF: `BegGoal`.
+    Beg(tame::BegGoal),
+    /// M11d WF: `ResetUniversalAngerTargetGoal`.
+    ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -177,6 +186,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.flags(),
             Self::Patrol(goal) => goal.flags(),
             Self::CrossbowAttack(goal) => goal.flags(),
+            Self::FollowOwner(goal) => goal.flags(),
+            Self::SitWhenOrderedTo(goal) => goal.flags(),
+            Self::Beg(goal) => goal.flags(),
+            Self::ResetUniversalAnger(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -229,6 +242,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.java_name(),
             Self::Patrol(goal) => goal.java_name(),
             Self::CrossbowAttack(goal) => goal.java_name(),
+            Self::FollowOwner(goal) => goal.java_name(),
+            Self::SitWhenOrderedTo(goal) => goal.java_name(),
+            Self::Beg(goal) => goal.java_name(),
+            Self::ResetUniversalAnger(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -281,6 +298,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_use(cx),
             Self::Patrol(goal) => goal.can_use(cx),
             Self::CrossbowAttack(goal) => goal.can_use(cx),
+            Self::FollowOwner(goal) => goal.can_use(cx),
+            Self::SitWhenOrderedTo(goal) => goal.can_use(cx),
+            Self::Beg(goal) => goal.can_use(cx),
+            Self::ResetUniversalAnger(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -333,6 +354,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_continue(cx),
             Self::Patrol(goal) => goal.can_continue(cx),
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
+            Self::FollowOwner(goal) => goal.can_continue(cx),
+            Self::SitWhenOrderedTo(goal) => goal.can_continue(cx),
+            Self::Beg(goal) => goal.can_continue(cx),
+            Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -385,6 +410,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.is_interruptable(),
             Self::Patrol(goal) => goal.is_interruptable(),
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
+            Self::FollowOwner(goal) => goal.is_interruptable(),
+            Self::SitWhenOrderedTo(goal) => goal.is_interruptable(),
+            Self::Beg(goal) => goal.is_interruptable(),
+            Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -437,6 +466,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.start(cx),
             Self::Patrol(goal) => goal.start(cx),
             Self::CrossbowAttack(goal) => goal.start(cx),
+            Self::FollowOwner(goal) => goal.start(cx),
+            Self::SitWhenOrderedTo(goal) => goal.start(cx),
+            Self::Beg(goal) => goal.start(cx),
+            Self::ResetUniversalAnger(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -489,6 +522,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.stop(cx),
             Self::Patrol(goal) => goal.stop(cx),
             Self::CrossbowAttack(goal) => goal.stop(cx),
+            Self::FollowOwner(goal) => goal.stop(cx),
+            Self::SitWhenOrderedTo(goal) => goal.stop(cx),
+            Self::Beg(goal) => goal.stop(cx),
+            Self::ResetUniversalAnger(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -541,6 +578,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.tick(cx),
             Self::Patrol(goal) => goal.tick(cx),
             Self::CrossbowAttack(goal) => goal.tick(cx),
+            Self::FollowOwner(goal) => goal.tick(cx),
+            Self::SitWhenOrderedTo(goal) => goal.tick(cx),
+            Self::Beg(goal) => goal.tick(cx),
+            Self::ResetUniversalAnger(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -593,6 +634,10 @@ impl GoalKind {
             Self::Raider(goal) => goal.requires_update_every_tick(),
             Self::Patrol(goal) => goal.requires_update_every_tick(),
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
+            Self::FollowOwner(goal) => goal.requires_update_every_tick(),
+            Self::SitWhenOrderedTo(goal) => goal.requires_update_every_tick(),
+            Self::Beg(goal) => goal.requires_update_every_tick(),
+            Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

@@ -179,6 +179,7 @@ fn m11d_wf_sync_writes_non_defaults() {
     };
     wolf.tame.tame = true;
     wolf.tame.sitting = true;
+    wolf.sitting_pose = true;
     let mut data = SynchedData::default();
     sync_data(type_id, &wolf, &mut data);
     let flags = index(type_id, "DATA_FLAGS_ID").unwrap();
@@ -423,4 +424,250 @@ fn m11d_wf_is_food_is_the_wolf_food_tag() {
     assert!(is_food(item("minecraft:rotten_flesh")));
     assert!(!is_food(item("minecraft:bone")));
     assert!(kinds::is_food(wolf_type(), item("minecraft:beef")));
+}
+
+/// The wolf's `S` lines hash to `mobdata_d.digest`.
+#[test]
+fn m11d_wf_mobdata_lines_match_the_oracle() {
+    use crate::entity::mob::tests::{digest, spawn_line};
+    const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for entry in DIGEST.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if parts.get(1) != Some(&"wolf") {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => crate::entity::mob::tests::a_line(path),
+            [tag @ ("S" | "P"), path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    tag,
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&line) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert!(checked >= 19, "the A and S lines ({checked})");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A player at `feet` holding `hand` in the main hand.
+fn facts_at(hand: ItemId, feet: Vec3) -> PlayerFacts {
+    let mut facts = PlayerFacts::standing(PLAYER, feet);
+    facts.hands[0] = hand;
+    facts
+}
+
+#[test]
+fn m11d_wf_follow_owner_teleports_to_a_far_owner() {
+    use crate::entity::ai::goal::tame::FollowOwnerGoal;
+    use crate::entity::ai::test_support::Harness;
+    let mut h = Harness::new("minecraft:wolf", AT);
+    let owner_at = Vec3::new(40.5, 64.0, 8.5);
+    h.world.add_player(facts_at(ItemId::AIR, owner_at));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in 34..=46 {
+        for z in 2..=14 {
+            h.world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    edit_wolf(&mut h.world, h.id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let mut goal = FollowOwnerGoal::new(1.0, 10.0, 2.0);
+    h.run(|cx| {
+        assert!(goal.can_use(cx), "the owner is loaded and 32 blocks away");
+        goal.start(cx);
+        goal.tick(cx);
+    });
+    let pos = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
+    assert!(
+        pos.distance_squared(owner_at) < 12.0 * 12.0,
+        "teleported next to the owner: {pos:?}"
+    );
+}
+
+#[test]
+fn m11d_wf_no_owner_means_no_following() {
+    use crate::entity::ai::goal::tame::FollowOwnerGoal;
+    use crate::entity::ai::test_support::Harness;
+    let mut h = Harness::new("minecraft:wolf", AT);
+    let mut goal = FollowOwnerGoal::new(1.0, 10.0, 2.0);
+    h.run(|cx| {
+        assert!(!goal.can_use(cx));
+        goal.start(cx);
+        goal.tick(cx);
+    });
+    assert_eq!(
+        h.world.context_ref().entities.get(h.id).unwrap().base.pos,
+        AT,
+        "an ownerless wolf never teleports"
+    );
+}
+
+#[test]
+fn m11d_wf_sit_when_ordered_sets_the_pose() {
+    use crate::entity::ai::goal::tame::SitWhenOrderedToGoal;
+    use crate::entity::ai::test_support::Harness;
+    let mut h = Harness::new("minecraft:wolf", AT);
+    if let Some(entity) = h.world.context().entities.get_mut(h.id) {
+        entity.base.on_ground = true;
+    }
+    edit_wolf(&mut h.world, h.id, |wolf| {
+        wolf.tame.tame = true;
+        wolf.tame.sitting = true;
+    });
+    let mut goal = SitWhenOrderedToGoal::new();
+    h.run(|cx| {
+        assert!(goal.can_use(cx));
+        goal.start(cx);
+        assert!(goal.can_continue(cx));
+    });
+    assert!(wolf_of(&h.world, h.id).sitting_pose);
+    h.run(|cx| goal.stop(cx));
+    assert!(!wolf_of(&h.world, h.id).sitting_pose);
+}
+
+#[test]
+fn m11d_wf_beg_goal_sets_the_interested_flag_and_draws_the_look() {
+    use crate::entity::ai::goal::adjusted_tick_delay;
+    use crate::entity::ai::goal::tame::BegGoal;
+    use crate::entity::ai::test_support::Harness;
+    let mut h = Harness::new("minecraft:wolf", AT);
+    h.world
+        .add_player(facts_at(item("minecraft:bone"), Vec3::new(11.5, 64.0, 8.5)));
+    let mut goal = BegGoal::new(8.0);
+    let mut expected_look = 0;
+    h.run(|cx| {
+        let mut expected = cx.mob.e().clone();
+        let draw = expected.next_int(40);
+        expected_look = adjusted_tick_delay(false, 40 + draw);
+        assert!(goal.can_use(cx), "the player holds a bone");
+        goal.start(cx);
+    });
+    assert_eq!(goal.look_time, expected_look);
+    let interested = index(wolf_type(), "DATA_INTERESTED_ID").unwrap();
+    assert_eq!(
+        h.world
+            .context_ref()
+            .entities
+            .get(h.id)
+            .unwrap()
+            .base
+            .data
+            .get(interested),
+        Some(&DataValue::Boolean(true))
+    );
+    h.run(|cx| goal.stop(cx));
+    assert_eq!(
+        h.world
+            .context_ref()
+            .entities
+            .get(h.id)
+            .unwrap()
+            .base
+            .data
+            .get(interested),
+        None
+    );
+}
+
+#[test]
+fn m11d_wf_anger_starts_on_a_player_target_with_its_draw() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    world.seed_randoms(123, 7, 9);
+    let mut expected = JavaRandom::new(123);
+    let ticks = expected.next_int(381) + 400;
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    cx.set_target(
+        Some(EntityRef::Player(PLAYER)),
+        crate::hooks::TargetReason::TargetAttackedEntity,
+    );
+    anger::update_persistent_anger(&mut cx, true);
+    assert!(anger::is_angry(&cx));
+    let anger = anger::anger(cx.mob()).unwrap();
+    assert_eq!(anger.end_time, cx.game_time() + i64::from(ticks));
+    assert_eq!(anger.angry_at, Some(u128::from(PLAYER.cast_unsigned())));
+    // The anger ends when the timer runs out.
+    if let EntityKind::Mob(mob) = &mut cx.world.context().entities.get_mut(id).unwrap().kind
+        && let Species::Wolf(wolf) = &mut mob.species
+    {
+        wolf.anger.end_time = 0;
+    }
+    assert!(!anger::is_angry(&cx));
+}
+
+#[test]
+fn m11d_wf_breeding_child_takes_a_parent_variant_and_the_owner() {
+    use crate::entity::mob::breeding::BreedOffspring;
+    let (mut world, parent) = world_with(ItemId::AIR);
+    let partner = world.add_mob("minecraft:wolf", Vec3::new(3.5, 64.0, 0.5));
+    edit_wolf(&mut world, parent, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+        wolf.variant = "minecraft:spotted";
+        wolf.collar = 11;
+    });
+    edit_wolf(&mut world, partner, |wolf| {
+        wolf.variant = "minecraft:snowy";
+        wolf.collar = 14;
+    });
+    world.seed_randoms(42, 7, 9);
+    let mut expected_collar = world.context_ref().random.clone();
+    let collar = crate::entity::mob::kinds::sheep::mixed_color(11, 14, &mut expected_collar);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: parent,
+    };
+    let BreedOffspring::Child(child) = get_breed_offspring(&mut cx, partner) else {
+        panic!("a wolf child");
+    };
+    let EntityKind::Mob(child_mob) = &child.kind else {
+        panic!("not a mob")
+    };
+    let Species::Wolf(child_wolf) = &child_mob.species else {
+        panic!("not a wolf")
+    };
+    assert!(child_wolf.tame.tame);
+    assert_eq!(
+        child_wolf.tame.owner,
+        Some(u128::from(PLAYER.cast_unsigned()))
+    );
+    assert_eq!(
+        child_mob.living.health, 40.0,
+        "setTame applies the side effects"
+    );
+    assert!(
+        child_wolf.variant == "minecraft:spotted" || child_wolf.variant == "minecraft:snowy",
+        "a parent's variant"
+    );
+    assert_eq!(child_wolf.collar, collar);
+    assert!(WOLF_SOUND_VARIANTS.contains(&child_wolf.sound_variant));
 }

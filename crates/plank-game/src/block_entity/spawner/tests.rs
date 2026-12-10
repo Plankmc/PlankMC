@@ -470,10 +470,10 @@ fn m11b_spawner_pre_hook_cancel_and_abort() {
 
 #[test]
 fn m11b_spawner_unsupported_type_stays_saved_and_resets() {
-    // A D1 kind whose package has not landed (the wolf was this placeholder until WF).
+    // A D1 kind whose package has not landed (no M11d package implements the sniffer).
     let unsupported = Compound::new().with(
         "entity",
-        Compound::new().with("id", "minecraft:cat").with(
+        Compound::new().with("id", "minecraft:sniffer").with(
             "Pos",
             Tag::List(vec![Tag::Double(2.5), Tag::Double(64.0), Tag::Double(0.5)]),
         ),
