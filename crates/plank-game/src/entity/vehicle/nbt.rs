@@ -13,10 +13,12 @@
 //! nonzero seed, or the item list); an untouched mixed compound stays as stored.
 
 use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
 
 use super::record::{
     BoatData, ContainerData, MinecartData, MinecartKind, Vehicle, VehicleData, VehicleKind,
 };
+use crate::entity::EntityBase;
 use crate::entity::nbt::{read_state_tag, state_tag};
 
 /// The kind keys in vanilla's write order (a container's from `ContainerEntity`, a
@@ -139,6 +141,158 @@ pub fn encode(vehicle: &Vehicle) -> Compound {
     }
     write_passengers(&mut out, &vehicle.passengers);
     out
+}
+
+// =============================================================================================
+// The common-base bridge (what the `EntityKind::Vehicle` dispatch arm will call)
+// =============================================================================================
+
+/// Decodes a stored boat or minecart into the shared entity base and the vehicle record:
+/// the conversion the `EntityKind::Vehicle` dispatch arm will call.
+///
+/// The base reads the common keys (`Pos` is required) and leaves the vehicle's own keys
+/// to the record ([`modeled_keys`] are not duplicated in [`EntityBase::unknown`]); the
+/// record keeps the whole compound, so [`encode`] still writes M10's bytes back. `None`
+/// for a legacy id (it has no entity type) or a compound without a valid `id`/`Pos`.
+pub fn decode_with_base(stored: &Compound) -> Option<(EntityBase, Vehicle)> {
+    let id = stored.string("id")?;
+    let type_id = crate::entity::types::type_id(id)?;
+    let vehicle = decode(stored)?;
+    let base = crate::entity::nbt::decode_common(stored, type_id, &modeled_keys(vehicle.kind))?;
+    Some((base, vehicle))
+}
+
+/// Writes the base's `Pos`, `Motion`, `Rotation` and `UUID` back into the record's stored
+/// compound (the bounded common bridge).
+///
+/// The comparison is against the stored compound decoded as the entity loader reads it
+/// ([`CommonBaseline`]), not against the raw tags: a wrong-length vector, a clamped
+/// motion, a normalized rotation or an unreadable UUID stays untouched on a no-op. A key
+/// is written in place when the base differs from that baseline, so a meaningful change
+/// (including setting a formerly nondefault value back to its default) is saved. Every
+/// other common key and every unknown key stays as stored.
+#[allow(clippy::float_cmp, reason = "the loader's exact value comparison")]
+pub fn write_base(vehicle: &mut Vehicle, base: &EntityBase) {
+    let baseline = CommonBaseline::of(&vehicle.raw);
+    if baseline.pos != base.pos {
+        vehicle
+            .raw
+            .insert("Pos", vector_tag([base.pos.x, base.pos.y, base.pos.z]));
+    }
+    if baseline.motion != base.motion {
+        vehicle.raw.insert(
+            "Motion",
+            vector_tag([base.motion.x, base.motion.y, base.motion.z]),
+        );
+    }
+    if baseline.rotation != (base.yaw, base.pitch) {
+        vehicle.raw.insert(
+            "Rotation",
+            Tag::List(vec![
+                Tag::Float(pos_zero_f(base.yaw)),
+                Tag::Float(pos_zero_f(base.pitch)),
+            ]),
+        );
+    }
+    if baseline.uuid != base.uuid {
+        vehicle
+            .raw
+            .insert("UUID", crate::entity::item::uuid_tag(base.uuid));
+    }
+}
+
+/// `Entity.load`'s motion clamp.
+const MAX_LOADED_MOTION: f64 = 10.0;
+
+/// The four common values as the entity loader reads them from a stored compound: the
+/// baseline a write compares against, so a stored form the loader normalizes is not
+/// mistaken for a change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CommonBaseline {
+    /// `Pos`.
+    pos: Vec3,
+    /// `Motion`, clamped like the loader.
+    motion: Vec3,
+    /// `Rotation`: finite yaw, pitch wrapped and clamped to ±90.
+    rotation: (f32, f32),
+    /// `UUID`, when it is four ints.
+    uuid: u128,
+}
+
+impl CommonBaseline {
+    /// Reads the four values exactly as `entity::nbt`'s common decode does;
+    /// `baseline_matches_the_common_decode` keeps the two in step.
+    fn of(stored: &Compound) -> Self {
+        let motion = stored_vec3(stored, "Motion").map_or_else(Vec3::default, |motion| {
+            let clamp = |v: f64| if v.abs() > MAX_LOADED_MOTION { 0.0 } else { v };
+            Vec3::new(clamp(motion.x), clamp(motion.y), clamp(motion.z))
+        });
+        Self {
+            pos: stored_vec3(stored, "Pos").unwrap_or_default(),
+            motion,
+            rotation: stored_rotation(stored).unwrap_or((0.0, 0.0)),
+            uuid: stored_uuid(stored).unwrap_or(0),
+        }
+    }
+}
+
+/// `Vec3.CODEC` over a numeric collection: exactly three finite components.
+fn stored_vec3(stored: &Compound, key: &str) -> Option<Vec3> {
+    match stored.numbers(key)?.as_slice() {
+        [x, y, z] if x.is_finite() && y.is_finite() && z.is_finite() => Some(Vec3::new(*x, *y, *z)),
+        _ => None,
+    }
+}
+
+/// `Vec2.CODEC` for the rotation, normalized as `Entity.load` does.
+#[allow(clippy::cast_possible_truncation, reason = "floats on disk")]
+fn stored_rotation(stored: &Compound) -> Option<(f32, f32)> {
+    match stored.numbers("Rotation")?.as_slice() {
+        [yaw, pitch] => {
+            let (yaw, pitch) = (*yaw as f32, *pitch as f32);
+            Some((
+                if yaw.is_finite() { yaw } else { 0.0 },
+                if pitch.is_finite() {
+                    (pitch % 360.0).clamp(-90.0, 90.0)
+                } else {
+                    0.0
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// `UUIDUtil.CODEC`: four ints, most significant first.
+fn stored_uuid(stored: &Compound) -> Option<u128> {
+    match stored.int_array("UUID")? {
+        parts @ [_, _, _, _] => Some(uuid_of(parts)),
+        _ => None,
+    }
+}
+
+/// Three doubles, a zero of either sign written as the shared positive tag.
+fn vector_tag(v: [f64; 3]) -> Tag {
+    Tag::List(v.map(|c| Tag::Double(pos_zero(c))).to_vec())
+}
+
+/// A UUID from its four big-endian ints (`UUIDUtil.uuidFromIntArray`).
+fn uuid_of(parts: &[i32]) -> u128 {
+    parts.iter().fold(0_u128, |acc, part| {
+        (acc << 32) | u128::from(part.cast_unsigned())
+    })
+}
+
+/// `DoubleTag.valueOf`: a zero of either sign is the shared positive tag.
+#[allow(clippy::float_cmp, reason = "Java's == 0.0, true for both zeros")]
+fn pos_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+/// `FloatTag.valueOf`: the same for floats.
+#[allow(clippy::float_cmp, reason = "Java's == 0.0f, true for both zeros")]
+fn pos_zero_f(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 // =============================================================================================
@@ -840,5 +994,236 @@ mod tests {
                 "Enabled"
             ]
         );
+    }
+
+    // =========================================================================================
+    // The common-base bridge
+    // =========================================================================================
+
+    fn uuid_of(parts: [i32; 4]) -> u128 {
+        parts.into_iter().fold(0_u128, |acc, part| {
+            (acc << 32) | u128::from(part.cast_unsigned())
+        })
+    }
+
+    /// The bridge reads the common base (with its synched flags) next to the vehicle
+    /// record; the record's own keys are not duplicated in the base's unknown set.
+    #[test]
+    fn base_and_record_load_together() {
+        let passenger = Compound::new().with("id", "minecraft:chicken");
+        let stored = Compound::new()
+            .with("id", "minecraft:oak_chest_boat")
+            .with("Pos", doubles([0.5, -59.0, 0.5]))
+            .with("Motion", doubles([0.0, -0.1, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(90.0), Tag::Float(0.0)]),
+            )
+            .with("Air", 200_i16)
+            .with("Silent", true)
+            .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with("Items", Tag::List(Vec::new()))
+            .with("Passengers", Tag::List(vec![Tag::Compound(passenger)]))
+            .with("Paper.SpawnReason", "COMMAND");
+        let (base, vehicle) = decode_with_base(&stored).expect("a vehicle");
+        assert_eq!(base.uuid, uuid_of([1, 2, 3, 4]));
+        assert_eq!(base.pos, Vec3::new(0.5, -59.0, 0.5));
+        assert_eq!(base.motion, Vec3::new(0.0, -0.1, 0.0));
+        assert_eq!((base.yaw, base.pitch), (90.0, 0.0));
+        assert_eq!(base.air, 200);
+        assert!(base.silent);
+        assert_eq!(base.passengers.len(), 1);
+        assert_eq!(
+            vehicle.kind,
+            VehicleKind::Boat {
+                wood: BoatWood::Oak,
+                chest: true
+            }
+        );
+        // The record owns the vehicle keys; the base owns the rest.
+        assert!(!base.unknown.contains_key("Items"));
+        assert!(base.unknown.contains_key("Paper.SpawnReason"));
+        assert_eq!(bytes(&encode(&vehicle)), bytes(&stored));
+    }
+
+    /// An untouched base writes nothing: the stored tag types and order survive.
+    #[test]
+    fn base_write_keeps_untouched_bytes() {
+        let stored = stored("minecraft:minecart")
+            .with("Motion", doubles([0.0, -0.1, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(90.0), Tag::Float(0.0)]),
+            );
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        write_base(&mut vehicle, &base);
+        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+    }
+
+    /// A changed base rewrites only the four common keys, in place.
+    #[test]
+    fn base_write_updates_changed_common_keys_in_place() {
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", doubles([0.0, 0.0, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(0.0), Tag::Float(0.0)]),
+            )
+            .with("Paper.SpawnReason", "COMMAND");
+        let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        base.pos = Vec3::new(1.25, -58.0, 2.5);
+        base.motion = Vec3::new(0.1, 0.2, -0.3);
+        base.yaw = 45.0;
+        base.pitch = -10.0;
+        base.uuid = uuid_of([9, 8, 7, 6]);
+        write_base(&mut vehicle, &base);
+        assert_eq!(vehicle.raw.numbers("Pos"), Some(vec![1.25, -58.0, 2.5]));
+        assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.1, 0.2, -0.3]));
+        assert_eq!(vehicle.raw.numbers("Rotation"), Some(vec![45.0, -10.0]));
+        assert_eq!(vehicle.raw.int_array("UUID"), Some(&[9, 8, 7, 6][..]));
+        // The keys were replaced in place; the unknown key is untouched.
+        let keys: Vec<&str> = vehicle.raw.iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "Pos",
+                "UUID",
+                "Motion",
+                "Rotation",
+                "Paper.SpawnReason"
+            ]
+        );
+        assert_eq!(vehicle.raw.string("Paper.SpawnReason"), Some("COMMAND"));
+    }
+
+    /// A stored form the base cannot read is left alone while the base is default.
+    #[test]
+    fn base_write_keeps_unreadable_values() {
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", "not a vector")
+            .with("Rotation", Tag::String("none".into()));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
+        write_base(&mut vehicle, &base);
+        assert_eq!(
+            vehicle.raw.get("Motion"),
+            Some(&Tag::String("not a vector".into()))
+        );
+        assert_eq!(
+            vehicle.raw.get("Rotation"),
+            Some(&Tag::String("none".into()))
+        );
+    }
+
+    /// A noncanonical stored form that reads as the base is not normalized.
+    #[test]
+    fn base_write_keeps_a_noncanonical_pos_type() {
+        let stored = stored("minecraft:oak_boat").with("Pos", Tag::IntArray(vec![0, -60, 0]));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        assert_eq!(base.pos, Vec3::new(0.0, -60.0, 0.0));
+        write_base(&mut vehicle, &base);
+        assert_eq!(
+            vehicle.raw.get("Pos"),
+            Some(&Tag::IntArray(vec![0, -60, 0]))
+        );
+    }
+
+    /// The bridge needs a modern entity type and a valid `Pos`; the record codec alone
+    /// reads neither.
+    #[test]
+    fn decode_with_base_needs_a_modern_type_and_pos() {
+        let legacy = Compound::new()
+            .with("id", "minecraft:boat")
+            .with("Type", "spruce")
+            .with("Pos", doubles([0.5, -60.0, 0.5]));
+        assert!(decode(&legacy).is_some());
+        assert!(decode_with_base(&legacy).is_none());
+        let mut no_pos = stored("minecraft:oak_boat");
+        assert!(no_pos.remove("Pos").is_some());
+        assert!(decode(&no_pos).is_some());
+        assert!(decode_with_base(&no_pos).is_none());
+    }
+
+    /// The write baseline agrees with the common decode it mirrors (the guard against
+    /// the two drifting apart).
+    #[test]
+    #[allow(clippy::float_cmp, reason = "the loader's exact values")]
+    fn baseline_matches_the_common_decode() {
+        let cases = [
+            stored("minecraft:oak_boat"),
+            stored("minecraft:minecart").with("Motion", doubles([20.0, -0.1, 0.0])),
+            stored("minecraft:oak_boat")
+                .with("UUID", Tag::IntArray(vec![1, 2, 3]))
+                .with("Pos", Tag::IntArray(vec![0, -60, 0])),
+            stored("minecraft:oak_boat").with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(f32::NAN), Tag::Float(180.0)]),
+            ),
+        ];
+        for compound in cases {
+            let (base, _) = decode_with_base(&compound).expect("a vehicle");
+            let baseline = CommonBaseline::of(&compound);
+            assert_eq!(baseline.pos, base.pos, "{compound:?}");
+            assert_eq!(baseline.motion, base.motion, "{compound:?}");
+            assert_eq!(baseline.rotation, (base.yaw, base.pitch), "{compound:?}");
+            assert_eq!(baseline.uuid, base.uuid, "{compound:?}");
+        }
+    }
+
+    /// A stored value the loader normalizes (clamped motion, wrapped and clamped pitch,
+    /// a wrong length, an invalid UUID) is not rewritten on a no-op.
+    #[test]
+    fn base_write_keeps_normalized_stored_values() {
+        let stored = stored("minecraft:minecart")
+            .with("Motion", doubles([20.0, 0.0, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(10.0), Tag::Float(180.0)]),
+            )
+            .with("UUID", Tag::IntArray(vec![1, 2, 3]));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        assert_eq!(base.motion, Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(base.pitch, 90.0);
+        assert_eq!(base.uuid, 0);
+        write_base(&mut vehicle, &base);
+        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+
+        // Wrong lengths read as the default and stay as stored too.
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", Tag::List(vec![Tag::Double(0.0)]))
+            .with("Rotation", Tag::List(vec![Tag::Float(0.0)]));
+        let (base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        write_base(&mut vehicle, &base);
+        assert_eq!(bytes(&vehicle.raw), bytes(&stored));
+    }
+
+    /// A base change away from a readable stored value still writes, even to the default.
+    #[test]
+    fn base_write_still_writes_meaningful_changes() {
+        let stored = stored("minecraft:oak_boat")
+            .with("Motion", doubles([0.5, 0.0, 0.0]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(0.0), Tag::Float(45.0)]),
+            );
+        let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        base.motion = Vec3::new(0.0, 0.0, 0.0);
+        base.pitch = 0.0;
+        base.uuid = 0;
+        write_base(&mut vehicle, &base);
+        assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.0, 0.0, 0.0]));
+        assert_eq!(vehicle.raw.numbers("Rotation"), Some(vec![0.0, 0.0]));
+        assert_eq!(vehicle.raw.int_array("UUID"), Some(&[0, 0, 0, 0][..]));
+    }
+
+    /// An unreadable stored value is written when the base carries a real value.
+    #[test]
+    fn base_write_writes_when_unreadable_and_base_is_set() {
+        let stored = stored("minecraft:oak_boat").with("Motion", "not a vector");
+        let (mut base, mut vehicle) = decode_with_base(&stored).expect("a vehicle");
+        base.motion = Vec3::new(0.1, 0.2, 0.3);
+        write_base(&mut vehicle, &base);
+        assert_eq!(vehicle.raw.numbers("Motion"), Some(vec![0.1, 0.2, 0.3]));
     }
 }
