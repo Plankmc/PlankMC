@@ -90,6 +90,23 @@ fn m11c2_wd_anger_increase_clamps_and_decays() {
 }
 
 #[test]
+fn m11c2_wd_anger_increase_sorts_immediately() {
+    use crate::entity::EntityRef;
+    let mut anger = AngerManagement::new(Vec::new());
+    let low = EntityRef::Stored(7);
+    let high = EntityRef::Stored(8);
+    anger.increase_anger(low, 1, 35);
+    anger.increase_anger(high, 2, 100);
+    assert_eq!(anger.suspects, [high, low], "the angriest suspect first");
+    anger.increase_anger(low, 1, 150);
+    assert_eq!(anger.suspects, [low, high], "150 before 100");
+    assert_eq!(anger.highest_anger, 150);
+    anger.clear_anger(low);
+    assert_eq!(anger.suspects, [high]);
+    assert_eq!(anger.highest_anger, 100);
+}
+
+#[test]
 fn m11c2_wd_pose_dimensions() {
     let base = (0.9_f32, 2.9_f32, 2.465_000_2_f32);
     assert_eq!(super::dimensions(base, WardenPose::Standing), base);

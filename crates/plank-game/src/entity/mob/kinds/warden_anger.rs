@@ -332,12 +332,9 @@ impl AngerManagement {
             self.put(entity, uuid, current_anger);
             self.suspects.push(entity);
         }
-        self.highest_anger = self
-            .suspects
-            .iter()
-            .map(|&e| self.anger_of(e))
-            .max()
-            .unwrap_or(0);
+        // Vanilla sorts after every increase (`sortAndUpdateHighestAnger`), so the active
+        // entity is the top suspect at once, not only after the next anger tick.
+        self.sort();
         current_anger
     }
 
@@ -345,12 +342,7 @@ impl AngerManagement {
     pub fn clear_anger(&mut self, entity: EntityRef) {
         self.remove(entity);
         self.suspects.retain(|e| *e != entity);
-        self.highest_anger = self
-            .suspects
-            .iter()
-            .map(|&e| self.anger_of(e))
-            .max()
-            .unwrap_or(0);
+        self.sort();
     }
 
     /// `getActiveAnger(currentTarget)`: the highest anger with no target, else the target's.

@@ -14,6 +14,8 @@ pub mod navigation;
 pub(crate) mod oracle_c1;
 #[cfg(test)]
 pub(crate) mod oracle_c2;
+#[cfg(test)]
+pub(crate) mod oracle_or2;
 pub mod path;
 pub mod random_pos;
 pub mod sensing;
