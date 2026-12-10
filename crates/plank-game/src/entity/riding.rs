@@ -105,6 +105,19 @@ pub fn rider_input_of(world: &dyn BlockWorld, players: &dyn PlayerPort, vehicle:
         .map_or_else(RideInput::default, |player| players.ride_input(player))
 }
 
+/// `getRiddenSpeed(controller)` of the stored mob `id` now (after its `tickRidden`): `None`
+/// for a mob no player controls.
+pub fn ridden_speed_of(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> Option<f32> {
+    let rider = controlling_player(world, players, id)?;
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let sprinting =
+        super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting);
+    Some(super::mob::kinds::ridden_speed(mob, sprinting))
+}
+
 /// A controlled mob's steering for one travel tick (`getRiddenInput` and `getRiddenSpeed`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiddenDrive {

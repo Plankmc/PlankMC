@@ -112,6 +112,9 @@ pub struct Drive {
     pub jumping: bool,
     /// Whether the navigation floats (`getNavigation().canFloat()`).
     pub can_float: bool,
+    /// Whether a player controls the mob (`getControllingPassenger() instanceof Player`):
+    /// its flying speed is then `speed * 0.1` instead of 0.02.
+    pub player_ridden: bool,
 }
 
 /// What the travel reads about the entity for one tick; `drive` is `None` for players.
@@ -381,7 +384,13 @@ fn travel_in_air(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Tra
     };
     let on_ground = state.on_ground;
     state.motion = drive_relative(input, state.motion, |drive| {
-        friction_influenced_speed(on_ground, drive.speed, block_friction, 0.02)
+        // `getFlyingSpeed`: a player-controlled mob flies at a tenth of its speed.
+        let flying_speed = if drive.player_ridden {
+            drive.speed * 0.1
+        } else {
+            0.02
+        };
+        friction_influenced_speed(on_ground, drive.speed, block_friction, flying_speed)
     });
     if climbing_before {
         body.reset_fall_distance();

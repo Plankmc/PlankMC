@@ -677,7 +677,13 @@ fn execute(
                     f64::from(source.pos.y) + f64::from(sy) + y_offset,
                     f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
                 );
-                crate::entity::vehicle::minecart::spawn(world, kind, spawn_pos, Vec3::ZERO);
+                crate::entity::vehicle::minecart::spawn_from_stack(
+                    world,
+                    kind,
+                    spawn_pos,
+                    Vec3::ZERO,
+                    &stack,
+                );
                 stack.shrink(1);
             }
             (stack, true)

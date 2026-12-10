@@ -778,12 +778,8 @@ fn vehicle_attachment(passenger: &Entity) -> Vec3 {
 /// `EntityAttachments.transformPoint`: `point.yRot(−yaw × π / 180)` with `Mth`'s table.
 fn rotate_y(point: Vec3, yaw: f32) -> Vec3 {
     let radians = -yaw * (std::f32::consts::PI / 180.0);
-    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
-        radians,
-    )));
-    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
-        radians,
-    )));
+    let cos = f64::from(crate::util::mth::cos(radians));
+    let sin = f64::from(crate::util::mth::sin(radians));
     Vec3::new(
         point.x * cos + point.z * sin,
         point.y,

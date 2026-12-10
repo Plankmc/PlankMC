@@ -304,10 +304,10 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
 
 /// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so the standard spawner
 /// must refuse it as the pre-seam generic type did; an opaque C1 kind keeps its old answer.
+/// HA's horse has landed since (its codec and type rule exist), so it left the list.
 #[test]
 fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
     let horse_family = [
-        "horse",
         "donkey",
         "mule",
         "skeleton_horse",
@@ -333,7 +333,8 @@ fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
         "an opaque C1 kind keeps its old answer"
     );
     // The gate classifier: the pre-codec D1 skips it, an opaque C1 and a coded species keep it.
-    assert!(!has_type_rule(&Species::for_type(ty("horse"))));
+    // HA's horse has landed: it now has a type rule.
+    assert!(has_type_rule(&Species::for_type(ty("horse"))));
     assert!(has_type_rule(&Species::for_type(ty("zombie_nautilus"))));
     assert!(has_type_rule(&Species::for_type(ty("cow"))));
 }

@@ -121,7 +121,7 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
         body.body_yaw = yaw;
         body.old_body_yaw = yaw;
     }
-    super::super::steer::tick_boost(cx.mob_mut());
+    super::super::steer::tick_boost_synced(cx);
 }
 
 /// `getControllingPassenger() instanceof Player`: saddled and holding a carrot on a stick.

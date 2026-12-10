@@ -24,6 +24,7 @@ pub mod crafting;
 pub mod furnace;
 pub mod generic_3x3;
 pub mod hopper;
+pub mod horse;
 pub mod inventory_menu;
 pub mod lectern;
 pub mod loom;

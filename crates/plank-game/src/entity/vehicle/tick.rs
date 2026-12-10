@@ -147,6 +147,9 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     let pos = [entity.base.pos.x, entity.base.pos.y, entity.base.pos.z];
     let item_name = vehicle.kind.drop_item();
     let custom_name = entity.base.custom_name.clone();
+    // M11d MH: a container minecart scatters its contents before it goes
+    // (`AbstractMinecartContainer.dropContents`).
+    super::hopper_minecart::drop_contents(world, id);
     remove_entity(world, id, RemovalReason::Killed);
     if !world.context_ref().rules.entity_drops {
         return;

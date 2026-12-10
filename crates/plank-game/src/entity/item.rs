@@ -101,26 +101,6 @@ const LAVA_FIRE_TICKS: i32 = 300;
 
 pub use crate::util::java_random::JavaRandom;
 
-/// `Mth.sin`: vanilla's 65536-entry float table.
-pub fn mth_sin(value: f32) -> f32 {
-    table_sin(value * 10430.378)
-}
-
-/// `Mth.cos`: the same table, a quarter turn later.
-pub fn mth_cos(value: f32) -> f32 {
-    table_sin(value * 10430.378 + 16384.0)
-}
-
-fn table_sin(scaled: f32) -> f32 {
-    // Java's `(int)` of a float saturates and maps NaN to 0, like `as`.
-    #[allow(clippy::cast_possible_truncation)]
-    let index = (scaled as i32) & 0xFFFF;
-    // `(float) Math.sin(i * PI * 2 / 65536)`.
-    #[allow(clippy::cast_possible_truncation)]
-    let value = (f64::from(index) * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32;
-    value
-}
-
 // =============================================================================================
 // Spawning
 // =============================================================================================
@@ -181,16 +161,16 @@ pub fn player_drop(
         let power = random.next_float() * 0.5;
         let direction = random.next_float() * std::f32::consts::TAU;
         [
-            f64::from(-mth_sin(direction) * power),
+            f64::from(-crate::util::mth::sin(direction) * power),
             f64::from(0.2_f32),
-            f64::from(mth_cos(direction) * power),
+            f64::from(crate::util::mth::cos(direction) * power),
         ]
     } else {
         let to_radians = std::f32::consts::PI / 180.0;
-        let sin_x = mth_sin(pitch * to_radians);
-        let cos_x = mth_cos(pitch * to_radians);
-        let sin_y = mth_sin(yaw * to_radians);
-        let cos_y = mth_cos(yaw * to_radians);
+        let sin_x = crate::util::mth::sin(pitch * to_radians);
+        let cos_x = crate::util::mth::cos(pitch * to_radians);
+        let sin_y = crate::util::mth::sin(yaw * to_radians);
+        let cos_y = crate::util::mth::cos(yaw * to_radians);
         let direction = random.next_float() * std::f32::consts::TAU;
         let power = 0.02 * random.next_float();
         let spread = (random.next_float() - random.next_float()) * 0.1;

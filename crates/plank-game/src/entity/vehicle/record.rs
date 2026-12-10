@@ -2,17 +2,18 @@
 //! beyond the common entity fields, and the stored compound it was decoded from.
 //!
 //! The record models the family data the vehicle simulation touches (a chest's container
-//! keys, a minecart's display block and rotation flags, the hopper's enabled flag) and the
-//! synched hurt values of every vehicle. The whole stored compound is kept in
-//! [`Vehicle::raw`]: the codec in [`super::nbt`] writes a modeled key back only when its
-//! value changed, so an untouched vehicle re-encodes byte for byte, and keys this record
-//! does not model (a leash, a furnace's fuel, a TNT fuse, a spawner's data, Paper's own
-//! keys) survive as they were stored.
+//! keys, a minecart's display block and rotation flags, the hopper's enabled flag), the
+//! synched hurt values of every vehicle and the leash of a leashable vehicle. The whole
+//! stored compound is kept in [`Vehicle::raw`]: the codec in [`super::nbt`] writes a modeled
+//! key back only when its value changed, so an untouched vehicle re-encodes byte for byte,
+//! and keys this record does not model (a furnace's fuel, a TNT fuse, a spawner's data,
+//! Paper's own keys) survive as they were stored.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use crate::entity::EntityBase;
+use crate::entity::leash::LeashData;
 use crate::entity::static_entity::{self, StaticValue};
 use crate::world::BlockWorld;
 
@@ -263,6 +264,7 @@ impl VehicleKind {
             hurt_time: 0,
             hurt_dir: 1,
             data,
+            leash: None,
             raw: Compound::new().with("id", name.as_str()),
         };
         Some(crate::entity::add_fresh_entity(
@@ -354,10 +356,10 @@ pub struct BoatData {
     pub paddle_right: bool,
     /// A chest boat's container keys.
     pub container: Option<ContainerData>,
-    /// `status`: the medium, computed at the top of the tick.
-    pub status: BoatStatus,
+    /// `status`: the medium, computed at the top of the tick (null before the first tick).
+    pub status: Option<BoatStatus>,
     /// `oldStatus`: the status at the previous tick.
-    pub old_status: BoatStatus,
+    pub old_status: Option<BoatStatus>,
     /// `waterLevel`: the highest water top found by the last status scan.
     pub water_level: f64,
     /// `landFriction`: the ground friction of the last `ON_LAND` scan.
@@ -443,6 +445,10 @@ pub struct Vehicle {
     pub hurt_dir: i32,
     /// The family data.
     pub data: VehicleData,
+    /// The `leash` key as typed data (a holder UUID or a knot block, the saved forms of
+    /// [`LeashData`]), `None` when the vehicle has no leash key. Runtime fields (the
+    /// angular momentum, the resolved flag) are not saved, so a load starts fresh.
+    pub leash: Option<LeashData>,
     /// The whole stored compound, written back with the modeled keys updated in place.
     pub raw: Compound,
 }
@@ -518,6 +524,9 @@ impl Vehicle {
                         "DATA_ID_COMMAND_NAME",
                         StaticValue::String(command.to_owned()),
                     ));
+                }
+                if let Some(fuse) = raw.int("fuse") {
+                    out.push(("DATA_ID_FUSE", StaticValue::Int(fuse)));
                 }
                 if let Some(output) = raw.get("LastOutput").and_then(static_entity::component) {
                     out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));

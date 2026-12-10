@@ -727,7 +727,12 @@ pub fn ridden_input(_mob: &Mob, _input: crate::entity::riding::RideInput) -> Vec
 pub fn ridden_speed(mob: &Mob) -> f32 {
     let speed = mob.living.attributes.value("minecraft:movement_speed");
     let cold = data(mob).is_some_and(|data| data.suffocating);
-    let factor = if cold { 0.35 } else { 0.55 };
+    // Java's `0.35F` and `0.55F` are floats promoted to double: keep their exact value.
+    let factor = if cold {
+        f64::from(0.35_f32)
+    } else {
+        f64::from(0.55_f32)
+    };
     #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
     {
         (speed * factor * f64::from(super::super::steer::boost_factor(mob))) as f32
@@ -755,7 +760,7 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
         body.body_yaw = yaw;
         body.old_body_yaw = yaw;
     }
-    super::super::steer::tick_boost(cx.mob_mut());
+    super::super::steer::tick_boost_synced(cx);
 }
 
 /// `getControllingPassenger() instanceof Player`: saddled and holding a warped fungus on a

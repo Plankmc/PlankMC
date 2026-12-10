@@ -1359,11 +1359,9 @@ fn bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     sample(ay, by, cy, t)
 }
 
-/// The table cosine of `x` radians (65536 entries).
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+/// The table cosine of `x` radians (`Mth.cos`).
 fn table_cos(x: f32) -> f32 {
-    let index = ((f64::from(x) * 10_430.378_350_470_453 + 16384.0) as i64) & 65535;
-    (index as f64 * std::f64::consts::TAU / 65536.0).sin() as f32
+    plank_game::util::mth::cos(x)
 }
 
 /// The detector's power (D31) for sky light `sky` at clock `t`.

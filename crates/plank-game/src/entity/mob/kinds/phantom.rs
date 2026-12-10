@@ -40,7 +40,7 @@ use crate::entity::ai::goal::{Flags, GoalKind, MOVE, reduced_tick_delay};
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::item::{mth_cos, mth_sin, uuid_tag};
+use crate::entity::item::uuid_tag;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::{self, Landing, MoveFacts, MoverType};
 use crate::entity::{Entity, EntityKind, EntityRef};
@@ -49,6 +49,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
+use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
 
@@ -448,9 +449,9 @@ pub fn move_control_tick(
         let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
         pitch = Some(x_rot_d);
         let move_angle = yaw + 90.0;
-        let txd = f64::from(speed * mth_cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
-        let tzd = f64::from(speed * mth_sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
-        let tyd = f64::from(speed * mth_sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
+        let txd = f64::from(speed * cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
+        let tzd = f64::from(speed * sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
+        let tyd = f64::from(speed * sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
         new_motion = Some(Vec3::new(
             motion.x + (txd - motion.x) * 0.2,
             motion.y + (tyd - motion.y) * 0.2,
@@ -672,9 +673,9 @@ fn select_next(cx: &mut AiCx<'_, '_>, angle: &mut f32, distance: f32, height: f3
     let anchor = *fields.anchor.get_or_insert(here);
     *angle += clockwise * 15.0 * DEG_TO_RAD;
     fields.move_target = Vec3::new(
-        f64::from(anchor.x) + f64::from(distance * mth_cos(*angle)),
+        f64::from(anchor.x) + f64::from(distance * cos(*angle)),
         f64::from(anchor.y) + f64::from(-4.0_f32 + height),
-        f64::from(anchor.z) + f64::from(distance * mth_sin(*angle)),
+        f64::from(anchor.z) + f64::from(distance * sin(*angle)),
     );
 }
 

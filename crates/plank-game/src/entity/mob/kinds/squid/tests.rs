@@ -16,13 +16,13 @@ use super::{SquidGoal, ai_step, spawn_ink, travel};
 use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
 use crate::entity::events::EntityEvent;
-use crate::entity::item::{mth_cos, mth_sin};
 use crate::entity::physics::inside::ContactBody;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::SpawnReason;
 use crate::living::damage::DamageSource;
 use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::util::java_random::JavaRandom;
+use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, WorldEvent};
 use crate::world::memory::MemoryWorld;
@@ -468,9 +468,9 @@ fn random_movement_draws_in_order() {
     let angle = e.next_float() * TAU;
     let y = -0.1_f32 + e.next_float() * 0.2;
     let expected = Vec3::new(
-        f64::from(mth_cos(angle) * 0.2),
+        f64::from(cos(angle) * 0.2),
         f64::from(y),
-        f64::from(mth_sin(angle) * 0.2),
+        f64::from(sin(angle) * 0.2),
     );
     assert_eq!(squid(&mut h.world, h.id).movement_vector, expected);
 
@@ -485,9 +485,9 @@ fn random_movement_draws_in_order() {
             assert_eq!(
                 squid(&mut h.world, h.id).movement_vector,
                 Vec3::new(
-                    f64::from(mth_cos(angle) * 0.2),
+                    f64::from(cos(angle) * 0.2),
                     f64::from(y),
-                    f64::from(mth_sin(angle) * 0.2)
+                    f64::from(sin(angle) * 0.2)
                 )
             );
         } else {
@@ -591,7 +591,7 @@ fn stroke_sets_the_motion_and_turns_the_body() {
     assert_eq!(s.tentacle_movement, tentacle);
     assert_eq!(s.old_tentacle_movement, 2.2);
     assert_eq!(s.x_body_rot_o, 3.0);
-    assert_eq!(s.tentacle_angle, mth_sin(scale * scale * PI) * PI * 0.25);
+    assert_eq!(s.tentacle_angle, sin(scale * scale * PI) * PI * 0.25);
     assert_eq!(s.rotate_speed, 1.0);
     assert_eq!(base(&mut h.world, h.id).motion, Vec3::new(0.1, 0.05, 0.0));
     #[allow(clippy::cast_possible_truncation)]
@@ -672,7 +672,7 @@ fn on_land_the_squid_only_falls() {
     );
     let s = squid(&mut h.world, h.id).clone();
     assert_eq!(s.x_body_rot, -90.0 * 0.02);
-    assert_eq!(s.tentacle_angle, mth_sin(1.0_f32 + 0.1).abs() * PI * 0.25);
+    assert_eq!(s.tentacle_angle, sin(1.0_f32 + 0.1).abs() * PI * 0.25);
 }
 
 /// `Squid.travel` is a bare `move(SELF, motion)`: no drag, gravity or input.

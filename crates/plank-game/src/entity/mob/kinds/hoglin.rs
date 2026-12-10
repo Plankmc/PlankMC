@@ -759,8 +759,8 @@ pub fn throw_target(cx: &mut MobCtx<'_>, target: EntityRef) {
     let (sx, sz) = (nx * horizontal, nz * horizontal);
     // `Vec3.yRot(angle)` through `Mth`'s table.
     let (cos, sin) = (
-        f64::from(crate::entity::item::mth_cos(angle)),
-        f64::from(crate::entity::item::mth_sin(angle)),
+        f64::from(crate::util::mth::cos(angle)),
+        f64::from(crate::util::mth::sin(angle)),
     );
     let (px, pz) = (sx * cos + sz * sin, sz * cos - sx * sin);
     let vertical = effective * f64::from(cx.l().next_float()) * 0.5;
