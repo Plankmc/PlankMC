@@ -1,0 +1,1707 @@
+//! Mob leash behaviour (M11d LD): attaching and dropping a lead, the fence knot, the elastic
+//! pull and the close-range follow, ported from 26.3 `Leashable` and `PathfinderMob` with
+//! Paper's unleash reasons.
+//!
+//! # The holder
+//!
+//! A leash is data on the leashed mob ([`LeashData`], SK-V): the holder is an entity UUID or a
+//! knot block position. It is resolved every tick through the entity store's UUID map or a
+//! spatial query for the knot at that block, so a holder that unloads keeps its identity and
+//! relinks when it loads again (the task's ruling). A holder that is removed for good takes
+//! the [`UnleashReason::HolderGone`] path (see [`holder_removed`]).
+//!
+//! # The tick
+//!
+//! [`tick`] runs between the mob's base tick and `aiStep` (26.3 runs it at the end of
+//! `Entity.baseTick`). A saved knot holder whose knot is missing is recreated on a fence
+//! (`LeashFenceKnotEntity.getOrCreateKnot`). Then, with a resolved, live holder:
+//!
+//! * the distance is the box-centre distance of the two entities;
+//! * `whenLeashedTo` sets a mob's home to the holder's block (radius 5);
+//! * over 12 blocks the lead breaks ([`UnleashReason::Distance`], the lead-break sound at the
+//!   holder, the MOVE goal flag off);
+//! * over `6 - holder width - mob width` the elastic spring pulls the mob (see [`spring`]);
+//! * otherwise the mob follows the holder: MOVE enabled, navigation to within 2 blocks at
+//!   speed 1;
+//! * finally the mob's yaw turns by the angular momentum and the momentum is dampened by the
+//!   angular friction (block friction × 0.91 on the ground, 0.8 in liquid, 0.91 in air).
+//!
+//! # The lead item
+//!
+//! [`bind_player_mobs`] is `LeadItem.bindPlayerMobs` (a lead used on a fence): every leashable
+//! within 32 blocks held by the player attaches to the knot at that block (created when
+//! missing, discarded again when nothing attached). [`interact`] is `Entity.interact`'s leash
+//! part: sneaking with a leashable attaches the player's mobs to it, a lead attaches or
+//! detaches, shears cut.
+//!
+//! # Gaps
+//!
+//! Quad leashing (the ghast) is not modelled (one attachment pair); the panic check of the
+//! close-range follow is not modelled; a player holder's yaw is not known to the game crate
+//! (0 is used for the attachment point). Paper's leash events are `entity.leash` and
+//! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
+//! cancel, as Paper does).
+
+use plank_items::ItemStack;
+use plank_types::{BlockPos, Vec3};
+
+use crate::entity::ai::goal::MOVE;
+use crate::entity::ai::{MobAi, Navigator};
+use crate::entity::leash::{
+    AXIS_SPECIFIC_ELASTICITY, ENTITY_ATTACHMENT_POINT, Holder, LEASH_ELASTIC_DIST,
+    LEASH_TOO_FAR_DIST, LEASHER_ATTACHMENT_POINT, LeashData, MAXIMUM_ALLOWED_LEASHED_DIST,
+    STIFFNESS, TORSIONAL_ELASTICITY,
+};
+use crate::entity::players::PlayerPort;
+use crate::entity::static_entity::{StaticEntity, StaticKind};
+use crate::entity::{self, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
+use crate::hooks::{Decision, Leash, PlayerRef, Unleash};
+use crate::world::events::SoundSource;
+use crate::world::{BlockWorld, PlayerFacts};
+
+/// Why a leash was cut, for Paper's leash events.
+pub use crate::hooks::UnleashReason;
+
+/// A resolved leash holder as the rules read it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HolderView {
+    /// The holder's entity reference (a stored record or a player).
+    pub holder: EntityRef,
+    /// Position (feet).
+    pub pos: Vec3,
+    /// Delta movement (zero for a `NoAI` mob holder: `getHolderMovement`).
+    pub motion: Vec3,
+    /// Yaw in degrees.
+    pub yaw: f32,
+    /// Box width.
+    pub width: f32,
+    /// Box height.
+    pub height: f32,
+    /// The holder mob has `NoAI`.
+    pub no_ai: bool,
+    /// The holder is a fence knot.
+    pub is_knot: bool,
+    /// The knot's block, or the holder's block.
+    pub block: BlockPos,
+    /// Whether the holder can interact with the level (`canInteractWithLevel`).
+    pub alive: bool,
+}
+
+impl HolderView {
+    /// The holder's box (`makeBoundingBox`).
+    pub fn bounding_box(&self) -> [f64; 6] {
+        let half = f64::from(self.width) / 2.0;
+        [
+            self.pos.x - half,
+            self.pos.y,
+            self.pos.z - half,
+            self.pos.x + half,
+            self.pos.y + f64::from(self.height),
+            self.pos.z + half,
+        ]
+    }
+}
+
+// =============================================================================================
+// Small vector helpers (Java's Vec3 semantics)
+// =============================================================================================
+
+/// `Vec3.length`.
+fn length(v: Vec3) -> f64 {
+    (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+}
+
+/// `Vec3.normalize`: zero below `1e-5`.
+fn normalize(v: Vec3) -> Vec3 {
+    let len = length(v);
+    if len < f64::from(1.0e-5_f32) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(v.x / len, v.y / len, v.z / len)
+    }
+}
+
+/// `Vec3.dot`.
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// `a + b`.
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+/// `a - b`.
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+/// `v * s`.
+fn scale(v: Vec3, s: f64) -> Vec3 {
+    Vec3::new(v.x * s, v.y * s, v.z * s)
+}
+
+/// `v * (x, y, z)` (component-wise).
+fn multiply(v: Vec3, other: Vec3) -> Vec3 {
+    Vec3::new(v.x * other.x, v.y * other.y, v.z * other.z)
+}
+
+/// `Mth.sin`: the 65536-entry float table, `(float)Math.sin(i / 10430.378350470453)`.
+fn mth_sin(value: f32) -> f32 {
+    sin_table(value * 10430.378)
+}
+
+/// `Mth.cos`: the same table a quarter turn later.
+fn mth_cos(value: f32) -> f32 {
+    sin_table(value * 10430.378 + 16384.0)
+}
+
+/// One lookup of vanilla's sine table (the index truncated and masked to 16 bits).
+fn sin_table(scaled: f32) -> f32 {
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) of a float")]
+    let index = (scaled as i32) & 0xFFFF;
+    #[allow(clippy::cast_possible_truncation, reason = "the table stores floats")]
+    let value = (f64::from(index) / 10_430.378_350_470_453).sin() as f32;
+    value
+}
+
+/// `Vec3.yRot`: rotates the lateral components by `radians` (a float angle, as Java's
+/// `Mth.cos`/`Mth.sin` return floats).
+fn y_rot(v: Vec3, radians: f32) -> Vec3 {
+    let cos = f64::from(mth_cos(radians));
+    let sin = f64::from(mth_sin(radians));
+    Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
+}
+
+/// The centre of a box (`AABB.getCenter`).
+fn box_center(b: &[f64; 6]) -> Vec3 {
+    Vec3::new(
+        f64::midpoint(b[0], b[3]),
+        f64::midpoint(b[1], b[4]),
+        f64::midpoint(b[2], b[5]),
+    )
+}
+
+/// `Mth.floor`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "saturating, like Java's Mth.floor"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+// =============================================================================================
+// Holder resolution
+// =============================================================================================
+
+/// A stored entity as a holder view, `None` when it left the store.
+fn stored_view(world: &dyn BlockWorld, id: i32) -> Option<HolderView> {
+    let entity = world.context_ref().entities.get(id)?;
+    let base = &entity.base;
+    let mut view = HolderView {
+        holder: EntityRef::Stored(id),
+        pos: base.pos,
+        motion: base.motion,
+        yaw: base.yaw,
+        width: base.width,
+        height: base.height,
+        no_ai: false,
+        is_knot: false,
+        block: base.block_pos(),
+        alive: base.is_alive(),
+    };
+    match &entity.kind {
+        EntityKind::Mob(mob) => {
+            view.no_ai = mob.mob.no_ai;
+            view.alive = view.alive && mob.living.health > 0.0 && !mob.living.is_dead_or_dying();
+        }
+        EntityKind::Static(stored) => {
+            view.is_knot = stored.kind() == Some(StaticKind::LeashKnot);
+            if let Some(block) = stored.block_pos() {
+                view.block = block;
+            }
+        }
+        _ => {}
+    }
+    Some(view)
+}
+
+/// A player holder from the level's facts (the game crate does not know the player's yaw).
+fn player_view(facts: &PlayerFacts) -> HolderView {
+    let b = facts.bounding_box;
+    #[allow(clippy::cast_possible_truncation, reason = "the box extents are small")]
+    let (width, height) = ((b[3] - b[0]) as f32, (b[4] - b[1]) as f32);
+    HolderView {
+        holder: EntityRef::Player(facts.entity_id),
+        pos: facts.feet,
+        motion: Vec3::ZERO,
+        yaw: 0.0,
+        width,
+        height,
+        no_ai: false,
+        is_knot: false,
+        block: BlockPos::new(
+            floor(facts.feet.x),
+            floor(facts.feet.y),
+            floor(facts.feet.z),
+        ),
+        alive: facts.alive && !facts.spectator,
+    }
+}
+
+/// The knot entity at `pos`, in the box vanilla searches around the block.
+pub fn find_knot(world: &dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let around = [x - 1.0, y - 1.0, z - 1.0, x + 1.0, y + 1.0, z + 1.0];
+    world
+        .context_ref()
+        .entities
+        .entities_in(&around, |entity| is_knot_at(entity, pos))
+        .first()
+        .copied()
+}
+
+/// Whether `entity` is a leash knot hanging on `pos`.
+fn is_knot_at(entity: &entity::Entity, pos: BlockPos) -> bool {
+    match &entity.kind {
+        EntityKind::Static(stored) => {
+            stored.kind() == Some(StaticKind::LeashKnot) && stored.block_pos() == Some(pos)
+        }
+        _ => false,
+    }
+}
+
+/// `LeashFenceKnotEntity.getOrCreateKnot`: the knot at `pos`, created (as a static record) when
+/// missing.
+pub fn get_or_create_knot(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    if let Some(id) = find_knot(world.as_dyn(), pos) {
+        return Some(id);
+    }
+    let type_id = entity::types::type_id("minecraft:leash_knot")?;
+    let info = entity::types::info(type_id)?;
+    let id = world.context().entity_ids.next();
+    let uuid = crate::util::uuid::insecure_uuid(&mut world.context().entity_random);
+    let at = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.375,
+        f64::from(pos.z) + 0.5,
+    );
+    let raw = plank_nbt::Compound::new()
+        .with("id", "minecraft:leash_knot")
+        .with(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![pos.x, pos.y, pos.z]),
+        );
+    let record = entity::Entity {
+        base: entity::EntityBase::new(id, uuid, type_id, at, info.width, info.height),
+        kind: EntityKind::Static(StaticEntity { raw }),
+    };
+    Some(add_fresh_entity(world, record))
+}
+
+/// Resolves a stored holder to a live view: an entity by UUID (a record or a player), a knot
+/// by block.
+pub fn resolve_holder(world: &dyn BlockWorld, holder: Holder) -> Option<HolderView> {
+    match holder {
+        Holder::Entity(uuid) => {
+            if let Some(id) = world.context_ref().entities.id_of_uuid(uuid) {
+                stored_view(world, id)
+            } else {
+                world
+                    .players()
+                    .iter()
+                    .find(|player| player.uuid == uuid)
+                    .map(player_view)
+            }
+        }
+        Holder::Knot(pos) => find_knot(world, pos).and_then(|id| stored_view(world, id)),
+    }
+}
+
+// =============================================================================================
+// The leash data of a mob
+// =============================================================================================
+
+/// Queues the `set_entity_link` of `id` to its viewers (`holder` 0: unleashed).
+fn queue_link(world: &mut dyn BlockWorld, id: i32, holder: Option<i32>) {
+    world
+        .context()
+        .events
+        .entities
+        .push(entity::events::EntityEvent::LeashLink {
+            id,
+            holder: holder.unwrap_or(0),
+        });
+}
+
+/// The stored mob `id`'s leash data (a clone), `None` when it has none or is not a mob.
+fn leash_of(world: &dyn BlockWorld, id: i32) -> Option<LeashData> {
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    mob.mob.leash.clone()
+}
+
+/// Whether the mob `id`'s leash holder was resolved since its data was read.
+fn holder_resolved(world: &dyn BlockWorld, id: i32) -> bool {
+    leash_of(world, id).is_some_and(|data| data.is_resolved())
+}
+
+/// Marks the mob `id`'s leash holder resolved (a live attachment).
+fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
+    if holder_resolved(world.as_dyn(), id) {
+        return;
+    }
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(data) = mob.mob.leash.as_mut()
+    {
+        data.mark_resolved();
+    }
+}
+
+/// Stores the mob `id`'s leash data (`None` clears it).
+fn store_leash(world: &mut dyn BlockWorld, id: i32, data: Option<LeashData>) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.leash = data;
+    }
+}
+
+/// The lead item stack.
+fn lead_stack() -> ItemStack {
+    plank_items::ItemId::from_name("minecraft:lead")
+        .map_or_else(ItemStack::default, |id| ItemStack::of(id, 1))
+}
+
+/// `Mob.canBeLeashed`: not an `Enemy` (the hostile mobs), with the kinds' own refusals.
+pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
+    use entity::mob::species::Species;
+    let enemy = mob.species.is_monster()
+        || matches!(
+            mob.species,
+            Species::Hoglin(_)
+                | Species::MagmaCube(_)
+                | Species::Ghast(_)
+                | Species::Phantom(_)
+                | Species::Shulker(_)
+        );
+    if enemy {
+        return false;
+    }
+    match &mob.species {
+        // `AmbientCreature.canBeLeashed` (the bat).
+        Species::Bat(_) => false,
+        // `WaterAnimal.canBeLeashed`, overridden by the dolphin, the squid, the axolotl.
+        Species::Dolphin(_) | Species::Squid(_) | Species::GlowSquid(_) | Species::Axolotl(_) => {
+            true
+        }
+        // A fish or a tadpole cannot be leashed.
+        species if is_water_animal(species) => false,
+        // `Panda.canBeLeashed`, `Turtle.canBeLeashed`.
+        Species::Panda(_) | Species::Turtle(_) => false,
+        // `Wolf.canBeLeashed`: not while angry (`NeutralMob.isAngry`: an end time ahead).
+        Species::Wolf(data) => {
+            let end = data.anger.end_time;
+            !(end > 0 && end - world.game_time() > 0)
+        }
+        // Every other mob: leashable.
+        _ => true,
+    }
+}
+
+/// Whether `species` is a `WaterAnimal` (the autonomous water creatures). The dolphin, the
+/// squid and the axolotl override it in [`can_be_leashed`].
+fn is_water_animal(species: &entity::mob::species::Species) -> bool {
+    use entity::mob::species::Species;
+    matches!(
+        species,
+        Species::Cod(_)
+            | Species::Salmon(_)
+            | Species::TropicalFish(_)
+            | Species::Pufferfish(_)
+            | Species::Tadpole(_)
+            | Species::Nautilus(_)
+            | Species::ZombieNautilus(_)
+    )
+}
+
+/// The mob's elastic distance: 6, or 10 for a ghast or happy ghast.
+pub fn elastic_distance(mob: &entity::mob::Mob) -> f64 {
+    use entity::mob::species::Species;
+    if matches!(mob.species, Species::Ghast(_) | Species::HappyGhast(_)) {
+        10.0
+    } else {
+        LEASH_ELASTIC_DIST
+    }
+}
+
+/// The mob's snap distance: 12, or 16 for a ghast or happy ghast.
+pub fn snap_distance(mob: &entity::mob::Mob) -> f64 {
+    use entity::mob::species::Species;
+    if matches!(mob.species, Species::Ghast(_) | Species::HappyGhast(_)) {
+        16.0
+    } else {
+        LEASH_TOO_FAR_DIST
+    }
+}
+
+/// `leashDistanceTo(holder)`: the box-centre distance.
+pub fn leash_distance_to(leashee: &[f64; 6], holder: &HolderView) -> f64 {
+    let holder = holder.bounding_box();
+    length(sub(box_center(leashee), box_center(&holder)))
+}
+
+/// `canHaveALeashAttachedTo(entity)`: not itself, within the maximum distance, leashable.
+pub fn can_have_leash_attached_to(world: &dyn BlockWorld, id: i32, holder: &HolderView) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    holder.holder.id() != id
+        && leash_distance_to(&entity.base.bounding_box(), holder) <= MAXIMUM_ALLOWED_LEASHED_DIST
+        && can_be_leashed(world, mob)
+}
+
+// =============================================================================================
+// Attach, drop, notify
+// =============================================================================================
+
+/// `setLeashedTo(holder, synch)`: attaches the mob `id` to `holder` (no leashability check; the
+/// item interaction does that) and stops it riding.
+pub fn set_leashed_to(world: &mut dyn BlockWorld, id: i32, holder_entity: EntityRef) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    if holder_entity.id() == id || !matches!(entity.kind, EntityKind::Mob(_)) {
+        return false;
+    }
+    let Some(holder) = holder_of_ref(world.as_dyn(), holder_entity) else {
+        return false;
+    };
+    let mut data = leash_of(world, id).unwrap_or_default();
+    let old = data.holder();
+    data.set_holder(Some(holder));
+    store_leash(world, id, Some(data));
+    queue_link(world, id, Some(holder_entity.id()));
+    if let Some(old) = old
+        && !same_holder(old, holder)
+    {
+        notify_holder_removed(world, old, UnleashReason::Unknown);
+    }
+    if world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.vehicle.is_some())
+    {
+        crate::entity::mount::dismount(world, id);
+    }
+    true
+}
+
+/// The [`Holder`] saved for a resolved holder reference.
+fn holder_of_ref(world: &dyn BlockWorld, holder: EntityRef) -> Option<Holder> {
+    match holder {
+        EntityRef::Stored(id) => {
+            let entity = world.context_ref().entities.get(id)?;
+            if let EntityKind::Static(stored) = &entity.kind
+                && stored.kind() == Some(StaticKind::LeashKnot)
+                && let Some(pos) = stored.block_pos()
+            {
+                return Some(Holder::Knot(pos));
+            }
+            Some(Holder::Entity(entity.base.uuid))
+        }
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .map(|player| Holder::Entity(player.uuid)),
+    }
+}
+
+/// Drops the mob `id`'s leash: the holder link clears, the home is cleared, the lead item
+/// drops when `drop_lead`, and the old holder is notified. Returns whether a live leash was
+/// dropped.
+pub fn drop_leash(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    drop_lead: bool,
+    reason: UnleashReason,
+) -> bool {
+    let Some(data) = leash_of(world, id) else {
+        return false;
+    };
+    let Some(holder) = data.holder() else {
+        return false;
+    };
+    let Some(drop_lead) = unleash_allowed(world.as_dyn(), id, reason, drop_lead) else {
+        return false;
+    };
+    store_leash(world, id, None);
+    queue_link(world, id, None);
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.mob.home = None;
+    }
+    if drop_lead
+        && let Some(pos) = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos)
+    {
+        entity::mob::death::spawn_at_location(world, [pos.x, pos.y, pos.z], lead_stack());
+    }
+    notify_holder_removed(world, holder, reason);
+    true
+}
+
+/// Asks `entity.unleash`: `None` when the leash stays, else whether a lead drops.
+fn unleash_allowed(
+    world: &dyn BlockWorld,
+    id: i32,
+    reason: UnleashReason,
+    drop: bool,
+) -> Option<bool> {
+    let scope = world.context_ref().hook_scope();
+    let event = Unleash {
+        entity: EntityRef::Stored(id),
+        reason,
+        drop,
+    };
+    match world
+        .context_ref()
+        .hooks
+        .ask(|hooks| hooks.unleash(scope, &event))
+    {
+        Decision::Allow => Some(drop),
+        // Paper ignores a cancel when the holder or the leashed entity is gone.
+        Decision::Cancel
+            if matches!(
+                reason,
+                UnleashReason::HolderGone | UnleashReason::LeashedGone
+            ) =>
+        {
+            Some(drop)
+        }
+        Decision::Cancel => None,
+        Decision::Modify(value) => Some(value),
+    }
+}
+
+/// Asks `entity.leash` before attaching `entity` to `holder` (`player` is the one doing it,
+/// when known).
+fn leash_allowed(
+    world: &dyn BlockWorld,
+    player: Option<PlayerRef>,
+    entity: i32,
+    holder: EntityRef,
+    main_hand: bool,
+) -> bool {
+    let Some(player) = player else {
+        return true;
+    };
+    let scope = world.context_ref().hook_scope();
+    let event = Leash {
+        player,
+        entity: EntityRef::Stored(entity),
+        holder,
+        main_hand,
+    };
+    !world
+        .context_ref()
+        .hooks
+        .ask(|hooks| hooks.leash(scope, &event))
+        .is_cancelled()
+}
+
+/// The hook player reference of a player entity reference.
+fn player_ref_of(world: &dyn BlockWorld, player: EntityRef) -> Option<PlayerRef> {
+    match player {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .map(|facts| PlayerRef {
+                entity_id: id,
+                uuid: facts.uuid,
+            }),
+        EntityRef::Stored(_) => None,
+    }
+}
+
+/// The hook player reference of a player UUID.
+fn player_ref_of_uuid(world: &dyn BlockWorld, uuid: u128) -> Option<PlayerRef> {
+    world
+        .players()
+        .iter()
+        .find(|facts| facts.uuid == uuid)
+        .map(|facts| PlayerRef {
+            entity_id: facts.entity_id,
+            uuid,
+        })
+}
+
+/// `removeLeash` of a mob that leaves the level: its own leash clears without a lead drop and
+/// its holder is notified (a knot with nothing left is discarded).
+pub fn leashed_removed(world: &mut dyn BlockWorld, id: i32) {
+    let Some(holder) = leash_of(world, id).and_then(|data| data.holder()) else {
+        return;
+    };
+    store_leash(world, id, None);
+    queue_link(world, id, None);
+    notify_holder_removed(world, holder, UnleashReason::LeashedGone);
+}
+
+/// A holder that left the level for good: every leash it held drops its lead (the Paper
+/// `HOLDER_GONE` path). Unloads keep the identity, so only destroying removals call this.
+pub fn holder_removed(world: &mut dyn BlockWorld, id: i32) {
+    let Some(holder) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|entity| entity.base.uuid)
+    else {
+        return;
+    };
+    for held in leashables_held_by(world.as_dyn(), Holder::Entity(holder)) {
+        drop_leash(world, held, true, UnleashReason::HolderGone);
+    }
+}
+
+/// `notifyLeasheeRemoved` of the holder: a knot with no leashable left is discarded.
+fn notify_holder_removed(world: &mut dyn BlockWorld, holder: Holder, _reason: UnleashReason) {
+    let Holder::Knot(pos) = holder else {
+        return;
+    };
+    let Some(knot) = find_knot(world.as_dyn(), pos) else {
+        return;
+    };
+    if leashables_held_by(world.as_dyn(), Holder::Knot(pos)).is_empty() {
+        remove_entity(world, knot, RemovalReason::Discarded);
+    }
+}
+
+/// The leashable mob ids whose saved holder is `holder` (a spatial query within 32 blocks,
+/// like vanilla's `leashableInArea`, never a full-store scan).
+pub fn leashables_held_by(world: &dyn BlockWorld, holder: Holder) -> Vec<i32> {
+    // A knot names its block even when its record is gone; an entity is looked up.
+    let centre = match holder {
+        Holder::Knot(pos) => Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        Holder::Entity(_) => match resolve_holder(world, holder) {
+            Some(view) => view.pos,
+            None => return Vec::new(),
+        },
+    };
+    leashables_in_area(world, centre, holder)
+}
+
+/// The leashable mob ids within 32 blocks of `centre` whose saved holder is `holder`.
+fn leashables_in_area(world: &dyn BlockWorld, centre: Vec3, holder: Holder) -> Vec<i32> {
+    let around = [
+        centre.x - 32.0,
+        centre.y - 32.0,
+        centre.z - 32.0,
+        centre.x + 32.0,
+        centre.y + 32.0,
+        centre.z + 32.0,
+    ];
+    world.context_ref().entities.entities_in(&around, |entity| {
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return false;
+        };
+        mob.mob
+            .leash
+            .as_ref()
+            .and_then(LeashData::holder)
+            .is_some_and(|saved| same_holder(saved, holder))
+    })
+}
+
+/// Whether two stored holders name the same holder.
+fn same_holder(a: Holder, b: Holder) -> bool {
+    match (a, b) {
+        (Holder::Entity(a), Holder::Entity(b)) => a == b,
+        (Holder::Knot(a), Holder::Knot(b)) => a == b,
+        _ => false,
+    }
+}
+
+// =============================================================================================
+// The tick
+// =============================================================================================
+
+/// The leash part of the mob `id`'s base tick (see the module documentation).
+pub fn tick(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    mut ai: Option<&mut MobAi>,
+) {
+    let holder = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let Some(holder) = mob.mob.leash.as_ref().and_then(LeashData::holder) else {
+            return;
+        };
+        holder
+    };
+
+    // A knot holder: restore it on its fence when it is missing (vanilla's delayed restore),
+    // and drop what it holds when its fence is gone or the live knot was removed. An entity
+    // holder keeps its identity and relinks when it loads.
+    if let Holder::Knot(pos) = holder {
+        if !world.is_loaded(pos) {
+            return;
+        }
+        if !is_fence(world.as_dyn(), pos) {
+            // The knot's block is gone: every mob held by it drops its lead, the knot goes.
+            for held in leashables_held_by(world.as_dyn(), holder) {
+                drop_leash(world, held, true, UnleashReason::HolderGone);
+            }
+            if let Some(knot) = find_knot(world.as_dyn(), pos) {
+                remove_entity(world, knot, RemovalReason::Discarded);
+            }
+            return;
+        }
+        match find_knot(world.as_dyn(), pos) {
+            Some(_) => mark_resolved(world, id),
+
+            // A live knot that was removed frees its mobs; a saved one is restored.
+            None if holder_resolved(world.as_dyn(), id) => {
+                for held in leashables_held_by(world.as_dyn(), holder) {
+                    drop_leash(world, held, true, UnleashReason::HolderGone);
+                }
+                return;
+            }
+            None => {
+                get_or_create_knot(world, pos);
+            }
+        }
+    }
+
+    let Some(view) = resolve_holder(world.as_dyn(), holder) else {
+        // Identity kept while the holder is unloaded (the M11d ruling); nothing to do.
+        return;
+    };
+    mark_resolved(world, id);
+    if !view.alive {
+        let reason = if mob_alive(world.as_dyn(), id) {
+            UnleashReason::HolderGone
+        } else {
+            UnleashReason::LeashedGone
+        };
+        let drop = world.context_ref().rules.entity_drops;
+        drop_leash(world, id, drop, reason);
+        return;
+    }
+
+    let (leashee_box, width) = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return;
+        };
+        (entity.base.bounding_box(), entity.base.width)
+    };
+    let Some(mut data) = leash_of(world, id) else {
+        return;
+    };
+    let distance = leash_distance_to(&leashee_box, &view);
+    when_leashed_to(world, id, &view);
+
+    let elastic = elastic_distance_of(world.as_dyn(), id);
+    let snap = snap_distance_of(world.as_dyn(), id);
+    if distance > snap {
+        play_sound_at(world, "minecraft:item.lead.break", view.pos);
+        drop_leash(world, id, true, UnleashReason::Distance);
+        if let Some(ai) = ai.as_deref_mut() {
+            ai.goals.disable_flag(MOVE);
+        }
+        return;
+    }
+    if distance > elastic - f64::from(view.width) - f64::from(width)
+        && check_elastic(world, id, &view, &mut data)
+    {
+        check_fall_distance_accumulation(world, id);
+    } else {
+        close_range(world, players, id, &view, ai);
+    }
+    apply_angular_turn(world, id, &mut data);
+}
+
+/// The mob's elastic distance (its own, or the constant).
+fn elastic_distance_of(world: &dyn BlockWorld, id: i32) -> f64 {
+    entity_mob(world, id).map_or(LEASH_ELASTIC_DIST, elastic_distance)
+}
+
+/// The mob's snap distance.
+fn snap_distance_of(world: &dyn BlockWorld, id: i32) -> f64 {
+    entity_mob(world, id).map_or(LEASH_TOO_FAR_DIST, snap_distance)
+}
+
+/// The stored mob `id`, `None` when it is not a mob.
+fn entity_mob(world: &dyn BlockWorld, id: i32) -> Option<&entity::mob::Mob> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Mob(mob) => Some(mob),
+        _ => None,
+    }
+}
+
+/// Whether the stored mob `id` is alive (in the store, not removed, health above 0).
+fn mob_alive(world: &dyn BlockWorld, id: i32) -> bool {
+    entity_mob(world, id).is_some_and(|mob| mob.living.health > 0.0)
+}
+
+/// `whenLeashedTo` (PathfinderMob): the home becomes the holder's block with radius 5.
+fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
+    let block = holder.block;
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.mob.home = Some((block, 5));
+    }
+}
+
+/// `closeRangeLeashBehaviour` of a `PathfinderMob`: MOVE enabled, navigation to within 2
+/// blocks of the holder at speed 1.
+fn close_range(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    holder: &HolderView,
+    ai: Option<&mut MobAi>,
+) {
+    let Some(ai) = ai else {
+        return;
+    };
+    ai.goals.enable_flag(MOVE);
+    let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    let distance = length(sub(holder.pos, pos));
+    let delta = scale(
+        normalize(sub(holder.pos, pos)),
+        f64::max(distance - 2.0, 0.0),
+    );
+    let destination = add(pos, delta);
+    let mut cx = crate::entity::mob::MobCtx { world, players, id };
+    ai.navigation
+        .move_to_pos(&mut cx, destination.x, destination.y, destination.z, 1.0);
+}
+
+/// `checkElasticInteractions`: the spring's force and torque applied to the mob. Returns
+/// whether any attachment pair yielded a wrench.
+fn check_elastic(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    holder: &HolderView,
+    data: &mut LeashData,
+) -> bool {
+    let slack = elastic_distance_of(world.as_dyn(), id);
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let base = &entity.base;
+    let current_movement = base.motion;
+    let entity_y_rot = base.yaw * (std::f32::consts::PI / 180.0);
+    let entity_dimensions = Vec3::new(
+        f64::from(base.width),
+        f64::from(base.height),
+        f64::from(base.width),
+    );
+    let holder_y_rot = holder.yaw * (std::f32::consts::PI / 180.0);
+    let holder_dimensions = Vec3::new(
+        f64::from(holder.width),
+        f64::from(holder.height),
+        f64::from(holder.width),
+    );
+    let mut force = Vec3::ZERO;
+    let mut torque = 0.0;
+    let mut any = false;
+    // One attachment pair (no quad leash yet).
+    let (entity_point, leasher_point) = (ENTITY_ATTACHMENT_POINT, LEASHER_ATTACHMENT_POINT);
+    let entity_attach_vector = y_rot(multiply(entity_point, entity_dimensions), -entity_y_rot);
+    let entity_attach_pos = add(base.pos, entity_attach_vector);
+    let leasher_attach_vector = y_rot(multiply(leasher_point, holder_dimensions), -holder_y_rot);
+    let leasher_attach_pos = add(holder.pos, leasher_attach_vector);
+    if let Some((wrench_force, wrench_torque)) = dampened_spring(
+        leasher_attach_pos,
+        entity_attach_pos,
+        slack,
+        current_movement,
+        entity_attach_vector,
+    ) {
+        force = add(force, wrench_force);
+        torque += wrench_torque;
+        any = true;
+    }
+    if !any {
+        return false;
+    }
+    data.add_angular_momentum(TORSIONAL_ELASTICITY * torque);
+    let holder_movement = if holder.no_ai {
+        Vec3::ZERO
+    } else {
+        holder.motion
+    };
+    let relative = sub(holder_movement, current_movement);
+    let added = add(
+        multiply(force, AXIS_SPECIFIC_ELASTICITY),
+        scale(relative, STIFFNESS),
+    );
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.motion = add(entity.base.motion, added);
+    }
+    true
+}
+
+/// `computeDampenedSpringInteraction`: the spring force and torque of one attachment pair,
+/// `None` when the pair is slack.
+fn dampened_spring(
+    pivot: Vec3,
+    object: Vec3,
+    slack: f64,
+    object_motion: Vec3,
+    lever_arm: Vec3,
+) -> Option<(Vec3, f64)> {
+    let distance = length(sub(object, pivot));
+    if distance < slack {
+        return None;
+    }
+    let mut displacement = scale(normalize(sub(pivot, object)), distance - slack);
+    // `Wrench.torqueFromForce`: leverArm.z * force.x - leverArm.x * force.z.
+    let torque = lever_arm.z * displacement.x - lever_arm.x * displacement.z;
+    if dot(object_motion, displacement) >= 0.0 {
+        // `SPRING_DAMPENING` is 0.7, so a motion along the pull keeps 0.3 of it.
+        displacement = scale(displacement, 0.3);
+    }
+    Some((displacement, torque))
+}
+
+/// `onElasticLeashPull`: `checkFallDistanceAccumulation`.
+fn check_fall_distance_accumulation(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    if entity.base.motion.y > -0.5 && entity.base.fall_distance > 1.0 {
+        entity.base.fall_distance = 1.0;
+    }
+}
+
+/// The yaw turn and the angular friction of the leash tick: `yRot -= angularMomentum`, then
+/// `angularMomentum *= angularFriction`.
+fn apply_angular_turn(world: &mut dyn BlockWorld, id: i32, data: &mut LeashData) {
+    let friction = angular_friction(world.as_dyn(), id);
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let turned = (f64::from(entity.base.yaw) - data.angular_momentum()) as f32;
+    entity.base.yaw = turned;
+    data.dampen_angular_momentum(friction);
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(saved) = mob.mob.leash.as_mut()
+    {
+        *saved = data.clone();
+    }
+}
+
+/// `angularFriction`: the block friction below × 0.91 on the ground, 0.8 in liquid, 0.91 in
+/// the air.
+fn angular_friction(world: &dyn BlockWorld, id: i32) -> f64 {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return 0.91;
+    };
+    if entity.base.on_ground {
+        let pos = entity.base.pos;
+        let below = BlockPos::new(floor(pos.x), floor(pos.y - 0.500_001), floor(pos.z));
+        f64::from(crate::entity::physics::support::friction(
+            world.state(below),
+        )) * 0.91
+    } else if entity.base.physics.in_water || in_lava(world, id) {
+        0.8
+    } else {
+        0.91
+    }
+}
+
+/// Whether the mob stands in lava.
+fn in_lava(world: &dyn BlockWorld, id: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let pos = entity.base.block_pos();
+    crate::blocks::families::state::name(world.state(pos)) == "minecraft:lava"
+}
+
+/// Whether the block at `pos` is a fence (a lead can tie to it).
+pub fn is_fence(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::blocks::families::state::in_tag(world.state(pos), "minecraft:fences")
+}
+
+/// Plays a sound at `pos` for everyone.
+fn play_sound_at(world: &mut dyn BlockWorld, sound: &str, pos: Vec3) {
+    let Some(sound) = entity::mob::sounds::sound_id(sound) else {
+        return;
+    };
+    world
+        .context()
+        .events
+        .push(crate::world::events::WorldEvent::Sound {
+            sound,
+            source: SoundSource::Neutral,
+            pos: [pos.x, pos.y, pos.z],
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
+}
+
+// =============================================================================================
+// The lead item
+// =============================================================================================
+
+/// `LeadItem.bindPlayerMobs`: attaches every leashable within 32 blocks held by the player to
+/// the knot at `pos` (created when missing). Returns whether one attached (the caller plays the
+/// placement sound and the game event).
+pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: BlockPos) -> bool {
+    let centre = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    let held = leashables_in_area(world.as_dyn(), centre, Holder::Entity(player_uuid));
+    if held.is_empty() {
+        return false;
+    }
+    let existing = find_knot(world.as_dyn(), pos);
+    let Some(knot) = existing.or_else(|| get_or_create_knot(world, pos)) else {
+        return false;
+    };
+    let player_ref = player_ref_of_uuid(world.as_dyn(), player_uuid);
+    let mut any = false;
+    for mob in held {
+        let Some(view) = resolve_holder(world.as_dyn(), Holder::Knot(pos)) else {
+            continue;
+        };
+        if can_have_leash_attached_to(world.as_dyn(), mob, &view)
+            && leash_allowed(
+                world.as_dyn(),
+                player_ref,
+                mob,
+                EntityRef::Stored(knot),
+                true,
+            )
+        {
+            set_leashed_to(world, mob, EntityRef::Stored(knot));
+            any = true;
+        }
+    }
+    if any {
+        play_sound_at(world, "minecraft:item.lead.tied", centre);
+    } else if existing.is_none() {
+        remove_entity(world, knot, RemovalReason::Discarded);
+    }
+    any
+}
+
+/// What a leash interaction did to the hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeashOutcome {
+    /// The interaction result.
+    pub result: crate::interaction::use_on::InteractionResult,
+    /// A lead was tied: the hand uses one item.
+    pub tied: bool,
+    /// Shears cut a leash: the hand's shears take one damage.
+    pub shears: bool,
+}
+
+impl LeashOutcome {
+    /// An outcome of `result` that leaves the hand alone.
+    const fn plain(result: crate::interaction::use_on::InteractionResult) -> Self {
+        Self {
+            result,
+            tied: false,
+            shears: false,
+        }
+    }
+}
+
+/// The leash part of a player's interaction with the mob `id` (`Entity.interact`): attaching,
+/// detaching or moving mobs. `sneaking` is the secondary use; `stack` is the hand's item.
+/// Returns the outcome, or `None` when the leash rules did not take it.
+pub fn interact(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    player: EntityRef,
+    player_uuid: u128,
+    sneaking: bool,
+    main_hand: bool,
+    stack: &ItemStack,
+) -> Option<LeashOutcome> {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+
+    let player_ref = player_ref_of(world.as_dyn(), player);
+
+    // `player.isSecondaryUseActive()` and a leashable, alive, adult mob: attach the player's
+    // mobs to it.
+    if sneaking
+        && mob_alive(world.as_dyn(), id)
+        && !is_baby(world.as_dyn(), id)
+        && let Some(pos) = position(world.as_dyn(), id)
+    {
+        let held = leashables_in_area(world.as_dyn(), pos, Holder::Entity(player_uuid));
+        if !held.is_empty() {
+            let mut any = false;
+            for mob in held {
+                let Some(view) = stored_view(world.as_dyn(), id) else {
+                    continue;
+                };
+                if can_have_leash_attached_to(world.as_dyn(), mob, &view)
+                    && leash_allowed(
+                        world.as_dyn(),
+                        player_ref,
+                        mob,
+                        EntityRef::Stored(id),
+                        main_hand,
+                    )
+                {
+                    set_leashed_to(world, mob, EntityRef::Stored(id));
+                    any = true;
+                }
+            }
+            if any {
+                play_sound_at(world, "minecraft:item.lead.tied", pos);
+                return Some(LeashOutcome::plain(InteractionResult::Success(
+                    SwingSource::Server,
+                )));
+            }
+        }
+    }
+
+    let item = stack.item().name();
+    if item == "minecraft:shears" && cut_all(world, id) {
+        return Some(LeashOutcome {
+            result: InteractionResult::Success(SwingSource::Client),
+            tied: false,
+            shears: true,
+        });
+    }
+
+    // The player holds this mob's leash: take it off (creative: no drop).
+    let held_by_player = leash_of(world, id)
+        .and_then(|data| data.holder())
+        .is_some_and(|holder| same_holder(holder, Holder::Entity(player_uuid)));
+    if held_by_player {
+        let creative = is_creative_player(world.as_dyn(), player);
+        if !drop_leash(world, id, !creative, UnleashReason::PlayerUnleash) {
+            return Some(LeashOutcome::plain(InteractionResult::Pass));
+        }
+        if let Some(pos) = position(world.as_dyn(), id) {
+            play_sound_at(world, "minecraft:item.lead.untied", pos);
+        }
+        return Some(LeashOutcome::plain(InteractionResult::Success(
+            SwingSource::Server,
+        )));
+    }
+
+    if item != "minecraft:lead" {
+        return None;
+    }
+    // A lead on a mob held by a player does nothing (the holder must not be a player).
+    let holder_is_player = leash_of(world, id)
+        .and_then(|data| data.holder())
+        .and_then(Holder::entity)
+        .is_some_and(|uuid| world.players().iter().any(|p| p.uuid == uuid));
+    if holder_is_player {
+        return Some(LeashOutcome::plain(InteractionResult::Pass));
+    }
+    let Some(player_view) = world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player.id())
+        .map(player_view)
+    else {
+        return Some(LeashOutcome::plain(InteractionResult::Pass));
+    };
+    if !can_have_leash_attached_to(world.as_dyn(), id, &player_view) {
+        return Some(LeashOutcome::plain(InteractionResult::Pass));
+    }
+    if leash_of(world, id).is_some_and(|data| data.holder().is_some())
+        && !drop_leash(world, id, true, UnleashReason::Unknown)
+    {
+        return Some(LeashOutcome::plain(InteractionResult::Pass));
+    }
+    if !leash_allowed(world.as_dyn(), player_ref, id, player, main_hand) {
+        return Some(LeashOutcome::plain(InteractionResult::Pass));
+    }
+    set_leashed_to(world, id, player);
+    if let Some(pos) = position(world.as_dyn(), id) {
+        play_sound_at(world, "minecraft:item.lead.tied", pos);
+    }
+    Some(LeashOutcome {
+        result: InteractionResult::Success(SwingSource::Server),
+        tied: true,
+        shears: false,
+    })
+}
+
+/// A knot's use by a player (`LeashFenceKnotEntity.interact`): attaches the player's mobs to
+/// the knot, or (not sneaking) moves the knot's mobs back to the player. Returns whether
+/// something moved.
+pub fn interact_knot(
+    world: &mut dyn BlockWorld,
+    knot: i32,
+    player: EntityRef,
+    sneaking: bool,
+    main_hand: bool,
+) -> bool {
+    let Some(holder) = holder_of_ref(world.as_dyn(), EntityRef::Stored(knot)) else {
+        return false;
+    };
+    let Some(player_uuid) = world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player.id())
+        .map(|facts| facts.uuid)
+    else {
+        return false;
+    };
+    let player_ref = player_ref_of(world.as_dyn(), player);
+    let mut attached = false;
+    for mob in leashables_in_area(
+        world.as_dyn(),
+        position(world.as_dyn(), knot).unwrap_or(Vec3::ZERO),
+        Holder::Entity(player_uuid),
+    ) {
+        let Some(view) = stored_view(world.as_dyn(), knot) else {
+            continue;
+        };
+        if can_have_leash_attached_to(world.as_dyn(), mob, &view)
+            && leash_allowed(
+                world.as_dyn(),
+                player_ref,
+                mob,
+                EntityRef::Stored(knot),
+                main_hand,
+            )
+        {
+            set_leashed_to(world, mob, EntityRef::Stored(knot));
+            attached = true;
+        }
+    }
+    let mut dropped = false;
+    if !attached && !sneaking {
+        let Some(player_view) = world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player.id())
+            .map(player_view)
+        else {
+            return false;
+        };
+        for mob in leashables_held_by(world.as_dyn(), holder) {
+            if can_have_leash_attached_to(world.as_dyn(), mob, &player_view)
+                && leash_allowed(world.as_dyn(), player_ref, mob, player, main_hand)
+            {
+                set_leashed_to(world, mob, player);
+                dropped = true;
+            }
+        }
+    }
+    if (attached || dropped)
+        && let Some(pos) = position(world.as_dyn(), knot)
+    {
+        play_sound_at(world, "minecraft:item.lead.tied", pos);
+    }
+    attached || dropped
+}
+
+/// The position of the stored entity `id`.
+fn position(world: &dyn BlockWorld, id: i32) -> Option<Vec3> {
+    world.context_ref().entities.get(id).map(|e| e.base.pos)
+}
+
+/// Whether the stored mob `id` is a baby.
+fn is_baby(world: &dyn BlockWorld, id: i32) -> bool {
+    entity_mob(world, id).is_some_and(entity::mob::Mob::is_baby)
+}
+
+/// Whether the player reference is a creative player (`hasInfiniteMaterials`).
+fn is_creative_player(world: &dyn BlockWorld, player: EntityRef) -> bool {
+    match player {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative),
+        EntityRef::Stored(_) => false,
+    }
+}
+
+/// `dropAllLeashConnections`: cuts the mob's own leash and the ones it holds. Returns whether
+/// one was cut.
+fn cut_all(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let uuid = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(0, |entity| entity.base.uuid);
+    let held = leashables_held_by(world.as_dyn(), Holder::Entity(uuid));
+    let mut cut = !held.is_empty();
+    for mob in held {
+        drop_leash(world, mob, true, UnleashReason::Unknown);
+    }
+    if leash_of(world, id).is_some_and(|data| data.holder().is_some()) {
+        drop_leash(world, id, true, UnleashReason::Unknown);
+        cut = true;
+    }
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::blocks::default_state;
+
+    use super::*;
+    use crate::entity::{EntityBase, EntityKind};
+    use crate::world::memory::MemoryWorld;
+
+    const FLOOR: i32 = 63;
+
+    fn stone() -> u16 {
+        default_state("minecraft:stone").unwrap()
+    }
+
+    fn fence() -> u16 {
+        default_state("minecraft:oak_fence").unwrap()
+    }
+
+    /// A flat stone world over x -2..20, z -2..4.
+    fn flat() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        for x in -2..20 {
+            for z in -2..4 {
+                world.put(BlockPos::new(x, FLOOR, z), stone());
+            }
+        }
+        world
+    }
+
+    fn spawn(world: &mut MemoryWorld, name: &str, x: f64, z: f64) -> i32 {
+        world.add_mob(name, Vec3::new(x, 64.0, z))
+    }
+
+    fn with_mob(world: &mut MemoryWorld, id: i32, f: impl FnOnce(&mut entity::mob::Mob)) {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        f(mob);
+    }
+
+    fn base(world: &MemoryWorld, id: i32) -> &EntityBase {
+        &world.context_ref().entities.get(id).unwrap().base
+    }
+
+    fn holder_at(world: &mut MemoryWorld, name: &str, pos: Vec3) -> i32 {
+        let id = world.add_mob(name, pos);
+        with_mob(world, id, |mob| {
+            mob.mob.no_ai = true;
+            if let Some(ai) = &mut mob.ai {
+                ai.goals.goals.clear();
+                ai.targets.goals.clear();
+            }
+        });
+        id
+    }
+
+    fn drop_goals(world: &mut MemoryWorld, id: i32) {
+        with_mob(world, id, |mob| {
+            if let Some(ai) = &mut mob.ai {
+                ai.goals.goals.clear();
+                ai.targets.goals.clear();
+            }
+        });
+    }
+
+    /// The lead stacks of the dropped item entities.
+    fn dropped_leads(world: &MemoryWorld) -> usize {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| match &entity.kind {
+                EntityKind::Item(item) => item.stack().item().name() == "minecraft:lead",
+                _ => false,
+            })
+            .count()
+    }
+
+    #[test]
+    fn knot_binds_the_players_mobs_and_frees_them() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        // The saved holder is the player's UUID (the player is not in the store).
+        store_leash(&mut world, mob, Some(LeashData::new(Holder::Entity(42))));
+
+        assert!(bind_player_mobs(&mut world, 42, BlockPos::new(2, 64, 2)));
+        let knot = find_knot(&world, BlockPos::new(2, 64, 2)).expect("a knot");
+        assert_eq!(
+            leash_of(&world, mob).unwrap().holder(),
+            Some(Holder::Knot(BlockPos::new(2, 64, 2)))
+        );
+        assert!(world.context_ref().entities.get(knot).is_some());
+
+        // The last mob leaving discards the knot and drops the lead.
+        assert!(drop_leash(
+            &mut world,
+            mob,
+            true,
+            UnleashReason::PlayerUnleash
+        ));
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    #[test]
+    fn elastic_pull_adds_force_toward_the_holder() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(10.5, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+
+        world.step(1);
+        let motion = base(&world, mob).motion;
+        assert!(motion.x > 0.0, "{motion:?}");
+        // The home follows the holder.
+        assert_eq!(
+            entity_mob(&world, mob)
+                .unwrap()
+                .mob
+                .home
+                .map(|(pos, r)| (pos.x, r)),
+            Some((10, 5))
+        );
+    }
+
+    #[test]
+    fn snap_distance_breaks_the_leash_with_a_drop() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(15.5, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    #[test]
+    fn a_dead_holder_drops_the_lead() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+        with_mob(&mut world, holder, |holder| holder.living.health = 0.0);
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    #[test]
+    fn an_unloaded_holder_keeps_identity_and_relinks() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+
+        // The holder unloads with its chunk: the leash is kept, not dropped.
+        let removed = remove_entity(&mut world, holder, RemovalReason::UnloadedToChunk).unwrap();
+        world.step(2);
+        assert!(leash_of(&world, mob).is_some());
+        assert_eq!(dropped_leads(&world), 0);
+
+        // It loads again under the same id and UUID: the leash resolves.
+        let mut record = removed;
+        record.base.removal = None;
+        add_fresh_entity(&mut world, record);
+        world.step(1);
+        assert!(leash_of(&world, mob).is_some());
+        assert!(entity_mob(&world, mob).unwrap().mob.home.is_some());
+    }
+
+    #[test]
+    fn a_saved_knot_holder_is_restored_on_its_fence() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        // As after a reload: the leash comes back from its saved tag, unresolved.
+        let saved = leash_of(&world, mob).unwrap().to_tag().unwrap();
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&saved)));
+        remove_entity(&mut world, knot, RemovalReason::Discarded);
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+
+        world.step(1);
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_some());
+        assert!(leash_of(&world, mob).is_some());
+    }
+
+    #[test]
+    fn a_removed_live_knot_frees_its_mobs() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        // A plugin removes the live knot: its mobs drop their leads.
+        remove_entity(&mut world, knot, RemovalReason::Discarded);
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    #[test]
+    fn a_knot_without_its_fence_frees_its_mobs() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        world.put(BlockPos::new(2, 64, 2), stone());
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none());
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    #[test]
+    fn close_range_sets_home_and_navigates() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(2.0, 64.0, 0.5));
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+
+        world.step(1);
+        assert!(leash_of(&world, mob).is_some());
+        assert!(entity_mob(&world, mob).unwrap().mob.home.is_some());
+        assert_eq!(dropped_leads(&world), 0);
+    }
+
+    #[test]
+    fn the_leash_hooks_can_refuse_and_keep_the_leash() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let hooks = Arc::new(RecordingHooks::new());
+        let mut world = flat();
+        world.context().hooks = hooks.clone();
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let stack = lead_stack();
+
+        hooks.answer(HookId::Leash, Answer::Cancel);
+        let outcome = interact(
+            &mut world,
+            mob,
+            EntityRef::Player(7),
+            7,
+            false,
+            true,
+            &stack,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.result,
+            crate::interaction::use_on::InteractionResult::Pass
+        );
+        assert!(leash_of(&world, mob).is_none());
+
+        hooks.allow(HookId::Leash);
+        let outcome = interact(
+            &mut world,
+            mob,
+            EntityRef::Player(7),
+            7,
+            false,
+            true,
+            &stack,
+        )
+        .unwrap();
+        assert!(outcome.tied);
+
+        // A cancelled unleash keeps the leash for a reason Paper honours.
+        hooks.answer(HookId::Unleash, Answer::Cancel);
+        assert!(!drop_leash(&mut world, mob, true, UnleashReason::Distance));
+        assert!(leash_of(&world, mob).is_some());
+        // The holder-gone reason ignores the cancel.
+        assert!(drop_leash(&mut world, mob, true, UnleashReason::HolderGone));
+        assert!(leash_of(&world, mob).is_none());
+    }
+
+    #[test]
+    fn changing_the_holder_frees_the_old_knot() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        let knot = get_or_create_knot(&mut world, BlockPos::new(2, 64, 2)).unwrap();
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(knot)));
+        let chicken = holder_at(&mut world, "minecraft:chicken", Vec3::new(4.0, 64.0, 0.5));
+
+        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(chicken)));
+        assert_eq!(
+            leash_of(&world, mob).unwrap().holder(),
+            Some(Holder::Entity(base(&world, chicken).uuid))
+        );
+        // The knot held nothing any more: it is gone.
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+    }
+
+    #[test]
+    fn a_lead_on_a_fence_without_held_mobs_does_nothing() {
+        let mut world = flat();
+        world.put(BlockPos::new(2, 64, 2), fence());
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        assert!(!bind_player_mobs(&mut world, 42, BlockPos::new(2, 64, 2)));
+        assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
+    }
+}

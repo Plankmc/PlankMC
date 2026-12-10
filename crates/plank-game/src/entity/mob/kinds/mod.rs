@@ -988,42 +988,69 @@ pub fn travel(
 // =============================================================================================
 
 /// `getRiddenInput(controller, selfInput)` of a player-controlled mob: the kind's steering
-/// vector. Only the D1 family dispatches it for now; every other species gets the neutral
-/// default (the rider's strafe and forward) until its riding package adds an arm.
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+/// vector. The pig and the strider steer forward only, a camel through its hook; every other
+/// species gets the neutral default (the rider's strafe and forward).
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
     match Which::of(&mob.species) {
-        Which::D1(kind) => kind.hooks().ridden_input(mob, input),
+        Which::Pig => pig::ridden_input(mob, input),
+        Which::C1(C1::Strider) => strider::ridden_input(mob, input),
+        Which::C1(C1::CamelHusk) => camel_husk::ridden_input(mob, input, game_time),
+        Which::D1(kind) => kind.hooks().ridden_input(mob, input, game_time),
         _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
     }
 }
 
 /// `getRiddenSpeed(controller)` of a player-controlled mob: the kind's speed. The neutral
-/// default is the mob's current speed.
-pub fn ridden_speed(mob: &Mob) -> f32 {
+/// default is the mob's current speed. `rider_sprinting` is the controller's sprint key.
+pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
     match Which::of(&mob.species) {
-        Which::D1(kind) => kind.hooks().ridden_speed(mob),
+        Which::Pig => pig::ridden_speed(mob),
+        Which::C1(C1::Strider) => strider::ridden_speed(mob),
+        Which::C1(C1::CamelHusk) => camel_husk::ridden_speed(mob, rider_sprinting),
+        Which::D1(kind) => kind.hooks().ridden_speed(mob, rider_sprinting),
         _ => mob.mob.body.speed,
     }
 }
 
 /// `tickRidden(controller, riddenInput)`: the kind's ridden step of the controlled mob.
 pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-    if let Which::D1(kind) = Which::of(&cx.mob().species) {
-        kind.hooks().tick_ridden(cx, rider, input);
+    match Which::of(&cx.mob().species) {
+        Which::Pig => pig::tick_ridden(cx, rider, input),
+        Which::C1(C1::Strider) => strider::tick_ridden(cx, rider, input),
+        Which::C1(C1::CamelHusk) => camel_husk::tick_ridden(cx, rider, input),
+        Which::D1(kind) => kind.hooks().tick_ridden(cx, rider, input),
+        _ => {}
     }
 }
 
 /// `Saddleable.isSaddleable()`: whether the mob's kind can wear a saddle.
 pub fn can_use_saddle(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
+        Which::Pig => pig::can_use_saddle(mob),
+        Which::C1(C1::Strider) => strider::can_use_saddle(mob),
+        Which::C1(C1::CamelHusk) => camel_husk::can_use_saddle(mob),
         Which::D1(kind) => kind.hooks().can_use_saddle(mob),
         _ => false,
+    }
+}
+
+/// `getControllingPassenger() instanceof Player`'s kind gate: the pig and the strider need a
+/// saddle and their steering item in hand, the camel family a saddle, every other kind keeps
+/// the M11c1 answer (true).
+pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::player_controls(mob, hands),
+        Which::C1(C1::Strider) => strider::player_controls(mob, hands),
+        Which::C1(C1::CamelHusk) => camel_husk::player_controls(mob),
+        Which::D1(kind) => kind.hooks().player_controls(mob, hands),
+        _ => true,
     }
 }
 
 /// `PlayerRideableJumping.canJump()`.
 pub fn can_jump(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
+        Which::C1(C1::CamelHusk) => camel_husk::can_jump(mob),
         Which::D1(kind) => kind.hooks().can_jump(mob),
         _ => false,
     }
@@ -1031,22 +1058,28 @@ pub fn can_jump(mob: &Mob) -> bool {
 
 /// `PlayerRideableJumping.onPlayerJump(jumpAmount)`.
 pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    if let Which::D1(kind) = Which::of(&cx.mob().species) {
-        kind.hooks().on_player_jump(cx, power);
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::on_player_jump(cx, power),
+        Which::D1(kind) => kind.hooks().on_player_jump(cx, power),
+        _ => {}
     }
 }
 
 /// `PlayerRideableJumping.handleStartJump(jumpScale)`.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
-    if let Which::D1(kind) = Which::of(&cx.mob().species) {
-        kind.hooks().handle_start_jump(cx, scale);
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::handle_start_jump(cx, scale),
+        Which::D1(kind) => kind.hooks().handle_start_jump(cx, scale),
+        _ => {}
     }
 }
 
 /// `PlayerRideableJumping.handleStopJump()`.
 pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
-    if let Which::D1(kind) = Which::of(&cx.mob().species) {
-        kind.hooks().handle_stop_jump(cx);
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::handle_stop_jump(cx),
+        Which::D1(kind) => kind.hooks().handle_stop_jump(cx),
+        _ => {}
     }
 }
 

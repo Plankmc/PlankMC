@@ -373,6 +373,11 @@ impl Species {
                 // M11d CT.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FR.
+                | Self::Frog(_)
+                | Self::Tadpole(_)
+                // M11d RD.
+                | Self::Camel(_)
                 // M11d FO.
                 | Self::Fox(_)
         )
@@ -387,7 +392,8 @@ impl Species {
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
     /// [`super::state::AgeableState`] that is not an `Animal`.
     pub const fn is_ageable_water_creature(&self) -> bool {
-        matches!(self, Self::Squid(_) | Self::GlowSquid(_))
+        // M11d FR: the tadpole is a `WaterAnimal` with an age.
+        matches!(self, Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_))
     }
 
     /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
@@ -401,6 +407,8 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
+                // M11d FR: the tadpole is a `WaterAnimal`.
+                | Self::Tadpole(_)
         )
     }
 
@@ -424,6 +432,8 @@ impl Species {
                 // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
                 | Self::Cat(_)
                 | Self::Ocelot(_)
+                // M11d FR: the frog is an `Animal`.
+                | Self::Frog(_)
                 // M11d FO: the fox is an `Animal`.
                 | Self::Fox(_)
         )
@@ -1667,13 +1677,15 @@ pub struct WitchData {
     pub can_attack: bool,
 }
 
-/// `Pig`'s fields (the saddle is the `saddle` equipment slot; riding and the boost are M11d).
+/// `Pig`'s fields (the saddle is the `saddle` equipment slot; the on-a-stick boost, M11d RD).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PigData {
     /// The `minecraft:pig_variant` entry.
     pub variant: &'static str,
     /// The `minecraft:pig_sound_variant` entry.
     pub sound_variant: &'static str,
+    /// The on-a-stick boost (`ItemBasedSteering`).
+    pub boost: crate::entity::mob::steer::BoostState,
 }
 
 impl Default for PigData {
@@ -1681,6 +1693,7 @@ impl Default for PigData {
         Self {
             variant: TEMPERATE,
             sound_variant: CLASSIC,
+            boost: crate::entity::mob::steer::BoostState::default(),
         }
     }
 }

@@ -151,12 +151,56 @@ pub fn before_hurt(
     None
 }
 
-/// `interact`: a player makes it persistent (`setPersistenceRequired`); the camel's own
-/// interactions (feeding, saddling, riding) are M11d's.
+/// `interact`: a player makes it persistent (`setPersistenceRequired`); then the camel's own
+/// interactions (saddling, riding) run (M11d RD).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let _ = (player, hand);
     cx.mob_mut().mob.persistence_required = true;
-    InteractionResult::Pass
+    super::camel::interact(cx, player, hand)
+}
+
+/// `Saddleable.isSaddleable`: the camel base's.
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    super::camel::can_use_saddle(mob)
+}
+
+/// `getControllingPassenger() instanceof Player`: a saddled camel husk.
+pub fn player_controls(mob: &Mob) -> bool {
+    super::camel::player_controls(mob)
+}
+
+/// `getRiddenInput`: the camel base's.
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
+    super::camel::ridden_input(mob, input, game_time)
+}
+
+/// `getRiddenSpeed`: the camel base's.
+pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
+    super::camel::ridden_speed(mob, rider_sprinting)
+}
+
+/// `tickRidden`: the camel base's.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+    super::camel::tick_ridden(cx, rider, input);
+}
+
+/// `PlayerRideableJumping.canJump`: the camel base's.
+pub fn can_jump(mob: &Mob) -> bool {
+    super::camel::can_jump(mob)
+}
+
+/// `PlayerRideableJumping.onPlayerJump(jumpAmount)`: the camel base's.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    super::camel::on_player_jump(cx, power);
+}
+
+/// `PlayerRideableJumping.handleStartJump(jumpScale)`: the camel base's.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+    super::camel::handle_start_jump(cx, scale);
+}
+
+/// `PlayerRideableJumping.handleStopJump()`: the camel base's.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    super::camel::handle_stop_jump(cx);
 }
 
 /// The mob's sound events.

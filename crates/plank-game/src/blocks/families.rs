@@ -1005,8 +1005,6 @@ impl BlockBehaviour for FamiliesBehaviour {
             }
             R::PistonHead => piston::head::neighbor_changed(world, state, pos, source, moved),
             R::FrostedIce => growth::ice::neighbor_changed(world, state, pos, source, moved),
-            // Detector rails keep their deferred family (M10): only their removal is routed.
-            R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
             R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
             R::Tnt => crate::blocks::tnt::neighbor_changed(world, state, pos),
@@ -1046,7 +1044,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             }
             R::Composter => composter::on_place(world, state, pos, old, moved),
             R::Coral(_) => coral::on_place(world, state, pos, old, moved),
-            R::Rail(RailKind::Detector) => {}
+            R::Rail(RailKind::Detector) => {
+                rail::detector::on_place(world, state, pos, old, moved);
+            }
             R::Rail(_) => rail::on_place(world, state, pos, old, moved),
             R::Shelf => shelf::on_place(world, state, pos, old, moved),
             R::Tnt => crate::blocks::tnt::on_place(world, state, pos, old),
@@ -1170,6 +1170,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Cauldron(_) => cauldron::tick(world, state, pos),
             R::Composter => composter::tick(world, state, pos),
             R::Lectern => lectern::tick(world, state, pos),
+            R::Rail(RailKind::Detector) => rail::detector::tick(world, state, pos),
             // Hanging moss has no reaction of its own: its survival tick comes with its
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
@@ -1341,6 +1342,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lectern => lectern::is_signal_source(state),
             R::Jukebox => jukebox::is_signal_source(state),
             R::PressurePlate(kind) => plate::is_signal_source(kind, state),
+            R::Rail(RailKind::Detector) => rail::detector::is_signal_source(state),
             _ if tripwire::is_hook(state) => tripwire::hook_is_signal_source(state),
             _ => projectile_hit::is_target(state) || super::lightning_rod::is_rod(state),
         }
@@ -1368,6 +1370,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lectern => lectern::signal(world, state, pos, direction),
             R::Jukebox => jukebox::signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::signal(kind, state, direction),
+            R::Rail(RailKind::Detector) => rail::detector::signal(state),
             _ if tripwire::is_hook(state) => tripwire::hook_signal(state, direction),
             _ if projectile_hit::is_target(state) => projectile_hit::target_signal(state),
             _ if super::lightning_rod::is_rod(state) => super::lightning_rod::signal(state),
@@ -1394,6 +1397,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::TrappedChest => trapped::direct_signal(world, state, pos, direction),
             R::Lectern => lectern::direct_signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::direct_signal(kind, state, direction),
+            R::Rail(RailKind::Detector) => rail::detector::direct_signal(state, direction),
             _ if tripwire::is_hook(state) => tripwire::hook_direct_signal(state, direction),
             _ if super::lightning_rod::is_rod(state) => {
                 super::lightning_rod::direct_signal(state, direction)
@@ -1437,6 +1441,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Tripwire => tripwire::entity_inside(world, state, pos, entity, collector),
             // M10b (B39): wooden buttons pressed by arrows.
             Reactor::Button => button::entity_inside(world, state, pos),
+            Reactor::Rail(RailKind::Detector) => {
+                rail::detector::entity_inside(world, state, pos);
+            }
             Reactor::BigDripleaf => {
                 crate::blocks::dripleaf::entity_inside(
                     world, state, pos, entity, precise, collector,

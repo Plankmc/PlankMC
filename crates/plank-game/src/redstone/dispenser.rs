@@ -31,9 +31,11 @@
 //!   three eggs, experience bottle, splash and lingering potions, firework rocket, fire charge,
 //!   wind charge) shoot through [`super::dispense_projectile::dispense`] (its own level events
 //!   1002, 1004, 1018 or 1051, then 2000); while it dispenses nothing they stay inert;
-//! * behaviours that would spawn another entity are inert: nothing happens (no item used, no
-//!   level event): armour stands, mob buckets, and boats and minecarts where they would be
-//!   placed (where vanilla drops them instead, on land or away from rails, they are dropped);
+//! * behaviours that would spawn another entity are inert until their package:
+//!   armour stands and mob buckets do nothing (no item used, no level event), and boats
+//!   are placed by BT (a boat on water in front, or on air above water, spawns as a live
+//!   vehicle facing the dispenser; where vanilla drops it instead it is dropped), while
+//!   minecarts on rails stay inert until MC;
 //! * spawn eggs (M11b, `SpawnEggItemBehavior`): the egg's mob spawns in the block in front for
 //!   `DISPENSE_EGG` (`spawn_egg`), moved down onto what it stands on unless the dispenser
 //!   faces up; one egg is used when it was added, and the dispenser clicks either way;
@@ -77,6 +79,7 @@
 
 use std::sync::Arc;
 
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::potion::PotionContents;
 use plank_items::registry::Ref;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
@@ -90,6 +93,7 @@ use crate::blocks::families::state::{
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::sign::play_block_sound;
 use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
+use crate::entity::EntityKind;
 use crate::fire;
 use crate::fluids;
 use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
@@ -422,6 +426,10 @@ enum Behaviour {
     Inert,
     /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
     NestedDefault,
+    /// A boat or minecart placed in front (BT/MC): the entity spawns and one item is used.
+    Boat,
+    /// A minecart placed on a rail (or on air above one): the cart entity spawns.
+    Minecart,
     /// An optional behaviour that always fails in M9 (brushes, carved pumpkins, wither
     /// skeleton skulls).
     Fail,
@@ -451,6 +459,8 @@ enum Behaviour {
     Projectile,
     /// Spawn eggs (M11b).
     SpawnEgg,
+    /// A saddle (M11d RD): equips a saddleable entity in front, else drops.
+    Saddle,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -508,6 +518,8 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
+        // M11d RD: the saddle row.
+        "saddle" => Behaviour::Saddle,
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
@@ -525,13 +537,13 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
 fn boat(world: &dyn BlockWorld, source: &Source) -> Behaviour {
     let front = source.target();
     if fluids::state::fluid_at(world, front).is_water() {
-        return Behaviour::Inert;
+        return Behaviour::Boat;
     }
     let below = relative(front, Direction::Down);
     if !state::is_air(world.state(front)) || !fluids::state::fluid_at(world, below).is_water() {
         return Behaviour::NestedDefault;
     }
-    Behaviour::Inert
+    Behaviour::Boat
 }
 
 /// `MinecartDispenseItemBehavior`: a minecart is placed on a rail in front, or on air above a
@@ -540,13 +552,43 @@ fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
     let front = source.target();
     let front_state = world.state(front);
     if in_tag(front_state, "minecraft:rails") {
-        return Behaviour::Inert;
+        return Behaviour::Minecart;
     }
     let below = world.state(relative(front, Direction::Down));
     if !state::is_air(front_state) || !in_tag(below, "minecraft:rails") {
         return Behaviour::NestedDefault;
     }
-    Behaviour::Inert
+    Behaviour::Minecart
+}
+
+/// `BoatDispenseItemBehavior.execute`: the boat of the stack's item just outside the
+/// dispenser, one block higher when the block in front is water, facing the dispenser's
+/// direction. Whether it spawned.
+fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) -> bool {
+    let name = stack.item().name();
+    let Some(kind) = crate::entity::vehicle::VehicleKind::of_name(name) else {
+        return false;
+    };
+    let Some(width) = crate::entity::types::type_id(name)
+        .and_then(crate::entity::types::info)
+        .map(|info| info.width)
+    else {
+        return false;
+    };
+    let [sx, sy, sz] = step(source.facing);
+    let just_outside = 0.5625 + f64::from(width) / 2.0;
+    let y_offset = if fluids::state::fluid_at(world.as_dyn(), source.target()).is_water() {
+        1.0
+    } else {
+        0.0
+    };
+    let pos = Vec3::new(
+        f64::from(source.pos.x) + 0.5 + f64::from(sx) * just_outside,
+        f64::from(source.pos.y) + 0.5 + f64::from(sy) * 1.125 + y_offset,
+        f64::from(source.pos.z) + 0.5 + f64::from(sz) * just_outside,
+    );
+    let yaw = state::to_y_rot(source.facing);
+    kind.spawn(world, pos, yaw).is_some()
 }
 
 /// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
@@ -600,6 +642,46 @@ fn execute(
         // The projectile behaviour runs before `dispense` (`dispense_from`).
         Behaviour::Inert | Behaviour::Projectile => (stack, true),
         Behaviour::NestedDefault => (default_dispense(world, source, stack), true),
+        Behaviour::Boat => {
+            let spawned = spawn_boat(world, source, &stack);
+            if spawned {
+                stack.shrink(1);
+            }
+            (stack, spawned)
+        }
+        Behaviour::Minecart => {
+            if let Some(kind) =
+                crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
+            {
+                let [sx, sy, sz] = step(source.facing);
+                let front = source.target();
+                let front_state = world.state(front);
+                let y_offset = if in_tag(front_state, "minecraft:rails") {
+                    if crate::rail::state::shape(front_state).is_slope() {
+                        0.6
+                    } else {
+                        0.1
+                    }
+                } else {
+                    let below = world.state(relative(front, Direction::Down));
+                    if source.facing != Direction::Down
+                        && crate::rail::state::shape(below).is_slope()
+                    {
+                        -0.4
+                    } else {
+                        -0.9
+                    }
+                };
+                let spawn_pos = Vec3::new(
+                    f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
+                    f64::from(source.pos.y) + f64::from(sy) + y_offset,
+                    f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
+                );
+                crate::entity::vehicle::minecart::spawn(world, kind, spawn_pos, Vec3::ZERO);
+                stack.shrink(1);
+            }
+            (stack, true)
+        }
         Behaviour::Fail => (stack, false),
         Behaviour::FilledBucket => {
             let target = source.target();
@@ -701,6 +783,17 @@ fn execute(
             }
             (stack, true)
         }
+        // M11d RD: `EquipmentDispenseItemBehavior` for a saddle: the first entity in front
+        // that can take it is equipped with a guaranteed drop and persistence; with none
+        // the saddle is dropped like the default behaviour.
+        Behaviour::Saddle => {
+            if equip_saddle_in_front(world, source.target(), &stack) {
+                stack.shrink(1);
+                (stack, true)
+            } else {
+                (default_execute(world, source, stack), true)
+            }
+        }
         Behaviour::Tnt => {
             let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
             if primed {
@@ -715,6 +808,50 @@ fn execute(
 fn item(name: &str) -> ItemStack {
     ItemId::from_name(&format!("minecraft:{name}"))
         .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// `EquipmentDispenseItemBehavior.dispenseEquipment` for a saddle: the first mob whose box
+/// intersects the block in front, alive, saddleable, unsaddled and with an empty saddle slot,
+/// gets the saddle, a guaranteed drop and persistence. Whether one was equipped.
+fn equip_saddle_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
+    let [x, y, z] = [pos.x, pos.y, pos.z];
+    let aabb = [
+        f64::from(x),
+        f64::from(y),
+        f64::from(z),
+        f64::from(x) + 1.0,
+        f64::from(y) + 1.0,
+        f64::from(z) + 1.0,
+    ];
+    let target = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| {
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            entity.base.is_alive()
+                && crate::entity::mob::saddle::is_saddleable_mob(mob)
+                && !crate::entity::mob::saddle::is_saddled(mob)
+                && mob.mob.equipment.get(EquipmentSlot::Saddle).is_empty()
+        })
+        .first()
+        .copied();
+    let Some(id) = target else {
+        return false;
+    };
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return false;
+    };
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Saddle, stack.copy_with_count(1));
+    mob.mob.drop_chances.set(EquipmentSlot::Saddle, 2.0);
+    mob.mob.persistence_required = true;
+    true
 }
 
 /// `new ItemStack(item)`.
@@ -1389,22 +1526,15 @@ mod tests {
     }
 
     #[test]
-    fn boats_and_minecarts_drop_where_vanilla_drops_them() {
+    fn boats_drop_where_vanilla_drops_them() {
         let mut world = MemoryWorld::new();
         let front = BlockPos::new(0, 64, -1);
         let below = BlockPos::new(0, 63, -1);
         let water = sw("water", &[]);
-        let rail = sw("rail", &[]);
         let stone = sw("stone", &[]);
         let cases = [
-            ("oak_boat", water, 0, false),
-            ("oak_boat", 0, water, false),
             ("bamboo_chest_raft", 0, 0, true),
             ("oak_boat", stone, water, true),
-            ("minecart", rail, 0, false),
-            ("hopper_minecart", 0, rail, false),
-            ("minecart", 0, 0, true),
-            ("tnt_minecart", stone, rail, true),
         ];
         for (name, front_state, below_state, drops) in cases {
             world.put(front, front_state);
@@ -1420,6 +1550,98 @@ mod tests {
             } else {
                 assert!(world.context_ref().events.events().is_empty(), "{name}");
                 assert_eq!(summary(&mut world, P).len(), 1, "{name}");
+            }
+        }
+    }
+
+    /// A boat in front of water, or over air above water, is placed as a live vehicle facing
+    /// the dispenser's direction and one item is used; anywhere else it is dropped (above).
+    #[test]
+    fn boats_on_water_are_placed() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        let below = BlockPos::new(0, 63, -1);
+        let water = sw("water", &[]);
+        // North-facing dispenser: the boat goes to z = 0.5 - 1.25, one block higher in water.
+        for (front_state, below_state, y) in [(water, 0, 65.5), (0, water, 64.5)] {
+            world.put(front, front_state);
+            world.put(below, below_state);
+            dispenser(&mut world, "north", &[(0, stack("oak_boat", 1))]);
+            clear_events(&mut world);
+            let before: Vec<i32> = world
+                .context_ref()
+                .entities
+                .iter()
+                .map(|e| e.base.id)
+                .collect();
+            fire(&mut world);
+            assert_eq!(events(&world), vec![CLICK, SMOKE]);
+            {
+                let new: Vec<_> = world
+                    .context_ref()
+                    .entities
+                    .iter()
+                    .filter(|e| !before.contains(&e.base.id))
+                    .collect();
+                assert_eq!(new.len(), 1, "one boat");
+                let boat = new[0];
+                assert!(matches!(
+                    &boat.kind,
+                    crate::entity::EntityKind::Vehicle(v)
+                        if matches!(
+                            v.kind,
+                            crate::entity::vehicle::VehicleKind::Boat { .. }
+                        )
+                ));
+                assert_eq!(boat.base.pos, Vec3::new(0.5, y, -0.75));
+                assert_eq!(boat.base.yaw, 180.0, "north");
+            }
+            assert!(summary(&mut world, P).is_empty(), "the item was used");
+        }
+    }
+
+    /// A minecart row spawns one cart on a rail in front (0.1 above a flat rail, 0.6 above a
+    /// slope, -0.9 or -0.4 on air above a rail) and drops it otherwise.
+    #[test]
+    fn minecarts_spawn_on_rails() {
+        let front = BlockPos::new(0, 64, -1);
+        let below = BlockPos::new(0, 63, -1);
+        let rail = sw("rail", &[]);
+        let slope = sw("rail", &[("shape", "ascending_east")]);
+        let stone = sw("stone", &[]);
+        let cases = [
+            ("minecart", rail, 0, Some(0.1)),
+            ("hopper_minecart", slope, 0, Some(0.6)),
+            ("minecart", 0, rail, Some(-0.9)),
+            ("tnt_minecart", 0, slope, Some(-0.4)),
+            ("minecart", 0, 0, None),
+            ("tnt_minecart", stone, rail, None),
+        ];
+        for (name, front_state, below_state, height) in cases {
+            let mut world = MemoryWorld::new();
+            world.put(front, front_state);
+            world.put(below, below_state);
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            if let Some(height) = height {
+                assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
+                let cart = world
+                    .context_ref()
+                    .entities
+                    .iter()
+                    .find(|e| matches!(e.kind, crate::entity::EntityKind::Vehicle(_)))
+                    .unwrap_or_else(|| panic!("{name}: a minecart"));
+                assert_eq!(
+                    cart.base.pos,
+                    Vec3::new(0.5, 64.0 + height, -0.625),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE], "{name}");
+                assert_eq!(spawned(&world).len(), 1, "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
             }
         }
     }
@@ -1801,5 +2023,37 @@ mod tests {
         assert_eq!(level_events(&world), vec![(CLICK, P, 0), (SMOKE, P, EAST)]);
         assert_eq!(spawned(&world)[0].item, "water_bucket");
         assert!(summary(&mut world, P).is_empty());
+    }
+
+    /// M11d RD: the saddle row equips the first saddleable entity in front, with a guaranteed
+    /// drop and persistence; with none it drops the saddle.
+    #[test]
+    fn m11d_rd_dispenser_equips_a_saddle() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("saddle", 2))]);
+        let pig = world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "saddle".into(), 1)]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(pig).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert!(crate::entity::mob::saddle::is_saddled(mob));
+        assert!(mob.mob.persistence_required);
+        assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Saddle), 2.0);
+        // The entity is already saddled: the next saddle is dropped.
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "saddle");
+        // No entity in front: dropped.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("saddle", 1))]);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "saddle");
     }
 }

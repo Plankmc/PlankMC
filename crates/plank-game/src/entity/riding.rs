@@ -87,6 +87,15 @@ pub fn controlling_player(
     {
         return None;
     }
+    // The kind-specific gates of the riding packages (a saddle, an on-a-stick item, a
+    // harness): the player's hands come from the level's player facts.
+    if let EntityKind::Mob(mob) = &entity.kind {
+        let hands = super::mob::steer::player_facts(world, first)
+            .map_or([plank_items::ItemId::AIR; 2], |facts| facts.hands);
+        if !super::mob::kinds::player_controls(mob, &hands) {
+            return None;
+        }
+    }
     Some(first)
 }
 
@@ -125,8 +134,11 @@ pub fn ridden_drive(
     };
     Some(RiddenDrive {
         rider,
-        input: super::mob::kinds::ridden_input(mob, input),
-        speed: super::mob::kinds::ridden_speed(mob),
+        input: super::mob::kinds::ridden_input(mob, input, world.game_time()),
+        speed: super::mob::kinds::ridden_speed(
+            mob,
+            super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting),
+        ),
         jumping: input.jump,
     })
 }

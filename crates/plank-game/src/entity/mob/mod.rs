@@ -29,6 +29,7 @@ pub mod drops;
 pub mod equipment;
 pub mod inventory;
 pub mod kinds;
+pub mod leash;
 pub mod living;
 pub mod natural;
 pub mod nbt;
@@ -42,6 +43,7 @@ pub mod spawn;
 pub mod spawn_data;
 pub mod species;
 pub mod state;
+pub mod steer;
 pub mod tame;
 #[cfg(test)]
 mod tests;
@@ -180,6 +182,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Strider(_) => (0.45, 0.85, 0.4375),
         // M11d CT: `Cat.BABY_DIMENSIONS` and `Ocelot.BABY_DIMENSIONS`.
         Species::Cat(_) | Species::Ocelot(_) => (0.3, 0.35, 0.343_75),
+        // M11d FR: a tadpole is always a baby but has its own small box, not a frog's half.
+        Species::Tadpole(_) => (width, height, eye),
         // M11d FO: `Fox.BABY_DIMENSIONS` (the type's box scaled 0.6, eye 0.34375).
         Species::Fox(_) => (width * 0.6, height * 0.6, 0.343_75),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
@@ -218,6 +222,13 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
     // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
     if reason == RemovalReason::Killed {
         oozing_on_removed(world, id);
+    }
+    // M11d LD: a destroyed holder unleashes what it held (the HOLDER_GONE path); an unload
+    // keeps the saved identity for the relink. The mob's own leash goes without a drop
+    // (`removeLeash`), its knot notified.
+    leash::leashed_removed(world, id);
+    if reason.should_destroy() {
+        leash::holder_removed(world, id);
     }
     let removed = remove_entity(world, id, reason)?;
     world

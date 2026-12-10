@@ -408,10 +408,14 @@ fn world_static_entities_visible_and_saved() {
         .with("attributes", Tag::List(Vec::new()))
         .with("id", "minecraft:armor_stand")
         .with("Small", true);
+    // Since M11d BT boats are live vehicles. This test world is empty (no ground for the
+    // boat to rest on), so NoGravity keeps it in place: with it its Motion stays zero and
+    // its fall distance stays 0, which the save omits, so the bytes stay the input bytes.
     let boat = Compound::new()
         .with("Pos", doubles([3.5, -60.0, 3.5]))
         .with("UUID", uuid(3))
-        .with("id", "minecraft:oak_boat");
+        .with("id", "minecraft:oak_boat")
+        .with("NoGravity", true);
     let display = Compound::new()
         .with("Pos", doubles([0.5, -58.0, 5.5]))
         .with("UUID", uuid(4))

@@ -224,15 +224,22 @@ pub(crate) trait Hooks {
     }
 
     /// `getRiddenInput(controller, selfInput)`: the steering vector of a player-controlled
-    /// mob. The neutral default is the rider's own strafe and forward.
-    fn ridden_input(&self, mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
-        let _ = mob;
+    /// mob. The neutral default is the rider's own strafe and forward. `game_time` lets a kind
+    /// read its pose (a camel's refusal to move).
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        game_time: i64,
+    ) -> Vec3 {
+        let _ = (mob, game_time);
         Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza()))
     }
 
     /// `getRiddenSpeed(controller)`: the speed of a player-controlled mob. The neutral
-    /// default keeps the mob's current speed.
-    fn ridden_speed(&self, mob: &Mob) -> f32 {
+    /// default keeps the mob's current speed. `rider_sprinting` is the controller's sprint key.
+    fn ridden_speed(&self, mob: &Mob, rider_sprinting: bool) -> f32 {
+        let _ = rider_sprinting;
         mob.mob.body.speed
     }
 
@@ -246,6 +253,13 @@ pub(crate) trait Hooks {
     fn can_use_saddle(&self, mob: &Mob) -> bool {
         let _ = mob;
         false
+    }
+
+    /// `getControllingPassenger() instanceof Player`'s kind gate. Neutral: true (the M11c1
+    /// answer); a kind that needs a saddle or a held item refines it.
+    fn player_controls(&self, mob: &Mob, hands: &[ItemId]) -> bool {
+        let _ = (mob, hands);
+        true
     }
 
     /// `PlayerRideableJumping.canJump()`. Neutral: false.

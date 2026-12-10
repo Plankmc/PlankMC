@@ -8,13 +8,17 @@
 //! key order are written back unchanged (D9 of M10).
 //!
 //! * [`record`]: [`Vehicle`], [`VehicleKind`], the family data and the container data.
+//! * [`boat`]: the boat's family physics (BT).
 //! * [`nbt`](mod@nbt): the disk codec, [`decode`](nbt::decode) and [`encode`](nbt::encode).
 //! * [`tick`]: the shared tick prologue, the damage rules and the hook surface for BT/MC.
 //!
 //! The family physics (boats floating, minecarts on rails) and the leash behaviour are BT,
 //! MC and LD.
 
+pub mod boat;
+pub mod minecart;
 pub mod nbt;
+pub mod rail;
 pub mod record;
 pub mod tick;
 
@@ -22,7 +26,7 @@ pub mod tick;
 mod tests;
 
 pub use record::{
-    BoatData, BoatWood, ContainerData, MinecartData, MinecartKind, Vehicle, VehicleData,
-    VehicleKind,
+    BoatData, BoatStatus, BoatWood, ContainerData, MinecartData, MinecartKind, Vehicle,
+    VehicleData, VehicleKind,
 };
 pub use tick::VehicleCtx;

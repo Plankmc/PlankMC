@@ -29,6 +29,8 @@ pub const DAMAGE_SCALE: f32 = 10.0;
 pub struct VehicleCtx<'a> {
     /// The level.
     pub world: &'a mut dyn BlockWorld,
+    /// The players, for a rider's input and a player's dismount.
+    pub players: &'a mut dyn PlayerPort,
     /// The vehicle's entity id.
     pub id: i32,
 }
@@ -43,16 +45,21 @@ impl VehicleCtx<'_> {
     }
 }
 
-/// The kind's tick hook: a boat's float and steering, a minecart's rail movement. Nothing in
-/// SK-V.
-pub fn tick_kind(_cx: &mut VehicleCtx<'_>) {}
+/// The kind's tick hook: a boat's float and steering (BT), a minecart's rail movement (MC).
+pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
+    match cx.kind() {
+        Some(VehicleKind::Boat { .. }) => super::boat::tick(cx),
+        Some(VehicleKind::Minecart(_)) => super::minecart::tick_kind(cx),
+        None => {}
+    }
+}
 
 /// The kind's hook when its record is removed: BT/MC drop their contents. Nothing in SK-V.
 pub fn remove_kind(_cx: &mut VehicleCtx<'_>) {}
 
 /// One vehicle tick (`AbstractBoat.tick` / `AbstractMinecart.tick` prologue, then the kind's
 /// hook): the hurt wobble decays, the damage decays by one, then the family tick.
-pub fn tick(world: &mut dyn BlockWorld, _players: &mut dyn PlayerPort, id: i32) {
+pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     {
         let Some(entity) = world.context().entities.get_mut(id) else {
             return;
@@ -67,7 +74,7 @@ pub fn tick(world: &mut dyn BlockWorld, _players: &mut dyn PlayerPort, id: i32) 
             vehicle.damage -= 1.0;
         }
     }
-    tick_kind(&mut VehicleCtx { world, id });
+    tick_kind(&mut VehicleCtx { world, players, id });
 }
 
 /// `VehicleEntity.hurtServer` on the stored vehicle `id`: `source` deals `amount`, and

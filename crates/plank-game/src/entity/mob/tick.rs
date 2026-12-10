@@ -329,6 +329,8 @@ fn run(
     let Some(fluids) = base_tick(world, id) else {
         return;
     };
+    // `Entity.baseTick`'s leash tick (M11d LD), before `aiStep` moves the mob.
+    super::leash::tick(world, players, id, ai.as_deref_mut());
     // `LivingEntity.tick`: `updatingUsingItem` (a skeleton's bow draw counts down; another
     // item in the hand stops the use).
     super::living::with_living(world, id, |state, ctx| {

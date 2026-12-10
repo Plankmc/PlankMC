@@ -61,8 +61,9 @@ pub use entity::{
     DeltaStep, EntityDataItem, EntityDataValue, EntityEvent, EntityPositionSync, EquipmentEntry,
     MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionMoveRotation, PositionPath,
     PositionStep, ProjectilePower, RemoveEntities, RotateHead, SetCamera, SetEntityData,
-    SetEntityMotion, SetEquipment, SetPassengers, SoundEntity, SwingAnimation, TakeItemEntity,
-    TeleportEntity, UpdateAttributes, VecDelta, entity_event, pack_degrees, unpack_degrees,
+    SetEntityLink, SetEntityMotion, SetEquipment, SetPassengers, SoundEntity, SwingAnimation,
+    TakeItemEntity, TeleportEntity, UpdateAttributes, VecDelta, entity_event, pack_degrees,
+    unpack_degrees,
 };
 pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{

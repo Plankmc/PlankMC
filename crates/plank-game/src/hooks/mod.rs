@@ -226,6 +226,11 @@ pub enum HookId {
     EntityDismount,
     /// `entity.vehicle_exit`: `VehicleExitEvent`.
     VehicleExit,
+    // M11d LD.
+    /// `entity.leash`: `PlayerLeashEntityEvent`.
+    Leash,
+    /// `entity.unleash`: `EntityUnleashEvent`.
+    Unleash,
 }
 
 impl HookId {
@@ -285,6 +290,8 @@ impl HookId {
             Self::EntityMount => "entity.mount",
             Self::EntityDismount => "entity.dismount",
             Self::VehicleExit => "entity.vehicle_exit",
+            Self::Leash => "entity.leash",
+            Self::Unleash => "entity.unleash",
         }
     }
 }
@@ -1228,6 +1235,46 @@ pub struct VehicleExit {
     pub cancellable: bool,
 }
 
+/// `entity.leash`: a player is about to leash `entity` to `holder` (`PlayerLeashEntityEvent`,
+/// cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leash {
+    /// The player doing it.
+    pub player: PlayerRef,
+    /// The entity being leashed.
+    pub entity: EntityRef,
+    /// The holder (the player, another entity or a knot).
+    pub holder: EntityRef,
+    /// The hand used.
+    pub main_hand: bool,
+}
+
+/// Why an `entity.unleash` happens (Paper's `EntityUnleashEvent.UnleashReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnleashReason {
+    /// The holder died or left for good.
+    HolderGone,
+    /// The leashed entity itself died or left.
+    LeashedGone,
+    /// A player cut it.
+    PlayerUnleash,
+    /// The entity was over the snap distance.
+    Distance,
+    /// Anything else (a mob that starts riding, a knot removed).
+    Unknown,
+}
+
+/// `entity.unleash`: a leash is about to be cut (`EntityUnleashEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unleash {
+    /// The leashed entity.
+    pub entity: EntityRef,
+    /// Why.
+    pub reason: UnleashReason,
+    /// Whether a lead item drops.
+    pub drop: bool,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -1857,6 +1904,23 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.dismount`: [`Decision::Cancel`] keeps the passenger riding.
     /// [`Decision::Modify`] is ignored.
     fn vehicle_exit(&self, scope: Scope, event: &VehicleExit) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d LD: leashing.
+
+    /// `entity.leash` (cancellable): [`Decision::Cancel`] does not attach (the lead is kept).
+    /// [`Decision::Modify`] is ignored.
+    fn leash(&self, scope: Scope, event: &Leash) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.unleash`: [`Decision::Cancel`] keeps the leash, except when the holder or the
+    /// leashed entity is gone (Paper ignores it then); [`Decision::Modify`] sets whether a
+    /// lead item drops.
+    fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
         let _ = (scope, event);
         Decision::Allow
     }

@@ -16,6 +16,7 @@
 //! interaction, and the lightning conversion to a zombified piglin (M11c).
 
 use plank_items::ItemId;
+use plank_types::Vec3;
 
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::{PIG_SOUND_VARIANTS, PIG_VARIANTS, PigData, Species};
@@ -57,10 +58,75 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     );
 }
 
-/// `mobInteract`'s species part: nothing (a saddled pig's riding is M11d); the breeding core
-/// decides.
-pub fn interact(_cx: &mut MobCtx<'_>, _player: i32, _hand: Hand) -> InteractionResult {
+/// `mobInteract`'s species part: a saddle mounts its player, a saddle item equips into the
+/// saddle slot; the breeding core decides the rest (M11d RD).
+pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    let held = super::super::steer::held_item(cx.world.as_dyn(), player, hand);
+    let food = is_food(held);
+    let saddled = super::super::saddle::is_saddled(cx.mob());
+    let riding = !cx.base().passenger_ids.is_empty();
+    let sneaking =
+        super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|p| p.sneaking);
+    // `!hasFood && isSaddled() && !isVehicle() && !player.isSecondaryUseActive()`: start riding.
+    if !food && saddled && !riding && !sneaking {
+        if crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id) {
+            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+        }
+        return InteractionResult::Pass;
+    }
+    // `itemStack.interactLivingEntity`: the saddle equips.
+    if super::super::saddle::try_equip_from_use(cx, player, hand) {
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+    }
     InteractionResult::Pass
+}
+
+/// `Saddleable.isSaddleable`: a pig can wear a saddle.
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    matches!(mob.species, Species::Pig(_))
+}
+
+/// `getRiddenInput`: forward only, whatever the keys are.
+pub fn ridden_input(_mob: &Mob, _input: crate::entity::riding::RideInput) -> Vec3 {
+    Vec3::new(0.0, 0.0, 1.0)
+}
+
+/// `getRiddenSpeed`: `movement_speed * 0.225 * boostFactor`.
+pub fn ridden_speed(mob: &Mob) -> f32 {
+    let speed = mob.living.attributes.value("minecraft:movement_speed");
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
+    {
+        (speed * 0.225 * f64::from(super::super::steer::boost_factor(mob))) as f32
+    }
+}
+
+/// `tickRidden`: the rider's yaw and half its pitch, the body and head turned with it, then
+/// the boost ticks.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
+    let Some(rider_living) = cx.players.living(rider) else {
+        return;
+    };
+    let yaw = rider_living.yaw;
+    let pitch = rider_living.pitch * 0.5;
+    {
+        let base = cx.base_mut();
+        base.yaw = yaw;
+        base.pitch = pitch;
+        base.old_yaw = yaw;
+    }
+    {
+        let body = &mut cx.mob_mut().mob.body;
+        body.head_yaw = yaw;
+        body.old_head_yaw = yaw;
+        body.body_yaw = yaw;
+        body.old_body_yaw = yaw;
+    }
+    super::super::steer::tick_boost(cx.mob_mut());
+}
+
+/// `getControllingPassenger() instanceof Player`: saddled and holding a carrot on a stick.
+pub fn player_controls(mob: &Mob, hands: &[ItemId]) -> bool {
+    super::super::saddle::is_saddled(mob) && super::super::steer::holds_steering_item(mob, hands)
 }
 
 /// `isFood`: `#minecraft:pig_food`.
