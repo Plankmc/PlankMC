@@ -9,10 +9,10 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::*;
-use crate::entity::EntityKind;
 use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
 use crate::entity::mob::tests::{digest, spawn_line};
+use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::SpawnReason;
 use crate::loot::random::LegacyRandom;
 use crate::util::java_random::JavaRandom;
@@ -267,6 +267,243 @@ fn m11d_fo_mobdata_lines_match_the_oracle() {
     }
     assert!(checked >= 19, "the A and S lines ({checked})");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The fox trace case's `T` lines against the oracle text copied into testdata. The
+/// matched prefix ends at tick 5; tick 6 differs by one ulp in the look pitch (the shared
+/// look control's float rounding, also seen in the wolf case).
+#[test]
+fn m11d_fo_trace_ticks_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", 3);
+    let mut matched = 0;
+    let mut first = None;
+    for (tick, line) in actual.iter().enumerate() {
+        let key = format!("dt_flat:fox:3:{tick}");
+        let Some(want) = expected.get(&key) else {
+            break;
+        };
+        if line != want {
+            first = Some((key, line.clone(), want.clone()));
+            break;
+        }
+        matched += 1;
+    }
+    assert!(
+        matched >= 6,
+        "matched {matched} ticks; first mismatch: {first:?}"
+    );
+}
+
+/// The canuse case's `U` lines: for each goal of both selectors, the mob random is reset to
+/// the case seed, `canUse` runs and the next int is printed. The oracle text is in testdata.
+#[test]
+fn m11d_fo_canuse_lines_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = canuse_lines(DT_FLAT, "dt_flat", 15);
+    let mut matched = 0;
+    let mut failures = Vec::new();
+    for line in &actual {
+        let fields: Vec<&str> = line.splitn(7, ' ').collect();
+        let ["U", fx, mob, case, label, priority, rest] = fields.as_slice() else {
+            continue;
+        };
+        let goal = rest.split(' ').next().unwrap_or("");
+        let priority = priority.strip_prefix("p=").unwrap_or(priority);
+        let key = format!("{fx}:{mob}:{case}:U:{label}:{priority}:{goal}#1");
+        match expected.get(&key) {
+            Some(want) if want == line => matched += 1,
+            Some(want) => failures.push(format!("{key}\n  plank:  {line}\n  oracle: {want}")),
+            None => failures.push(format!("{key}\n  plank:  {line}\n  oracle: (missing key)")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} U lines differ:\n{}",
+        failures.len(),
+        actual.len(),
+        failures.join("\n")
+    );
+    assert!(matched >= 22, "matched {matched} U lines");
+}
+
+/// The `U` lines of the `canuse` case `idx` of fixture `fx`, in the oracle's order (both
+/// selectors, priorities ascending within each).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the fixture replay, the mob setup and the U-line formatting"
+)]
+fn canuse_lines(script: &str, fx: &str, idx: usize) -> Vec<String> {
+    use crate::entity::ai::path::fixture::{self, Bench, ORIGIN};
+    use crate::entity::players::NoPlayers;
+    use crate::world::BlockWorld;
+
+    // Build the fixture (the oracle's work area) with the shared level accounting.
+    let mut bench = Bench::new();
+    let mut world = None;
+    let mut elapsed = 0_i64;
+    let mut created = 0_u32;
+    for fixture in fixture::parse(script) {
+        bench.build(&fixture);
+        if fixture.name == fx {
+            let cases = fixture
+                .cases
+                .iter()
+                .filter(|c| c[1] == "trace" || c[1] == "canuse");
+            for case in cases.take(idx) {
+                let options = fixture::options(case, 4);
+                if case[1] == "trace" {
+                    elapsed += options
+                        .get("ticks")
+                        .map_or(60, |t| t.parse::<i64>().unwrap());
+                }
+                created += 1 + u32::from(options.contains_key("target"));
+            }
+            world = Some(std::mem::take(&mut bench.world));
+            break;
+        }
+        for case in fixture
+            .cases
+            .iter()
+            .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        {
+            let options = fixture::options(case, 4);
+            if case[1] == "trace" {
+                elapsed += options
+                    .get("ticks")
+                    .map_or(60, |t| t.parse::<i64>().unwrap());
+            }
+            created += 1 + u32::from(options.contains_key("target"));
+        }
+    }
+    let mut world = world.expect("the fixture");
+    world.set_game_time(11 + elapsed);
+    for _ in 0..created {
+        world.context_ref().entity_ids.next();
+    }
+    let fixture = fixture::parse(script)
+        .into_iter()
+        .find(|f| f.name == fx)
+        .unwrap();
+    let case = fixture
+        .cases
+        .iter()
+        .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        .nth(idx)
+        .unwrap();
+    let options = fixture::options(case, 4);
+    let seed: i64 = options.get("seed").map_or(0, |s| s.parse().unwrap());
+    world.context().environment.difficulty = 2;
+    world.context().environment.day_time = 18_000;
+    world.context().environment.sky_darken = 11;
+    let (x, y, z) = fixture::ints(&case[3]);
+    let pos = Vec3::new(
+        f64::from(ORIGIN.x + x) + 0.5,
+        f64::from(ORIGIN.y + y),
+        f64::from(ORIGIN.z + z) + 0.5,
+    );
+    let type_id = crate::entity::types::type_id("minecraft:fox").unwrap();
+    let mut entity = crate::entity::mob::spawn::create(&mut world, type_id, pos);
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = 0.0;
+        mob.mob.body.old_head_yaw = 0.0;
+        mob.mob.body.body_yaw = 0.0;
+        mob.mob.body.old_body_yaw = 0.0;
+        mob.mob.persistence_required = true;
+    }
+    crate::entity::mob::spawn::sync_data(&mut entity);
+    let fox = crate::entity::add_fresh_entity(&mut world, entity);
+    crate::entity::mob::spawn::on_added(&mut world, fox);
+    if let Some(target) = options.get("target") {
+        let (name, at) = target.split_once('@').unwrap();
+        let (tx, ty, tz) = fixture::ints(at);
+        let target_pos = Vec3::new(
+            f64::from(ORIGIN.x + tx) + 0.5,
+            f64::from(ORIGIN.y + ty),
+            f64::from(ORIGIN.z + tz) + 0.5,
+        );
+        let chicken = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let mut dummy = crate::entity::mob::spawn::create(&mut world, chicken, target_pos);
+        if let EntityKind::Mob(mob) = &mut dummy.kind {
+            mob.mob.no_ai = true;
+            mob.mob.persistence_required = true;
+        }
+        crate::entity::mob::spawn::sync_data(&mut dummy);
+        let dummy = crate::entity::add_fresh_entity(&mut world, dummy);
+        crate::entity::mob::spawn::on_added(&mut world, dummy);
+        if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+            mob.mob.target = Some(EntityRef::Stored(dummy));
+        }
+    }
+    let mut players = NoPlayers;
+    let mut lines = Vec::new();
+    let mut ai = world
+        .context()
+        .entities
+        .get_mut(fox)
+        .and_then(|e| match &mut e.kind {
+            EntityKind::Mob(mob) => mob.ai.take(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    {
+        let (goals, targets, _brain, parts) = ai.split();
+        for (label, selector) in [("goal", goals), ("target", targets)] {
+            for wrapped in &mut selector.goals {
+                world.context().entity_random.set_seed(seed);
+                let mut mob_cx = MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id: fox,
+                };
+                let mut ai_cx = crate::entity::ai::AiCx {
+                    mob: &mut mob_cx,
+                    nav: &mut *parts.navigation,
+                    moves: &mut *parts.moves,
+                    look: &mut *parts.look,
+                    jump: &mut *parts.jump,
+                    sensing: &mut *parts.sensing,
+                };
+                let can = wrapped.goal.can_use(&mut ai_cx);
+                let next = ai_cx.mob.world.context().entity_random.next_int_unbounded();
+                lines.push(format!(
+                    "U {fx} fox {idx} {label} p={} {} flags={} canUse={} next={:x}",
+                    wrapped.priority,
+                    wrapped.goal.java_name(),
+                    flags_text(wrapped.goal.flags()),
+                    can,
+                    next
+                ));
+            }
+        }
+    }
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(fox).unwrap().kind {
+        mob.ai = Some(ai);
+    }
+    lines
+}
+
+/// The oracle's `[MOVE, LOOK]` flag text.
+fn flags_text(flags: crate::entity::ai::goal::Flags) -> String {
+    use crate::entity::ai::goal::{JUMP, LOOK, MOVE, TARGET};
+    let mut names = Vec::new();
+    if flags & MOVE != 0 {
+        names.push("MOVE");
+    }
+    if flags & LOOK != 0 {
+        names.push("LOOK");
+    }
+    if flags & JUMP != 0 {
+        names.push("JUMP");
+    }
+    if flags & TARGET != 0 {
+        names.push("TARGET");
+    }
+    format!("[{}]", names.join(", "))
 }
 
 #[test]

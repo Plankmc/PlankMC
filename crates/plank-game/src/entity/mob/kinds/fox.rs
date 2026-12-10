@@ -45,18 +45,20 @@ use super::cow::item_tagged;
 use crate::entity::EntityKind;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
-use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal};
-use crate::entity::ai::goal::combat::{LeapAtTargetGoal, MeleeAttackGoal, MeleeKind};
-use crate::entity::ai::goal::look::LookAtPlayerGoal;
-use crate::entity::ai::goal::movement::{
-    AvoidEntityGoal, FloatGoal, MoveThroughVillageGoal, RandomStrollGoal,
-};
+use crate::entity::ai::goal::combat::LeapAtTargetGoal;
+use crate::entity::ai::goal::movement::{AvoidEntityGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mob::anger::{uuid_from_ints, uuid_to_ints};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
+use goals::{
+    ClimbOnTopOfPowderSnowGoal, DefendTrustedTargetGoal, EatBerriesGoal, FaceplantGoal,
+    FoxBreedGoal, FoxFloatGoal, FoxFollowParentGoal, FoxGoal, FoxLookAtPlayerGoal,
+    FoxMeleeAttackGoal, FoxPanicGoal, FoxStrollThroughVillageGoal, PerchAndSearchGoal, PounceGoal,
+    SearchForItemsGoal, SeekShelterGoal, SleepGoal, StalkGoal,
+};
 
 /// The baby start age (`AgeableMob.BABY_START_AGE`).
 const BABY_START_AGE: i32 = -24000;
@@ -439,28 +441,69 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     super::super::drops::base_experience_reward(cx)
 }
 
-/// `registerGoals`: the goals of the shared library the fox uses. Missing until the fox
-/// goal library lands: the fox-specific goals (faceplant, pounce, stalk, sleep, seek
-/// shelter, search items, eat berries, perch and search, defend trusted) and the avoid
-/// predicates.
+/// `registerGoals`: every constructor goal of the fox in insertion order (the prey target
+/// goals are added by the variant in [`set_target_goals`]).
+///
+/// The three avoid goals use the shared `AvoidEntityGoal` without the fox's predicates
+/// (trusted players, tamed wolves, defending), and the stroll-through-village and eat
+/// berries goals fail in a world without villages or berry bushes, as vanilla's do.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
-    let float = FloatGoal::new(&mut ai.navigation);
+    let float = FoxFloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
-    goals.add(0, GoalKind::Float(float));
-    goals.add(2, GoalKind::Panic(PanicGoal::new(2.2)));
-    goals.add(3, GoalKind::Breed(BreedGoal::new(1.0)));
+    goals.add(0, GoalKind::Fox(FoxGoal::Float(float)));
+    goals.add(
+        0,
+        GoalKind::Fox(FoxGoal::Climb(ClimbOnTopOfPowderSnowGoal {})),
+    );
+    goals.add(
+        1,
+        GoalKind::Fox(FoxGoal::Faceplant(FaceplantGoal::default())),
+    );
+    goals.add(2, GoalKind::Fox(FoxGoal::Panic(FoxPanicGoal::new(2.2))));
+    goals.add(3, GoalKind::Fox(FoxGoal::Breed(FoxBreedGoal::new(1.0))));
+    goals.add(
+        4,
+        GoalKind::AvoidEntity(AvoidEntityGoal::new(EntityClass::Player, 16.0, 1.6, 1.4)),
+    );
     goals.add(
         4,
         GoalKind::AvoidEntity(AvoidEntityGoal::new(EntityClass::Wolf, 8.0, 1.6, 1.4)),
     );
+    if let Some(polar_bear) = crate::entity::types::type_id("minecraft:polar_bear") {
+        goals.add(
+            4,
+            GoalKind::AvoidEntity(AvoidEntityGoal::new(
+                EntityClass::Exact(polar_bear),
+                8.0,
+                1.6,
+                1.4,
+            )),
+        );
+    }
+    goals.add(5, GoalKind::Fox(FoxGoal::Stalk(StalkGoal::default())));
+    goals.add(6, GoalKind::Fox(FoxGoal::Pounce(PounceGoal::default())));
+    goals.add(
+        6,
+        GoalKind::Fox(FoxGoal::SeekShelter(SeekShelterGoal::new(1.25))),
+    );
     goals.add(
         7,
-        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.2, true)),
+        GoalKind::Fox(FoxGoal::Melee(FoxMeleeAttackGoal::new(1.2, true))),
     );
-    goals.add(8, GoalKind::FollowParent(FollowParentGoal::new(1.25)));
+    goals.add(7, GoalKind::Fox(FoxGoal::Sleep(SleepGoal::default())));
+    goals.add(
+        8,
+        GoalKind::Fox(FoxGoal::FollowParent(FoxFollowParentGoal::new(1.25))),
+    );
     goals.add(
         9,
-        GoalKind::MoveThroughVillage(MoveThroughVillageGoal::new(1.0, true, 6)),
+        GoalKind::Fox(FoxGoal::StrollThroughVillage(
+            FoxStrollThroughVillageGoal::default(),
+        )),
+    );
+    goals.add(
+        10,
+        GoalKind::Fox(FoxGoal::EatBerries(EatBerriesGoal::new(1.2, 12, 1))),
     );
     goals.add(10, GoalKind::LeapAtTarget(LeapAtTargetGoal::new(0.4)));
     goals.add(
@@ -468,27 +511,79 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
         GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0)),
     );
     goals.add(
+        11,
+        GoalKind::Fox(FoxGoal::SearchForItems(SearchForItemsGoal {})),
+    );
+    goals.add(
         12,
-        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 24.0)),
+        GoalKind::Fox(FoxGoal::LookAtPlayer(FoxLookAtPlayerGoal::default())),
+    );
+    goals.add(
+        13,
+        GoalKind::Fox(FoxGoal::PerchAndSearch(PerchAndSearchGoal::default())),
     );
     let _ = type_id;
-    let targets = &mut ai.targets;
-    for (priority, class, selector) in [
-        (4, "minecraft:chicken", TargetSelector::None),
-        (4, "minecraft:rabbit", TargetSelector::None),
-        (4, "minecraft:turtle", TargetSelector::TurtleBabyOnLand),
-    ] {
-        if let Some(id) = crate::entity::types::type_id(class) {
-            targets.add(
-                priority,
-                GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
-                    EntityClass::Exact(id),
-                    10,
-                    false,
-                    false,
-                    selector,
-                )),
-            );
+    ai.targets.add(
+        3,
+        GoalKind::Fox(FoxGoal::DefendTrusted(DefendTrustedTargetGoal::new())),
+    );
+}
+
+/// `setTargetGoals`: the prey targets of the variant (a red fox prefers land prey, a snow
+/// fox fish). Vanilla adds one land goal for chickens or rabbits; the shared target goal has
+/// no species predicate, so it is two goals (a known difference). The fish class is not in
+/// the goal library yet.
+pub fn set_target_goals(mob: &mut Mob, kind: FoxType) {
+    let Some(ai) = mob.ai.as_deref_mut() else {
+        return;
+    };
+    ai.targets
+        .goals
+        .retain(|wrapped| !matches!(wrapped.goal, GoalKind::NearestAttackableTarget(_)));
+    let ids: Vec<(i32, &str, TargetSelector)> = [
+        ("minecraft:chicken", TargetSelector::None),
+        ("minecraft:rabbit", TargetSelector::None),
+        ("minecraft:turtle", TargetSelector::TurtleBabyOnLand),
+    ]
+    .into_iter()
+    .filter_map(|(name, selector)| {
+        crate::entity::types::type_id(name).map(|id| (id, name, selector))
+    })
+    .collect();
+    let land_priority = if kind == FoxType::Red { 4 } else { 6 };
+    let turtle_priority = if kind == FoxType::Red { 4 } else { 6 };
+    for (id, name, selector) in ids {
+        let priority = if name == "minecraft:turtle" {
+            turtle_priority
+        } else {
+            land_priority
+        };
+        ai.targets.add(
+            priority,
+            GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
+                EntityClass::Exact(id),
+                10,
+                false,
+                false,
+                selector,
+            )),
+        );
+    }
+}
+
+/// `Fox`'s constructor draws after the goals: none, but the pathfinding maluses are set and
+/// the sleep goal's countdown is drawn from `E` (vanilla draws it in the goal constructor).
+pub fn constructor_draws(ai: &mut MobAi, e: &mut crate::util::java_random::JavaRandom) {
+    ai.navigation.set_malus(
+        crate::entity::ai::path::types::PathType::DamagingInNeighbor,
+        0.0,
+    );
+    ai.navigation
+        .set_malus(crate::entity::ai::path::types::PathType::Damaging, 0.0);
+    for wrapped in &mut ai.goals.goals {
+        if let GoalKind::Fox(FoxGoal::Sleep(goal)) = &mut wrapped.goal {
+            goal.initialized = true;
+            goal.countdown = e.next_int(crate::entity::ai::goal::reduced_tick_delay(140));
         }
     }
 }
@@ -714,6 +809,10 @@ impl super::d1::Hooks for Hooks {
         register_goals(ai, type_id);
     }
 
+    fn constructor_draws(&self, ai: &mut MobAi, e: &mut crate::util::java_random::JavaRandom) {
+        constructor_draws(ai, e);
+    }
+
     fn finalize(
         &self,
         fin: &mut Finalize<'_, '_>,
@@ -726,6 +825,7 @@ impl super::d1::Hooks for Hooks {
         if let Some(data) = data_mut(&mut fin.mob.species) {
             data.kind = kind;
         }
+        set_target_goals(fin.mob, kind);
         // `populateDefaultEquipmentSlots` on the level random.
         let item = {
             let random = fin.l();
