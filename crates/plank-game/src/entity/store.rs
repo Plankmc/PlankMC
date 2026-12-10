@@ -343,6 +343,18 @@ impl EntityStore {
         self.parts_of.get(&parent).map_or(&[], Vec::as_slice)
     }
 
+    /// The child hitboxes inside `aabb`, parents in id order and parts in part order
+    /// (`ServerLevel.dragonParts`; its hash-map order is not reproduced, P7).
+    pub fn parts_in(&self, aabb: &Aabb) -> Vec<PartRef> {
+        self.parts_of
+            .values()
+            .flatten()
+            .filter_map(|id| self.parts.get(id))
+            .filter(|part| intersects(&part.bounds, aabb))
+            .copied()
+            .collect()
+    }
+
     /// Routes a hit on child hitbox `id` to its parent (M11c2 MP): the parent's id and the
     /// damage after the part's rule ([`part_damage`]). `None` for anything else.
     pub fn part_route(&self, id: i32, damage: f32) -> Option<(i32, f32)> {
@@ -470,15 +482,26 @@ impl EntityStore {
     }
 
     /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
-    /// by id, in query order (`getEntities(except, box, predicate)`).
+    /// by id, in query order (`getEntities(except, box, predicate)`), then the child hitboxes
+    /// of multipart entities (M11c2 MP, vanilla's `dragonParts` loop: the predicate sees the
+    /// parent as their entity and each id resolves to it with [`EntityStore::resolve`]).
     pub fn entities_in(&self, aabb: &Aabb, mut predicate: impl FnMut(&Entity) -> bool) -> Vec<i32> {
-        self.query(aabb, |entry| match entry {
-            IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
-            IndexEntry::Player(_) => false,
-        })
-        .into_iter()
-        .map(IndexEntry::id)
-        .collect()
+        let mut out: Vec<i32> = self
+            .query(aabb, |entry| match entry {
+                IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
+                IndexEntry::Player(_) => false,
+            })
+            .into_iter()
+            .map(IndexEntry::id)
+            .collect();
+        for part in self.parts_in(aabb) {
+            if let Some(parent) = self.get(part.parent)
+                && predicate(parent)
+            {
+                out.push(part.id);
+            }
+        }
+        out
     }
 
     /// The players whose box intersects `aabb`, by entity id, in query order.

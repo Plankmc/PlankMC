@@ -747,4 +747,63 @@ mod tests {
         assert!(outcome.hurt);
         assert_eq!(health(&world, parent), before - 2.0);
     }
+
+    /// A history that lifts the tails far above the parent: now and age 5 at 64 and 74 (a
+    /// steep tilt), age 10 back at 64, the tails' samples at 100.
+    struct Lifted;
+
+    impl FlightHistory for Lifted {
+        fn sample(&self, age: usize) -> FlightSample {
+            let y = match age {
+                0 | 10 => 64.0,
+                5 => 74.0,
+                _ => 100.0,
+            };
+            FlightSample { y, yaw: 0.0 }
+        }
+    }
+
+    /// The level's box query returns the parts after the records (`Level.getEntities`), the
+    /// parent as their entity, and an explosion beside one damages the parent through the
+    /// part's rule.
+    #[test]
+    fn m11c2_mp_explosion_beside_a_part_hurts_the_parent_through_the_rule() {
+        use crate::world::explosion::{
+            BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals, damage_amount,
+            explode,
+        };
+
+        let mut world = MemoryWorld::new();
+        let parent = world.add_mob("minecraft:ender_dragon", at(0.5, 64.0, 0.5));
+        let first = world.context_ref().entity_ids.reserve_ids(8);
+        let mut parts = dragon(first);
+        parts.update(at(0.5, 64.0, 0.5), 0.0, &Lifted, 0);
+        world.context().entities.sync_parts(parent, &parts);
+        let tail = *parts.by_name("tail").unwrap();
+        // The level's query returns the part; the parent's box is far below and not there.
+        let found = world
+            .context_ref()
+            .entities
+            .entities_in(&tail.bounds, |_| true);
+        assert!(found.contains(&tail.id));
+        assert!(!found.contains(&parent));
+        // An explosion centred on the tail (the parent's box is more than sixteen blocks below)
+        // hurts only the tail's box: exposure 1 in the air, distance 0, radius 0.5.
+        let before = health(&world, parent);
+        let params = ExplosionParams {
+            center: tail.pos,
+            radius: 0.5,
+            fire: false,
+            interaction: BlockInteraction::Keep,
+            source: None,
+            damage_source: Some(DamageSource::of("minecraft:magic")),
+            damage: ExplosionDamage::DEFAULT,
+            particles: ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
+        };
+        explode(&mut world, params);
+        let amount = damage_amount(0.5, 0.0, 1.0);
+        let expected = part_damage(false, amount);
+        assert_eq!(health(&world, parent), before - expected);
+    }
 }
