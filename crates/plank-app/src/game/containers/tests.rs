@@ -1738,3 +1738,60 @@ fn the_inventory_key_opens_a_camels_mount_screen() {
     assert_eq!(opens.len(), 1);
     assert_eq!(opens[0].entity_id, camel);
 }
+
+/// A chested donkey's mount screen shows five chest columns and lends the chest: a quick
+/// moved chest stack leaves the mount for the player.
+#[test]
+fn a_chested_donkeys_mount_screen_lends_its_chest() {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::species::Species;
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let donkey = add_mob(&mut game, "minecraft:donkey", feet);
+    mount(&mut game, ALEX, donkey);
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(donkey)
+            .unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        let Species::Donkey(data) = &mut mob.species else {
+            panic!()
+        };
+        data.horse.tame.tame = true;
+        data.chest.chested = true;
+        data.horse
+            .inventory
+            .set(0, ItemSlot::from_stack(stack("minecraft:dirt", 7)));
+    }
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].inventory_columns, VarInt(5));
+    // Menu slot 2 is the first chest slot: a quick move sends it to the player.
+    game.shift_click(ALEX, 2);
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(donkey)
+        .unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    let Species::Donkey(data) = &mob.species else {
+        panic!()
+    };
+    assert!(data.horse.inventory.get(0).is_empty());
+    assert_eq!(
+        game.state.players[&ALEX].inventory().items.stack(8),
+        Some(stack("minecraft:dirt", 7)),
+        "the hotbar from the right"
+    );
+}

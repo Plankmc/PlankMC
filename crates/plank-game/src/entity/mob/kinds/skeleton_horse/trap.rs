@@ -51,6 +51,26 @@ fn nearby_player(cx: &MobCtx<'_>, pos: Vec3) -> bool {
     })
 }
 
+/// `ServerLevel.tickThunder`'s trap horse: a skeleton horse with the trap armed and the age
+/// 0 at `pos` (no `finalizeSpawn`: only its constructor draws), added to the level.
+pub fn spawn_trap_horse(world: &mut dyn BlockWorld, pos: Vec3) {
+    let Some(type_id) = crate::entity::types::type_id("minecraft:skeleton_horse") else {
+        return;
+    };
+    let mut entity = spawn::create(world, type_id, pos);
+    entity.base.pos = pos;
+    entity.base.old_pos = pos;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        if let Species::SkeletonHorse(data) = &mut mob.species {
+            data.is_trap = true;
+        }
+        if let Some(ageable) = mob.mob.ageable.as_mut() {
+            ageable.age = 0;
+        }
+    }
+    spawn::add_mob(world, entity, SpawnReason::Lightning);
+}
+
 /// The post-tick of the skeleton horse: trigger the trap when it is armed and a player is
 /// near.
 pub fn tick(cx: &mut MobCtx<'_>) {

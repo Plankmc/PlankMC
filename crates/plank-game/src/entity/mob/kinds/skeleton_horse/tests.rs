@@ -201,6 +201,48 @@ fn m11d_hc_trap_horse_despawns_after_its_life() {
     );
 }
 
+#[test]
+fn m11d_hc_weather_trap_spawns_the_skeleton_horse() {
+    use crate::entity::EntityKind;
+    use crate::entity::mob::species::Species;
+    let mut world = MemoryWorld::new();
+    let pos = Vec3::new(8.5, 64.0, 8.5);
+    let bolt = crate::entity::lightning::strike(
+        &mut world,
+        pos,
+        true,
+        None,
+        crate::hooks::LightningCause::Weather,
+    );
+    assert!(bolt.is_some(), "the visual bolt is added too");
+    let horses: Vec<i32> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Mob(m) if matches!(m.species, Species::SkeletonHorse(_)) => {
+                Some(entity.base.id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(horses.len(), 1, "the trap horse");
+    assert!(trap::is_trap(mob(&world, horses[0])));
+    // A normal strike spawns no horse.
+    let mut world = MemoryWorld::new();
+    crate::entity::lightning::strike(
+        &mut world,
+        pos,
+        false,
+        None,
+        crate::hooks::LightningCause::Weather,
+    );
+    assert!(!world.context_ref().entities.iter().any(|entity| {
+        matches!(&entity.kind, EntityKind::Mob(m)
+            if matches!(m.species, Species::SkeletonHorse(_)))
+    }));
+}
+
 /// The skeleton horse's `A` and `S` lines hash to `mobdata_d.digest`.
 #[test]
 fn m11d_hc_skeleton_horse_mobdata_lines_match_the_oracle() {
