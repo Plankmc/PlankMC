@@ -340,10 +340,10 @@ pub struct BoatData {
     pub paddle_right: bool,
     /// A chest boat's container keys.
     pub container: Option<ContainerData>,
-    /// `status`: the medium, computed at the top of the tick.
-    pub status: BoatStatus,
+    /// `status`: the medium, computed at the top of the tick (null before the first tick).
+    pub status: Option<BoatStatus>,
     /// `oldStatus`: the status at the previous tick.
-    pub old_status: BoatStatus,
+    pub old_status: Option<BoatStatus>,
     /// `waterLevel`: the highest water top found by the last status scan.
     pub water_level: f64,
     /// `landFriction`: the ground friction of the last `ON_LAND` scan.

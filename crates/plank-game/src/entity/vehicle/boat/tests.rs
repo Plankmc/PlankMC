@@ -116,8 +116,8 @@ fn m11d_bt_boat_status_water_land_and_air() {
     fill(&mut wet, 63, water());
     let floating = box_at(Vec3::new(8.5, 63.5, 8.5));
     assert_eq!(get_status(&wet, &mut data, &floating), BoatStatus::InWater);
-    // A lone water source is 8/9 high; the block above is air.
-    assert_eq!(data.water_level, 63.0 + f64::from(8.0_f32 / 9.0));
+    // A lone water source is 8/9 high; Java sums the block Y and it as floats.
+    assert_eq!(data.water_level, f64::from(63.0_f32 + 8.0_f32 / 9.0));
 
     let submerged = box_at(Vec3::new(8.5, 63.0, 8.5));
     assert_eq!(
@@ -149,7 +149,7 @@ fn m11d_bt_boat_status_water_land_and_air() {
 // =============================================================================================
 
 /// In the air the boat keeps 0.9 of its lateral motion and gravity pulls it down; on water the
-/// buoyancy lift is `(waterLevel − y) / height` and the motion is 0.9 damped.
+/// buoyancy lift is `(waterLevel Ã¢Ë†â€™ y) / height` and the motion is 0.9 damped.
 #[test]
 fn m11d_bt_boat_float_gravity_and_buoyancy() {
     let mut world = MemoryWorld::new();
@@ -159,7 +159,7 @@ fn m11d_bt_boat_float_gravity_and_buoyancy() {
         base.base.motion = Vec3::new(0.2, 0.0, 0.1);
     }
     let mut data = boat_data(&world, id);
-    data.status = BoatStatus::InAir;
+    data.status = Some(BoatStatus::InAir);
     set_boat_data(&mut world, id, data);
     float_boat(&mut world, id, false);
     let motion = base(&world, id).motion;
@@ -173,15 +173,15 @@ fn m11d_bt_boat_float_gravity_and_buoyancy() {
     let id = spawn(&mut wet, "minecraft:oak_boat", Vec3::new(8.5, 63.5, 8.5));
     let aabb = box_at(Vec3::new(8.5, 63.5, 8.5));
     let mut data = boat_data(&wet, id);
-    data.status = get_status(&wet, &mut data, &aabb);
+    data.status = Some(get_status(&wet, &mut data, &aabb));
     assert_eq!(
         data.status,
-        BoatStatus::InWater,
+        Some(BoatStatus::InWater),
         "water_level={}",
         data.water_level
     );
     // Already floating: the buoyancy branch, not the AIR -> water snap.
-    data.old_status = BoatStatus::InWater;
+    data.old_status = Some(BoatStatus::InWater);
     set_boat_data(&mut wet, id, data.clone());
     float_boat(&mut wet, id, false);
     let motion = base(&wet, id).motion;
@@ -206,8 +206,8 @@ fn m11d_bt_boat_land_friction_halves_under_a_player() {
     let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
     let aabb = box_at(Vec3::new(8.5, 64.0, 8.5));
     let mut data = boat_data(&world, id);
-    data.status = get_status(&world, &mut data, &aabb);
-    assert_eq!(data.status, BoatStatus::OnLand);
+    data.status = Some(get_status(&world, &mut data, &aabb));
+    assert_eq!(data.status, Some(BoatStatus::OnLand));
     let friction = data.land_friction;
     set_boat_data(&mut world, id, data);
     float_boat(&mut world, id, true);
@@ -218,7 +218,7 @@ fn m11d_bt_boat_land_friction_halves_under_a_player() {
 // Steering
 // =============================================================================================
 
-/// Forward accelerates 0.04 along the facing; a lone left key turns −1 degree and accelerates
+/// Forward accelerates 0.04 along the facing; a lone left key turns Ã¢Ë†â€™1 degree and accelerates
 /// 0.005 sideways; the paddles follow the input.
 #[test]
 fn m11d_bt_boat_steering_constants() {
@@ -274,7 +274,7 @@ fn m11d_bt_boat_steering_constants() {
 // Seats
 // =============================================================================================
 
-/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and −0.6 (the chest
+/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and Ã¢Ë†â€™0.6 (the chest
 /// boat's at 0.15) and `rideHeight` is a third of the boat's height, rotated by its yaw.
 #[test]
 fn m11d_bt_boat_two_seats_and_chest_capacity() {
@@ -363,17 +363,18 @@ fn m11d_bt_boat_tick_floats_and_falls() {
     let mut wet = MemoryWorld::new();
     fill(&mut wet, 63, water());
     let floating = spawn(&mut wet, "minecraft:oak_boat", Vec3::new(8.5, 63.5, 8.5));
-    // The first tick enters the water and snaps to the block-above surface.
+    // The first tick: no old status, so the buoyancy applies (no AIR -> water snap).
     vehicle::tick::tick(&mut wet, &mut players, floating);
     let data = boat_data(&wet, floating);
-    assert_eq!(data.status, BoatStatus::InWater);
-    let snapped = 64.0 - 0.5625 + 0.101;
-    assert_eq!(base(&wet, floating).pos.y, snapped);
-    assert_eq!(base(&wet, floating).motion.y, 0.0);
-    // The next tick: the buoyancy over the real (8/9) water surface plus gravity.
+    assert_eq!(data.status, Some(BoatStatus::InWater));
+    assert!(base(&wet, floating).motion.y > 0.0);
+    assert!(base(&wet, floating).pos.y > 63.5);
+    // The next tick: same medium, buoyancy again over the (8/9) water surface.
+    let before = base(&wet, floating).pos.y;
+    let motion_before = base(&wet, floating).motion.y;
     vehicle::tick::tick(&mut wet, &mut players, floating);
-    let surface = 63.0 + f64::from(8.0_f32 / 9.0);
-    let buoyancy = (surface - snapped) / 0.5625;
-    let expected = (-0.04 + buoyancy * (0.04 / 0.65)) * 0.75;
+    let surface = f64::from(63.0_f32 + 8.0_f32 / 9.0);
+    let buoyancy = (surface - before) / 0.5625;
+    let expected = (motion_before - 0.04 + buoyancy * (0.04 / 0.65)) * 0.75;
     assert_eq!(base(&wet, floating).motion.y, expected);
 }
