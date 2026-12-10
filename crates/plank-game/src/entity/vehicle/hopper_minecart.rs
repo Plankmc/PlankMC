@@ -94,19 +94,23 @@ pub fn suck_in_items(world: &mut dyn BlockWorld, id: i32) -> bool {
     );
     if let Some(receiver) = receiver_at(world, above) {
         let state = match receiver {
-            insert::Receiver::Single { pos, .. } => world.state(pos),
-            insert::Receiver::Double { first, .. } => world.state(first),
+            insert::Receiver::Single { pos, .. } => Some(world.state(pos)),
+            insert::Receiver::Double { first, .. } => Some(world.state(first)),
+            // A container entity has no faces: every slot is exposed.
+            insert::Receiver::Entity { .. } => None,
         };
         for index in insert::exposed_slots(world.as_dyn(), receiver, Direction::Down) {
             let Some(stack) = slot_at(world.as_dyn(), receiver, index).stack().cloned() else {
                 continue;
             };
-            if !crate::container::faces::can_take_through_face(
-                state,
-                index,
-                &stack,
-                Direction::Down,
-            ) {
+            if state.is_some_and(|state| {
+                !crate::container::faces::can_take_through_face(
+                    state,
+                    index,
+                    &stack,
+                    Direction::Down,
+                )
+            }) {
                 continue;
             }
             let one = stack.copy_with_count(1);
@@ -203,36 +207,12 @@ pub fn add_to_cart(world: &mut dyn BlockWorld, id: i32, mut stack: ItemStack) ->
 
 /// The cart's container decoded into slots, with its size.
 fn cart_contents(world: &dyn BlockWorld, id: i32) -> Option<(usize, ContainerContents)> {
-    let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Vehicle(vehicle) = &entity.kind else {
-        return None;
-    };
-    let container = vehicle.container()?;
-    let size = vehicle.container_size()?;
-    // A pending loot table is not unpacked here.
-    if container.loot_table.is_some() {
-        return None;
-    }
-    let mut nbt = plank_nbt::Compound::new();
-    if let Some(items) = &container.items {
-        nbt.insert("Items", items.clone());
-    }
-    let (contents, _) = ContainerContents::decode(&nbt, size);
-    Some((size, contents))
+    super::minecart_container::contents(world, id)
 }
 
 /// Writes the slots back into the cart's saved container.
 fn write_cart_contents(world: &mut dyn BlockWorld, id: i32, contents: &ContainerContents) {
-    let tag = crate::container::block_entity::items_tag(contents.slots(), true)
-        .ok()
-        .flatten();
-    if let Some(entity) = world.context().entities.get_mut(id)
-        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
-        && let crate::entity::vehicle::VehicleData::Minecart(data) = &mut vehicle.data
-        && let Some(container) = &mut data.container
-    {
-        container.items = tag;
-    }
+    super::minecart_container::store_contents(world, id, contents);
 }
 
 /// `AbstractMinecartContainer.dropContents`: every saved slot scattered at the cart's

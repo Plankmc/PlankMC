@@ -51,6 +51,28 @@ pub(crate) fn on_jump_command(
     plank_game::entity::riding::on_jump_command(&mut world, &mut players, entity_id, start, power);
 }
 
+/// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden mount's custom screen (a horse's or a
+/// camel's) when it has one.
+pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionId) {
+    let Some(vehicle) = state.players.get(&connection).and_then(Player::vehicle) else {
+        return;
+    };
+    let opens = state
+        .block_changes
+        .context
+        .entities
+        .get(vehicle)
+        .is_some_and(|entity| match &entity.kind {
+            plank_game::entity::EntityKind::Mob(mob) => {
+                plank_game::entity::mob::kinds::horse::opens_mount_screen(mob)
+            }
+            _ => false,
+        });
+    if opens {
+        super::containers::open_mount_screen(state, connection, vehicle);
+    }
+}
+
 /// `handleMoveVehicle`: the client moved the vehicle it controls (Paper's correction rules
 /// live in the player's movement state).
 pub(crate) fn on_move_vehicle(

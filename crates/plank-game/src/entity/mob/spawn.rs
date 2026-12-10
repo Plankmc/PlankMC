@@ -123,6 +123,14 @@ pub struct SchoolGroup {
     pub variant: Option<i32>,
 }
 
+/// `Horse.HorseGroupData`: the herd's shared coat colour (an `AgeableMobGroupData` with
+/// `shouldSpawnBaby` true and the 0.05 baby chance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HorseGroup {
+    /// The shared colour id (`Variant`); each horse draws its own markings.
+    pub variant: i32,
+}
+
 /// `SpawnGroupData`: what one group of a spawn shares. The default is vanilla's `null` (each
 /// species makes its own).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -135,6 +143,8 @@ pub struct SpawnGroupData {
     pub spider: Option<Option<&'static str>>,
     /// A schooling fish's group (FI).
     pub school: Option<SchoolGroup>,
+    /// A horse's group (HA).
+    pub horse: Option<HorseGroup>,
     /// A fox's group (`FoxGroupData`): the type every member of the pack shares (FO).
     pub fox: Option<super::kinds::fox::FoxType>,
 }
@@ -146,6 +156,7 @@ impl SpawnGroupData {
             && self.zombie.is_none()
             && self.spider.is_none()
             && self.school.is_none()
+            && self.horse.is_none()
             && self.fox.is_none()
     }
 }
@@ -1252,8 +1263,20 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     let wolf = super::kinds::wolf::ambient_facts(mob, world.game_time());
     // M11d FO: `Fox.getAmbientSound` (sleep, the night screech draw, ambient).
     let fox = super::kinds::fox::ambient_facts(mob, entity.base.bounding_box(), &*world);
+    // M11d TT: `Turtle.getAmbientSound` (the land ambient on land, on ground and adult).
+    let turtle = matches!(mob.species, super::species::Species::Turtle(_)).then(|| {
+        super::kinds::turtle::ambient_override(
+            entity.base.physics.in_water,
+            entity.base.on_ground,
+            mob.is_baby(),
+        )
+    });
     let species_sound = if wolf.is_none() && fox.is_none() {
-        super::living::species_sound(mob, type_id, SoundKind::Ambient)
+        let base = super::living::species_sound(mob, type_id, SoundKind::Ambient);
+        match turtle {
+            Some(land) => land.or(base),
+            None => base,
+        }
     } else {
         None
     };

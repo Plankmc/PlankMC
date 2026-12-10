@@ -128,6 +128,10 @@ pub enum GoalKind {
     CrossbowAttack(crossbow::CrossbowAttackGoal),
     /// M11d CT: the cat's and ocelot's own goals.
     Feline(feline::FelineGoal),
+    /// M11d HA: the horse's own goals (`RunAroundLikeCrazy`, `RandomStand`, `MountPanic`).
+    Horse(crate::entity::mob::kinds::horse::goals::HorseGoal),
+    /// M11d LL: the llama's own goals (`LlamaFollowCaravan`).
+    Llama(crate::entity::mob::kinds::llama::caravan::LlamaGoal),
     /// M11d FO: the fox's own goals.
     Fox(crate::entity::mob::kinds::fox::goals::FoxGoal),
     /// M11d WF: `FollowOwnerGoal`.
@@ -148,6 +152,8 @@ pub enum GoalKind {
     Turtle(crate::entity::mob::kinds::turtle::goals::TurtleGoal),
     /// M11e WT: the wandering trader's own goals.
     Trader(crate::entity::mob::kinds::wandering_trader::TraderGoal),
+    /// M11d RB: the rabbit's own goals.
+    Rabbit(crate::entity::mob::kinds::rabbit::goals::RabbitGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -203,6 +209,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.flags(),
             Self::Fox(goal) => goal.flags(),
             Self::Feline(goal) => goal.flags(),
+            Self::Horse(goal) => goal.flags(),
+            Self::Llama(goal) => goal.flags(),
             Self::FollowOwner(goal) => goal.flags(),
             Self::SitWhenOrderedTo(goal) => goal.flags(),
             Self::Beg(goal) => goal.flags(),
@@ -212,6 +220,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.flags(),
             Self::Turtle(goal) => goal.flags(),
             Self::Trader(goal) => goal.flags(),
+            Self::Rabbit(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -266,6 +275,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.java_name(),
             Self::Fox(goal) => goal.java_name(),
             Self::Feline(goal) => goal.java_name(),
+            Self::Horse(goal) => goal.java_name(),
+            Self::Llama(goal) => goal.java_name(),
             Self::FollowOwner(goal) => goal.java_name(),
             Self::SitWhenOrderedTo(goal) => goal.java_name(),
             Self::Beg(goal) => goal.java_name(),
@@ -275,6 +286,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.java_name(),
             Self::Turtle(goal) => goal.java_name(),
             Self::Trader(goal) => goal.java_name(),
+            Self::Rabbit(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -329,6 +341,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.can_use(cx),
             Self::Fox(goal) => goal.can_use(cx),
             Self::Feline(goal) => goal.can_use(cx),
+            Self::Horse(goal) => goal.can_use(cx),
+            Self::Llama(goal) => goal.can_use(cx),
             Self::FollowOwner(goal) => goal.can_use(cx),
             Self::SitWhenOrderedTo(goal) => goal.can_use(cx),
             Self::Beg(goal) => goal.can_use(cx),
@@ -338,6 +352,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.can_use(cx),
             Self::Turtle(goal) => goal.can_use(cx),
             Self::Trader(goal) => goal.can_use(cx),
+            Self::Rabbit(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -392,6 +407,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
             Self::Fox(goal) => goal.can_continue(cx),
             Self::Feline(goal) => goal.can_continue(cx),
+            Self::Horse(goal) => goal.can_continue(cx),
+            Self::Llama(goal) => goal.can_continue(cx),
             Self::FollowOwner(goal) => goal.can_continue(cx),
             Self::SitWhenOrderedTo(goal) => goal.can_continue(cx),
             Self::Beg(goal) => goal.can_continue(cx),
@@ -401,6 +418,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
             Self::Turtle(goal) => goal.can_continue(cx),
             Self::Trader(goal) => goal.can_continue(cx),
+            Self::Rabbit(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -455,6 +473,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
             Self::Fox(goal) => goal.is_interruptable(),
             Self::Feline(goal) => goal.is_interruptable(),
+            Self::Horse(goal) => goal.is_interruptable(),
+            Self::Llama(goal) => goal.is_interruptable(),
             Self::FollowOwner(goal) => goal.is_interruptable(),
             Self::SitWhenOrderedTo(goal) => goal.is_interruptable(),
             Self::Beg(goal) => goal.is_interruptable(),
@@ -464,6 +484,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
             Self::Turtle(goal) => goal.is_interruptable(),
             Self::Trader(goal) => goal.is_interruptable(),
+            Self::Rabbit(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -518,6 +539,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.start(cx),
             Self::Fox(goal) => goal.start(cx),
             Self::Feline(goal) => goal.start(cx),
+            Self::Horse(goal) => goal.start(cx),
+            Self::Llama(goal) => goal.start(cx),
             Self::FollowOwner(goal) => goal.start(cx),
             Self::SitWhenOrderedTo(goal) => goal.start(cx),
             Self::Beg(goal) => goal.start(cx),
@@ -527,6 +550,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.start(cx),
             Self::Turtle(goal) => goal.start(cx),
             Self::Trader(goal) => goal.start(cx),
+            Self::Rabbit(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -581,6 +605,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.stop(cx),
             Self::Fox(goal) => goal.stop(cx),
             Self::Feline(goal) => goal.stop(cx),
+            Self::Horse(goal) => goal.stop(cx),
+            Self::Llama(goal) => goal.stop(cx),
             Self::FollowOwner(goal) => goal.stop(cx),
             Self::SitWhenOrderedTo(goal) => goal.stop(cx),
             Self::Beg(goal) => goal.stop(cx),
@@ -590,6 +616,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.stop(cx),
             Self::Turtle(goal) => goal.stop(cx),
             Self::Trader(goal) => goal.stop(cx),
+            Self::Rabbit(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -644,6 +671,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.tick(cx),
             Self::Fox(goal) => goal.tick(cx),
             Self::Feline(goal) => goal.tick(cx),
+            Self::Horse(goal) => goal.tick(cx),
+            Self::Llama(goal) => goal.tick(cx),
             Self::FollowOwner(goal) => goal.tick(cx),
             Self::SitWhenOrderedTo(goal) => goal.tick(cx),
             Self::Beg(goal) => goal.tick(cx),
@@ -653,6 +682,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.tick(cx),
             Self::Turtle(goal) => goal.tick(cx),
             Self::Trader(goal) => goal.tick(cx),
+            Self::Rabbit(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -707,6 +737,8 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
             Self::Fox(goal) => goal.requires_update_every_tick(),
             Self::Feline(goal) => goal.requires_update_every_tick(),
+            Self::Horse(goal) => goal.requires_update_every_tick(),
+            Self::Llama(goal) => goal.requires_update_every_tick(),
             Self::FollowOwner(goal) => goal.requires_update_every_tick(),
             Self::SitWhenOrderedTo(goal) => goal.requires_update_every_tick(),
             Self::Beg(goal) => goal.requires_update_every_tick(),
@@ -716,6 +748,7 @@ impl GoalKind {
             Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
             Self::Turtle(goal) => goal.requires_update_every_tick(),
             Self::Trader(goal) => goal.requires_update_every_tick(),
+            Self::Rabbit(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

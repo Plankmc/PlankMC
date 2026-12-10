@@ -14,6 +14,7 @@ use plank_types::Vec3;
 
 use crate::entity::events::EntityEvent;
 use crate::entity::{EntityKind, RemovalReason, remove_entity};
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::explosion::{self, ExplosionParams};
 
@@ -62,10 +63,23 @@ pub fn is_primed(world: &dyn BlockWorld, id: i32) -> bool {
     fuse(world, id) > -1
 }
 
-/// `primeFuse(source)`: 80 ticks (unless TNT is off), the prime event and sound.
+/// `primeFuse(source)`: 80 ticks (unless TNT is off), the ignition source kept, the prime
+/// event and sound.
 pub fn prime(world: &mut dyn BlockWorld, id: i32) {
+    prime_with(world, id, None);
+}
+
+/// [`prime`] with the source that ignited the cart (`MinecartTNT.primeFuse`): the first
+/// source wins, like vanilla's `ignitionSource` field.
+pub fn prime_with(world: &mut dyn BlockWorld, id: i32, source: Option<&DamageSource>) {
     if !world.context_ref().rules.tnt_explodes {
         return;
+    }
+    if let Some(source) = source
+        && let Some(data) = minecart_data_mut(world, id)
+        && data.ignition_source.is_none()
+    {
+        data.ignition_source = Some(source.clone());
     }
     set_fuse(world, id, PRIME_TICKS);
     let pos = world
@@ -90,6 +104,52 @@ pub fn prime(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// `MinecartTNT.hurtServer`'s first part: a flaming arrow as the direct entity explodes the
+/// cart at once with the arrow's speed. Runs before the shared hurt.
+pub fn on_hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    if !matches!(
+        kind(world, id),
+        Some(crate::entity::vehicle::MinecartKind::Tnt)
+    ) {
+        return;
+    }
+    let Some(arrow) = flaming_arrow(world.as_dyn(), source) else {
+        return;
+    };
+    let speed_sqr = arrow;
+    let ignition = DamageSource {
+        kind: "minecraft:explosion".to_owned(),
+        direct: Some(crate::entity::EntityRef::Stored(id)),
+        causing: source.causing,
+        position: None,
+    };
+    explode_with(world, id, Some(&ignition), speed_sqr);
+}
+
+/// The speed squared of a flaming arrow behind `source`, if the direct entity is one.
+fn flaming_arrow(world: &dyn BlockWorld, source: &DamageSource) -> Option<f64> {
+    let crate::entity::EntityRef::Stored(direct) = source.direct? else {
+        return None;
+    };
+    let entity = world.context_ref().entities.get(direct)?;
+    if entity.base.remaining_fire_ticks <= 0 {
+        return None;
+    }
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return None;
+    };
+    if !matches!(
+        projectile.kind,
+        crate::entity::projectile::ProjectileKind::Arrow(_)
+            | crate::entity::projectile::ProjectileKind::SpectralArrow(_)
+            | crate::entity::projectile::ProjectileKind::Trident(_)
+    ) {
+        return None;
+    }
+    let motion = entity.base.motion;
+    Some(motion.x * motion.x + motion.y * motion.y + motion.z * motion.z)
+}
+
 /// `MinecartTNT.tick` after the shared cart tick: the fuse counts down (exploding at zero),
 /// and a fast cart that hit a block explodes.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
@@ -98,24 +158,45 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         set_fuse(world, id, fuse - 1);
     } else if fuse == 0 {
         let speed_sqr = horizontal_distance_sqr(motion(world, id));
-        explode(world, id, speed_sqr);
+        let ignition = ignition(world.as_dyn(), id);
+        explode_with(world, id, ignition.as_ref(), speed_sqr);
         return;
     }
     if horizontal_collision(world, id) {
         let speed_sqr = horizontal_distance_sqr(motion(world, id));
         if speed_sqr >= f64::from(0.01_f32) {
-            explode(world, id, speed_sqr);
+            let ignition = ignition(world.as_dyn(), id);
+            explode_with(world, id, ignition.as_ref(), speed_sqr);
         }
+    }
+}
+
+/// The source that primed the cart, when one did.
+fn ignition(world: &dyn BlockWorld, id: i32) -> Option<DamageSource> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => vehicle.minecart()?.ignition_source.clone(),
+        _ => None,
     }
 }
 
 /// `MinecartTNT.explode(source, speedSqr)`: the explosion (when TNT is on) and the cart's
 /// removal; a primed cart is discarded when TNT is off.
+pub fn explode(world: &mut dyn BlockWorld, id: i32, speed_sqr: f64) {
+    explode_with(world, id, None, speed_sqr);
+}
+
+/// [`explode`] with the source that ignited the cart (the explosion's damage source when
+/// known).
 #[allow(
     clippy::cast_possible_truncation,
     reason = "vanilla passes the power as a float to explode"
 )]
-pub fn explode(world: &mut dyn BlockWorld, id: i32, speed_sqr: f64) {
+pub fn explode_with(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    ignition: Option<&DamageSource>,
+    speed_sqr: f64,
+) {
     if !world.context_ref().rules.tnt_explodes {
         if is_primed(world, id) {
             remove_entity(world, id, RemovalReason::Discarded);
@@ -153,9 +234,75 @@ pub fn explode(world: &mut dyn BlockWorld, id: i32, speed_sqr: f64) {
         particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
         sets_impulse: false,
     };
-    params.damage_source = Some(explosion::damage_source(world.as_dyn(), &params));
+    params.damage_source = ignition
+        .cloned()
+        .or_else(|| Some(explosion::damage_source(world.as_dyn(), &params)));
     explosion::explode(world, params);
     remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// `MinecartTNT.destroy(level, source)`: with a non-igniting source and almost no speed the
+/// cart is destroyed normally; otherwise a fuse is lit from the entity random (when none is
+/// running yet).
+pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let speed_sqr = horizontal_distance_sqr(motion(world, id));
+    if !ignites(world.as_dyn(), source) && speed_sqr < f64::from(0.01_f32) {
+        crate::entity::vehicle::tick::destroy(world, id);
+        return;
+    }
+    if fuse(world, id) < 0 {
+        prime_with(world, id, Some(source));
+        let fuse =
+            world.context().entity_random.next_int(20) + world.context().entity_random.next_int(20);
+        set_fuse(world, id, fuse);
+    }
+}
+
+/// `MinecartTNT.damageSourceIgnitesTnt`: a flaming projectile as the direct entity, or a
+/// fire- or explosion-tagged source.
+pub fn ignites(world: &dyn BlockWorld, source: &DamageSource) -> bool {
+    if flaming_projectile(world, source).is_some() {
+        return true;
+    }
+    source.is_tagged("minecraft:is_fire") || source.is_tagged("minecraft:is_explosion")
+}
+
+/// The speed squared of a flaming projectile behind `source`, if the direct entity is one.
+fn flaming_projectile(world: &dyn BlockWorld, source: &DamageSource) -> Option<f64> {
+    let crate::entity::EntityRef::Stored(direct) = source.direct? else {
+        return None;
+    };
+    let entity = world.context_ref().entities.get(direct)?;
+    if entity.base.remaining_fire_ticks <= 0 || !matches!(entity.kind, EntityKind::Projectile(_)) {
+        return None;
+    }
+    let motion = entity.base.motion;
+    Some(motion.x * motion.x + motion.y * motion.y + motion.z * motion.z)
+}
+
+/// The minecart data, mutably.
+fn minecart_data_mut(
+    world: &mut dyn BlockWorld,
+    id: i32,
+) -> Option<&mut crate::entity::vehicle::MinecartData> {
+    match &mut world.context().entities.get_mut(id)?.kind {
+        EntityKind::Vehicle(vehicle) => match &mut vehicle.data {
+            crate::entity::vehicle::VehicleData::Minecart(data) => Some(data),
+            crate::entity::vehicle::VehicleData::Boat(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The cart's kind.
+fn kind(world: &dyn BlockWorld, id: i32) -> Option<crate::entity::vehicle::MinecartKind> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => match vehicle.kind {
+            crate::entity::vehicle::VehicleKind::Minecart(kind) => Some(kind),
+            crate::entity::vehicle::VehicleKind::Boat { .. } => None,
+        },
+        _ => None,
+    }
 }
 
 /// `MinecartTNT.activateMinecart`: a powered activator primes an unprimed cart.

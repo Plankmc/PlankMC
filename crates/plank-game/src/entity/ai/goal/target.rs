@@ -49,6 +49,8 @@ pub enum EntityClass {
     Exact(i32),
     /// `Mob` (M11c1 IP, IS): every living entity but players and armor stands.
     Mob,
+    /// `Monster`: the monster species (M11d RB, the rabbit's avoid goal).
+    Monster,
     /// `LivingEntity` (M11c1 IP): every living entity.
     Living,
     /// `Animal` (M11d FO): the fox prey goal's class. The class filter is only a prefilter
@@ -130,6 +132,7 @@ impl EntityClass {
                 type_id != ids.player
                     && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
             }
+            Self::Monster => crate::entity::mob::species::Species::for_type(type_id).is_monster(),
             Self::Living => true,
             Self::Animal => crate::entity::mob::species::Species::for_type(type_id).is_ageable(),
             Self::AbstractFish => matches!(
@@ -170,6 +173,9 @@ pub enum TargetSelector {
     FoxLandPrey,
     /// M11d FO: the fox's fish prey, a schooling fish.
     FoxFish,
+    /// M11d LL: `LlamaAttackWolfGoal`'s untamed wolf (the tame test needs the wolf's data and
+    /// is a documented difference; every wolf is a candidate here).
+    WolfNotTame,
 }
 
 impl TargetSelector {
@@ -199,6 +205,12 @@ impl TargetSelector {
                     Some("minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish")
                 )
             }),
+            Self::WolfNotTame => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:wolf")
+                )
+            }),
         }
     }
 
@@ -215,7 +227,8 @@ impl TargetSelector {
             | Self::Attackable
             | Self::WolfPrey
             | Self::FoxLandPrey
-            | Self::FoxFish => true,
+            | Self::FoxFish
+            | Self::WolfNotTame => true,
         }
     }
 }

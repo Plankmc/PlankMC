@@ -252,6 +252,8 @@ pub fn capture(
     super::kinds::enderman::capture_carried_drops(world, id, &mut out.items);
     // M11c1 PG: `Piglin.dropCustomDeathLoot`'s inventory, after the equipment.
     super::kinds::piglin::capture_inventory_drops(world, id, &mut out.items);
+    // M11d HA: `AbstractHorse.dropEquipment`'s chest inventory.
+    super::kinds::abstract_horse::capture_inventory_drops(world, id, &mut out.items);
     out
 }
 

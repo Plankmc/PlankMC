@@ -715,6 +715,12 @@ impl ServerState {
                     command.data.0,
                 );
             }
+            // M11d HA: the mount screen on the inventory key (`HasCustomInventoryScreen`).
+            S::PlayerCommand(command)
+                if command.action.0 == play::player_command_action::OPEN_INVENTORY =>
+            {
+                riding::on_open_inventory(self, connection);
+            }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
