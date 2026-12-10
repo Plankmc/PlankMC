@@ -210,11 +210,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     InteractionResult::Success(SwingSource::Server)
 }
 
-/// `Tadpole.checkTadpoleSpawnRules` (reconstructed): water at the position and below it.
+/// The registered spawn rule of the tadpole: `Mob.checkMobSpawnRules`, the block below is a
+/// valid spawn floor (the oracle's `R` line: true on grass, with no water rule).
 pub fn check_spawn_rules(world: &dyn crate::world::BlockWorld, pos: plank_types::BlockPos) -> bool {
-    let water =
-        |at: plank_types::BlockPos| crate::fluids::state::fluid_state(world.state(at)).is_water();
-    water(pos) && water(plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z))
+    let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
+    super::zombie::valid_spawn_floor(world.state(below))
 }
 
 /// The mob's sound events: the tadpole's hurt and death (its ambient is none).

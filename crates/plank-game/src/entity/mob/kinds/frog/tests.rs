@@ -802,6 +802,131 @@ fn m11d_fr_brain_trace_prefix_matches_the_oracle() {
     }
 }
 
+fn placement_name(placement: crate::entity::mob::placement::Placement) -> &'static str {
+    use crate::entity::mob::placement::Placement;
+    match placement {
+        Placement::NoRestrictions => "no_restrictions",
+        Placement::InWater => "in_water",
+        Placement::InLava => "in_lava",
+        Placement::OnGround => "on_ground",
+    }
+}
+
+fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
+    match kind {
+        plank_world::HeightmapKind::OceanFloor => "OCEAN_FLOOR",
+        _ => "MOTION_BLOCKING_NO_LEAVES",
+    }
+}
+
+/// The oracle level of a `ds_` fixture (as the M11c1 packages build theirs): the fixture
+/// built, its biome everywhere, sea level -63, normal difficulty at day time 18000, lit.
+fn spawn_world(f: &crate::entity::ai::path::fixture::Fixture) -> MemoryWorld {
+    let mut world = f.world();
+    let biome = f.biome.as_deref().unwrap_or("plains");
+    let id = crate::environment::climate::biome_id(&format!("minecraft:{biome}")).unwrap();
+    for x in (0..=192).step_by(16) {
+        for z in (0..=160).step_by(16) {
+            let pos = plank_types::BlockPos::new(x, 0, z);
+            if world.state(pos) == 0 {
+                world.put(pos, 0);
+            }
+        }
+    }
+    world.fill_biome(id);
+    world.set_sea_level(-63);
+    world.light_all();
+    let context = world.context();
+    context.environment.difficulty = 2;
+    context.environment.day_time = 18_000;
+    context.environment.sky_darken = 11;
+    world
+}
+
+/// The frog's and the tadpole's `R` lines in the `ds_` fixtures hash to `spawn_d.digest`.
+#[test]
+fn m11d_fr_spawn_lines_match_the_oracle() {
+    use crate::entity::ai::path::fixture;
+    use crate::entity::mob::placement::{
+        check_mob_rule, check_obstruction, check_position, check_type_rule, heightmap_for,
+        placement_for,
+    };
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    const SCRIPT: &str = include_str!("../../../ai/testdata/d_spawn.fx");
+    const DIGEST: &str = include_str!("../../../ai/testdata/spawn_d.digest");
+    let expected: std::collections::HashMap<&str, &str> = DIGEST
+        .lines()
+        .filter_map(|line| line.rsplit_once(' '))
+        .collect();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for f in fixture::parse(SCRIPT)
+        .iter()
+        .filter(|f| f.name.starts_with("ds_"))
+    {
+        let mut world = spawn_world(f);
+        let cases = f.cases.iter().filter(|c| c[1] == "placement");
+        for (idx, case) in cases.enumerate() {
+            let cell = fixture::ints(&case[2]);
+            let options = fixture::options(case, 3);
+            for name in options["types"]
+                .split(',')
+                .filter(|name| matches!(*name, "frog" | "tadpole"))
+            {
+                for seed in options["seeds"].split(',') {
+                    let seed: i64 = seed.parse().unwrap();
+                    let key = format!("R {} {idx} {name} {seed}", f.name);
+                    let Some(hash) = expected.get(key.as_str()) else {
+                        continue;
+                    };
+                    let pos = plank_types::BlockPos::new(64 + cell.0, 64 + cell.1, 64 + cell.2);
+                    let type_id =
+                        crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+                    let entity = spawn::create(
+                        &mut world,
+                        type_id,
+                        Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y),
+                            f64::from(pos.z) + 0.5,
+                        ),
+                    );
+                    world.context().random = LegacyRandom::new(seed);
+                    world.context().entity_random = JavaRandom::new(seed + 1000);
+                    let placement = placement_for(type_id);
+                    let position = check_position(&world, type_id, placement, pos);
+                    let mut l =
+                        std::mem::replace(&mut world.context().random, LegacyRandom::new(0));
+                    let type_rule =
+                        check_type_rule(&world, type_id, SpawnReason::Natural, pos, &mut l);
+                    let mob_rule = check_mob_rule(&world, &entity, SpawnReason::Natural, &mut l);
+                    world.context().random = l;
+                    let obstruction = check_obstruction(&world, &entity);
+                    let line = format!(
+                        "R {} {idx} {name} {seed} pos={},{},{} place={} height={} ok={position}/{type_rule}/{mob_rule}/{obstruction} lr={:x} mr={:x}",
+                        f.name,
+                        cell.0,
+                        cell.1,
+                        cell.2,
+                        placement_name(placement),
+                        heightmap_name(heightmap_for(type_id, placement)),
+                        world.context().random.next_long(),
+                        world.context().entity_random.next_long()
+                    );
+                    checked += 1;
+                    if crate::entity::mob::tests::digest(&line) != *hash {
+                        failures.push(line);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 12, "frog and tadpole, 3 fixtures, 2 seeds");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn m11d_fr_froglight_follows_the_variant() {
     assert_eq!(froglight("minecraft:cold"), "minecraft:verdant_froglight");
