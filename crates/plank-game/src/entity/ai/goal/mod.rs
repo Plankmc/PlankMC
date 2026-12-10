@@ -9,6 +9,7 @@ pub mod combat;
 pub mod crossbow;
 pub mod door;
 pub mod eat_block;
+pub mod feline;
 pub mod look;
 pub mod movement;
 pub mod patrol;
@@ -124,6 +125,8 @@ pub enum GoalKind {
     Patrol(patrol::PatrolGoal),
     /// M11c1: `RangedCrossbowAttackGoal` (IP).
     CrossbowAttack(crossbow::CrossbowAttackGoal),
+    /// M11d CT: the cat's and ocelot's own goals.
+    Feline(feline::FelineGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -177,6 +180,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.flags(),
             Self::Patrol(goal) => goal.flags(),
             Self::CrossbowAttack(goal) => goal.flags(),
+            Self::Feline(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -229,6 +233,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.java_name(),
             Self::Patrol(goal) => goal.java_name(),
             Self::CrossbowAttack(goal) => goal.java_name(),
+            Self::Feline(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -281,6 +286,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_use(cx),
             Self::Patrol(goal) => goal.can_use(cx),
             Self::CrossbowAttack(goal) => goal.can_use(cx),
+            Self::Feline(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -333,6 +339,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_continue(cx),
             Self::Patrol(goal) => goal.can_continue(cx),
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
+            Self::Feline(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -385,6 +392,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.is_interruptable(),
             Self::Patrol(goal) => goal.is_interruptable(),
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
+            Self::Feline(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -437,6 +445,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.start(cx),
             Self::Patrol(goal) => goal.start(cx),
             Self::CrossbowAttack(goal) => goal.start(cx),
+            Self::Feline(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -489,6 +498,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.stop(cx),
             Self::Patrol(goal) => goal.stop(cx),
             Self::CrossbowAttack(goal) => goal.stop(cx),
+            Self::Feline(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -541,6 +551,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.tick(cx),
             Self::Patrol(goal) => goal.tick(cx),
             Self::CrossbowAttack(goal) => goal.tick(cx),
+            Self::Feline(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -593,6 +604,7 @@ impl GoalKind {
             Self::Raider(goal) => goal.requires_update_every_tick(),
             Self::Patrol(goal) => goal.requires_update_every_tick(),
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
+            Self::Feline(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }

@@ -178,6 +178,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Hoglin(_) | Species::Zoglin(_) => (0.75, 0.85, 0.625),
         // M11c1 NF: `Strider.BABY_DIMENSIONS`.
         Species::Strider(_) => (0.45, 0.85, 0.4375),
+        // M11d CT: `Cat.BABY_DIMENSIONS` and `Ocelot.BABY_DIMENSIONS`.
+        Species::Cat(_) | Species::Ocelot(_) => (0.3, 0.35, 0.343_75),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

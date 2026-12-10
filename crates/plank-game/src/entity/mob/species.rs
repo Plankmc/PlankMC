@@ -368,6 +368,9 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11d CT.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
         )
     }
 
@@ -412,6 +415,9 @@ impl Species {
                 | Self::Strider(_)
                 | Self::CamelHusk(_)
                 | Self::ZombieNautilus(_)
+                // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
         )
     }
 
