@@ -75,6 +75,8 @@ pub mod zombified_piglin;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
+// M11c2: the new kinds (`Which::C2`).
+pub mod creaking;
 
 use plank_items::ItemId;
 use plank_items::components::equippable::EquipmentSlot;
@@ -172,6 +174,23 @@ enum C1 {
     Wither,
 }
 
+/// The M11c2 kinds, without their fields.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum C2 {
+    Breeze,
+    Creaking,
+}
+
+/// Calls `<kind file>::$hook(args)` for an M11c2 kind.
+macro_rules! c2 {
+    ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
+        match $kind {
+            C2::Breeze => breeze::$hook($($arg),*),
+            C2::Creaking => creaking::$hook($($arg),*),
+        }
+    };
+}
+
 /// Calls `<kind file>::$hook(args)` for an M11c1 kind.
 macro_rules! c1 {
     ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
@@ -208,21 +227,6 @@ macro_rules! c1 {
             C1::Illusioner => illusioner::$hook($($arg),*),
             C1::Phantom => phantom::$hook($($arg),*),
             C1::Wither => wither::$hook($($arg),*),
-        }
-    };
-}
-
-/// The M11c2 kinds, without their fields.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum C2 {
-    Breeze,
-}
-
-/// Calls `<kind file>::$hook(args)` for an M11c2 kind.
-macro_rules! c2 {
-    ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
-        match $kind {
-            C2::Breeze => breeze::$hook($($arg),*),
         }
     };
 }
@@ -286,6 +290,7 @@ impl Which {
             Species::Phantom(_) => Self::C1(C1::Phantom),
             Species::Breeze(_) => Self::C2(C2::Breeze),
             Species::Wither(_) => Self::C1(C1::Wither),
+            Species::Creaking(_) => Self::C2(C2::Creaking),
         }
     }
 
@@ -418,6 +423,9 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     if let Which::C1(kind) = which {
         c1!(kind, on_hurt(cx, source, outcome));
     }
+    if let Which::C2(kind) = which {
+        c2!(kind, on_hurt(cx, source, outcome));
+    }
 }
 
 /// The species part of `hurtServer` once the living `hurtServer` returned, so after a killing
@@ -526,6 +534,7 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
         Some("minecraft:sheep") => sheep::is_food(item),
         _ => match Which::of(&Species::for_type(type_id)) {
             Which::C1(kind) => c1!(kind, is_food(item)),
+            Which::C2(kind) => c2!(kind, is_food(item)),
             _ => false,
         },
     }
@@ -626,6 +635,7 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
             false
         }
         Some(Which::C1(kind)) => c1!(kind, pre_tick(cx)),
+        Some(Which::C2(kind)) => c2!(kind, pre_tick(cx)),
         _ => false,
     }
 }
@@ -642,6 +652,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             fish::post_tick(cx.world, cx.id);
         }
         Some(Which::C1(kind)) => c1!(kind, post_tick(cx)),
+        Some(Which::C2(kind)) => c2!(kind, post_tick(cx)),
         _ => {}
     }
 }
@@ -674,6 +685,7 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
         Which::Enderman => enderman::before_ai_step(cx),
         Which::Witch => witch::ai_step_pre(cx),
         Which::C1(kind) => c1!(kind, pre_ai_step(cx)),
+        Which::C2(kind) => c2!(kind, pre_ai_step(cx)),
         _ if fish::is_fish(&cx.mob().species) => fish::flop(cx),
         _ => {}
     }
@@ -705,6 +717,7 @@ pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::Enderman => enderman::hurt_by_water(cx),
         Which::C1(kind) => c1!(kind, hurt_by_water(cx)),
+        Which::C2(kind) => c2!(kind, hurt_by_water(cx)),
         _ => {}
     }
 }
@@ -719,6 +732,9 @@ pub fn move_control_tick(
 ) -> bool {
     if let Which::C1(kind) = Which::of(&cx.mob().species) {
         return c1!(kind, move_control_tick(cx, moves, jump, nav_done));
+    }
+    if let Which::C2(kind) = Which::of(&cx.mob().species) {
+        return c2!(kind, move_control_tick(cx, moves, jump, nav_done));
     }
     let species = &cx.mob().species;
     if Which::of(species) == Which::Slime {
@@ -770,6 +786,9 @@ pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
     if let Which::C1(kind) = which {
         c1!(kind, before_remove(world, id));
     }
+    if let Which::C2(kind) = which {
+        c2!(kind, before_remove(world, id));
+    }
 }
 
 /// The species' part of `setTarget` once the target changed (the enderman's).
@@ -780,6 +799,7 @@ pub fn on_target_set(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::Enderman => enderman::on_target_set(cx),
         Which::C1(kind) => c1!(kind, on_target_set(cx)),
+        Which::C2(kind) => c2!(kind, on_target_set(cx)),
         _ => {}
     }
 }
@@ -805,6 +825,9 @@ pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) 
         Which::C2(kind) => c2!(kind, constructor_draws(ai, e)),
         _ => {}
     }
+    if let Which::C2(kind) = Which::of(species) {
+        c2!(kind, constructor_draws(ai, e));
+    }
 }
 
 /// `getMaxSpawnClusterSize`: the fish's, else the mob's 4.
@@ -827,6 +850,7 @@ pub fn overrides_travel(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
         Which::Squid | Which::GlowSquid => true,
         Which::C1(kind) => c1!(kind, overrides_travel(mob)),
+        Which::C2(kind) => c2!(kind, overrides_travel(mob)),
         _ => false,
     }
 }
@@ -911,6 +935,7 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Illusioner(inner) => illusioner::sync_data(type_id, inner, data),
         Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
         Species::Wither(inner) => wither::sync_data(type_id, inner, data),
+        Species::Creaking(inner) => creaking::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -953,6 +978,9 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             C1::Phantom => phantom::KEYS,
             C1::Wither => wither::KEYS,
         },
+        Which::C2(kind) => match kind {
+            C2::Creaking => creaking::KEYS,
+        },
         _ => &[],
     }
 }
@@ -973,6 +1001,7 @@ pub fn can_use_non_melee_weapon(mob: &Mob, stack: &ItemStack) -> bool {
     match Which::of(&mob.species) {
         Which::Skeleton => skeleton::can_use_non_melee_weapon(stack),
         Which::C1(kind) => c1!(kind, can_use_non_melee_weapon(stack)),
+        Which::C2(kind) => c2!(kind, can_use_non_melee_weapon(stack)),
         _ => false,
     }
 }
@@ -985,6 +1014,7 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
         Some(Which::Creeper) => creeper::thunder_hit(cx, bolt),
         Some(Which::Pig) => pig::thunder_hit(cx, bolt),
         Some(Which::C1(kind)) => c1!(kind, thunder_hit(cx, bolt)),
+        Some(Which::C2(kind)) => c2!(kind, thunder_hit(cx, bolt)),
         _ => ThunderOutcome::Base,
     }
 }
@@ -1007,6 +1037,7 @@ pub fn killed_entity(
     match stored_which(&cx) {
         Some(Which::Creeper) => creeper::killed_entity(&mut cx, victim, source),
         Some(Which::C1(kind)) => c1!(kind, killed_entity(&mut cx, victim, source)),
+        Some(Which::C2(kind)) => c2!(kind, killed_entity(&mut cx, victim, source)),
         _ => true,
     }
 }
@@ -1015,6 +1046,7 @@ pub fn killed_entity(
 pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
     match Which::of(&mob.species) {
         Which::C1(kind) => c1!(kind, can_stand_on_fluid(mob, fluid_state)),
+        Which::C2(kind) => c2!(kind, can_stand_on_fluid(mob, fluid_state)),
         _ => false,
     }
 }
@@ -1023,6 +1055,7 @@ pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
 pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
+        Which::C2(kind) => c2!(kind, remove_when_far_away(species, named)),
         _ => None,
     }
 }

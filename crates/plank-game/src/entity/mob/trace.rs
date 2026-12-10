@@ -210,6 +210,32 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     if options.contains_key("invul") {
         crate::entity::mob::kinds::wither::make_invulnerable(&mut world, mob.id);
     }
+    // M11c2 (`player=x,y,z pyaw=D ppitch=D`): a real player in the level's list, never
+    // ticked by the oracle; the memory world's player port holds it with its look.
+    if let Some(at) = options.get("player") {
+        let (px, py, pz) = fixture::ints(at);
+        let feet = Vec3::new(
+            f64::from(ORIGIN.x + px) + 0.5,
+            f64::from(ORIGIN.y + py),
+            f64::from(ORIGIN.z + pz) + 0.5,
+        );
+        // The oracle's ServerPlayer takes an entity id from the counter (it is not added as
+        // an entity, but later cases see the counter moved).
+        let player_id = world.context().entity_ids.next();
+        let facts = crate::world::PlayerFacts::standing(player_id, feet);
+        // The oracle's unconnected player is in the level's player list but not in its
+        // entity list: the nearest-living sensor cannot see it.
+        let mut listed = world.players().to_vec();
+        listed.push(facts);
+        world.set_players(listed);
+        world.memory_players_mut().add(facts);
+        if let Some(player) = world.memory_players_mut().get_mut(player_id) {
+            // The oracle's player is never ticked: `snapTo` sets its yaw but its head yaw
+            // (what `getViewVector` reads for a living entity) stays 0.
+            player.yaw = 0.0;
+            player.pitch = options.get("ppitch").map_or(0.0, |v| v.parse().unwrap());
+        }
+    }
     oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
     // M11c1 (`sseed=S`): the oracle redraws the brain's sensor delays from a random seeded
     // with S and reseeds every shuffling list's random with S (Plank's one `G`).

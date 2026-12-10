@@ -65,6 +65,7 @@
 
 pub mod brewing;
 pub mod campfire;
+pub mod creaking_heart;
 pub mod furnace;
 pub mod gateway;
 pub mod hopper;
@@ -131,6 +132,8 @@ pub enum LiveState {
     Jukebox(JukeboxLive),
     /// A lectern (package ST).
     Lectern(LecternLive),
+    /// A creaking heart (M11c2 CK).
+    CreakingHeart(creaking_heart::CreakingHeartLive),
 }
 
 /// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
@@ -331,6 +334,10 @@ impl Live {
             }
             LiveState::MovingPiston(piston) => {
                 piston.encode(nbt);
+                Ok(())
+            }
+            LiveState::CreakingHeart(heart) => {
+                heart.encode(nbt);
                 Ok(())
             }
             LiveState::EnderChest(_) => Ok(()),
@@ -561,6 +568,12 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         }
         "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
         "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
+        "minecraft:creaking_heart" => {
+            return Some((
+                LiveState::CreakingHeart(creaking_heart::CreakingHeartLive::decode(nbt)),
+                0,
+            ));
+        }
         _ => {}
     }
     let layout = layout(kind)?;

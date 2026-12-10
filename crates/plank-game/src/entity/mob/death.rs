@@ -248,6 +248,10 @@ pub fn spawn_at_location(
 /// `tickDeath` of the stored mob `id`: `deathTime` up to 20, then entity event 60 and the
 /// removal. Returns whether the mob was removed.
 pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
+    // M11c2 CK: a tearing-down creaking has its own 45-tick death.
+    if super::kinds::creaking::tick_death(world, id) {
+        return true;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;
     };

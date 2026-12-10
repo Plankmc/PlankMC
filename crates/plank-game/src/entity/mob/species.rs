@@ -144,6 +144,8 @@ pub enum Species {
     Breeze(BreezeData),
     /// `minecraft:wither` (M11c2 WS).
     Wither(WitherData),
+    /// `minecraft:creaking` (M11c2 CK).
+    Creaking(CreakingData),
 }
 
 impl Species {
@@ -214,6 +216,7 @@ impl Species {
             Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData),
             Some("minecraft:breeze") => Self::Breeze(BreezeData::default()),
             Some("minecraft:wither") => Self::Wither(WitherData::default()),
+            Some("minecraft:creaking") => Self::Creaking(CreakingData::default()),
             _ => Self::Generic,
         }
     }
@@ -288,6 +291,8 @@ impl Species {
                 | Self::Breeze(_)
                 // M11c2 WS.
                 | Self::Wither(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
         )
     }
 
@@ -374,6 +379,8 @@ impl Species {
                 | Self::Breeze(_)
                 // M11c2 WS.
                 | Self::Wither(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
         )
     }
 
@@ -429,7 +436,23 @@ impl Species {
 
     /// Whether the species is one of the M11c2 kinds (their hooks live in their kind files).
     pub const fn is_c2(&self) -> bool {
-        matches!(self, Self::Breeze(_))
+        matches!(self, Self::Breeze(_) | Self::Creaking(_))
+    }
+
+    /// The creaking's fields.
+    pub const fn creaking(&self) -> Option<&CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The creaking's fields, mutable.
+    pub const fn creaking_mut(&mut self) -> Option<&mut CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
     }
 
     /// A fish's `FromBucket`, `None` for any other species.
@@ -623,6 +646,7 @@ impl Species {
             Self::EnderDragon(data) => data.load(nbt),
             Self::Breeze(data) => data.load(nbt),
             Self::Wither(data) => data.load(nbt),
+            Self::Creaking(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -756,6 +780,7 @@ impl Species {
             Self::EnderDragon(data) => data.save(out),
             Self::Breeze(data) => data.save(out),
             Self::Wither(data) => data.save(out),
+            Self::Creaking(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -872,6 +897,7 @@ pub use super::kinds::blaze::BlazeData;
 pub use super::kinds::bogged::BoggedData;
 pub use super::kinds::breeze::BreezeData;
 pub use super::kinds::camel_husk::CamelHuskData;
+pub use super::kinds::creaking::CreakingData;
 pub use super::kinds::drowned::DrownedData;
 pub use super::kinds::elder_guardian::ElderGuardianData;
 pub use super::kinds::ender_dragon::EnderDragonData;

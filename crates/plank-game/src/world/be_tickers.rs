@@ -108,6 +108,8 @@ pub enum TickingKind {
     Spawner,
     /// `minecraft:trial_spawner`.
     TrialSpawner,
+    /// `minecraft:creaking_heart` (M11c2 CK), only while not uprooted.
+    CreakingHeart,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -132,6 +134,7 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:shulker_box", T::ShulkerBox),
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
+                ("minecraft:creaking_heart", T::CreakingHeart),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -152,6 +155,10 @@ pub fn ticks(kind: u32, state: u16, environment: &Environment) -> bool {
         Some(TickingKind::DaylightDetector) => crate::redstone::daylight::has_ticker(environment),
         Some(TickingKind::Jukebox) => {
             plank_data::blocks::property_of(state, "has_record") == Some("true")
+        }
+        // A creaking heart ticks only while it is not uprooted (`getTicker`).
+        Some(TickingKind::CreakingHeart) => {
+            plank_data::blocks::property_of(state, "creaking_heart_state") != Some("uprooted")
         }
         Some(_) => true,
     }
@@ -419,6 +426,9 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
         Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
         Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
+        Some(TickingKind::CreakingHeart) => {
+            crate::block_entity::creaking_heart::ticker(world, pos);
+        }
         None => {}
     }
 }
