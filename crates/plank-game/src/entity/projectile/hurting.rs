@@ -106,6 +106,12 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
         return;
     }
+    // M11c2 BR: a breeze deflects the projectile instead of being hurt.
+    if let MoveHit::Entity(entity) = &found
+        && crate::entity::mob::kinds::breeze::deflection(world, entity.entity, id)
+    {
+        return;
+    }
     if large {
         large_on_hit(world, players, id, &found);
     } else {

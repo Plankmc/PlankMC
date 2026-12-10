@@ -80,7 +80,9 @@ pub fn deflect(
     let refused = match world.context_ref().entities.get(id) {
         Some(entity) => match &entity.kind {
             EntityKind::Projectile(projectile) => {
-                matches!(projectile.kind, ProjectileKind::WindCharge(_))
+                // Only `WindCharge` overrides `deflect` with its no-deflect ticks; a breeze
+                // wind charge is an `AbstractWindCharge` and can be deflected at once (M11c2).
+                matches!(projectile.kind, ProjectileKind::WindCharge(ref charge) if !charge.breeze)
                     && entity.base.tick_count < WIND_CHARGE_NO_DEFLECT_TICKS
             }
             _ => true,

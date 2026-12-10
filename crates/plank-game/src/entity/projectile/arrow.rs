@@ -680,6 +680,10 @@ pub(super) fn play_sound(
 /// redirectable projectile hit is redirected along the owner's look (`onRedirectProjectile`),
 /// then the kind's `onHitEntity`.
 fn hit_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &EntityHit) {
+    // M11c2 BR: a breeze deflects the projectile instead of being hurt.
+    if crate::entity::mob::kinds::breeze::deflection(world, hit.entity, id) {
+        return;
+    }
     if let EntityRef::Stored(target) = hit.entity
         && super::get(world.as_dyn(), target).is_some_and(|p| p.kind.is_redirectable())
     {

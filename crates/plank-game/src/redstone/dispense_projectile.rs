@@ -28,9 +28,7 @@ use plank_types::{BlockPos, Vec3};
 use crate::blocks::families::state::step;
 use crate::entity::events::EntityEvent;
 use crate::entity::projectile::shoot::{self, spawn_projectile};
-use crate::entity::projectile::{
-    ArrowState, FireworkState, HurtingState, Pickup, Projectile, ProjectileKind,
-};
+use crate::entity::projectile::{ArrowState, FireworkState, Pickup, Projectile, ProjectileKind};
 use crate::entity::{Entity, EntityBase, EntityKind, types};
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
@@ -293,9 +291,7 @@ fn as_projectile(
         ProjectileKind::SmallFireball(fireball) => fireball.stack = single.clone(),
         ProjectileKind::WindCharge(charge) => {
             // `AbstractWindCharge`'s constructors: no acceleration.
-            *charge = HurtingState {
-                acceleration_power: 0.0,
-            };
+            charge.acceleration_power = 0.0;
         }
         ProjectileKind::FireworkRocket(firework) => {
             *firework = new_firework(random, single);

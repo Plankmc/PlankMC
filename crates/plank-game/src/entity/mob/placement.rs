@@ -153,7 +153,9 @@ pub fn check_mob_rule(
         | Species::ZombifiedPiglin(_)
         | Species::Vindicator(_)
         | Species::Ravager(_)
-        | Species::Blaze(_) => {
+        | Species::Blaze(_)
+        // M11c2 BR: `Monster.getWalkTargetValue`.
+        | Species::Breeze(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
         Species::Giant(_) => {

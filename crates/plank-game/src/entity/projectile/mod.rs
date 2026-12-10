@@ -215,6 +215,10 @@ pub struct Fireball {
 pub struct HurtingState {
     /// `acceleration_power` (a summoned wind charge 0.1, a thrown one 0; X1 S1).
     pub acceleration_power: f64,
+    /// A breeze wind charge (`minecraft:breeze_wind_charge`, M11c2 BR): its burst is wider
+    /// (radius 3), uses the abstract wind charge calculator and the breeze visuals, and it is
+    /// deflectable from its first tick.
+    pub breeze: bool,
 }
 
 /// The default `acceleration_power` of hurting projectiles.
@@ -287,6 +291,9 @@ pub const PROJECTILE_TYPES: [&str; 13] = [
     "minecraft:firework_rocket",
 ];
 
+/// The breeze wind charge's entity type (a wind charge kind of its own, M11c2 BR).
+pub const BREEZE_WIND_CHARGE_TYPE: &str = "minecraft:breeze_wind_charge";
+
 impl ProjectileKind {
     /// A fresh kind for the entity type `name` with vanilla's field defaults (the stack is
     /// the type's default item), `None` for a type that is not one of the 13 projectiles.
@@ -328,6 +335,11 @@ impl ProjectileKind {
             "minecraft:fireball" => Self::LargeFireball(fireball("minecraft:fire_charge")),
             "minecraft:wind_charge" => Self::WindCharge(HurtingState {
                 acceleration_power: DEFAULT_ACCELERATION_POWER,
+                breeze: false,
+            }),
+            "minecraft:breeze_wind_charge" => Self::WindCharge(HurtingState {
+                acceleration_power: 0.0,
+                breeze: true,
             }),
             "minecraft:firework_rocket" => Self::FireworkRocket(FireworkState {
                 life: 0,
