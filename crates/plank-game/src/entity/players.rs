@@ -223,6 +223,16 @@ pub trait PlayerPort {
     fn set_jump_power(&mut self, player: i32, power: f32) {
         let _ = (player, power);
     }
+    /// The shoulder entities of `player` (`ShoulderEntityLeft`/`ShoulderEntityRight`), empty
+    /// by default (M11d SK-M: round trip only until PR makes them live).
+    fn shoulders(&self, player: i32) -> super::mob::shoulder::ShoulderData {
+        let _ = player;
+        super::mob::shoulder::ShoulderData::default()
+    }
+    /// Stores the shoulder entities of `player`. Does nothing by default.
+    fn set_shoulders(&mut self, player: i32, shoulders: super::mob::shoulder::ShoulderData) {
+        let _ = (player, shoulders);
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.
