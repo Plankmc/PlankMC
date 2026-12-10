@@ -1452,9 +1452,7 @@ pub(crate) fn viewer_snapshot(
             {
                 return None;
             }
-            let Some(target) = viewing.target.blocks_target() else {
-                return None;
-            };
+            let target = viewing.target.blocks_target()?;
             let (target, other_half) = match *target {
                 Target::Block { first, second } => (first, second),
                 Target::EnderChest { pos } => (pos, None),

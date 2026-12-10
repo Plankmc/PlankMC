@@ -1466,7 +1466,7 @@ fn chest_boat_menu_lends_and_writes_back_its_container() {
                     plank_game::entity::vehicle::record::VehicleData::Boat(data) => {
                         data.container.clone()
                     }
-                    _ => None,
+                    plank_game::entity::vehicle::record::VehicleData::Minecart(_) => None,
                 },
                 _ => None,
             })

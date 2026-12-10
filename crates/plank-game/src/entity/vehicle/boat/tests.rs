@@ -8,9 +8,9 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use super::{
-    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, PADDLE_SOUND_TIME, PADDLE_SPEED,
-    VehicleCtx, can_add_passenger, control_boat, float_boat, get_status, paddle_step,
-    passenger_attachment, push_and_board,
+    BoatData, BoatStatus, CHEST_MAX_PASSENGERS, MAX_PASSENGERS, PADDLE_SPEED, VehicleCtx,
+    can_add_passenger, control_boat, float_boat, get_status, paddle_step, passenger_attachment,
+    push_and_board,
 };
 use crate::entity::mount::{mount, mount_player};
 use crate::entity::players::NoPlayers;
@@ -576,7 +576,6 @@ fn m11d_bt_boat_paddle_sounds_at_the_quarter_turn() {
     assert_eq!(pos, Vec3::new(9.5, 63.5, 8.5));
     let expected = 0.8 + 0.4 * crate::util::java_random::JavaRandom::new(42).next_float();
     assert_eq!(pitch, expected);
-    assert!(PADDLE_SOUND_TIME > 0.0);
 
     // No controlling player: the paddles clear and the random is not drawn.
     let mut lonely = MemoryWorld::new();

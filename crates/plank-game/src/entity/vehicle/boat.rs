@@ -982,6 +982,10 @@ fn push_player(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
 /// pushed; on the server, while no player controls it, a living one boards instead when the
 /// boat has room, it rides nothing, it fits and its type is not
 /// `#cannot_be_pushed_onto_boats`. A passenger of the boat's own vehicle stack is skipped.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one vanilla tick method, kept in its order"
+)]
 pub(crate) fn push_and_board(cx: &mut VehicleCtx<'_>) {
     let id = cx.id;
     let Some(boat_box) = cx
@@ -1099,6 +1103,10 @@ pub(crate) fn push_and_board(cx: &mut VehicleCtx<'_>) {
 }
 
 /// One pushable entity next to the boat.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the candidate"
+)]
 struct Candidate {
     /// The entity id.
     id: i32,
