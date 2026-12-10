@@ -121,7 +121,11 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     if max_cramming <= 0 && MAX_ENTITY_COLLISIONS <= 0 {
         return;
     }
-    let others = pushable_entities(cx.world.as_dyn(), id);
+    // Vanilla never pushes an entity that shares the mob's vehicle stack (its rider).
+    let others: Vec<Pushable> = pushable_entities(cx.world.as_dyn(), id)
+        .into_iter()
+        .filter(|other| !rides(other.entity, cx, id))
+        .collect();
     if others.is_empty() {
         return;
     }
@@ -152,6 +156,19 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     activation.set_collisions(id, own);
     for other in pushed {
         do_push(cx, other);
+    }
+}
+
+/// `Entity.isPassengerOfSameVehicle(this)`: whether `other` directly rides the mob `id`.
+fn rides(other: EntityRef, cx: &MobCtx<'_>, id: i32) -> bool {
+    match other {
+        EntityRef::Player(player) => cx.players.vehicle(player) == Some(id),
+        EntityRef::Stored(stored) => cx
+            .world
+            .context_ref()
+            .entities
+            .get(stored)
+            .is_some_and(|entity| entity.base.vehicle == Some(id)),
     }
 }
 

@@ -969,10 +969,12 @@ fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32) {
     };
     let block_factor =
         crate::living::travel::block_jump_factor(cx.world.as_dyn(), pos, &bounding_box);
+    let jump_boost = plank_data::effects::mob_effect_id("minecraft:jump_boost")
+        .and_then(|id| cx.mob().living.effects.amplifier(u32::from(id)));
     let jump_power = crate::living::travel::jump_power(
         cx.mob().living.attributes.value("minecraft:jump_strength"),
         block_factor,
-        None,
+        jump_boost,
     );
     let look = crate::interaction::clip::view_vector(pitch, yaw);
     let horizontal = {
@@ -985,8 +987,16 @@ fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32) {
     };
     let movement = cx.mob().living.attributes.value("minecraft:movement_speed");
     let amount = f64::from(amount);
-    let horizontal_scale = 22.2222 * amount * movement;
-    let vertical = 1.4285 * amount * f64::from(jump_power);
+    // Java: `22.2222F * amount` is float, then promoted for the double movement speed;
+    // `1.4285F * amount * jumpMomentum` is float.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla mixes float and double"
+    )]
+    let amount_f = amount as f32;
+    let horizontal_scale = f64::from(22.2222_f32 * amount_f) * movement;
+    // `double jumpMomentum = getJumpPower()`: the float product promotes for the multiply.
+    let vertical = f64::from(1.4285_f32 * amount_f) * f64::from(jump_power);
     {
         let base = cx.base_mut();
         base.motion = plank_types::Vec3::new(
