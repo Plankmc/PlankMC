@@ -35,6 +35,8 @@ pub enum EntityClass {
     Turtle,
     /// `Wolf`.
     Wolf,
+    /// `AbstractSkeleton`: the skeleton and its variants (M11d WF).
+    AbstractSkeleton,
     /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
     Zombie,
     /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
@@ -101,6 +103,16 @@ impl EntityClass {
             Self::IronGolem => type_id == ids.iron_golem,
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
+            Self::AbstractSkeleton => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:skeleton"
+                        | "minecraft:stray"
+                        | "minecraft:bogged"
+                        | "minecraft:parched"
+                        | "minecraft:wither_skeleton"
+                )
+            ),
             Self::Zombie => ids.zombies.contains(&type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
@@ -137,6 +149,8 @@ pub enum TargetSelector {
     Attackable,
     /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
     WithinHeight4,
+    /// `Wolf.PREY_SELECTOR`: a sheep, a rabbit or a fox (M11d WF).
+    WolfPrey,
 }
 
 impl TargetSelector {
@@ -148,6 +162,12 @@ impl TargetSelector {
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
             }),
+            Self::WolfPrey => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox")
+                )
+            }),
         }
     }
 
@@ -158,7 +178,11 @@ impl TargetSelector {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
             Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
-            Self::None | Self::TurtleBabyOnLand | Self::NotBaby | Self::Attackable => true,
+            Self::None
+            | Self::TurtleBabyOnLand
+            | Self::NotBaby
+            | Self::Attackable
+            | Self::WolfPrey => true,
         }
     }
 }

@@ -671,3 +671,193 @@ fn m11d_wf_breeding_child_takes_a_parent_variant_and_the_owner() {
     assert_eq!(child_wolf.collar, collar);
     assert!(WOLF_SOUND_VARIANTS.contains(&child_wolf.sound_variant));
 }
+
+#[test]
+fn m11d_wf_navigation_line_matches_the_oracle() {
+    use std::fmt::Write;
+
+    use crate::entity::ai::Navigator;
+    use crate::entity::ai::path::types::PathType;
+    use crate::entity::mob::tests::digest;
+    const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+    let (world, id) = world_with(ItemId::AIR);
+    let nav = &mob_of(&world, id).ai.as_ref().unwrap().navigation;
+    let mut line = format!(
+        "N wolf nav={} eval={} doors={}/{} float={} malus:",
+        nav.kind.java_name(),
+        nav.evaluator_name(),
+        nav.can_open_doors(),
+        nav.can_pass_doors(),
+        nav.can_float(),
+    );
+    for path_type in PathType::ALL {
+        let value = nav.maluses().get(path_type);
+        if value.to_bits() != path_type.default_malus().to_bits() {
+            let _ = write!(line, " {}={:x}", path_type.java_name(), value.to_bits());
+        }
+    }
+    let expected = DIGEST
+        .lines()
+        .find(|entry| entry.starts_with("N wolf "))
+        .and_then(|entry| entry.rsplit_once(' '))
+        .map(|(_, hash)| hash)
+        .expect("the N wolf line");
+    assert_eq!(digest(&line), expected, "{line}");
+}
+
+#[test]
+fn m11d_wf_tail_angle_by_state() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    {
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(
+            (tail_angle(&cx) - std::f32::consts::PI / 5.0).abs() < f32::EPSILON,
+            "wild"
+        );
+    }
+    edit_wolf(&mut world, id, |wolf| wolf.tame.tame = true);
+    {
+        let mut players = NoPlayers;
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(
+            (tail_angle(&cx) - 0.55 * std::f32::consts::PI).abs() < 1.0e-6,
+            "tame, full health"
+        );
+    }
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.health = mob.living.max_health() / 2.0;
+    }
+    let mut players = NoPlayers;
+    let cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(
+        (tail_angle(&cx) - 0.35 * std::f32::consts::PI).abs() < 1.0e-6,
+        "half health"
+    );
+}
+
+#[test]
+fn m11d_wf_wet_shake_starts_and_draws_its_pitch() {
+    let (mut world, id) = world_with(ItemId::AIR);
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.on_ground = true;
+    }
+    edit_wolf(&mut world, id, |wolf| wolf.is_wet = true);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        // The ai step starts the shake (event 8) without a draw.
+        let mut expected = cx.e().clone();
+        crate::entity::mob::kinds::ai_step(&mut cx);
+        assert_eq!(
+            cx.e().next_int(1000),
+            expected.next_int(1000),
+            "no draw at the start"
+        );
+    }
+    assert!(wolf_of(&world, id).is_shaking);
+    assert_eq!(entity_events_of(&world), vec![8]);
+    // The post tick animates it; the first frame draws the sound pitch (two floats).
+    edit_wolf(&mut world, id, |wolf| wolf.is_wet = false);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let mut expected = cx.e().clone();
+        expected.next_float();
+        expected.next_float();
+        post_tick(&mut cx);
+        assert_eq!(cx.e().next_int(1000), expected.next_int(1000));
+    }
+    let wolf = wolf_of(&world, id);
+    assert!((wolf.shake_anim - 0.05).abs() < 1.0e-6);
+}
+
+/// The entity event bytes queued in `world`.
+fn entity_events_of(world: &MemoryWorld) -> Vec<i8> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::EntityEvent { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn m11d_wf_wolf_armor_equips_repairs_and_is_sheared_off() {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ComponentType, ComponentValue};
+    let armor = item("minecraft:wolf_armor");
+    let (mut world, id) = world_with(armor);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    assert_eq!(
+        interact(&mut world, id, Hand::Main),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let body = mob_of(&world, id)
+        .mob
+        .equipment
+        .get(EquipmentSlot::Body)
+        .clone();
+    assert_eq!(body.item(), armor);
+    // A damaged armor is repaired by an armadillo scute while sitting, a twelfth of its max.
+    let mut damaged = body;
+    damaged.set(ComponentType::DAMAGE, ComponentValue::Int(40));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.mob.equipment.set(EquipmentSlot::Body, damaged);
+    }
+    edit_wolf(&mut world, id, |wolf| wolf.tame.sitting = true);
+    world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
+    assert_eq!(
+        interact(&mut world, id, Hand::Main),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let repaired = mob_of(&world, id).mob.equipment.get(EquipmentSlot::Body);
+    assert_eq!(repaired.damage(), 40 - repaired.max_damage().unwrap() / 8);
+    // Shears take it off.
+    world.set_players(vec![facts(item("minecraft:shears"))]);
+    let before = world.context_ref().entities.iter().count();
+    assert_eq!(
+        interact(&mut world, id, Hand::Main),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert!(
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Body)
+            .is_empty()
+    );
+    assert!(
+        world.context_ref().entities.iter().count() > before,
+        "the armor drops"
+    );
+}

@@ -504,6 +504,10 @@ pub struct MemoryPlayer {
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
     pub shoulders: crate::entity::mob::shoulder::ShoulderData,
+    /// `lastHurtByMob` and its timestamp (M11d WF).
+    pub last_hurt_by: Option<(EntityRef, i32)>,
+    /// `lastHurtMob` and its timestamp (M11d WF).
+    pub last_hurt: Option<(EntityRef, i32)>,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -539,6 +543,8 @@ impl MemoryPlayers {
                 ride_input: crate::entity::riding::RideInput::default(),
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
+                last_hurt_by: None,
+                last_hurt: None,
             },
         );
     }
@@ -570,6 +576,12 @@ impl MemoryPlayers {
         let Some(player) = self.players.get_mut(&target) else {
             return HurtOutcome::default();
         };
+        // `LivingEntity.setLastHurtByMob`: the attacker and the game time, for the owner-hurt
+        // goals (M11d WF).
+        if let Some(attacker) = source.causing.or(source.direct) {
+            let stamp = i32::try_from(world.game_time()).unwrap_or(i32::MAX);
+            player.last_hurt_by = Some((attacker, stamp));
+        }
         let mut ctx = MemoryLivingCtx {
             world,
             id: target,
@@ -615,6 +627,8 @@ impl PlayerPort for MemoryPlayers {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
+            last_hurt_by: player.last_hurt_by,
+            last_hurt: player.last_hurt,
         })
     }
 

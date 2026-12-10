@@ -66,6 +66,10 @@ pub struct PlayerLiving {
     /// The active effects as `(id, amplifier, duration)` (M11c1 GS: the elder guardian's
     /// curse reads the amplifier and the ticks left).
     pub effect_levels: Vec<(u32, i32, i32)>,
+    /// `lastHurtByMob` and its timestamp (M11d WF: the owner-hurt-by target goal).
+    pub last_hurt_by: Option<(EntityRef, i32)>,
+    /// `lastHurtMob` and its timestamp (M11d WF: the owner-hurt target goal).
+    pub last_hurt: Option<(EntityRef, i32)>,
 }
 
 /// The knockback of a hurt asked through the port (B16).

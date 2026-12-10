@@ -21,7 +21,8 @@
 //! Out of scope here: the shared tame goals (`ai/goal/tame.rs`), anger, armour, breeding and
 //! the oracle digest lines.
 
-use plank_items::ItemId;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
@@ -38,7 +39,10 @@ use crate::entity::ai::goal::animal::{BreedGoal, PanicGoal};
 use crate::entity::ai::goal::combat::{LeapAtTargetGoal, MeleeAttackGoal, MeleeKind};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
-use crate::entity::ai::goal::tame::{BegGoal, FollowOwnerGoal, SitWhenOrderedToGoal};
+use crate::entity::ai::goal::tame::{
+    BegGoal, FollowOwnerGoal, NonTameRandomTargetGoal, OwnerHurtByTargetGoal, OwnerHurtTargetGoal,
+    SitWhenOrderedToGoal,
+};
 use crate::entity::ai::goal::target::{
     EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetSelector,
 };
@@ -63,6 +67,14 @@ pub struct WolfData {
     pub variant: &'static str,
     /// The `minecraft:wolf_sound_variant` key (`classic` by default).
     pub sound_variant: &'static str,
+    /// `isWet` (not saved).
+    pub is_wet: bool,
+    /// `isShaking` (not saved).
+    pub is_shaking: bool,
+    /// `shakeAnim` (not saved).
+    pub shake_anim: f32,
+    /// `shakeAnimO` (not saved).
+    pub shake_anim_o: f32,
 }
 
 impl Default for WolfData {
@@ -78,6 +90,10 @@ impl Default for WolfData {
             collar: DEFAULT_COLLAR,
             variant: PALE,
             sound_variant: CLASSIC,
+            is_wet: false,
+            is_shaking: false,
+            shake_anim: 0.0,
+            shake_anim_o: 0.0,
         }
     }
 }
@@ -139,6 +155,16 @@ pub struct Hooks;
 impl super::d1::Hooks for Hooks {
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         register_goals(ai, type_id);
+    }
+
+    fn constructor_draws(&self, ai: &mut MobAi, _e: &mut crate::util::java_random::JavaRandom) {
+        // `Wolf`'s constructor: powder snow is impassable (no draw).
+        ai.navigation
+            .set_malus(crate::entity::ai::path::types::PathType::PowderSnow, -1.0);
+        ai.navigation.set_malus(
+            crate::entity::ai::path::types::PathType::OnTopOfPowderSnow,
+            -1.0,
+        );
     }
 
     fn finalize(
@@ -203,6 +229,20 @@ impl super::d1::Hooks for Hooks {
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
         // `Wolf.aiStep`: the persistent anger update on the server.
         anger::update_persistent_anger(cx, true);
+        // Then the wet shake's start (`isPathFinding` is not reachable from this hook).
+        if wolf_data(cx).is_some_and(|wolf| wolf.is_wet && !wolf.is_shaking) && cx.base().on_ground
+        {
+            set_wolf_fields(cx, |wolf| {
+                wolf.is_shaking = true;
+                wolf.shake_anim = 0.0;
+                wolf.shake_anim_o = 0.0;
+            });
+            cx.entity_event(8);
+        }
+    }
+
+    fn post_tick(&self, cx: &mut MobCtx<'_>) {
+        post_tick(cx);
     }
 
     fn before_hurt(
@@ -352,6 +392,43 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             play_eating_sound(cx);
             return InteractionResult::Success(SwingSource::Client);
         }
+        let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
+        // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
+        if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
+            cx.mob_mut()
+                .mob
+                .equipment
+                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+            return InteractionResult::Success(SwingSource::Client);
+        }
+        if wolf.tame.sitting
+            && owned
+            && !body.is_empty()
+            && body.damage() > 0
+            && item_tagged(item, "minecraft:repairs_wolf_armor")
+        {
+            let unit = body.max_damage().unwrap_or(0) / 8;
+            let mut armor = body.clone();
+            armor.set(
+                plank_items::ComponentType::DAMAGE,
+                plank_items::ComponentValue::Int((armor.damage() - unit).max(0)),
+            );
+            cx.mob_mut().mob.equipment.set(EquipmentSlot::Body, armor);
+            return InteractionResult::Success(SwingSource::Client);
+        }
+        // Shears take off a shearable body item (Entity.mobInteract's generic path).
+        if item.name() == "minecraft:shears"
+            && owned
+            && !sneaking(cx, player)
+            && body_can_be_sheared(&body)
+        {
+            cx.mob_mut()
+                .mob
+                .equipment
+                .set(EquipmentSlot::Body, ItemStack::EMPTY);
+            super::sheep::spawn_with_offset(cx, body, 0.0);
+            return InteractionResult::Success(SwingSource::Client);
+        }
         // The wolf armour equip and repair branches are not modelled yet.
         if !item_tagged(item, "minecraft:wolf_collar_dyes") || !owned {
             // `super.mobInteract`: the animal's breeding, before the sitting toggle.
@@ -447,6 +524,8 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     );
     let _ = type_id;
     let targets = &mut ai.targets;
+    targets.add(1, GoalKind::OwnerHurtBy(OwnerHurtByTargetGoal::new()));
+    targets.add(2, GoalKind::OwnerHurt(OwnerHurtTargetGoal::new()));
     targets.add(
         3,
         GoalKind::HurtByTarget(HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new())),
@@ -459,6 +538,29 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
             true,
             false,
             TargetSelector::AngryAt,
+        )),
+    );
+    targets.add(
+        5,
+        GoalKind::NonTameRandomTarget(NonTameRandomTargetGoal::new(
+            EntityClass::Mob,
+            false,
+            TargetSelector::WolfPrey,
+        )),
+    );
+    targets.add(
+        6,
+        GoalKind::NonTameRandomTarget(NonTameRandomTargetGoal::new(
+            EntityClass::Turtle,
+            false,
+            TargetSelector::TurtleBabyOnLand,
+        )),
+    );
+    targets.add(
+        7,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+            EntityClass::AbstractSkeleton,
+            false,
         )),
     );
     targets.add(
@@ -634,6 +736,32 @@ fn item_tagged(item: ItemId, tag: &'static str) -> bool {
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
 
+/// Whether `item` equips in the body slot.
+fn equippable_in_body(item: ItemId) -> bool {
+    matches!(
+        ItemStack::of(item, 1).get(plank_items::ComponentType::EQUIPPABLE),
+        Some(plank_items::ComponentValue::Equippable(equippable))
+            if equippable.slot == EquipmentSlot::Body
+    )
+}
+
+/// Whether `stack`'s equippable component allows shearing it off.
+fn body_can_be_sheared(stack: &ItemStack) -> bool {
+    match stack.get(plank_items::ComponentType::EQUIPPABLE) {
+        Some(plank_items::ComponentValue::Equippable(equippable)) => equippable.can_be_sheared,
+        _ => false,
+    }
+}
+
+/// Whether the player `player` is sneaking (the shears path's `isSecondaryUseActive`).
+fn sneaking(cx: &MobCtx<'_>, player: i32) -> bool {
+    cx.world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player)
+        .is_some_and(|facts| facts.sneaking)
+}
+
 /// The food component's nutrition of `item` (0 without one).
 #[allow(
     clippy::cast_precision_loss,
@@ -668,6 +796,95 @@ fn block_pos(pos: Vec3) -> plank_types::BlockPos {
         pos.y.floor() as i32,
         pos.z.floor() as i32,
     )
+}
+
+/// `Wolf.getTailAngle`: angry, tame (by its health ratio) or wild.
+pub fn tail_angle(cx: &MobCtx<'_>) -> f32 {
+    /// `Wolf.DEFAULT_TAIL_ANGLE`: π/5.
+    const DEFAULT: f32 = std::f32::consts::PI / 5.0;
+    if anger::is_angry(cx) {
+        return 1.539_380_4;
+    }
+    let Some(wolf) = wolf_data(cx) else {
+        return DEFAULT;
+    };
+    if !wolf.tame.tame {
+        return DEFAULT;
+    }
+    let max = cx.mob().living.max_health();
+    let health = cx.mob().living.health;
+    let damage_ratio = (max - health) / max;
+    (0.55 - damage_ratio * 0.4) * std::f32::consts::PI
+}
+
+/// `Wolf.tick`'s tail: the wet shake's animation, sound and end.
+pub fn post_tick(cx: &mut MobCtx<'_>) {
+    if !cx.is_alive() {
+        return;
+    }
+    let wet = in_water_or_rain(cx);
+    let Some(mut wolf) = wolf_data(cx) else {
+        return;
+    };
+    if wet {
+        wolf.is_wet = true;
+        if wolf.is_shaking {
+            // The client's cancel: event 56.
+            cx.entity_event(56);
+            wolf.is_shaking = false;
+            wolf.shake_anim = 0.0;
+            wolf.shake_anim_o = 0.0;
+        }
+    } else if wolf.is_shaking {
+        if wolf.shake_anim == 0.0 {
+            // The shake sound's pitch: (E.nextFloat() − E.nextFloat()) × 0.2 + 1.
+            let a = cx.e().next_float();
+            let b = cx.e().next_float();
+            let pitch = (a - b) * 0.2 + 1.0;
+            if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.wolf.shake") {
+                cx.sound(sound, 0.4, pitch);
+            }
+        }
+        wolf.shake_anim_o = wolf.shake_anim;
+        wolf.shake_anim += 0.05;
+        if wolf.shake_anim_o >= 2.0 {
+            wolf.is_wet = false;
+            wolf.is_shaking = false;
+            wolf.shake_anim_o = 0.0;
+            wolf.shake_anim = 0.0;
+        }
+    }
+    if let Some(stored) = wolf_of_mut(cx) {
+        *stored = wolf;
+    }
+}
+
+/// `Entity.isInWaterOrRain`: in water, or rain at the feet's block or the box top's block.
+fn in_water_or_rain(cx: &MobCtx<'_>) -> bool {
+    if cx.base().physics.in_water {
+        return true;
+    }
+    let pos = cx.base().pos;
+    let top = Vec3::new(pos.x, pos.y + f64::from(cx.base().height), pos.z);
+    let feet = block_pos(pos);
+    let top = block_pos(top);
+    crate::world::weather::is_raining_at(cx.world.as_dyn(), feet)
+        || crate::world::weather::is_raining_at(cx.world.as_dyn(), top)
+}
+
+/// The wolf fields of `cx`, mutable.
+fn wolf_of_mut<'a>(cx: &'a mut MobCtx<'_>) -> Option<&'a mut WolfData> {
+    match &mut cx.mob_mut().species {
+        Species::Wolf(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// Changes the wolf fields of `cx` in place.
+fn set_wolf_fields(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut WolfData)) {
+    if let Some(wolf) = wolf_of_mut(cx) {
+        f(wolf);
+    }
 }
 
 #[cfg(test)]
