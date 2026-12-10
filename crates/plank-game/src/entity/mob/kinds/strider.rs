@@ -70,6 +70,10 @@ const BABY_AGE: i32 = -24000;
 /// `Strider`'s fields (nothing is saved).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StriderData {
+    /// The on-a-stick boost (`ItemBasedSteering`; M11d RD).
+    pub boost: super::super::steer::BoostState,
+    /// `isSuffocating()`, as the last tick set it (M11d RD reads it for the cold speed).
+    pub suffocating: bool,
     /// `getFluidHeight(LAVA)` as the last fluid update left it (the tick's own is made before
     /// the tick; the shivering test reads the previous one).
     pub lava_height: f64,
@@ -188,6 +192,9 @@ fn set_suffocating(cx: &mut MobCtx<'_>, flag: bool) {
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };
+    if let Species::Strider(data) = &mut mob.species {
+        data.suffocating = flag;
+    }
     let attributes = &mut mob.living.attributes;
     if flag {
         attributes.add_modifier(
@@ -685,11 +692,76 @@ pub fn before_hurt(
     None
 }
 
-/// `mobInteract`'s species part: nothing (the saddled strider's riding and the saddle's equip
-/// interaction are M11d); the breeding core decides.
+/// `mobInteract`'s species part: a saddle mounts its player, a saddle item equips into the
+/// saddle slot; the breeding core decides the rest (M11d RD).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let _ = (cx, player, hand);
+    let held = super::super::steer::held_item(cx.world.as_dyn(), player, hand);
+    let food = is_food(held);
+    let saddled = super::super::saddle::is_saddled(cx.mob());
+    let riding = !cx.base().passenger_ids.is_empty();
+    let sneaking =
+        super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|p| p.sneaking);
+    if !food && saddled && !riding && !sneaking {
+        if crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id) {
+            return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+        }
+        return InteractionResult::Pass;
+    }
+    if super::super::saddle::try_equip_from_use(cx, player, hand) {
+        return InteractionResult::Success(crate::interaction::use_on::SwingSource::Server);
+    }
     InteractionResult::Pass
+}
+
+/// `Saddleable.isSaddleable`: a strider can wear a saddle.
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    matches!(mob.species, Species::Strider(_))
+}
+
+/// `getRiddenInput`: forward only.
+pub fn ridden_input(_mob: &Mob, _input: crate::entity::riding::RideInput) -> Vec3 {
+    Vec3::new(0.0, 0.0, 1.0)
+}
+
+/// `getRiddenSpeed`: `movement_speed * (suffocating ? 0.35 : 0.55) * boostFactor`.
+pub fn ridden_speed(mob: &Mob) -> f32 {
+    let speed = mob.living.attributes.value("minecraft:movement_speed");
+    let cold = data(mob).is_some_and(|data| data.suffocating);
+    let factor = if cold { 0.35 } else { 0.55 };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
+    {
+        (speed * factor * f64::from(super::super::steer::boost_factor(mob))) as f32
+    }
+}
+
+/// `tickRidden`: the rider's yaw and half its pitch, the body and head turned with it, then
+/// the boost ticks.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: Vec3) {
+    let Some(rider_living) = cx.players.living(rider) else {
+        return;
+    };
+    let yaw = rider_living.yaw;
+    let pitch = rider_living.pitch * 0.5;
+    {
+        let base = cx.base_mut();
+        base.yaw = yaw;
+        base.pitch = pitch;
+        base.old_yaw = yaw;
+    }
+    {
+        let body = &mut cx.mob_mut().mob.body;
+        body.head_yaw = yaw;
+        body.old_head_yaw = yaw;
+        body.body_yaw = yaw;
+        body.old_body_yaw = yaw;
+    }
+    super::super::steer::tick_boost(cx.mob_mut());
+}
+
+/// `getControllingPassenger() instanceof Player`: saddled and holding a warped fungus on a
+/// stick.
+pub fn player_controls(mob: &Mob, hands: &[ItemId]) -> bool {
+    super::super::saddle::is_saddled(mob) && super::super::steer::holds_steering_item(mob, hands)
 }
 
 /// The mob's sound events: no ambient sound while panicking or tempted; the lava step in

@@ -1663,13 +1663,15 @@ pub struct WitchData {
     pub can_attack: bool,
 }
 
-/// `Pig`'s fields (the saddle is the `saddle` equipment slot; riding and the boost are M11d).
+/// `Pig`'s fields (the saddle is the `saddle` equipment slot; the on-a-stick boost, M11d RD).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PigData {
     /// The `minecraft:pig_variant` entry.
     pub variant: &'static str,
     /// The `minecraft:pig_sound_variant` entry.
     pub sound_variant: &'static str,
+    /// The on-a-stick boost (`ItemBasedSteering`).
+    pub boost: crate::entity::mob::steer::BoostState,
 }
 
 impl Default for PigData {
@@ -1677,6 +1679,7 @@ impl Default for PigData {
         Self {
             variant: TEMPERATE,
             sound_variant: CLASSIC,
+            boost: crate::entity::mob::steer::BoostState::default(),
         }
     }
 }

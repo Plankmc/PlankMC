@@ -988,10 +988,12 @@ pub fn travel(
 // =============================================================================================
 
 /// `getRiddenInput(controller, selfInput)` of a player-controlled mob: the kind's steering
-/// vector. Only the D1 family dispatches it for now; every other species gets the neutral
-/// default (the rider's strafe and forward) until its riding package adds an arm.
+/// vector. The pig and the strider steer forward only, a camel through its hook; every other
+/// species gets the neutral default (the rider's strafe and forward).
 pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
     match Which::of(&mob.species) {
+        Which::Pig => pig::ridden_input(mob, input),
+        Which::C1(C1::Strider) => strider::ridden_input(mob, input),
         Which::D1(kind) => kind.hooks().ridden_input(mob, input),
         _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
     }
@@ -1001,6 +1003,8 @@ pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 
 /// default is the mob's current speed.
 pub fn ridden_speed(mob: &Mob) -> f32 {
     match Which::of(&mob.species) {
+        Which::Pig => pig::ridden_speed(mob),
+        Which::C1(C1::Strider) => strider::ridden_speed(mob),
         Which::D1(kind) => kind.hooks().ridden_speed(mob),
         _ => mob.mob.body.speed,
     }
@@ -1008,16 +1012,33 @@ pub fn ridden_speed(mob: &Mob) -> f32 {
 
 /// `tickRidden(controller, riddenInput)`: the kind's ridden step of the controlled mob.
 pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-    if let Which::D1(kind) = Which::of(&cx.mob().species) {
-        kind.hooks().tick_ridden(cx, rider, input);
+    match Which::of(&cx.mob().species) {
+        Which::Pig => pig::tick_ridden(cx, rider, input),
+        Which::C1(C1::Strider) => strider::tick_ridden(cx, rider, input),
+        Which::D1(kind) => kind.hooks().tick_ridden(cx, rider, input),
+        _ => {}
     }
 }
 
 /// `Saddleable.isSaddleable()`: whether the mob's kind can wear a saddle.
 pub fn can_use_saddle(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
+        Which::Pig => pig::can_use_saddle(mob),
+        Which::C1(C1::Strider) => strider::can_use_saddle(mob),
         Which::D1(kind) => kind.hooks().can_use_saddle(mob),
         _ => false,
+    }
+}
+
+/// `getControllingPassenger() instanceof Player`'s kind gate: the pig and the strider need a
+/// saddle and their steering item in hand, the camel family a saddle, every other kind keeps
+/// the M11c1 answer (true).
+pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::player_controls(mob, hands),
+        Which::C1(C1::Strider) => strider::player_controls(mob, hands),
+        Which::D1(kind) => kind.hooks().player_controls(mob, hands),
+        _ => true,
     }
 }
 

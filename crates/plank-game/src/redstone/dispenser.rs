@@ -77,6 +77,7 @@
 
 use std::sync::Arc;
 
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::potion::PotionContents;
 use plank_items::registry::Ref;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
@@ -90,6 +91,7 @@ use crate::blocks::families::state::{
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::sign::play_block_sound;
 use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
+use crate::entity::EntityKind;
 use crate::fire;
 use crate::fluids;
 use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
@@ -451,6 +453,8 @@ enum Behaviour {
     Projectile,
     /// Spawn eggs (M11b).
     SpawnEgg,
+    /// A saddle (M11d RD): equips a saddleable entity in front, else drops.
+    Saddle,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -508,6 +512,8 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
+        // M11d RD: the saddle row.
+        "saddle" => Behaviour::Saddle,
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
@@ -701,6 +707,17 @@ fn execute(
             }
             (stack, true)
         }
+        // M11d RD: `EquipmentDispenseItemBehavior` for a saddle: the first entity in front
+        // that can take it is equipped with a guaranteed drop and persistence; with none
+        // the saddle is dropped like the default behaviour.
+        Behaviour::Saddle => {
+            if equip_saddle_in_front(world, source.target(), &stack) {
+                stack.shrink(1);
+                (stack, true)
+            } else {
+                (default_execute(world, source, stack), true)
+            }
+        }
         Behaviour::Tnt => {
             let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
             if primed {
@@ -715,6 +732,50 @@ fn execute(
 fn item(name: &str) -> ItemStack {
     ItemId::from_name(&format!("minecraft:{name}"))
         .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// `EquipmentDispenseItemBehavior.dispenseEquipment` for a saddle: the first mob whose box
+/// intersects the block in front, alive, saddleable, unsaddled and with an empty saddle slot,
+/// gets the saddle, a guaranteed drop and persistence. Whether one was equipped.
+fn equip_saddle_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
+    let [x, y, z] = [pos.x, pos.y, pos.z];
+    let aabb = [
+        f64::from(x),
+        f64::from(y),
+        f64::from(z),
+        f64::from(x) + 1.0,
+        f64::from(y) + 1.0,
+        f64::from(z) + 1.0,
+    ];
+    let target = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| {
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            entity.base.is_alive()
+                && crate::entity::mob::saddle::is_saddleable_mob(mob)
+                && !crate::entity::mob::saddle::is_saddled(mob)
+                && mob.mob.equipment.get(EquipmentSlot::Saddle).is_empty()
+        })
+        .first()
+        .copied();
+    let Some(id) = target else {
+        return false;
+    };
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return false;
+    };
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Saddle, stack.copy_with_count(1));
+    mob.mob.drop_chances.set(EquipmentSlot::Saddle, 2.0);
+    mob.mob.persistence_required = true;
+    true
 }
 
 /// `new ItemStack(item)`.

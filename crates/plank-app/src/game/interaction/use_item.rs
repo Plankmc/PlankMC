@@ -104,6 +104,7 @@ impl ServerState {
             self.resync_held_slot(connection, hand == Hand::Off, true);
             return;
         }
+        let mut stack = before.clone();
         if placer.mode != GameMode::Spectator {
             // An item cooling down passes silently (M10 D29, S15); a consumable starts its use
             // (D30): nothing goes out now, the living flags follow with the tracker pass.
@@ -111,6 +112,19 @@ impl ServerState {
                 || self.start_consuming(connection, hand, &before)
                 || self.start_using(connection, hand, &before)
             {
+                return;
+            }
+            // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting
+            // the mob the player controls (the stack wears, or becomes a fishing rod).
+            if super::super::riding::try_use_on_a_stick(
+                self,
+                connection,
+                &mut stack,
+                placer.mode == GameMode::Creative,
+            ) {
+                self.store_hand_stack(connection, hand, stack);
+                self.sync_inventory_after_use(connection, &placer, hand, &before);
+                self.swing(connection, hand, SwingSource::Server);
                 return;
             }
         }
@@ -124,7 +138,6 @@ impl ServerState {
             shooter: self.shooter_motion(connection),
             ..ItemUse::new(range)
         };
-        let mut stack = before.clone();
         // An item used without a block target never reaches a block's menu.
         let (mut outcome, _) = self.run_use(connection, &placer, |world, context| {
             use_on::use_item_with(world, context, hand, &mut stack, &mut item_use)
