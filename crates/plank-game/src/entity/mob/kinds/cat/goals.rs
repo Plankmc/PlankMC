@@ -203,14 +203,17 @@ fn m11d_ct_relax_on_owner_lies_and_gives_the_morning_gift() {
     h.world.context().random = LegacyRandom::new(seed);
     run_with_players(&mut h, &mut players, |cx| goal.stop(cx));
     assert!(!cat_mob(&mut h).lying);
-    let items = h
+    let items: Vec<Vec3> = h
         .world
         .context_ref()
         .entities
         .iter()
         .filter(|entity| matches!(entity.kind, EntityKind::Item(_)))
-        .count();
-    assert!(items >= 1, "the morning gift dropped an item");
+        .map(|entity| entity.base.pos)
+        .collect();
+    assert!(!items.is_empty(), "the morning gift dropped an item");
+    // In front of the body (yaw 0): block (1, 64, 0) minus sin(0) on x, plus cos(0) on z.
+    assert_eq!(items[0], Vec3::new(1.0, 64.0, 1.0));
 }
 
 #[test]
