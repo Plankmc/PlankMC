@@ -2,9 +2,9 @@
 # `C <fx> <idx> <category> <seed>` single-position category runs on the ds_ fixtures of fixtures-d/d.fx
 # (light settled; each fixture sets its biome). The flat level's sea level is -63, so water-animal and
 # drowned depth rules fail there: those C lines spawn nothing but still fingerprint the draws. Hash of
-# the line after masking: EggLayTime/scute_time, UUID:[I;...], profession:"<id>", the yaw bits of
-# slime, magma_cube and sulfur_cube in C mobs (a cube copies its constructor head yaw when its size is
-# set), and the sorted attributes/modifiers lists of mobdata_d.
+# the line after the same canonicalization as mobdata_d: EggLayTime/scute_time, UUID:[I;...],
+# profession:"<id>", the yaw bits of slime, magma_cube and sulfur_cube in C mobs (a cube copies its
+# constructor head yaw when its size is set), masked passenger numbers, sorted attribute lists.
 R ds_plains 0 allay 0 60f1c6dfaf26df8c
 R ds_plains 0 allay 1 cde2ac80787e0c64
 R ds_plains 0 axolotl 0 181147efb24c8f43

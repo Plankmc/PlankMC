@@ -1,12 +1,13 @@
 # M11d mob data oracle (official jar 26.3): `A <type>`, `N <type>` and `S <type> <difficulty> <seed>`
 # (finalizeSpawn, reason NATURAL) of the 31 M11d kinds of d-kinds.txt, seeds 0..5, difficulties
-# easy, normal and hard; hash = first 8 bytes of SHA-256 (hex) of the whole oracle line after masking:
+# easy, normal and hard; hash = first 8 bytes of SHA-256 (hex) of the oracle line after this
+# canonicalization:
 # - EggLayTime and scute_time values -> *;
 # - every UUID:[I;a,b,c,d] -> UUID:* and profession:"<id>" -> profession:*;
-# - the entries of every attributes:[...] and modifiers:[...] list are sorted (the NBT writer
-#   serializes those maps in hash order, which changes between JVMs);
 # - inside a nested Passengers:[...] list, base:<hex>d and amount:<hex>d -> base:*/amount:*
-#   (attribute draws of riders created by finalizeSpawn from the shared unseeded random).
+#   (attribute draws of riders created by finalizeSpawn from the shared unseeded random);
+# - last, the entries of every attributes:[...] and modifiers:[...] list are sorted (the NBT
+#   writer serializes those maps in hash order, which changes between JVMs; every value is kept).
 A allay c3e31a043f474411
 N allay 4dab92aaaac01fcf
 S allay easy 0 a0d64fe9da9a3dbb
@@ -609,21 +610,21 @@ S wolf hard 4 de49104dfbbd97f8
 S wolf hard 5 c8ca6690ec318c55
 A zombie_horse 8f5fa031d318cae2
 N zombie_horse 37b452ef5e4b8702
-S zombie_horse easy 0 8c09a8bfd11aedaa
-S zombie_horse easy 1 9b3cae0ead8ff867
-S zombie_horse easy 2 db22cdccc314f0d3
-S zombie_horse easy 3 2909df137d7c3bfb
-S zombie_horse easy 4 2412fd877eae9a6c
-S zombie_horse easy 5 f8c810870e99819d
-S zombie_horse normal 0 2984b015488ee27c
-S zombie_horse normal 1 1b98f5206833bf3e
-S zombie_horse normal 2 28aabc4087e2e33d
-S zombie_horse normal 3 2f4ba5dd0108031d
-S zombie_horse normal 4 4f97a86a76071e47
-S zombie_horse normal 5 87906584e05bcf4d
-S zombie_horse hard 0 ac16b48a6113d882
-S zombie_horse hard 1 c09ec43013c2dbea
-S zombie_horse hard 2 e164f6574cca9bd2
-S zombie_horse hard 3 9faf79ead31d350e
-S zombie_horse hard 4 948b6765800099bd
-S zombie_horse hard 5 0aa9cb2ee2512946
+S zombie_horse easy 0 70cbb826e35d6a18
+S zombie_horse easy 1 9219b174e312704e
+S zombie_horse easy 2 b4c861d25eba7df0
+S zombie_horse easy 3 21885e9011e2f83a
+S zombie_horse easy 4 8b22978ee756a21d
+S zombie_horse easy 5 9535e03ac865c81f
+S zombie_horse normal 0 49a66b5b0935e453
+S zombie_horse normal 1 2a80972e9d51e995
+S zombie_horse normal 2 bed1fc306b24278c
+S zombie_horse normal 3 bc726e14560ff205
+S zombie_horse normal 4 1a392f66f50c28f0
+S zombie_horse normal 5 98453a99f96bc1b0
+S zombie_horse hard 0 9b8e4fe260ab1c0b
+S zombie_horse hard 1 041e86f8118d0572
+S zombie_horse hard 2 f46bc9d4878fe4be
+S zombie_horse hard 3 48b846df77abcf5c
+S zombie_horse hard 4 f7cbd9160522217d
+S zombie_horse hard 5 cc0f6d96a6fc49ac
