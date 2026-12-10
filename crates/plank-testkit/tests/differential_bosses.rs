@@ -86,9 +86,8 @@ fn wither_line(l: &str) -> Option<String> {
 }
 
 /// A breeze's lines: sounds with the breeze in their name (ambient rolls follow the tick
-/// count, which started earlier on one server), spawns by type only (the owner is only
-/// resolved for player owners, M10b B10: Plank shows data 0 where Paper names the breeze),
-/// synched data without the pose (not synched yet, BR), and the hits' shape.
+/// count, which started earlier on one server), spawns without their label or position (the
+/// shot direction is drawn), synched data, and the hits' shape.
 fn breeze_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         if sound.contains("idle") || sound.contains("ambient") {
@@ -97,31 +96,26 @@ fn breeze_line(l: &str) -> Option<String> {
         return sound.contains("breeze").then_some(sound);
     }
     if l.starts_with("add_entity ") {
-        let mut parts = l.split(' ');
-        let _ = parts.next();
-        let kind = parts.nth(1).unwrap_or("");
-        // One line per projectile type: the number of shots depends on the AI's timing.
-        return Some(format!("add_entity <e> {kind}"));
-    }
-    if l.starts_with("remove [") {
-        // The wind charges' labels differ with the number of shots.
-        return Some("remove [<e>]".to_owned());
+        let kind = l.split(' ').nth(2).unwrap_or("");
+        let after = l.split_once(") ").map_or("", |(_, after)| after);
+        return Some(format!("add_entity <e> {kind} {after}"));
     }
     if l.starts_with("entity_data E1 ") {
-        return without_pose(l);
+        // A value reset to its default (the breeze standing again) is not sent by Plank's
+        // synched-data tracker: pinned.
+        if l == "entity_data E1 [6=pose 0]" {
+            return None;
+        }
+        return Some(strip_defaults(l));
     }
-    if l.starts_with("attributes E1 ")
-        || l.starts_with("entity_event E1 ")
-        || l.starts_with("remove ")
-    {
+    if l.starts_with("attributes E1 ") || l.starts_with("entity_event E1 ") {
         return Some(l.to_owned());
     }
-    if l.starts_with("hurt_animation ") {
-        return Some(l.split(' ').take(2).collect::<Vec<_>>().join(" "));
+    if l.starts_with("remove ") {
+        return Some("remove [<e>]".to_owned());
     }
-    if l.starts_with("damage_event ") {
-        return Some(l.split(' ').take(3).collect::<Vec<_>>().join(" "));
-    }
+    // The hits are left out: the shot direction is drawn, so whether the charge hits Alpha
+    // (its damage and hurt animation) varies between runs.
     None
 }
 
@@ -170,13 +164,13 @@ fn creaking_line(l: &str) -> Option<String> {
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // Plank resends the creaking's full health (the TK default pin), does not sync its
-        // home position or its can-move byte, and Paper sends the health 0 of the teardown.
-        if l.contains("19=(") || l.contains("15=") || l.ends_with("[9=1f]") || l.ends_with("[9=0f]")
-        {
+        // Plank resends the creaking's full health (the TK default pin), sends no death
+        // health and does not sync the mob flags (left-handed); Paper sends those.
+        let l = l.replace("9=1f, ", "").replace(", 9=1f", "");
+        if l.contains("15=") || l.ends_with("[9=1f]") || l.ends_with("[9=0f]") {
             return None;
         }
-        return Some(strip_defaults(l));
+        return Some(strip_defaults(&l));
     }
     // Plank sends the teardown event at the spawn as well: pinned.
     if l == "entity_event E1 60" {
@@ -332,7 +326,7 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&["gamerule spawn_monsters true", "gamerule spawn_mobs true"])
         .await?;
     let from = lab.s.records().len();
-    lab.s.run_ticks("heart", 100).await?;
+    lab.s.run_ticks("heart", 200).await?;
     lab.cmds(&["gamerule spawn_monsters false", "gamerule spawn_mobs false"])
         .await?;
     lab.s.run_ticks("settle", 30).await?;

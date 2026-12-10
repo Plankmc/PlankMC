@@ -760,6 +760,8 @@ fn spawn_protector(
             players: &mut players,
             id,
         };
+        // The home position is synched home_pos data: the client needs it.
+        creaking::sync_cx(&mut cx);
         cx.entity_event(60);
         return Some(id);
     }

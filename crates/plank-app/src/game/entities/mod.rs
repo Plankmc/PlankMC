@@ -764,13 +764,22 @@ impl ServerState {
             base.needs_sync = false;
             base.sync_velocity = false;
             base.sync_position = false;
+            // The `add_entity` data of a projectile: its owner's id, any stored entity.
+            let owner_of = |uuid: u128| {
+                self.block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                    .map(Entity::id)
+            };
             if self.entities.store_tracked.insert(id) {
                 self.tracking
-                    .add_entity_with(&view, &extras, &mut self.players);
+                    .add_entity_with(&view, &extras, &mut self.players, &owner_of);
             }
-            let updated = self
-                .tracking
-                .tick_entity_with(&view, &extras, &mut self.players);
+            let updated =
+                self.tracking
+                    .tick_entity_with(&view, &extras, &mut self.players, &owner_of);
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -1024,9 +1033,16 @@ impl ServerState {
         let Some((view, extras)) = store.get(id).and_then(tracked) else {
             return;
         };
+        // The `add_entity` data of a projectile: its owner's id, any stored entity.
+        let owner_of = |uuid: u128| {
+            store
+                .iter()
+                .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                .map(Entity::id)
+        };
         if self.entities.store_tracked.insert(id) {
             self.tracking
-                .add_entity_with(&view, &extras, &mut self.players);
+                .add_entity_with(&view, &extras, &mut self.players, &owner_of);
         }
     }
 

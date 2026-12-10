@@ -36,7 +36,7 @@ use crate::entity::ai::brain::Brain;
 use crate::entity::ai::control::{JumpControl, MoveControl};
 use crate::entity::ai::path::types::PathType;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
-use crate::entity::data::SynchedData;
+use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
@@ -65,6 +65,19 @@ pub enum BreezePose {
     Sliding,
     /// `Pose.LONG_JUMPING`.
     LongJumping,
+}
+
+impl BreezePose {
+    /// The pose's wire id (`Pose`'s id).
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Standing => 0,
+            Self::LongJumping => 6,
+            Self::Sliding => 15,
+            Self::Shooting => 16,
+            Self::Inhaling => 17,
+        }
+    }
 }
 
 /// `Breeze`'s fields (none is saved; the pose is synched data, the counter a memory mirror).
@@ -119,6 +132,16 @@ pub fn set_pose(cx: &mut MobCtx<'_>, pose: BreezePose) {
     if let Some(data) = data_mut(cx.mob_mut()) {
         data.pose = pose;
     }
+    sync_cx(cx);
+}
+
+/// Writes the breeze's synched values (the tracker sends what changed).
+pub fn sync_cx(cx: &mut MobCtx<'_>) {
+    let type_id = cx.base().type_id;
+    let Some(data) = data(cx.mob()).cloned() else {
+        return;
+    };
+    sync_data(type_id, &data, &mut cx.base_mut().data);
 }
 
 /// `getFiringYPosition`: the feet plus half the height plus 0.3.
@@ -185,9 +208,22 @@ pub(crate) fn finalize(
     fin.generic(group);
 }
 
-/// The synched values the record decides: none (the pose is not synched yet).
+/// The synched values the record decides: `DATA_POSE` (standing is the definition's default,
+/// so it clears the slot).
 pub fn sync_data(type_id: i32, data: &BreezeData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+    let Some(slot) = index(type_id, "DATA_POSE") else {
+        return;
+    };
+    if data.pose == BreezePose::Standing {
+        synched.reset(slot);
+    } else {
+        synched.set(
+            slot,
+            DataValue::Encoded(super::cow::varint(
+                usize::try_from(data.pose.id()).unwrap_or(0),
+            )),
+        );
+    }
 }
 
 /// `SpawnPlacements`: `Monster.checkAnyLightMonsterSpawnRules` (not on peaceful, a valid

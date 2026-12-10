@@ -362,6 +362,7 @@ fn check_can_move(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         if let Some(data) = data_mut(cx.mob) {
             data.can_move = now;
         }
+        sync_cx(cx.mob);
     }
     now
 }
@@ -470,6 +471,7 @@ fn activate(cx: &mut AiCx<'_, '_>, memories: &mut Memories, player: EntityRef) {
     if let Some(data) = data_mut(cx.mob) {
         data.is_active = true;
     }
+    sync_cx(cx.mob);
 }
 
 /// `Creaking.deactivate()`.
@@ -480,6 +482,7 @@ fn deactivate(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     if let Some(data) = data_mut(cx.mob) {
         data.is_active = false;
     }
+    sync_cx(cx.mob);
 }
 
 /// `this.gameEvent(GameEvent.ENTITY_ACTION)` at the mob.
@@ -556,11 +559,26 @@ pub fn tear_down(world: &mut dyn BlockWorld, id: i32) {
 
 /// `Creaking.setTearingDown`.
 pub fn set_tearing_down(world: &mut dyn BlockWorld, id: i32) {
-    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
-        && let super::super::species::Species::Creaking(data) = &mut mob.species
-    {
-        data.is_tearing_down = true;
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let type_id = entity.base.type_id;
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && let super::super::species::Species::Creaking(data) = &mut mob.species
+        {
+            data.is_tearing_down = true;
+            let data = data.clone();
+            sync_data(type_id, &data, &mut entity.base.data);
+        }
     }
+}
+
+/// Writes the creaking's synched values from its record (after a change of the move flag, the
+/// activity, the teardown or the home).
+pub fn sync_cx(cx: &mut MobCtx<'_>) {
+    let type_id = cx.base().type_id;
+    let Some(data) = data(cx.mob()).cloned() else {
+        return;
+    };
+    sync_data(type_id, &data, &mut cx.base_mut().data);
 }
 
 /// Whether the creaking is heart-bound and tearing down (its death takes 45 ticks).

@@ -975,6 +975,7 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Wither(inner) => wither::sync_data(type_id, inner, data),
         Species::Creaking(inner) => creaking::sync_data(type_id, inner, data),
         Species::Warden(inner) => warden::sync_data(type_id, inner, data),
+        Species::Breeze(inner) => breeze::sync_data(type_id, inner, data),
         _ => {}
     }
 }

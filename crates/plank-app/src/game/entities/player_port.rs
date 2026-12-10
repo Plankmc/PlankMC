@@ -634,8 +634,18 @@ impl GamePlayers<'_> {
                 else {
                     return;
                 };
+                // The `add_entity` data of a projectile: its owner's id, any stored entity.
+                let owner_of = |uuid: u128| {
+                    world
+                        .context_ref()
+                        .entities
+                        .iter()
+                        .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                        .map(plank_game::entity::Entity::id)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking.add_entity_with(&view, &extras, self.players);
+                    self.tracking
+                        .add_entity_with(&view, &extras, self.players, &owner_of);
                 }
             }
             EntityEvent::Removed { id, .. } => {
