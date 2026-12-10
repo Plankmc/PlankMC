@@ -809,7 +809,7 @@ pub fn on_target_set(cx: &mut MobCtx<'_>) {
 pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     match stored_which(cx) {
         Some(Which::Creeper) => creeper::on_fall(cx, distance),
-        Some(Which::C2(kind)) => c2!(kind, on_fall(cx, distance)),
+        Some(Which::C2(C2::Breeze)) => breeze::on_fall(cx, distance),
         _ => {}
     }
 }
@@ -979,6 +979,7 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             C1::Wither => wither::KEYS,
         },
         Which::C2(kind) => match kind {
+            C2::Breeze => breeze::KEYS,
             C2::Creaking => creaking::KEYS,
         },
         _ => &[],
