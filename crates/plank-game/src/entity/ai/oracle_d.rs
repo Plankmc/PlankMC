@@ -1,0 +1,188 @@
+//! The M11d oracle digests (`testdata/mobdata_d.digest`, `spawn_d.digest`, `trace_d.digest`,
+//! `breed.digest`, `minecart.digest`) and their format smoke check.
+//!
+//! Each digest line is `<key> <hash>`: the key names one oracle line (see each file's header),
+//! the hash is the first eight bytes of the SHA-256 of that line, in hex. Lines whose first
+//! non-blank character is `#` are comments and are ignored, and a key may contain spaces (the
+//! hash is the last field). This module is test only: it loads the committed files and checks
+//! their shape. The consumer packages assert their own keys.
+//!
+//! This parser is deliberately separate from `path::fixture::load_digests`, which splits on the
+//! first space (so it cannot read a key with spaces) and keeps comment lines as entries.
+
+/// The M11d mob data digest: `A`, `N` and `S` lines of the 31 M11d kinds.
+const MOBDATA: &str = include_str!("testdata/mobdata_d.digest");
+/// The M11d spawn digest: `R` and `C` lines of the `ds_` fixtures.
+const SPAWN: &str = include_str!("testdata/spawn_d.digest");
+/// The M11d trace digest: `T` and `U` lines of the `dt_` fixtures.
+const TRACE: &str = include_str!("testdata/trace_d.digest");
+/// The M11d breeding digest: `<species>:<seed>` keys.
+const BREED: &str = include_str!("testdata/breed.digest");
+/// The M11d minecart digest: `<fixture>:<label>` keys.
+const MINECART: &str = include_str!("testdata/minecart.digest");
+
+/// A committed digest and the shape it must keep.
+struct Fixture {
+    /// The file name without its extension, for error messages.
+    name: &'static str,
+    /// The file contents.
+    text: &'static str,
+    /// Accepted key prefixes; a key must start with one of them when the list is not empty.
+    prefixes: &'static [&'static str],
+    /// The exact number of committed entries.
+    entries: usize,
+}
+
+/// The five M11d digests with their documented key kinds and exact committed counts.
+const FIXTURES: [Fixture; 5] = [
+    Fixture {
+        name: "mobdata_d",
+        text: MOBDATA,
+        prefixes: &["A ", "N ", "S "],
+        entries: 620,
+    },
+    Fixture {
+        name: "spawn_d",
+        text: SPAWN,
+        prefixes: &["R ", "C "],
+        entries: 1120,
+    },
+    Fixture {
+        name: "trace_d",
+        text: TRACE,
+        prefixes: &["dt_flat:", "dt_brain:", "dt_water:"],
+        entries: 2780,
+    },
+    Fixture {
+        name: "breed",
+        text: BREED,
+        prefixes: &[],
+        entries: 832,
+    },
+    Fixture {
+        name: "minecart",
+        text: MINECART,
+        prefixes: &["dm_track:"],
+        entries: 8,
+    },
+];
+
+/// Parses a digest into its entries, keyed by the oracle line's key.
+///
+/// Blank lines and comments are skipped. The hash is the last space-separated field, so a key
+/// may contain spaces; it must be 16 hex digits. Keys must be unique. The error names the file
+/// and the one-based line number.
+fn parse(name: &str, text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut entries = std::collections::BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        let line = line.trim_end();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((key, hash)) = line.rsplit_once(' ') else {
+            return Err(format!(
+                "{name}:{number}: expected `<key> <hash>`, got {line:?}"
+            ));
+        };
+        let key = key.trim_end();
+        if key.is_empty() {
+            return Err(format!("{name}:{number}: empty key: {line:?}"));
+        }
+        if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "{name}:{number}: hash must be 16 hex digits, got {hash:?}: {line:?}"
+            ));
+        }
+        if let Some(previous) = entries.insert(key.to_owned(), hash.to_owned()) {
+            return Err(format!(
+                "{name}:{number}: duplicate key {key:?} (already hashed as {previous})"
+            ));
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A well-formed 16-hex-digit hash.
+    const HASH: &str = "0123456789abcdef";
+
+    /// Every committed digest parses, has unique keys of the documented kinds and the exact
+    /// documented count.
+    #[test]
+    fn m11d_or_d_digests_are_well_formed() {
+        for fixture in &FIXTURES {
+            let entries =
+                parse(fixture.name, fixture.text).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(entries.len(), fixture.entries, "{}", fixture.name);
+            for key in entries.keys() {
+                assert!(
+                    fixture.prefixes.is_empty()
+                        || fixture
+                            .prefixes
+                            .iter()
+                            .copied()
+                            .any(|prefix| key.starts_with(prefix)),
+                    "{}: unexpected key: {key}",
+                    fixture.name
+                );
+            }
+        }
+    }
+
+    /// Comment lines (with or without a space after `#`, indented or not) and blank lines are
+    /// ignored.
+    #[test]
+    fn comments_and_blank_lines_are_ignored() {
+        let text = format!("# header\n#\n\n  # indented comment\nA allay {HASH}\n");
+        let entries = parse("t", &text).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.get("A allay").map(String::as_str), Some(HASH));
+    }
+
+    /// A key may contain spaces: the hash is the last field.
+    #[test]
+    fn keys_with_spaces_are_supported() {
+        let entries = parse("t", &format!("S allay easy 0 {HASH}\n")).unwrap();
+        assert_eq!(
+            entries.get("S allay easy 0").map(String::as_str),
+            Some(HASH)
+        );
+    }
+
+    /// A hash that is not sixteen hex digits is rejected with the file, line and text.
+    #[test]
+    fn malformed_hashes_are_rejected() {
+        for hash in [
+            "0123",
+            "0123456789abcde",
+            "0123456789abcdeg",
+            "0123456789abcdef0",
+        ] {
+            let error = parse("t", &format!("A allay {hash}\n")).unwrap_err();
+            assert!(error.starts_with("t:1:"), "{error}");
+            assert!(error.contains("16 hex digits"), "{error}");
+        }
+    }
+
+    /// A line without a hash field is rejected with the expected shape.
+    #[test]
+    fn a_line_without_a_separator_is_rejected() {
+        let error = parse("t", "Aallay\n").unwrap_err();
+        assert!(error.starts_with("t:1:"), "{error}");
+        assert!(error.contains("expected `<key> <hash>`"), "{error}");
+    }
+
+    /// A repeated key is rejected, naming the key and both hashes.
+    #[test]
+    fn duplicate_keys_are_rejected() {
+        let text = format!("A allay {HASH}\nA allay fedcba9876543210\n");
+        let error = parse("t", &text).unwrap_err();
+        assert!(error.starts_with("t:2:"), "{error}");
+        assert!(error.contains("duplicate key \"A allay\""), "{error}");
+        assert!(error.contains(HASH), "{error}");
+    }
+}
