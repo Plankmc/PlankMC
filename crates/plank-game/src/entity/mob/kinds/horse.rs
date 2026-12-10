@@ -146,11 +146,16 @@ impl super::d1::Hooks for Hooks {
         tick_ridden(cx, rider, input);
     }
 
-    fn ridden_input(&self, mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        _game_time: i64,
+    ) -> Vec3 {
         ridden_input(mob, input)
     }
 
-    fn ridden_speed(&self, mob: &Mob) -> f32 {
+    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
         ridden_speed(mob)
     }
 
