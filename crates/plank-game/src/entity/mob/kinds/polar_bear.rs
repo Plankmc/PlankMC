@@ -1,11 +1,11 @@
 //! `minecraft:polar_bear` (M11d SK-M seam, tranche D): the species data and its hook
-//! table. DM implements the kind here (standing, anger) and flips
+//! table. GT implements the kind here (standing, anger) and flips
 //! `Species::has_runtime_codec` when it is done.
 use plank_nbt::Compound;
 
 use crate::entity::data::SynchedData;
 
-/// `PolarBear`'s fields. DM adds the standing flag and the persistent anger data.
+/// `PolarBear`'s fields. GT adds the standing flag and the persistent anger data.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PolarBearData {}
 

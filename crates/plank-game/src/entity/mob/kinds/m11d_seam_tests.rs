@@ -344,6 +344,8 @@ fn m11d_seam_mob_existing_species_are_untouched() {
         Species::for_type(type_of("zombie_nautilus")),
         Species::ZombieNautilus(_)
     ));
+    // E2: the existing C1 zombie nautilus is a neutral stub, not an implemented nautilus.
+    assert!(!Species::for_type(type_of("zombie_nautilus")).has_runtime_codec());
 }
 
 /// The hook names dispatched through `marker` (`c1!` or `d1!`) in the `kinds` module.

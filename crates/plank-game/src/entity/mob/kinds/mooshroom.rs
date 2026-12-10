@@ -2,7 +2,8 @@
 //! DM implements the kind here (variant, stew effects, shearing) and flips
 //! `Species::has_runtime_codec` when it is done.
 //!
-//! The mushroom cow shares the cow base; the existing cow species and codec are untouched.
+//! The mushroom cow will share the cow base; the existing cow species and codec are
+//! untouched.
 use plank_nbt::Compound;
 
 use crate::entity::data::SynchedData;
