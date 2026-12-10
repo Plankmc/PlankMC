@@ -153,7 +153,9 @@ pub fn check_mob_rule(
         | Species::ZombifiedPiglin(_)
         | Species::Vindicator(_)
         | Species::Ravager(_)
-        | Species::Blaze(_) => {
+        | Species::Blaze(_)
+        // M11c2 WS: the wither is a Monster too (`Monster.getWalkTargetValue`).
+        | Species::Wither(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
         Species::Giant(_) => {

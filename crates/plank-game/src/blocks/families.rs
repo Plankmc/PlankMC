@@ -1307,6 +1307,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
             Reactor::Jukebox => jukebox::set_placed_by(world, state, pos),
             _ if tripwire::is_hook(state) => tripwire::hook_set_placed_by(world, state, pos),
+            _ if family(state) == Family::StandingSkull => {
+                crate::blocks::wither_build::check_spawn(world, state, pos);
+            }
             _ if is_growth_plant(family(state)) => {
                 growth_plants::set_placed_by(world, state, pos);
             }

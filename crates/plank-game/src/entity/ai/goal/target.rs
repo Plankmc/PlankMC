@@ -137,6 +137,9 @@ pub enum TargetSelector {
     Attackable,
     /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
     WithinHeight4,
+    /// WS: `WitherBoss.LIVING_ENTITY_SELECTOR`: not in `#wither_friends` and attackable (not
+    /// an armor stand).
+    NotWitherFriends,
 }
 
 impl TargetSelector {
@@ -148,6 +151,13 @@ impl TargetSelector {
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
             }),
+            Self::NotWitherFriends => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
+                    && !crate::entity::mob::tick::type_tagged(
+                        facts.type_id,
+                        "minecraft:wither_friends",
+                    )
+            }),
         }
     }
 
@@ -158,7 +168,11 @@ impl TargetSelector {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
             Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
-            Self::None | Self::TurtleBabyOnLand | Self::NotBaby | Self::Attackable => true,
+            Self::None
+            | Self::TurtleBabyOnLand
+            | Self::NotBaby
+            | Self::Attackable
+            | Self::NotWitherFriends => true,
         }
     }
 }

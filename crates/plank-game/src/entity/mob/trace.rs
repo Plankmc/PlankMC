@@ -206,6 +206,10 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     world.context().environment.sky_darken = 11;
     let (x, y, z) = fixture::ints(&case[3]);
     let mob = place(&mut world, &case[2], (x, y, z), yaw, &options);
+    // M11c2 WS: `invul` calls the wither's `makeInvulnerable` before the first tick.
+    if options.contains_key("invul") {
+        crate::entity::mob::kinds::wither::make_invulnerable(&mut world, mob.id);
+    }
     oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
     // M11c1 (`sseed=S`): the oracle redraws the brain's sensor delays from a random seeded
     // with S and reseeds every shuffling list's random with S (Plank's one `G`).

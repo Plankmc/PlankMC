@@ -138,6 +138,8 @@ pub enum Species {
     Illusioner(IllusionerData),
     /// `minecraft:phantom` (M11c1).
     Phantom(PhantomData),
+    /// `minecraft:wither` (M11c2 WS).
+    Wither(WitherData),
 }
 
 impl Species {
@@ -205,6 +207,7 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
+            Some("minecraft:wither") => Self::Wither(WitherData::default()),
             _ => Self::Generic,
         }
     }
@@ -275,6 +278,8 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11c2 WS.
+                | Self::Wither(_)
         )
     }
 
@@ -357,6 +362,8 @@ impl Species {
                 | Self::Evoker(_)
                 | Self::Vex(_)
                 | Self::Illusioner(_)
+                // M11c2 WS.
+                | Self::Wither(_)
         )
     }
 
@@ -405,6 +412,8 @@ impl Species {
                 | Self::Vex(_)
                 | Self::Illusioner(_)
                 | Self::Phantom(_)
+                // M11c2 WS.
+                | Self::Wither(_)
         )
     }
 
@@ -596,6 +605,7 @@ impl Species {
             Self::Vex(data) => data.load(nbt),
             Self::Illusioner(data) => data.load(nbt),
             Self::Phantom(data) => data.load(nbt),
+            Self::Wither(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -726,6 +736,7 @@ impl Species {
             Self::Vex(data) => data.save(out),
             Self::Illusioner(data) => data.save(out),
             Self::Phantom(data) => data.save(out),
+            Self::Wither(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -866,6 +877,7 @@ pub use super::kinds::strider::StriderData;
 pub use super::kinds::sulfur_cube::SulfurCubeData;
 pub use super::kinds::vex::VexData;
 pub use super::kinds::vindicator::VindicatorData;
+pub use super::kinds::wither::WitherData;
 pub use super::kinds::wither_skeleton::WitherSkeletonData;
 pub use super::kinds::zoglin::ZoglinData;
 pub use super::kinds::zombie_nautilus::ZombieNautilusData;

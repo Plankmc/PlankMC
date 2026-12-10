@@ -94,6 +94,7 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
                 ProjectileKind::SmallFireball(fireball)
                 | ProjectileKind::LargeFireball(fireball) => Some(fireball.acceleration_power),
                 ProjectileKind::WindCharge(hurting) => Some(hurting.acceleration_power),
+                ProjectileKind::WitherSkull(skull) => Some(skull.acceleration_power),
                 _ => None,
             };
         }
@@ -162,7 +163,9 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball) => {
                 vec![(super::item::stack_value(&fireball.stack), false)]
             }
-            ProjectileKind::WindCharge(_) | ProjectileKind::ShulkerBullet(_) => Vec::new(),
+            ProjectileKind::WindCharge(_)
+            | ProjectileKind::ShulkerBullet(_)
+            | ProjectileKind::WitherSkull(_) => Vec::new(),
             ProjectileKind::FireworkRocket(firework) => {
                 let attached = firework.attached_to.and_then(|id| u32::try_from(id).ok());
                 vec![

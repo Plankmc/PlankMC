@@ -64,6 +64,7 @@ pub mod strider;
 pub mod sulfur_cube;
 pub mod vex;
 pub mod vindicator;
+pub mod wither;
 pub mod wither_skeleton;
 pub mod zoglin;
 pub mod zombie_nautilus;
@@ -160,6 +161,8 @@ enum C1 {
     Vex,
     Illusioner,
     Phantom,
+    /// M11c2 WS: the wither.
+    Wither,
 }
 
 /// Calls `<kind file>::$hook(args)` for an M11c1 kind.
@@ -197,6 +200,7 @@ macro_rules! c1 {
             C1::Vex => vex::$hook($($arg),*),
             C1::Illusioner => illusioner::$hook($($arg),*),
             C1::Phantom => phantom::$hook($($arg),*),
+            C1::Wither => wither::$hook($($arg),*),
         }
     };
 }
@@ -257,6 +261,7 @@ impl Which {
             Species::Vex(_) => Self::C1(C1::Vex),
             Species::Illusioner(_) => Self::C1(C1::Illusioner),
             Species::Phantom(_) => Self::C1(C1::Phantom),
+            Species::Wither(_) => Self::C1(C1::Wither),
         }
     }
 
@@ -860,6 +865,7 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Vex(inner) => vex::sync_data(type_id, inner, data),
         Species::Illusioner(inner) => illusioner::sync_data(type_id, inner, data),
         Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
+        Species::Wither(inner) => wither::sync_data(type_id, inner, data),
         _ => {}
     }
 }
@@ -900,6 +906,7 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             C1::Vex => vex::KEYS,
             C1::Illusioner => illusioner::KEYS,
             C1::Phantom => phantom::KEYS,
+            C1::Wither => wither::KEYS,
         },
         _ => &[],
     }

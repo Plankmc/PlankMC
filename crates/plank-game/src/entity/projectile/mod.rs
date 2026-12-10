@@ -41,6 +41,7 @@ pub mod shulker_bullet;
 pub mod throwable;
 pub mod trident;
 pub mod wind_charge;
+pub mod wither_skull;
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -268,6 +269,8 @@ pub enum ProjectileKind {
     FireworkRocket(FireworkState),
     /// `minecraft:shulker_bullet` (M11c1 SK seam; GS simulates it).
     ShulkerBullet(shulker_bullet::ShulkerBulletState),
+    /// `minecraft:wither_skull` (M11c2 WS).
+    WitherSkull(wither_skull::WitherSkullState),
 }
 
 /// The `minecraft:entity_type` keys of the 13 projectile kinds, in [`ProjectileKind`] order.
@@ -339,6 +342,9 @@ impl ProjectileKind {
             }),
             "minecraft:shulker_bullet" => {
                 Self::ShulkerBullet(shulker_bullet::ShulkerBulletState::default())
+            }
+            "minecraft:wither_skull" => {
+                Self::WitherSkull(wither_skull::WitherSkullState::default())
             }
             _ => return None,
         })
@@ -683,6 +689,7 @@ enum Family {
     WindCharge,
     Firework,
     ShulkerBullet,
+    WitherSkull,
 }
 
 /// One projectile's tick in the entity phase (B8): dispatches on the kind to
@@ -705,6 +712,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::WindCharge(_) => Family::WindCharge,
             ProjectileKind::FireworkRocket(_) => Family::Firework,
             ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
+            ProjectileKind::WitherSkull(_) => Family::WitherSkull,
         },
         _ => return,
     };
@@ -718,6 +726,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::WindCharge => wind_charge::tick(world, players, id),
         Family::Firework => firework::tick(world, players, id),
         Family::ShulkerBullet => shulker_bullet::tick(world, players, id),
+        Family::WitherSkull => wither_skull::tick(world, players, id),
     }
 }
 
