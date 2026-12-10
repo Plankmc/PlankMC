@@ -1,5 +1,6 @@
 //! The M11d oracle digests (`testdata/mobdata_d.digest`, `spawn_d.digest`, `trace_d.digest`,
-//! `breed.digest`, `minecart.digest`) and their format smoke check.
+//! `breed.digest`, `minecart.digest`, `boat.digest`, `rootvehicle.digest`) and their format
+//! smoke check.
 //!
 //! Each digest line is `<key> <hash>`: the key names one oracle line (see each file's header),
 //! the hash is the first eight bytes of the SHA-256 of that line, in hex. Lines whose first
@@ -20,6 +21,10 @@ const TRACE: &str = include_str!("testdata/trace_d.digest");
 const BREED: &str = include_str!("testdata/breed.digest");
 /// The M11d minecart digest: `<fixture>:<label>` keys.
 const MINECART: &str = include_str!("testdata/minecart.digest");
+/// The M11d boat digest: `<fixture>:<label>` keys (BT).
+const BOAT: &str = include_str!("testdata/boat.digest");
+/// The M11d `RootVehicle` digest: `<fixture>:<label>` keys, the boat case included (BT).
+const ROOTVEHICLE: &str = include_str!("testdata/rootvehicle.digest");
 
 /// A committed digest and the shape it must keep.
 struct Fixture {
@@ -33,8 +38,8 @@ struct Fixture {
     entries: usize,
 }
 
-/// The five M11d digests with their documented key kinds and exact committed counts.
-const FIXTURES: [Fixture; 5] = [
+/// The seven M11d digests with their documented key kinds and exact committed counts.
+const FIXTURES: [Fixture; 7] = [
     Fixture {
         name: "mobdata_d",
         text: MOBDATA,
@@ -64,6 +69,18 @@ const FIXTURES: [Fixture; 5] = [
         text: MINECART,
         prefixes: &["dm_track:"],
         entries: 8,
+    },
+    Fixture {
+        name: "boat",
+        text: BOAT,
+        prefixes: &["dm_boat:"],
+        entries: 13,
+    },
+    Fixture {
+        name: "rootvehicle",
+        text: ROOTVEHICLE,
+        prefixes: &["dm_rootveh:"],
+        entries: 3,
     },
 ];
 

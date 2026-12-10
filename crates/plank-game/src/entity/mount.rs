@@ -67,7 +67,7 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         }
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(ridden) {
+    if !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -145,7 +145,7 @@ pub fn mount_player(
             .get(id)
             .and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(ridden) {
+    if !can_add_passenger(world.as_dyn(), ridden) {
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
@@ -634,6 +634,7 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     let game_time = world.game_time();
     let point =
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, animal, game_time)
+            .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, animal))
             .unwrap_or_else(|| passenger_attachment(ridden, index));
     let attach = rotate_y(point, ridden.base.yaw);
     let offset = vehicle_attachment(rider);
@@ -679,6 +680,7 @@ fn position_player_rider(
     let game_time = world.game_time();
     let point =
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, false, game_time)
+            .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, false))
             .unwrap_or_else(|| passenger_attachment(ridden, index));
     let attach = rotate_y(point, ridden.base.yaw);
     let pos = Vec3::new(
@@ -707,11 +709,15 @@ fn is_baby(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Mob(mob) if mob.is_baby())
 }
 
-/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR). `couldAcceptPassenger`
+/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR), a boat two (a chest
+/// boat one) while its eye is not in water (M11d BT). `couldAcceptPassenger`
 /// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
 /// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
 /// that becomes one needs that check here.
-fn can_add_passenger(vehicle: &Entity) -> bool {
+fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
+    if let Some(answer) = super::vehicle::boat::can_add_passenger(world, vehicle) {
+        return answer;
+    }
     let camel = matches!(&vehicle.kind, EntityKind::Mob(mob)
         if super::mob::kinds::camel::state(mob).is_some());
     if camel {

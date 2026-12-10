@@ -239,7 +239,29 @@ pub struct ContainerData {
     pub items: Option<Tag>,
 }
 
-/// A boat's own state.
+/// `AbstractBoat.Status`: the boat's medium this tick, from the water levels
+/// sampled across its box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BoatStatus {
+    /// Floating on water.
+    InWater,
+    /// The box top is under a water source.
+    UnderWater,
+    /// The box top is under flowing water.
+    UnderFlowingWater,
+    /// Resting on a block (its friction is above zero).
+    OnLand,
+    /// In the air.
+    #[default]
+    InAir,
+}
+
+/// A boat's own state: the synched values and the per-tick motion memory
+/// (`AbstractBoat`'s fields, none of them saved).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent input and column flags"
+)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoatData {
     /// `DATA_ID_BUBBLE_TIME`, synched and not saved.
@@ -250,6 +272,32 @@ pub struct BoatData {
     pub paddle_right: bool,
     /// A chest boat's container keys.
     pub container: Option<ContainerData>,
+    /// `status`: the medium, computed at the top of the tick.
+    pub status: BoatStatus,
+    /// `oldStatus`: the status at the previous tick.
+    pub old_status: BoatStatus,
+    /// `waterLevel`: the highest water top found by the last status scan.
+    pub water_level: f64,
+    /// `landFriction`: the ground friction of the last `ON_LAND` scan.
+    pub land_friction: f32,
+    /// `lastYd`: the motion's y before the last move (the water-level scan range).
+    pub last_yd: f64,
+    /// `deltaRotation`: the turn applied this tick, decayed by the friction.
+    pub delta_rotation: f32,
+    /// `outOfControlTicks`: ticks spent under water (eject at 60).
+    pub out_of_control_ticks: f32,
+    /// `inputLeft`.
+    pub input_left: bool,
+    /// `inputRight`.
+    pub input_right: bool,
+    /// `inputUp`.
+    pub input_up: bool,
+    /// `inputDown`.
+    pub input_down: bool,
+    /// `isAboveBubbleColumn`.
+    pub is_above_bubble_column: bool,
+    /// `bubbleColumnDirectionIsDown`.
+    pub bubble_column_direction_is_down: bool,
 }
 
 /// A minecart's own state.
