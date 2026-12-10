@@ -148,6 +148,13 @@ impl EntityClass {
     }
 }
 
+/// `target instanceof Enemy`: a living of the Monster class, read from its type's
+/// `Monster` category (the monsters, the hoglin, the slime).
+pub(crate) fn is_enemy(type_id: i32) -> bool {
+    crate::entity::types::info(type_id)
+        .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster)
+}
+
 /// A target selector of a `NearestAttackableTargetGoal`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TargetSelector {
@@ -176,6 +183,9 @@ pub enum TargetSelector {
     /// M11d LL: `LlamaAttackWolfGoal`'s untamed wolf (the tame test needs the wolf's data and
     /// is a documented difference; every wolf is a candidate here).
     WolfNotTame,
+    /// M11d IG: `target instanceof Enemy`, a monster (the snow golem's target; the iron
+    /// golem's creeper exclusion is its `canAttack`).
+    Enemy,
 }
 
 impl TargetSelector {
@@ -211,6 +221,7 @@ impl TargetSelector {
                     Some("minecraft:wolf")
                 )
             }),
+            Self::Enemy => Some(|facts: &LivingFacts| is_enemy(facts.type_id)),
         }
     }
 
@@ -228,7 +239,8 @@ impl TargetSelector {
             | Self::WolfPrey
             | Self::FoxLandPrey
             | Self::FoxFish
-            | Self::WolfNotTame => true,
+            | Self::WolfNotTame
+            | Self::Enemy => true,
         }
     }
 }

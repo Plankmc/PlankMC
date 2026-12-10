@@ -320,8 +320,8 @@ impl PounceGoal {
             if len > 1.0e-5 {
                 let acos = (direction / len).clamp(-1.0, 1.0).acos();
                 #[allow(clippy::cast_possible_truncation, reason = "an angle in degrees")]
-                let rotation = ((-biased_y).signum() * acos * 180.0
-                    / f64::from(std::f32::consts::PI)) as f32;
+                let rotation =
+                    ((-biased_y).signum() * acos * 180.0 / f64::from(std::f32::consts::PI)) as f32;
                 pitch = rotation;
             }
         }

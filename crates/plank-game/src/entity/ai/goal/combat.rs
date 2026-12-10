@@ -44,10 +44,9 @@ pub(crate) fn mob_look_at(mob: &mut MobCtx<'_>, target: EntityRef, y_max: f32, x
     let horizontal = (dx * dx + dz * dz).sqrt();
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
     let (yaw, pitch) = (
-        (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(std::f32::consts::PI)) as f32
-            - 90.0,
-        (-(crate::util::mth::atan2(dy, horizontal) * 180.0
-            / f64::from(std::f32::consts::PI))) as f32,
+        (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0,
+        (-(crate::util::mth::atan2(dy, horizontal) * 180.0 / f64::from(std::f32::consts::PI)))
+            as f32,
     );
     let base = mob.base_mut();
     base.pitch = rotate_towards(base.pitch, pitch, x_max);

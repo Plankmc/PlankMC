@@ -1020,6 +1020,10 @@ impl BlockBehaviour for FamiliesBehaviour {
         moved_by_piston: bool,
     ) {
         use Reactor as R;
+        // `CarvedPumpkinBlock.onPlace`: a placed pumpkin head tries the golem patterns.
+        if super::golem_pattern::is_pumpkin_head(state) {
+            super::golem_pattern::on_placed(world, state, pos, old_state);
+        }
         on_place(world, state, pos);
         let (old, moved) = (old_state, moved_by_piston);
         match reactor(state) {

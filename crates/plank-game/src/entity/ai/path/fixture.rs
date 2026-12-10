@@ -164,6 +164,9 @@ pub(crate) struct Bench {
     pub world: MemoryWorld,
     /// Every position written so far.
     written: HashSet<BlockPos>,
+    /// A previous fixture filled the biome: a fixture without one gets plains back (the
+    /// oracle's `MobSupport.biomeDirty`).
+    biome_dirty: bool,
 }
 
 impl Bench {
@@ -172,6 +175,7 @@ impl Bench {
         Self {
             world: MemoryWorld::new(),
             written: HashSet::new(),
+            biome_dirty: false,
         }
     }
 
@@ -227,6 +231,21 @@ impl Bench {
                     }
                 }
             }
+        }
+        // `MobSupport.buildBlocks`: the fixture's biome (or plains back after one that set it).
+        let biome = if let Some(name) = &fixture.biome {
+            self.biome_dirty = true;
+            Some(name.clone())
+        } else if self.biome_dirty {
+            self.biome_dirty = false;
+            Some("plains".to_owned())
+        } else {
+            None
+        };
+        if let Some(name) = biome
+            && let Some(id) = crate::environment::climate::biome_id(&format!("minecraft:{name}"))
+        {
+            self.world.fill_biome(id);
         }
     }
 }

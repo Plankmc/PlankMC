@@ -389,6 +389,9 @@ impl Species {
                 // M11d LL.
                 | Self::Llama(_)
                 | Self::TraderLlama(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
         )
     }
 
