@@ -211,7 +211,9 @@ pub fn is_facing_front(state: u16, pos: BlockPos, player: Vec3) -> bool {
     let dz = player.z - (f64::from(pos.z) + offset[2]);
     let sign_angle = sign_y_rotation(state);
     #[allow(clippy::cast_possible_truncation)]
-    let player_angle = (dz.atan2(dx) * 180.0 / std::f64::consts::PI) as f32 - 90.0;
+    let player_angle = (crate::util::mth::atan2(dz, dx) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32
+        - 90.0;
     wrap_degrees(player_angle - sign_angle).abs() <= 90.0
 }
 
