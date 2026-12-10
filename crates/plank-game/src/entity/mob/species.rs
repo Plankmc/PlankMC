@@ -172,6 +172,20 @@ pub enum Species {
     Tadpole(TadpoleData),
     /// `minecraft:parrot` (M11d SK-M tranche C).
     Parrot(ParrotData),
+    /// `minecraft:axolotl` (M11d SK-M tranche D).
+    Axolotl(AxolotlData),
+    /// `minecraft:goat` (M11d SK-M tranche D).
+    Goat(GoatData),
+    /// `minecraft:polar_bear` (M11d SK-M tranche D).
+    PolarBear(PolarBearData),
+    /// `minecraft:bee` (M11d SK-M tranche D).
+    Bee(BeeData),
+    /// `minecraft:panda` (M11d SK-M tranche D).
+    Panda(PandaData),
+    /// `minecraft:iron_golem` (M11d SK-M tranche D).
+    IronGolem(IronGolemData),
+    /// `minecraft:snow_golem` (M11d SK-M tranche D).
+    SnowGolem(SnowGolemData),
 }
 
 impl Species {
@@ -256,6 +270,13 @@ impl Species {
             Some("minecraft:frog") => Self::Frog(FrogData::default()),
             Some("minecraft:tadpole") => Self::Tadpole(TadpoleData::default()),
             Some("minecraft:parrot") => Self::Parrot(ParrotData::default()),
+            Some("minecraft:axolotl") => Self::Axolotl(AxolotlData::default()),
+            Some("minecraft:goat") => Self::Goat(GoatData::default()),
+            Some("minecraft:polar_bear") => Self::PolarBear(PolarBearData::default()),
+            Some("minecraft:bee") => Self::Bee(BeeData::default()),
+            Some("minecraft:panda") => Self::Panda(PandaData::default()),
+            Some("minecraft:iron_golem") => Self::IronGolem(IronGolemData::default()),
+            Some("minecraft:snow_golem") => Self::SnowGolem(SnowGolemData::default()),
             _ => Self::Generic,
         }
     }
@@ -751,6 +772,13 @@ impl Species {
             Self::Frog(data) => data.load(nbt),
             Self::Tadpole(data) => data.load(nbt),
             Self::Parrot(data) => data.load(nbt),
+            Self::Axolotl(data) => data.load(nbt),
+            Self::Goat(data) => data.load(nbt),
+            Self::PolarBear(data) => data.load(nbt),
+            Self::Bee(data) => data.load(nbt),
+            Self::Panda(data) => data.load(nbt),
+            Self::IronGolem(data) => data.load(nbt),
+            Self::SnowGolem(data) => data.load(nbt),
         }
     }
 
@@ -872,6 +900,13 @@ impl Species {
             Self::Frog(data) => data.save(out),
             Self::Tadpole(data) => data.save(out),
             Self::Parrot(data) => data.save(out),
+            Self::Axolotl(data) => data.save(out),
+            Self::Goat(data) => data.save(out),
+            Self::PolarBear(data) => data.save(out),
+            Self::Bee(data) => data.save(out),
+            Self::Panda(data) => data.save(out),
+            Self::IronGolem(data) => data.save(out),
+            Self::SnowGolem(data) => data.save(out),
         }
     }
 }
@@ -978,6 +1013,14 @@ pub use super::kinds::parrot::ParrotData;
 pub use super::kinds::rabbit::RabbitData;
 pub use super::kinds::tadpole::TadpoleData;
 pub use super::kinds::turtle::TurtleData;
+// M11d SK-M tranche D: the axolotl, goat, polar bear, bee, panda and the two golems.
+pub use super::kinds::axolotl::AxolotlData;
+pub use super::kinds::bee::BeeData;
+pub use super::kinds::goat::GoatData;
+pub use super::kinds::iron_golem::IronGolemData;
+pub use super::kinds::panda::PandaData;
+pub use super::kinds::polar_bear::PolarBearData;
+pub use super::kinds::snow_golem::SnowGolemData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;
