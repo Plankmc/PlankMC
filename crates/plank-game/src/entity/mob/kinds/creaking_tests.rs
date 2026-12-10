@@ -102,6 +102,41 @@ fn m11c2_ck_synched_data_keeps_the_defaults_clean() {
 }
 
 #[test]
+fn m11c2_ck_changes_are_synched_to_the_client() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:creaking", Vec3::new(0.5, 64.0, 0.5));
+    let type_id = type_of("creaking");
+    let slot = |name| crate::entity::data::index(type_id, name).unwrap();
+    // The teardown flag reaches the synched data.
+    set_tearing_down(&mut world, id);
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|e| e.base.data.get(slot("IS_TEARING_DOWN"))),
+        Some(&DataValue::Boolean(true))
+    );
+    // So does the home position the heart sets after the spawn.
+    if let Some(data) = mob_mut(&mut world, id).species.creaking_mut() {
+        data.home_pos = Some(BlockPos::new(1, 2, 3));
+    }
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = crate::entity::mob::MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    sync_cx(&mut cx);
+    assert_eq!(
+        cx.base().data.get(slot("HOME_POS")),
+        Some(&DataValue::Encoded(optional_block_pos(Some(
+            BlockPos::new(1, 2, 3)
+        ))))
+    );
+}
+
+#[test]
 fn m11c2_ck_optional_block_pos_is_the_packed_long() {
     // BlockPos.asLong: x << 38 | z << 12 | y.
     assert_eq!(optional_block_pos(None), vec![0]);

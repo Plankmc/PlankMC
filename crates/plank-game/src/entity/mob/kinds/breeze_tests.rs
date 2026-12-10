@@ -182,6 +182,40 @@ fn m11c2_br_can_attack_only_players_and_golems() {
     });
 }
 
+#[test]
+fn m11c2_br_pose_is_synched_to_the_client() {
+    use crate::entity::data::{DataValue, SynchedData, index};
+
+    let type_id = breeze_type();
+    let slot = index(type_id, "DATA_POSE").unwrap();
+    let mut synched = SynchedData::default();
+    // Standing is the definition's default: nothing is sent.
+    super::sync_data(type_id, &super::BreezeData::default(), &mut synched);
+    assert!(synched.values().is_empty());
+    // A pose is the Pose id as a VarInt.
+    super::sync_data(
+        type_id,
+        &super::BreezeData {
+            pose: BreezePose::Inhaling,
+            ..Default::default()
+        },
+        &mut synched,
+    );
+    assert_eq!(synched.get(slot), Some(&DataValue::Encoded(vec![17])));
+    assert!(synched.is_dirty_at(slot));
+    // `set_pose` writes it at once.
+    let mut h = Harness::new("minecraft:breeze", Vec3::new(0.5, 64.0, 0.5));
+    h.mob(|cx| super::set_pose(cx, BreezePose::Shooting));
+    assert_eq!(
+        h.world
+            .context_ref()
+            .entities
+            .get(h.id)
+            .and_then(|e| e.base.data.get(slot)),
+        Some(&DataValue::Encoded(vec![16]))
+    );
+}
+
 // =============================================================================================
 // Shoot
 // =============================================================================================
