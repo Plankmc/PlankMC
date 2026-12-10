@@ -49,6 +49,16 @@ pub enum SensorKind {
     FrogTemptations,
     /// `IsInWaterSensor` (M11d FR).
     IsInWater,
+    /// Village bed search (M11e seam).
+    NearestBed,
+    /// Village hostile detection (M11e seam).
+    VillagerHostiles,
+    /// Village baby detection (M11e seam).
+    VillagerBabies,
+    /// Village secondary job-site detection (M11e seam).
+    SecondaryPois,
+    /// Village golem detection (M11e seam).
+    GolemDetected,
 }
 
 impl SensorKind {
@@ -68,6 +78,11 @@ impl SensorKind {
             Self::FrogAttackables => "frog_attackables",
             Self::FrogTemptations => "frog_temptations",
             Self::IsInWater => "is_in_water",
+            Self::NearestBed => "nearest_bed",
+            Self::VillagerHostiles => "villager_hostiles",
+            Self::VillagerBabies => "villager_babies",
+            Self::SecondaryPois => "secondary_pois",
+            Self::GolemDetected => "golem_detected",
         }
     }
 
@@ -76,6 +91,8 @@ impl SensorKind {
     pub const fn scan_rate(self) -> i32 {
         match self {
             Self::Mob(kind) => kind.scan_rate(),
+            Self::SecondaryPois => 40,
+            Self::GolemDetected => 200,
             _ => 20,
         }
     }
@@ -101,6 +118,17 @@ impl SensorKind {
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
             Self::FrogAttackables => super::sensors::frog::ATTACKABLES_REQUIRES,
             Self::IsInWater => &[MemoryId::IsInWater],
+            Self::NearestBed => &[MemoryId::NearestBed],
+            Self::VillagerHostiles => &[
+                MemoryId::NearestHostile,
+                MemoryId::NearestVisibleLivingEntities,
+            ],
+            Self::VillagerBabies => &[MemoryId::VisibleVillagerBabies],
+            Self::SecondaryPois => &[MemoryId::SecondaryJobSite],
+            Self::GolemDetected => &[
+                MemoryId::NearestLivingEntities,
+                MemoryId::GolemDetectedRecently,
+            ],
         }
     }
 }
@@ -203,6 +231,13 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
         SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
         SensorKind::FrogAttackables => super::sensors::frog::scan_attackables(cx, memories),
+        SensorKind::NearestBed
+        | SensorKind::VillagerHostiles
+        | SensorKind::VillagerBabies
+        | SensorKind::SecondaryPois
+        | SensorKind::GolemDetected => {
+            super::sensors::villager::scan(kind, cx, memories);
+        }
         // `TemptingSensor(FrogAi.getTemptations())`: the `#minecraft:frog_food` item tag (the
         // frog's and the tadpole's temptation).
         SensorKind::FrogTemptations => temptations(cx, memories, TemptationKind::Frog),

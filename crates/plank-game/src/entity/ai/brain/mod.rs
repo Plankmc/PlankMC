@@ -261,4 +261,6 @@ impl Brain {
 }
 
 #[cfg(test)]
+mod m11e_seam_tests;
+#[cfg(test)]
 mod tests;

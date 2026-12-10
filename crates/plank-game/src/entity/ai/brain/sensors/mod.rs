@@ -6,3 +6,4 @@ pub mod hoglin;
 pub mod items;
 pub mod piglin;
 pub mod players;
+pub mod villager;
