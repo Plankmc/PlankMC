@@ -193,9 +193,9 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let goals = &mut ai.goals;
     goals.add(
         1,
-        GoalKind::Horse(HorseGoal::RunAroundLikeCrazy(
-            RunAroundLikeCrazyGoal::new(1.2),
-        )),
+        GoalKind::Horse(HorseGoal::RunAroundLikeCrazy(RunAroundLikeCrazyGoal::new(
+            1.2,
+        ))),
     );
     goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(4, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
@@ -938,9 +938,8 @@ fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttribute
     for (slot, (name, min, max)) in out.iter_mut().zip(ranges) {
         let a = own.base(name);
         let b = theirs.base(name);
-        let value = abstract_horse::create_offspring_attribute(a, b, min, max, || {
-            cx.e().next_double()
-        });
+        let value =
+            abstract_horse::create_offspring_attribute(a, b, min, max, || cx.e().next_double());
         *slot = (name, value);
     }
     out
@@ -993,11 +992,7 @@ fn eat_sound(mob: &Mob) -> &'static str {
 
 /// The mount screen's menu for any mount: the saddle and body armour slots over `columns`
 /// chest columns (the caller lends the mount's inventory for those).
-pub fn mount_menu(
-    mob: &Mob,
-    container_id: i32,
-    inventory_columns: usize,
-) -> crate::menu::Menu {
+pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> crate::menu::Menu {
     let mut menu = crate::menu::horse::new_menu(container_id, inventory_columns);
     let equipment = &mob.mob.equipment;
     menu.local[crate::menu::horse::SLOT_SADDLE] =

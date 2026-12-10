@@ -312,9 +312,7 @@ fn is_immobile(cx: &AiCx<'_, '_>) -> bool {
     let vehicle = !cx.mob.base().passenger_ids.is_empty();
     let saddled = crate::entity::mob::saddle::is_saddled(mob);
     let horse = super::horse_of(mob);
-    dead
-        || (vehicle && saddled)
-        || horse.is_some_and(|horse| horse.eating || horse.is_standing())
+    dead || (vehicle && saddled) || horse.is_some_and(|horse| horse.eating || horse.is_standing())
 }
 
 /// `AbstractHorse.MountPanicGoal`: `PanicGoal` unless a mob controls the mount.
