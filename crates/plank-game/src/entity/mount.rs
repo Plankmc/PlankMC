@@ -1,14 +1,22 @@
-//! Narrow mob-on-mob mount seam for M11b jockeys (design D11).
+//! Mount seam: stored mob/vehicle links (M11b jockeys, design D11) and the player rider
+//! link (M11d SK-R).
 //!
 //! A record's vehicle and passengers live in [`super::EntityBase::vehicle`] and
 //! [`super::EntityBase::passenger_ids`] (entity ids, both sides kept in step). Only stored
-//! records link; a player never rides here, and there is no rider control, saddle, vehicle
-//! physics or leash (M11d).
+//! records link through [`mount`]. A player is not in the entity store: its side of the
+//! link lives in the [`PlayerPort`] (`vehicle`) and is linked by [`mount_player`] and
+//! cleared by [`dismount_player`]. Rider control, saddle, vehicle physics and leash are
+//! later M11d slices.
 //!
 //! * [`mount`] is `startRiding(vehicle, force = false, events = false)`: not the same vehicle
 //!   again, no loop, the vehicle takes one passenger (`canAddPassenger`: none yet); a rider
 //!   leaves its old vehicle first. [`link`] joins two records before they are added (a jockey
 //!   from `finalizeSpawn`, a loaded vehicle's `Passengers`).
+//! * [`mount_player`] is the same rule for a player rider: the player's link in the port and
+//!   the vehicle's passenger list both change, with the vehicle's capacity and vanilla's
+//!   `addPassenger` order (a player goes first unless the first passenger is one). The
+//!   `canRide` gate, events and packets are later slices. [`dismount_player`] clears both
+//!   sides and never moves the player (the safe-position search is later).
 //! * [`dismount`] is `stopRiding` of a living passenger (`LivingEntity.dismountVehicle`): a
 //!   removed passenger stays put; next to a vehicle still in the level it moves to the
 //!   vehicle's position at the top of its box; otherwise (the vehicle was removed) it stays at
@@ -82,9 +90,139 @@ pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
     }
 }
 
+/// Mounts the player `player` on the stored `vehicle` (M11d SK-R). Whether it now rides.
+///
+/// The player is not in the entity store, so its side of the link lives in the
+/// [`PlayerPort`] ([`PlayerPort::vehicle`]): both sides are set together. The kept vanilla
+/// rules are: not the same id, a living stored vehicle and player, no loop through the
+/// vehicle's own vehicle chain, the vehicle's capacity ([`can_add_passenger`]), and the
+/// player leaving its old vehicle first (the old vehicle-side entry is dropped only after
+/// the new link is written). Vanilla's `addPassenger` order is kept too: a player goes
+/// first unless the first passenger is already a player. The `canRide` gate (sneaking,
+/// boarding cooldown), the mount events and every packet are later slices.
+///
+/// A port that cannot persist the player side (the default no-op, or a failed write) makes
+/// this return `false`: the new vehicle-side entry is rolled back and the previous link is
+/// restored when the write dropped it, so nothing is lost.
+pub fn mount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) -> bool {
+    if player == vehicle {
+        return false;
+    }
+    let Some(living) = players.living(player) else {
+        return false;
+    };
+    if !living.alive {
+        return false;
+    }
+    let Some(ridden) = world.context_ref().entities.get(vehicle) else {
+        return false;
+    };
+    if !ridden.base.is_alive()
+        || players.vehicle(player) == Some(vehicle)
+        || ridden.base.passenger_ids.contains(&player)
+    {
+        return false;
+    }
+    // No loop: the vehicle may not carry the player, directly or not.
+    let mut up = ridden.base.vehicle;
+    while let Some(id) = up {
+        if id == player {
+            return false;
+        }
+        up = world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|e| e.base.vehicle);
+    }
+    if !can_add_passenger(ridden) {
+        return false;
+    }
+    let first_is_player = ridden
+        .base
+        .passenger_ids
+        .first()
+        .is_some_and(|id| players.living(*id).is_some());
+    let previous = players.vehicle(player);
+    let Some(ridden) = world.context().entities.get_mut(vehicle) else {
+        return false;
+    };
+    if ridden.base.passenger_ids.is_empty() || first_is_player {
+        ridden.base.passenger_ids.push(player);
+    } else {
+        ridden.base.passenger_ids.insert(0, player);
+    }
+    players.set_vehicle(player, Some(vehicle));
+    if players.vehicle(player) != Some(vehicle) {
+        // The port did not keep the link (an unwired default or a failed write): undo the
+        // vehicle side and restore the previous link if the write dropped it.
+        drop_passenger(world, vehicle, player);
+        if previous.is_some() && players.vehicle(player) != previous {
+            players.set_vehicle(player, previous);
+        }
+        return false;
+    }
+    if let Some(previous) = previous
+        && previous != vehicle
+    {
+        drop_passenger(world, previous, player);
+    }
+    true
+}
+
 /// `stopRiding` of the stored `passenger` (see the module documentation). Whether it rode.
 pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
     dismount_with(world, passenger, false)
+}
+
+/// Stops the player `player` riding (M11d SK-R): clears both sides, the vehicle's passenger
+/// list (when the vehicle is still in the level) and the player's [`PlayerPort`] link. The
+/// player is not moved; the dismount position search is a later slice. A link to a vehicle
+/// that is already gone still counts and is cleared, so a stale one is cleaned safely. A
+/// port that cannot clear the link keeps both sides and the result is `false`.
+pub fn dismount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+) -> bool {
+    let Some(vehicle) = players.vehicle(player) else {
+        return false;
+    };
+    unlink_player(world, players, vehicle, player)
+}
+
+/// Removes `player` from `vehicle`'s passenger list only.
+fn drop_passenger(world: &mut dyn BlockWorld, vehicle: i32, player: i32) {
+    if let Some(ridden) = world.context().entities.get_mut(vehicle) {
+        ridden.base.passenger_ids.retain(|id| *id != player);
+    }
+}
+
+/// Unlinks `player` from `vehicle`: the port link is cleared first when it names `vehicle`,
+/// and only then the vehicle-side entry goes, so a failed write leaves both sides still
+/// agreeing. A stale vehicle-side entry (the port names another vehicle or nothing) is
+/// dropped alone and never clears the valid other link. Whether the port link was cleared.
+fn unlink_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    player: i32,
+) -> bool {
+    if players.vehicle(player) != Some(vehicle) {
+        drop_passenger(world, vehicle, player);
+        return false;
+    }
+    players.set_vehicle(player, None);
+    if players.vehicle(player) == Some(vehicle) {
+        return false;
+    }
+    drop_passenger(world, vehicle, player);
+    true
 }
 
 /// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
@@ -171,6 +309,15 @@ fn tick_passenger(
     rider: i32,
     active: bool,
 ) {
+    // A player rider is ticked by the application, not by the entity phase. The vehicle
+    // side is still reconciled: a mismatched entry is stale, and only it is dropped (the
+    // player's valid link to another vehicle is untouched).
+    if players.living(rider).is_some() {
+        if players.vehicle(rider) != Some(vehicle) {
+            drop_passenger(world, vehicle, rider);
+        }
+        return;
+    }
     let present = world
         .context_ref()
         .entities
@@ -271,7 +418,10 @@ fn is_baby(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Mob(mob) if mob.is_baby())
 }
 
-/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR).
+/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR). `couldAcceptPassenger`
+/// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
+/// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
+/// that becomes one needs that check here.
 fn can_add_passenger(vehicle: &Entity) -> bool {
     let camel = matches!(&vehicle.kind, EntityKind::Mob(mob)
         if super::mob::kinds::camel::state(mob).is_some());
@@ -396,6 +546,32 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
     for rider in riders {
         dismount_with(world, rider, true);
     }
+}
+
+/// [`on_removing`] for a level that has players (M11d SK-R): its player riders are unlinked
+/// from the [`PlayerPort`] side first, and the stored riders are then [`on_removing`]'s.
+/// A stale vehicle-side entry only loses that entry: the player's link to another vehicle
+/// is never cleared. `destroy` keeps `on_removing`'s meaning (whether `id` itself detaches
+/// from its own vehicle); its riders are unlinked either way, as `on_removing` does for
+/// stored ones. The call site is a later slice: `remove_entity` has no player port, so this
+/// is wired when the app removes vehicles.
+pub fn on_removing_with_players(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    destroy: bool,
+) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+    for rider in riders {
+        if players.living(rider).is_some() {
+            unlink_player(world, players, id, rider);
+        }
+    }
+    on_removing(world, id, destroy);
 }
 
 #[cfg(test)]

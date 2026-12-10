@@ -191,6 +191,17 @@ pub trait PlayerPort {
         let _ = uuid;
         None
     }
+    /// The entity id `player` rides, if any (M11d SK-R: the player side of a rider link).
+    /// `None` by default: a port that does not track riding yet.
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        let _ = player;
+        None
+    }
+    /// Sets the entity id `player` rides, or clears it with `None` (M11d SK-R). Does nothing
+    /// by default; a port through which players mount must override both methods.
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        let _ = (player, vehicle);
+    }
 }
 
 /// A level without players: no facts, every hurt refused, every change dropped.
