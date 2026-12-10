@@ -516,8 +516,8 @@ pub fn cast_fangs(cx: &mut AiCx<'_, '_>) {
     );
     let owner = cx.mob.base().uuid;
     let world = &mut *cx.mob.world;
-    let cos = |angle: f32| f64::from(crate::entity::item::mth_cos(angle));
-    let sin = |angle: f32| f64::from(crate::entity::item::mth_sin(angle));
+    let cos = |angle: f32| f64::from(crate::util::mth::cos(angle));
+    let sin = |angle: f32| f64::from(crate::util::mth::sin(angle));
     if dx * dx + dy * dy + dz * dz < 9.0 {
         for i in 0..5_i16 {
             let angle = toward + f32::from(i) * PI * 0.4;

@@ -55,9 +55,9 @@ use crate::entity::EntityKind;
 use crate::entity::ai::goal::{Flags, GoalKind, reduced_tick_delay};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, index};
-use crate::entity::item::{mth_cos, mth_sin};
 use crate::entity::physics::movement::{self, Landing, MoveFacts, MoverType};
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, WorldEvent};
 
@@ -209,9 +209,9 @@ fn random_movement(cx: &mut MobCtx<'_>) {
         let angle = cx.e().next_float() * TAU;
         let y = -0.1_f32 + cx.e().next_float() * 0.2;
         let vector = Vec3::new(
-            f64::from(mth_cos(angle) * 0.2),
+            f64::from(cos(angle) * 0.2),
             f64::from(y),
-            f64::from(mth_sin(angle) * 0.2),
+            f64::from(sin(angle) * 0.2),
         );
         if let Some(slot) = movement_vector(cx) {
             *slot = vector;
@@ -286,7 +286,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     if cx.base().physics.in_water {
         if squid.tentacle_movement < PI {
             let scale = squid.tentacle_movement / PI;
-            squid.tentacle_angle = mth_sin(scale * scale * PI) * PI * 0.25;
+            squid.tentacle_angle = sin(scale * scale * PI) * PI * 0.25;
             if scale > 0.75 {
                 motion = squid.movement_vector;
                 squid.rotate_speed = 1.0;
@@ -314,7 +314,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         let pitch_to = -(crate::util::mth::atan2(horizontal, motion.y) as f32) * RAD_TO_DEG;
         squid.x_body_rot += (pitch_to - squid.x_body_rot) * 0.1;
     } else {
-        squid.tentacle_angle = mth_sin(squid.tentacle_movement).abs() * PI * 0.25;
+        squid.tentacle_angle = sin(squid.tentacle_movement).abs() * PI * 0.25;
         let mob = cx.mob();
         let levitation = plank_data::effects::mob_effect_id("minecraft:levitation")
             .and_then(|id| mob.living.effects.amplifier(u32::from(id)));
@@ -466,13 +466,13 @@ pub fn spawn_ink(cx: &mut MobCtx<'_>) {
 
 /// `Vec3.xRot(radians)`.
 fn x_rot(v: Vec3, radians: f32) -> Vec3 {
-    let (cos, sin) = (f64::from(mth_cos(radians)), f64::from(mth_sin(radians)));
+    let (cos, sin) = (f64::from(cos(radians)), f64::from(sin(radians)));
     Vec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
 }
 
 /// `Vec3.yRot(radians)`.
 fn y_rot(v: Vec3, radians: f32) -> Vec3 {
-    let (cos, sin) = (f64::from(mth_cos(radians)), f64::from(mth_sin(radians)));
+    let (cos, sin) = (f64::from(cos(radians)), f64::from(sin(radians)));
     Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
 }
 

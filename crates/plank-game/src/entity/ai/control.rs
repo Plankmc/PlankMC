@@ -17,7 +17,7 @@ use crate::entity::EntityRef;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::state::MobBody;
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
-use crate::interaction::place_context::{mth_cos, mth_sin};
+use crate::util::mth::{cos, sin};
 
 /// `MoveControl.MIN_SPEED_SQR` (a float constant compared as a double).
 const MIN_SPEED_SQR: f32 = 2.500_000_3e-7;
@@ -271,8 +271,8 @@ impl MoveControl {
                 xa *= dist;
                 za *= dist;
                 let radians = input.yaw * (PI_F32 / 180.0);
-                let sin = mth_sin(f64::from(radians));
-                let cos = mth_cos(f64::from(radians));
+                let sin = sin(radians);
+                let cos = cos(radians);
                 let dx = xa * cos - za * sin;
                 let dz = za * cos + xa * sin;
                 let cell = BlockPos::new(

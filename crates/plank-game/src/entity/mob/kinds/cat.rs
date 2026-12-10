@@ -303,9 +303,9 @@ pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
     let pos = cx.base().block_pos();
     let rot = cx.mob().mob.body.body_yaw;
     let rad = rot * DEG_TO_RAD;
-    let x = f64::from(pos.x) - f64::from(crate::entity::item::mth_sin(rad));
+    let x = f64::from(pos.x) - f64::from(crate::util::mth::sin(rad));
     let y = f64::from(pos.y);
-    let z = f64::from(pos.z) + f64::from(crate::entity::item::mth_cos(rad));
+    let z = f64::from(pos.z) + f64::from(crate::util::mth::cos(rad));
     for stack in stacks {
         super::chicken::spawn_at(cx, stack, plank_types::Vec3::new(x, y, z));
     }

@@ -39,9 +39,9 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::{is_portal, portal_default};
 use crate::blocks::families::state::{self, Axis, fluid_empty, get, is_solid, replaceable, with};
-use crate::entity::item::{mth_cos, mth_sin};
 use crate::entity::physics::collide::find_free_position;
 use crate::entity::physics::shapes::CollisionContext;
+use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
 use crate::world::explosion::is_destroyable;
 use crate::world::flags::UpdateFlags;
@@ -735,13 +735,13 @@ fn radians(degrees: f32) -> f32 {
 
 /// `Vec3.xRot(radians)` with `Mth`'s table.
 fn rotate_x(v: Vec3, radians: f32) -> Vec3 {
-    let (cos, sin) = (f64::from(mth_cos(radians)), f64::from(mth_sin(radians)));
+    let (cos, sin) = (f64::from(cos(radians)), f64::from(sin(radians)));
     Vec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
 }
 
 /// `Vec3.yRot(radians)` with `Mth`'s table.
 fn rotate_y(v: Vec3, radians: f32) -> Vec3 {
-    let (cos, sin) = (f64::from(mth_cos(radians)), f64::from(mth_sin(radians)));
+    let (cos, sin) = (f64::from(cos(radians)), f64::from(sin(radians)));
     Vec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
 }
 

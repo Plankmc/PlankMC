@@ -11,13 +11,12 @@
 //! The look directions use vanilla's `Mth.sin`/`Mth.cos` table, so ties at exact 45° angles
 //! fall the way they do in vanilla.
 
-use std::sync::OnceLock;
-
 use plank_items::ItemStack;
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families;
 use crate::blocks::families::state::{self, from_y_rot};
+use crate::util::mth;
 use crate::world::{BlockWorld, Direction, relative};
 
 /// The hand an item is used with.
@@ -219,32 +218,15 @@ impl<'a> PlaceContext<'a> {
     }
 }
 
-/// `Mth.SIN`: 65536 samples of one sine period.
-fn sin_table() -> &'static [f32] {
-    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        (0..65_536u32)
-            .map(|i| {
-                #[allow(clippy::cast_possible_truncation)]
-                let v = (f64::from(i) * std::f64::consts::PI * 2.0 / 65_536.0).sin() as f32;
-                v
-            })
-            .collect()
-    })
-}
-
-/// `Mth.sin` (table lookup: `(long) (value * 10430.378350470453) & 65535`).
+/// `Mth.sin` (26.3 takes a double): the one table lives in [`crate::util::mth`], kept here
+/// under the name the older callers use.
 pub fn mth_sin(value: f64) -> f32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let index = ((value * 10_430.378_350_470_453) as i64 & 65_535) as usize;
-    sin_table()[index]
+    mth::sin(value)
 }
 
-/// `Mth.cos` (table lookup, a quarter period ahead).
+/// `Mth.cos` (see [`mth_sin`]).
 pub fn mth_cos(value: f64) -> f32 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let index = ((value * 10_430.378_350_470_453 + 16_384.0) as i64 & 65_535) as usize;
-    sin_table()[index]
+    mth::cos(value)
 }
 
 /// `Direction.orderedByNearest(entity)`: the six directions sorted by how closely the look
@@ -253,10 +235,10 @@ pub fn ordered_by_nearest(yaw: f32, pitch: f32) -> [Direction; 6] {
     const DEG: f32 = std::f32::consts::PI / 180.0;
     let pitch_rad = pitch * DEG;
     let yaw_rad = -yaw * DEG;
-    let pitch_sin = mth_sin(f64::from(pitch_rad));
-    let pitch_cos = mth_cos(f64::from(pitch_rad));
-    let yaw_sin = mth_sin(f64::from(yaw_rad));
-    let yaw_cos = mth_cos(f64::from(yaw_rad));
+    let pitch_sin = mth::sin(pitch_rad);
+    let pitch_cos = mth::cos(pitch_rad);
+    let yaw_sin = mth::sin(yaw_rad);
+    let yaw_cos = mth::cos(yaw_rad);
     let x_pos = yaw_sin > 0.0;
     let y_pos = pitch_sin < 0.0;
     let z_pos = yaw_cos > 0.0;
