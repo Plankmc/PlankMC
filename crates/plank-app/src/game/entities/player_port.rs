@@ -173,6 +173,23 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn jump_power(&self, player: i32) -> f32 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0.0, super::super::player::Player::jump_power)
+    }
+
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_jump_power(power);
+        }
+    }
+
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
         let p = self
             .players
@@ -229,6 +246,15 @@ impl PlayerPort for GamePlayers<'_> {
                 self.knockback(world, connection, strength, x, z);
             }
             PlayerChange::Teleport { pos, keep_rotation } => {
+                // Paper: a teleporting player is dismounted first, with the exit events
+                // forced (a cancel is ignored).
+                let id = self
+                    .players
+                    .get(&connection)
+                    .map_or(0, super::super::player::Player::entity_id);
+                if id != 0 && self.vehicle(id).is_some() {
+                    plank_game::entity::mount::force_dismount_player(world, &mut *self, id);
+                }
                 self.teleport(world, connection, pos, keep_rotation);
             }
             PlayerChange::AddArrow => {

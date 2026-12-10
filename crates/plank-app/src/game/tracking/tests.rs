@@ -817,6 +817,32 @@ fn player_input_is_stored_for_the_rider() {
 }
 
 #[test]
+fn riding_jump_command_stores_and_clears_the_charge() {
+    // M11d SK-R: `START_RIDING_JUMP` keeps the charge (0 to 100) on the player,
+    // `STOP_RIDING_JUMP` clears it.
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let entity_id = game.entity_id(2);
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(entity_id),
+            action: VarInt(player_command_action::START_RIDING_JUMP),
+            data: VarInt(100),
+        }),
+    );
+    assert_eq!(game.player(2).jump_power(), 100.0);
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(entity_id),
+            action: VarInt(player_command_action::STOP_RIDING_JUMP),
+            data: VarInt(0),
+        }),
+    );
+    assert_eq!(game.player(2).jump_power(), 0.0);
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();
