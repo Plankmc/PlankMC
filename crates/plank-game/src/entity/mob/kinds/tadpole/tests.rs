@@ -208,24 +208,21 @@ fn m11d_fr_tadpole_eats_a_slime_ball_to_grow_faster() {
 }
 
 #[test]
-fn m11d_fr_tadpole_spawn_rule_needs_water() {
+fn m11d_fr_tadpole_spawn_rule_needs_a_valid_floor() {
     let mut world = MemoryWorld::new();
     let pos = plank_types::BlockPos::new(0, 64, 0);
     let below = plank_types::BlockPos::new(0, 63, 0);
-    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
-    world.put(pos, water);
-    world.put(below, water);
+    // `Mob.checkMobSpawnRules`: the block below must be a valid spawn floor; the position's
+    // own block is not part of the rule (the oracle spawns a tadpole on grass).
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(below, stone);
     assert!(check_spawn_rules(&world, pos));
-    world.put(
-        below,
-        plank_data::blocks::default_state("minecraft:stone").unwrap(),
-    );
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    world.put(below, water);
     assert!(!check_spawn_rules(&world, pos));
-    world.put(
-        pos,
-        plank_data::blocks::default_state("minecraft:stone").unwrap(),
-    );
-    assert!(!check_spawn_rules(&world, pos));
+    world.put(below, stone);
+    world.put(pos, water);
+    assert!(check_spawn_rules(&world, pos));
 }
 
 #[test]

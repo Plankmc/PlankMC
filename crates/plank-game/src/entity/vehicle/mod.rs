@@ -20,12 +20,15 @@ use crate::entity::players::PlayerPort;
 use crate::world::BlockWorld;
 
 pub mod boat;
+pub mod command_minecart;
 pub mod furnace_minecart;
 pub mod hopper_minecart;
 pub mod minecart;
+pub mod minecart_container;
 pub mod nbt;
 pub mod rail;
 pub mod record;
+pub mod spawner_minecart;
 pub mod tick;
 pub mod tnt_minecart;
 
@@ -49,6 +52,11 @@ pub enum Use {
     ItemUsed,
     /// The click succeeded without consuming anything (swing).
     Clicked,
+    /// A container cart's menu must open (the container package's; no swing by itself).
+    OpenContainer,
+    /// A command block cart's editor click: the application decides by the player's
+    /// game-master rights (the editor itself is not implemented).
+    CommandBlock,
 }
 
 /// `Entity.interact` of the stored boat or minecart `id` for the player `player` (the shared
@@ -57,8 +65,8 @@ pub enum Use {
 /// A rideable minecart takes a player unless sneaking or already carrying one
 /// (`Minecart.interact`); a boat takes up to its seats unless sneaking or out of control for
 /// 60 ticks (`AbstractBoat.interact`); a furnace minecart takes a furnace-fuel item
-/// (`MinecartFurnace.interact`). The container vehicles' menus are the container package's,
-/// so they pass here.
+/// (`MinecartFurnace.interact`); a chest or hopper minecart asks the app to open its container
+/// menu; a command block cart asks it for the game-master editor click.
 pub fn interact(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -89,6 +97,13 @@ pub fn interact(
                 Use::Clicked
             };
         }
+        // The container carts open their menu for anyone, sneaking or not
+        // (`interactWithContainerVehicle`); the app performs the opening.
+        VehicleKind::Minecart(MinecartKind::Chest | MinecartKind::Hopper) => {
+            return Use::OpenContainer;
+        }
+        // The command block cart's use needs the player's game-master rights: the app has them.
+        VehicleKind::Minecart(MinecartKind::CommandBlock) => return Use::CommandBlock,
         VehicleKind::Minecart(_) => return Use::Pass,
         VehicleKind::Boat { .. } => {
             if sneaking {

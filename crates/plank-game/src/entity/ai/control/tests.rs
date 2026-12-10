@@ -66,6 +66,28 @@ fn look_control_turns_the_head_then_returns_to_the_body() {
 }
 
 #[test]
+fn look_control_keeps_the_pitch_without_reset() {
+    let mut look = LookControl::default();
+    // A point straight above: the wanted pitch is -90.
+    look.set_look_at(0.5, 80.0, 0.5, 10.0, 40.0);
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    // Without `resetXRotOnTick` the pitch turns from 20 toward -90 by at most 40.
+    let mut rot = LookRotations {
+        pitch: 20.0,
+        ..LookRotations::default()
+    };
+    look.step_with_reset(&mut rot, pos, 65.0, true, 75.0, false);
+    assert_eq!(rot.pitch, -20.0);
+    // With it, the pitch starts from 0 and is clamped.
+    let mut rot = LookRotations {
+        pitch: 20.0,
+        ..LookRotations::default()
+    };
+    look.step_with_reset(&mut rot, pos, 65.0, true, 75.0, true);
+    assert_eq!(rot.pitch, -40.0);
+}
+
+#[test]
 fn look_control_clamps_to_the_body_while_navigating() {
     let mut look = LookControl::default();
     look.set_look_at(-10.0, 64.0, 0.5, 90.0, 40.0);

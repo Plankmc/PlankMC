@@ -393,9 +393,9 @@ impl StalkGoal {
             && !cx.mob.mob().mob.body.jumping
     }
 
-    /// `canContinueToUse`: the default true.
-    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
-        true
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
     }
 
     /// `isInterruptable`.
@@ -874,9 +874,9 @@ impl ClimbOnTopOfPowderSnowGoal {
             || can_be_replaced(cx.mob.world.as_dyn(), above)
     }
 
-    /// `canContinueToUse`: the default true.
-    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
-        true
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
     }
 
     /// `isInterruptable`.
@@ -1600,12 +1600,12 @@ impl SearchForItemsGoal {
         !nearby_items(cx.mob).is_empty()
     }
 
-    /// `canContinueToUse`: the default true.
-    pub fn can_continue(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
-        true
+    /// `canContinueToUse`: the base default, `canUse`.
+    pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use(cx)
     }
 
-    /// `isInterruptable`: false (the goal does not override it).
+    /// `isInterruptable`.
     pub fn is_interruptable(&self) -> bool {
         true
     }

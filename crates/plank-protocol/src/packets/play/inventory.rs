@@ -296,6 +296,19 @@ pub struct OpenScreen {
     pub title: TextComponent,
 }
 
+/// `minecraft:mount_screen_open`: opens a mount's inventory screen (the horse's saddle and
+/// armour slots, the chest rows of a chested mount).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::MOUNT_SCREEN_OPEN)]
+pub struct MountScreenOpen {
+    /// The new menu's id (1..=100).
+    pub container_id: VarInt,
+    /// The mount's inventory columns (0 without a chest).
+    pub inventory_columns: VarInt,
+    /// The mount's entity id.
+    pub entity_id: i32,
+}
+
 /// `minecraft:set_cursor_item`: the carried stack, outside any `stateId` bookkeeping.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = cb::SET_CURSOR_ITEM)]
@@ -576,6 +589,15 @@ mod tests {
         };
         let bytes = round_trip(&screen);
         assert_eq!(bytes[..2], [1, 2]);
+        assert_eq!(
+            round_trip(&MountScreenOpen {
+                container_id: VarInt(7),
+                inventory_columns: VarInt(0),
+                entity_id: 42,
+            }),
+            [7, 0, 0, 0, 0, 42],
+            "the container id, the columns and the mount's int id"
+        );
     }
 
     proptest! {
