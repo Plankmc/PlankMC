@@ -189,9 +189,7 @@ impl LlamaFollowCaravanGoal {
     /// `canContinueToUse`: the head alive and the chain rooted in a leash; far away speeds up.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let me = cx.mob.id;
-        let Some(head) =
-            read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten()
-        else {
+        let Some(head) = read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten() else {
             return false;
         };
         let Some(head_facts) = cx.mob.living(EntityRef::Stored(head)) else {
@@ -227,9 +225,7 @@ impl LlamaFollowCaravanGoal {
     /// `tick`: walk towards the head, two blocks behind it.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let me = cx.mob.id;
-        let Some(head) =
-            read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten()
-        else {
+        let Some(head) = read_llama(&*cx.mob.world, me, LlamaData::caravan_head).flatten() else {
             return;
         };
         let Some(head_facts) = cx.mob.living(EntityRef::Stored(head)) else {

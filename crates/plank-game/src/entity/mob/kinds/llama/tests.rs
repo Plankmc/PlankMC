@@ -160,7 +160,11 @@ fn m11d_ll_finalize_draws_strength_and_a_herd_variant() {
     assert!((0..4).contains(&data.variant));
     assert_eq!(group.horse.map(|horse| horse.variant), Some(data.variant));
     // The chested horse draws only the maximum health (two ints).
-    assert!(mob.living.attributes.has_attribute(abstract_horse::names::MAX_HEALTH));
+    assert!(
+        mob.living
+            .attributes
+            .has_attribute(abstract_horse::names::MAX_HEALTH)
+    );
     assert!(
         mob.living
             .attributes
@@ -327,8 +331,14 @@ fn m11d_ll_attribute_lines_match_the_type() {
     use crate::entity::mob::tests::a_line;
     for path in ["llama", "trader_llama"] {
         let line = a_line(path);
-        assert!(line.starts_with(&format!("A {path} cat=creature")), "{line}");
+        assert!(
+            line.starts_with(&format!("A {path} cat=creature")),
+            "{line}"
+        );
         assert!(line.contains("max_health="), "{line}");
     }
-    assert_eq!(trader_type(), crate::entity::types::type_id("minecraft:trader_llama").unwrap());
+    assert_eq!(
+        trader_type(),
+        crate::entity::types::type_id("minecraft:trader_llama").unwrap()
+    );
 }

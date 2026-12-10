@@ -182,7 +182,12 @@ pub fn can_despawn(cx: &MobCtx<'_>, leashed_to_trader: bool) -> bool {
 
 /// `hasExactlyOnePlayerPassenger`.
 fn has_one_player_passenger(cx: &MobCtx<'_>) -> bool {
-    let players: Vec<i32> = cx.world.players().iter().map(|facts| facts.entity_id).collect();
+    let players: Vec<i32> = cx
+        .world
+        .players()
+        .iter()
+        .map(|facts| facts.entity_id)
+        .collect();
     let passengers = &cx.base().passenger_ids;
     passengers.len() == 1 && players.contains(&passengers[0])
 }

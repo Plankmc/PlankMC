@@ -33,8 +33,8 @@ use super::super::inventory::MobInventory;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use super::abstract_horse::{self, HorseData};
 use super::abstract_chested_horse::ChestData;
+use super::abstract_horse::{self, HorseData};
 use crate::attribute::map::AttributeMap;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
@@ -301,7 +301,11 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     goals.add(4, GoalKind::Breed(BreedGoal::new(1.0)));
     goals.add(
         5,
-        GoalKind::Tempt(TemptGoal::for_tag(1.25, "minecraft:llama_tempt_items", false)),
+        GoalKind::Tempt(TemptGoal::for_tag(
+            1.25,
+            "minecraft:llama_tempt_items",
+            false,
+        )),
     );
     goals.add(6, GoalKind::FollowParent(FollowParentGoal::new(1.0)));
     goals.add(
@@ -453,8 +457,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             make_mad(cx);
             return InteractionResult::Success(SwingSource::Server);
         }
-        if !llama_of(cx.mob()).is_some_and(|data| data.chested)
-            && item.name() == "minecraft:chest"
+        if !llama_of(cx.mob()).is_some_and(|data| data.chested) && item.name() == "minecraft:chest"
         {
             equip_chest(cx);
             return InteractionResult::Success(SwingSource::Server);
@@ -468,12 +471,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
         && !baby
-        && cx
-            .mob()
-            .mob
-            .equipment
-            .get(EquipmentSlot::Body)
-            .is_empty()
+        && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
         && equippable_in_body(item)
         && tamed
     {
@@ -642,9 +640,7 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let mut child = super::super::spawn::create(cx.world, child_type, pos);
-    if trader
-        && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind
-    {
+    if trader && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
         child_mob.mob.persistence_required = true;
     }
     // `setOffspringAttributes`: health, jump strength and movement speed, each three draws.
