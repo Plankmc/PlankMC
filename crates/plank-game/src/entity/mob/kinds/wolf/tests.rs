@@ -861,3 +861,243 @@ fn m11d_wf_wolf_armor_equips_repairs_and_is_sheared_off() {
         "the armor drops"
     );
 }
+
+#[test]
+fn m11d_wf_wolf_armor_absorbs_a_hit() {
+    use crate::living::damage::DamageSource;
+    use plank_items::ItemStack;
+    use plank_items::components::equippable::EquipmentSlot;
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.mob.equipment.set(
+            EquipmentSlot::Body,
+            ItemStack::of(item("minecraft:wolf_armor"), 1),
+        );
+    }
+    let health = mob_of(&world, id).living.health;
+    let source = DamageSource::of("minecraft:mob_attack");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+    assert!(
+        outcome.hurt,
+        "{outcome:?} health={} armor={}",
+        mob_of(&world, id).living.health,
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Body)
+            .damage()
+    );
+    assert_eq!(
+        mob_of(&world, id).living.health,
+        health,
+        "the armor took it"
+    );
+    assert_eq!(
+        mob_of(&world, id)
+            .mob
+            .equipment
+            .get(EquipmentSlot::Body)
+            .damage(),
+        5
+    );
+    // A source bypassing wolf armor leaves the armor and hurts the wolf.
+    let bypass = DamageSource::of("minecraft:magic");
+    assert!(bypass.is_tagged("minecraft:bypasses_wolf_armor"));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.damage_cooldown = 0;
+    }
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &bypass, 2.0);
+    assert!(outcome.hurt);
+    assert!(mob_of(&world, id).living.health < health);
+}
+
+#[test]
+fn m11d_wf_trace_lines_match_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::trace_lines();
+    // The pet `trace` cases match the oracle every tick checked so far. The `canuse` cases
+    // (`U` lines: each goal's flags, canUse and next random) need a U-line harness the trace
+    // module does not have yet; the fixture already carries their text.
+    for (case, mob, want) in [(0usize, "wolf", 81), (1, "cat", 101), (2, "ocelot", 101)] {
+        let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", case);
+        let mut matched = 0;
+        for (tick, line) in actual.iter().enumerate() {
+            let key = format!("dt_flat:{mob}:{case}:{tick}");
+            let Some(expected) = expected.get(&key) else {
+                break;
+            };
+            assert_eq!(line, expected, "{key}");
+            matched += 1;
+        }
+        assert_eq!(matched, want, "dt_flat:{mob}:{case}");
+    }
+    assert!(
+        expected.contains_key("dt_flat:wolf:13:U:goal:1:FloatGoal#1"),
+        "the canuse text parses with the digest's key"
+    );
+}
+
+/// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
+fn mix(seed: i64, salt: i64) -> i64 {
+    const M1: u64 = 0x9E37_79B9_7F4A_7C15;
+    const M2: u64 = 0xBF58_476D_1CE4_E5B9;
+    const M3: u64 = 0x94D0_49BB_1331_11EB;
+    let mut z = seed
+        .cast_unsigned()
+        .wrapping_mul(M1)
+        .wrapping_add(salt.cast_unsigned().wrapping_mul(M2));
+    z = (z ^ (z >> 30)).wrapping_mul(M2);
+    z = (z ^ (z >> 27)).wrapping_mul(M3);
+    (z ^ (z >> 31)).cast_signed()
+}
+
+/// The oracle's child fields of `breed.digest`'s `wolf:<seed>` cases except the `R` line's
+/// `ar`/`br`: `(seed, child variant index, child collar, child sound index, first parent
+/// tame, the level random's next long)`. `ar`/`br` shift by design: the child constructor
+/// draws the child's UUID and yaw from the shared `E` (design D5) where the official jar's
+/// child uses its own random, and the experience orb's `Value` follows those shifted draws;
+/// `lr` is checked because only the collar mix draws from the level random.
+#[allow(clippy::unreadable_literal)]
+const WOLF_BREED: [(i64, usize, u8, usize, bool, u64); 64] = [
+    (0, 8, 0, 5, true, 0xb1df63375e46e37au64),
+    (1, 1, 14, 5, false, 0x8298c9f013e56eeau64),
+    (2, 2, 3, 6, true, 0x9317925f9e7295d3u64),
+    (3, 3, 14, 0, false, 0x5b0fe4705c57d105u64),
+    (4, 4, 4, 1, true, 0x6654b5a67223e092u64),
+    (5, 5, 14, 5, false, 0xdfc450320f69f79au64),
+    (6, 6, 7, 4, true, 0x130e4f44b4e5f4adu64),
+    (7, 6, 14, 2, false, 0x7c245cfeb7f32e80u64),
+    (8, 7, 9, 0, true, 0xf7dd41a3dc4ff1d6u64),
+    (9, 8, 14, 3, false, 0x4541c0675db9d731u64),
+    (10, 1, 11, 3, true, 0x55f3767f0b40e2ffu64),
+    (11, 1, 14, 3, false, 0xe1fbe7da01b239u64),
+    (12, 3, 12, 0, true, 0x7b006303664b6525u64),
+    (13, 4, 14, 1, false, 0x533ca8757fc357c7u64),
+    (14, 4, 14, 5, true, 0x31d222a4cf673cfau64),
+    (15, 5, 14, 2, false, 0xd09cb07486dd6479u64),
+    (16, 7, 1, 1, true, 0xff4fc629e3feb632u64),
+    (17, 7, 14, 3, false, 0x7cc854e295b45ec4u64),
+    (18, 0, 3, 2, true, 0x79dc7cc7fd5ed670u64),
+    (19, 0, 14, 1, false, 0x6e7fd760230306abu64),
+    (20, 1, 4, 2, true, 0x8033d6cd476611a4u64),
+    (21, 3, 14, 1, false, 0xf87c36b6e8bdb84du64),
+    (22, 4, 7, 6, true, 0x54d7f754c2290864u64),
+    (23, 5, 14, 4, false, 0xa30daeb290b18bf8u64),
+    (24, 5, 8, 2, true, 0x6823bffe7244d4bau64),
+    (25, 6, 14, 2, false, 0xd6a5b9b2a880f39u64),
+    (26, 7, 11, 2, true, 0x48b4688ba3f17699u64),
+    (27, 8, 14, 3, false, 0x912ff124ac75000cu64),
+    (28, 0, 13, 0, true, 0x70870573fa86c125u64),
+    (29, 1, 14, 2, false, 0xf8795771f642240du64),
+    (30, 3, 14, 5, true, 0x53e09212b5ad25b4u64),
+    (31, 4, 14, 4, false, 0x6386fca617d62698u64),
+    (32, 4, 0, 2, true, 0x254edf95a66d1495u64),
+    (33, 6, 14, 3, false, 0xa0b9baf3e932c323u64),
+    (34, 6, 3, 0, true, 0xd48719cf53e693d3u64),
+    (35, 7, 14, 1, false, 0xd8f03ec01ef34a03u64),
+    (36, 0, 4, 1, true, 0x4a86689d4f17b1d9u64),
+    (37, 1, 14, 1, false, 0xd6002e16986ae11u64),
+    (38, 1, 6, 0, true, 0x970f739c79cd6d35u64),
+    (39, 2, 14, 6, false, 0x90899b4fcb13a362u64),
+    (40, 4, 9, 3, true, 0x6fc0c326df68aa47u64),
+    (41, 4, 14, 3, false, 0x7c672bae7f85f62du64),
+    (42, 6, 10, 6, true, 0x919fe731990157u64),
+    (43, 7, 14, 6, false, 0x5b781d5fd3651a34u64),
+    (44, 7, 12, 6, true, 0xabed86315d4edbe2u64),
+    (45, 0, 14, 2, false, 0x1b6bbf7f3637940u64),
+    (46, 0, 15, 1, true, 0x9fe9925ffb19691u64),
+    (47, 0, 14, 0, false, 0x4d18547e837bb41du64),
+    (48, 1, 1, 4, true, 0x6870c3b99945de5au64),
+    (49, 4, 14, 3, false, 0xfb908e5d6facd854u64),
+    (50, 3, 3, 4, true, 0x65ee9f03109c1199u64),
+    (51, 6, 14, 2, false, 0xfebe387a5910d214u64),
+    (52, 7, 5, 1, true, 0x36ca0438b010f161u64),
+    (53, 8, 14, 2, false, 0x81c6796bf98975dau64),
+    (54, 0, 7, 2, true, 0x7dad9b502dbf941eu64),
+    (55, 1, 14, 5, false, 0x5265ec38a508bcfau64),
+    (56, 0, 9, 2, true, 0x8750c10c40a9099du64),
+    (57, 3, 14, 5, false, 0xd50a8f354e90681cu64),
+    (58, 4, 10, 5, true, 0x1831d687a8675b76u64),
+    (59, 5, 14, 2, false, 0x9f00abe38b4e613u64),
+    (60, 4, 13, 0, true, 0x41abacabacc931cdu64),
+    (61, 5, 14, 5, false, 0xdedb85029e9ccdbau64),
+    (62, 6, 15, 5, true, 0x1f44711c6b1382c4u64),
+    (63, 0, 14, 5, false, 0x325b3cc95e58af6du64),
+];
+
+/// The oracle's child fields for all 64 wolf breed seeds: the variant from `E.nextBoolean`,
+/// the mixed collar from `L` (only for a tame first parent), the sound variant and the owner
+/// it passes on.
+#[test]
+fn m11d_wf_breed_fields_match_the_oracle() {
+    use crate::entity::mob::breeding;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+
+    for (seed, variant, collar, sound, tame, expected_lr) in WOLF_BREED {
+        let mut world = MemoryWorld::new();
+        let a = world.add_mob("minecraft:wolf", Vec3::new(72.5, 64.0, 72.5));
+        let b = world.add_mob("minecraft:wolf", Vec3::new(74.5, 64.0, 72.5));
+        for (id, first) in [(a, true), (b, false)] {
+            let k = usize::try_from((seed + if first { 0 } else { 17 }).rem_euclid(64)).unwrap();
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                unreachable!()
+            };
+            let Species::Wolf(data) = &mut mob.species else {
+                unreachable!()
+            };
+            data.variant = WOLF_VARIANTS[k % WOLF_VARIANTS.len()];
+            if tame {
+                let owner = (0x51_504C_4B4Du128 + u128::try_from(seed).unwrap()) << 64
+                    | if first { 0xA1 } else { 0xB2 };
+                data.tame.owner = Some(owner);
+                data.tame.tame = true;
+                data.collar = u8::try_from(k % 16).unwrap();
+            }
+            mob.mob.ageable.as_mut().unwrap().in_love = 600;
+        }
+        world.context().random = LegacyRandom::new(mix(seed, 3));
+        world.context().entity_random = JavaRandom::new(mix(seed, 1));
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: a,
+        };
+        let child = breeding::spawn_child(&mut cx, b).unwrap();
+        let child = cx.world.context_ref().entities.get(child).unwrap();
+        let EntityKind::Mob(child) = &child.kind else {
+            unreachable!()
+        };
+        let Species::Wolf(data) = &child.species else {
+            unreachable!()
+        };
+        assert_eq!(data.variant, WOLF_VARIANTS[variant], "seed {seed}");
+        assert_eq!(data.collar, collar, "seed {seed}");
+        assert_eq!(
+            data.sound_variant, WOLF_SOUND_VARIANTS[sound],
+            "seed {seed}"
+        );
+        if tame {
+            let owner = (0x51_504C_4B4Du128 + u128::try_from(seed).unwrap()) << 64 | 0xA1;
+            assert_eq!(data.tame.owner, Some(owner), "seed {seed}");
+            assert!(data.tame.tame, "seed {seed}");
+        } else {
+            assert_eq!(data.tame.owner, None, "seed {seed}");
+        }
+        let lr = cx
+            .world
+            .context_ref()
+            .random
+            .clone()
+            .next_long()
+            .cast_unsigned();
+        assert_eq!(lr, expected_lr, "seed {seed}: the level random");
+    }
+}
