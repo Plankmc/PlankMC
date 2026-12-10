@@ -10,8 +10,11 @@
 //! keys) survive as they were stored.
 
 use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
 
+use crate::entity::EntityBase;
 use crate::entity::static_entity::{self, StaticValue};
+use crate::world::BlockWorld;
 
 /// The wood of a boat or raft, from the entity type name (`oak`, `dark_oak`, `bamboo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -192,6 +195,71 @@ impl VehicleKind {
         }
     }
 
+    /// The entity type name (`minecraft:oak_boat`, `minecraft:spawner_minecart`).
+    pub fn entity_name(self) -> String {
+        match self {
+            Self::Boat { wood, chest } => match (wood, chest) {
+                (BoatWood::Bamboo, false) => "minecraft:bamboo_raft".to_owned(),
+                (BoatWood::Bamboo, true) => "minecraft:bamboo_chest_raft".to_owned(),
+                (wood, false) => format!("minecraft:{}_boat", wood.name()),
+                (wood, true) => format!("minecraft:{}_chest_boat", wood.name()),
+            },
+            Self::Minecart(kind) => format!(
+                "minecraft:{}",
+                match kind {
+                    MinecartKind::Rideable => "minecart",
+                    MinecartKind::Chest => "chest_minecart",
+                    MinecartKind::Furnace => "furnace_minecart",
+                    MinecartKind::Hopper => "hopper_minecart",
+                    MinecartKind::Tnt => "tnt_minecart",
+                    MinecartKind::Spawner => "spawner_minecart",
+                    MinecartKind::CommandBlock => "command_block_minecart",
+                }
+            ),
+        }
+    }
+
+    /// Creates a fresh vehicle of this kind at `pos`, facing `yaw`, and adds it to the level:
+    /// the one spawn path of the boat and minecart items, the dispenser rows and summoning
+    /// code that starts from an item. The UUID is drawn from the level's entity random like
+    /// the other non-mob spawns; a chest boat and a container minecart start with an empty
+    /// container. `None` when the type is not in the registry.
+    pub fn spawn(self, world: &mut dyn BlockWorld, pos: Vec3, yaw: f32) -> Option<i32> {
+        let name = self.entity_name();
+        let type_id = crate::entity::types::type_id(&name)?;
+        let info = crate::entity::types::info(type_id)?;
+        let id = world.context().entity_ids.next();
+        let uuid = crate::util::uuid::insecure_uuid(&mut world.context().entity_random);
+        let mut base = EntityBase::new(id, uuid, type_id, pos, info.width, info.height);
+        base.yaw = yaw;
+        base.old_yaw = yaw;
+        let data = match self {
+            Self::Boat { chest, .. } => VehicleData::Boat(BoatData {
+                container: chest.then(ContainerData::default),
+                ..BoatData::default()
+            }),
+            Self::Minecart(kind) => VehicleData::Minecart(MinecartData {
+                container: kind.container_size().map(|_| ContainerData::default()),
+                ..MinecartData::default()
+            }),
+        };
+        let vehicle = Vehicle {
+            kind: self,
+            damage: 0.0,
+            hurt_time: 0,
+            hurt_dir: 1,
+            data,
+            raw: Compound::new().with("id", name.as_str()),
+        };
+        Some(crate::entity::add_fresh_entity(
+            world,
+            crate::entity::Entity {
+                base,
+                kind: crate::entity::EntityKind::Vehicle(vehicle),
+            },
+        ))
+    }
+
     /// The item the vehicle drops when destroyed (`getDropItem`): the boat or chest boat of
     /// its wood (a raft for bamboo), the minecart of its kind (a spawner or command block
     /// minecart drops a plain one).
@@ -239,7 +307,29 @@ pub struct ContainerData {
     pub items: Option<Tag>,
 }
 
-/// A boat's own state.
+/// `AbstractBoat.Status`: the boat's medium this tick, from the water levels
+/// sampled across its box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BoatStatus {
+    /// Floating on water.
+    InWater,
+    /// The box top is under a water source.
+    UnderWater,
+    /// The box top is under flowing water.
+    UnderFlowingWater,
+    /// Resting on a block (its friction is above zero).
+    OnLand,
+    /// In the air.
+    #[default]
+    InAir,
+}
+
+/// A boat's own state: the synched values and the per-tick motion memory
+/// (`AbstractBoat`'s fields, none of them saved).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent input and column flags"
+)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoatData {
     /// `DATA_ID_BUBBLE_TIME`, synched and not saved.
@@ -250,6 +340,32 @@ pub struct BoatData {
     pub paddle_right: bool,
     /// A chest boat's container keys.
     pub container: Option<ContainerData>,
+    /// `status`: the medium, computed at the top of the tick.
+    pub status: BoatStatus,
+    /// `oldStatus`: the status at the previous tick.
+    pub old_status: BoatStatus,
+    /// `waterLevel`: the highest water top found by the last status scan.
+    pub water_level: f64,
+    /// `landFriction`: the ground friction of the last `ON_LAND` scan.
+    pub land_friction: f32,
+    /// `lastYd`: the motion's y before the last move (the water-level scan range).
+    pub last_yd: f64,
+    /// `deltaRotation`: the turn applied this tick, decayed by the friction.
+    pub delta_rotation: f32,
+    /// `outOfControlTicks`: ticks spent under water (eject at 60).
+    pub out_of_control_ticks: f32,
+    /// `inputLeft`.
+    pub input_left: bool,
+    /// `inputRight`.
+    pub input_right: bool,
+    /// `inputUp`.
+    pub input_up: bool,
+    /// `inputDown`.
+    pub input_down: bool,
+    /// `isAboveBubbleColumn`.
+    pub is_above_bubble_column: bool,
+    /// `bubbleColumnDirectionIsDown`.
+    pub bubble_column_direction_is_down: bool,
 }
 
 /// A minecart's own state.

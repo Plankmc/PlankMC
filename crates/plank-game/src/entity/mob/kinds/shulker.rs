@@ -40,9 +40,9 @@
 //! `L.nextFloat() < (n − 1) / 5` stops it; otherwise a new shulker of its colour appears at the
 //! old position (reason `BREEDING`; Paper's `ShulkerDuplicateEvent` has no hook).
 //!
-//! Not modelled (known differences): the shulker is no hard collider (decision L3), its peek
-//! does not push entities, its box on a wall or the ceiling stays a cube, a shulker box lid does
-//! not teleport it, the game events.
+//! Not modelled (known differences): its box on a wall or the ceiling stays a cube, a
+//! shulker box lid does not teleport it, and the game events. Its peek pushes the stored
+//! entities it opens into (a player's push is the application's).
 
 use plank_data::shapes::Aabb;
 use plank_items::{ItemId, ItemStack};
@@ -838,18 +838,122 @@ fn update_peek_amount(cx: &mut MobCtx<'_>) -> bool {
     true
 }
 
-/// `onPeekAmountChange()`: the box on the floor follows the physical peek (the pushes of
-/// entities are not modelled).
+/// `onPeekAmountChange()`: the box on the floor follows the physical peek, and the shell's
+/// growth pushes the entities it opens into along its facing (`MoverType.SHULKER`).
 fn on_peek_amount_change(cx: &mut MobCtx<'_>) {
-    let data = shulker(cx);
-    let height = if data.attach_face == Direction::Down {
-        1.0 + physical_peek(data.current_peek)
+    let (face, old, new) = {
+        let data = shulker(cx);
+        (data.attach_face, data.current_peek_old, data.current_peek)
+    };
+    let height = if face == Direction::Down {
+        1.0 + physical_peek(new)
     } else {
         1.0
     };
     let id = cx.id;
+    let pos = cx.base().pos;
+    #[allow(clippy::cast_possible_truncation, reason = "a scale attribute")]
+    let scale = cx
+        .mob()
+        .living
+        .attributes
+        .value(crate::attribute::definitions::names::SCALE) as f32;
     cx.base_mut().height = height;
     cx.world.context().entities.moved(id);
+    let direction = face.opposite();
+    let old = physical_peek(old);
+    let new = physical_peek(new);
+    let push = (new - old) * scale;
+    if push <= 0.0 {
+        return;
+    }
+    let area = progress_delta_aabb(scale, direction, old, new, pos);
+    let mut targets = Vec::new();
+    cx.world
+        .context_ref()
+        .entities
+        .query_each(&area, |entry, entity| {
+            let crate::entity::index::IndexEntry::Entity(target) = entry else {
+                // A player's move is the application's; it is not pushed here.
+                return;
+            };
+            let Some(entity) = entity else {
+                return;
+            };
+            if matches!(&entity.kind, EntityKind::Mob(mob)
+                if matches!(mob.species, Species::Shulker(_)))
+            {
+                return;
+            }
+            targets.push(target);
+        });
+    // `EntitySelector.NO_SPECTATORS.and(e -> !e.isPassengerOfSameVehicle(this))`.
+    let own_root = root_vehicle(cx.world.as_dyn(), id);
+    targets.retain(|target| root_vehicle(cx.world.as_dyn(), *target) != own_root);
+    let [sx, sy, sz] = crate::blocks::families::state::step(direction);
+    #[allow(clippy::cast_precision_loss, reason = "a small step count")]
+    let delta = Vec3::new(
+        f64::from(push * sx as f32),
+        f64::from(push * sy as f32),
+        f64::from(push * sz as f32),
+    );
+    for target in targets {
+        crate::entity::physics::movement::move_entity(
+            cx.world,
+            target,
+            crate::entity::physics::movement::MoverType::Shulker,
+            delta,
+        );
+    }
+}
+
+/// The root of the stored `id`'s vehicle chain (bounded, in case a stored link loops).
+fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
+    let store = &world.context_ref().entities;
+    let mut root = id;
+    for _ in 0..64 {
+        match store.get(root).and_then(|e| e.base.vehicle) {
+            Some(vehicle) => root = vehicle,
+            None => return root,
+        }
+    }
+    root
+}
+
+/// `getProgressDeltaAabb(size, direction, from, to, position)`: the box the opening shell
+/// sweeps, from the bottom centre box expanded towards the larger progress and contracted
+/// back by the smaller one.
+pub fn progress_delta_aabb(
+    size: f32,
+    direction: Direction,
+    from: f32,
+    to: f32,
+    position: Vec3,
+) -> Aabb {
+    let size = f64::from(size);
+    let [sx, sy, sz] = crate::blocks::families::state::step(direction);
+    let [sx, sy, sz] = [f64::from(sx), f64::from(sy), f64::from(sz)];
+    let max = f64::from(from.max(to));
+    let min = f64::from(from.min(to));
+    let mut area: Aabb = [-size * 0.5, 0.0, -size * 0.5, size * 0.5, size, size * 0.5];
+    // `expandTowards(direction * max * size)`.
+    for (axis, step) in [sx, sy, sz].into_iter().enumerate() {
+        let by = step * max * size;
+        area[axis] += by.min(0.0);
+        area[axis + 3] += by.max(0.0);
+    }
+    // `contract(-direction * (1 + min) * size)`.
+    for (axis, step) in [sx, sy, sz].into_iter().enumerate() {
+        let by = -step * (1.0 + min) * size;
+        area[axis] += by;
+        area[axis + 3] -= by;
+    }
+    // `move(position)`.
+    for (axis, coord) in [position.x, position.y, position.z].into_iter().enumerate() {
+        area[axis] += coord;
+        area[axis + 3] += coord;
+    }
+    area
 }
 
 /// The eye height of a shulker (`getDefaultDimensions` scaled by `1 + peek` on the floor);
@@ -1135,4 +1239,52 @@ pub fn remove_when_far_away(
 ) -> Option<bool> {
     let _ = named;
     is_shulker(species).then_some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test data")]
+
+    use plank_types::{BlockPos, Vec3};
+
+    use super::{post_tick, set_raw_peek};
+    use crate::entity::ai::test_support::Harness;
+    use crate::world::BlockWorld;
+
+    /// A shulker on a stone floor at (0.5, 64, 0.5).
+    fn shulker_on_floor() -> Harness {
+        let mut h = Harness::new("minecraft:shulker", Vec3::new(0.5, 64.0, 0.5));
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -8..=8 {
+            for z in -8..=8 {
+                h.world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        h
+    }
+
+    /// Opening the shell pushes a nearby entity along its facing; closing pulls nothing.
+    #[test]
+    fn m11d_bt_shulker_peek_pushes_entities() {
+        let mut h = shulker_on_floor();
+        let centre = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
+        let zombie = h.world.add_mob(
+            "minecraft:zombie",
+            Vec3::new(centre.x, centre.y + 1.1, centre.z),
+        );
+        let start = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
+        h.mob(|cx| set_raw_peek(cx, 100));
+        for _ in 0..5 {
+            h.mob(post_tick);
+        }
+        let opened = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
+        assert!(opened.y > start.y, "pushed up: {start:?} -> {opened:?}");
+        h.mob(|cx| set_raw_peek(cx, 0));
+        let before = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
+        for _ in 0..5 {
+            h.mob(post_tick);
+        }
+        let closed = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
+        assert_eq!(closed, before);
+    }
 }
