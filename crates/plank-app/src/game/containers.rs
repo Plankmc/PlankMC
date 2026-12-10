@@ -91,8 +91,11 @@ use plank_game::container::block_entity::{
 };
 use plank_game::container::openers;
 use plank_game::container::{
-    ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock, within_still_valid_range,
+    ContainerKind, ENTITY_VALID_RANGE, MenuKind, OpenRequest, Opener, Target, UseBlock,
+    within_still_valid_range,
 };
+use plank_game::entity::EntityKind;
+use plank_game::entity::vehicle::VehicleData;
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
@@ -102,7 +105,7 @@ use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
-use plank_game::world::{BlockWorld, ContainerViewer};
+use plank_game::world::{BlockWorld, ContainerViewer, WorldContext};
 use plank_items::{ItemSlot, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
@@ -296,10 +299,13 @@ struct Taken {
 }
 
 /// Takes the entries of `viewing`'s blocks out of the store: the live ones it opened, or
-/// their detached form. `None` when one is neither. An ender chest lends nothing from the
-/// store.
+/// their detached form. `None` when one is neither. An ender chest or a container entity
+/// lends nothing from the store.
 fn take_entries(changes: &mut BlockChanges, viewing: &Viewing) -> Option<Vec<Taken>> {
-    if matches!(viewing.target, Target::EnderChest { .. }) {
+    if matches!(
+        viewing.target,
+        Target::EnderChest { .. } | Target::Entity { .. }
+    ) {
         return Some(Vec::new());
     }
     let store = &mut changes.context.block_entities;
@@ -342,6 +348,54 @@ fn put_back(changes: &mut BlockChanges, taken: Vec<Taken>) -> Vec<BlockPos> {
     live
 }
 
+/// A container entity's slots decoded for its menu: the saved `Items` of its vehicle record,
+/// with the number of slots. `None` when it has no container or waits for a loot table.
+fn entity_container(context: &WorldContext, id: i32) -> Option<(usize, ContainerContents)> {
+    let entity = context.entities.get(id)?;
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        return None;
+    };
+    let container = vehicle.container()?;
+    let size = vehicle.container_size()?;
+    if container.loot_table.is_some() {
+        return None;
+    }
+    let mut nbt = plank_nbt::Compound::new();
+    if let Some(items) = &container.items {
+        nbt.insert("Items", items.clone());
+    }
+    let (contents, _) = ContainerContents::decode(&nbt, size);
+    Some((size, contents))
+}
+
+/// Writes a container entity's slots back into its saved `Items` (`ContainerHelper` keeps
+/// the empty list).
+fn store_entity_container(context: &mut WorldContext, id: i32, contents: &ContainerContents) {
+    let items = plank_game::container::block_entity::items_tag(contents.slots(), false)
+        .ok()
+        .flatten();
+    if let Some(entity) = context.entities.get_mut(id)
+        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+        && let VehicleData::Minecart(data) = &mut vehicle.data
+        && let Some(container) = &mut data.container
+    {
+        container.items = items;
+    }
+}
+
+/// `AABB.distanceToSqr(point)`: the squared distance from `point` to the nearest point of
+/// `box` (zero inside).
+fn box_distance_sqr(point: Vec3, box_: &plank_data::shapes::Aabb) -> f64 {
+    let axis = |value: f64, min: f64, max: f64| {
+        let clamped = value.clamp(min, max);
+        value - clamped
+    };
+    let dx = axis(point.x, box_[0], box_[3]);
+    let dy = axis(point.y, box_[1], box_[4]);
+    let dz = axis(point.z, box_[2], box_[5]);
+    dx * dx + dy * dy + dz * dz
+}
+
 /// The storage the menu of `target` shows, over the taken entries or the ender items.
 fn lend<'a>(
     target: &Target,
@@ -350,6 +404,8 @@ fn lend<'a>(
 ) -> Option<Lent<'a>> {
     match target {
         Target::EnderChest { .. } => Some(Lent::Ender(ender)),
+        // The container entity's storage is lent by `run_lent`, not from the block store.
+        Target::Entity { .. } => None,
         Target::Block { .. } => match entries {
             [one] => {
                 let kind = one.live.kind;
@@ -392,16 +448,23 @@ fn run_lent<R>(
         .as_ref()
         .and_then(|viewing| take_entries(changes, viewing))
         .unwrap_or_default();
+    // A container entity's slots live in its vehicle record, decoded for the menu operation.
+    let entity = viewing.as_ref().and_then(|viewing| viewing.target.entity());
+    let mut cart = entity.and_then(|id| entity_container(&changes.context, id));
     let result = {
-        let mut lent = viewing
-            .as_ref()
-            .and_then(|viewing| lend(&viewing.target, &mut entries, ender));
+        let mut lent = viewing.as_ref().and_then(|viewing| match viewing.target {
+            Target::Entity { .. } => cart.as_mut().map(|(_, contents)| Lent::One(contents)),
+            _ => lend(&viewing.target, &mut entries, ender),
+        });
         let external: Option<&mut dyn Storage> = match lent.as_mut() {
             Some(lent) => Some(lent),
             None => None,
         };
         f(external)
     };
+    if let (Some(id), Some((_, contents))) = (entity, &cart) {
+        store_entity_container(&mut changes.context, id, contents);
+    }
     let positions = put_back(changes, entries);
     (result, positions)
 }
@@ -433,6 +496,18 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     }
     let eyes = eyes(player);
     let range = interaction_range(player);
+    // A container entity stays valid while it is there and within the entity interaction
+    // range plus the buffer (`isChestVehicleStillValid`).
+    if let Some(id) = viewing.target.entity() {
+        let Some(entity) = state.block_changes.context.entities.get(id) else {
+            return false;
+        };
+        if !entity.base.is_alive() {
+            return false;
+        }
+        let box_ = entity.base.bounding_box();
+        return box_distance_sqr(eyes, &box_) < ENTITY_VALID_RANGE * ENTITY_VALID_RANGE;
+    }
     let store = &state.block_changes.context.block_entities;
     viewing.blocks().all(|(pos, generation)| {
         store.generation(pos) == Some(generation)
@@ -931,6 +1006,32 @@ pub(crate) fn apply_use(
     }
 }
 
+/// Opens a container minecart's menu (the entity interact's container answer): the game's
+/// [`plank_game::entity::vehicle::minecart_container::interact`] decision with the player's
+/// spectator and main-hand facts, then the ordinary container opening. `true` when the use
+/// was consumed.
+pub(crate) fn open_entity_container(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    id: i32,
+) -> bool {
+    let Some(player) = state.players.get(&connection) else {
+        return false;
+    };
+    let main_hand = player.main_hand_stack();
+    let spectator = player.is_spectator();
+    let decision = {
+        let world = state.level_blocks();
+        let opener = Opener {
+            spectator,
+            main_hand: &main_hand,
+            shulker_closed: &|_| true,
+        };
+        plank_game::entity::vehicle::minecart_container::interact(&world, id, &opener)
+    };
+    apply_use(state, connection, decision)
+}
+
 /// The first half of `openMenu` while another menu is open (Paper closes it through its
 /// close handler, without `container_close`, M7 spike S4): the previous menu's `removed` runs
 /// with its container's storage lent, its packets and drops go to `out`, then its container's
@@ -956,9 +1057,31 @@ pub(crate) fn close_previous_menu(
     }
 }
 
+/// The entity branch of an opening: the container entity must still be there, and a
+/// non-spectator opener unpacks a pending loot table (`createMenu`). False when it is gone.
+fn prepare_entity_open(state: &mut ServerState, connection: ConnectionId, id: i32) -> bool {
+    if state.block_changes.context.entities.get(id).is_none() {
+        return false;
+    }
+    let opener = state
+        .players
+        .get(&connection)
+        .filter(|player| !player.is_spectator())
+        .map(Player::entity_id);
+    if opener.is_some() {
+        let mut world = state.level_blocks();
+        plank_game::entity::vehicle::minecart_container::unpack_loot(&mut world, id, opener);
+    }
+    true
+}
+
 /// `openMenu` for a container, in Paper's order: the container counts the player (its sound
 /// at once, the lid event at the block-event phase), the previous menu closes without
 /// `container_close` (M7 spike S4), then `open_screen` and the full content.
+#[allow(
+    clippy::too_many_lines,
+    reason = "openMenu's order, the block and the entity paths together"
+)]
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
     // shulker box) angers the piglins that see the player.
@@ -978,7 +1101,12 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let mut crafter_keys = None;
     // A furnace's or brewing stand's data slots (M9b D30).
     let mut data_values = None;
-    {
+    let entity = request.target.entity();
+    if let Some(id) = entity {
+        if !prepare_entity_open(state, connection, id) {
+            return;
+        }
+    } else {
         let mut world = state.level_blocks();
         for (slot, pos) in generations.iter_mut().zip(request.target.positions()) {
             let Some(generation) = block_entity::ensure(&mut world, pos) else {
@@ -1006,7 +1134,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
         return;
     };
     let range = interaction_range(player);
-    let counted = !player.is_spectator();
+    let counted = entity.is_none() && !player.is_spectator();
     let container_id = player.inventory_mut().menus.next_container_id();
     let menu = match crafter_keys {
         Some((keys, grid)) => {
@@ -1268,6 +1396,8 @@ pub(crate) fn viewer_snapshot(
             let (target, other_half) = match viewing.target {
                 Target::Block { first, second } => (first, second),
                 Target::EnderChest { pos } => (pos, None),
+                // A container entity is not a block opener recheck.
+                Target::Entity { .. } => return None,
             };
             Some((
                 connection,

@@ -61,6 +61,9 @@ use crate::world::BlockWorld;
 
 /// The extra distance a container stays usable at (`Container.stillValidBlockEntity`).
 pub const STILL_VALID_BUFFER: f64 = 4.0;
+/// `Attributes.ENTITY_INTERACTION_RANGE`'s default (`3.0`) plus the buffer of a container
+/// entity's `stillValid` (`isWithinEntityInteractionRange(box, 4.0)`).
+pub const ENTITY_VALID_RANGE: f64 = 3.0 + 4.0;
 
 /// A copper chest's weathering stage (it picks the open and close sounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -377,16 +380,31 @@ pub enum Target {
         /// The ender chest block.
         pos: BlockPos,
     },
+    /// A container entity's items (M11d MH: a chest or hopper minecart, a chest boat): its
+    /// entity id. No block is involved, so [`Target::positions`] is empty.
+    Entity {
+        /// The stored entity id.
+        id: i32,
+    },
 }
 
 impl Target {
     /// The blocks involved, first half first.
     pub fn positions(&self) -> impl Iterator<Item = BlockPos> + '_ {
         let (first, second) = match *self {
-            Self::Block { first, second } => (first, second),
-            Self::EnderChest { pos } => (pos, None),
+            Self::Block { first, second } => (Some(first), second),
+            Self::EnderChest { pos } => (Some(pos), None),
+            Self::Entity { .. } => (None, None),
         };
-        std::iter::once(first).chain(second)
+        first.into_iter().chain(second)
+    }
+
+    /// The container entity's id, for an entity target.
+    pub const fn entity(&self) -> Option<i32> {
+        match *self {
+            Self::Entity { id } => Some(id),
+            _ => None,
+        }
     }
 
     /// Whether `pos` is one of the blocks.

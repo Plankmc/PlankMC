@@ -1424,3 +1424,54 @@ fn furnace_recipe_book_places_the_input() {
     assert!(contents.get(0).is_empty());
     assert_eq!(hotbar(&game), Some(stack("minecraft:iron_ore", 5)));
 }
+
+/// M11d MH: a chest minecart's menu is a container entity target. Its saved `Items` are
+/// lent to the menu and written back, with no open sound (a minecart container has no
+/// opener counter events), and the menu is the generic 9x3 chest one.
+#[test]
+fn chest_minecart_menu_lends_its_container() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let cart = game
+        .state
+        .summon_entity("minecraft:chest_minecart", feet, None)
+        .expect("a chest minecart");
+    let mut contents = ContainerContents::empty(27);
+    contents.set(0, ItemSlot::from_stack(stack("minecraft:diamond", 3)));
+    super::store_entity_container(&mut game.state.block_changes.context, cart, &contents);
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    let sent = game.take(ALEX);
+    assert!(!ids(&sent).contains(&cb::SOUND), "no open sound");
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.menu_type, VarInt(2));
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 63);
+    assert_eq!(
+        content.items[0],
+        encode_stack(&stack("minecraft:diamond", 3))
+    );
+    // A shift-click from the hotbar goes into the cart's first free slot.
+    game.set_item(ALEX, 0, stack("minecraft:stone", 5));
+    game.shift_click(ALEX, 54);
+    game.take(ALEX);
+    game.close(ALEX);
+    let saved = super::entity_container(&game.state.block_changes.context, cart)
+        .expect("the cart")
+        .1;
+    assert_eq!(
+        saved.slots()[0],
+        ItemSlot::from_stack(stack("minecraft:diamond", 3))
+    );
+    assert_eq!(
+        saved.slots()[1],
+        ItemSlot::from_stack(stack("minecraft:stone", 5))
+    );
+    // The menu is closed and the cart stays valid: reopening lends the same slots.
+    assert_eq!(game.open_id(ALEX), None);
+    assert!(super::open_entity_container(&mut game.state, ALEX, cart));
+    game.take(ALEX);
+}

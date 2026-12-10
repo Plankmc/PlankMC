@@ -402,6 +402,11 @@ pub struct MinecartData {
     /// A hopper minecart's `Enabled` (default true); read for every minecart, encoded
     /// only for a hopper.
     pub enabled: bool,
+    /// `MinecartTNT.ignitionSource`: the source that primed the TNT (not saved; lost on a
+    /// reload like vanilla's field).
+    pub ignition_source: Option<crate::living::damage::DamageSource>,
+    /// `MinecartCommandBlock.lastActivated`: the tick of the last command run (not saved).
+    pub last_activated: i32,
     /// `onRails`: set every tick from the rail under the cart (M11d MC; not saved).
     pub on_rails: bool,
 }
@@ -415,6 +420,8 @@ impl Default for MinecartData {
             has_ticked: false,
             container: None,
             enabled: true,
+            ignition_source: None,
+            last_activated: 0,
             on_rails: false,
         }
     }

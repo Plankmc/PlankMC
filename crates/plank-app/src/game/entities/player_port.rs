@@ -868,7 +868,8 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
-            | EntityEvent::PlayerDied { .. } => {}
+            | EntityEvent::PlayerDied { .. }
+            | EntityEvent::CommandBlock { .. } => {}
         }
     }
 }
@@ -904,7 +905,9 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
-        | EntityEvent::PlayerDied { .. } => false,
+        | EntityEvent::PlayerDied { .. }
+        // The main drain runs the command (it needs the dispatcher).
+        | EntityEvent::CommandBlock { .. } => false,
     }
 }
 

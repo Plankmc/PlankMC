@@ -86,6 +86,8 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
             has_ticked: stored.boolean("HasTicked").unwrap_or(false),
             container: kind.container_size().map(|_| decode_container(stored)),
             enabled: stored.boolean("Enabled").unwrap_or(true),
+            ignition_source: None,
+            last_activated: 0,
             on_rails: false,
         }),
     };

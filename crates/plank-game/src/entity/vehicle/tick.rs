@@ -12,7 +12,7 @@
 use plank_items::ops::NbtOps;
 use plank_items::{ItemId, ItemStack};
 
-use super::record::{Vehicle, VehicleKind};
+use super::record::{MinecartKind, Vehicle, VehicleKind};
 use crate::entity::players::PlayerPort;
 use crate::entity::{Entity, EntityKind, RemovalReason, remove_entity};
 use crate::living::damage::DamageSource;
@@ -90,6 +90,8 @@ pub fn hurt(
     amount: f32,
     creative: bool,
 ) -> bool {
+    // `MinecartTNT.hurtServer` runs its own part before the shared hurt.
+    super::tnt_minecart::on_hurt(world, id, source);
     let Some(entity) = world.context_ref().entities.get(id) else {
         return false;
     };
@@ -115,14 +117,45 @@ pub fn hurt(
         base.needs_sync = true;
         vehicle.damage
     };
-    if creative || damage <= DESTROY_DAMAGE {
+    // `VehicleEntity.hurtServer`: the destroy branch also runs for a source the kind says
+    // destroys it (a TNT cart hit by fire or an explosion), even under 40 damage.
+    let source_destroys = should_source_destroy(world.as_dyn(), id, source);
+    if (creative || damage <= DESTROY_DAMAGE) && !source_destroys {
         if creative {
             remove_entity(world, id, RemovalReason::Discarded);
         }
     } else {
-        destroy(world, id);
+        destroy_with_source(world, id, source);
     }
     true
+}
+
+/// `VehicleEntity.shouldSourceDestroy`: false for every vehicle but the TNT cart, which is
+/// destroyed by a fire, explosion or flaming projectile source.
+fn should_source_destroy(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    matches!(vehicle_kind(world, id), Some(MinecartKind::Tnt))
+        && super::tnt_minecart::ignites(world, source)
+}
+
+/// `VehicleEntity.destroy(level, source)`: the TNT cart's override lights a fuse instead of
+/// dropping its item; every other vehicle drops.
+fn destroy_with_source(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    if matches!(vehicle_kind(world.as_dyn(), id), Some(MinecartKind::Tnt)) {
+        super::tnt_minecart::destroy(world, id, source);
+    } else {
+        destroy(world, id);
+    }
+}
+
+/// The kind of a stored minecart.
+fn vehicle_kind(world: &dyn BlockWorld, id: i32) -> Option<MinecartKind> {
+    match &world.context_ref().entities.get(id)?.kind {
+        EntityKind::Vehicle(vehicle) => match vehicle.kind {
+            VehicleKind::Minecart(kind) => Some(kind),
+            VehicleKind::Boat { .. } => None,
+        },
+        _ => None,
+    }
 }
 
 /// `Entity.isInvulnerableToBase` for a vehicle: a removed one, an `Invulnerable` one unless
