@@ -46,6 +46,9 @@ pub(crate) struct World {
     pub ticking: TickingView,
     /// The end's dragon fight, without the dragon (`game::end`); `None` in every other level.
     pub end_fight: Option<EndFight>,
+    /// The level's raids (M11e SK-W): the `minecraft:raids` saved data and its dirty flag,
+    /// empty until RS loads it.
+    pub raids: super::village::RaidsLevel,
     /// The level's world border as stored (every level has its own; nothing changes it yet).
     pub border: BorderSettings,
 }
@@ -105,6 +108,7 @@ impl World {
                     .and_then(|data| data.end_fight.as_ref());
                 EndFight::new(info.seed, stored)
             }),
+            raids: super::village::RaidsLevel::default(),
             border: info.border_of(level),
         })
     }

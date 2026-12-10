@@ -28,6 +28,7 @@ pub mod horse;
 pub mod inventory_menu;
 pub mod lectern;
 pub mod loom;
+pub mod merchant;
 pub mod quick_move;
 pub mod remote;
 pub mod result_slot;

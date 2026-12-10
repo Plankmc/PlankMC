@@ -68,6 +68,17 @@ pub fn attempt_to_ring(
     pos: BlockPos,
     direction: Option<Direction>,
 ) -> bool {
+    attempt_to_ring_by(world, pos, direction, None)
+}
+
+/// `attemptToRing(entity, level, pos, direction)`: as [`attempt_to_ring`], with the entity
+/// that rang it for Paper's `BellRingEvent` (`entity` is `None` when no entity did).
+pub fn attempt_to_ring_by(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    direction: Option<Direction>,
+    entity: Option<i32>,
+) -> bool {
     let state = world.state(pos);
     if !has_bell_entity(world.as_dyn(), state, pos) {
         return false;
@@ -75,6 +86,21 @@ pub fn attempt_to_ring(
     let direction = direction
         .or_else(|| get_dir(state, "facing"))
         .unwrap_or(Direction::North);
+    // Paper's `BellRingEvent`: a cancel does not ring (the caller's click still swings).
+    let scope = world.context_ref().hook_scope();
+    let decision = world.context().hooks.ask(|hooks| {
+        hooks.bell_ring(
+            scope,
+            &crate::hooks::BellRing {
+                pos,
+                direction,
+                entity,
+            },
+        )
+    });
+    if decision.is_cancelled() {
+        return false;
+    }
     let data = i32::try_from(direction.ordinal()).unwrap_or(0);
     block_event(world, pos, state, EVENT_RING, data);
     play_sound(
@@ -127,12 +153,11 @@ pub fn use_without_item(
     state: u16,
     hit: &Hit,
 ) -> InteractionResult {
-    let _ = placer;
     let click_y = hit.location.y - f64::from(hit.pos.y);
     if !is_proper_hit(state, hit.face, click_y) {
         return InteractionResult::Pass;
     }
-    attempt_to_ring(world, hit.pos, Some(hit.face));
+    attempt_to_ring_by(world, hit.pos, Some(hit.face), Some(placer.entity_id));
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -258,5 +283,37 @@ mod tests {
         assert!(!trigger_event(&mut world, state, bell, 0, 2));
         world.take_block_entity(bell);
         assert!(!trigger_event(&mut world, state, bell, EVENT_RING, 2));
+    }
+
+    #[test]
+    fn m11e_seam_bell_ring_hook_records_and_cancels() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let mut world = MemoryWorld::new();
+        let hooks = Arc::new(RecordingHooks::new());
+        world.context().hooks = hooks.clone();
+        let bell = p(0, 0, 0);
+        set(
+            &mut world,
+            bell,
+            sw("bell", &[("attachment", "floor"), ("facing", "north")]),
+        );
+        // With hooks that allow, the bell rings and the call is recorded.
+        assert!(attempt_to_ring(&mut world, bell, Some(Direction::South)));
+        assert_eq!(hooks.calls_of(HookId::BellRing).len(), 1);
+        // A cancelled `BellRingEvent` refuses the ring: no block event and no sound.
+        clear_events(&mut world);
+        let events_before = world.context_ref().block_events.records().len();
+        hooks.answer(HookId::BellRing, Answer::Cancel);
+        assert!(!attempt_to_ring(&mut world, bell, Some(Direction::South)));
+        assert_eq!(
+            world.context_ref().block_events.records().len(),
+            events_before
+        );
+        assert!(sounds(&world).is_empty());
+        assert_eq!(hooks.calls_of(HookId::BellRing).len(), 2);
     }
 }
