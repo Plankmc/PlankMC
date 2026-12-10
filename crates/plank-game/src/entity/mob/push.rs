@@ -51,6 +51,10 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     if matches!(mob.species, super::species::Species::Bat(_)) {
         return None;
     }
+    // M11c2 CK: a frozen creaking is not pushable (nor pushed).
+    if !super::kinds::creaking::is_pushable(mob) {
+        return None;
+    }
     let alive = entity.base.is_alive() && mob.living.health > 0.0;
     // A spider's own climbing flag replaces the block test (M11b CS).
     let climbing = || {

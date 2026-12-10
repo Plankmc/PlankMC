@@ -26,6 +26,7 @@ pub mod cauldron;
 pub mod composter;
 pub mod contact;
 pub mod coral;
+pub mod creaking_heart;
 pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;

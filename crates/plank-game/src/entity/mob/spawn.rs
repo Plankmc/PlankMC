@@ -276,7 +276,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
         Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
         // M11c1 SK: each new kind's synched values in its kind file.
-        species if super::kinds::is_c1(species) => super::kinds::sync_data(type_id, species, data),
+        species if super::kinds::is_c1(species) || super::kinds::is_c2(species) => {
+            super::kinds::sync_data(type_id, species, data);
+        }
         // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
         species => super::kinds::fish::sync_data(type_id, species, data),
     }

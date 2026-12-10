@@ -602,6 +602,14 @@ pub fn state_for_placement(
     use Family as F;
     let pos = context.clicked_pos();
     let fresh = with_water(world, default, pos);
+    // M11c2 CK: the creaking heart takes the clicked axis and updates its state from the
+    // logs around it.
+    if super::creaking_heart::is_heart(default) {
+        let axis_state = facing::state_for_placement(world, fresh, context)?;
+        return Some(super::creaking_heart::placement_state(
+            world, axis_state, pos,
+        ));
+    }
     match family(default) {
         F::Plain
         | F::Deferred
@@ -799,6 +807,10 @@ pub fn default_can_be_replaced(state: u16, context: &PlaceContext<'_>) -> bool {
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     use Family as F;
     let state = update.state;
+    // M11c2 CK: the creaking heart schedules its 1-tick state check on any shape update.
+    if super::creaking_heart::is_heart(state) {
+        return super::creaking_heart::update_shape(world, update);
+    }
     let water_after_survival = waterlogged(state) && water_tick_after_survival(state);
     if waterlogged(state) && !water_after_survival {
         schedule_water_tick(world, update.pos);
@@ -1170,6 +1182,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Cauldron(_) => cauldron::tick(world, state, pos),
             R::Composter => composter::tick(world, state, pos),
             R::Lectern => lectern::tick(world, state, pos),
+            // M11c2 CK: the heart's scheduled state check.
+            R::Analog(AnalogKind::CreakingHeart) => {
+                super::creaking_heart::tick(world, state, pos);
+            }
             // Hanging moss has no reaction of its own: its survival tick comes with its
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
@@ -1281,6 +1297,12 @@ impl BlockBehaviour for FamiliesBehaviour {
         pos: BlockPos,
         player: i32,
     ) {
+        if super::creaking_heart::is_heart(state) {
+            // M11c2 CK: the player kills the heart's protector and a natural heart awards
+            // experience.
+            super::creaking_heart::player_will_destroy(world, state, pos, player);
+            return;
+        }
         match reactor(state) {
             Reactor::Fire | Reactor::SoulFire => {
                 fire::place::player_will_destroy(world, state, pos, player);
@@ -1509,9 +1531,25 @@ impl BlockBehaviour for FamiliesBehaviour {
             && crate::blocks::wind_trigger::reacts(state)
         {
             crate::blocks::wind_trigger::on_explosion_hit(world, state, pos, explosion, drops);
+        } else if crate::blocks::creaking_heart::is_heart(state) {
+            // M11c2 CK: the explosion kills the heart's protector and may award experience.
+            crate::blocks::creaking_heart::on_explosion_hit(world, state, pos, explosion, drops);
         } else {
             crate::world::explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
         }
+    }
+
+    fn pre_remove_side_effects(
+        &self,
+        world: &mut dyn BlockWorld,
+        pos: BlockPos,
+        old_state: u16,
+        block_entity: &plank_world::BlockEntity,
+    ) {
+        if crate::blocks::creaking_heart::is_heart(old_state) {
+            crate::blocks::creaking_heart::pre_remove_side_effects(world, pos);
+        }
+        crate::loot::drops::on_block_entity_removed(world, pos, old_state, block_entity);
     }
 
     fn drop_from_explosion(&self, state: u16, explosion: &ExplosionParams) -> bool {

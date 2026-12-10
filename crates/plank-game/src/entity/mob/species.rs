@@ -138,6 +138,8 @@ pub enum Species {
     Illusioner(IllusionerData),
     /// `minecraft:phantom` (M11c1).
     Phantom(PhantomData),
+    /// `minecraft:creaking` (M11c2 CK).
+    Creaking(CreakingData),
 }
 
 impl Species {
@@ -205,6 +207,7 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
+            Some("minecraft:creaking") => Self::Creaking(CreakingData::default()),
             _ => Self::Generic,
         }
     }
@@ -275,6 +278,8 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
         )
     }
 
@@ -357,6 +362,8 @@ impl Species {
                 | Self::Evoker(_)
                 | Self::Vex(_)
                 | Self::Illusioner(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
         )
     }
 
@@ -406,6 +413,27 @@ impl Species {
                 | Self::Illusioner(_)
                 | Self::Phantom(_)
         )
+    }
+
+    /// Whether the species is one of the M11c2 kinds (their hooks live in their kind files).
+    pub const fn is_c2(&self) -> bool {
+        matches!(self, Self::Creaking(_))
+    }
+
+    /// The creaking's fields.
+    pub const fn creaking(&self) -> Option<&CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The creaking's fields, mutable.
+    pub const fn creaking_mut(&mut self) -> Option<&mut CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
     }
 
     /// A fish's `FromBucket`, `None` for any other species.
@@ -596,6 +624,7 @@ impl Species {
             Self::Vex(data) => data.load(nbt),
             Self::Illusioner(data) => data.load(nbt),
             Self::Phantom(data) => data.load(nbt),
+            Self::Creaking(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -726,6 +755,7 @@ impl Species {
             Self::Vex(data) => data.save(out),
             Self::Illusioner(data) => data.save(out),
             Self::Phantom(data) => data.save(out),
+            Self::Creaking(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -841,6 +871,7 @@ pub const SPECIES_KEYS: &[&str] = &[
 pub use super::kinds::blaze::BlazeData;
 pub use super::kinds::bogged::BoggedData;
 pub use super::kinds::camel_husk::CamelHuskData;
+pub use super::kinds::creaking::CreakingData;
 pub use super::kinds::drowned::DrownedData;
 pub use super::kinds::elder_guardian::ElderGuardianData;
 pub use super::kinds::enderman::EndermanData;

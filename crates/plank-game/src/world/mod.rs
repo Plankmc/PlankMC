@@ -510,6 +510,8 @@ pub struct Environment {
     /// `gameplay/piglins_zombify` (M11c1 HG): piglins and hoglins zombify here (on outside
     /// the nether).
     pub piglins_zombify: bool,
+    /// `gameplay/creaking_active` (M11c2 CK): creaking hearts are awake (at night).
+    pub creaking_active: bool,
 }
 
 impl Default for Environment {
@@ -535,6 +537,7 @@ impl Default for Environment {
             moon_brightness: 0.0,
             monsters_burn: false,
             piglins_zombify: true,
+            creaking_active: false,
         }
     }
 }
