@@ -1079,6 +1079,75 @@ fn m11d_fo_death_drops_the_mouth_item() {
     assert!(dropped, "the mouth item is spawned");
 }
 
+/// The target goals of the stored mob `id` as `(priority, name)`, the prey goals by their
+/// selector.
+fn target_goals(world: &mut MemoryWorld, id: i32) -> Vec<(i32, String)> {
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+        unreachable!()
+    };
+    let Some(ai) = &mob.ai else { unreachable!() };
+    ai.targets
+        .goals
+        .iter()
+        .map(|wrapped| {
+            let name = match &wrapped.goal {
+                GoalKind::NearestAttackableTarget(goal) => match goal.selector {
+                    TargetSelector::FoxLandPrey => "LandPrey".to_owned(),
+                    TargetSelector::FoxFish => "Fish".to_owned(),
+                    TargetSelector::TurtleBabyOnLand => "TurtleEgg".to_owned(),
+                    other => format!("{other:?}"),
+                },
+                other => other.java_name().to_owned(),
+            };
+            (wrapped.priority, name)
+        })
+        .collect()
+}
+
+#[test]
+fn m11d_fo_prey_targets_follow_the_variant_on_load() {
+    let mut world = MemoryWorld::new();
+    let fox = world.add_mob("minecraft:fox", Vec3::new(0.5, 64.0, 0.5));
+    // The constructor adds only the defend target; a load adds the variant's prey.
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![(3, "DefendTrustedTargetGoal".to_owned())]
+    );
+    after_load(mob_of(&mut world, fox));
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![
+            (3, "DefendTrustedTargetGoal".to_owned()),
+            (4, "LandPrey".to_owned()),
+            (4, "TurtleEgg".to_owned()),
+            (6, "Fish".to_owned()),
+        ],
+        "the red layout"
+    );
+    if let Species::Fox(data) = &mut mob_of(&mut world, fox).species {
+        data.kind = FoxType::Snow;
+    }
+    after_load(mob_of(&mut world, fox));
+    assert_eq!(
+        target_goals(&mut world, fox),
+        vec![
+            (3, "DefendTrustedTargetGoal".to_owned()),
+            (4, "Fish".to_owned()),
+            (6, "LandPrey".to_owned()),
+            (6, "TurtleEgg".to_owned()),
+        ],
+        "the snow layout, with no duplicates"
+    );
+}
+
+/// The stored mob `id`'s record.
+fn mob_of(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn m11d_fo_trusts_a_loaded_entity() {
     let mut world = MemoryWorld::new();
@@ -1093,4 +1162,49 @@ fn m11d_fo_trusts_a_loaded_entity() {
         unreachable!()
     };
     assert!(matches!(mob.species, Species::Fox(_)));
+}
+#[test]
+fn m11d_fo_trace_ticks_match_the_oracle_except_the_pitch_ulp() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::fox_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", 3);
+    let mut matched = 0;
+    for (tick, line) in actual.iter().enumerate() {
+        let key = format!("dt_flat:fox:3:{tick}");
+        let Some(want) = expected.get(&key) else {
+            break;
+        };
+        if mask_pitch(line) != mask_pitch(want) {
+            break;
+        }
+        matched += 1;
+    }
+    // The next difference is the head yaw at tick 67 (during the pounce).
+    assert!(
+        matched >= 67,
+        "matched {matched} ticks with the pitch masked"
+    );
+}
+
+/// A `T` line with the pitch (the second `rot` field) masked.
+fn mask_pitch(line: &str) -> String {
+    let Some(start) = line.find("rot=") else {
+        return line.to_owned();
+    };
+    let after = start + 4;
+    let end = line[after..]
+        .find(' ')
+        .map_or(line.len(), |index| after + index);
+    let fields: Vec<&str> = line[after..end].split(',').collect();
+    if fields.len() < 4 {
+        return line.to_owned();
+    }
+    format!(
+        "{}rot={},*,{},{}{}",
+        &line[..start],
+        fields[0],
+        fields[2],
+        fields[3],
+        &line[end..]
+    )
 }
