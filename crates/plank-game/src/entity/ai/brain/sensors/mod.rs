@@ -1,6 +1,7 @@
-//! The M11c1 sensors (SK seam): their kinds are declared in [`super::sensor::SensorKind`];
-//! each file is its package's.
+//! The mob-specific sensors (SK seam): their kinds are declared in
+//! [`super::sensor::SensorKind`]; each file is its package's.
 
+pub mod frog;
 pub mod hoglin;
 pub mod items;
 pub mod piglin;

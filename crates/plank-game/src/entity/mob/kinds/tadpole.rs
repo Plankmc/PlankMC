@@ -27,9 +27,24 @@ use plank_types::Vec3;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::{Mob, MobCtx};
+use crate::entity::ai::brain::activity::{Activity, ActivitySpec};
+use crate::entity::ai::brain::behavior::{BehaviorNode, GateBehavior, OrderPolicy, RunningPolicy};
+use crate::entity::ai::brain::behaviors::cooldown::CountDownCooldownTicks;
+use crate::entity::ai::brain::behaviors::frog::trigger_if_in_water;
+use crate::entity::ai::brain::behaviors::look::{
+    LookAtTargetSink, SetEntityLookTargetSometimes, player_type,
+};
+use crate::entity::ai::brain::behaviors::panic::{AnimalPanic, PanicCauses};
+use crate::entity::ai::brain::behaviors::stroll::RandomStroll;
+use crate::entity::ai::brain::behaviors::temptation::FollowTemptation;
+use crate::entity::ai::brain::behaviors::walk::{MoveToTargetSink, SetWalkTargetFromLookTarget};
+use crate::entity::ai::brain::memory::{MemoryId, MemoryStatus};
+use crate::entity::ai::brain::sensor::SensorKind;
+use crate::entity::ai::brain::{Brain, BrainSpec};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::util::java_random::JavaRandom;
 
 /// `BABY_START_AGE`: the age of a fresh tadpole.
 pub const BABY_START_AGE: i32 = -24_000;
@@ -89,6 +104,18 @@ impl super::d1::Hooks for Hooks {
 
     fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
         sounds(mob)
+    }
+
+    fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
+        register_goals(ai);
+    }
+
+    fn custom_server_ai_step(
+        &self,
+        cx: &mut crate::entity::ai::AiCx<'_, '_>,
+        brain: Option<&mut Brain>,
+    ) {
+        custom_server_ai_step(cx, brain);
     }
 }
 
@@ -183,11 +210,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     InteractionResult::Success(SwingSource::Server)
 }
 
-/// `Tadpole.checkTadpoleSpawnRules` (reconstructed): water at the position and below it.
+/// The registered spawn rule of the tadpole: `Mob.checkMobSpawnRules`, the block below is a
+/// valid spawn floor (the oracle's `R` line: true on grass, with no water rule).
 pub fn check_spawn_rules(world: &dyn crate::world::BlockWorld, pos: plank_types::BlockPos) -> bool {
-    let water =
-        |at: plank_types::BlockPos| crate::fluids::state::fluid_state(world.state(at)).is_water();
-    water(pos) && water(plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z))
+    let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
+    super::zombie::valid_spawn_floor(world.state(below))
 }
 
 /// The mob's sound events: the tadpole's hurt and death (its ambient is none).
@@ -198,6 +225,78 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
         hurt: sound_id("minecraft:entity.tadpole.hurt"),
         death: sound_id("minecraft:entity.tadpole.death"),
         step: None,
+    }
+}
+
+/// The tadpole's sensors, in list order (the oracle's `H` line): nearest living entities,
+/// nearest players, hurt by, frog temptations.
+pub const SENSORS: &[SensorKind] = &[
+    SensorKind::NearestLivingEntities,
+    SensorKind::NearestPlayers,
+    SensorKind::HurtBy,
+    SensorKind::FrogTemptations,
+];
+
+/// `TadpoleAi.getActivities`: the tadpole brain.
+pub fn brain_spec() -> BrainSpec {
+    let core = ActivitySpec::from_priority(
+        Activity::Core,
+        0,
+        vec![
+            AnimalPanic::node(2.0, PanicCauses::All),
+            LookAtTargetSink::node(45, 90),
+            MoveToTargetSink::node(150, 250),
+            CountDownCooldownTicks::node(MemoryId::TemptationCooldownTicks),
+        ],
+    );
+    let idle = ActivitySpec::new(
+        Activity::Idle,
+        vec![
+            (
+                0,
+                SetEntityLookTargetSometimes::node(player_type(), 6.0, (30, 60)),
+            ),
+            (1, FollowTemptation::node(FollowTemptation::new(1.25, 2.0))),
+            (
+                2,
+                BehaviorNode::Gate(GateBehavior::new(
+                    vec![(MemoryId::WalkTarget, MemoryStatus::ValueAbsent)],
+                    Vec::new(),
+                    OrderPolicy::Ordered,
+                    RunningPolicy::TryAll,
+                    vec![
+                        (RandomStroll::swim_node(0.5), 2),
+                        (SetWalkTargetFromLookTarget::node(0.5, 3), 3),
+                        (trigger_if_in_water(), 5),
+                    ],
+                )),
+            ),
+        ],
+    );
+    BrainSpec {
+        sensors: SENSORS,
+        activities: vec![core, idle],
+        core: Activity::Core,
+        default: Activity::Idle,
+    }
+}
+
+/// `TadpoleAi.updateActivity`: the first valid of IDLE (the only non-core activity).
+pub fn update_activity(brain: &mut Brain) {
+    brain.set_active_activity_to_first_valid(&[Activity::Idle]);
+}
+
+/// `registerGoals` of a fresh tadpole: its brain (built without drawing: the constructor
+/// draws the sensor delays from the entity random next).
+pub fn register_goals(ai: &mut crate::entity::ai::MobAi) {
+    ai.brain = Some(Box::new(Brain::new(&brain_spec(), &mut JavaRandom::new(0))));
+}
+
+/// `Tadpole.customServerAiStep`: the brain tick, then the activity update.
+pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>, brain: Option<&mut Brain>) {
+    if let Some(brain) = brain {
+        brain.tick(cx);
+        update_activity(brain);
     }
 }
 
