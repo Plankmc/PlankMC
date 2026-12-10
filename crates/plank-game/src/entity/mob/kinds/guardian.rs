@@ -742,8 +742,8 @@ pub fn move_control(
     let length = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
     let (xd, yd, zd) = (delta.x / length, delta.y / length, delta.z / length);
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-    let wanted_yaw = (crate::util::mth::atan2(delta.z, delta.x)
-        * f64::from(180.0_f32 / std::f32::consts::PI)) as f32
+    let wanted_yaw = (crate::util::mth::atan2(delta.z, delta.x) * 180.0
+        / f64::from(std::f32::consts::PI)) as f32
         - 90.0;
     let yaw = rotlerp(cx.base().yaw, wanted_yaw, 90.0);
     cx.base_mut().yaw = yaw;
