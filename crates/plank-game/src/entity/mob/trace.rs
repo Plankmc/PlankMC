@@ -56,8 +56,10 @@ pub(crate) const MATCHED: [(&str, usize, usize); 12] = [
     // A skeleton without a bow chases its target from tick 22; the look pitch differs by one
     // ulp at 25. The oracle's pitches over every chase fit neither the float nor the decimal
     // eye heights exactly: a vertical offset of about -0.1200000015 fits them all, which no
-    // reading of 1.74 and 1.62 gives (the decimals fit the most ticks).
-    ("walk_flat_open", 4, 24),
+    // reading of 1.74 and 1.62 gives (the decimals fit the most ticks). Its dummy target is a
+    // villager whose ambient pitch draws from Plank's shared entity random at tick 20 (the
+    // oracle gives each mob its own random), so the range stops before it.
+    ("walk_flat_open", 4, 19),
     // A husk never starts a goal in its 60 ticks.
     ("walk_flat_open", 5, 60),
     // An armadillo: its first brain tick (look around, a walk target). Tick 2 follows the

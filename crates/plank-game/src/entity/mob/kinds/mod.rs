@@ -1438,13 +1438,34 @@ pub fn killed_entity(
         players: &mut players,
         id: killer,
     };
-    match stored_which(&cx) {
+    // M11e VC: a zombie-family killer may infect a villager victim
+    // (`Zombie.killedEntity`); the infection means its drops do not spawn.
+    let perished = if is_zombie_family(stored_which(&cx)) {
+        villager::zombie_killed_entity(&mut cx, victim, source)
+    } else {
+        true
+    };
+    let kind = match stored_which(&cx) {
         Some(Which::Creeper) => creeper::killed_entity(&mut cx, victim, source),
         Some(Which::C1(kind)) => c1!(kind, killed_entity(&mut cx, victim, source)),
         Some(Which::D1(kind)) => d1!(kind, killed_entity(&mut cx, victim, source)),
         Some(Which::E1(kind)) => e1!(kind, killed_entity(&mut cx, victim, source)),
         _ => true,
-    }
+    };
+    perished && kind
+}
+
+/// Whether `which` is a `Zombie` (the infection's killer family): the zombie, the husk, the
+/// drowned, the zombie villager and the zombified piglin.
+fn is_zombie_family(which: Option<Which>) -> bool {
+    matches!(
+        which,
+        Some(
+            Which::Zombie
+                | Which::Husk
+                | Which::C1(C1::Drowned | C1::ZombieVillager | C1::ZombifiedPiglin)
+        )
+    )
 }
 
 /// `canStandOnFluid(fluid)` (the strider's lava; NF wires it into the collision context).

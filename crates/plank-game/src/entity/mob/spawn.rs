@@ -166,7 +166,7 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     base.yaw = yaw;
     let mut mob = MobState::default();
     mob.body.head_yaw = yaw;
-    if species.is_ageable() || species.is_ageable_water_creature() {
+    if species.has_ageable_state() {
         mob.ageable = Some(AgeableState::default());
     }
     // The type's navigation first (`Mob`'s constructor), so the goals' flags land on it.
@@ -207,6 +207,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     }
     // M11d FO: `Fox`'s constructor lets it pick up loot.
     if matches!(record.species, Species::Fox(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11e VC: `Villager`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Villager(_)) {
         record.mob.can_pick_up_loot = true;
     }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
@@ -477,6 +481,7 @@ const fn is_conversion(reason: SpawnReason) -> bool {
             | SpawnReason::Frozen
             | SpawnReason::Lightning
             | SpawnReason::PiglinZombified
+            | SpawnReason::Infection
     )
 }
 

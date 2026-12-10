@@ -1,27 +1,63 @@
-//! `minecraft:villager` (M11e SK-K seam): the species data and its hook table.
+//! `minecraft:villager` (M11e VC): the villager record and its hook table.
 //!
 //! [`VillagerState`] is the entity-owned state `Villager` and `AbstractVillager` keep: the
-//! synched [`VillagerData`] with its finalized flag, the merchant's offers and inventory, the
-//! gossip container and the experience and restock clocks. VC implements the kind here and
-//! flips `Species::has_runtime_codec` when it is done; until then the saved compound stays
-//! opaque and round-trips byte for byte.
+//! synched [`VillagerData`] with its finalized flag and unhappy counter, the merchant's
+//! offers and inventory, the gossip container, the experience, restock and gossip clocks.
+//! [`data`] holds the shared data records (the villager data codec, the inventory container
+//! and the profession metadata).
+//!
+//! **Record.** The saved keys are `Offers` (when the list exists), `Inventory`, then
+//! `VillagerData`, `VillagerDataFinalized`, `FoodLevel`, `Gossips`, `Xp`, `LastRestock`,
+//! `LastGossipDecay` and `RestocksToday`. A `VillagerData` compound (or a true finalized flag)
+//! marks the data finalized. Every key the kind does not own stays an unknown key of the base
+//! record, so a villager file round-trips.
+//!
+//! **Metadata.** `DATA_UNHAPPY_COUNTER`, `DATA_VILLAGER_DATA` (the serializer's wire form) and
+//! `DATA_VILLAGER_DATA_FINALIZED`; the shared mob sync writes the baby and age-locked flags of
+//! the ageable record.
+//!
+//! **Behaviour.** The constructor's navigation (doors, floating, fire maluses) and loot
+//! pickup; `finalizeSpawn` (a bred villager loses its profession, the type comes from the
+//! biome unless finalized, and the ageable part never spawns a baby); the unhappy counter and
+//! the gossip decay clock; the food/breeding points; the restock counters; the level-up
+//! threshold; the lightning conversion to a witch and the zombie infection; the biome-weighted
+//! child; the sounds and the never-despawn rule.
+//!
+//! Known differences (the other M11e packages own them): the merchant screen, offer
+//! generation, special prices and the restock events (ME, TR), the gossip storage, decay and
+//! reputation events (GP), and the POI ticket release on death (PO) are not in this base. The
+//! brain spec is BA's: the schedule API does not exist yet, so no brain is installed here (SK:
+//! the neutral spec must not run as live AI).
+
 pub mod data;
 
 #[cfg(test)]
 mod tests;
 
+use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 
-use crate::entity::data::SynchedData;
-use crate::village::gossip::GossipContainer;
-use crate::village::offers::MerchantOffers;
-use data::{VillagerData, VillagerInventory};
+use super::super::breeding::BreedOffspring;
+use super::super::convert::{ConversionParams, convert_to_gated, convert_to_with};
+use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::{Mob, MobCtx};
+use crate::entity::ai::brain::Brain;
+use crate::entity::ai::{AiCx, MobAi};
+use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::lightning::ThunderOutcome;
+use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::{Decision, EntityZap, SpawnReason, TransformReason};
+use crate::interaction::place_context::Hand;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::world::BlockWorld;
+use data::{PROFESSIONS, TYPES, VillagerData, VillagerInventory, registry_id};
 
 /// `Villager`'s fields (the `AbstractVillager` part first, as its save order).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VillagerState {
     /// `offers` (`Offers`); `None` while the merchant has no list.
-    pub offers: Option<MerchantOffers>,
+    pub offers: Option<crate::village::offers::MerchantOffers>,
     /// `inventory` (`Inventory`, eight slots).
     pub inventory: VillagerInventory,
     /// `DATA_VILLAGER_DATA` (`VillagerData`).
@@ -31,7 +67,7 @@ pub struct VillagerState {
     /// `foodLevel` (`FoodLevel`).
     pub food_level: i8,
     /// `gossips` (`Gossips`).
-    pub gossips: GossipContainer,
+    pub gossips: crate::village::gossip::GossipContainer,
     /// `villagerXp` (`Xp`).
     pub xp: i32,
     /// `lastRestockGameTime` (`LastRestock`).
@@ -40,13 +76,41 @@ pub struct VillagerState {
     pub last_gossip_decay: i64,
     /// `numberOfRestocksToday` (`RestocksToday`).
     pub restocks_today: i32,
+    /// `DATA_UNHAPPY_COUNTER` (synched, not saved).
+    pub unhappy_counter: i32,
+    /// `tradingPlayer`'s entity id (not saved).
+    pub trading_player: Option<i32>,
+    /// `lastTradedPlayer`'s entity id (not saved): the reputation event waits for the next
+    /// AI step.
+    pub last_traded_player: Option<i32>,
+    /// `lastGossipTime` (not saved): the last gossip exchange.
+    pub last_gossip_time: i64,
+    /// `lastRestockCheckDay` (not saved): the timeline period of the last restock check.
+    pub last_restock_check_day: i64,
 }
 
 impl VillagerState {
+    /// `Villager.BREEDING_FOOD_THRESHOLD`: the food points a pair needs.
+    pub const BREEDING_FOOD_THRESHOLD: i32 = 12;
+    /// `Villager.MAX_GOSSIP_TOPICS`.
+    pub const MAX_GOSSIP_TOPICS: i32 = 10;
+    /// `Villager.GOSSIP_COOLDOWN`: the ticks between two gossip exchanges.
+    pub const GOSSIP_COOLDOWN: i64 = 1200;
+    /// `Villager.GOSSIP_DECAY_INTERVAL`.
+    pub const GOSSIP_DECAY_INTERVAL: i64 = 24000;
+    /// `Villager.TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING`.
+    pub const TIME_SINCE_SLEEPING_FOR_GOLEM_SPAWNING: i64 = 24000;
+    /// The restock cooldown: a second restock needs 2400 ticks since the first.
+    pub const RESTOCK_COOLDOWN: i64 = 2400;
+    /// The half day after which a restock check resets the day.
+    pub const HALF_DAY: i64 = 12000;
+    /// `setUnhappy()`'s counter.
+    pub const UNHAPPY_TICKS: i32 = 40;
+
     /// `readAdditionalSaveData`: `AbstractVillager`'s offers and inventory, then `Villager`'s
     /// own keys. A `VillagerData` compound (or the finalized flag) marks the data finalized.
     pub fn load(&mut self, nbt: &Compound) {
-        self.offers = MerchantOffers::from_nbt(nbt);
+        self.offers = crate::village::offers::MerchantOffers::from_nbt(nbt);
         self.inventory.load(nbt);
         let data = nbt.compound("VillagerData");
         if nbt.boolean("VillagerDataFinalized").unwrap_or(false) || data.is_some() {
@@ -78,12 +142,744 @@ impl VillagerState {
         out.insert("LastGossipDecay", self.last_gossip_decay);
         out.insert("RestocksToday", self.restocks_today);
     }
+
+    /// `setVillagerData`: a profession change drops the offer list.
+    pub fn set_data(&mut self, data: VillagerData) {
+        if self.data.profession != data.profession {
+            self.offers = None;
+        }
+        self.data = data;
+    }
+
+    /// `setVillagerDataFinalized`.
+    pub fn set_finalized(&mut self, finalized: bool) {
+        self.finalized = finalized;
+    }
+
+    /// `isTrading`: a customer is using the merchant.
+    pub const fn is_trading(&self) -> bool {
+        self.trading_player.is_some()
+    }
+
+    /// `setTradingPlayer`'s field write (the merchant screen is ME's).
+    pub fn set_trading_player(&mut self, player: Option<i32>) {
+        self.trading_player = player;
+    }
+
+    /// `stopTrading`: no customer.
+    pub fn stop_trading(&mut self) {
+        self.trading_player = None;
+    }
+
+    /// `shouldIncreaseLevel`: a level below 5 whose XP reached its next threshold.
+    pub fn should_increase_level(&self) -> bool {
+        VillagerData::can_level_up(self.data.level)
+            && self.xp >= VillagerData::max_xp_per_level(self.data.level)
+    }
+
+    /// `increaseMerchantCareer`'s data part: the level up. The trade update of the new level
+    /// is TR's. Returns whether the level changed.
+    pub fn increase_level(&mut self) -> bool {
+        if !self.should_increase_level() {
+            return false;
+        }
+        self.set_data(self.data.with_level(self.data.level + 1));
+        true
+    }
+
+    /// `allowedToRestock`: the first restock of the day, or a second one after the cooldown.
+    pub const fn allowed_to_restock(&self, game_time: i64) -> bool {
+        self.restocks_today == 0
+            || (self.restocks_today < 2 && game_time > self.last_restock + Self::RESTOCK_COOLDOWN)
+    }
+
+    /// `restock`'s clock part: the restock time and the day's count. The offer resets and the
+    /// demand update are TR's.
+    pub fn note_restock(&mut self, game_time: i64) {
+        self.last_restock = game_time;
+        self.restocks_today += 1;
+    }
+
+    /// `catchUpDemand`'s missed updates (`2 - numberOfRestocksToday`, at least 0): TR resets
+    /// the offers once per missed update and updates the demand as many times.
+    pub const fn missed_restock_updates(&self) -> i32 {
+        let missed = 2 - self.restocks_today;
+        if missed > 0 { missed } else { 0 }
+    }
+
+    /// `resetNumberOfRestocks`'s data part (after TR's catch-up).
+    pub fn reset_restocks_today(&mut self) {
+        self.restocks_today = 0;
+    }
+
+    /// `shouldRestock`'s clock part: the new-day check (the half day, or the timeline period
+    /// advancing) resets the restock time and count; returns whether the villager may restock
+    /// now. Whether an offer needs it is TR's.
+    pub fn restock_clock(&mut self, game_time: i64, current_day: i64) -> bool {
+        let half_day_passed = self.last_restock + Self::HALF_DAY;
+        let mut new_day = game_time > half_day_passed;
+        new_day |= self.last_restock_check_day > 0 && current_day > self.last_restock_check_day;
+        self.last_restock_check_day = current_day;
+        if new_day {
+            self.last_restock = game_time;
+            self.reset_restocks_today();
+        }
+        self.allowed_to_restock(game_time)
+    }
+
+    /// `maybeDecayGossip`'s clock: at the first call it only records the time, after the
+    /// interval it records it again and returns true (the caller decays the container, GP's).
+    pub fn maybe_decay_gossip(&mut self, game_time: i64) -> bool {
+        if self.last_gossip_decay == 0 {
+            self.last_gossip_decay = game_time;
+            false
+        } else if game_time
+            >= self
+                .last_gossip_decay
+                .saturating_add(Self::GOSSIP_DECAY_INTERVAL)
+        {
+            self.last_gossip_decay = game_time;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether a gossip exchange with a partner whose last exchange was `other_last` may
+    /// happen at `timestamp` (`Villager.gossip`'s two cooldown checks: this villager's and
+    /// the partner's).
+    pub fn can_gossip(&self, timestamp: i64, other_last: i64) -> bool {
+        let ready = |last: i64| timestamp < last || timestamp >= last + Self::GOSSIP_COOLDOWN;
+        ready(self.last_gossip_time) && ready(other_last)
+    }
+
+    /// The food points of the inventory.
+    pub fn count_food_points(&self) -> i32 {
+        self.inventory.count_food_points()
+    }
+
+    /// `hungry`: below the breeding threshold.
+    pub const fn hungry(&self) -> bool {
+        self.food_level < 12
+    }
+
+    /// `canBreed`: enough food, awake, adult.
+    pub fn can_breed(&self, sleeping: bool, age: i32) -> bool {
+        i32::from(self.food_level) + self.count_food_points() >= Self::BREEDING_FOOD_THRESHOLD
+            && !sleeping
+            && age == 0
+    }
+
+    /// `hasExcessFood`: 24 points or more in the inventory.
+    pub fn has_excess_food(&self) -> bool {
+        self.count_food_points() >= 24
+    }
+
+    /// `wantsMoreFood`: fewer than 12 points in the inventory.
+    pub fn wants_more_food(&self) -> bool {
+        self.count_food_points() < 12
+    }
+
+    /// `hasFarmSeeds`: a stack in `#minecraft:villager_plantable_seeds`.
+    pub fn has_farm_seeds(&self) -> bool {
+        self.inventory.has_any_matching(|stack| {
+            item_tagged(stack.item(), "minecraft:villager_plantable_seeds")
+        })
+    }
+
+    /// `eatUntilFull`: eats inventory food, slot by slot, until the food level is full.
+    pub fn eat_until_full(&mut self) {
+        if !self.hungry() {
+            return;
+        }
+        for slot in 0..VillagerInventory::SLOTS {
+            let stack = self.inventory.get_item(slot);
+            let Some(nutrition) = VillagerInventory::food_nutrition(&stack) else {
+                continue;
+            };
+            let count = stack.count();
+            let mut to_remove = 0;
+            for _ in 0..count {
+                #[allow(clippy::cast_possible_truncation, reason = "Java's byte narrowing")]
+                {
+                    self.food_level = (i32::from(self.food_level) + nutrition) as i8;
+                }
+                to_remove += 1;
+                if !self.hungry() {
+                    self.inventory.remove_item(slot, to_remove);
+                    return;
+                }
+            }
+            self.inventory.remove_item(slot, to_remove);
+        }
+    }
+
+    /// `eatAndDigestFood`: fill up, then consume 12 points.
+    pub fn eat_and_digest_food(&mut self) {
+        self.eat_until_full();
+        #[allow(clippy::cast_possible_truncation, reason = "Java's byte narrowing")]
+        {
+            self.food_level = (i32::from(self.food_level) - 12) as i8;
+        }
+    }
+
+    /// `wantsToPickUp(level, stack)`: a pick-up item, villager food, or the profession's
+    /// requested item, if the inventory has room.
+    pub fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+        let item = stack.item();
+        (item_tagged(item, "minecraft:villager_picks_up")
+            || VillagerInventory::food_nutrition(stack).is_some()
+            || VillagerInventory::profession_wants(self.data.profession, item))
+            && self.inventory.can_add_item(stack)
+    }
+
+    /// The player reputation from the gossip container (`getPlayerReputation`): the sum of
+    /// each entry's value times its type's weight (GP's typed model; none yet, so 0).
+    pub fn player_reputation(&self, _player_uuid: u128) -> i32 {
+        0
+    }
+}
+
+/// Whether `item` is in item tag `tag`.
+fn item_tagged(item: plank_items::ItemId, tag: &str) -> bool {
+    plank_data::tags::registry_tag("minecraft:item", tag)
+        .is_some_and(|t| t.contains(u32::from(item.raw())))
+}
+
+/// The villager fields of `mob`.
+pub fn state(mob: &Mob) -> Option<&VillagerState> {
+    match &mob.species {
+        super::super::species::Species::Villager(state) => Some(state),
+        _ => None,
+    }
+}
+
+/// The villager fields of `mob`, mutable.
+pub fn state_mut(mob: &mut Mob) -> Option<&mut VillagerState> {
+    match &mut mob.species {
+        super::super::species::Species::Villager(state) => Some(state),
+        _ => None,
+    }
 }
 
 /// `Villager`'s hooks: VC overrides only the hooks it implements.
 pub struct Hooks;
 
-impl super::e1::Hooks for Hooks {}
+impl super::e1::Hooks for Hooks {
+    fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
+        register_goals(ai, type_id);
+    }
+
+    fn finalize(
+        &self,
+        fin: &mut Finalize<'_, '_>,
+        group: &mut SpawnGroupData,
+        pos: plank_types::Vec3,
+        yaw: f32,
+    ) {
+        finalize(fin, group, pos, yaw);
+    }
+
+    fn check_spawn_rules(
+        &self,
+        world: &dyn BlockWorld,
+        type_id: i32,
+        reason: SpawnReason,
+        pos: plank_types::BlockPos,
+        l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        check_spawn_rules(world, type_id, reason, pos, l)
+    }
+
+    fn custom_server_ai_step(&self, cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
+        custom_server_ai_step(cx, brain);
+    }
+
+    fn post_tick(&self, cx: &mut MobCtx<'_>) {
+        post_tick(cx);
+    }
+
+    fn on_hurt(&self, cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
+        on_hurt(cx, source, outcome);
+    }
+
+    fn interact(&self, cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+        interact(cx, player, hand)
+    }
+
+    fn sounds(&self, mob: &Mob, type_id: i32) -> super::super::sounds::MobSoundSet {
+        sounds(mob, type_id)
+    }
+
+    fn thunder_hit(&self, cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
+        thunder_hit(cx, bolt)
+    }
+
+    fn before_remove(&self, world: &mut dyn BlockWorld, id: i32) {
+        before_remove(world, id);
+    }
+
+    fn remove_when_far_away(
+        &self,
+        species: &super::super::species::Species,
+        named: bool,
+        tick_count: i32,
+    ) -> Option<bool> {
+        remove_when_far_away(species, named, tick_count)
+    }
+
+    fn get_breed_offspring(&self, cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring {
+        get_breed_offspring(cx, partner)
+    }
+}
+
+/// `registerGoals` of a fresh villager: the navigation of `Villager` and `AbstractVillager`.
+/// The brain spec is BA's (it needs the schedule API); the loot pickup flag is the
+/// constructor's, set in the spawn code.
+pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let _ = type_id;
+    use crate::entity::ai::Navigator;
+    use crate::entity::ai::path::types::PathType;
+    ai.navigation.set_can_open_doors(true);
+    ai.navigation.set_can_float(true);
+    ai.navigation.set_malus(PathType::FireInNeighbor, 16.0);
+    ai.navigation.set_malus(PathType::Fire, -1.0);
+}
+
+/// `finalizeSpawn` of `Villager`: a bred villager is unemployed, the type comes from the
+/// biome unless the data is finalized, then `AbstractVillager`'s group data (never a baby)
+/// and the ageable and mob rolls.
+pub(crate) fn finalize(
+    fin: &mut Finalize<'_, '_>,
+    group: &mut SpawnGroupData,
+    pos: plank_types::Vec3,
+    yaw: f32,
+) {
+    let _ = yaw;
+    if fin.reason == SpawnReason::Breeding
+        && let Some(state) = state_mut(fin.mob)
+    {
+        state.set_data(
+            state
+                .data
+                .with_profession(registry_id(PROFESSIONS, "minecraft:none")),
+        );
+    }
+    finalize_villager_type(fin, pos);
+    // `AbstractVillager.finalizeSpawn`: `new AgeableMobGroupData(false)`.
+    group.ageable.get_or_insert_with(|| GameAgeableGroup {
+        should_spawn_baby: false,
+        ..GameAgeableGroup::default()
+    });
+    fin.generic(group);
+}
+
+/// `AgeableMobGroupData` of the spawn module.
+type GameAgeableGroup = super::super::spawn::AgeableGroup;
+
+/// `VillagerDataHolder.finalizeVillagerType`: the type of the biome at `pos`, once.
+fn finalize_villager_type(fin: &mut Finalize<'_, '_>, pos: plank_types::Vec3) {
+    if state(fin.mob).is_none_or(|state| state.finalized) {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of the position")]
+    let block = plank_types::BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
+    let biome = crate::environment::biome_zoom::biome_at(&*fin.world, block);
+    let biome_name = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .and_then(|registry| registry.entry(biome))
+        .unwrap_or("minecraft:plains");
+    let villager_type = registry_id(TYPES, super::zombie_villager::type_for_biome(biome_name));
+    if let Some(state) = state_mut(fin.mob) {
+        state.data.villager_type = villager_type;
+        state.finalized = true;
+    }
+}
+
+/// `Mob.checkMobSpawnRules` for the villager (the shared on-ground placement): a spawner, or
+/// a sturdy floor. The floor test is the monsters' shared one, whose light rule a villager's
+/// default `isValidSpawn` does not have (a known small difference).
+pub fn check_spawn_rules(
+    world: &dyn BlockWorld,
+    type_id: i32,
+    reason: SpawnReason,
+    pos: plank_types::BlockPos,
+    l: &mut dyn crate::loot::random::RandomSource,
+) -> bool {
+    let _ = (type_id, l);
+    matches!(reason, SpawnReason::Spawner | SpawnReason::TrialSpawner)
+        || super::zombie::valid_spawn_floor(world.state(plank_types::BlockPos::new(
+            pos.x,
+            pos.y - 1,
+            pos.z,
+        )))
+}
+
+/// `customServerAiStep`: the brain tick, the last trade's reputation event and particles, the
+/// raid splash roll, and the end of a trade with no offers.
+pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
+    if let Some(brain) = brain {
+        brain.tick(cx);
+    }
+    // `lastTradedPlayer`: the TRADE reputation event is GP's; the happy particles are here.
+    let traded = state_mut(cx.mob.mob_mut()).and_then(|state| state.last_traded_player.take());
+    if traded.is_some() {
+        cx.mob.entity_event(14);
+    }
+    // The raid splash roll is drawn every tick (its outcome is RS's): keep the entity
+    // random's sequence exact.
+    if !cx.mob.mob().mob.no_ai {
+        let _roll = cx.mob.e().next_int(100);
+    }
+    let stop = state(cx.mob.mob()).is_some_and(|state| {
+        state.is_trading() && state.offers.as_ref().is_none_or(|o| o.is_empty())
+    });
+    if stop && let Some(state) = state_mut(cx.mob.mob_mut()) {
+        state.stop_trading();
+    }
+}
+
+/// `Villager.tick`'s tail: the unhappy counter and the gossip decay clock.
+pub fn post_tick(cx: &mut MobCtx<'_>) {
+    let unhappy = state(cx.mob()).map_or(0, |state| state.unhappy_counter);
+    if unhappy > 0 {
+        if let Some(state) = state_mut(cx.mob_mut()) {
+            state.unhappy_counter = unhappy - 1;
+        }
+        let type_id = cx.type_id();
+        if let Some(slot) = index(type_id, "DATA_UNHAPPY_COUNTER") {
+            let value = state(cx.mob()).map_or(0, |state| state.unhappy_counter);
+            cx.base_mut()
+                .data
+                .set_typed(type_id, slot, DataValue::Int(value));
+        }
+    }
+    let game_time = cx.game_time();
+    // The gossip container's decay is GP's: when it lands, a due result decays it here.
+    let _decay_due =
+        state_mut(cx.mob_mut()).is_some_and(|state| state.maybe_decay_gossip(game_time));
+}
+
+/// `AbstractVillager.playCelebrateSound` and the villager's sounds: sleeping is silent (not
+/// modelled: no sleeping state yet), a trading villager sounds its trade.
+pub fn sounds(mob: &Mob, type_id: i32) -> super::super::sounds::MobSoundSet {
+    use super::super::sounds::{MobSoundSet, sound_id};
+    let _ = type_id;
+    let trading = state(mob).is_some_and(VillagerState::is_trading);
+    let ambient = if trading {
+        sound_id("minecraft:entity.villager.trade")
+    } else {
+        sound_id("minecraft:entity.villager.ambient")
+    };
+    MobSoundSet {
+        ambient,
+        hurt: sound_id("minecraft:entity.villager.hurt"),
+        death: sound_id("minecraft:entity.villager.death"),
+        step: None,
+    }
+}
+
+/// `setUnhappy`: the counter and the refusal sound.
+fn set_unhappy(cx: &mut MobCtx<'_>) {
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.unhappy_counter = VillagerState::UNHAPPY_TICKS;
+    }
+    let type_id = cx.type_id();
+    if let Some(slot) = index(type_id, "DATA_UNHAPPY_COUNTER") {
+        let value = state(cx.mob()).map_or(0, |state| state.unhappy_counter);
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Int(value));
+    }
+    let pitch = super::super::sounds::voice_pitch(cx);
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.villager.no") {
+        cx.sound(sound, 1.0, pitch);
+    }
+}
+
+/// `mobInteract`: the trade gating; a baby refuses with the unhappy counter, no offers
+/// consume the interaction, else the trade starts (the merchant screen is ME's).
+pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+        return InteractionResult::Pass;
+    };
+    let spawn_egg = plank_items::ItemId::from_name("minecraft:villager_spawn_egg") == Some(item);
+    let trading = state(cx.mob()).is_some_and(VillagerState::is_trading);
+    if spawn_egg || !cx.is_alive() || trading {
+        return InteractionResult::Pass;
+    }
+    if cx.mob().is_baby() {
+        set_unhappy(cx);
+        return InteractionResult::Success(SwingSource::Client);
+    }
+    let no_offers = state(cx.mob())
+        .and_then(|state| state.offers.as_ref())
+        .is_none_or(crate::village::offers::MerchantOffers::is_empty);
+    if hand == Hand::Main && no_offers {
+        set_unhappy(cx);
+    }
+    if no_offers {
+        return InteractionResult::Consume;
+    }
+    start_trading(cx, player);
+    InteractionResult::Success(SwingSource::Client)
+}
+
+/// `startTrading`: the special prices (TR) then the customer.
+fn start_trading(cx: &mut MobCtx<'_>, player: i32) {
+    if let Some(state) = state_mut(cx.mob_mut()) {
+        state.set_trading_player(Some(player));
+    }
+}
+
+/// `Villager.thunderHit`: outside peaceful, a villager struck by lightning becomes a witch
+/// (Paper's `EntityZapEvent` may cancel, then the base hit), with the witch finalized as a
+/// conversion, persistent, and the villager's POIs released.
+pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
+    const REPLACEMENT: &str = "minecraft:witch";
+    if cx.world.context_ref().environment.difficulty == 0 {
+        return ThunderOutcome::Base;
+    }
+    let Some(to_type) = crate::entity::types::type_id(REPLACEMENT) else {
+        return ThunderOutcome::Base;
+    };
+    let mut cancelled = false;
+    let converted = convert_to_gated(
+        cx,
+        to_type,
+        TransformReason::Lightning,
+        ConversionParams::single(false, false),
+        |cx, converted| {
+            super::super::spawn::finalize_spawn(
+                &mut *cx.world,
+                converted,
+                SpawnReason::Lightning,
+                &mut SpawnGroupData::default(),
+            );
+            if let EntityKind::Mob(mob) = &mut converted.kind {
+                mob.mob.persistence_required = true;
+            }
+            release_all_pois(&mut *cx.world, cx.id);
+        },
+        |cx, _| {
+            let event = EntityZap {
+                entity: cx.id,
+                bolt,
+                replacement_type: REPLACEMENT,
+            };
+            let hooks = cx.hooks();
+            let scope = cx.world.context_ref().hook_scope();
+            cancelled = matches!(
+                hooks.ask(|hooks| hooks.entity_zap(scope, &event)),
+                Decision::Cancel
+            );
+            !cancelled
+        },
+    );
+    if converted.is_some() || cancelled {
+        ThunderOutcome::Handled
+    } else {
+        ThunderOutcome::Base
+    }
+}
+
+/// `Villager.releaseAllPois`: the HOME, JOB_SITE, POTENTIAL_JOB_SITE and MEETING_POINT
+/// tickets. The POI manager's release (PO) is not in this base, so nothing is released yet;
+/// the memories are left so it can release them later.
+pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
+    let _ = (world, id);
+}
+
+/// `Villager.actuallyHurt`'s reputation part: a player's hurt angers the villager (entity
+/// event 13). The VILLAGER_HURT reputation event is GP's.
+pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
+    if !outcome.hurt {
+        return;
+    }
+    if matches!(source.causing, Some(EntityRef::Player(_))) && cx.is_alive() {
+        cx.entity_event(13);
+    }
+}
+
+/// `AbstractVillager.die`'s stop-trading and `Villager.die`'s POI release, on a death removal.
+pub fn before_remove(world: &mut dyn BlockWorld, id: i32) {
+    let dead = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob.living.dead || mob.living.health <= 0.0,
+        _ => false,
+    };
+    if !dead {
+        return;
+    }
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
+        && let Some(state) = state_mut(mob)
+    {
+        state.stop_trading();
+    }
+    release_all_pois(world, id);
+}
+
+/// `removeWhenFarAway`: a villager never despawns.
+pub fn remove_when_far_away(
+    species: &super::super::species::Species,
+    named: bool,
+    tick_count: i32,
+) -> Option<bool> {
+    let _ = (named, tick_count);
+    matches!(species, super::super::species::Species::Villager(_)).then_some(false)
+}
+
+/// `Villager.getBreedOffspring`: the child's type is the biome's (half the time), this
+/// parent's (a quarter) or the partner's (a quarter); it is born finalized and unemployed.
+pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring {
+    let roll = cx.e().next_double();
+    let own = state(cx.mob()).map_or_else(VillagerData::default, |state| state.data);
+    let partner_data = match cx
+        .world
+        .context_ref()
+        .entities
+        .get(partner)
+        .map(|e| &e.kind)
+    {
+        Some(EntityKind::Mob(mob)) => state(mob).map(|state| state.data),
+        _ => None,
+    };
+    let villager_type = if roll < 0.5 {
+        let block = cx.base().block_pos();
+        let biome = crate::environment::biome_zoom::biome_at(&*cx.world, block);
+        let biome_name = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|registry| registry.entry(biome))
+            .unwrap_or("minecraft:plains");
+        registry_id(TYPES, super::zombie_villager::type_for_biome(biome_name))
+    } else if roll < 0.75 {
+        own.villager_type
+    } else {
+        partner_data.unwrap_or(own).villager_type
+    };
+    let Some(type_id) = crate::entity::types::type_id("minecraft:villager") else {
+        return BreedOffspring::Generic;
+    };
+    let pos = cx.base().pos;
+    let mut baby = super::super::spawn::create(cx.world, type_id, pos);
+    if let EntityKind::Mob(mob) = &mut baby.kind
+        && let Some(state) = state_mut(mob)
+    {
+        state.data = VillagerData::new(
+            villager_type,
+            registry_id(PROFESSIONS, "minecraft:none"),
+            state.data.level,
+        );
+        state.finalized = true;
+    }
+    BreedOffspring::Child(Box::new(baby))
+}
+
+/// `Zombie.killedEntity`'s villager infection, run for a zombie-family killer: Paper's
+/// `E.nextDouble() * 100 < chance` (hard 100, normal 50, else 0) is drawn before the victim
+/// check; a villager victim converts to a zombie villager that takes its data, gossip, offers
+/// and XP over. Returns whether the victim's death drops go on (false when it converted).
+pub fn zombie_killed_entity(cx: &mut MobCtx<'_>, victim: i32, _source: &DamageSource) -> bool {
+    let chance = match cx.world.context_ref().environment.difficulty {
+        3 => 100.0,
+        2 => 50.0,
+        _ => 0.0,
+    };
+    let roll = cx.e().next_double() * 100.0;
+    if roll >= chance {
+        return true;
+    }
+    let is_villager = matches!(
+        cx.world.context_ref().entities.get(victim).map(|e| &e.kind),
+        Some(EntityKind::Mob(mob)) if matches!(mob.species, super::super::species::Species::Villager(_))
+    );
+    if !is_villager {
+        return true;
+    }
+    let Some(to_type) = crate::entity::types::type_id("minecraft:zombie_villager") else {
+        return true;
+    };
+    let silent = cx.base().silent;
+    let pos = cx.base().block_pos();
+    let mut victim_cx = MobCtx {
+        world: &mut *cx.world,
+        players: &mut *cx.players,
+        id: victim,
+    };
+    let converted = convert_to_with(
+        &mut victim_cx,
+        to_type,
+        TransformReason::Infection,
+        ConversionParams::single(true, true),
+        |vcx, converted| {
+            let Some(old) = state(vcx.mob()).cloned() else {
+                return;
+            };
+            let mut group = SpawnGroupData {
+                zombie: Some(super::super::spawn::ZombieGroup {
+                    baby: false,
+                    can_spawn_jockey: true,
+                    tried_camel_husk: false,
+                }),
+                ..SpawnGroupData::default()
+            };
+            super::super::spawn::finalize_spawn(
+                &mut *vcx.world,
+                converted,
+                SpawnReason::Infection,
+                &mut group,
+            );
+            let mut offers = Compound::new();
+            if let Some(list) = &old.offers {
+                list.write(&mut offers);
+            }
+            let mut gossip = Compound::new();
+            old.gossips.save(&mut gossip);
+            if let EntityKind::Mob(mob) = &mut converted.kind
+                && let super::super::species::Species::ZombieVillager(zombie) = &mut mob.species
+            {
+                zombie.villager = old.data;
+                zombie.finalized = old.finalized;
+                zombie.offers = offers.get("Offers").cloned();
+                zombie.gossips = gossip.get("Gossips").cloned();
+                zombie.xp = old.xp;
+            }
+            super::super::spawn::sync_data(converted);
+            if !silent {
+                vcx.world
+                    .context()
+                    .events
+                    .push(crate::world::events::WorldEvent::LevelEvent {
+                        event: 1026,
+                        pos,
+                        data: 0,
+                        global: false,
+                        except: None,
+                    });
+            }
+        },
+    );
+    converted.is_none()
+}
+
+/// The synched values the record decides (VC): the unhappy counter, the villager data and
+/// its finalized flag.
+pub fn sync_data(type_id: i32, data: &VillagerState, synched: &mut SynchedData) {
+    if let Some(slot) = index(type_id, "DATA_UNHAPPY_COUNTER") {
+        synched.set_typed(type_id, slot, DataValue::Int(data.unhappy_counter));
+    }
+    if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA") {
+        if data.data == VillagerData::default() {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, DataValue::Encoded(data.data.encode()));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA_FINALIZED") {
+        synched.set_typed(type_id, slot, DataValue::Boolean(data.finalized));
+    }
+}
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &[
@@ -98,8 +894,3 @@ pub const KEYS: &[&str] = &[
     "LastGossipDecay",
     "RestocksToday",
 ];
-
-/// The synched values the record decides (VC): the villager data and its finalized flag.
-pub fn sync_data(type_id: i32, data: &VillagerState, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
-}

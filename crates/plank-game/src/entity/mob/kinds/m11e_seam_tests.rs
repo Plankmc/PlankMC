@@ -131,11 +131,10 @@ fn m11e_seam_e1_kinds_map_to_the_right_e1_kind() {
 fn m11e_seam_e1_kinds_are_opaque() {
     for name in E1_TYPES {
         let species = Species::for_type(type_of(name));
-        assert!(
-            still_neutral(&species),
-            "{name} stays opaque until its package"
-        );
-        assert!(!species.is_ageable(), "{name} is not ageable yet");
+        // A landed package (`has_runtime_codec`) takes the neutral assertions over.
+        if still_neutral(&species) {
+            assert!(!species.is_ageable(), "{name} is not ageable yet");
+        }
         assert!(!species.is_monster(), "{name} is not a monster");
         assert!(
             super::has_species_sync_data(&species),
@@ -273,22 +272,34 @@ fn m11e_seam_wandering_trader_saved_data_defaults() {
 
 #[test]
 fn m11e_seam_villager_on_disk_stays_opaque() {
-    for (name, nbt) in [
-        ("villager", villager_nbt()),
-        ("wandering_trader", trader_nbt()),
-    ] {
-        let stored = nbt
-            .clone()
-            .with("id", Tag::String(format!("minecraft:{name}")))
-            .with(
-                "Pos",
-                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+    // The wandering trader stays opaque until WT.
+    let stored = trader_nbt()
+        .with("id", Tag::String("minecraft:wandering_trader".into()))
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+        );
+    match crate::entity::nbt::decode(&stored) {
+        Decoded::Opaque(kept) => assert_eq!(kept, stored, "wandering_trader stays byte for byte"),
+        Decoded::Record(_) => panic!("wandering_trader decoded into a record"),
+    }
+    // The villager's codec is live (VC): it decodes into a record that keeps its unknown key.
+    let stored = villager_nbt()
+        .with("id", Tag::String("minecraft:villager".into()))
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+        );
+    match crate::entity::nbt::decode(&stored) {
+        Decoded::Record(record) => {
+            assert!(matches!(record.kind, EntityKind::Mob(_)));
+            assert_eq!(
+                record.base.unknown.get("PluginCustomKey"),
+                Some(&Tag::String("kept".into())),
+                "an unowned key stays with the base"
             );
-        let decoded = crate::entity::nbt::decode(&stored);
-        match decoded {
-            Decoded::Opaque(kept) => assert_eq!(kept, stored, "{name} stays byte for byte"),
-            Decoded::Record(_) => panic!("{name} decoded into a record"),
         }
+        Decoded::Opaque(_) => panic!("villager decodes into a record"),
     }
 }
 
@@ -367,6 +378,10 @@ fn m11e_seam_neutral_damage_hooks() {
 fn m11e_seam_pre_codec_kinds_keep_the_generic_spawn_path() {
     for name in E1_TYPES {
         let species = Species::for_type(type_of(name));
+        // A landed package has its type rule (VC; WT when it lands).
+        if !still_neutral(&species) {
+            continue;
+        }
         assert!(super::is_pre_codec(&species), "{name}");
         assert!(
             !crate::entity::mob::placement::has_type_rule(&species),
