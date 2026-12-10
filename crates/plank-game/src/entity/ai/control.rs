@@ -414,12 +414,30 @@ impl LookControl {
         let pos = mob.base().pos;
         let eye_y = mob.eye_pos().y;
         let body = mob.mob().mob.body;
+        // `resetXRotOnTick`: true everywhere but `FoxLookControl`, which keeps its pitch
+        // while pouncing, crouching, interested or faceplanted, and does nothing at all
+        // while the fox sleeps.
+        let mut reset_pitch = true;
+        if let crate::entity::mob::species::Species::Fox(data) = &mob.mob().species {
+            if data.sleeping() {
+                return;
+            }
+            reset_pitch =
+                !data.pouncing() && !data.crouching() && !data.interested() && !data.faceplanted();
+        }
         let mut rotations = LookRotations {
             pitch: mob.base().pitch,
             head_yaw: body.head_yaw,
             body_yaw: body.body_yaw,
         };
-        self.step(&mut rotations, pos, eye_y, nav_done, max_head_y_rot);
+        self.step_with_reset(
+            &mut rotations,
+            pos,
+            eye_y,
+            nav_done,
+            max_head_y_rot,
+            reset_pitch,
+        );
         mob.base_mut().pitch = rotations.pitch;
         mob.mob_mut().mob.body.head_yaw = rotations.head_yaw;
     }
@@ -434,8 +452,23 @@ impl LookControl {
         nav_done: bool,
         max_head_y_rot: f32,
     ) {
-        // `resetXRotOnTick` is true for every reference mob.
-        rot.pitch = 0.0;
+        self.step_with_reset(rot, pos, eye_y, nav_done, max_head_y_rot, true);
+    }
+
+    /// [`LookControl::step`] with `resetXRotOnTick`: when false the pitch is rotated from
+    /// its current value instead of from zero.
+    pub fn step_with_reset(
+        &mut self,
+        rot: &mut LookRotations,
+        pos: Vec3,
+        eye_y: f64,
+        nav_done: bool,
+        max_head_y_rot: f32,
+        reset_pitch: bool,
+    ) {
+        if reset_pitch {
+            rot.pitch = 0.0;
+        }
         if self.look_at_cooldown > 0 {
             self.look_at_cooldown -= 1;
             if let Some(yaw) = self.wanted_yaw(pos) {
