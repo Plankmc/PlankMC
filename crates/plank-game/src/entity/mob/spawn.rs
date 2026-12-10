@@ -1186,6 +1186,19 @@ pub fn spawn(
     pos: BlockPos,
     reason: SpawnReason,
 ) -> Option<i32> {
+    spawn_with(world, type_id, pos, reason, &mut |_, _| {})
+}
+
+/// [`spawn`] with `configure` run after `finalizeSpawn` and before the entity is added: the
+/// caller's last setup (Paper sets a wandering trader's despawn timer there, so plugins see it
+/// on the spawn event and a cancel leaves nothing).
+pub fn spawn_with(
+    world: &mut dyn BlockWorld,
+    type_id: i32,
+    pos: BlockPos,
+    reason: SpawnReason,
+    configure: &mut dyn FnMut(&mut dyn BlockWorld, &mut Entity),
+) -> Option<i32> {
     let at = Vec3::new(
         f64::from(pos.x) + 0.5,
         f64::from(pos.y),
@@ -1201,6 +1214,7 @@ pub fn spawn(
         mob.mob.body.body_yaw = yaw;
     }
     finalize_spawn(world, &mut entity, reason, &mut SpawnGroupData::default());
+    configure(world, &mut entity);
     let id = add_mob(world, entity, reason)?;
     play_ambient_sound(world, id);
     Some(id)

@@ -392,6 +392,8 @@ impl Species {
                 | Self::Fox(_)
                 // M11d HA.
                 | Self::Horse(_)
+                // M11e WT.
+                | Self::WanderingTrader(_)
         )
     }
 
