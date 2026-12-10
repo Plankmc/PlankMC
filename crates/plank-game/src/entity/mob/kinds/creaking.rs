@@ -11,13 +11,13 @@
 //! brain tick the activity is the default (IDLE) while it cannot move, else the first valid
 //! of FIGHT and IDLE.
 //!
-//! **Freezing** ([`check_can_move`], before the brain tick): the nearest players of the
+//! **Freezing** (`check_can_move`, before the brain tick): the nearest players of the
 //! previous brain tick; no player deactivates it; a player it can attack and is not allied
 //! to, without a `#gaze_disguise_equipment` helmet (or while inactive), whose view points at
 //! one of the creaking's gaze heights with a clear line, freezes it: an active one returns
-//! false, an inactive one within 12 blocks activates ([`activate`]) and returns false. No
+//! false, an inactive one within 12 blocks activates (`activate`) and returns false. No
 //! potential target deactivates an active one. On a change it posts `ENTITY_ACTION` and
-//! plays the freeze or unfreeze sound; freezing runs [`stop_in_place`].
+//! plays the freeze or unfreeze sound; freezing runs `stop_in_place`.
 //!
 //! **The heart.** A creaking with a home position ([`is_heart_bound`]) is invulnerable: its
 //! hits go to the heart at the home position ([`crate::block_entity::creaking_heart`]),

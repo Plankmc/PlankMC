@@ -1,6 +1,6 @@
 //! `minecraft:breeze` (M11c2 BR): the wind-charging monster of the trial chambers.
 //!
-//! **Brain** ([`breeze_ai`]): sensors nearest living entities, hurt by, nearest players and the
+//! **Brain** (`breeze_ai`): sensors nearest living entities, hurt by, nearest players and the
 //! breeze attack entity sensor; CORE swim and look at the target, IDLE start attacking, slide
 //! to the target and a run-one of do nothing and random stroll, FIGHT stop attacking, shoot,
 //! long jump, shoot when stuck and slide. The default activity is FIGHT; after each brain tick
@@ -12,7 +12,7 @@
 //!
 //! **Hooks.** Its head turns up to 30 degrees ([`max_head_yaw`]); it attacks only players and
 //! iron golems ([`can_attack`]); on a fall over 3 blocks it plays its land sound
-//! ([`play_land_sound`]). Pathfinding: fire and the top of a trapdoor are impassable (set in
+//! (`play_land_sound`). Pathfinding: fire and the top of a trapdoor are impassable (set in
 //! [`register_goals`]).
 //!
 //! **Immunity and deflection.** A breeze is invulnerable to a damage source whose causing

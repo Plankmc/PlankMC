@@ -4,7 +4,7 @@
 //! `acceleration_power` (double, 0.1 when absent) and `dangerous` (boolean, the synched
 //! `DATA_DANGEROUS` value).
 //!
-//! **Flight** ([`tick`]): the hurting-projectile tick ([`super::hurting::fly`]) with inertia
+//! **Flight** (`tick`): the hurting-projectile tick (`super::hurting::fly`) with inertia
 //! 0.95 (0.73 for a dangerous blue skull), never burning.
 //!
 //! **Hits**: an entity hit takes `wither_skull` 8 (direct the skull, causing its owner); a

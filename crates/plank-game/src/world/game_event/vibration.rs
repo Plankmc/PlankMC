@@ -3,7 +3,7 @@
 //!
 //! A vibration receiver (a sculk sensor, a shrieker, a warden, an allay later) owns a
 //! [`VibrationData`] and implements [`VibrationUser`]. The dispatcher delivers a game event
-//! to its [`GameEventListener`](super::listener::GameEventListener) (usually a
+//! to its [`GameEventListener`] (usually a
 //! [`VibrationListener`] wrapping both): [`handle_event`] filters the event (listenable tag,
 //! sneaking, dampening), checks the user, tests occlusion and stores the signal as a
 //! candidate of the [`VibrationSelector`]. [`tick`] then chooses the candidate, counts its

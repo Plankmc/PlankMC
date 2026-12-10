@@ -3,7 +3,7 @@
 //!
 //! The registry never owns a listener. It holds a [`ListenerKey`] naming the owner (a block
 //! entity position or an entity reference), with the position, range and delivery mode it
-//! cached for the section index. The listener object itself (a [`VibrationListener`] with
+//! cached for the section index. The listener object itself (a `VibrationListener` with
 //! its [`VibrationData`](super::vibration::VibrationData), for instance) lives in the
 //! owner's own record, so it is saved and loaded with the block entity or entity and no
 //! shared mutable object graph exists between the domain stores.

@@ -18,7 +18,7 @@
 //! one health every ten ticks; the crystal entity is M10's static one, the fight (DF) owns its
 //! explosion and respawn.
 //!
-//! **Boss bar** ([`boss_bar`]): pink, progress overlay, boss music and world fog on, no
+//! **Boss bar** (`boss_bar`): pink, progress overlay, boss music and world fog on, no
 //! darkened sky (confirmed against `EnderDragonFight`; the design's "purple" was wrong).
 //!
 //! **Death** ([`death`]): the 200-tick animation, the experience (12000 on the first kill,
