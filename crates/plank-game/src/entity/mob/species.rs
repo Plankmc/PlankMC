@@ -432,6 +432,8 @@ impl Species {
                 | Self::Ocelot(_)
                 // M11d FR: the frog is an `Animal`.
                 | Self::Frog(_)
+                // M11d RD: the camel is an `Animal` with `AgeableState`.
+                | Self::Camel(_)
         )
     }
 

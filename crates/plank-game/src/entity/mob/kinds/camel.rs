@@ -1055,7 +1055,7 @@ pub fn jump_cooldown(mob: &Mob) -> i32 {
 }
 
 /// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
-/// passengers; a sneaking player would open the horse screen, which is not modelled here.
+/// passengers; a sneaking player would open the horse screen, which the menu package owns.
 pub fn interact(
     cx: &mut MobCtx<'_>,
     player: i32,
@@ -1067,7 +1067,11 @@ pub fn interact(
         return InteractionResult::Success(SwingSource::Server);
     }
     if is_food(held) {
-        return InteractionResult::Pass;
+        return if handle_eating(cx, player) {
+            InteractionResult::Success(SwingSource::Server)
+        } else {
+            InteractionResult::Pass
+        };
     }
     let passengers = cx.base().passenger_ids.len();
     let baby = cx.mob().is_baby();
@@ -1078,6 +1082,56 @@ pub fn interact(
         return InteractionResult::Consume;
     }
     InteractionResult::Pass
+}
+
+/// `Camel.handleEating`: heals 2, sets a tamed adult in love, ages a baby up by 10 seconds;
+/// the camel's eat sound (two `E` floats for its pitch) and the EAT game event when anything
+/// happened. Whether it did.
+fn handle_eating(cx: &mut MobCtx<'_>, player: i32) -> bool {
+    use crate::entity::mob::breeding;
+    let (could_heal, could_love, could_age) = {
+        let mob = cx.mob();
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the health attribute is float"
+        )]
+        let max_health = mob.living.attributes.value("minecraft:max_health") as f32;
+        let age = mob.mob.ageable.map_or(0, |ageable| ageable.age);
+        (
+            mob.living.health < max_health,
+            age == 0 && breeding::can_fall_in_love(mob),
+            breeding::can_age_up(mob),
+        )
+    };
+    if could_heal {
+        let id = cx.id;
+        super::super::living::with_living(&mut *cx.world, id, |state, ctx| {
+            crate::living::damage::heal(state, ctx, 2.0);
+        });
+    }
+    if could_love {
+        breeding::set_in_love(cx, Some(player));
+    }
+    if could_age {
+        breeding::age_up(cx, 10, false);
+    }
+    if !could_heal && !could_love && !could_age {
+        return false;
+    }
+    play_eating_sound(cx);
+    true
+}
+
+/// `getEatingSound` at `1 + (E.nextFloat() - E.nextFloat()) * 0.2`.
+fn play_eating_sound(cx: &mut MobCtx<'_>) {
+    let name = match cx.mob().species {
+        Species::CamelHusk(_) => "minecraft:entity.camel_husk.eat",
+        _ => "minecraft:entity.camel.eat",
+    };
+    let pitch = 1.0 + (cx.e().next_float() - cx.e().next_float()) * 0.2;
+    if let Some(sound) = super::super::sounds::sound_id(name) {
+        cx.sound(sound, 1.0, pitch);
+    }
 }
 
 /// `isFood`: `#minecraft:camel_food`.
@@ -1306,6 +1360,30 @@ mod tests {
         let state = self::state(cx.mob()).unwrap().clone();
         assert_eq!(state.dash_cooldown, DASH_COOLDOWN_TICKS);
         assert_eq!(state.jump_pending, 0.0);
+    }
+
+    #[test]
+    fn m11d_rd_camel_feeding_heals_and_sets_in_love() {
+        use crate::interaction::place_context::Hand;
+        use crate::world::PlayerFacts;
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        m11d_mob_mut(&mut world, camel).living.health = 10.0;
+        let mut facts = PlayerFacts::standing(M11D_PLAYER, plank_types::Vec3::new(2.5, 64.0, 0.5));
+        facts.hands[0] = plank_items::ItemId::from_name("minecraft:cactus").unwrap();
+        world.set_players(vec![facts]);
+        let mut players = world.memory_players().clone();
+        let result = {
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: camel,
+            };
+            interact(&mut cx, M11D_PLAYER, Hand::Main)
+        };
+        assert!(result.consumes_action());
+        let mob = m11d_mob(&world, camel);
+        assert!(mob.living.health > 10.0);
+        assert!(mob.mob.ageable.unwrap().in_love > 0);
     }
 
     #[test]
