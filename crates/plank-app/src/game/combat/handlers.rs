@@ -746,12 +746,17 @@ impl ServerState {
             // fish leaves the level.
             // M11c1 CU: an empty bucket catches a sulfur cube the same way.
             let caught = match before.item().name() {
-                "minecraft:water_bucket" => self
-                    .block_changes
-                    .context
-                    .entities
-                    .get(id)
-                    .and_then(kinds::fish::bucket_stack),
+                "minecraft:water_bucket" => {
+                    self.block_changes
+                        .context
+                        .entities
+                        .get(id)
+                        .and_then(|entity| {
+                            kinds::fish::bucket_stack(entity).or_else(|| {
+                                plank_game::entity::mob::bucket::mob_bucket_stack(entity)
+                            })
+                        })
+                }
                 "minecraft:bucket" => self
                     .block_changes
                     .context

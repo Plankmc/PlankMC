@@ -42,7 +42,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11c1 SK: the new kinds' registered placement types.
             | "minecraft:drowned"
             | "minecraft:guardian"
-            | "minecraft:elder_guardian",
+            | "minecraft:elder_guardian"
+            // M11d AX: the axolotl spawns in water.
+            | "minecraft:axolotl",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
@@ -60,13 +62,16 @@ pub fn placement_for(type_id: i32) -> Placement {
 }
 
 /// The heightmap a type's natural candidates start from: `OCEAN_FLOOR` for the fish and the
-/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned and the guardians
-/// included, although they spawn in water).
+/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned, the guardians and
+/// the axolotl included, although they spawn in water).
 pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
     match crate::entity::types::type_name(type_id) {
-        Some("minecraft:drowned" | "minecraft:guardian" | "minecraft:elder_guardian") => {
-            HeightmapKind::MotionBlockingNoLeaves
-        }
+        Some(
+            "minecraft:drowned"
+            | "minecraft:guardian"
+            | "minecraft:elder_guardian"
+            | "minecraft:axolotl",
+        ) => HeightmapKind::MotionBlockingNoLeaves,
         _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
         _ => HeightmapKind::MotionBlockingNoLeaves,
     }

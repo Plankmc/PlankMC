@@ -386,6 +386,8 @@ impl Species {
                 | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
+                // M11d AX.
+                | Self::Axolotl(_)
         )
     }
 
@@ -453,6 +455,8 @@ impl Species {
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
+                // M11d AX: the axolotl is an `Animal`.
+                | Self::Axolotl(_)
         )
     }
 

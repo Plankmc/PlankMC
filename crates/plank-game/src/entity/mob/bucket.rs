@@ -8,11 +8,24 @@
 //! variant, a tadpole's age) and the `FromBucket` flag are the caller's: this module never
 //! chooses a species.
 
+use std::sync::Arc;
+
+use plank_items::components::nbt::CustomData;
+use plank_items::components::text::{Text, decode_component, text_to_nbt};
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::ops::NbtOps;
+use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
+use plank_types::{BlockPos, Vec3};
 
-use super::Mob;
-use crate::entity::EntityBase;
-
+use super::species::Species;
+use super::{Mob, MobCtx};
+use crate::entity::{Entity, EntityBase, EntityKind, RemovalReason};
+use crate::hooks::{BucketEntity, Decision, ItemRef};
+use crate::interaction::place_context::Hand;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::loot::random::RandomSource;
+use crate::world::BlockWorld;
 /// `saveDefaultDataToBucketTag(entity, player)`: the shared keys into `tag`, in the
 /// source's order.
 pub fn save_default_data(base: &EntityBase, mob: &Mob, tag: &mut Compound) {
@@ -62,6 +75,212 @@ pub fn load_default_data(base: &mut EntityBase, mob: &mut Mob, tag: &Compound) {
         let max = mob.living.max_health();
         mob.living.health = health.clamp(0.0, max);
     }
+}
+
+// =============================================================================================
+// The bucketable mobs (AX): the axolotl and the tadpole
+// =============================================================================================
+
+/// The bucket item of the axolotl or tadpole `species`, `None` for another.
+pub fn mob_bucket_item(species: &Species) -> Option<&'static str> {
+    match species {
+        Species::Axolotl(_) => Some("minecraft:axolotl_bucket"),
+        Species::Tadpole(_) => Some("minecraft:tadpole_bucket"),
+        _ => None,
+    }
+}
+
+/// The entity type of the axolotl or tadpole bucket `item`, `None` for another item.
+pub fn mob_bucket_type(item: &str) -> Option<&'static str> {
+    match item {
+        "minecraft:axolotl_bucket" => Some("minecraft:axolotl"),
+        "minecraft:tadpole_bucket" => Some("minecraft:tadpole"),
+        _ => None,
+    }
+}
+
+/// The pickup sound of the bucket `item` (`getPickupSound`).
+pub fn mob_pickup_sound(item: &str) -> Option<&'static str> {
+    match item {
+        "minecraft:axolotl_bucket" => Some("minecraft:item.bucket.fill_axolotl"),
+        "minecraft:tadpole_bucket" => Some("minecraft:item.bucket.fill_tadpole"),
+        _ => None,
+    }
+}
+
+/// The empty sound of the bucket `item` (`MobBucketItem`'s empty sound).
+pub fn mob_empty_sound(item: &str) -> Option<&'static str> {
+    match item {
+        "minecraft:axolotl_bucket" => Some("minecraft:item.bucket.empty_axolotl"),
+        "minecraft:tadpole_bucket" => Some("minecraft:item.bucket.empty_tadpole"),
+        _ => None,
+    }
+}
+
+/// `Bucketable.bucketMobPickup` for the axolotl or tadpole in `cx`: `Pass` unless the hand
+/// holds a water bucket and the mob is alive. The Paper `player.bucket_entity` event can
+/// cancel it; the bucket item itself is granted by the application from the event's result.
+pub fn mob_bucket_pickup(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    let Some(item) = super::kinds::cow::hand_item(cx, player, hand) else {
+        return InteractionResult::Pass;
+    };
+    if item.name() != "minecraft:water_bucket" || !cx.is_alive() {
+        return InteractionResult::Pass;
+    }
+    let Some(entity) = cx.entity() else {
+        return InteractionResult::Pass;
+    };
+    let Some(bucket) = mob_bucket_stack(entity) else {
+        return InteractionResult::Pass;
+    };
+    let event = BucketEntity {
+        player: super::kinds::cow::player_ref(cx, player),
+        entity: cx.id,
+        entity_type: crate::entity::types::type_name(cx.type_id()).unwrap_or(""),
+        bucket: ItemRef {
+            item: "minecraft:water_bucket",
+            count: 1,
+        },
+        result: ItemRef {
+            item: bucket.item().name(),
+            count: 1,
+        },
+        main_hand: hand == Hand::Main,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.bucket_entity(scope, &event)),
+        Decision::Cancel
+    ) {
+        return InteractionResult::Fail;
+    }
+    if let Some(sound) = mob_pickup_sound(bucket.item().name()).and_then(super::sounds::sound_id) {
+        cx.sound(sound, 1.0, 1.0);
+    }
+    super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
+    InteractionResult::Success(SwingSource::Client)
+}
+
+/// `getBucketItemStack` filled by `saveToBucketTag` for the axolotl or tadpole `entity`: the
+/// bucket with the custom name, the default data (and the tadpole's own age) and the
+/// axolotl's variant component.
+pub fn mob_bucket_stack(entity: &Entity) -> Option<ItemStack> {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let name = mob_bucket_item(&mob.species)?;
+    let mut stack = ItemStack::of(ItemId::from_name(name)?, 1);
+    if let Some(custom) = &entity.base.custom_name
+        && let Ok(text) = decode_component(&NbtOps, custom, 0)
+    {
+        stack.set(
+            ComponentType::CUSTOM_NAME,
+            ComponentValue::Text(Arc::new(Text::Component(text))),
+        );
+    }
+    let mut tag = Compound::new();
+    save_default_data(&entity.base, mob, &mut tag);
+    if let Species::Tadpole(tadpole) = &mob.species {
+        tag.insert("Age", tadpole.age);
+    }
+    stack.set(
+        ComponentType::BUCKET_ENTITY_DATA,
+        ComponentValue::Nbt(Arc::new(CustomData(tag))),
+    );
+    if let Species::Axolotl(data) = &mob.species {
+        stack.set(
+            ComponentType::AXOLOTL_VARIANT,
+            ComponentValue::Enum(u8::try_from(data.variant as usize).unwrap_or(0)),
+        );
+    }
+    Some(stack)
+}
+
+/// The bucket `stack`'s custom name and components on the new axolotl or tadpole `entity`
+/// (emptying a bucket): the default data, the variant (axolotl) or age (tadpole), and the
+/// bucket flag.
+pub fn load_mob_from_bucket(entity: &mut Entity, stack: &ItemStack) {
+    if let Some(ComponentValue::Text(name)) = stack.get(ComponentType::CUSTOM_NAME)
+        && let Ok(tag) = text_to_nbt(name)
+    {
+        entity.base.custom_name = Some(tag);
+    }
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if mob_bucket_item(&mob.species).is_none() {
+        return;
+    }
+    match &mut mob.species {
+        Species::Axolotl(data) => {
+            if let Some(ComponentValue::Enum(variant)) = stack.get(ComponentType::AXOLOTL_VARIANT) {
+                data.variant = plank_items::components::scalar::AxolotlVariant::from_index(
+                    usize::from(*variant),
+                )
+                .unwrap_or(plank_items::components::scalar::AxolotlVariant::Lucy);
+            }
+            data.from_bucket = true;
+        }
+        Species::Tadpole(_) => {}
+        _ => return,
+    }
+    if let Some(ComponentValue::Nbt(data)) = stack.get(ComponentType::BUCKET_ENTITY_DATA) {
+        load_default_data(&mut entity.base, mob, &data.0);
+        if let Species::Tadpole(tadpole) = &mut mob.species
+            && let Some(age) = data.0.int("Age")
+        {
+            tadpole.age = age;
+        }
+    }
+}
+
+/// `MobBucketItem.spawn` of the axolotl or tadpole bucket `stack` at `pos`: the constructor,
+/// the yaw from `L`, `finalizeSpawn(BUCKET)` with no group (no draws), the bucket's data, the
+/// `entity.spawn` hook with reason `BUCKET`, then the ambient sound. `None` when nothing was
+/// added.
+pub fn spawn_mob_from_bucket(
+    world: &mut dyn BlockWorld,
+    stack: &ItemStack,
+    pos: BlockPos,
+) -> Option<i32> {
+    let type_id = crate::entity::types::type_id(mob_bucket_type(stack.item().name())?)?;
+    let top = crate::blocks::support::collision_shape(world.state(pos))
+        .iter()
+        .map(|aabb| aabb[4])
+        .fold(0.0_f64, f64::max)
+        .min(1.0);
+    let at = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + top,
+        f64::from(pos.z) + 0.5,
+    );
+    let mut entity = super::spawn::create(world, type_id, at);
+    let yaw = crate::entity::ai::control::wrap_degrees(world.context().random.next_float() * 360.0);
+    entity.base.yaw = yaw;
+    entity.base.old_yaw = yaw;
+    entity.base.pitch = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = yaw;
+        mob.mob.body.body_yaw = yaw;
+    }
+    let reason = crate::hooks::SpawnReason::Bucket;
+    super::spawn::finalize_spawn(
+        world,
+        &mut entity,
+        reason,
+        &mut super::spawn::SpawnGroupData::default(),
+    );
+    load_mob_from_bucket(&mut entity, stack);
+    if let EntityKind::Mob(mob) = &entity.kind {
+        let (width, height, _) = super::dimensions(type_id, &mob.species, false);
+        entity.base.width = width;
+        entity.base.height = height;
+    }
+    super::spawn::sync_data(&mut entity);
+    let id = super::spawn::add_mob(world, entity, reason)?;
+    super::spawn::play_ambient_sound(world, id);
+    Some(id)
 }
 
 #[cfg(test)]

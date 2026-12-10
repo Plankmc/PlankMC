@@ -101,6 +101,8 @@ fn requires_custom_persistence(species: &Species) -> bool {
         // CU: a sulfur cube with a body item or from a bucket.
         Species::SulfurCube(data) => data.has_body || data.from_bucket,
         // FI: a fish from a bucket.
+        // AX: an axolotl from a bucket.
+        Species::Axolotl(data) => data.from_bucket,
         species => super::kinds::fish::requires_custom_persistence(species),
     }
 }
