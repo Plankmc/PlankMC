@@ -960,7 +960,11 @@ end arena: four crystals heal it, destroyed at 90 s, player hits bring it down a
 death animation runs), `deep_dark` (a roofed sculk field: a shrieker summons a warden, four cow
 deaths with player credit feed a catalyst that spreads, a sensor primes TNT) and `wither_build`
 (the wither summoned at its build pattern in a nether stage: skull hurts, block breaking, the
-nether star). Per metric the means must
+nether star). M11d adds `farm` (breeding pairs of the passive and tamable animals, turtles,
+bees: births per species, child ages and variants, eggs, honey level), `pets` (tamed wolves,
+cats and a parrot with a moving owner, skeletons, phantoms: owner distance, teleports, sitting)
+and `rails` (a powered loop, a hopper minecart: lap time, position bins, item units,
+collisions). Per metric the means must
 agree within three pooled standard deviations plus a floor, distributions within a
 Kolmogorov-Smirnov limit, heat maps within a total variation limit, and Plank's tick rate may
 not be below Paper's by more than a floor; the thresholds are in each scenario file and in the

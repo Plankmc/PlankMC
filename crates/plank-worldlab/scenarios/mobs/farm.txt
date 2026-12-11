@@ -1,0 +1,105 @@
+# M11d world lab: a farm of passive and tamable animals (M11D plan 4.5).
+#
+# A 40 x 40 fenced farm on the classic flat world with a creative player in the middle. Every
+# animal is summoned in breeding pairs (InLove at summon time: the lab's command set has no
+# /data, so love cannot be re-armed during the run), plus hens with staggered egg timers, bees
+# by a bee nest in a flower field, turtles by a pond and foxes in their own pen (they would hunt
+# the chickens). The run watches what emerges: newborn untagged animals, their ages and
+# variants, eggs, the nest's honey level and the deaths of the summoned groups.
+#
+# Compared over ten runs per server:
+#  * births per minute per species (`rate`, from the census maximum) and the census of eggs;
+#  * the ages of children (`census_age`, in seconds) and the variant distribution of children
+#    (`census_track`);
+#  * the honey level of the bee nest (`states`, one scalar per full block state);
+#  * survivors and lifetime of the summoned groups (`boss`), displacement and travel.
+#
+# The player stands in creative mode: it keeps the chunks ticking without being a target.
+
+name    farm
+runs    10
+seconds 300
+snapshot 5
+time    6000
+difficulty normal
+
+stand   20 -60 20 creative
+
+# The outer fence.
+fill    0 -60 0 40 -60 0 minecraft:oak_fence
+fill    0 -60 40 40 -60 40 minecraft:oak_fence
+fill    0 -60 1 0 -60 39 minecraft:oak_fence
+fill    40 -60 1 40 -60 39 minecraft:oak_fence
+
+# The fox pen in the north-west corner.
+fill    2 -60 2 12 -60 2 minecraft:oak_fence
+fill    2 -60 12 12 -60 12 minecraft:oak_fence
+fill    2 -60 3 2 -60 11 minecraft:oak_fence
+fill    12 -60 3 12 -60 11 minecraft:oak_fence
+
+# The chicken coop in the south-east corner.
+fill    28 -60 28 38 -60 28 minecraft:oak_fence
+fill    28 -60 38 38 -60 38 minecraft:oak_fence
+fill    28 -60 29 28 -60 37 minecraft:oak_fence
+fill    38 -60 29 38 -60 37 minecraft:oak_fence
+
+# The turtle pond in the south-west corner, with a sand rim.
+fill    3 -60 30 9 -60 36 minecraft:water
+fill    2 -60 29 10 -60 29 minecraft:sand
+fill    2 -60 37 10 -60 37 minecraft:sand
+fill    2 -60 30 2 -60 36 minecraft:sand
+fill    10 -60 30 10 -60 36 minecraft:sand
+
+# The flower field for the bees, and their nest.
+fill    28 -60 4 36 -60 12 minecraft:oxeye_daisy
+set     32 -60 8 minecraft:bee_nest[facing=north,honey_level=0]
+
+mob     cows     minecraft:cow     4 20 -60 20 2 6 {InLove:600}
+mob     sheep    minecraft:sheep   4 20 -60 20 2 6 {InLove:600}
+mob     pigs     minecraft:pig     4 20 -60 20 2 6 {InLove:600}
+mob     horses   minecraft:horse   2 20 -60 20 2 6 {InLove:600}
+mob     llamas   minecraft:llama   2 20 -60 20 2 6 {InLove:600}
+mob     rabbits  minecraft:rabbit  4 20 -60 20 2 6 {InLove:600}
+mob     chickens minecraft:chicken 4 33 -60 33 1 4 {EggLayTime:100}
+mob     hens     minecraft:chicken 3 33 -60 33 1 4 {EggLayTime:1500}
+mob     foxes    minecraft:fox     2 7 -60 7 1 3 {InLove:600}
+mob     turtles  minecraft:turtle  2 6 -60 33 1 2 {InLove:600}
+mob     bees     minecraft:bee     3 32 -60 6 1 3
+
+# Births per minute per species (the census of untagged animals) and the eggs on the ground.
+rate    minecraft:cow
+rate    minecraft:sheep
+rate    minecraft:pig
+rate    minecraft:chicken
+rate    minecraft:horse
+rate    minecraft:llama
+rate    minecraft:rabbit
+rate    minecraft:fox
+rate    minecraft:turtle
+rate    minecraft:bee
+rate    item minecraft:egg
+
+# Children: their variant (a string or a numeric tag) and their age in seconds.
+census_track minecraft:cow variant *
+census_track minecraft:sheep Color *
+census_track minecraft:chicken variant *
+census_track minecraft:rabbit variant *
+census_track minecraft:fox Type *
+census_age   minecraft:cow
+census_age   minecraft:sheep
+census_age   minecraft:chicken
+census_age   minecraft:rabbit
+
+# The nest's honey level, as the full block state.
+states  hive bee_nest 31 -61 7 33 -55 9
+
+# Deaths and lifetime of the summoned groups (destroyed = count - survivors).
+boss    cows
+boss    chickens
+
+per_run cows.travel sheep.travel pigs.travel chickens.travel
+disp_floor   3
+travel_floor 12
+count_floor  2
+time_floor   10
+share_floor  0.25
