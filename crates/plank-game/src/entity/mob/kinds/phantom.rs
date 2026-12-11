@@ -445,7 +445,8 @@ pub fn move_control_tick(
             speed = approach(speed, 0.2, 0.025);
         }
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`).
+        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`): the
+        // committed oracle trace matches this form, not a double multiply then divide.
         let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
         pitch = Some(x_rot_d);
         let move_angle = yaw + 90.0;

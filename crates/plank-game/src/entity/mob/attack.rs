@@ -32,6 +32,10 @@ use crate::util::java_random::JavaRandom;
 
 /// `Mob.doHurtTarget(target)`: whether the hit went through.
 pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
+    // M11d IG: `IronGolem.doHurtTarget` is its own attack (damage roll, animation, push).
+    if let Some(hurt) = super::kinds::iron_golem::do_hurt_target(cx, target) {
+        return hurt;
+    }
     // `Creeper.doHurtTarget`: succeeds and deals nothing (M11b CS).
     if !super::kinds::creeper::hurts_target(cx.mob()) {
         return true;

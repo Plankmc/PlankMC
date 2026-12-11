@@ -233,3 +233,11 @@ fn m11d_fo_seek_shelter_interval() {
         assert_eq!(goal.interval, 100);
     });
 }
+
+/// `Mth.rotLerp` wraps `to - from` as a float: a tiny negative delta stays negative where
+/// a `rem_euclid` rounds it to a whole turn, and exactly half a turn is negative.
+#[test]
+fn m11d_px_rot_lerp_wraps_like_mth() {
+    assert_eq!(rot_lerp(0.2, 0.0, -1.0e-7), 0.2 * -1.0e-7);
+    assert_eq!(rot_lerp(0.5, 10.0, 190.0), -80.0);
+}

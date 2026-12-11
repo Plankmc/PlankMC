@@ -753,6 +753,38 @@ fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
     }
 }
 
+/// `Frog.travelInWater`: the input at the mob's speed, the move, ×0.9, with no water
+/// gravity and no sink (unlike the generic water travel).
+#[test]
+fn m11d_px_frog_travel_in_water_scales_the_motion_by_09() {
+    use crate::entity::physics::fluid::FluidHeights;
+    use crate::living::travel::{Drive, TravelInput, travel_stored};
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:frog", AT);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    let fluids = FluidHeights {
+        water: 6.0,
+        lava: 0.0,
+        in_water: true,
+        in_lava: false,
+    };
+    let entity = world.context_ref().entities.get(id).unwrap();
+    let mut input = TravelInput::for_mob(entity, fluids, Drive::default());
+    input.frog_swim = true;
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::new(0.1, 0.02, 0.0);
+    travel_stored(&mut world, id, &input).unwrap();
+    let motion = world.context_ref().entities.get(id).unwrap().base.motion;
+    assert!((motion.x - 0.09).abs() < 1.0e-12, "{motion:?}");
+    assert!((motion.y - 0.018).abs() < 1.0e-12, "{motion:?}");
+}
+
 /// The brain trace cases against the oracle's `T` lines: every tick of the matched prefix is
 /// identical, and the first divergence is not before the prefix.
 ///
@@ -760,17 +792,24 @@ fn m11d_fr_frog_breed_fields_match_the_oracle_except_r() {
 /// activity, the failed first attempt and its cooldown, the idle fallback, and the second
 /// attempt at tick 55. From tick 57 the real jump's vector and rotation differ.
 ///
-/// `dt_water` frog 5 and tadpole 3 match 1 tick: in water, the first step's vertical motion
-/// already differs (Plank's water travel against vanilla's buoyancy), a known difference of
-/// the shared fluid travel. The frog's navigation is amphibious since M11d FR, as vanilla's.
+/// `dt_water` frog 5 matches 34 ticks: the smooth swimming control's buoyancy and pitch with
+/// the frog's own `travelInWater` (×0.9, no water gravity) reproduce the oracle exactly up to
+/// tick 33. Tick 34 differs by one ulp of the yaw (`439c2752` against `439c2751`), the
+/// accumulated `rotlerp` rounding - the same class as the turtle's parked two-ulp yaw.
+///
+/// `dt_water` tadpole 3 matches 2 ticks: tick 1 is the smooth control's buoyancy plus the
+/// fish travel (`0.005 × 0.9 − 0.005 = −0.0005`). At tick 2 Plank's tadpole already has a
+/// path to its stroll target (16,4,14) while the oracle starts navigating at tick 3 toward
+/// another one (3,6,17): the stroll's target differs, a brain difference outside the water
+/// movement.
 #[test]
 fn m11d_fr_brain_trace_prefix_matches_the_oracle() {
     const FX: &str = include_str!("../../../ai/testdata/d_brain.fx");
     let expected = crate::entity::ai::oracle_d::brain_trace_lines();
     for (fixture, mob, case, matched_prefix) in [
         ("dt_brain", "frog", 3usize, 57usize),
-        ("dt_water", "tadpole", 3, 1),
-        ("dt_water", "frog", 5, 1),
+        ("dt_water", "tadpole", 3, 2),
+        ("dt_water", "frog", 5, 34),
     ] {
         let actual = crate::entity::mob::trace::run_case_in(&[FX], fixture, case);
         assert_eq!(actual.len(), 121, "{fixture}:{mob}:{case}");

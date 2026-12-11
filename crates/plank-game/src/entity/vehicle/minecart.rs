@@ -2,9 +2,9 @@
 //! rails, off-rail drag, the powered/activator rail effects, pushing and the rider weight.
 //!
 //! The default of 26.3 is the old behaviour (the experimental improved movement is a
-//! documented difference, D2). Per tick: gravity ([`apply_gravity`]), the rail cell under the
-//! cart (`getCurrentBlockPosOrRailBelow`), then the on-rail movement ([`move_along_track`]) or
-//! the off-rail one ([`come_off_track`]); on an activator rail the cart is activated; then the
+//! documented difference, D2). Per tick: gravity (`apply_gravity`), the rail cell under the
+//! cart (`getCurrentBlockPosOrRailBelow`), then the on-rail movement (`move_along_track`) or
+//! the off-rail one (`come_off_track`); on an activator rail the cart is activated; then the
 //! block contact pass at the cart's position, the yaw and flip update and the push/pickup of
 //! nearby entities.
 //!
