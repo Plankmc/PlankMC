@@ -769,17 +769,22 @@ pub fn spin_sound(mob: &Mob) -> Option<u32> {
 
 /// `playSpawnSound` during a `finalizeSpawn`: the spawn sound at the mob (no draw).
 fn play_spawn_sound(fin: &mut Finalize<'_, '_>) {
+    queue_spawn_sound(fin.world, fin.id);
+}
+
+/// `playSpawnSound` of the stored mob `id`: `entity.copper_golem.spawn` at it.
+pub fn queue_spawn_sound(world: &mut dyn BlockWorld, id: i32) {
     let Some(sound) = sound_id("minecraft:entity.copper_golem.spawn") else {
         return;
     };
-    fin.world
+    world
         .context()
         .events
         .entities
         .push(crate::entity::events::EntityEvent::SoundEntity {
             sound,
             source: crate::world::events::SoundSource::Neutral,
-            entity: fin.id,
+            entity: id,
             volume: 1.0,
             pitch: 1.0,
             except: None,

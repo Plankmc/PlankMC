@@ -32,6 +32,7 @@ pub mod dripstone;
 pub mod falling;
 pub mod families;
 pub mod golem_pattern;
+pub mod golem_statue;
 pub mod infested;
 pub mod lightning_rod;
 pub mod projectile_hit;

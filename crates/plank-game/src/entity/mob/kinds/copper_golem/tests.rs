@@ -568,6 +568,302 @@ fn m11d_cg_transport_pickup_and_place() {
     assert!(!container_accepts(&stones, &ItemStack::of(dirt, 1)));
 }
 
+/// A statue use with `stack` at `pos`.
+fn statue_use(
+    world: &mut MemoryWorld,
+    stack: &mut ItemStack,
+    pos: plank_types::BlockPos,
+) -> Option<crate::interaction::use_on::UseOutcome> {
+    use crate::blocks::golem_statue;
+    use crate::blocks::sign::SignEditors;
+    use crate::interaction::place_context::{Hit, Placer};
+    use crate::interaction::use_on::UseContext;
+    use crate::world::Direction;
+    let placer = Placer {
+        entity_id: PLAYER,
+        uuid: 0xAB,
+        mode: plank_types::GameMode::Survival,
+        yaw: 180.0,
+        pitch: 60.0,
+        eyes: Vec3::new(2.5, 65.62, 4.5),
+        feet: Vec3::new(2.5, 64.0, 4.5),
+        secondary_use: false,
+        op_level: 0,
+    };
+    let mut signs = SignEditors::new();
+    let mut random = LegacyRandom::new(1);
+    let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: plank_types::BlockPos, _: u16| None;
+    let mut context = UseContext {
+        placer: &placer,
+        signs: &mut signs,
+        random: &mut random,
+        containers: &mut hook,
+        sequences: None,
+        hotbar: None,
+        fall_flying: false,
+    };
+    let hit = Hit {
+        pos,
+        face: Direction::Up,
+        location: Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 1.0,
+            f64::from(pos.z) + 0.5,
+        ),
+        inside: false,
+    };
+    let state = world.state(pos);
+    golem_statue::use_item_on(world, &mut context, Hand::Main, stack, state, hit)
+}
+
+/// A non-axe item cycles a statue's pose.
+#[test]
+fn m11d_cg_statue_pose_cycles() {
+    let mut world = MemoryWorld::new();
+    let pos = plank_types::BlockPos::new(2, 64, 2);
+    world.put(
+        pos,
+        plank_data::blocks::default_state("minecraft:copper_golem_statue").unwrap(),
+    );
+    let mut stick = ItemStack::of(ItemId::from_name("minecraft:stick").unwrap(), 1);
+    let outcome = statue_use(&mut world, &mut stick, pos).unwrap();
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert_eq!(
+        plank_data::blocks::property_of(world.state(pos), "copper_golem_pose"),
+        Some("sitting")
+    );
+}
+
+/// An axe on the unaffected weathering statue gives the golem back (custom name and facing
+/// kept); on another stage it passes to the scraping transformer.
+#[test]
+fn m11d_cg_statue_axe_gives_the_golem_back() {
+    let mut world = MemoryWorld::new();
+    let pos = plank_types::BlockPos::new(2, 64, 2);
+    let exposed = plank_data::blocks::block("minecraft:exposed_copper_golem_statue")
+        .unwrap()
+        .state_with(&[("facing", "east")])
+        .unwrap();
+    world.put(pos, exposed);
+    let mut axe = ItemStack::of(ItemId::from_name("minecraft:iron_axe").unwrap(), 1);
+    assert_eq!(statue_use(&mut world, &mut axe, pos), None);
+    let unaffected = plank_data::blocks::block("minecraft:copper_golem_statue")
+        .unwrap()
+        .state_with(&[("facing", "east")])
+        .unwrap();
+    world.put(pos, unaffected);
+    let kind = plank_world::expected_block_entity(unaffected).unwrap();
+    let mut be = plank_world::BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+    be.nbt
+        .insert("CustomName", plank_nbt::Tag::String("Statue".into()));
+    world.put_block_entity(pos, be);
+    let outcome = statue_use(&mut world, &mut axe, pos).unwrap();
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert_eq!(
+        plank_data::blocks::block_of_state(world.state(pos))
+            .unwrap()
+            .name,
+        "minecraft:air"
+    );
+    let golem = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:copper_golem")
+        })
+        .expect("the golem is back");
+    assert_eq!(
+        golem.base.custom_name,
+        Some(plank_nbt::Tag::String("Statue".into()))
+    );
+    assert_eq!(golem.base.yaw, 270.0);
+}
+
+/// The transport behavior takes the first stack of a copper chest into the main hand over
+/// one trip (target, walk, 60 interaction ticks, pickup).
+#[test]
+fn m11d_cg_transport_takes_from_a_copper_chest() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(1, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let stone = ItemId::from_name("minecraft:stone").unwrap();
+    let mut slots = vec![plank_items::ItemSlot::Empty; 27];
+    slots[0] = plank_items::ItemSlot::from_stack(ItemStack::of(stone, 20));
+    let mut chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    chest.nbt.insert(
+        "Items",
+        crate::container::block_entity::items_tag(&slots, false)
+            .unwrap()
+            .unwrap(),
+    );
+    h.world.put_block_entity(chest_pos, chest);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..63 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+    let hand = main_hand(mob_in(&mut h.world, h.id));
+    assert_eq!(hand.item(), stone);
+    assert_eq!(hand.count(), 16);
+}
+
+/// The copper golem's `R` placement lines in the `ds_` fixtures hash to `spawn_d.digest`.
+#[test]
+fn m11d_cg_spawn_lines_match_the_oracle() {
+    use crate::entity::ai::path::fixture;
+    use crate::entity::mob::placement::{
+        check_mob_rule, check_obstruction, check_position, check_type_rule, heightmap_for,
+        placement_for,
+    };
+    use crate::util::java_random::JavaRandom;
+
+    const SCRIPT: &str = include_str!("../../../ai/testdata/d_spawn.fx");
+    const DIGEST: &str = include_str!("../../../ai/testdata/spawn_d.digest");
+    let expected: std::collections::HashMap<&str, &str> = DIGEST
+        .lines()
+        .filter_map(|line| line.rsplit_once(' '))
+        .collect();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for f in fixture::parse(SCRIPT)
+        .iter()
+        .filter(|f| f.name.starts_with("ds_"))
+    {
+        let mut world = spawn_world(f);
+        let cases = f.cases.iter().filter(|c| c[1] == "placement");
+        for (idx, case) in cases.enumerate() {
+            let cell = fixture::ints(&case[2]);
+            let options = fixture::options(case, 3);
+            if !options["types"]
+                .split(',')
+                .any(|name| name == "copper_golem")
+            {
+                continue;
+            }
+            for seed in options["seeds"].split(',') {
+                let seed: i64 = seed.parse().unwrap();
+                let key = format!("R {} {idx} copper_golem {seed}", f.name);
+                let Some(hash) = expected.get(key.as_str()) else {
+                    continue;
+                };
+                let pos = plank_types::BlockPos::new(64 + cell.0, 64 + cell.1, 64 + cell.2);
+                let type_id = type_id();
+                let entity = crate::entity::mob::spawn::create(
+                    &mut world,
+                    type_id,
+                    Vec3::new(
+                        f64::from(pos.x) + 0.5,
+                        f64::from(pos.y),
+                        f64::from(pos.z) + 0.5,
+                    ),
+                );
+                world.context().random = LegacyRandom::new(seed);
+                world.context().entity_random = JavaRandom::new(seed + 1000);
+                let placement = placement_for(type_id);
+                let position = check_position(&world, type_id, placement, pos);
+                let mut l = std::mem::replace(&mut world.context().random, LegacyRandom::new(0));
+                let type_rule = check_type_rule(
+                    &world,
+                    type_id,
+                    crate::hooks::SpawnReason::Natural,
+                    pos,
+                    &mut l,
+                );
+                let mob_rule =
+                    check_mob_rule(&world, &entity, crate::hooks::SpawnReason::Natural, &mut l);
+                world.context().random = l;
+                let obstruction = check_obstruction(&world, &entity);
+                let line = format!(
+                    "R {} {idx} copper_golem {seed} pos={},{},{} place={} height={} ok={position}/{type_rule}/{mob_rule}/{obstruction} lr={:x} mr={:x}",
+                    f.name,
+                    cell.0,
+                    cell.1,
+                    cell.2,
+                    placement_name(placement),
+                    heightmap_name(heightmap_for(type_id, placement)),
+                    world.context().random.next_long(),
+                    world.context().entity_random.next_long()
+                );
+                checked += 1;
+                if crate::entity::mob::tests::digest(&line) != *hash {
+                    failures.push(line);
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 6, "the copper golem R lines of the ds_ fixtures");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The oracle level of a `ds_` fixture: the fixture built, its biome everywhere, sea level
+/// -63, normal difficulty at day time 18000, lit.
+fn spawn_world(f: &crate::entity::ai::path::fixture::Fixture) -> MemoryWorld {
+    let mut world = f.world();
+    let biome = f.biome.as_deref().unwrap_or("plains");
+    let id = crate::environment::climate::biome_id(&format!("minecraft:{biome}")).unwrap();
+    for x in (0..=192).step_by(16) {
+        for z in (0..=160).step_by(16) {
+            let pos = plank_types::BlockPos::new(x, 0, z);
+            if world.state(pos) == 0 {
+                world.put(pos, 0);
+            }
+        }
+    }
+    world.fill_biome(id);
+    world.set_sea_level(-63);
+    world.light_all();
+    let context = world.context();
+    context.environment.difficulty = 2;
+    context.environment.day_time = 18_000;
+    context.environment.sky_darken = 11;
+    world
+}
+
+fn placement_name(placement: crate::entity::mob::placement::Placement) -> &'static str {
+    use crate::entity::mob::placement::Placement;
+    match placement {
+        Placement::NoRestrictions => "no_restrictions",
+        Placement::InWater => "in_water",
+        Placement::InLava => "in_lava",
+        Placement::OnGround => "on_ground",
+    }
+}
+
+fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
+    match kind {
+        plank_world::HeightmapKind::OceanFloor => "OCEAN_FLOOR",
+        _ => "MOTION_BLOCKING_NO_LEAVES",
+    }
+}
+
 /// The `A`, `N` and `S` lines hash to `mobdata_d.digest`.
 #[test]
 fn m11d_cg_mobdata_lines_match_the_oracle() {
