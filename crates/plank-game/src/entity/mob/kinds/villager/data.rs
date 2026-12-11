@@ -332,9 +332,19 @@ pub fn profession_id(name: &str) -> Option<u32> {
 ///
 /// A stored entry the item codec cannot read stays as its raw tag (a tag vanilla would have
 /// dropped with the whole list), so unknown data round-trips.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VillagerInventory {
     slots: Vec<Option<Tag>>,
+}
+
+impl Default for VillagerInventory {
+    /// An empty container of [`Self::SLOTS`] slots, as a fresh `SimpleContainer(8)` and a load
+    /// both give.
+    fn default() -> Self {
+        Self {
+            slots: vec![None; Self::SLOTS],
+        }
+    }
 }
 
 impl VillagerInventory {
