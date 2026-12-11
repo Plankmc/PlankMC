@@ -206,13 +206,25 @@ fn m11d_nt_zombie_nautilus_finalize_picks_the_variant_from_the_biome() {
     );
     assert_eq!(zombie_variant(&zombie), DEFAULT_VARIANT);
 
-    // The warm (coral) variant is gated on `#minecraft:spawns_coral_variant_zombie_nautilus`
-    // (warm_ocean). The shared biome tag ids and the synced biome registry ids disagree after
-    // `minecraft:sulfur_caves` (the tag has warm_ocean at 60, the registry at 61), so a warm
-    // ocean cannot pick it yet (a known difference reported to the lead). The entry and the
-    // picker are checked with the id the tag names.
+    // The warm (coral) variant is gated on `#minecraft:spawns_coral_variant_zombie_nautilus`,
+    // which names `minecraft:warm_ocean`. The tag ids and the synced registry ids are one
+    // numbering, so the real warm ocean picks it through the production path.
+    let warm_ocean = crate::environment::climate::biome_id("minecraft:warm_ocean").unwrap();
+    world.fill_biome(warm_ocean);
+    let mut zombie = spawn::create(&mut world, type_id("zombie_nautilus"), AT);
+    let mut group = SpawnGroupData::default();
+    spawn::finalize_spawn(
+        &mut world,
+        &mut zombie,
+        crate::hooks::SpawnReason::Jockey,
+        &mut group,
+    );
+    assert_eq!(zombie_variant(&zombie), WARM_VARIANT);
+
+    // The picker itself, with the biome name the registry assigns to that id.
     let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome").unwrap();
-    let tagged = registry.entry(60).unwrap();
+    let tagged = registry.entry(warm_ocean).unwrap();
+    assert_eq!(tagged, "minecraft:warm_ocean");
     let picked = crate::entity::mob::variant::pick(
         VARIANT_REGISTRY,
         &crate::entity::mob::variant::VariantContext {

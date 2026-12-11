@@ -155,6 +155,54 @@ mod tests {
     }
 
     #[test]
+    fn every_tag_id_is_an_entry_of_its_registry() {
+        for registry_tags in NETWORK_TAGS {
+            let registry = crate::registry::static_registry(registry_tags.registry)
+                .or_else(|| crate::registry::synced_registry(registry_tags.registry))
+                .unwrap_or_else(|| panic!("{}: no registry", registry_tags.registry));
+            for tag in registry_tags.tags {
+                for &id in tag.ids {
+                    assert!(
+                        usize::try_from(id).is_ok_and(|id| id < registry.len()),
+                        "{} #{}: id {id} is not an entry of the {} the tags were generated from",
+                        registry_tags.registry,
+                        tag.name,
+                        registry.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn biome_tags_use_the_synced_biome_ids() {
+        let biomes = crate::registry::synced_registry("minecraft:worldgen/biome").unwrap();
+        let id = |name: &str| biomes.id_of(name).unwrap_or_else(|| panic!("{name}"));
+        let tag = |name: &str| registry_tag("minecraft:worldgen/biome", name).unwrap();
+
+        // The warm and cold variant tags name the oceans the variants are picked in; one
+        // numbering means the name the tag lists and the id the registry assigns are the same.
+        assert!(tag("minecraft:spawns_warm_variant_frogs").contains(id("minecraft:warm_ocean")));
+        assert!(tag("minecraft:spawns_cold_variant_frogs").contains(id("minecraft:frozen_ocean")));
+        let coral_nautilus = tag("minecraft:spawns_coral_variant_zombie_nautilus");
+        assert_eq!(coral_nautilus.ids.len(), 1);
+        assert_eq!(coral_nautilus.ids[0], id("minecraft:warm_ocean"));
+        let warm_ruins = tag("minecraft:has_structure/ocean_ruin_warm");
+        for ocean in [
+            "minecraft:warm_ocean",
+            "minecraft:lukewarm_ocean",
+            "minecraft:deep_lukewarm_ocean",
+        ] {
+            assert!(warm_ruins.contains(id(ocean)), "{ocean}");
+        }
+        assert!(tag("minecraft:is_ocean").contains(id("minecraft:warm_ocean")));
+        // Anchors around the reported off-by-one: `minecraft:sulfur_caves` sorts before
+        // `minecraft:warm_ocean`, so a shifted numbering would move every tag id after it.
+        assert_eq!(id("minecraft:sulfur_caves"), 54);
+        assert_eq!(id("minecraft:warm_ocean"), 60);
+    }
+
+    #[test]
     fn registry_tag_lookup() {
         let leaves = registry_tag("minecraft:block", "minecraft:leaves").unwrap();
         let oak_leaves = crate::blocks::block_index(

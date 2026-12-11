@@ -104,7 +104,9 @@ fn m11d_fr_frog_sync_writes_non_defaults() {
 fn m11d_fr_frog_finalize_picks_the_biome_variant_then_mob_part() {
     for (biome, expected) in [
         ("minecraft:desert", "minecraft:warm"),
+        ("minecraft:warm_ocean", "minecraft:warm"),
         ("minecraft:snowy_plains", "minecraft:cold"),
+        ("minecraft:frozen_ocean", "minecraft:cold"),
         ("minecraft:plains", "minecraft:temperate"),
     ] {
         let mut world = MemoryWorld::new();
