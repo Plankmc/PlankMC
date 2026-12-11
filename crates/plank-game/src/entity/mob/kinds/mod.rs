@@ -416,8 +416,8 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO/GT: the wolf, fox, goat and polar bear are Animals.
-                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear)
+                // M11d WF/FO/GT/PN: the wolf, fox, goat, polar bear and panda are Animals.
+                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda)
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
