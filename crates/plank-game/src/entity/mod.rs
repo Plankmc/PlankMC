@@ -34,6 +34,7 @@
 
 pub mod activation;
 pub mod ai;
+pub mod attachments;
 pub mod boss_bar;
 pub mod cloud;
 pub mod collider;

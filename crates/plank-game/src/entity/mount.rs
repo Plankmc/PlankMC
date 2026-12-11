@@ -686,9 +686,11 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, animal, game_time)
             .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
             .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, animal))
-            .unwrap_or_else(|| passenger_attachment(ridden, index));
+            .unwrap_or_else(|| {
+                passenger_attachment(ridden, index, super::types::type_name(rider.base.type_id))
+            });
     let attach = rotate_y(point, ridden.base.yaw);
-    let offset = vehicle_attachment(rider);
+    let offset = vehicle_attachment(rider, ridden);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x - offset.x,
         ridden.base.pos.y + attach.y - offset.y,
@@ -712,7 +714,9 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
 }
 
 /// A player's `VEHICLE` attachment point height (`Avatar.DEFAULT_VEHICLE_ATTACHMENT`).
-const PLAYER_VEHICLE_ATTACHMENT_Y: f64 = 0.6;
+fn player_vehicle_height() -> f64 {
+    super::attachments::AVATAR_VEHICLE_HEIGHT
+}
 
 /// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
 /// its yaw) minus the player's own vehicle attachment point (0.6 up) is the player's feet. Moved
@@ -738,11 +742,11 @@ pub fn position_player_rider(
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, false, game_time)
             .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
             .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, false))
-            .unwrap_or_else(|| passenger_attachment(ridden, index));
+            .unwrap_or_else(|| passenger_attachment(ridden, index, None));
     let attach = rotate_y(point, ridden.base.yaw);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x,
-        ridden.base.pos.y + attach.y - PLAYER_VEHICLE_ATTACHMENT_Y,
+        ridden.base.pos.y + attach.y - player_vehicle_height(),
         ridden.base.pos.z + attach.z,
     );
     players.move_rider(rider, pos);
@@ -791,51 +795,43 @@ fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
     }
 }
 
-/// The vehicle's `PASSENGER` attachment point `index` (clamped: one point each here), before
-/// the yaw rotation.
-fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
-    match super::types::type_name(vehicle.base.type_id) {
-        Some("minecraft:chicken") if is_baby(vehicle) => Vec3::new(0.0, 0.375, 0.0),
-        Some("minecraft:chicken") => Vec3::new(0.0, f64::from(0.7_f32), f64::from(-0.1_f32)),
-        Some("minecraft:spider") => Vec3::new(0.0, f64::from(0.765_f32), 0.0),
-        // The mounts and carts a player rides (`passengerAttachments` of the entity types).
-        Some("minecraft:pig") => Vec3::new(0.0, f64::from(0.868_75_f32), 0.0),
-        Some("minecraft:horse") => Vec3::new(0.0, f64::from(1.443_75_f32), 0.0),
-        Some("minecraft:donkey") => Vec3::new(0.0, f64::from(1.112_5_f32), 0.0),
-        Some("minecraft:mule") => Vec3::new(0.0, f64::from(1.212_5_f32), 0.0),
-        Some("minecraft:skeleton_horse" | "minecraft:zombie_horse") => {
-            Vec3::new(0.0, f64::from(1.318_75_f32), 0.0)
-        }
-        Some(
-            "minecraft:minecart"
-            | "minecraft:chest_minecart"
-            | "minecraft:furnace_minecart"
-            | "minecraft:hopper_minecart"
-            | "minecraft:tnt_minecart"
-            | "minecraft:spawner_minecart"
-            | "minecraft:command_block_minecart",
-        ) => Vec3::new(0.0, f64::from(0.187_5_f32), 0.0),
-        // M11d NT: the nautilus's passenger attachment (1.1375, a baby's 0.5).
-        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if is_baby(vehicle) => {
-            Vec3::new(0.0, 0.5, 0.0)
-        }
-        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") => {
-            Vec3::new(0.0, f64::from(1.1375_f32), 0.0)
+/// The vehicle's `PASSENGER` attachment point `index` for `passenger` (a type name when the
+/// rider is a stored entity), before the yaw rotation: the baby shapes, a cart's lowered point
+/// for a villager, then the entity types' table ([`super::attachments`]), and the top of the
+/// box for a type without an entry.
+fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>) -> Vec3 {
+    let name = super::types::type_name(vehicle.base.type_id);
+    let baby = is_baby(vehicle);
+    match name {
+        Some("minecraft:chicken") if baby => return Vec3::new(0.0, 0.375, 0.0),
+        // M11d NT: the nautilus's passenger attachment (a baby's 0.5).
+        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if baby => {
+            return Vec3::new(0.0, 0.5, 0.0);
         }
         // M11c1 PG: piglin babies ride hoglins and each other.
-        Some("minecraft:hoglin") if is_baby(vehicle) => Vec3::new(0.0, f64::from(0.875_f32), 0.0),
-        Some("minecraft:hoglin") => Vec3::new(0.0, f64::from(1.49375_f32), 0.0),
-        Some("minecraft:piglin" | "minecraft:piglin_brute") if !is_baby(vehicle) => {
-            Vec3::new(0.0, f64::from(2.0125_f32), 0.0)
+        Some("minecraft:hoglin") if baby => return Vec3::new(0.0, f64::from(0.875_f32), 0.0),
+        Some("minecraft:piglin" | "minecraft:piglin_brute") if baby => {
+            return Vec3::new(0.0, f64::from(vehicle.base.height), 0.0);
         }
-        _ => Vec3::new(0.0, f64::from(vehicle.base.height), 0.0),
+        // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
+        Some(cart) if cart.ends_with("minecart")
+            && matches!(passenger, Some("minecraft:villager" | "minecraft:wandering_trader")) =>
+        {
+            return Vec3::default();
+        }
+        _ => {}
     }
+    name.and_then(|name| super::attachments::passenger_point(name, index))
+        .unwrap_or_else(|| Vec3::new(0.0, f64::from(vehicle.base.height), 0.0))
 }
 
 /// The passenger's `VEHICLE` attachment point (`getVehicleAttachmentPoint`; no yaw matters for
-/// a vertical point).
-fn vehicle_attachment(passenger: &Entity) -> Vec3 {
-    match super::types::type_name(passenger.base.type_id) {
+/// a vertical point). A spider (or cave spider) sitting on something no wider than itself
+/// takes its own lower point.
+fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
+    let name = super::types::type_name(passenger.base.type_id);
+    let baby = is_baby(passenger);
+    match name {
         Some(
             "minecraft:zombie"
             | "minecraft:husk"
@@ -843,24 +839,19 @@ fn vehicle_attachment(passenger: &Entity) -> Vec3 {
             | "minecraft:zombified_piglin"
             // M11c1 PG: the piglin's baby dimensions.
             | "minecraft:piglin",
-        ) if is_baby(passenger) => Vec3::new(0.0, 0.1875, 0.0),
-        // ZF: the zombie villager's baby, the zombie kinds and the giant.
-        Some("minecraft:zombie_villager") if is_baby(passenger) => Vec3::new(0.0, 0.125, 0.0),
-        Some(
-            "minecraft:zombie"
-            | "minecraft:husk"
-            | "minecraft:skeleton"
-            | "minecraft:parched"
-            | "minecraft:drowned"
-            | "minecraft:zombie_villager"
-            | "minecraft:zombified_piglin"
-            // M11c1 PG: the piglins' riding offset.
-            | "minecraft:piglin"
-            | "minecraft:piglin_brute",
-        ) => Vec3::new(0.0, f64::from(0.7_f32), 0.0),
-        Some("minecraft:giant") => Vec3::new(0.0, f64::from(3.75_f32), 0.0),
-        _ => Vec3::default(),
+        ) if baby => return Vec3::new(0.0, 0.1875, 0.0),
+        // ZF: the zombie villager's baby.
+        Some("minecraft:zombie_villager") if baby => return Vec3::new(0.0, 0.125, 0.0),
+        Some("minecraft:spider") if vehicle.base.width <= passenger.base.width => {
+            return Vec3::new(0.0, f64::from(0.3125_f32), 0.0);
+        }
+        Some("minecraft:cave_spider") if vehicle.base.width <= passenger.base.width => {
+            return Vec3::new(0.0, f64::from(0.21875_f32), 0.0);
+        }
+        _ => {}
     }
+    name.and_then(super::attachments::vehicle_height)
+        .map_or_else(Vec3::default, |y| Vec3::new(0.0, y, 0.0))
 }
 
 /// `EntityAttachments.transformPoint`: `point.yRot(−yaw × π / 180)` with `Mth`'s table.
