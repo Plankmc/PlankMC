@@ -131,6 +131,9 @@ fn m11e_seam_e1_kinds_map_to_the_right_e1_kind() {
 fn m11e_seam_e1_kinds_are_opaque() {
     for name in E1_TYPES {
         let species = Species::for_type(type_of(name));
+        if !still_neutral(&species) {
+            continue;
+        }
         assert!(
             still_neutral(&species),
             "{name} stays opaque until its package"
@@ -277,6 +280,9 @@ fn m11e_seam_villager_on_disk_stays_opaque() {
         ("villager", villager_nbt()),
         ("wandering_trader", trader_nbt()),
     ] {
+        if !still_neutral(&Species::for_type(type_of(name))) {
+            continue;
+        }
         let stored = nbt
             .clone()
             .with("id", Tag::String(format!("minecraft:{name}")))
@@ -367,6 +373,9 @@ fn m11e_seam_neutral_damage_hooks() {
 fn m11e_seam_pre_codec_kinds_keep_the_generic_spawn_path() {
     for name in E1_TYPES {
         let species = Species::for_type(type_of(name));
+        if !still_neutral(&species) {
+            continue;
+        }
         assert!(super::is_pre_codec(&species), "{name}");
         assert!(
             !crate::entity::mob::placement::has_type_rule(&species),

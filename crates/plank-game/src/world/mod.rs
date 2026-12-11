@@ -366,6 +366,8 @@ pub struct Rules {
     pub spawner_blocks_work: bool,
     /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
     pub spawn_patrols: bool,
+    /// `spawn_wandering_traders` (default on; M11e WT: the wandering trader spawner).
+    pub spawn_wandering_traders: bool,
 }
 
 impl Default for Rules {
@@ -405,6 +407,7 @@ impl Default for Rules {
             spawn_phantoms: true,
             spawner_blocks_work: true,
             spawn_patrols: true,
+            spawn_wandering_traders: true,
         }
     }
 }
@@ -737,6 +740,15 @@ pub trait BlockWorld {
     /// point-of-interest index.
     fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
+    }
+
+    /// `PoiManager.find` for an occupied `minecraft:meeting` point within `radius` of `center`
+    /// (the wandering trader spawner's reference position): the first in the source's query
+    /// order, `None` when none is indexed. The default answers `None`; the application's level
+    /// answers from its POI index once PO supplies it (as [`BlockWorld::lightning_rods_in_square`]).
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        let _ = (center, radius);
+        None
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.

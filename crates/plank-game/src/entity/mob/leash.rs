@@ -394,8 +394,9 @@ pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
         }
         // A fish or a tadpole cannot be leashed.
         species if is_water_animal(species) => false,
-        // `Panda.canBeLeashed`, `Turtle.canBeLeashed`.
-        Species::Panda(_) | Species::Turtle(_) => false,
+        // `Panda.canBeLeashed`, `Turtle.canBeLeashed`; `AbstractVillager.canBeLeashed` (M11e
+        // WT: the wandering trader; the villager is VC's).
+        Species::Panda(_) | Species::Turtle(_) | Species::WanderingTrader(_) => false,
         // `Wolf.canBeLeashed`: not while angry (`NeutralMob.isAngry`: an end time ahead).
         Species::Wolf(data) => {
             let end = data.anger.end_time;
