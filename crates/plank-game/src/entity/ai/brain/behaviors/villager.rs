@@ -81,8 +81,8 @@ pub enum VillagerBehavior {
     SocializeAtBell,
     /// `TradeWithVillager` (timed).
     TradeWithVillager,
-    /// `VillagerMakeLove` (timed).
-    VillagerMakeLove,
+    /// `VillagerMakeLove` (timed; carries its birth time).
+    VillagerMakeLove(super::villager_breed::VillagerMakeLoveState),
     /// `VillagerCalmDown`.
     VillagerCalmDown,
     /// `RingBell`.
@@ -133,7 +133,7 @@ impl VillagerBehavior {
         Self::SleepInBed,
         Self::SocializeAtBell,
         Self::TradeWithVillager,
-        Self::VillagerMakeLove,
+        Self::VillagerMakeLove(super::villager_breed::VillagerMakeLoveState::NEW),
         Self::VillagerCalmDown,
         Self::RingBell,
         Self::MoveToSkySeeingSpot,
@@ -176,7 +176,7 @@ impl VillagerBehavior {
             Self::SleepInBed => "SleepInBed",
             Self::SocializeAtBell => "SocializeAtBell",
             Self::TradeWithVillager => "TradeWithVillager",
-            Self::VillagerMakeLove => "VillagerMakeLove",
+            Self::VillagerMakeLove(_) => "VillagerMakeLove",
             Self::VillagerCalmDown => "VillagerCalmDown",
             Self::RingBell => "RingBell",
             Self::MoveToSkySeeingSpot => "MoveToSkySeeingSpot",
@@ -204,7 +204,7 @@ impl VillagerBehavior {
                 | Self::JumpOnBed
                 | Self::SleepInBed
                 | Self::TradeWithVillager
-                | Self::VillagerMakeLove
+                | Self::VillagerMakeLove(_)
                 | Self::CelebrateVillagersSurvivedRaid
         )
     }
@@ -218,7 +218,7 @@ impl VillagerBehavior {
             Self::GoToPotentialJobSite => (1200, 1200),
             Self::ShowTradesToPlayer => (400, 1600),
             Self::GiveGiftToHero => (100, 100),
-            Self::VillagerMakeLove => (350, 350),
+            Self::VillagerMakeLove(_) => (350, 350),
             Self::CelebrateVillagersSurvivedRaid => (600, 600),
             _ => (60, 60),
         }
@@ -285,7 +285,7 @@ impl VillagerBehavior {
                     MemoryStatus::ValuePresent,
                 ),
             ],
-            Self::VillagerMakeLove => &[
+            Self::VillagerMakeLove(_) => &[
                 (MemoryId::BreedTarget, MemoryStatus::ValuePresent),
                 (
                     MemoryId::NearestVisibleLivingEntities,
@@ -402,7 +402,7 @@ impl VillagerBehavior {
             | Self::GiveGiftToHero
             | Self::SocializeAtBell
             | Self::TradeWithVillager => super::villager_social::trigger(self, cx, memories, time),
-            Self::VillagerMakeLove => super::villager_breed::trigger(self, cx, memories, time),
+            Self::VillagerMakeLove(_) => super::villager_breed::trigger(self, cx, memories, time),
             Self::VillagerPanicTrigger
             | Self::ReactToBell
             | Self::SetRaidStatus
@@ -417,7 +417,7 @@ impl VillagerBehavior {
     }
 
     /// The timed `checkExtraStartConditions`: neutral until the owning package implements it.
-    pub fn check_extra(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+    pub fn check_extra(mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::check_extra(self, cx, memories)
@@ -431,7 +431,9 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::check_extra(self, cx, memories)
             }
-            Self::VillagerMakeLove => super::villager_breed::check_extra(self, cx, memories),
+            Self::VillagerMakeLove(ref mut state) => {
+                super::villager_breed::check_extra(state, cx, memories)
+            }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::check_extra(self, cx, memories)
             }
@@ -440,7 +442,7 @@ impl VillagerBehavior {
     }
 
     /// The timed `start`: neutral until the owning package implements it.
-    pub fn start(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+    pub fn start(mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::start(self, cx, memories, time);
@@ -454,7 +456,9 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::start(self, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::start(self, cx, memories, time),
+            Self::VillagerMakeLove(ref mut state) => {
+                super::villager_breed::start(state, cx, memories, time);
+            }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::start(self, cx, memories, time);
             }
@@ -463,7 +467,12 @@ impl VillagerBehavior {
     }
 
     /// The timed `canStillUse`: neutral until the owning package implements it.
-    pub fn can_still_use(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
+    pub fn can_still_use(
+        mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+    ) -> bool {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::can_still_use(self, cx, memories, time)
@@ -477,8 +486,8 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::can_still_use(self, cx, memories, time)
             }
-            Self::VillagerMakeLove => {
-                super::villager_breed::can_still_use(self, cx, memories, time)
+            Self::VillagerMakeLove(ref mut state) => {
+                super::villager_breed::can_still_use(state, cx, memories, time)
             }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::can_still_use(self, cx, memories, time)
@@ -488,7 +497,7 @@ impl VillagerBehavior {
     }
 
     /// The timed `tick`: neutral until the owning package implements it.
-    pub fn tick(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+    pub fn tick(mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::tick(self, cx, memories, time);
@@ -502,7 +511,9 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::tick(self, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::tick(self, cx, memories, time),
+            Self::VillagerMakeLove(ref mut state) => {
+                super::villager_breed::tick(state, cx, memories, time);
+            }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::tick(self, cx, memories, time);
             }
@@ -511,7 +522,7 @@ impl VillagerBehavior {
     }
 
     /// The timed `stop`: neutral until the owning package implements it.
-    pub fn stop(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+    pub fn stop(mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::stop(self, cx, memories, time);
@@ -525,11 +536,69 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::stop(self, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::stop(self, cx, memories, time),
+            Self::VillagerMakeLove(ref mut state) => {
+                super::villager_breed::stop(state, cx, memories, time);
+            }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::stop(self, cx, memories, time);
             }
             _ => {}
         }
+    }
+
+    // The running dispatch: the brain holds the behavior behind `&mut`, so a state-carrying
+    // variant updates in place instead of on a copy (M11e wave-2 ruling).
+
+    /// [`Self::check_extra`] on the stored behavior.
+    pub fn running_check_extra(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+        if let Self::VillagerMakeLove(state) = self {
+            return super::villager_breed::check_extra(state, cx, memories);
+        }
+        let kind = *self;
+        kind.check_extra(cx, memories)
+    }
+
+    /// [`Self::start`] on the stored behavior.
+    pub fn running_start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if let Self::VillagerMakeLove(state) = self {
+            super::villager_breed::start(state, cx, memories, time);
+            return;
+        }
+        let kind = *self;
+        kind.start(cx, memories, time);
+    }
+
+    /// [`Self::can_still_use`] on the stored behavior.
+    pub fn running_can_still_use(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+    ) -> bool {
+        if let Self::VillagerMakeLove(state) = self {
+            return super::villager_breed::can_still_use(state, cx, memories, time);
+        }
+        let kind = *self;
+        kind.can_still_use(cx, memories, time)
+    }
+
+    /// [`Self::tick`] on the stored behavior.
+    pub fn running_tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if let Self::VillagerMakeLove(state) = self {
+            super::villager_breed::tick(state, cx, memories, time);
+            return;
+        }
+        let kind = *self;
+        kind.tick(cx, memories, time);
+    }
+
+    /// [`Self::stop`] on the stored behavior.
+    pub fn running_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if let Self::VillagerMakeLove(state) = self {
+            super::villager_breed::stop(state, cx, memories, time);
+            return;
+        }
+        let kind = *self;
+        kind.stop(cx, memories, time);
     }
 }

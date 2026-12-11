@@ -572,6 +572,8 @@ pub enum SpawnReason {
     Infection,
     /// `RAID` (M11e: a raid wave's raider).
     Raid,
+    /// `MOB_SUMMONED` (M11e BR: a village's summoned iron golem).
+    MobSummoned,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
