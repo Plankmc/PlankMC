@@ -427,6 +427,44 @@ impl MobCtx<'_> {
         })
     }
 
+    /// `LivingEntity.isSleeping`: a sleeping position is set (M11e BA).
+    pub fn is_sleeping(&self) -> bool {
+        self.mob().mob.sleeping_pos.is_some()
+    }
+
+    /// `LivingEntity.getSleepingPos` (M11e BA).
+    pub fn sleeping_pos(&self) -> Option<BlockPos> {
+        self.mob().mob.sleeping_pos
+    }
+
+    /// `LivingEntity.startSleeping(pos)`: only a bed can be slept in (it has an `occupied`
+    /// property); the bed's `occupied` becomes true and the position is remembered.
+    pub fn start_sleeping(&mut self, pos: BlockPos) -> bool {
+        let state = self.world.state(pos);
+        let Some(asleep) = plank_data::blocks::block_of_state(state)
+            .and_then(|block| block.state_with(&[("occupied", "true")]))
+        else {
+            return false;
+        };
+        self.set_block(pos, asleep, UpdateFlags::ALL);
+        self.mob_mut().mob.sleeping_pos = Some(pos);
+        true
+    }
+
+    /// `LivingEntity.stopSleeping`: the bed is freed and the position forgotten.
+    pub fn stop_sleeping(&mut self) {
+        let Some(pos) = self.mob().mob.sleeping_pos else {
+            return;
+        };
+        let state = self.world.state(pos);
+        if let Some(awake) = plank_data::blocks::block_of_state(state)
+            .and_then(|block| block.state_with(&[("occupied", "false")]))
+        {
+            self.set_block(pos, awake, UpdateFlags::ALL);
+        }
+        self.mob_mut().mob.sleeping_pos = None;
+    }
+
     /// The entity random (`E`, design D5).
     pub fn e(&mut self) -> &mut JavaRandom {
         &mut self.world.context().entity_random

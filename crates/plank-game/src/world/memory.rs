@@ -37,7 +37,7 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_types::{BlockPos, ChunkPos, GameMode, Vec3};
+use plank_types::{BlockPos, ChunkPos, GameMode, SectionPos, Vec3};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
     BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
@@ -71,6 +71,8 @@ pub struct MemoryWorld {
     biome: u32,
     game_time: i64,
     context: WorldContext,
+    /// The loaded points of interest (the villager POI tests script them).
+    pois: crate::village::poi::PoiManager,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
 }
@@ -103,6 +105,7 @@ impl MemoryWorld {
             biome: 0,
             game_time: 0,
             context: WorldContext::default(),
+            pois: crate::village::poi::PoiManager::new(),
             behaviour,
             ticker_dispatch: None,
         }
@@ -241,6 +244,11 @@ impl MemoryWorld {
         self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
         self.context.random = crate::loot::random::LegacyRandom::new(level);
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
+    }
+
+    /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
+    pub fn add_poi(&mut self, pos: BlockPos, kind: crate::village::poi::PoiKind) {
+        self.pois.add(pos, kind);
     }
 
     /// The players of the port (M10b B9).
@@ -983,6 +991,46 @@ impl BlockWorld for MemoryWorld {
         self.chunks
             .get(&pos.chunk())
             .map_or(0, |c| c.block(local(pos.x), pos.y, local(pos.z)))
+    }
+
+    fn poi_type(&self, pos: BlockPos) -> Option<crate::village::poi::PoiKind> {
+        self.pois.get_type(pos)
+    }
+
+    fn poi_find_all_with_type(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        // The manager's scan order, then the caller's filter (which only rejects positions).
+        self.pois
+            .get_in_range(|k| k == kind, center, radius, occupancy)
+            .into_iter()
+            .map(|record| record.pos())
+            .filter(|&pos| filter(pos))
+            .collect()
+    }
+
+    fn poi_find_closest(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        self.pois
+            .find_closest(|k| k == kind, center, radius, occupancy)
+    }
+
+    fn poi_sections_to_village(&self, pos: SectionPos) -> i32 {
+        self.pois.sections_to_village(pos)
+    }
+
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.pois.release(pos, entity)
     }
 
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {

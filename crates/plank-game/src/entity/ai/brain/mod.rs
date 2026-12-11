@@ -68,6 +68,10 @@ pub struct Brain {
     default: Activity,
     /// The active activities (a bit set).
     active: u32,
+    /// The activity timeline (`setSchedule`), when the mob has one.
+    schedule: Option<&'static [(i32, Activity)]>,
+    /// `lastScheduleUpdate`: the game time of the last schedule sample.
+    last_schedule_update: i64,
 }
 
 impl Default for Brain {
@@ -81,6 +85,8 @@ impl Default for Brain {
             core: Activity::Core.bit(),
             default: Activity::Idle,
             active: Activity::Core.bit() | Activity::Idle.bit(),
+            schedule: None,
+            last_schedule_update: -9999,
         }
     }
 }
@@ -143,17 +149,59 @@ impl Brain {
         for sensor in &mut self.sensors {
             sensor.tick(cx, &mut self.memories);
         }
-        for entry in &mut self.behaviors {
-            if self.active & entry.activity.bit() != 0
-                && entry.node.status() == BehaviorStatus::Stopped
+        self.publish_activity();
+        for index in 0..self.behaviors.len() {
             {
-                entry.node.try_start(cx, &mut self.memories, time);
+                let entry = &mut self.behaviors[index];
+                if self.active & entry.activity.bit() != 0
+                    && entry.node.status() == BehaviorStatus::Stopped
+                {
+                    entry.node.try_start(cx, &mut self.memories, time);
+                }
+            }
+            // A behavior that called `updateActivityFromSchedule` (M11e BA) gets it applied
+            // at its own point in the start pass, like the source's call.
+            if self.memories.take_schedule_update() {
+                let day_time = cx.mob.world.context_ref().environment.day_time;
+                self.update_activity_from_schedule(time, day_time);
+                self.publish_activity();
             }
         }
         for index in self.running_indices() {
             self.behaviors[index]
                 .node
                 .tick_or_stop(cx, &mut self.memories, time);
+        }
+    }
+
+    /// Shows the active activities to the behaviors (M11e BA).
+    fn publish_activity(&mut self) {
+        self.memories.set_active_activities(self.active);
+    }
+
+    /// `setSchedule`: the activity timeline of this brain.
+    pub fn set_schedule(&mut self, schedule: &'static [(i32, Activity)]) {
+        self.schedule = Some(schedule);
+    }
+
+    /// Whether a schedule was set (`setSchedule`).
+    pub fn has_schedule(&self) -> bool {
+        self.schedule.is_some()
+    }
+
+    /// `updateActivityFromSchedule`: at most every 20 ticks, switch to the activity the
+    /// timeline keyframes at the level's day time (IDLE without a schedule) when it is not
+    /// already active, if its requirements hold (else the default activity).
+    pub fn update_activity_from_schedule(&mut self, game_time: i64, day_time: i64) {
+        if game_time - self.last_schedule_update > 20 {
+            self.last_schedule_update = game_time;
+            let scheduled = match self.schedule {
+                Some(timeline) => activity::schedule_activity(timeline, day_time),
+                None => Activity::Idle,
+            };
+            if !self.is_active(scheduled) {
+                self.set_active_activity_if_possible(scheduled);
+            }
         }
     }
 
@@ -164,6 +212,30 @@ impl Brain {
             .filter(|(_, entry)| entry.node.status() == BehaviorStatus::Running)
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// Whether `activity` was added to this brain (`getActiveActivities` membership is the
+    /// active set; this is the registered one).
+    pub fn has_activity(&self, activity: Activity) -> bool {
+        self.requirements[activity as usize].is_some()
+    }
+
+    /// Replace this brain's spec (activities, core, default) keeping its memories and its
+    /// sensors with their countdowns: the source's `refreshBrain` (`pack`, `makeBrain`,
+    /// `registerBrainGoals`) without a new sensor delay draw. The active set restarts at the
+    /// default; the schedule is cleared for the caller to set again.
+    pub fn rebuild(&mut self, spec: &BrainSpec) {
+        self.behaviors.clear();
+        self.requirements = vec![None; Activity::COUNT];
+        self.erase_on_stop = vec![Vec::new(); Activity::COUNT];
+        for activity in &spec.activities {
+            self.add_activity(activity);
+        }
+        self.core = spec.core.bit();
+        self.default = spec.default;
+        self.active = self.core | spec.default.bit();
+        self.schedule = None;
+        self.last_schedule_update = -9999;
     }
 
     /// `stopAll`: stops every running behavior.

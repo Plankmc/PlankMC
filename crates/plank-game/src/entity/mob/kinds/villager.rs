@@ -413,9 +413,10 @@ impl super::e1::Hooks for Hooks {
     }
 }
 
-/// `registerGoals` of a fresh villager: the navigation of `Villager` and `AbstractVillager`.
-/// The brain spec is BA's (it needs the schedule API); the loot pickup flag is the
-/// constructor's, set in the spawn code.
+/// `registerGoals` of a fresh villager: the navigation of `Villager` and `AbstractVillager`,
+/// and the brain (the spec is baby- or adult-specific; the age is only known at spawn/load,
+/// so [`custom_server_ai_step`] swaps it). The constructor draws the sensor delays from the
+/// entity random afterwards (`delay_sensors`), like the other brain mobs.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     use crate::entity::ai::Navigator;
     use crate::entity::ai::path::types::PathType;
@@ -424,6 +425,10 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     ai.navigation.set_can_float(true);
     ai.navigation.set_malus(PathType::FireInNeighbor, 16.0);
     ai.navigation.set_malus(PathType::Fire, -1.0);
+    ai.brain = Some(Box::new(Brain::new(
+        &crate::entity::ai::brain::villager::neutral_spec(false),
+        &mut crate::util::java_random::JavaRandom::new(0),
+    )));
 }
 
 /// `finalizeSpawn` of `Villager`: a bred villager is unemployed, the type comes from the
@@ -502,6 +507,7 @@ pub fn check_spawn_rules(
 /// raid splash roll, and the end of a trade with no offers.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if let Some(brain) = brain {
+        refresh_brain(cx.mob, brain);
         brain.tick(cx);
     }
     // `lastTradedPlayer`: the TRADE reputation event and the happy particles; the
@@ -533,6 +539,36 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if stop && let Some(state) = state_mut(cx.mob.mob_mut()) {
         state.stop_trading();
     }
+}
+
+/// The villager's `refreshBrain` when its age changed the packages (PLAY for a baby, WORK
+/// for an adult): the schedule is set, and a spec swap keeps the memories and the sensor
+/// countdowns (a known difference: the source redraws the sensor delays from the entity
+/// random when it rebuilds the brain). The first tick of a fresh brain rebuilds it once, so
+/// the loaded profession picks its work package; a later profession change does not rebuild
+/// it (the source refreshes only on load and age changes).
+fn refresh_brain(mob: &MobCtx<'_>, brain: &mut Brain) {
+    use crate::entity::ai::brain::activity::Activity;
+    use crate::entity::ai::brain::villager::{
+        ADULT_SCHEDULE, BABY_SCHEDULE, neutral_farmer_spec, neutral_spec,
+    };
+    let baby = mob.mob().is_baby();
+    if !brain.has_schedule() || brain.has_activity(Activity::Play) != baby {
+        let farmer = state(mob.mob()).is_some_and(|state| {
+            crate::entity::mob::kinds::villager::data::profession_metadata(state.data.profession)
+                .held_job_site
+                == Some(crate::village::poi::PoiKind::Farmer)
+        });
+        let spec = if baby {
+            neutral_spec(true)
+        } else if farmer {
+            neutral_farmer_spec()
+        } else {
+            neutral_spec(false)
+        };
+        brain.rebuild(&spec);
+    }
+    brain.set_schedule(if baby { BABY_SCHEDULE } else { ADULT_SCHEDULE });
 }
 
 /// `Villager.tick`'s tail: the unhappy counter and the gossip decay clock.

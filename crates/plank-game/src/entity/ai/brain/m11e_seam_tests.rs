@@ -7,6 +7,9 @@ use super::activity::Activity;
 use super::behavior::{BehaviorKind, BehaviorNode, OneShotKind, OrderPolicy};
 use super::behaviors::NO_TIMEOUT;
 use super::behaviors::villager::VillagerBehavior;
+use super::behaviors::villager_daily::{
+    ClosestHomeAsWalkTarget, JumpOnBed, SetWalkTargetFromBlockMemory, SleepInBed, VillageStroll,
+};
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
 use super::villager::{ADULT_SCHEDULE, BABY_SCHEDULE, SENSORS, neutral_farmer_spec, neutral_spec};
@@ -140,16 +143,16 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::JumpOnBed,
-        duration: (60, 60),
+        kind: VillagerBehavior::JumpOnBed(JumpOnBed::INITIAL),
+        duration: (NO_TIMEOUT, NO_TIMEOUT),
         entry: &[
             (MemoryId::NearestBed, MemoryStatus::ValuePresent),
             (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::SleepInBed,
-        duration: (60, 60),
+        kind: VillagerBehavior::SleepInBed(SleepInBed::INITIAL),
+        duration: (NO_TIMEOUT, NO_TIMEOUT),
         entry: &[
             (MemoryId::Home, MemoryStatus::ValuePresent),
             (MemoryId::LastWoken, MemoryStatus::Registered),
@@ -239,7 +242,9 @@ const ONE_SHOT: &[OneShotCase] = &[
         ],
     },
     OneShotCase {
-        kind: VillagerBehavior::SetWalkTargetFromBlockMemory(MemoryId::JobSite),
+        kind: VillagerBehavior::SetWalkTargetFromBlockMemory(
+            SetWalkTargetFromBlockMemory::job_site(),
+        ),
         required: &[
             MemoryId::CantReachWalkTargetSince,
             MemoryId::WalkTarget,
@@ -260,11 +265,11 @@ const ONE_SHOT: &[OneShotCase] = &[
         ],
     },
     OneShotCase {
-        kind: VillagerBehavior::VillageBoundRandomStroll,
+        kind: VillagerBehavior::VillageBoundRandomStroll(VillageStroll::INITIAL),
         required: &[MemoryId::WalkTarget],
     },
     OneShotCase {
-        kind: VillagerBehavior::SetClosestHomeAsWalkTarget,
+        kind: VillagerBehavior::SetClosestHomeAsWalkTarget(ClosestHomeAsWalkTarget::new(0.5)),
         required: &[MemoryId::WalkTarget, MemoryId::Home],
     },
     OneShotCase {
@@ -734,16 +739,26 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
         sensing: &mut sensing,
     };
 
-    // Every one-shot stays inert through its dispatch.
+    // Every one-shot of the still-neutral packages stays inert through its dispatch. BA's
+    // filled daily behaviors (which can act in this bare level) are covered by BA's own
+    // tests: the schedule update, the village stroll and the closest-village walk.
+    fn filled_by_ba(kind: VillagerBehavior) -> bool {
+        matches!(
+            kind,
+            VillagerBehavior::UpdateActivityFromSchedule
+                | VillagerBehavior::VillageBoundRandomStroll(_)
+                | VillagerBehavior::GoToClosestVillage
+        )
+    }
     let mut memories = Memories::default();
     for case in ONE_SHOT {
+        if filled_by_ba(case.kind) {
+            continue;
+        }
+        let mut kind = case.kind;
         let original = memories.clone();
-        assert!(
-            !case.kind.trigger(&mut cx, &mut memories, 0),
-            "{}",
-            case.kind.name()
-        );
-        assert_eq!(memories, original, "{}", case.kind.name());
+        assert!(!kind.trigger(&mut cx, &mut memories, 0), "{}", kind.name());
+        assert_eq!(memories, original, "{}", kind.name());
     }
 
     // Every timed leaf refuses to start, with every required memory registered or not,
