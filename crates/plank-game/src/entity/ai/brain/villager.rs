@@ -27,6 +27,9 @@ use super::behaviors::villager_breed::VillagerMakeLoveState;
 use super::behaviors::villager_daily::{
     ClosestHomeAsWalkTarget, JumpOnBed, SetWalkTargetFromBlockMemory, SleepInBed, VillageStroll,
 };
+use super::behaviors::villager_social::{
+    GiveGiftToHeroState, ShowTradesToPlayerState, TradeWithVillagerState,
+};
 use super::behaviors::walk::{MoveToTargetSink, SetWalkTargetFromLookTarget};
 use super::memory::{MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
@@ -155,13 +158,16 @@ fn work_package(farmer: bool) -> ActivitySpec {
                     ],
                 )),
             ),
-            (10, V::ShowTradesToPlayer.node()),
+            (
+                10,
+                V::ShowTradesToPlayer(ShowTradesToPlayerState::NEW).node(),
+            ),
             (10, SetLookAndInteract::node("minecraft:player", 4)),
             (
                 2,
                 V::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::job_site()).node(),
             ),
-            (3, V::GiveGiftToHero.node()),
+            (3, V::GiveGiftToHero(GiveGiftToHeroState::NEW).node()),
             (99, V::UpdateActivityFromSchedule.node()),
         ],
     )
@@ -239,14 +245,17 @@ fn meet_package() -> ActivitySpec {
                     (OneShotKind::Villager(V::SocializeAtBell), 2),
                 ])),
             ),
-            (10, V::ShowTradesToPlayer.node()),
+            (
+                10,
+                V::ShowTradesToPlayer(ShowTradesToPlayerState::NEW).node(),
+            ),
             (10, SetLookAndInteract::node("minecraft:player", 4)),
             (
                 2,
                 V::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::meeting_point())
                     .node(),
             ),
-            (3, V::GiveGiftToHero.node()),
+            (3, V::GiveGiftToHero(GiveGiftToHeroState::NEW).node()),
             (3, V::ValidateNearbyPoi(MemoryId::MeetingPoint).node()),
             (
                 3,
@@ -255,7 +264,7 @@ fn meet_package() -> ActivitySpec {
                     vec![MemoryId::InteractionTarget],
                     OrderPolicy::Ordered,
                     RunningPolicy::RunOne,
-                    vec![(V::TradeWithVillager.node(), 1)],
+                    vec![(V::TradeWithVillager(TradeWithVillagerState::NEW).node(), 1)],
                 )),
             ),
             (5, full_look()),
@@ -276,8 +285,11 @@ fn idle_package() -> ActivitySpec {
                     vec![
                         (InteractWith::node("minecraft:villager", 8, SPEED, 2), 2),
                         // The source's breed-target overload of InteractWith reads
-                        // BREED_TARGET and requires a breeding pair; BR fills it.
-                        (InteractWith::node("minecraft:villager", 8, SPEED, 2), 1),
+                        // BREED_TARGET and requires a breeding pair.
+                        (
+                            InteractWith::node_breeding("minecraft:villager", 8, SPEED, 2),
+                            1,
+                        ),
                         (InteractWith::node("minecraft:cat", 8, SPEED, 2), 1),
                         (
                             V::VillageBoundRandomStroll(VillageStroll::INITIAL).node(),
@@ -289,9 +301,12 @@ fn idle_package() -> ActivitySpec {
                     ],
                 )),
             ),
-            (3, V::GiveGiftToHero.node()),
+            (3, V::GiveGiftToHero(GiveGiftToHeroState::NEW).node()),
             (3, SetLookAndInteract::node("minecraft:player", 4)),
-            (3, V::ShowTradesToPlayer.node()),
+            (
+                3,
+                V::ShowTradesToPlayer(ShowTradesToPlayerState::NEW).node(),
+            ),
             (
                 3,
                 BehaviorNode::Gate(GateBehavior::new(
@@ -299,7 +314,7 @@ fn idle_package() -> ActivitySpec {
                     vec![MemoryId::InteractionTarget],
                     OrderPolicy::Ordered,
                     RunningPolicy::RunOne,
-                    vec![(V::TradeWithVillager.node(), 1)],
+                    vec![(V::TradeWithVillager(TradeWithVillagerState::NEW).node(), 1)],
                 )),
             ),
             (

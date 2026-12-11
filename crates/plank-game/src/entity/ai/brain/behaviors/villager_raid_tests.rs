@@ -143,7 +143,7 @@ fn m11e_rb_panic_switches_to_panic_and_erases_targets() {
         MemoryId::InteractionTarget,
         MemoryValue::Entity(crate::entity::EntityRef::Player(3)),
     );
-    h.run(|cx| start(VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
+    h.run(|cx| start(&mut VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
     assert_eq!(m.take_activity_request(), Some(Activity::Panic));
     for memory in [
         MemoryId::Path,
@@ -173,7 +173,7 @@ fn m11e_rb_panic_keeps_memories_when_already_panicking() {
         MemoryId::LookTarget,
         MemoryValue::Look(PositionTracker::Block(BlockPos::new(1, 64, 2))),
     );
-    h.run(|cx| start(VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
+    h.run(|cx| start(&mut VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
     assert_eq!(m.take_activity_request(), Some(Activity::Panic));
     assert!(m.has(MemoryId::WalkTarget), "not erased while panicking");
     assert!(m.has(MemoryId::LookTarget));
@@ -187,7 +187,7 @@ fn m11e_rb_panic_needs_a_danger_to_start() {
         MemoryId::WalkTarget,
         walk_to_point(Vec3::new(1.0, 64.0, 2.0), 0.5, 1),
     );
-    h.run(|cx| start(VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
+    h.run(|cx| start(&mut VillagerBehavior::VillagerPanicTrigger, cx, &mut m, 0));
     assert_eq!(m.take_activity_request(), None);
     assert!(m.has(MemoryId::WalkTarget));
 }
@@ -198,7 +198,7 @@ fn m11e_rb_panic_can_still_use_while_hurt_or_hostile() {
     let mut m = memories(&[MemoryId::HurtBy, MemoryId::NearestHostile]);
     h.run(|cx| {
         assert!(!can_still_use(
-            VillagerBehavior::VillagerPanicTrigger,
+            &mut VillagerBehavior::VillagerPanicTrigger,
             cx,
             &mut m,
             0
@@ -208,7 +208,7 @@ fn m11e_rb_panic_can_still_use_while_hurt_or_hostile() {
             MemoryValue::Entity(crate::entity::EntityRef::Player(1)),
         );
         assert!(can_still_use(
-            VillagerBehavior::VillagerPanicTrigger,
+            &mut VillagerBehavior::VillagerPanicTrigger,
             cx,
             &mut m,
             0
@@ -219,13 +219,13 @@ fn m11e_rb_panic_can_still_use_while_hurt_or_hostile() {
             MemoryValue::Entity(crate::entity::EntityRef::Stored(7)),
         );
         assert!(can_still_use(
-            VillagerBehavior::VillagerPanicTrigger,
+            &mut VillagerBehavior::VillagerPanicTrigger,
             cx,
             &mut m,
             0
         ));
         assert!(check_extra(
-            VillagerBehavior::VillagerPanicTrigger,
+            &mut VillagerBehavior::VillagerPanicTrigger,
             cx,
             &mut m
         ));

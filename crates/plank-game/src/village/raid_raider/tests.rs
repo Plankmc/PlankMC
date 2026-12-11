@@ -826,3 +826,151 @@ fn m11e_rv_celebration_goal_follows_a_lost_raid() {
     };
     assert!(!state.is_celebrating());
 }
+
+#[test]
+fn m11e_rv_banner_goal_finds_takes_and_leads() {
+    use crate::entity::add_fresh_entity;
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::goal::raider::{ObtainBanner, RaiderGoal};
+    use crate::entity::ai::path::path::{Path, PathNode};
+    use crate::entity::item::{SpawnSpec, new_entity};
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemStack};
+
+    let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+    let banner = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    let banner_id = {
+        let id = harness.world.context().entity_ids.next();
+        let spawn = SpawnSpec {
+            pos: [2.5, 64.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        add_fresh_entity(
+            &mut harness.world,
+            new_entity(id, 0x2000, banner.clone(), &spawn, 0.0),
+        )
+    };
+    // The navigator answers a path that reaches the banner.
+    let node = PathNode {
+        x: 2,
+        y: 64,
+        z: 0,
+        ..PathNode::default()
+    };
+    harness.nav.path = Some(Path::new(vec![node], BlockPos::new(2, 64, 0), true));
+
+    let mut goal = RaiderGoal::ObtainRaidLeaderBanner(ObtainBanner::new());
+    assert!(harness.run(|cx| goal.can_use(cx)));
+    let RaiderGoal::ObtainRaidLeaderBanner(state) = &goal else {
+        panic!("banner goal")
+    };
+    assert_eq!(state.pursued_banner(), Some(banner_id));
+    harness.run(|cx| goal.start(cx));
+    let Some(NavRequest::MoveToPath { some: true, speed }) = harness.nav.requests.last() else {
+        panic!("a path was followed: {:?}", harness.nav.requests.last());
+    };
+    assert!((*speed - 1.15).abs() < 1e-12);
+
+    // Within 1.414 blocks: the banner goes to the head, the taker leads the wave.
+    harness
+        .world
+        .context()
+        .entities
+        .get_mut(harness.id)
+        .unwrap()
+        .base
+        .pos = Vec3::new(1.5, 64.0, 0.5);
+    harness.run(|cx| goal.tick(cx));
+    let mob = &harness
+        .world
+        .context_ref()
+        .entities
+        .get(harness.id)
+        .unwrap();
+    let uuid = mob.base.uuid;
+    let crate::entity::EntityKind::Mob(mob) = &mob.kind else {
+        panic!("mob")
+    };
+    assert_eq!(mob.mob.equipment.get(EquipmentSlot::Head), &banner);
+    assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Head), 2.0);
+    assert!(mob.species.raider().unwrap().patrol_leader);
+    assert_eq!(
+        harness
+            .world
+            .context()
+            .raids
+            .get(2)
+            .unwrap()
+            .membership()
+            .leader_of_wave(1),
+        Some(uuid)
+    );
+    assert!(
+        harness
+            .world
+            .context_ref()
+            .entities
+            .get(banner_id)
+            .is_none(),
+        "the banner item was taken"
+    );
+}
+
+#[test]
+fn m11e_rv_banner_goal_caches_unreachable_banners_for_600_ticks() {
+    use crate::entity::add_fresh_entity;
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::goal::raider::{ObtainBanner, RaiderGoal};
+    use crate::entity::item::{SpawnSpec, new_entity};
+    use plank_items::{ItemId, ItemStack};
+
+    let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+    let banner = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    {
+        let id = harness.world.context().entity_ids.next();
+        let spawn = SpawnSpec {
+            pos: [2.5, 64.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        add_fresh_entity(
+            &mut harness.world,
+            new_entity(id, 0x3000, banner, &spawn, 0.0),
+        );
+    }
+    harness.nav.path = None;
+    let mut goal = RaiderGoal::ObtainRaidLeaderBanner(ObtainBanner::new());
+    assert!(!harness.run(|cx| goal.can_use(cx)));
+    let searches = harness
+        .nav
+        .requests
+        .iter()
+        .filter(|request| matches!(request, NavRequest::CreatePathToEntity { .. }))
+        .count();
+    assert_eq!(searches, 1);
+    // Cached: the same banner is not searched again before 600 ticks.
+    assert!(!harness.run(|cx| goal.can_use(cx)));
+    assert_eq!(
+        harness
+            .nav
+            .requests
+            .iter()
+            .filter(|request| matches!(request, NavRequest::CreatePathToEntity { .. }))
+            .count(),
+        searches
+    );
+    harness.world.set_game_time(600);
+    assert!(!harness.run(|cx| goal.can_use(cx)));
+    assert_eq!(
+        harness
+            .nav
+            .requests
+            .iter()
+            .filter(|request| matches!(request, NavRequest::CreatePathToEntity { .. }))
+            .count(),
+        searches + 1
+    );
+}

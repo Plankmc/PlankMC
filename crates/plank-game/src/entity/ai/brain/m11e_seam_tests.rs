@@ -10,6 +10,9 @@ use super::behaviors::villager::VillagerBehavior;
 use super::behaviors::villager_daily::{
     ClosestHomeAsWalkTarget, JumpOnBed, SetWalkTargetFromBlockMemory, SleepInBed, VillageStroll,
 };
+use super::behaviors::villager_social::{
+    GiveGiftToHeroState, ShowTradesToPlayerState, TradeWithVillagerState,
+};
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
 use super::villager::{ADULT_SCHEDULE, BABY_SCHEDULE, SENSORS, neutral_farmer_spec, neutral_spec};
@@ -128,12 +131,12 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::ShowTradesToPlayer,
+        kind: VillagerBehavior::ShowTradesToPlayer(ShowTradesToPlayerState::NEW),
         duration: (400, 1600),
         entry: &[(MemoryId::InteractionTarget, MemoryStatus::ValuePresent)],
     },
     TimedCase {
-        kind: VillagerBehavior::GiveGiftToHero,
+        kind: VillagerBehavior::GiveGiftToHero(GiveGiftToHeroState::NEW),
         duration: (100, 100),
         entry: &[
             (MemoryId::WalkTarget, MemoryStatus::Registered),
@@ -162,7 +165,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::TradeWithVillager,
+        kind: VillagerBehavior::TradeWithVillager(TradeWithVillagerState::NEW),
         duration: (60, 60),
         entry: &[
             (MemoryId::InteractionTarget, MemoryStatus::ValuePresent),
@@ -339,41 +342,38 @@ const ONE_SHOT: &[OneShotCase] = &[
 #[test]
 fn m11e_seam_villager_behavior_routing_matches_source() {
     for case in TIMED {
-        let kind = case.kind;
-        assert!(kind.is_timed(), "{}", kind.name());
-        let BehaviorNode::Leaf(leaf) = kind.node() else {
-            panic!("{} is not a timed leaf", kind.name());
+        let kind = case.kind.clone();
+        let name = kind.name();
+        assert!(kind.is_timed(), "{name}");
+        let BehaviorNode::Leaf(leaf) = kind.clone().node() else {
+            panic!("{name} is not a timed leaf");
         };
-        assert_eq!(leaf.min_duration, case.duration.0, "{}", kind.name());
-        assert_eq!(leaf.max_duration, case.duration.1, "{}", kind.name());
-        assert_eq!(
-            leaf.behavior,
-            BehaviorKind::Villager(kind),
-            "{}",
-            kind.name()
-        );
-        assert_eq!(leaf.behavior.java_name(), kind.name());
-        assert_eq!(kind.durations(), case.duration);
+        assert_eq!(leaf.min_duration, case.duration.0, "{name}");
+        assert_eq!(leaf.max_duration, case.duration.1, "{name}");
+        assert_eq!(leaf.behavior, BehaviorKind::Villager(kind), "{name}");
+        assert_eq!(leaf.behavior.java_name(), name);
+        assert_eq!(case.kind.durations(), case.duration);
     }
     for case in ONE_SHOT {
-        let kind = case.kind;
-        assert!(!kind.is_timed(), "{}", kind.name());
-        let BehaviorNode::OneShot(OneShotKind::Villager(dispatched)) = kind.node() else {
-            panic!("{} is not a one-shot", kind.name());
+        let kind = case.kind.clone();
+        let name = kind.name();
+        assert!(!kind.is_timed(), "{name}");
+        let BehaviorNode::OneShot(OneShotKind::Villager(dispatched)) = kind.clone().node() else {
+            panic!("{name} is not a one-shot");
         };
-        assert_eq!(dispatched, kind);
-        assert_eq!(OneShotKind::Villager(kind).java_name(), kind.name());
+        assert_eq!(dispatched, kind, "{name}");
+        assert_eq!(OneShotKind::Villager(kind).java_name(), name);
     }
     assert_eq!(TIMED.len() + ONE_SHOT.len(), 38);
     assert_eq!(VillagerBehavior::ALL.len(), 38);
     let mut all = TIMED
         .iter()
-        .map(|case| case.kind)
-        .chain(ONE_SHOT.iter().map(|case| case.kind))
+        .map(|case| case.kind.clone())
+        .chain(ONE_SHOT.iter().map(|case| case.kind.clone()))
         .collect::<Vec<_>>();
-    all.sort_by_key(|kind| kind.name());
+    all.sort_by_key(VillagerBehavior::name);
     let mut reserved = VillagerBehavior::ALL.to_vec();
-    reserved.sort_by_key(|kind| kind.name());
+    reserved.sort_by_key(VillagerBehavior::name);
     assert_eq!(all, reserved);
     let mut names = std::collections::HashSet::new();
     for kind in &all {
@@ -384,20 +384,22 @@ fn m11e_seam_villager_behavior_routing_matches_source() {
 #[test]
 fn m11e_seam_villager_behavior_memories_match_source() {
     for case in TIMED {
-        let kind = case.kind;
-        assert_eq!(kind.entry_condition(), case.entry, "{}", kind.name());
+        let kind = case.kind.clone();
+        let name = kind.name();
+        assert_eq!(kind.entry_condition(), case.entry, "{name}");
         let mut registered = Vec::new();
         kind.node()
             .required_memories(&mut |memory| registered.push(memory));
         let expected: Vec<MemoryId> = case.entry.iter().map(|&(memory, _)| memory).collect();
-        assert_eq!(registered, expected, "{}", kind.name());
+        assert_eq!(registered, expected, "{name}");
     }
     for case in ONE_SHOT {
-        let kind = case.kind;
+        let kind = case.kind.clone();
+        let name = kind.name();
         let mut registered = Vec::new();
         kind.node()
             .required_memories(&mut |memory| registered.push(memory));
-        assert_eq!(registered, case.required, "{}", kind.name());
+        assert_eq!(registered, case.required, "{name}");
     }
 }
 
@@ -786,7 +788,7 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
         if filled_by_ba(&case.kind) || filled_by_rb(&case.kind) {
             continue;
         }
-        let mut kind = case.kind;
+        let mut kind = case.kind.clone();
         let original = memories.clone();
         assert!(!kind.trigger(&mut cx, &mut memories, 0), "{}", kind.name());
         assert_eq!(memories, original, "{}", kind.name());
@@ -809,7 +811,7 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
             let mut e = cx.mob.e().clone();
             let mut g = cx.mob.g().clone();
             let mut l = cx.mob.l().clone();
-            let mut node = case.kind.node();
+            let mut node = case.kind.clone().node();
             assert!(
                 !node.try_start(&mut cx, &mut memories, 0),
                 "{}",

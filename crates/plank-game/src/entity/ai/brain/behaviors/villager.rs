@@ -24,7 +24,7 @@ use crate::entity::ai::AiCx;
 /// A reserved village behavior identity (one entry per source behavior class; the source
 /// names are the Java class names). The variants carrying per-instance state (the lead's
 /// W2 ruling) keep it in their payload.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VillagerBehavior {
     /// `VillagerPanicTrigger` (timed).
     VillagerPanicTrigger,
@@ -60,12 +60,12 @@ pub enum VillagerBehavior {
     HarvestFarmland(super::villager_farm::HarvestFarmlandState),
     /// `UseBonemeal` (timed), with its instance fields.
     UseBonemeal(super::villager_farm::UseBonemealState),
-    /// `ShowTradesToPlayer` (timed).
-    ShowTradesToPlayer,
+    /// `ShowTradesToPlayer` (timed), with its instance fields.
+    ShowTradesToPlayer(super::villager_social::ShowTradesToPlayerState),
     /// `SetWalkTargetFromBlockMemory` (reads `present(memory)`), with its parameters.
     SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory),
-    /// `GiveGiftToHero` (timed).
-    GiveGiftToHero,
+    /// `GiveGiftToHero` (timed), with its instance fields.
+    GiveGiftToHero(super::villager_social::GiveGiftToHeroState),
     /// `UpdateActivityFromSchedule`.
     UpdateActivityFromSchedule,
     /// `PlayTagWithOtherKids`.
@@ -84,8 +84,8 @@ pub enum VillagerBehavior {
     SleepInBed(SleepInBed),
     /// `SocializeAtBell`.
     SocializeAtBell,
-    /// `TradeWithVillager` (timed).
-    TradeWithVillager,
+    /// `TradeWithVillager` (timed), with its instance fields.
+    TradeWithVillager(super::villager_social::TradeWithVillagerState),
     /// `VillagerMakeLove` (timed; carries its birth time).
     VillagerMakeLove(super::villager_breed::VillagerMakeLoveState),
     /// `VillagerCalmDown`.
@@ -140,7 +140,7 @@ impl VillagerBehavior {
         Self::stroll_to_poi_list(),
         Self::HarvestFarmland(super::villager_farm::HarvestFarmlandState::INITIAL),
         Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL),
-        Self::ShowTradesToPlayer,
+        Self::ShowTradesToPlayer(super::villager_social::ShowTradesToPlayerState::NEW),
         Self::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::new(
             MemoryId::JobSite,
             0.5,
@@ -148,7 +148,7 @@ impl VillagerBehavior {
             100,
             1200,
         )),
-        Self::GiveGiftToHero,
+        Self::GiveGiftToHero(super::villager_social::GiveGiftToHeroState::NEW),
         Self::UpdateActivityFromSchedule,
         Self::PlayTagWithOtherKids,
         Self::VillageBoundRandomStroll(VillageStroll::INITIAL),
@@ -158,7 +158,7 @@ impl VillagerBehavior {
         Self::GoToClosestVillage,
         Self::SleepInBed(SleepInBed::INITIAL),
         Self::SocializeAtBell,
-        Self::TradeWithVillager,
+        Self::TradeWithVillager(super::villager_social::TradeWithVillagerState::NEW),
         Self::VillagerMakeLove(super::villager_breed::VillagerMakeLoveState::NEW),
         Self::VillagerCalmDown,
         Self::RingBell,
@@ -180,7 +180,7 @@ impl VillagerBehavior {
         Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL);
 
     /// The source behavior name.
-    pub const fn name(self) -> &'static str {
+    pub const fn name(&self) -> &'static str {
         match self {
             Self::VillagerPanicTrigger => "VillagerPanicTrigger",
             Self::WakeUp => "WakeUp",
@@ -199,9 +199,9 @@ impl VillagerBehavior {
             Self::StrollToPoiList(_) => "StrollToPoiList",
             Self::HarvestFarmland(_) => "HarvestFarmland",
             Self::UseBonemeal(_) => "UseBonemeal",
-            Self::ShowTradesToPlayer => "ShowTradesToPlayer",
+            Self::ShowTradesToPlayer(_) => "ShowTradesToPlayer",
             Self::SetWalkTargetFromBlockMemory(_) => "SetWalkTargetFromBlockMemory",
-            Self::GiveGiftToHero => "GiveGiftToHero",
+            Self::GiveGiftToHero(_) => "GiveGiftToHero",
             Self::UpdateActivityFromSchedule => "UpdateActivityFromSchedule",
             Self::PlayTagWithOtherKids => "PlayTagWithOtherKids",
             Self::VillageBoundRandomStroll(_) => "VillageBoundRandomStroll",
@@ -211,7 +211,7 @@ impl VillagerBehavior {
             Self::GoToClosestVillage => "GoToClosestVillage",
             Self::SleepInBed(_) => "SleepInBed",
             Self::SocializeAtBell => "SocializeAtBell",
-            Self::TradeWithVillager => "TradeWithVillager",
+            Self::TradeWithVillager(_) => "TradeWithVillager",
             Self::VillagerMakeLove(_) => "VillagerMakeLove",
             Self::VillagerCalmDown => "VillagerCalmDown",
             Self::RingBell => "RingBell",
@@ -225,7 +225,7 @@ impl VillagerBehavior {
 
     /// Whether the source behavior is a timed `Behavior` (start/tick/stop with a duration)
     /// rather than a one-shot.
-    pub const fn is_timed(self) -> bool {
+    pub const fn is_timed(&self) -> bool {
         matches!(
             self,
             Self::VillagerPanicTrigger
@@ -235,11 +235,11 @@ impl VillagerBehavior {
                 | Self::WorkAtComposter(_)
                 | Self::HarvestFarmland(_)
                 | Self::UseBonemeal(_)
-                | Self::ShowTradesToPlayer
-                | Self::GiveGiftToHero
+                | Self::ShowTradesToPlayer(_)
+                | Self::GiveGiftToHero(_)
                 | Self::JumpOnBed(_)
                 | Self::SleepInBed(_)
-                | Self::TradeWithVillager
+                | Self::TradeWithVillager(_)
                 | Self::VillagerMakeLove(_)
                 | Self::CelebrateVillagersSurvivedRaid(_)
         )
@@ -250,14 +250,14 @@ impl VillagerBehavior {
     /// [`NO_TIMEOUT`] keeps vanilla's single `nextInt(1)` draw without overflowing.
     /// `JumpOnBed` and `SleepInBed` override `timedOut` to false: they also keep the single
     /// `nextInt(1)` draw of the default 60 but never time out.
-    pub const fn durations(self) -> (i32, i32) {
+    pub const fn durations(&self) -> (i32, i32) {
         match self {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed(_) | Self::SleepInBed(_) => {
                 (NO_TIMEOUT, NO_TIMEOUT)
             }
             Self::GoToPotentialJobSite => (1200, 1200),
-            Self::ShowTradesToPlayer => (400, 1600),
-            Self::GiveGiftToHero => (100, 100),
+            Self::ShowTradesToPlayer(_) => (400, 1600),
+            Self::GiveGiftToHero(_) => (100, 100),
             Self::VillagerMakeLove(_) => (350, 350),
             Self::CelebrateVillagersSurvivedRaid(_) => (600, 600),
             _ => (60, 60),
@@ -276,7 +276,7 @@ impl VillagerBehavior {
 
     /// A timed behavior's `entryCondition` (`getRequiredMemories` for a `Behavior`). Empty
     /// for a one-shot, which registers its accessors through [`Self::required_memories`].
-    pub const fn entry_condition(self) -> &'static [(MemoryId, MemoryStatus)] {
+    pub const fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
         match self {
             Self::LookAndFollowTradingPlayerSink => &[
                 (MemoryId::WalkTarget, MemoryStatus::Registered),
@@ -298,10 +298,10 @@ impl VillagerBehavior {
                 (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
                 (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
             ],
-            Self::ShowTradesToPlayer => {
+            Self::ShowTradesToPlayer(_) => {
                 &[(MemoryId::InteractionTarget, MemoryStatus::ValuePresent)]
             }
-            Self::GiveGiftToHero => &[
+            Self::GiveGiftToHero(_) => &[
                 (MemoryId::WalkTarget, MemoryStatus::Registered),
                 (MemoryId::LookTarget, MemoryStatus::Registered),
                 (MemoryId::InteractionTarget, MemoryStatus::Registered),
@@ -318,7 +318,7 @@ impl VillagerBehavior {
                 (MemoryId::WalkTarget, MemoryStatus::Registered),
                 (MemoryId::CantReachWalkTargetSince, MemoryStatus::Registered),
             ],
-            Self::TradeWithVillager => &[
+            Self::TradeWithVillager(_) => &[
                 (MemoryId::InteractionTarget, MemoryStatus::ValuePresent),
                 (
                     MemoryId::NearestVisibleLivingEntities,
@@ -338,12 +338,12 @@ impl VillagerBehavior {
 
     /// Registers the memories a one-shot's accessors read (`getRequiredMemories`). Timed
     /// behaviors register their entry conditions through the leaf dispatch.
-    pub fn required_memories(self, register: &mut dyn FnMut(MemoryId)) {
+    pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
         for &memory in self.static_required() {
             register(memory);
         }
         match self {
-            Self::ValidateNearbyPoi(memory) => register(memory),
+            Self::ValidateNearbyPoi(memory) => register(*memory),
             Self::SetWalkTargetFromBlockMemory(state) => register(state.memory()),
             Self::AcquirePoi(state) => state.register(register),
             _ => {}
@@ -351,7 +351,7 @@ impl VillagerBehavior {
     }
 
     /// The fixed accessor memories of the one-shots whose accessors name no parameter.
-    const fn static_required(self) -> &'static [MemoryId] {
+    const fn static_required(&self) -> &'static [MemoryId] {
         match self {
             Self::ReactToBell => &[MemoryId::HeardBellTime],
             Self::PoiCompetitorScan => &[MemoryId::JobSite, MemoryId::NearestLivingEntities],
@@ -458,10 +458,12 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::trigger(self, cx, memories, time)
             }
-            Self::ShowTradesToPlayer
-            | Self::GiveGiftToHero
+            Self::ShowTradesToPlayer(_)
+            | Self::GiveGiftToHero(_)
             | Self::SocializeAtBell
-            | Self::TradeWithVillager => super::villager_social::trigger(*self, cx, memories, time),
+            | Self::TradeWithVillager(_) => {
+                super::villager_social::trigger(self, cx, memories, time)
+            }
             Self::VillagerMakeLove(_) => super::villager_breed::trigger(self, cx, memories, time),
             Self::VillagerPanicTrigger
             | Self::ReactToBell
@@ -469,7 +471,7 @@ impl VillagerBehavior {
             | Self::VillagerCalmDown
             | Self::RingBell
             | Self::MoveToSkySeeingSpot
-            | Self::ResetRaidStatus => super::villager_raid::trigger(*self, cx, memories, time),
+            | Self::ResetRaidStatus => super::villager_raid::trigger(self, cx, memories, time),
             Self::LocateHidingPlace(state) => {
                 super::villager_raid::locate_hiding_place(state, cx, memories)
             }
@@ -495,11 +497,11 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::check_extra(self, cx, memories)
             }
-            Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::check_extra(*self, cx, memories)
+            Self::ShowTradesToPlayer(_) | Self::GiveGiftToHero(_) | Self::TradeWithVillager(_) => {
+                super::villager_social::check_extra(self, cx, memories)
             }
             Self::VillagerMakeLove(_) => super::villager_breed::check_extra(self, cx, memories),
-            Self::VillagerPanicTrigger => super::villager_raid::check_extra(*self, cx, memories),
+            Self::VillagerPanicTrigger => super::villager_raid::check_extra(self, cx, memories),
             Self::CelebrateVillagersSurvivedRaid(state) => {
                 super::villager_raid::celebrate_check_extra(state, cx, memories)
             }
@@ -525,12 +527,12 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::start(self, cx, memories, time);
             }
-            Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::start(*self, cx, memories, time);
+            Self::ShowTradesToPlayer(_) | Self::GiveGiftToHero(_) | Self::TradeWithVillager(_) => {
+                super::villager_social::start(self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::start(self, cx, memories, time),
             Self::VillagerPanicTrigger => {
-                super::villager_raid::start(*self, cx, memories, time);
+                super::villager_raid::start(self, cx, memories, time);
             }
             _ => {}
         }
@@ -559,14 +561,14 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::can_still_use(self, cx, memories, time)
             }
-            Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::can_still_use(*self, cx, memories, time)
+            Self::ShowTradesToPlayer(_) | Self::GiveGiftToHero(_) | Self::TradeWithVillager(_) => {
+                super::villager_social::can_still_use(self, cx, memories, time)
             }
             Self::VillagerMakeLove(_) => {
                 super::villager_breed::can_still_use(self, cx, memories, time)
             }
             Self::VillagerPanicTrigger => {
-                super::villager_raid::can_still_use(*self, cx, memories, time)
+                super::villager_raid::can_still_use(self, cx, memories, time)
             }
             Self::CelebrateVillagersSurvivedRaid(state) => {
                 super::villager_raid::celebrate_can_still_use(state, cx)
@@ -593,12 +595,12 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::tick(self, cx, memories, time);
             }
-            Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::tick(*self, cx, memories, time);
+            Self::ShowTradesToPlayer(_) | Self::GiveGiftToHero(_) | Self::TradeWithVillager(_) => {
+                super::villager_social::tick(self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::tick(self, cx, memories, time),
             Self::VillagerPanicTrigger => {
-                super::villager_raid::tick(*self, cx, memories, time);
+                super::villager_raid::tick(self, cx, memories, time);
             }
             Self::CelebrateVillagersSurvivedRaid(state) => {
                 super::villager_raid::celebrate_tick(state, cx);
@@ -625,8 +627,8 @@ impl VillagerBehavior {
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::stop(self, cx, memories, time);
             }
-            Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::stop(*self, cx, memories, time);
+            Self::ShowTradesToPlayer(_) | Self::GiveGiftToHero(_) | Self::TradeWithVillager(_) => {
+                super::villager_social::stop(self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::stop(self, cx, memories, time),
             Self::CelebrateVillagersSurvivedRaid(state) => {

@@ -28,6 +28,7 @@ use super::super::activity::Activity;
 use super::super::memory::{
     Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
 };
+use super::villager::VillagerBehavior;
 use super::{block_distance_sqr, bottom_center, distance_sqr, walk_to_point};
 use crate::entity::ai::AiCx;
 use crate::entity::ai::navigation::ground::can_see_sky;
@@ -526,7 +527,7 @@ fn firework_stack(color: DyeColor, flight_duration: i32) -> ItemStack {
 
 /// The one-shot trigger of the raid behaviors without per-instance state.
 pub fn trigger(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
@@ -546,25 +547,25 @@ pub fn trigger(
 }
 
 /// The timed `checkExtraStartConditions` of `VillagerPanicTrigger` (the source has none, so
-/// it always passes; its start does the danger test) and of the celebration.
+/// it always passes; its start does the danger test).
 pub fn check_extra(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
 ) -> bool {
     let _ = (cx, memories);
-    kind == super::villager::VillagerBehavior::VillagerPanicTrigger
+    matches!(kind, VillagerBehavior::VillagerPanicTrigger)
 }
 
 /// The timed `start` of `VillagerPanicTrigger`.
 pub fn start(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
 ) {
     let _ = time;
-    if kind == super::villager::VillagerBehavior::VillagerPanicTrigger {
+    if matches!(kind, VillagerBehavior::VillagerPanicTrigger) {
         panic_start(cx, memories);
     }
 }
@@ -601,13 +602,13 @@ pub fn has_hostile(memories: &Memories) -> bool {
 
 /// The timed `canStillUse` of `VillagerPanicTrigger`.
 pub fn can_still_use(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
 ) -> bool {
     let _ = (cx, time);
-    if kind == super::villager::VillagerBehavior::VillagerPanicTrigger {
+    if matches!(kind, VillagerBehavior::VillagerPanicTrigger) {
         is_hurt(memories) || has_hostile(memories)
     } else {
         false
@@ -616,19 +617,19 @@ pub fn can_still_use(
 
 /// The timed `tick` of `VillagerPanicTrigger`: every 100 ticks, the golem agreement.
 pub fn tick(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
 ) {
-    if kind == super::villager::VillagerBehavior::VillagerPanicTrigger {
+    if matches!(kind, VillagerBehavior::VillagerPanicTrigger) {
         crate::village::golem::panic_tick(cx, memories, time);
     }
 }
 
 /// The timed `stop`: nothing for the panic trigger (the source has none).
 pub fn stop(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
