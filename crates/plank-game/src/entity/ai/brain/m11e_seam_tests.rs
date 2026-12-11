@@ -170,7 +170,9 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::VillagerMakeLove,
+        kind: VillagerBehavior::VillagerMakeLove(
+            super::behaviors::villager_breed::VillagerMakeLoveState::NEW,
+        ),
         duration: (350, 350),
         entry: &[
             (MemoryId::BreedTarget, MemoryStatus::ValuePresent),

@@ -751,6 +751,14 @@ pub trait BlockWorld {
         None
     }
 
+    /// The level's point-of-interest index, when the level keeps one (M11e BR: the breeding
+    /// bed claim and the golem agreement read village points of interest). The default
+    /// answers `None`; a level that owns a [`PoiManager`](crate::village::poi::PoiManager)
+    /// answers it here.
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        None
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

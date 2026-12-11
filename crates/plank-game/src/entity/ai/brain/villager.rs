@@ -23,6 +23,7 @@ use super::behaviors::look::LookAtTargetSink;
 use super::behaviors::memory_ops::MobPredicate;
 use super::behaviors::swim::Swim;
 use super::behaviors::villager::VillagerBehavior as V;
+use super::behaviors::villager_breed::VillagerMakeLoveState;
 use super::behaviors::walk::{MoveToTargetSink, SetWalkTargetFromLookTarget};
 use super::memory::{MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
@@ -289,7 +290,7 @@ fn idle_package() -> ActivitySpec {
                     vec![MemoryId::BreedTarget],
                     OrderPolicy::Ordered,
                     RunningPolicy::RunOne,
-                    vec![(V::VillagerMakeLove.node(), 1)],
+                    vec![(V::VillagerMakeLove(VillagerMakeLoveState::NEW).node(), 1)],
                 )),
             ),
             (5, full_look()),

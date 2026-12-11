@@ -81,8 +81,8 @@ pub enum VillagerBehavior {
     SocializeAtBell,
     /// `TradeWithVillager` (timed).
     TradeWithVillager,
-    /// `VillagerMakeLove` (timed).
-    VillagerMakeLove,
+    /// `VillagerMakeLove` (timed; carries its birth time).
+    VillagerMakeLove(super::villager_breed::VillagerMakeLoveState),
     /// `VillagerCalmDown`.
     VillagerCalmDown,
     /// `RingBell`.
@@ -133,7 +133,7 @@ impl VillagerBehavior {
         Self::SleepInBed,
         Self::SocializeAtBell,
         Self::TradeWithVillager,
-        Self::VillagerMakeLove,
+        Self::VillagerMakeLove(super::villager_breed::VillagerMakeLoveState::NEW),
         Self::VillagerCalmDown,
         Self::RingBell,
         Self::MoveToSkySeeingSpot,
@@ -186,7 +186,7 @@ impl VillagerBehavior {
             Self::SleepInBed => "SleepInBed",
             Self::SocializeAtBell => "SocializeAtBell",
             Self::TradeWithVillager => "TradeWithVillager",
-            Self::VillagerMakeLove => "VillagerMakeLove",
+            Self::VillagerMakeLove(_) => "VillagerMakeLove",
             Self::VillagerCalmDown => "VillagerCalmDown",
             Self::RingBell => "RingBell",
             Self::MoveToSkySeeingSpot => "MoveToSkySeeingSpot",
@@ -214,7 +214,7 @@ impl VillagerBehavior {
                 | Self::JumpOnBed
                 | Self::SleepInBed
                 | Self::TradeWithVillager
-                | Self::VillagerMakeLove
+                | Self::VillagerMakeLove(_)
                 | Self::CelebrateVillagersSurvivedRaid
         )
     }
@@ -228,7 +228,7 @@ impl VillagerBehavior {
             Self::GoToPotentialJobSite => (1200, 1200),
             Self::ShowTradesToPlayer => (400, 1600),
             Self::GiveGiftToHero => (100, 100),
-            Self::VillagerMakeLove => (350, 350),
+            Self::VillagerMakeLove(_) => (350, 350),
             Self::CelebrateVillagersSurvivedRaid => (600, 600),
             _ => (60, 60),
         }
@@ -295,7 +295,7 @@ impl VillagerBehavior {
                     MemoryStatus::ValuePresent,
                 ),
             ],
-            Self::VillagerMakeLove => &[
+            Self::VillagerMakeLove(_) => &[
                 (MemoryId::BreedTarget, MemoryStatus::ValuePresent),
                 (
                     MemoryId::NearestVisibleLivingEntities,
@@ -413,7 +413,7 @@ impl VillagerBehavior {
             | Self::GiveGiftToHero
             | Self::SocializeAtBell
             | Self::TradeWithVillager => super::villager_social::trigger(kind, cx, memories, time),
-            Self::VillagerMakeLove => super::villager_breed::trigger(kind, cx, memories, time),
+            Self::VillagerMakeLove(_) => super::villager_breed::trigger(self, cx, memories, time),
             Self::VillagerPanicTrigger
             | Self::ReactToBell
             | Self::SetRaidStatus
@@ -443,7 +443,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::check_extra(kind, cx, memories)
             }
-            Self::VillagerMakeLove => super::villager_breed::check_extra(kind, cx, memories),
+            Self::VillagerMakeLove(_) => super::villager_breed::check_extra(self, cx, memories),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::check_extra(kind, cx, memories)
             }
@@ -467,7 +467,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::start(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::start(kind, cx, memories, time),
+            Self::VillagerMakeLove(_) => super::villager_breed::start(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::start(kind, cx, memories, time);
             }
@@ -496,8 +496,8 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::can_still_use(kind, cx, memories, time)
             }
-            Self::VillagerMakeLove => {
-                super::villager_breed::can_still_use(kind, cx, memories, time)
+            Self::VillagerMakeLove(_) => {
+                super::villager_breed::can_still_use(self, cx, memories, time)
             }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::can_still_use(kind, cx, memories, time)
@@ -522,7 +522,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::tick(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::tick(kind, cx, memories, time),
+            Self::VillagerMakeLove(_) => super::villager_breed::tick(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::tick(kind, cx, memories, time);
             }
@@ -546,7 +546,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
                 super::villager_social::stop(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::stop(kind, cx, memories, time),
+            Self::VillagerMakeLove(_) => super::villager_breed::stop(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
                 super::villager_raid::stop(kind, cx, memories, time);
             }
