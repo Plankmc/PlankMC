@@ -71,10 +71,11 @@ pub struct MemoryWorld {
     biome: u32,
     game_time: i64,
     context: WorldContext,
-    /// The loaded points of interest (the villager POI tests script them).
-    pois: crate::village::poi::PoiManager,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
+    /// The point-of-interest index a test installs (M11e BJ, BR and BA), created on first
+    /// use by [`MemoryWorld::poi_mut`].
+    poi: Option<crate::village::poi::PoiManager>,
 }
 
 impl Default for MemoryWorld {
@@ -105,10 +106,21 @@ impl MemoryWorld {
             biome: 0,
             game_time: 0,
             context: WorldContext::default(),
-            pois: crate::village::poi::PoiManager::new(),
             behaviour,
             ticker_dispatch: None,
+            poi: None,
         }
+    }
+
+    /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
+    pub fn poi(&self) -> Option<&crate::village::poi::PoiManager> {
+        self.poi.as_ref()
+    }
+
+    /// The points of interest, created empty on first use.
+    pub fn poi_mut(&mut self) -> &mut crate::village::poi::PoiManager {
+        self.poi
+            .get_or_insert_with(crate::village::poi::PoiManager::new)
     }
 
     /// Replaces the neighbour updater's cap (with a fresh updater).
@@ -248,7 +260,12 @@ impl MemoryWorld {
 
     /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
     pub fn add_poi(&mut self, pos: BlockPos, kind: crate::village::poi::PoiKind) {
-        self.pois.add(pos, kind);
+        self.poi_mut().add(pos, kind);
+    }
+
+    /// Installs the level's point-of-interest index (M11e BR tests).
+    pub fn set_poi_manager(&mut self, poi: crate::village::poi::PoiManager) {
+        self.poi = Some(poi);
     }
 
     /// The players of the port (M10b B9).
@@ -971,6 +988,10 @@ impl BlockWorld for MemoryWorld {
         self
     }
 
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        self.poi.as_mut()
+    }
+
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
     }
@@ -994,7 +1015,7 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn poi_type(&self, pos: BlockPos) -> Option<crate::village::poi::PoiKind> {
-        self.pois.get_type(pos)
+        self.poi.as_ref()?.get_type(pos)
     }
 
     fn poi_find_all_with_type(
@@ -1005,9 +1026,11 @@ impl BlockWorld for MemoryWorld {
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
     ) -> Vec<BlockPos> {
+        let Some(poi) = self.poi.as_ref() else {
+            return Vec::new();
+        };
         // The manager's scan order, then the caller's filter (which only rejects positions).
-        self.pois
-            .get_in_range(|k| k == kind, center, radius, occupancy)
+        poi.get_in_range(|k| k == kind, center, radius, occupancy)
             .into_iter()
             .map(crate::village::poi::PoiRecord::pos)
             .filter(|&pos| filter(pos))
@@ -1021,16 +1044,21 @@ impl BlockWorld for MemoryWorld {
         radius: i32,
         occupancy: crate::village::poi::Occupancy,
     ) -> Option<BlockPos> {
-        self.pois
+        self.poi
+            .as_ref()?
             .find_closest(|k| k == kind, center, radius, occupancy)
     }
 
     fn poi_sections_to_village(&self, pos: SectionPos) -> i32 {
-        self.pois.sections_to_village(pos)
+        self.poi
+            .as_ref()
+            .map_or(crate::village::poi::MAX_VILLAGE_DISTANCE + 1, |poi| {
+                poi.sections_to_village(pos)
+            })
     }
 
     fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
-        self.pois.release(pos, entity)
+        self.poi.as_mut()?.release(pos, entity)
     }
 
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {

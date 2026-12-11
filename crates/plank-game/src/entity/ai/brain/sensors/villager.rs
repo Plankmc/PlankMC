@@ -147,7 +147,7 @@ fn secondary_pois(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     } else {
         memories.set(
             MemoryId::SecondaryJobSite,
-            MemoryValue::GlobalPositions(sites),
+            MemoryValue::GlobalPosList(sites),
         );
     }
 }
@@ -315,7 +315,7 @@ mod tests {
         let mut m = Memories::default();
         m.register(MemoryId::SecondaryJobSite);
         h.run(|cx| scan(SensorKind::SecondaryPois, cx, &mut m));
-        let Some(MemoryValue::GlobalPositions(sites)) = m.get(MemoryId::SecondaryJobSite) else {
+        let Some(MemoryValue::GlobalPosList(sites)) = m.get(MemoryId::SecondaryJobSite) else {
             panic!("no secondary sites");
         };
         assert_eq!(

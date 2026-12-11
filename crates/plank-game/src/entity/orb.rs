@@ -196,6 +196,16 @@ pub fn award_unpaired(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) -> Vec
     award_with(world, pos, Vec3::ZERO, amount, false)
 }
 
+/// `level.addFreshEntity(new ExperienceOrb(level, pos, Vec3.ZERO, value))`: one orb with the
+/// whole `value` (a villager's trade reward), not the award ladder. `None` for a
+/// non-positive value or in an unloaded chunk.
+pub fn add_one(world: &mut dyn BlockWorld, pos: Vec3, value: i32) -> Option<i32> {
+    if value <= 0 {
+        return None;
+    }
+    spawn(world, pos, Vec3::ZERO, value, true)
+}
+
 fn award_with(
     world: &mut dyn BlockWorld,
     pos: Vec3,

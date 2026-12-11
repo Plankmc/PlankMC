@@ -276,6 +276,24 @@ impl PoiLevel {
         );
     }
 
+    /// The chunk at `pos` unloads: its sections leave the index and the changed ones are
+    /// saved for its POI record.
+    pub(crate) fn unload_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) {
+        let sections = self.on_chunk_unload(key.pos);
+        if sections.is_empty() {
+            return;
+        }
+        storage.save_poi(
+            key,
+            PoiSave {
+                sections: sections
+                    .iter()
+                    .map(|(y, data)| section_save(*y, data))
+                    .collect(),
+            },
+        );
+    }
+
     // --- queries ---------------------------------------------------------------------------
 
     /// The section level in the village distance index (`PoiManager.sectionsToVillage`).

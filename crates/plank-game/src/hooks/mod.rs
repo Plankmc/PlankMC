@@ -250,6 +250,11 @@ pub enum HookId {
     BellRing,
     /// `bell.resonate`: `BellResonateEvent`.
     BellResonate,
+    // M11e ME (merchant menu).
+    /// `inventory.trade_select`: `TradeSelectEvent`.
+    TradeSelect,
+    /// `player.trade`: Paper's `PlayerTradeEvent` (`PlayerPurchaseEvent`).
+    PlayerTrade,
     // M11d BT.
     /// `inventory.open`: `InventoryOpenEvent`.
     InventoryOpen,
@@ -332,6 +337,8 @@ impl HookId {
             Self::RaidStop => "raid.stop",
             Self::BellRing => "bell.ring",
             Self::BellResonate => "bell.resonate",
+            Self::TradeSelect => "inventory.trade_select",
+            Self::PlayerTrade => "player.trade",
             Self::InventoryOpen => "inventory.open",
             Self::TurtleGoHome => "entity.turtle_go_home",
             Self::TurtleStartDigging => "entity.turtle_start_digging",
@@ -572,6 +579,8 @@ pub enum SpawnReason {
     Infection,
     /// `RAID` (M11e: a raid wave's raider).
     Raid,
+    /// `MOB_SUMMONED` (M11e BR: a village's summoned iron golem).
+    MobSummoned,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -1430,6 +1439,46 @@ pub struct BellResonate {
     pub entities: Vec<i32>,
 }
 
+/// `inventory.trade_select`: the player picked an entry of a merchant's trade list
+/// (`TradeSelectEvent`, cancellable; a cancel resends the whole menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TradeSelect {
+    /// The player.
+    pub player: PlayerRef,
+    /// The merchant entity.
+    pub merchant: i32,
+    /// The selected offer index.
+    pub index: i32,
+}
+
+/// What a `player.trade` hook may change: the trade to execute and the two flags
+/// (`PlayerPurchaseEvent`'s setters; the offer replacement is Paper's `setTrade`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeChange {
+    /// The offer to execute instead of the selected one, when replaced.
+    pub offer: Option<crate::village::offers::Offer>,
+    /// Whether the trade counts as a use (`increaseTradeUses`).
+    pub increase_trade_uses: bool,
+    /// Whether the trade rewards experience (`rewardExp`).
+    pub reward_exp: bool,
+}
+
+/// `player.trade`: a player is about to take a merchant's result (`PlayerTradeEvent`, or
+/// `PlayerPurchaseEvent` for a custom merchant; both cancellable).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerTrade {
+    /// The player.
+    pub player: PlayerRef,
+    /// The merchant entity.
+    pub merchant: i32,
+    /// The offer about to be executed.
+    pub offer: crate::village::offers::Offer,
+    /// Whether the trade will count as a use.
+    pub increase_trade_uses: bool,
+    /// Whether the trade will reward experience.
+    pub reward_exp: bool,
+}
+
 /// `entity.turtle_go_home`: a turtle is about to go home (Paper's `TurtleGoHomeEvent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurtleGoHome {
@@ -2227,6 +2276,20 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.fertilize_egg` (cancellable): [`Decision::Cancel`] leaves the mother without an
     /// egg (the breed bookkeeping already ran, a known difference from Paper's early return).
     fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `inventory.trade_select` (cancellable): [`Decision::Cancel`] keeps the merchant's
+    /// selection and resends the menu, as Paper's cancelled `TradeSelectEvent` does.
+    fn trade_select(&self, scope: Scope, event: &TradeSelect) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.trade` (cancellable): [`Decision::Cancel`] deletes the taken result and resends
+    /// the menu and the offers; [`Decision::Modify`] replaces the offer and the two flags.
+    fn player_trade(&self, scope: Scope, event: &PlayerTrade) -> Decision<TradeChange> {
         let _ = (scope, event);
         Decision::Allow
     }

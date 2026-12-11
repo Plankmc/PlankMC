@@ -95,7 +95,7 @@ const TIMED: &[TimedCase] = &[
         entry: &[(MemoryId::PotentialJobSite, MemoryStatus::ValuePresent)],
     },
     TimedCase {
-        kind: VillagerBehavior::WorkAtPoi,
+        kind: VillagerBehavior::work_at_poi(),
         duration: (60, 60),
         entry: &[
             (MemoryId::JobSite, MemoryStatus::ValuePresent),
@@ -103,7 +103,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::WorkAtComposter,
+        kind: VillagerBehavior::WORK_AT_COMPOSTER,
         duration: (60, 60),
         entry: &[
             (MemoryId::JobSite, MemoryStatus::ValuePresent),
@@ -111,7 +111,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::HarvestFarmland,
+        kind: VillagerBehavior::HARVEST_FARMLAND,
         duration: (60, 60),
         entry: &[
             (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
@@ -120,7 +120,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::UseBonemeal,
+        kind: VillagerBehavior::USE_BONEMEAL,
         duration: (60, 60),
         entry: &[
             (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
@@ -173,7 +173,9 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::VillagerMakeLove,
+        kind: VillagerBehavior::VillagerMakeLove(
+            super::behaviors::villager_breed::VillagerMakeLoveState::NEW,
+        ),
         duration: (350, 350),
         entry: &[
             (MemoryId::BreedTarget, MemoryStatus::ValuePresent),
@@ -212,8 +214,8 @@ const ONE_SHOT: &[OneShotCase] = &[
         required: &[MemoryId::JobSite, MemoryId::NearestLivingEntities],
     },
     OneShotCase {
-        kind: VillagerBehavior::AcquirePoi(MemoryId::PotentialJobSite),
-        required: &[MemoryId::PotentialJobSite],
+        kind: VillagerBehavior::acquire_poi(MemoryId::PotentialJobSite),
+        required: &[MemoryId::JobSite, MemoryId::PotentialJobSite],
     },
     OneShotCase {
         kind: VillagerBehavior::YieldJobSite,
@@ -234,7 +236,7 @@ const ONE_SHOT: &[OneShotCase] = &[
         required: &[MemoryId::JobSite],
     },
     OneShotCase {
-        kind: VillagerBehavior::StrollToPoiList,
+        kind: VillagerBehavior::stroll_to_poi_list(),
         required: &[
             MemoryId::WalkTarget,
             MemoryId::SecondaryJobSite,

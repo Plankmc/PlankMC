@@ -364,7 +364,10 @@ impl ChunkManager {
         holder.state = HolderState::Loading { doomed: false };
         holder.issued_by = None;
         self.in_flight += 1;
-        storage.load_chunk(plank_ports::ChunkKey::new(self.level, pos));
+        let key = plank_ports::ChunkKey::new(self.level, pos);
+        storage.load_chunk(key);
+        // M11e BR: the chunk's POI record loads with it.
+        crate::game::village::poi::PoiLevel::request_poi(storage, key);
         true
     }
 
@@ -554,7 +557,10 @@ impl ChunkManager {
                     holder.issued_by = Some(*id);
                     player.in_flight += 1;
                     self.in_flight += 1;
-                    storage.load_chunk(plank_ports::ChunkKey::new(self.level, pos));
+                    let key = plank_ports::ChunkKey::new(self.level, pos);
+                    storage.load_chunk(key);
+                    // M11e BR: the chunk's POI record loads with it.
+                    crate::game::village::poi::PoiLevel::request_poi(storage, key);
                     issued += 1;
                     progressed = true;
                     break;

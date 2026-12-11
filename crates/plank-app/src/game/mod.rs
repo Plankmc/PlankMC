@@ -651,6 +651,10 @@ impl ServerState {
             S::ContainerButtonClick(p) => {
                 containers::button_click(self, connection, p.container_id.0, p.button_id.0);
             }
+            // M11e ME: the merchant screen's offer selection.
+            S::SelectTrade(p) => {
+                village::merchant::select_trade(self, connection, p.item.0);
+            }
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
                 self,
@@ -782,6 +786,11 @@ impl ServerState {
             IoCompletion::ChunkSaveFailed { key, error } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world.chunks.on_save_failed(key.pos, &error);
+                }
+            }
+            IoCompletion::PoiLoaded { key, result } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_loaded(key.pos, result);
                 }
             }
             IoCompletion::PlayerLoaded {

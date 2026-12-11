@@ -486,6 +486,11 @@ pub trait MenuLogic: Send + std::fmt::Debug {
     /// and `broadcastFullState` trigger before the slots reach the client): a slot derived
     /// from the others (the crafter's result preview) catches up with them.
     fn update_derived_slots(&mut self, _access: &mut Access<'_>) {}
+
+    /// The merchant menu behind this logic (M11e ME), for the application's trade session.
+    fn as_merchant(&mut self) -> Option<&mut merchant::MerchantMenu> {
+        None
+    }
 }
 
 /// The synchronisation state of a menu (vanilla `AbstractContainerMenu` minus the type's
