@@ -819,6 +819,8 @@ const MOBDATA_DIGEST: &str = include_str!("../../../ai/testdata/m11e_mobdata.dig
 const GOSSIP_DIGEST: &str = include_str!("../../../ai/testdata/m11e_gossip.digest");
 /// The committed M11e breeding/curing digest (the villager `B`, `K` and `F` lines).
 const BREED_CURE_DIGEST: &str = include_str!("../../../ai/testdata/m11e_breed_cure.digest");
+/// The committed M11e spawn digest (the villager `R` lines).
+const SPAWN_DIGEST: &str = include_str!("../../../ai/testdata/m11e_spawn.digest");
 
 /// The keys of a committed digest: comments and blank lines dropped, the last field (the
 /// hash) cut off.
@@ -864,6 +866,16 @@ fn m11e_vc_oracle_mobdata_covers_every_villager_case() {
         .filter(|key| key.starts_with("S villager "))
         .count();
     assert_eq!(s_lines, 18);
+}
+
+#[test]
+fn m11e_vc_oracle_spawn_covers_the_villager() {
+    // The villager spawns at two fixture positions, four seeds each.
+    let keys = digest_keys(SPAWN_DIGEST);
+    for seed in 0..8 {
+        let key = format!("R m11e_spawn {} villager {seed}", seed / 4);
+        assert!(keys.contains(&key.as_str()), "{key}");
+    }
 }
 
 #[test]
