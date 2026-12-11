@@ -23,8 +23,8 @@ use crate::entity::ai::brain::memory::{
 };
 use crate::entity::mob::kinds::goat;
 use crate::entity::mob::species::Species;
-use crate::loot::random::RandomSource;
 use crate::entity::{EntityRef, players::PlayerChange};
+use crate::loot::random::RandomSource;
 
 /// `PrepareRamNearestTarget.TIME_OUT_DURATION`.
 pub const PREPARE_TIMEOUT: i32 = 160;
@@ -193,12 +193,13 @@ impl PrepareRamNearestTarget {
             return;
         };
         let target_position = crate::entity::ai::goal::target::block_of(facts.pos);
-        self.ram_candidate = self
-            .calculate_ramming_start_position(cx, target_position)
-            .map(|start_position| RamCandidate {
-                start_position,
-                target_position,
-                target,
+        self.ram_candidate =
+            Self::calculate_ramming_start_position(cx, target_position).map(|start_position| {
+                RamCandidate {
+                    start_position,
+                    target_position,
+                    target,
+                }
             });
     }
 
@@ -206,7 +207,6 @@ impl PrepareRamNearestTarget {
     /// direction (up to 7), kept when at least 4 away (manhattan), sorted by distance to the
     /// goat, the first with a reachable path.
     fn calculate_ramming_start_position(
-        &mut self,
         cx: &mut AiCx<'_, '_>,
         target_position: BlockPos,
     ) -> Option<BlockPos> {
@@ -380,12 +380,11 @@ impl RamTarget {
             if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.goat.ram_impact") {
                 cx.mob.sound(sound, 1.0, 1.0);
             }
-            if goat::drop_horn(cx.mob) {
-                if let Some(sound) =
+            if goat::drop_horn(cx.mob)
+                && let Some(sound) =
                     crate::blocks::sign::sound_id("minecraft:entity.goat.horn_break")
-                {
-                    cx.mob.sound(sound, 1.0, 1.0);
-                }
+            {
+                cx.mob.sound(sound, 1.0, 1.0);
             }
             finish_ram(cx, memories);
             return;
@@ -395,16 +394,15 @@ impl RamTarget {
             Some(MemoryValue::Vec(target)) => Some(*target),
             _ => None,
         };
-        let lost = walk_target.is_none()
-            || ram_target.is_none()
-            || walk_target.is_some_and(|walk| {
-                crate::entity::ai::brain::behaviors::closer_than(
-                    crate::entity::ai::brain::behaviors::tracker_position(cx.mob, &walk.target)
-                        .unwrap_or(Vec3::ZERO),
-                    ram_target.unwrap_or(Vec3::ZERO),
-                    0.25,
-                )
-            });
+        let lost = match (walk_target, ram_target) {
+            (Some(walk), Some(ram)) => crate::entity::ai::brain::behaviors::closer_than(
+                crate::entity::ai::brain::behaviors::tracker_position(cx.mob, &walk.target)
+                    .unwrap_or(Vec3::ZERO),
+                ram,
+                0.25,
+            ),
+            _ => true,
+        };
         if lost {
             finish_ram(cx, memories);
         }

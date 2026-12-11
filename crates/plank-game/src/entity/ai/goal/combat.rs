@@ -324,7 +324,7 @@ impl MeleeAttackGoal {
             return;
         }
         let width = facts.bounding_box[3] - facts.bounding_box[0];
-        if distance < f64::from((width + 3.0) * (width + 3.0)) {
+        if distance < (width + 3.0) * (width + 3.0) {
             if self.ticks_until_attack <= 0 {
                 polar_bear::set_standing(cx.mob, false);
                 self.ticks_until_attack = adjusted_tick_delay(true, 20);

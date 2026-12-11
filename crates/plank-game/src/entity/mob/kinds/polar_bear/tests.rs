@@ -11,8 +11,8 @@ use crate::entity::mob::tests::digest;
 use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
-use crate::world::memory::MemoryWorld;
 use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
 
 const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
 
@@ -200,6 +200,24 @@ fn m11d_gt_polar_bear_stand_animation_and_warning() {
         post_tick(&mut cx);
     }
     assert_eq!(polar_bear_data(&cx).unwrap().warning_sound_ticks, 0);
+}
+
+#[test]
+fn m11d_gt_polar_bear_trace_matches_the_oracle() {
+    const DT_FLAT: &str = include_str!("../../../ai/testdata/dt_flat.fx");
+    let expected = crate::entity::ai::oracle_d::polar_bear_trace_lines();
+    let actual = crate::entity::mob::trace::run_case_in(&[DT_FLAT], "dt_flat", 12);
+    assert_eq!(actual.len(), 101, "one line per tick");
+    // The first 30 ticks match; at tick 30 the oracle's RandomLookAroundGoal starts and
+    // Plank's goal draw stream has diverged earlier (the goal evaluation draws are not
+    // reproduced exactly yet).
+    for (tick, line) in actual.iter().take(30).enumerate() {
+        let key = format!("dt_flat:polar_bear:12:{tick}");
+        let expected = expected
+            .get(&key)
+            .unwrap_or_else(|| panic!("no oracle {key}"));
+        assert_eq!(line, expected, "{key}");
+    }
 }
 
 // =============================================================================================

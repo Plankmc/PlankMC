@@ -53,6 +53,10 @@ pub const TIME_BETWEEN_RAMS_SCREAMER: (i32, i32) = (100, 300);
 
 /// `Goat`'s fields: the three saved flags and the runtime pose state.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the three flags are independent vanilla synched values"
+)]
 pub struct GoatData {
     /// `DATA_IS_SCREAMING_GOAT`.
     pub screaming: bool,

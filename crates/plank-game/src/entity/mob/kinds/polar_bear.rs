@@ -169,15 +169,15 @@ pub fn check_spawn_rules(
         "minecraft:polar_bears_spawn_on_alternate_blocks",
     )
     .is_some_and(|tag| tag.contains(biome));
-    if !alternate {
-        animal_rule(world, reason, pos)
-    } else {
+    if alternate {
         let below = plank_types::BlockPos::new(pos.x, pos.y - 1, pos.z);
         bright_enough(world, reason, pos)
             && crate::blocks::families::state::in_tag(
                 world.state(below),
                 "minecraft:polar_bears_spawnable_on_alternate",
             )
+    } else {
+        animal_rule(world, reason, pos)
     }
 }
 

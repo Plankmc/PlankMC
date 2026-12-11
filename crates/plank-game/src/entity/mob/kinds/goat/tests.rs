@@ -10,15 +10,15 @@ use super::*;
 use crate::entity::ai::brain::memory::MemoryId;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mob::spawn::{self, SpawnGroupData};
-use crate::entity::mob::tests::digest;
 use crate::entity::mob::species::Species;
+use crate::entity::mob::tests::digest;
 use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::loot::random::RandomSource;
-use crate::world::memory::MemoryWorld;
 use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
 
 const AT: Vec3 = Vec3::new(8.5, 64.0, 8.5);
 
@@ -359,6 +359,46 @@ fn m11d_gt_goat_brain_spec_shape() {
         brain.active().collect::<Vec<_>>(),
         [Activity::Core, Activity::Idle]
     );
+}
+
+#[test]
+fn m11d_gt_goat_ram_target_charges_and_cools_down() {
+    use crate::entity::ai::brain::behaviors::goat::RamTarget;
+    use crate::entity::ai::brain::memory::{Memories, MemoryValue};
+
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:goat", AT);
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::RamCooldownTicks,
+        MemoryId::RamTarget,
+        MemoryId::WalkTarget,
+    ] {
+        memories.register(memory);
+    }
+    // The ram target is one block north-east of the goat.
+    memories.set(
+        MemoryId::RamTarget,
+        MemoryValue::Vec(Vec3::new(8.0, 64.0, 9.0)),
+    );
+    let mut behavior = RamTarget {
+        ram_direction: Vec3::ZERO,
+    };
+    h.run(|cx| assert!(behavior.check_extra_start_conditions(cx, &mut memories)));
+    h.run(|cx| behavior.start(cx, &mut memories, 0));
+    assert!(memories.has(MemoryId::WalkTarget));
+    assert!(behavior.ram_direction.z < 0.0);
+    let target = h
+        .world
+        .add_mob("minecraft:villager", Vec3::new(8.5, 64.0, 8.5));
+    h.run(|cx| behavior.tick(cx, &mut memories, 1));
+    // The hit ended the ram: the cooldown is set and the ram target forgotten.
+    assert!(memories.has(MemoryId::RamCooldownTicks));
+    assert!(!memories.has(MemoryId::RamTarget));
+    let health = match &h.world.context_ref().entities.get(target).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    };
+    assert!(health < 20.0, "the villager was hurt: {health}");
 }
 
 // =============================================================================================
