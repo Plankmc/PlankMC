@@ -1675,17 +1675,21 @@ const LOOT_TABLE_SURVIVAL_BREAK: &str = "D23: Plank refuses a survival player's 
 /// Paper and Plank differences of [`blocks_differential`] (see the module docs).
 const KNOWN_BLOCKS: &[Known] = &[
     // ---- Experience and infested blocks (design §5) ------------------------------------------
-    Known {
-        label: "survival infested stone with a diamond pickaxe (silverfish) @Alpha",
-        paper: Expect::Has("add_entity e1 silverfish"),
-        plank: Expect::Lacks("silverfish"),
-        why: "infested blocks spawn no silverfish in Plank (no mobs until M11)",
-    },
+    // The silverfish itself matches Paper since M11c1; only the observer's packet order differs:
+    // Paper sends the crack clear and the break particles when the block breaks and the
+    // silverfish at its tracker pass, Plank drains the silverfish spawn before the tick's
+    // world-event packets.
     Known {
         label: "survival infested stone with a diamond pickaxe (silverfish) @Bravo",
-        paper: Expect::Has("add_entity e1 silverfish"),
-        plank: Expect::Lacks("silverfish"),
-        why: "as above",
+        paper: Expect::Has(
+            "destruction Alpha (7, -60, 5) cleared | level_event 2001 (7, -60, 5) infested_stone | \
+             add_entity e1 silverfish",
+        ),
+        plank: Expect::Has(
+            "add_entity e1 silverfish at (7, -60, 5) data 0 | entity_data e1 {9: Float(8.0)} | \
+             entity_event e1 20 | destruction Alpha (7, -60, 5) cleared | level_event 2001",
+        ),
+        why: "the silverfish spawn reaches the observer before the break's world-event packets",
     },
     // ---- Status effects (design §5) -----------------------------------------------------------
     Known {
@@ -1701,40 +1705,6 @@ const KNOWN_BLOCKS: &[Known] = &[
         plank: Expect::Lacks("cleared"),
         why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
               destroy does not (as in Paper's own delayed destroy)",
-    },
-    // The light around the stone Plank placed where Paper's pig stood (the obstruction rows
-    // below) as a rejoining player receives it; the rest of the touched area's light (the lit
-    // lamps and the fallen sand included) is byte-identical.
-    Known {
-        label: "world light (0, 1)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is(
-            "light sky 1: byte 591 differs (0xff vs 0x0f); light block 1: byte 591 differs \
-             (0xdc vs 0x0a)",
-        ),
-        why: "the stone at (15, -60, 25) (only players obstruct in Plank) is dark in Plank and \
-              blocks the lamp's light towards (14, -60, 25): sky 15 -> 0 there, block light \
-              13 -> 0 there and 12 -> 10 beside it",
-    },
-    // ---- Obstruction (design §5, D13) ---------------------------------------------------------
-    Known {
-        label: "stone where a mob stands (only players obstruct) @Alpha",
-        paper: Expect::Has("(15, -60, 25) air"),
-        plank: Expect::Has("(15, -60, 25) stone"),
-        why: "only players obstruct placement in Plank: stored mobs are not loaded (M11) and \
-              there is no /summon, so the pig Paper summoned does not exist there",
-    },
-    Known {
-        label: "stone where a mob stands (only players obstruct) @Bravo",
-        paper: Expect::Is(NOTHING),
-        plank: Expect::Has("sound block.stone.place"),
-        why: "as above",
-    },
-    Known {
-        label: "world (15, -60, 25)",
-        paper: Expect::Is("air"),
-        plank: Expect::Is("stone"),
-        why: "as above",
     },
     // ---- Loot-table containers (design §5, D23) ---------------------------------------------
     Known {

@@ -71,17 +71,9 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
-const KNOWN_GROWTH: &[(&str, Known)] = &[(
-    "growth_converged",
-    Known {
-        label: "night: turtle eggs",
-        paper: Expect::Is("air 4"),
-        plank: Expect::Has("hatch=2"),
-        why: "mob-hatching blocks run their stages without the mob (M9b design D14, \
-                  known-differences \"Mob-hatching blocks\", M10): Plank keeps a turtle egg at \
-                  hatch 2, Paper hatches it (the block goes, turtles spawn)",
-    },
-)];
+///
+/// None since M11d: a turtle egg hatches like Paper's (the block goes, turtles spawn).
+const KNOWN_GROWTH: &[(&str, Known)] = &[];
 
 // =============================================================================================
 // Running and comparing

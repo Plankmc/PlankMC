@@ -190,7 +190,13 @@ async fn tame(lab: &mut Lab<'_>, target: &str, item: &str, max: usize) -> Result
             if lab
                 .record_lines(index, Style::QUIET)
                 .iter()
-                .any(|l| l.starts_with("entity_data ") && is_tamed_line(l))
+                // Only the target's own line: the other wolf's flags are resent while it
+                // stands about, and counting them left the second wolf untamed.
+                .any(|l| {
+                    l.starts_with("entity_data ")
+                        && l.split(' ').nth(1) == Some(target)
+                        && is_tamed_line(l)
+                })
             {
                 tamed = true;
             }
