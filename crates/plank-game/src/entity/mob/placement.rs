@@ -61,7 +61,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11d PN: the panda's placement is NO_RESTRICTIONS.
             | "minecraft:panda"
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
-            | "minecraft:bee",
+            | "minecraft:bee"
+            // M11d AL: the allay has no SpawnPlacements entry.
+            | "minecraft:allay",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }

@@ -17,6 +17,8 @@ pub enum StrollMode {
     Land,
     /// `swim(speed)`: the tiered swimmable position search.
     Swim,
+    /// `fly(speed)`: `AirAndWaterRandomPos` toward the view direction (M11d AL).
+    Fly,
 }
 
 /// `RandomStroll.stroll(speed[, mayStrollFromWater])`, `stroll(speed, h, v)` on land and
@@ -52,6 +54,18 @@ impl RandomStroll {
         }
     }
 
+    /// `RandomStroll.fly(speed)`: `AirAndWaterRandomPos` (10, 7, -2) toward the view
+    /// direction.
+    pub const fn fly(speed: f32) -> Self {
+        Self {
+            speed,
+            horizontal: 10,
+            vertical: 7,
+            may_stroll_from_water: true,
+            mode: StrollMode::Fly,
+        }
+    }
+
     /// `RandomStroll.swim(speed)`: the tiered swimmable search, only in water.
     pub const fn swim(speed: f32) -> Self {
         Self {
@@ -71,6 +85,11 @@ impl RandomStroll {
     /// The node of `RandomStroll.swim(speed)`.
     pub const fn swim_node(speed: f32) -> BehaviorNode {
         Self::node_with(Self::swim(speed))
+    }
+
+    /// The node of `RandomStroll.fly(speed)`.
+    pub const fn fly_node(speed: f32) -> BehaviorNode {
+        Self::node_with(Self::fly(speed))
     }
 
     /// The node of `behavior`.
@@ -96,6 +115,19 @@ impl RandomStroll {
                     return false;
                 }
                 swim_pos(cx.mob, &*cx.nav)
+            }
+            StrollMode::Fly => {
+                let view =
+                    crate::interaction::clip::view_vector(cx.mob.base().pitch, cx.mob.base().yaw);
+                crate::entity::ai::goal::flying::air_and_water_pos(
+                    cx.mob,
+                    &*cx.nav,
+                    self.horizontal,
+                    self.vertical,
+                    -2,
+                    view.x,
+                    view.z,
+                )
             }
         };
         memories.set_optional(

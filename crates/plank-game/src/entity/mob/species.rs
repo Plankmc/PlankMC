@@ -407,6 +407,8 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
+                // M11d AL.
+                | Self::Allay(_)
                 // M11d GT.
                 | Self::Goat(_)
                 | Self::PolarBear(_)
