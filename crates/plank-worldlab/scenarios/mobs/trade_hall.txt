@@ -1,0 +1,61 @@
+# M11e world lab: a trading hall (M11E plan section 4, WL).
+#
+# Six villagers of different professions stand on their job sites around one survival bot,
+# with four beds behind them. Every few seconds the bot trades with the villager that has the
+# fewest trades so far: it opens the merchant screen, is given the payment of the first
+# available offer, shift-clicks the payment into the merchant slots and shift-clicks the result
+# slot a few times, then closes the screen and clears its inventory. The day clock is kept in
+# the working hours so the villagers keep working (and restocking) at their job sites.
+# Compared over ten runs per server:
+#  * `traders.trades.max/.end/.done`: the uses taken over every offer (the end value, the
+#    most seen and the total counted across restocks);
+#  * `traders.restocks.max/.end` (`RestocksToday`) and `traders.level.max/.end`, `traders.xp.end`:
+#    restocks and level-ups;
+#  * `traders.profession=<name>.max/.end`: professions held;
+#  * `traders.memory=job_site|home|last_worked_at_poi.max/.end`: POI tickets taken and work;
+#  * `sounds.entity.villager.trade` and `sounds.entity.villager.yes`: the sounds the bot's
+#    client heard while trading (the result updating, a completed trade);
+#  * survivors and the bot's hurt events (it should not be hurt).
+# The villager a bot trades with is chosen by the harness, so the per-offer prices are not
+# compared one to one; the totals are.
+
+name    trade_hall
+runs    10
+seconds 600
+snapshot 5
+time    2000
+difficulty normal
+
+stand   0 -60 0 survival
+
+# Job sites on a square around the bot, beds behind them.
+set     -4 -60  0 minecraft:lectern
+set      4 -60  0 minecraft:smoker
+set      0 -60 -4 minecraft:composter
+set      0 -60  4 minecraft:brewing_stand
+set     -4 -60 -4 minecraft:stonecutter
+set      4 -60  4 minecraft:loom
+
+set     -8 -60 -8 minecraft:red_bed[facing=south,part=foot]
+set     -8 -60 -7 minecraft:red_bed[facing=south,part=head]
+set      8 -60 -8 minecraft:red_bed[facing=south,part=foot]
+set      8 -60 -7 minecraft:red_bed[facing=south,part=head]
+set     -8 -60  8 minecraft:red_bed[facing=north,part=foot]
+set     -8 -60  7 minecraft:red_bed[facing=north,part=head]
+set      8 -60  8 minecraft:red_bed[facing=north,part=foot]
+set      8 -60  7 minecraft:red_bed[facing=north,part=head]
+
+mob     traders minecraft:villager 6 0 -60 0 2 3 {VillagerData:{type:"minecraft:plains",profession:"minecraft:librarian",level:1}}
+
+trade   Mob1 traders 4
+
+professions traders
+trades      traders
+memories    traders job_site home last_worked_at_poi
+sounds      entity.villager.trade entity.villager.yes
+
+# Keep the clock in the working hours of the schedule.
+at      300 time set 2000
+
+count_floor  2
+ks_floor     0.15

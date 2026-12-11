@@ -1,0 +1,101 @@
+# M11e world lab: a village through a full day-night cycle (M11E plan section 4, WL).
+#
+# Eight villagers without a profession, eight beds, eight job site blocks of different
+# professions and a bell on a plaza, with two more villagers that have food (they may breed)
+# and a zombie summoned at night. One creative bot walks around the village (teleported every
+# minute) to keep its chunks ticking. The day clock starts in the morning and is stepped
+# through the day so that one ten-minute run covers every phase of the schedule: work (time
+# 6000), meeting (10000), sleep (13000) and waking (23500). Compared over ten runs per server:
+#  * `villagers.profession=<name>.max/.end` and `villagers.level.max/.mean`: professions taken
+#    from the job sites and levels;
+#  * `villagers.memory=home|job_site|potential_job_site|meeting_point.max/.end`: the POI
+#    tickets taken (a claimed bed, job site or bell);
+#  * `villagers.memory=last_slept|last_worked_at_poi.max/.end`: villagers that slept and that
+#    worked at least once;
+#  * `villagers.survivors@T`: villagers alive at the marks (a zombie may kill some at night);
+#  * the heat map of the villagers (they cluster around beds at night), displacement and
+#    travel, and the census of newborns (a baby villager is an untagged `minecraft:villager`).
+# A day is long and the schedule steps are forced, so only the counts and the per-run means are
+# compared; the pooled distributions of the walked distance are left out (`per_run`).
+
+name    village_day
+runs    10
+seconds 600
+snapshot 5
+time    1000
+difficulty normal
+
+stand   0 -60 12 creative
+
+# Four houses: a bed each and a job site each (two more beds and four job sites follow).
+set     -6 -60 -6 minecraft:red_bed[facing=south,part=foot]
+set     -6 -60 -5 minecraft:red_bed[facing=south,part=head]
+set     -6 -60  6 minecraft:red_bed[facing=north,part=foot]
+set     -6 -60  5 minecraft:red_bed[facing=north,part=head]
+set      6 -60 -6 minecraft:red_bed[facing=south,part=foot]
+set      6 -60 -5 minecraft:red_bed[facing=south,part=head]
+set      6 -60  6 minecraft:red_bed[facing=north,part=foot]
+set      6 -60  5 minecraft:red_bed[facing=north,part=head]
+set      0 -60 -6 minecraft:red_bed[facing=south,part=foot]
+set      0 -60 -5 minecraft:red_bed[facing=south,part=head]
+set      0 -60  6 minecraft:red_bed[facing=north,part=foot]
+set      0 -60  5 minecraft:red_bed[facing=north,part=head]
+set    -10 -60  0 minecraft:red_bed[facing=east,part=foot]
+set     -9 -60  0 minecraft:red_bed[facing=east,part=head]
+set     10 -60  0 minecraft:red_bed[facing=west,part=foot]
+set      9 -60  0 minecraft:red_bed[facing=west,part=head]
+# Four more beds so the two fed villagers can breed.
+set      0 -60 10 minecraft:red_bed[facing=south,part=foot]
+set      0 -60 11 minecraft:red_bed[facing=south,part=head]
+set      0 -60 -10 minecraft:red_bed[facing=north,part=foot]
+set      0 -60 -11 minecraft:red_bed[facing=north,part=head]
+set     -10 -60  6 minecraft:red_bed[facing=east,part=foot]
+set      -9 -60  6 minecraft:red_bed[facing=east,part=head]
+set     10 -60 -6 minecraft:red_bed[facing=west,part=foot]
+set      9 -60 -6 minecraft:red_bed[facing=west,part=head]
+
+set     -8 -60 -8 minecraft:composter
+set      8 -60 -8 minecraft:lectern
+set     -8 -60  8 minecraft:brewing_stand
+set      8 -60  8 minecraft:smoker
+set     -8 -60  0 minecraft:stonecutter
+set      8 -60  0 minecraft:loom
+set      0 -60 -8 minecraft:barrel
+set      0 -60  8 minecraft:cartography_table
+set      0 -60  0 minecraft:bell[attachment=floor,facing=north]
+
+mob     villagers minecraft:villager 8  0 -60 0 4 10 {VillagerData:{type:"minecraft:plains",profession:"minecraft:none",level:1}}
+mob     breeders  minecraft:villager 2  0 -60 0 2 5  {VillagerData:{type:"minecraft:plains",profession:"minecraft:none",level:1},FoodLevel:12}
+
+professions villagers
+memories    villagers home job_site potential_job_site meeting_point last_slept last_worked_at_poi
+heat        villagers -16 -16 32 32 4
+mark        120
+mark        300
+mark        480
+
+# The bot walks around the plaza (one corner a minute).
+at      60 tp Mob1 12 -60 0
+at      120 tp Mob1 0 -60 -12
+at      180 tp Mob1 -12 -60 0
+at      240 tp Mob1 0 -60 12
+at      300 tp Mob1 12 -60 0
+at      360 tp Mob1 0 -60 -12
+at      420 tp Mob1 -12 -60 0
+at      480 tp Mob1 0 -60 12
+at      540 tp Mob1 12 -60 0
+
+# Work -> meet -> sleep -> wake.
+at      200 time set 6000
+at      360 time set 10000
+at      420 time set 13000
+at      540 time set 23500
+# A zombie at night, burned by the sunrise.
+at      430 summon minecraft:zombie 10 -60 10
+
+per_run    villagers.travel villagers.displacement
+
+count_floor  2
+disp_floor   3
+travel_floor 12
+time_floor   10
