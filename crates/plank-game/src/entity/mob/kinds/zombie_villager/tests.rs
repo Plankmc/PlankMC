@@ -367,10 +367,7 @@ fn m11e_zc_beds_count_too_and_the_block_cap_holds() {
             expected += 1;
         }
     }
-    assert_eq!(
-        with_cx(&mut capped, cure::conversion_progress),
-        expected
-    );
+    assert_eq!(with_cx(&mut capped, cure::conversion_progress), expected);
     assert_eq!(
         capped.world.context().entity_random.next_long(),
         mirror.next_long()
