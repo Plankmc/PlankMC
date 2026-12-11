@@ -33,6 +33,9 @@ pub mod frog;
 // M11d GT: the goat's own behaviors.
 pub mod goat;
 
+// M11d CG: the copper golem's item transport between containers.
+pub mod copper_golem;
+
 // M11c1 SK: the shared combat behaviors (implemented) and the stubs of HG, PG and MR.
 pub mod anger;
 pub mod avoid;

@@ -1,0 +1,641 @@
+//! CG's copper golem tests: the constructor draws, the codec, the synched values, the
+//! oxidation timer, waxing and scraping, the lightning scrape, the statue conversion, the
+//! interactions, the sounds by oxidation and the `mobdata_d` lines.
+
+#![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
+
+use plank_items::ItemId;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::Vec3;
+
+use super::*;
+use crate::entity::EntityKind;
+use crate::entity::ai::test_support::Harness;
+use crate::entity::events::EntityEvent;
+use crate::entity::mob::spawn::SoundKind;
+use crate::entity::mob::species::Species;
+use crate::interaction::place_context::Hand;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+use crate::world::{BlockWorld, PlayerFacts};
+
+const PLAYER: i32 = 900;
+
+fn harness() -> Harness {
+    Harness::new("minecraft:copper_golem", Vec3::new(0.5, 64.0, 0.5))
+}
+
+fn mob_in(world: &mut MemoryWorld, id: i32) -> &mut crate::entity::mob::Mob {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => unreachable!(),
+    }
+}
+
+fn data_of(world: &mut MemoryWorld, id: i32) -> CopperGolemData {
+    match &mob_in(world, id).species {
+        Species::CopperGolem(data) => data.clone(),
+        _ => panic!("not a copper golem"),
+    }
+}
+
+fn edit_data(world: &mut MemoryWorld, id: i32, f: impl FnOnce(&mut CopperGolemData)) {
+    if let Species::CopperGolem(data) = &mut mob_in(world, id).species {
+        f(data);
+    }
+}
+
+fn give(world: &mut MemoryWorld, item: &str) {
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = ItemId::from_name(item).unwrap();
+    world.set_players(vec![facts]);
+}
+
+fn sound_events(world: &MemoryWorld, name: &str) -> usize {
+    let id = sound_id(name).unwrap();
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                EntityEvent::Sound { sound, .. } | EntityEvent::SoundEntity { sound, .. }
+                    if *sound == id
+            )
+        })
+        .count()
+}
+
+/// The codec: both keys round trip; a fresh record is unset and unaffected.
+#[test]
+fn m11d_cg_nbt_round_trips_the_vanilla_keys() {
+    let nbt = plank_nbt::Compound::new()
+        .with("next_weather_age", 1234_i64)
+        .with("weather_state", "weathered");
+    let mut data = CopperGolemData::default();
+    data.load(&nbt);
+    assert_eq!(data.next_weather_age, 1234);
+    assert_eq!(data.weather_state, WeatherState::Weathered);
+    let mut out = plank_nbt::Compound::new();
+    data.save(&mut out);
+    assert_eq!(out, nbt);
+}
+
+#[test]
+fn m11d_cg_nbt_defaults() {
+    let mut data = CopperGolemData::default();
+    data.load(&plank_nbt::Compound::new());
+    assert_eq!(data.next_weather_age, UNSET_WEATHERING_TICK);
+    assert_eq!(data.weather_state, WeatherState::Unaffected);
+    // An unknown weather name keeps unaffected.
+    data.load(&plank_nbt::Compound::new().with("weather_state", "rusty"));
+    assert_eq!(data.weather_state, WeatherState::Unaffected);
+    let mut out = plank_nbt::Compound::new();
+    data.save(&mut out);
+    assert_eq!(out.long("next_weather_age"), Some(UNSET_WEATHERING_TICK));
+    assert_eq!(out.string("weather_state"), Some("unaffected"));
+}
+
+/// The synched values: the stage's and the state's varint ids, the defaults unset.
+#[test]
+fn m11d_cg_syncs_its_metadata() {
+    let h = harness();
+    let type_id = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .type_id;
+    let mut data = CopperGolemData::default();
+    let mut synched = crate::entity::data::SynchedData::default();
+    sync_data(type_id, &data, &mut synched);
+    for name in ["DATA_WEATHER_STATE", "COPPER_GOLEM_STATE"] {
+        assert_eq!(
+            synched.get(crate::entity::data::index(type_id, name).unwrap()),
+            None,
+            "{name}"
+        );
+    }
+    data.weather_state = WeatherState::Oxidized;
+    data.state = CopperGolemState::DroppingItem;
+    sync_data(type_id, &data, &mut synched);
+    assert_eq!(
+        synched.get(crate::entity::data::index(type_id, "DATA_WEATHER_STATE").unwrap()),
+        Some(&crate::entity::data::DataValue::Encoded(
+            super::super::cow::varint(3)
+        ))
+    );
+    assert_eq!(
+        synched.get(crate::entity::data::index(type_id, "COPPER_GOLEM_STATE").unwrap()),
+        Some(&crate::entity::data::DataValue::Encoded(
+            super::super::cow::varint(3)
+        ))
+    );
+}
+
+/// The constructor: UUID, yaw, the two sensor delays (nearest living 20, hurt by 10), then
+/// `E.nextInt(40) + 60` for the transport cooldown memory.
+#[test]
+fn m11d_cg_constructor_draws_in_order() {
+    let mut world = MemoryWorld::new();
+    world.context().entity_random = JavaRandom::new(31);
+    let id = world.add_mob("minecraft:copper_golem", Vec3::new(0.5, 64.0, 0.5));
+    let mut e = JavaRandom::new(31);
+    let (_, _) = (e.next_long(), e.next_long());
+    let _yaw = e.next_float();
+    let delays: Vec<i64> = [20, 10]
+        .iter()
+        .map(|&rate| i64::from(e.next_int(rate)))
+        .collect();
+    let cooldown = e.next_int(40) + 60;
+    let mob = mob_in(&mut world, id);
+    let brain = mob.ai.as_deref().unwrap().brain.as_deref().unwrap();
+    let got: Vec<i64> = brain.sensors().iter().map(|s| s.time_to_tick).collect();
+    assert_eq!(got, delays);
+    assert_eq!(
+        brain
+            .memories
+            .get(crate::entity::ai::brain::memory::MemoryId::TransportItemsCooldownTicks),
+        Some(&crate::entity::ai::brain::memory::MemoryValue::Int(
+            cooldown
+        ))
+    );
+}
+
+/// The brain starts in CORE and IDLE.
+#[test]
+fn m11d_cg_brain_spec_wiring() {
+    use crate::entity::ai::brain::activity::Activity;
+    let type_id = crate::entity::types::type_id("minecraft:copper_golem").unwrap();
+    let spec = super::ai::brain_spec(type_id);
+    assert_eq!(spec.sensors.len(), 2);
+    assert_eq!(spec.activities[0].activity, Activity::Core);
+    assert_eq!(spec.activities[0].behaviors.len(), 6);
+    assert_eq!(spec.activities[1].activity, Activity::Idle);
+    assert_eq!(spec.activities[1].behaviors.len(), 3);
+    let brain = crate::entity::ai::brain::Brain::new(&spec, &mut JavaRandom::new(0));
+    let active: Vec<Activity> = brain.active().collect();
+    assert_eq!(active, [Activity::Core, Activity::Idle]);
+}
+
+/// A fresh golem's timer is -1: the next server tick draws the next aging time from `L`, and
+/// once reached the stage advances and the timer grows by another draw.
+#[test]
+fn m11d_cg_weathering_draws_and_advances() {
+    let mut h = harness();
+    let id = h.id;
+    h.world.set_game_time(100);
+    h.world.context().random = LegacyRandom::new(7);
+    h.mob(update_weathering);
+    let mut lr = LegacyRandom::new(7);
+    let first = i64::from(504_000 + lr.next_int_bounded(48_001));
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.next_weather_age, 100 + first);
+    assert_eq!(data.weather_state, WeatherState::Unaffected);
+    // At the timer the stage advances and the timer is extended by a new draw.
+    h.world.set_game_time(data.next_weather_age);
+    h.mob(update_weathering);
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+    let second = i64::from(504_000 + lr.next_int_bounded(48_001));
+    assert_eq!(data.next_weather_age, 100 + first + second);
+}
+
+/// A waxed golem (-2) never ages and draws nothing.
+#[test]
+fn m11d_cg_waxed_golem_does_not_age() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = IGNORE_WEATHERING_TICK;
+        data.weather_state = WeatherState::Exposed;
+    });
+    h.world.set_game_time(1_000_000);
+    h.world.context().random = LegacyRandom::new(7);
+    h.mob(update_weathering);
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.next_weather_age, IGNORE_WEATHERING_TICK);
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+}
+
+/// A fully oxidized golem turns into an oxidized statue when the air check and the level
+/// random pass, with a pose from `E` and the facing from its yaw.
+#[test]
+fn m11d_cg_oxidized_golem_becomes_a_statue() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 0;
+        data.weather_state = WeatherState::Oxidized;
+    });
+    // A seed whose first float passes the chance.
+    let mut seed = 0_i64;
+    loop {
+        let mut probe = LegacyRandom::new(seed);
+        if probe.next_float() <= TURN_TO_STATUE_CHANCE {
+            break;
+        }
+        seed += 1;
+    }
+    h.world.context().random = LegacyRandom::new(seed);
+    h.world.context().entity_random = JavaRandom::new(5);
+    let pos = h
+        .world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .block_pos();
+    h.mob(update_weathering);
+    assert!(
+        h.world.context_ref().entities.get(id).is_none(),
+        "the golem is discarded"
+    );
+    let state = h.world.state(pos);
+    let name = plank_data::blocks::block_of_state(state).unwrap().name;
+    assert_eq!(name, "minecraft:oxidized_copper_golem_statue");
+    let pose = plank_data::blocks::property_of(state, "copper_golem_pose").unwrap();
+    assert!(STATUE_POSES.contains(&pose));
+    assert!(h.world.block_entity(pos).is_some());
+}
+
+/// An axe scrapes one stage off and resets the timer; a waxed golem is un-waxed instead; a
+/// honeycomb waxes it.
+#[test]
+fn m11d_cg_axe_and_honeycomb() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.next_weather_age = 10;
+        data.weather_state = WeatherState::Weathered;
+    });
+    give(&mut h.world, "minecraft:iron_axe");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Server)
+    );
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+    assert_eq!(data.next_weather_age, UNSET_WEATHERING_TICK);
+    assert_eq!(sound_events(&h.world, "minecraft:item.axe.scrape"), 1);
+    // Honeycomb waxes.
+    give(&mut h.world, "minecraft:honeycomb");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(
+        data_of(&mut h.world, id).next_weather_age,
+        IGNORE_WEATHERING_TICK
+    );
+    // An axe on a waxed golem un-waxes it.
+    give(&mut h.world, "minecraft:iron_axe");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Server)
+    );
+    assert_eq!(
+        data_of(&mut h.world, id).next_weather_age,
+        UNSET_WEATHERING_TICK
+    );
+    assert_eq!(sound_events(&h.world, "minecraft:item.axe.wax_off"), 1);
+}
+
+/// Shears take the antenna (a poppy in the saddle slot) off and drop it; an empty hand takes
+/// the held item back.
+#[test]
+fn m11d_cg_shear_and_take_item() {
+    let mut h = harness();
+    let id = h.id;
+    let poppy = ItemId::from_name("minecraft:poppy").unwrap();
+    mob_in(&mut h.world, id)
+        .mob
+        .equipment
+        .set(ANTENNA_SLOT, ItemStack::of(poppy, 1));
+    assert!(h.mob(|cx| ready_for_shearing(cx.mob())));
+    give(&mut h.world, "minecraft:shears");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert!(
+        mob_in(&mut h.world, id)
+            .mob
+            .equipment
+            .get(ANTENNA_SLOT)
+            .is_empty()
+    );
+    assert_eq!(
+        sound_events(&h.world, "minecraft:entity.copper_golem.shear"),
+        1
+    );
+    let poppies = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack().item() == poppy))
+        .count();
+    assert_eq!(poppies, 1);
+    // An empty hand with a held item throws it.
+    let stick = ItemId::from_name("minecraft:stick").unwrap();
+    mob_in(&mut h.world, id)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(stick, 2));
+    give(&mut h.world, "minecraft:air");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::None)
+    );
+    assert!(main_hand(mob_in(&mut h.world, id)).is_empty());
+}
+
+/// The hurt, death and step sounds follow the oxidation stage.
+#[test]
+fn m11d_cg_sounds_by_oxidation() {
+    let mut h = harness();
+    let id = h.id;
+    let expected = [
+        (
+            WeatherState::Unaffected,
+            "minecraft:entity.copper_golem.hurt",
+        ),
+        (WeatherState::Exposed, "minecraft:entity.copper_golem.hurt"),
+        (
+            WeatherState::Weathered,
+            "minecraft:entity.copper_golem_weathered.hurt",
+        ),
+        (
+            WeatherState::Oxidized,
+            "minecraft:entity.copper_golem_oxidized.hurt",
+        ),
+    ];
+    for (state, sound) in expected {
+        edit_data(&mut h.world, id, |data| data.weather_state = state);
+        let mob = mob_in(&mut h.world, id);
+        assert_eq!(sounds(mob).hurt, sound_id(sound), "{state:?}");
+    }
+    let mob = mob_in(&mut h.world, id);
+    assert_eq!(sounds(mob).ambient, None);
+    assert_eq!(
+        crate::entity::mob::living::species_sound(mob, type_id(), SoundKind::Ambient),
+        None,
+        "the golem has no ambient sound of its own"
+    );
+}
+
+fn type_id() -> i32 {
+    crate::entity::types::type_id("minecraft:copper_golem").unwrap()
+}
+
+/// A lightning strike scrapes one stage off once per bolt.
+#[test]
+fn m11d_cg_lightning_scrapes_once_per_bolt() {
+    let mut h = harness();
+    let id = h.id;
+    edit_data(&mut h.world, id, |data| {
+        data.weather_state = WeatherState::Weathered;
+        data.next_weather_age = 5;
+    });
+    h.world.context().entity_random = JavaRandom::new(3);
+    let bolt = crate::entity::lightning::strike(
+        &mut h.world,
+        Vec3::new(10.5, 64.0, 10.5),
+        true,
+        None,
+        crate::hooks::LightningCause::Command,
+    )
+    .unwrap();
+    h.mob(|cx| {
+        thunder_hit(cx, bolt);
+    });
+    let data = data_of(&mut h.world, id);
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+    assert_eq!(data.next_weather_age, UNSET_WEATHERING_TICK);
+    assert!(data.last_lightning_bolt.is_some());
+    // The same bolt again does nothing.
+    edit_data(&mut h.world, id, |data| {
+        data.weather_state = WeatherState::Weathered;
+    });
+    h.mob(|cx| {
+        thunder_hit(cx, bolt);
+    });
+    assert_eq!(
+        data_of(&mut h.world, id).weather_state,
+        WeatherState::Weathered
+    );
+}
+
+/// A pumpkin over a copper block builds a copper golem of that stage at the pumpkin's cell,
+/// and the copper block becomes the matching copper chest facing the pumpkin.
+#[test]
+fn m11d_cg_copper_pattern_builds_a_golem() {
+    let block = |name: &str| plank_data::blocks::default_state(name).unwrap();
+    let mut world = MemoryWorld::new();
+    let head = plank_types::BlockPos::new(8, 66, 8);
+    let pumpkin = plank_data::blocks::block("minecraft:carved_pumpkin")
+        .unwrap()
+        .state_with(&[("facing", "east")])
+        .unwrap();
+    world.put(head, pumpkin);
+    world.put(
+        plank_types::BlockPos::new(8, 65, 8),
+        block("minecraft:exposed_copper"),
+    );
+    assert!(crate::blocks::golem_pattern::on_placed(
+        &mut world,
+        pumpkin,
+        head,
+        block("minecraft:air")
+    ));
+    let golems: Vec<_> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| {
+            crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:copper_golem")
+        })
+        .collect();
+    assert_eq!(golems.len(), 1);
+    assert_eq!(golems[0].base.pos, Vec3::new(8.5, 66.05, 8.5));
+    let Species::CopperGolem(data) = mob_species(&world, golems[0].base.id) else {
+        panic!("not a copper golem")
+    };
+    assert_eq!(data.weather_state, WeatherState::Exposed);
+    let chest = world.state(plank_types::BlockPos::new(8, 65, 8));
+    assert_eq!(
+        plank_data::blocks::block_of_state(chest).unwrap().name,
+        "minecraft:exposed_copper_chest"
+    );
+    assert_eq!(
+        plank_data::blocks::property_of(chest, "facing"),
+        Some("east")
+    );
+    // The pumpkin and the copper block were cleared.
+    assert_eq!(
+        plank_data::blocks::block_of_state(world.state(head))
+            .unwrap()
+            .name,
+        "minecraft:air"
+    );
+}
+
+fn mob_species(world: &MemoryWorld, id: i32) -> &Species {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => &mob.species,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// The source is any copper chest, the destination only a plain or trapped chest.
+#[test]
+fn m11d_cg_transport_block_rules() {
+    use crate::entity::ai::brain::behaviors::copper_golem::{is_destination, is_source};
+    let state = |name: &str| plank_data::blocks::default_state(name).unwrap();
+    for name in [
+        "minecraft:copper_chest",
+        "minecraft:exposed_copper_chest",
+        "minecraft:waxed_oxidized_copper_chest",
+    ] {
+        assert!(is_source(state(name)), "{name}");
+    }
+    assert!(!is_source(state("minecraft:chest")));
+    for name in ["minecraft:chest", "minecraft:trapped_chest"] {
+        assert!(is_destination(state(name)), "{name}");
+    }
+    assert!(!is_destination(state("minecraft:barrel")));
+    assert!(!is_destination(state("minecraft:copper_chest")));
+}
+
+/// The pickup takes the first non-empty stack, at most 16; the place fills an empty slot or
+/// merges into a same-item one.
+#[test]
+fn m11d_cg_transport_pickup_and_place() {
+    use crate::container::block_entity::ContainerContents;
+    use crate::entity::ai::brain::behaviors::copper_golem::{
+        add_items_to_container, container_accepts, pickup_item_from_container,
+    };
+    use crate::menu::Storage;
+    let stone = ItemId::from_name("minecraft:stone").unwrap();
+    let dirt = ItemId::from_name("minecraft:dirt").unwrap();
+    let mut contents = ContainerContents::empty(27);
+    contents.set(
+        3,
+        plank_items::ItemSlot::from_stack(ItemStack::of(stone, 20)),
+    );
+    contents.set(4, plank_items::ItemSlot::from_stack(ItemStack::of(dirt, 2)));
+    let picked = pickup_item_from_container(&mut contents);
+    assert_eq!(picked.item(), stone);
+    assert_eq!(picked.count(), 16);
+    assert_eq!(contents.get(3).stack().unwrap().count(), 4);
+    // The golem places the stone back: the first empty slot (0) takes it, slot 3 keeps 4.
+    let leftover = add_items_to_container(&mut contents, ItemStack::of(stone, 3));
+    assert!(leftover.is_empty());
+    assert_eq!(contents.get(0).stack().unwrap().count(), 3);
+    assert_eq!(contents.get(3).stack().unwrap().count(), 4);
+    // A different item with a full container stays.
+    let mut full = ContainerContents::empty(2);
+    full.set(
+        0,
+        plank_items::ItemSlot::from_stack(ItemStack::of(stone, 64)),
+    );
+    full.set(
+        1,
+        plank_items::ItemSlot::from_stack(ItemStack::of(stone, 64)),
+    );
+    let leftover = add_items_to_container(&mut full, ItemStack::of(dirt, 1));
+    assert_eq!(leftover.item(), dirt);
+    // The acceptance test: an empty container or one with the hand's item.
+    assert!(container_accepts(
+        &ContainerContents::empty(4),
+        &ItemStack::of(dirt, 1)
+    ));
+    assert!(container_accepts(&contents, &ItemStack::of(stone, 1)));
+    let mut stones = ContainerContents::empty(2);
+    stones.set(
+        0,
+        plank_items::ItemSlot::from_stack(ItemStack::of(stone, 1)),
+    );
+    assert!(!container_accepts(&stones, &ItemStack::of(dirt, 1)));
+}
+
+/// The `A`, `N` and `S` lines hash to `mobdata_d.digest`.
+#[test]
+fn m11d_cg_mobdata_lines_match_the_oracle() {
+    use crate::entity::mob::tests::{a_line, digest, spawn_line};
+    const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for entry in DIGEST.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if parts.get(1).copied() != Some("copper_golem") {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => a_line(path),
+            ["N", path] => navigation_line(path),
+            ["S", path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    "S",
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    crate::hooks::SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&line) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert_eq!(checked, 20, "A, N and 18 S lines of the copper golem");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The `N` oracle line of mob type `path` (the navigation's properties).
+fn navigation_line(path: &str) -> String {
+    use crate::entity::ai::Navigator;
+    use crate::entity::ai::path::types::PathType;
+    use std::fmt::Write as _;
+    let id = type_id();
+    let entity =
+        crate::entity::mob::spawn::create(&mut MemoryWorld::new(), id, Vec3::new(64.5, 64.0, 64.5));
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob")
+    };
+    let nav = &mob.ai.as_ref().unwrap().navigation;
+    let mut line = format!(
+        "N {path} nav={} eval={} doors={}/{} float={} malus:",
+        nav.kind.java_name(),
+        nav.evaluator_name(),
+        nav.can_open_doors(),
+        nav.can_pass_doors(),
+        nav.can_float(),
+    );
+    for path_type in PathType::ALL {
+        let value = nav.maluses().get(path_type);
+        if value.to_bits() != path_type.default_malus().to_bits() {
+            let _ = write!(line, " {}={:x}", path_type.java_name(), value.to_bits());
+        }
+    }
+    line
+}

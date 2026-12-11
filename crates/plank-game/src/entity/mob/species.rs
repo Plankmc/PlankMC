@@ -414,6 +414,8 @@ impl Species {
                 | Self::Nautilus(_)
                 // M11d HG.
                 | Self::HappyGhast(_)
+                // M11d CG.
+                | Self::CopperGolem(_)
         )
     }
 
