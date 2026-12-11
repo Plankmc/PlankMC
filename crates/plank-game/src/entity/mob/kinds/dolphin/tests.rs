@@ -259,6 +259,10 @@ fn m11d_dm_dolphin_goals_are_registered_in_order() {
             (5, "LookAtPlayerGoal"),
             (5, "DolphinJumpGoal"),
             (6, "MeleeAttackGoal"),
+            (7, "MoveToItemGoal"),
+            (8, "PlayWithItemsGoal"),
+            (8, "FollowPlayerRiddenEntityGoal"),
+            (8, "FollowPlayerRiddenEntityGoal"),
             (9, "AvoidEntityGoal"),
         ]
     );
@@ -469,11 +473,15 @@ fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
 }
 
 /// The `dt_water` dolphin trace against the oracle's `T` lines, hashed as the digest keys
-/// them. The prefix starts at 0 until the goals reproduce the oracle.
+/// them: 7 ticks (0 to 6) match, the sink of a dolphin without a target in water. Tick 7
+/// diverges on the pitch alone: when `RandomSwimmingGoal` starts, the oracle's smooth
+/// swimming control pitches 1.2 degrees while Plank's stays 0, although the position,
+/// motion, yaw and path are identical - the water state the move control reads differs from
+/// the travel's fluid at the surface.
 #[test]
 fn m11d_dm_dolphin_trace_prefix_matches_the_oracle() {
     const FX: &str = include_str!("../../../ai/testdata/dt_water.fx");
-    const MATCHED: usize = 1;
+    const MATCHED: usize = 7;
     let expected = crate::entity::ai::oracle_d::trace_digest();
     let actual = crate::entity::mob::trace::run_case_in(&[FX], "dt_water", 0);
     let first = actual.iter().enumerate().find(|(tick, line)| {
