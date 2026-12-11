@@ -291,7 +291,7 @@ struct FakeHost {
     spawn_positions: Vec<Option<BlockPos>>,
     spawned: Vec<SpawnedGroup>,
     spawn_groups: Vec<(i32, i32, BlockPos, bool)>,
-    sounds: Vec<(i32, BlockPos)>,
+    sounds: Vec<(i32, BlockPos, i64)>,
     losses: Vec<RaiderLoss>,
     health: f32,
     joins: Vec<(i32, i32)>,
@@ -373,8 +373,8 @@ impl RaidHost for FakeHost {
         }
     }
 
-    fn play_sound(&mut self, raid: i32, pos: BlockPos) {
-        self.sounds.push((raid, pos));
+    fn play_sound(&mut self, raid: i32, pos: BlockPos, random: &mut dyn RandomSource) {
+        self.sounds.push((raid, pos, random.next_long()));
     }
 
     fn update_raiders(&mut self, _raid: i32, _membership: &RaidMembership) -> Vec<RaiderLoss> {
@@ -948,7 +948,11 @@ fn m11e_rs_tick_spawns_a_group_plays_the_horn_and_joins_by_uuid() {
     assert!(runtime.membership().contains(50));
     assert_eq!(runtime.membership().leader(), Some(50));
     assert_eq!(harness.host.joins, [(1, 60)]);
-    assert_eq!(harness.host.sounds, [(1, pos)]);
+    assert_eq!(harness.host.sounds.len(), 1);
+    assert_eq!(
+        (harness.host.sounds[0].0, harness.host.sounds[0].1),
+        (1, pos)
+    );
     assert_eq!(harness.host.spawn_groups, [(1, 1, pos, false)]);
     assert!(harness.observed().contains(&Observed::RaidWaveSpawned {
         raid: 1,
