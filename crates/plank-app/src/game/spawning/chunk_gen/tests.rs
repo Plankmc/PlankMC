@@ -218,13 +218,13 @@ fn m11b_chunk_gen_decoration_seed() {
 
 /// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so it keeps the pre-seam
 /// generic path: no type-rule call, the yaw draw and a static `GeneratedSpawn`. HA's horse,
-/// HC's four horse-family kinds and LL's llamas have landed since, so the still-opaque parrot
-/// covers the fallback.
+/// HC's four horse-family kinds, LL's llamas and PR's parrot have landed since, so the
+/// still-opaque polar bear covers the fallback.
 #[test]
 fn m11d_chunk_gen_pre_codec_d1_keeps_the_generic_fallback() {
-    let parrot = plank_game::entity::types::type_id("minecraft:parrot").unwrap();
+    let polar_bear = plank_game::entity::types::type_id("minecraft:polar_bear").unwrap();
     let entry = SpawnEntry {
-        type_id: parrot,
+        type_id: polar_bear,
         weight: 1,
         min_count: 1,
         max_count: 1,
@@ -246,7 +246,7 @@ fn m11d_chunk_gen_pre_codec_d1_keeps_the_generic_fallback() {
     let Attempt::Placed(spawned) = attempt else {
         panic!("a pre-codec D1 kind keeps the static spawn fallback");
     };
-    assert_eq!(spawned.type_id, parrot);
+    assert_eq!(spawned.type_id, polar_bear);
     assert!(!spawned.added);
     let yaw = expected.next_float() * 360.0;
     assert_eq!(spawned.yaw.to_bits(), yaw.to_bits());

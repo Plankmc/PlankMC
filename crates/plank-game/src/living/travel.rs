@@ -174,6 +174,9 @@ pub struct TravelInput {
     pub guardian_swim: Option<bool>,
     /// A turtle's `Turtle.travelInWater` (M11d TT): `Some(whether it sinks)`.
     pub turtle_swim: Option<bool>,
+    /// `omnidirectionalAirMover` (M11d PR: the parrot uses the horizontal air drag
+    /// vertically too).
+    pub omnidirectional_air_mover: bool,
     /// A frog's own `Frog.travelInWater` (M11d PX): the input at its speed, the move, ×0.9
     /// (no water gravity, no sink and no climb out).
     pub frog_swim: bool,
@@ -208,6 +211,7 @@ impl TravelInput {
             return input;
         };
         input.climbable = crate::entity::mob::kinds::spider::climbable_override(mob);
+        input.omnidirectional_air_mover = mob.species.is_omnidirectional_air_mover();
         let attributes = &mob.living.attributes;
         let effects = &mob.living.effects;
         let effect = |name: &str| {
@@ -420,7 +424,11 @@ fn travel_in_air(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Tra
     }
     let air_drag = modified_friction(0.91, input.air_drag_modifier);
     let friction = f64::from(block_friction * air_drag);
-    let vertical = f64::from(modified_friction(0.98, input.air_drag_modifier));
+    let vertical = if input.omnidirectional_air_mover {
+        f64::from(air_drag)
+    } else {
+        f64::from(modified_friction(0.98, input.air_drag_modifier))
+    };
     state.motion = Vec3::new(movement.x * friction, y * vertical, movement.z * friction);
 }
 

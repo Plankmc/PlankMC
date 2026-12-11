@@ -231,6 +231,52 @@ impl PlayerPort for GamePlayers<'_> {
             .and_then(Player::sleeping)
     }
 
+    fn shoulders(
+        &self,
+        player: i32,
+    ) -> plank_game::entity::mob::shoulder::ShoulderData {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(
+                plank_game::entity::mob::shoulder::ShoulderData::default,
+                |p| p.shoulders().clone(),
+            )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        let Some((&connection, p)) = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        p.set_shoulders(shoulders.clone());
+        self.tracking.sync_shoulder_parrots(connection, &shoulders);
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, Player::shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_shoulder_time(time);
+        }
+    }
+
     fn take_wake_up(&mut self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
         self.players
             .values_mut()
@@ -411,9 +457,22 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        self.run_living(world, connection, knockback, |state, ctx| {
+        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })
+        })?;
+        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
+        // `hurtServer`); the level tick respawns them.
+        if outcome.hurt
+            && let Some(shoulders) =
+                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
+                    self, world, target,
+                )
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.push_pending_shoulder(shoulders.left);
+            player.push_pending_shoulder(shoulders.right);
+        }
+        Some(outcome)
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance

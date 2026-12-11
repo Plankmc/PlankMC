@@ -1014,6 +1014,20 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     }
 }
 
+/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing (the
+/// parrot).
+pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
+    let species = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => Some(&mob.species),
+            _ => None,
+        });
+    matches!(species, Some(Species::Parrot(_)))
+}
+
 /// The constructor's species draws from `E` after the goals (a schooling fish's flock follow
 /// delay).
 pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) {

@@ -10,6 +10,7 @@ pub mod crossbow;
 pub mod door;
 pub mod eat_block;
 pub mod feline;
+pub mod flying;
 pub mod look;
 pub mod movement;
 pub mod patrol;
@@ -128,6 +129,9 @@ pub enum GoalKind {
     CrossbowAttack(crossbow::CrossbowAttackGoal),
     /// M11d CT: the cat's and ocelot's own goals.
     Feline(feline::FelineGoal),
+    /// M11d PR: the flying goals (`ParrotWanderGoal`, `LandOnOwnersShoulderGoal`,
+    /// `FollowMobGoal`, the tamable panic).
+    Flying(flying::FlyingGoal),
     /// M11d HA: the horse's own goals (`RunAroundLikeCrazy`, `RandomStand`, `MountPanic`).
     Horse(crate::entity::mob::kinds::horse::goals::HorseGoal),
     /// M11d LL: the llama's own goals (`LlamaFollowCaravan`).
@@ -211,6 +215,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.flags(),
             Self::Fox(goal) => goal.flags(),
             Self::Feline(goal) => goal.flags(),
+            Self::Flying(goal) => goal.flags(),
             Self::Horse(goal) => goal.flags(),
             Self::Llama(goal) => goal.flags(),
             Self::Golem(goal) => goal.flags(),
@@ -278,6 +283,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.java_name(),
             Self::Fox(goal) => goal.java_name(),
             Self::Feline(goal) => goal.java_name(),
+            Self::Flying(goal) => goal.java_name(),
             Self::Horse(goal) => goal.java_name(),
             Self::Llama(goal) => goal.java_name(),
             Self::Golem(goal) => goal.java_name(),
@@ -345,6 +351,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.can_use(cx),
             Self::Fox(goal) => goal.can_use(cx),
             Self::Feline(goal) => goal.can_use(cx),
+            Self::Flying(goal) => goal.can_use(cx),
             Self::Horse(goal) => goal.can_use(cx),
             Self::Llama(goal) => goal.can_use(cx),
             Self::Golem(goal) => goal.can_use(cx),
@@ -412,6 +419,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
             Self::Fox(goal) => goal.can_continue(cx),
             Self::Feline(goal) => goal.can_continue(cx),
+            Self::Flying(goal) => goal.can_continue(cx),
             Self::Horse(goal) => goal.can_continue(cx),
             Self::Llama(goal) => goal.can_continue(cx),
             Self::Golem(goal) => goal.can_continue(cx),
@@ -479,6 +487,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
             Self::Fox(goal) => goal.is_interruptable(),
             Self::Feline(goal) => goal.is_interruptable(),
+            Self::Flying(goal) => goal.is_interruptable(),
             Self::Horse(goal) => goal.is_interruptable(),
             Self::Llama(goal) => goal.is_interruptable(),
             Self::Golem(goal) => goal.is_interruptable(),
@@ -546,6 +555,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.start(cx),
             Self::Fox(goal) => goal.start(cx),
             Self::Feline(goal) => goal.start(cx),
+            Self::Flying(goal) => goal.start(cx),
             Self::Horse(goal) => goal.start(cx),
             Self::Llama(goal) => goal.start(cx),
             Self::Golem(goal) => goal.start(cx),
@@ -613,6 +623,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.stop(cx),
             Self::Fox(goal) => goal.stop(cx),
             Self::Feline(goal) => goal.stop(cx),
+            Self::Flying(goal) => goal.stop(cx),
             Self::Horse(goal) => goal.stop(cx),
             Self::Llama(goal) => goal.stop(cx),
             Self::Golem(goal) => goal.stop(cx),
@@ -680,6 +691,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.tick(cx),
             Self::Fox(goal) => goal.tick(cx),
             Self::Feline(goal) => goal.tick(cx),
+            Self::Flying(goal) => goal.tick(cx),
             Self::Horse(goal) => goal.tick(cx),
             Self::Llama(goal) => goal.tick(cx),
             Self::Golem(goal) => goal.tick(cx),
@@ -747,6 +759,7 @@ impl GoalKind {
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
             Self::Fox(goal) => goal.requires_update_every_tick(),
             Self::Feline(goal) => goal.requires_update_every_tick(),
+            Self::Flying(goal) => goal.requires_update_every_tick(),
             Self::Horse(goal) => goal.requires_update_every_tick(),
             Self::Llama(goal) => goal.requires_update_every_tick(),
             Self::Golem(goal) => goal.requires_update_every_tick(),

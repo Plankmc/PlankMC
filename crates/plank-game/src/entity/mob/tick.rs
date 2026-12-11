@@ -1029,7 +1029,11 @@ fn travel_mob(
         outcome.landing
     };
     // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
-    let landing = landing.filter(|_| !super::kinds::strider::voids_landing(world, id));
+    // M11d PR: the parrot's `checkFallDamage` is a no-op.
+    let landing = landing.filter(|_| {
+        !super::kinds::strider::voids_landing(world, id)
+            && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
+    });
     if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
         super::kinds::on_fall(

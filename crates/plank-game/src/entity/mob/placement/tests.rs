@@ -309,7 +309,7 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
 /// refusal.
 #[test]
 fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
-    let opaque_d1 = ["parrot"];
+    let opaque_d1 = ["polar_bear"];
     let world = floor_world();
     for name in opaque_d1 {
         let mut e = JavaRandom::new(1000);

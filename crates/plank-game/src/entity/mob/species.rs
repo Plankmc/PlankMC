@@ -386,6 +386,8 @@ impl Species {
                 | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
+                // M11d PR.
+                | Self::Parrot(_)
                 // M11d HC: the chested and undead horses are `Animal`s.
                 | Self::Donkey(_)
                 | Self::Mule(_)
@@ -409,7 +411,7 @@ impl Species {
     pub const fn can_be_a_baby(&self) -> bool {
         !matches!(
             self,
-            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_)
+            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_) | Self::Parrot(_)
         )
     }
 
@@ -434,6 +436,12 @@ impl Species {
                 // M11d FR: the tadpole is a `WaterAnimal`.
                 | Self::Tadpole(_)
         )
+    }
+
+    /// Whether the species overrides `omnidirectionalAirMover` (the parrot flies: its
+    /// vertical air friction is the 0.91 horizontal one).
+    pub const fn is_omnidirectional_air_mover(&self) -> bool {
+        matches!(self, Self::Parrot(_))
     }
 
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
@@ -476,6 +484,8 @@ impl Species {
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
+                // M11d PR: the parrot is an `Animal` (never a baby).
+                | Self::Parrot(_)
                 // M11d AX: the axolotl is an `Animal`.
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
