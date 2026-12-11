@@ -22,6 +22,8 @@ pub fn tame_data(mob: &Mob) -> Option<&TameData> {
         Species::Wolf(wolf) => Some(&wolf.tame),
         // M11d CT: the cat embeds the shared tamable base.
         Species::Cat(cat) => Some(&cat.tame),
+        // M11d PR: the parrot embeds it too.
+        Species::Parrot(parrot) => Some(&parrot.tame),
         _ => None,
     }
 }
@@ -32,8 +34,15 @@ pub fn tame_data_mut(mob: &mut Mob) -> Option<&mut TameData> {
         Species::Wolf(wolf) => Some(&mut wolf.tame),
         // M11d CT.
         Species::Cat(cat) => Some(&mut cat.tame),
+        // M11d PR.
+        Species::Parrot(parrot) => Some(&mut parrot.tame),
         _ => None,
     }
+}
+
+/// `canFlyToOwner`: the parrot flies to its owner over leaves.
+pub fn can_fly_to_owner(species: &Species) -> bool {
+    matches!(species, Species::Parrot(_))
 }
 
 /// `TamableAnimal.getOwner()` as a goal sees it: the loaded owner entity.
@@ -152,8 +161,9 @@ impl FollowOwnerGoal {
         }
         self.time_to_recalc_path = adjusted_tick_delay(false, 10);
         if far {
+            let can_fly = can_fly_to_owner(&cx.mob.mob().species);
             if let Some(data) = tame_data(cx.mob.mob()).cloned() {
-                data.teleport_to_owner(cx.mob);
+                data.teleport_to_owner_with(cx.mob, can_fly);
             }
         } else if let Some(owner) = self.owner {
             cx.nav.move_to_entity(cx.mob, owner, self.speed);
@@ -239,15 +249,20 @@ impl SitWhenOrderedToGoal {
 /// Sets `setInSittingPose` on the mob's species data (the synched flag follows).
 fn set_sitting_pose(mob: &mut MobCtx<'_>, value: bool) {
     let type_id = mob.type_id();
-    let (wolf, cat) = match &mut mob.mob_mut().species {
+    let (wolf, cat, parrot) = match &mut mob.mob_mut().species {
         Species::Wolf(wolf) => {
             wolf.sitting_pose = value;
-            (Some(wolf.clone()), None)
+            (Some(wolf.clone()), None, None)
         }
         // M11d CT.
         Species::Cat(cat) => {
             cat.in_sitting_pose = value;
-            (None, Some(cat.clone()))
+            (None, Some(cat.clone()), None)
+        }
+        // M11d PR.
+        Species::Parrot(parrot) => {
+            parrot.sitting_pose = value;
+            (None, None, Some(parrot.clone()))
         }
         _ => return,
     };
@@ -255,6 +270,8 @@ fn set_sitting_pose(mob: &mut MobCtx<'_>, value: bool) {
         crate::entity::mob::kinds::wolf::sync_data(type_id, &wolf, &mut mob.base_mut().data);
     } else if let Some(cat) = cat {
         crate::entity::mob::kinds::cat::sync_data(type_id, &cat, &mut mob.base_mut().data);
+    } else if let Some(parrot) = parrot {
+        crate::entity::mob::kinds::parrot::sync_data(type_id, &parrot, &mut mob.base_mut().data);
     }
 }
 

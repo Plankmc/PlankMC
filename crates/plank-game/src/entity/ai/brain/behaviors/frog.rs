@@ -389,6 +389,8 @@ impl TryLaySpawnOnFluidNearLand {
 pub struct LongJumpMidJump {
     /// The cooldown bounds (`UniformInt`, inclusive).
     pub time_between_long_jumps: (i32, i32),
+    /// The landing sound event (M11d GT: the goat uses its own step).
+    pub step_sound: &'static str,
 }
 
 /// `LongJumpMidJump.TIME_OUT_DURATION`.
@@ -397,9 +399,18 @@ pub const MID_JUMP_TIMEOUT: i32 = 100;
 impl LongJumpMidJump {
     /// The node for the frog's 100..=140 cooldown.
     pub const fn node(time_between_long_jumps: (i32, i32)) -> BehaviorNode {
+        Self::node_with_sound(time_between_long_jumps, "minecraft:entity.frog.step")
+    }
+
+    /// The node of another mob's cooldown and landing sound (M11d GT: the goat).
+    pub const fn node_with_sound(
+        time_between_long_jumps: (i32, i32),
+        step_sound: &'static str,
+    ) -> BehaviorNode {
         BehaviorNode::leaf(
             BehaviorKind::LongJumpMidJump(Self {
                 time_between_long_jumps,
+                step_sound,
             }),
             MID_JUMP_TIMEOUT,
             MID_JUMP_TIMEOUT,
@@ -438,7 +449,7 @@ impl LongJumpMidJump {
         if cx.mob.base().on_ground {
             let motion = cx.mob.base().motion;
             cx.mob.base_mut().motion = Vec3::new(motion.x * 0.1, motion.y, motion.z * 0.1);
-            if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.step") {
+            if let Some(sound) = crate::blocks::sign::sound_id(self.step_sound) {
                 cx.mob.sound(sound, 2.0, 1.0);
             }
         }

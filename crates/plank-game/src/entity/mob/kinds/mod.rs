@@ -416,8 +416,8 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO: the wolf and the fox are Animals; M11d PN: the panda.
-                | Self::D1(D1::Wolf | D1::Fox | D1::Panda)
+                // M11d WF/FO/GT/PN: the wolf, fox, goat, polar bear and panda are Animals.
+                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda)
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -481,6 +481,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
         pig::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Strider(_)) {
         strider::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Goat(_)) {
+        // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
+        goat::play_eating_sound(cx);
     }
 }
 
@@ -678,6 +681,36 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Generic | Which::Bat => 0,
         Which::C1(kind) => c1!(kind, experience_reward(cx)),
         Which::D1(kind) => d1!(kind, experience_reward(cx)),
+    }
+}
+
+/// `LivingEntity.getWaterSlowDown`'s species part: the skeleton horse swims with 0.96, every
+/// other mob with vanilla's 0.8.
+pub fn water_slow_down(mob: &Mob) -> f32 {
+    if matches!(mob.species, Species::SkeletonHorse(_)) {
+        0.96
+    } else {
+        0.8
+    }
+}
+
+/// `AgeableMob.canAgeUp`'s species part: the skeleton horse and the zombie horse never age up.
+pub fn can_age_up(mob: &Mob) -> bool {
+    !matches!(
+        mob.species,
+        Species::SkeletonHorse(_) | Species::ZombieHorse(_)
+    )
+}
+
+/// `canMate`'s breed class: the exact same species by default; the horse family accepts a
+/// horse and a donkey pair (both ways), while a mule or an undead horse never mates.
+pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
+    match own {
+        Species::Horse(_) | Species::Donkey(_) => {
+            matches!(other, Species::Horse(_) | Species::Donkey(_))
+        }
+        Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
+        own => std::mem::discriminant(own) == std::mem::discriminant(other),
     }
 }
 
@@ -982,6 +1015,20 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     if stored_which(cx) == Some(Which::Creeper) {
         creeper::on_fall(cx, distance);
     }
+}
+
+/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing (the
+/// parrot).
+pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
+    let species = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => Some(&mob.species),
+            _ => None,
+        });
+    matches!(species, Some(Species::Parrot(_)))
 }
 
 /// The constructor's species draws from `E` after the goals (a schooling fish's flock follow

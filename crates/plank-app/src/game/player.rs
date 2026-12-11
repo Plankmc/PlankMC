@@ -102,6 +102,16 @@ pub(crate) struct Player {
     /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
     /// Taken by the join restore.
     root_vehicle: Option<Compound>,
+    /// The entities riding the shoulders (`ShoulderEntityLeft`/`ShoulderEntityRight`, M11d
+    /// PR), read from the stored data at join and written back at save. Each side is a saved
+    /// entity compound (empty: none).
+    shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    /// The game time the last shoulder entity landed (M11d PR). Not saved: the 20-tick
+    /// release grace restarts at every join.
+    shoulder_time: i64,
+    /// Entities dropped from the shoulders by damage, waiting for the level's tick to
+    /// respawn them (M11d PR). Not saved.
+    pending_shoulders: Vec<Compound>,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
     /// Not saved.
     jump_power: f32,
@@ -229,6 +239,9 @@ impl Player {
                 .as_deref()
                 .and_then(|raw| raw.compound("RootVehicle"))
                 .cloned(),
+            shoulders: shoulder_data(spawn.raw.as_deref()),
+            shoulder_time: 0,
+            pending_shoulders: Vec::new(),
             jump_power: 0.0,
             sleeping: None,
             woke_up: None,
@@ -331,6 +344,42 @@ impl Player {
     /// Stores the `RootVehicle` compound to write at the next save (M11d SK-R3).
     pub(crate) fn set_root_vehicle(&mut self, root_vehicle: Option<Compound>) {
         self.root_vehicle = root_vehicle;
+    }
+
+    /// The entities on the shoulders (M11d PR), left and right.
+    pub(crate) fn shoulders(&self) -> &plank_game::entity::mob::shoulder::ShoulderData {
+        &self.shoulders
+    }
+
+    /// Replaces the shoulder entities (M11d PR); the save writes them back.
+    pub(crate) fn set_shoulders(
+        &mut self,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        self.shoulders = shoulders;
+    }
+
+    /// The game time of the last shoulder landing (M11d PR).
+    pub(crate) fn shoulder_time(&self) -> i64 {
+        self.shoulder_time
+    }
+
+    /// Stamps the last shoulder landing (M11d PR).
+    pub(crate) fn set_shoulder_time(&mut self, time: i64) {
+        self.shoulder_time = time;
+    }
+
+    /// Queues an entity compound dropped from a shoulder, for the level tick to respawn
+    /// (M11d PR).
+    pub(crate) fn push_pending_shoulder(&mut self, tag: Compound) {
+        if !tag.is_empty() {
+            self.pending_shoulders.push(tag);
+        }
+    }
+
+    /// Takes the shoulder entities waiting to respawn (M11d PR).
+    pub(crate) fn take_pending_shoulders(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.pending_shoulders)
     }
 
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
@@ -497,6 +546,23 @@ impl Player {
                 }
                 None => {
                     doc.remove("RootVehicle");
+                }
+            }
+            // M11d PR: the shoulder entities, each key only when non-empty.
+            for (key, side) in [
+                (
+                    plank_game::entity::mob::shoulder::LEFT_KEY,
+                    &self.shoulders.left,
+                ),
+                (
+                    plank_game::entity::mob::shoulder::RIGHT_KEY,
+                    &self.shoulders.right,
+                ),
+            ] {
+                if side.is_empty() {
+                    doc.remove(key);
+                } else {
+                    doc.insert(key, side.clone());
                 }
             }
             Arc::new(doc)
@@ -1126,6 +1192,15 @@ fn chunk_of(pos: Vec3) -> ChunkPos {
 
 fn id(text: &str) -> Identifier {
     Identifier::parse(text).unwrap_or_else(|e| panic!("static identifier {text}: {e}"))
+}
+
+/// The shoulder entities of a stored player document (M11d PR).
+fn shoulder_data(raw: Option<&Compound>) -> plank_game::entity::mob::shoulder::ShoulderData {
+    let mut shoulders = plank_game::entity::mob::shoulder::ShoulderData::default();
+    if let Some(raw) = raw {
+        shoulders.load(raw);
+    }
+    shoulders
 }
 
 #[cfg(test)]

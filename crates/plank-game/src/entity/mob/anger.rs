@@ -114,8 +114,12 @@ pub fn anger(mob: &Mob) -> Option<&NeutralAnger> {
         Species::ZombifiedPiglin(data) => Some(&data.anger),
         // M11d WF: the wolf is a neutral mob too.
         Species::Wolf(data) => Some(&data.anger),
+        // M11d GT: the polar bear is a neutral mob.
+        Species::PolarBear(data) => Some(&data.anger),
         // M11d IG: the iron golem is a neutral mob.
         Species::IronGolem(data) => Some(&data.anger),
+        // M11d BE: the bee.
+        Species::Bee(data) => Some(&data.anger),
         _ => None,
     }
 }
@@ -126,7 +130,10 @@ pub fn anger_mut(mob: &mut Mob) -> Option<&mut NeutralAnger> {
         Species::Enderman(data) => Some(&mut data.anger),
         Species::ZombifiedPiglin(data) => Some(&mut data.anger),
         Species::Wolf(data) => Some(&mut data.anger),
+        // M11d GT: the polar bear is a neutral mob.
+        Species::PolarBear(data) => Some(&mut data.anger),
         Species::IronGolem(data) => Some(&mut data.anger),
+        Species::Bee(data) => Some(&mut data.anger),
         _ => None,
     }
 }

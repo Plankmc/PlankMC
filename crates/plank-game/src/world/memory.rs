@@ -504,6 +504,8 @@ pub struct MemoryPlayer {
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
     pub shoulders: crate::entity::mob::shoulder::ShoulderData,
+    /// The game time a shoulder entity last landed (M11d PR: the release cooldown).
+    pub shoulder_time: i64,
     /// The bed it sleeps in (M11d CT), `None` when awake.
     pub sleeping: Option<crate::entity::players::SleepInfo>,
     /// The sleep it woke from since the last read (M11d CT: the wake-up notification).
@@ -547,6 +549,7 @@ impl MemoryPlayers {
                 ride_input: crate::entity::riding::RideInput::default(),
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
+                shoulder_time: 0,
                 sleeping: None,
                 woke_up: None,
                 last_hurt_by: None,
@@ -818,6 +821,18 @@ impl PlayerPort for MemoryPlayers {
     ) {
         if let Some(target) = self.players.get_mut(&player) {
             target.shoulders = shoulders;
+        }
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulder_time = time;
         }
     }
 }

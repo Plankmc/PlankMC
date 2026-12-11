@@ -149,6 +149,12 @@ pub enum BehaviorKind {
     LongJumpToPreferredBlock(behaviors::frog::LongJumpToPreferredBlock),
     /// `ShootTongue` (M11d FR).
     ShootTongue(behaviors::frog::ShootTongue),
+    /// `PlayDead` (M11d AX).
+    AxolotlPlayDead(crate::entity::mob::kinds::axolotl::ai::PlayDead),
+    /// `PrepareRamNearestTarget` (M11d GT).
+    PrepareRamNearestTarget(behaviors::goat::PrepareRamNearestTarget),
+    /// `RamTarget` (M11d GT).
+    RamTarget(behaviors::goat::RamTarget),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -242,6 +248,10 @@ pub enum OneShotKind {
     TryFindLandNearLiquid(behaviors::frog::TryFindLandNearLiquid),
     /// `TryLaySpawnOnFluidNearLand` (M11d FR).
     TryLaySpawnOnFluidNearLand(behaviors::frog::TryLaySpawnOnFluidNearLand),
+    /// `ValidatePlayDead` (M11d AX).
+    AxolotlValidatePlayDead(crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead),
+    /// `TryFindWater` (M11d AX).
+    AxolotlTryFindWater(crate::entity::mob::kinds::axolotl::ai::TryFindWater),
 }
 
 impl BehaviorKind {
@@ -264,6 +274,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(_) => "LongJumpMidJump",
             Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
             Self::ShootTongue(_) => "ShootTongue",
+            Self::AxolotlPlayDead(_) => "PlayDead",
+            Self::PrepareRamNearestTarget(_) => "PrepareRamNearestTarget",
+            Self::RamTarget(_) => "RamTarget",
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -291,6 +304,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.entry_condition(),
             Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
             Self::ShootTongue(b) => b.entry_condition(),
+            Self::AxolotlPlayDead(b) => b.entry_condition(),
+            Self::PrepareRamNearestTarget(b) => b.entry_condition(),
+            Self::RamTarget(b) => b.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -322,6 +338,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.check_extra_start_conditions(cx, memories),
             Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
             Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
+            Self::AxolotlPlayDead(b) => b.check_extra_start_conditions(cx, memories),
+            Self::PrepareRamNearestTarget(b) => b.check_extra_start_conditions(cx, memories),
+            Self::RamTarget(b) => b.check_extra_start_conditions(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -349,6 +368,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.start(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
             Self::ShootTongue(b) => b.start(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.start(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.start(cx, memories, time),
+            Self::RamTarget(b) => b.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -381,6 +403,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.can_still_use(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
             Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.can_still_use(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.can_still_use(cx, memories, time),
+            Self::RamTarget(b) => b.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -408,6 +433,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.tick(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
             Self::ShootTongue(b) => b.tick(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.tick(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.tick(cx, memories, time),
+            Self::RamTarget(b) => b.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -435,6 +463,9 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.stop(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
             Self::ShootTongue(b) => b.stop(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.stop(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.stop(cx, memories, time),
+            Self::RamTarget(b) => b.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),
@@ -490,6 +521,8 @@ impl OneShotKind {
             Self::TryFindLand(_) => "TryFindLand",
             Self::TryFindLandNearLiquid(_) => "TryFindLandNearLiquid",
             Self::TryLaySpawnOnFluidNearLand(_) => "TryLaySpawnOnFluidNearLand",
+            Self::AxolotlValidatePlayDead(_) => "ValidatePlayDead",
+            Self::AxolotlTryFindWater(_) => "TryFindWater",
         }
     }
 
@@ -546,6 +579,8 @@ impl OneShotKind {
             Self::TryFindLand(b) => b.trigger(cx, memories, time),
             Self::TryFindLandNearLiquid(b) => b.trigger(cx, memories, time),
             Self::TryLaySpawnOnFluidNearLand(b) => b.trigger(cx, memories, time),
+            Self::AxolotlValidatePlayDead(b) => b.trigger(cx, memories, time),
+            Self::AxolotlTryFindWater(b) => b.trigger(cx, memories, time),
         }
     }
 }
@@ -636,6 +671,8 @@ impl OneShotKind {
             Self::TryFindLand(_) => behaviors::frog::TryFindLand::REQUIRED,
             Self::TryFindLandNearLiquid(_) => behaviors::frog::TryFindLandNearLiquid::REQUIRED,
             Self::TryLaySpawnOnFluidNearLand(_) => behaviors::frog::TryLaySpawnOnFluidNearLand::REQUIRED,
+            Self::AxolotlValidatePlayDead(_) => crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead::REQUIRED,
+            Self::AxolotlTryFindWater(_) => crate::entity::mob::kinds::axolotl::ai::TryFindWater::REQUIRED,
         }
     }
 }

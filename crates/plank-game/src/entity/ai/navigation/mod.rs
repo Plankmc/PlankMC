@@ -1235,6 +1235,10 @@ impl Navigator for PathNavigation {
         match self.kind {
             NavKind::Ground { .. } | NavKind::WallClimber { .. } => solid_render_at(world, below),
             NavKind::Water => !solid_render_at(world, pos),
+            // M11d BE: `Bee`'s flying navigation only needs a non-air block below.
+            NavKind::Fly if crate::entity::mob::kinds::bee::is_bee(&mob.mob().species) => {
+                !plank_data::blocks::is_air(world.state(below))
+            }
             NavKind::Fly => crate::blocks::support::is_face_sturdy(
                 world.state(pos),
                 plank_data::shapes::Face::Up,
@@ -1263,6 +1267,10 @@ impl Navigator for PathNavigation {
 
     fn malus(&self, path_type: PathType) -> f32 {
         self.malus.get(path_type)
+    }
+
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        self.malus.set(path_type, malus);
     }
 }
 

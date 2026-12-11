@@ -150,6 +150,11 @@ pub fn strike(
     player: Option<i32>,
     cause: LightningCause,
 ) -> Option<i32> {
+    // The weather's trap roll already made its bolt visual only: the skeleton horse trap
+    // spawns its horse before the bolt (decision L7, `ServerLevel.tickThunder`).
+    if visual_only && cause == LightningCause::Weather {
+        crate::entity::mob::kinds::skeleton_horse::trap::spawn_trap_horse(world, pos);
+    }
     let mut entity = create(world, pos);
     if let EntityKind::Lightning(bolt) = &mut entity.kind {
         bolt.visual_only = visual_only;

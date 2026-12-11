@@ -274,19 +274,15 @@ pub const fn variant_markings(packed: i32) -> i32 {
     (packed & 0xff00) >> 8
 }
 
-/// The horse fields of `mob`.
+/// The horse base fields of `mob`: every horse-family kind (the horse, the chested horses,
+/// the undead horses and the llamas), so one implementation of the abstract horse behaviour
+/// serves them all.
 fn horse_of(mob: &Mob) -> Option<&HorseData> {
-    match &mob.species {
-        Species::Horse(data) => Some(data),
-        _ => None,
-    }
+    abstract_horse::with_horse(mob, |horse| horse)
 }
 
 fn horse_of_mut(mob: &mut Mob) -> Option<&mut HorseData> {
-    match &mut mob.species {
-        Species::Horse(data) => Some(data),
-        _ => None,
-    }
+    abstract_horse::with_horse_mut(mob, |horse| horse)
 }
 
 /// The flags byte of `DATA_ID_FLAGS`.
@@ -902,10 +898,10 @@ pub fn get_breed_offspring(
 }
 
 /// The three mixed attributes, in `setOffspringAttributes`'s order (health, jump, speed).
-type OffspringAttributes = [(&'static str, f64); 3];
+pub(crate) type OffspringAttributes = [(&'static str, f64); 3];
 
 /// `setOffspringAttributes`: the three attributes mixed from both parents' base values.
-fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
+pub(crate) fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
     let own = cx.mob().living.attributes.clone();
     let theirs = match cx
         .world
@@ -946,7 +942,10 @@ fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttribute
 }
 
 /// Writes the mixed attributes onto the child.
-fn apply_offspring_attributes(child: &mut crate::entity::Entity, attributes: &OffspringAttributes) {
+pub(crate) fn apply_offspring_attributes(
+    child: &mut crate::entity::Entity,
+    attributes: &OffspringAttributes,
+) {
     let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
         return;
     };
@@ -1008,12 +1007,15 @@ pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> cra
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    Some(mount_menu(cx.mob(), container_id, 0))
+    Some(mount_menu(cx.mob(), container_id, mount_columns(cx.mob())))
 }
 
-/// The mount screen's chest columns (`getInventoryColumns`): a llama's strength when it wears
-/// a chest, none otherwise (the chested horse family's five comes with HC's chest data).
+/// The mount screen's chest columns (`getInventoryColumns`): a chested donkey's or mule's
+/// five, a llama's strength when it wears a chest, none otherwise.
 pub fn mount_columns(mob: &Mob) -> usize {
+    if let Some(chest) = super::abstract_chested_horse::chest_of(mob) {
+        return chest.columns();
+    }
     let data = match &mob.species {
         Species::Llama(data) => Some(data),
         Species::TraderLlama(data) => Some(&data.llama),

@@ -202,6 +202,9 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Rabbit(_) => (0.24, 0.4, 0.39),
         // M11d PN: `Panda.BABY_DIMENSIONS` (the type's box scaled 0.5, eye 0.28125).
         Species::Panda(_) => (width * 0.5, height * 0.5, 0.281_25),
+        // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
+        Species::Goat(_) => (0.45, 0.65, 0.593_75),
+        Species::PolarBear(_) => (0.7, 0.7, 0.343_75),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

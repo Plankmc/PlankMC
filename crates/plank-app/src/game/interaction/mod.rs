@@ -296,6 +296,9 @@ impl ServerState {
             || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")
         {
             caught
+        } else if type_name == "minecraft:axolotl" && name == "minecraft:tropical_fish_bucket" {
+            // AX: `Axolotl.usePlayerItem` gives a water bucket for the tropical fish bucket.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
         } else {
             None
         };

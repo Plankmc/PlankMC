@@ -739,6 +739,16 @@ pub trait BlockWorld {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
     }
 
+    /// The beehives and bee nests (the `beehive` and `bee_nest` points of interest) whose X
+    /// and Z lie within `radius` of `center`'s, in the sections from `(center.y - radius) >>
+    /// 4` to `(center.y + radius) >> 4` (M11d BE: the bee's hive locator, Paper's
+    /// point-of-interest walk). The default knows none; the server's level answers from its
+    /// point-of-interest index.
+    fn bee_hives_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let _ = (center, radius);
+        Vec::new()
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

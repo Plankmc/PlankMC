@@ -259,6 +259,16 @@ pub trait PlayerPort {
     fn set_shoulders(&mut self, player: i32, shoulders: super::mob::shoulder::ShoulderData) {
         let _ = (player, shoulders);
     }
+    /// The game time the last shoulder entity sat on `player` (M11d PR: the 20-tick
+    /// release cooldown). 0 by default.
+    fn shoulder_time(&self, player: i32) -> i64 {
+        let _ = player;
+        0
+    }
+    /// Stores the game time of the last shoulder landing. Does nothing by default.
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        let _ = (player, time);
+    }
     /// The bed `player` sleeps in, `None` when awake (M11d CT: the cat's relax-on-owner
     /// goal). `None` by default: a port without sleeping.
     fn sleeping(&self, player: i32) -> Option<SleepInfo> {

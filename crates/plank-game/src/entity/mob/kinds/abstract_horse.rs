@@ -353,7 +353,7 @@ impl HorseBase for HorseData {
 }
 
 /// `mob`'s horse base, for every horse-family species.
-pub fn with_horse<R>(mob: &Mob, f: impl FnOnce(&HorseData) -> R) -> Option<R> {
+pub fn with_horse<'a, R>(mob: &'a Mob, f: impl FnOnce(&'a HorseData) -> R) -> Option<R> {
     let data = match &mob.species {
         Species::Horse(data) => data,
         Species::Donkey(data) => &data.horse,
@@ -368,7 +368,10 @@ pub fn with_horse<R>(mob: &Mob, f: impl FnOnce(&HorseData) -> R) -> Option<R> {
 }
 
 /// [`with_horse`] with a mutable base.
-pub fn with_horse_mut<R>(mob: &mut Mob, f: impl FnOnce(&mut HorseData) -> R) -> Option<R> {
+pub fn with_horse_mut<'a, R>(
+    mob: &'a mut Mob,
+    f: impl FnOnce(&'a mut HorseData) -> R,
+) -> Option<R> {
     let data = match &mut mob.species {
         Species::Horse(data) => data,
         Species::Donkey(data) => &mut data.horse,
