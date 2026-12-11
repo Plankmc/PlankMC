@@ -644,6 +644,12 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
         .map(|j| i + j + 2)
         .or_else(|| rest.find(']').map(|j| i + j));
     match end {
+        // The last entry: the separator before it goes too, so both servers print the list
+        // alike whichever of them sent the removed entry.
+        Some(end) if l[end..].starts_with(']') => {
+            let head = &l[..i];
+            format!("{}{}", head.strip_suffix(", ").unwrap_or(head), &l[end..])
+        }
         Some(end) => format!("{}{}", &l[..i], &l[end..]),
         None => l.to_owned(),
     }
