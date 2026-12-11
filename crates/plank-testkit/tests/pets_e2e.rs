@@ -69,7 +69,42 @@ where
     )
         -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'b>>,
 {
-    let server = TickServer::start(Kind::Plank, &setup()).unwrap();
+    run_on(None, body);
+}
+
+/// [`run`] on a world whose statistics file gives Alpha 80 000 ticks since rest: Paper's
+/// phantoms only attack such insomniacs.
+fn run_insomniac<F>(body: F)
+where
+    F: for<'a, 'b> FnOnce(
+        &'b mut TickScript<'a>,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'b>>,
+{
+    let first = TickServer::start(Kind::Plank, &setup()).unwrap();
+    let world = first.stop().unwrap();
+    let stats = world.path().join("players").join("stats");
+    std::fs::create_dir_all(&stats).unwrap();
+    std::fs::write(
+        stats.join(format!("{}.json", offline_uuid(ALPHA))),
+        r#"{"stats":{"minecraft:custom":{"minecraft:time_since_rest":80000}},"DataVersion":4440}"#,
+    )
+    .unwrap();
+    run_on(Some(world), body);
+}
+
+fn run_on<F>(world: Option<plank_testkit::harness::TempWorld>, body: F)
+where
+    F: for<'a, 'b> FnOnce(
+        &'b mut TickScript<'a>,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'b>>,
+{
+    let setup = match &world {
+        Some(world) => setup().with_world(world.path()),
+        None => setup(),
+    };
+    let server = TickServer::start(Kind::Plank, &setup).unwrap();
     let result = runtime().block_on(async {
         let mut script = TickScript::start(&server, &[ALPHA])
             .await?
@@ -79,6 +114,7 @@ where
         result
     });
     drop(server.stop().unwrap());
+    drop(world);
     result.unwrap();
 }
 
@@ -232,7 +268,7 @@ fn pet_teleports_to_its_owner() {
 
 #[test]
 fn cat_scares_a_phantom() {
-    run(|script| {
+    run_insomniac(|script| {
         Box::pin(async move {
             night(script).await?;
             script
