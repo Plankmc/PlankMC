@@ -115,8 +115,29 @@ struct RaidsDocument {
 impl RaidsDocument {
     /// Reads `level`'s `raids` and the `data` compound it holds (`None` when the file does not
     /// exist or cannot be used).
+    ///
+    /// Paper keeps a level's raids in its dimension's `data` folder. Vanilla (and a world
+    /// saved by it) puts the overworld's at the world root `data/raids.dat`: that file is
+    /// accepted when the dimension's does not exist, and the save goes back to the file the
+    /// world already had.
     fn read(paths: &WorldPaths, level: LevelId) -> Result<(Self, Option<Compound>), OpenError> {
-        let path = saved_data::data_file(paths, DataScope::Dimension(level), RAIDS)?;
+        let dimension = saved_data::data_file(paths, DataScope::Dimension(level), RAIDS)?;
+        let path = if dimension.exists() || level != LevelId::OVERWORLD {
+            dimension
+        } else {
+            // Vanilla saved the overworld's raids at the world root as `data/raids.dat`;
+            // a namespaced root file is accepted too. The save goes back to the file the
+            // world had (or the dimension's when neither exists).
+            let plain = paths.root().join("data").join("raids.dat");
+            let namespaced = saved_data::data_file(paths, DataScope::Root, RAIDS)?;
+            if plain.exists() {
+                plain
+            } else if namespaced.exists() {
+                namespaced
+            } else {
+                dimension
+            }
+        };
         let found = SavedDoc::read(&path, RAIDS);
         found.warn_if_ignored(&path);
         let stored = found.data().cloned();

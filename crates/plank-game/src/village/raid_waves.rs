@@ -312,20 +312,20 @@ pub struct CreatedRaider {
 }
 
 /// What wave spawning asks of the entity layer (M11e RA): create a raider of a kind at a
-/// position, make a rider ride, and give the wave leader its ominous banner.
+/// position and make a rider ride.
 ///
 /// The application implements it over the entity store; tests use a fake. The factory owns
-/// `finalizeSpawn`, `applyRaidBuffs` (the omen level's enchantment odds among them) and the
-/// spawn reason (`EVENT`, Paper's `RAID`).
+/// the constructor, `setPatrolLeader`/`setLeader` for a wave leader (before `finalizeSpawn`,
+/// as the source does), `finalizeSpawn`, `applyRaidBuffs` (the omen level's enchantment odds
+/// and the provider's enchantments) and the spawn reason (`EVENT`, Paper's `RAID`).
 pub trait RaiderFactory {
-    /// Creates `kind` at `pos`, `None` when the entity cannot be created (the source's null).
-    fn create(&mut self, kind: RaiderKind, pos: BlockPos) -> Option<CreatedRaider>;
+    /// Creates `kind` at `pos` as its wave's leader when `leader` (`Raid.setLeader`: the
+    /// patrol-leader flag, the ominous banner on the head and its drop chance, all before
+    /// `finalizeSpawn`), `None` when the entity cannot be created (the source's null).
+    fn create(&mut self, kind: RaiderKind, pos: BlockPos, leader: bool) -> Option<CreatedRaider>;
 
     /// `rider.startRiding(mount, false, false)`.
     fn start_riding(&mut self, rider: i32, mount: i32);
-
-    /// `Raid.setLeader`: the ominous banner on the raider's head and its drop chance.
-    fn give_leader_banner(&mut self, raider: i32);
 }
 
 /// The horn a wave spawn plays (`Raid.playSound`): its origin and its sound seed, drawn once
@@ -377,8 +377,9 @@ impl<'a, F: RaiderFactory> RaidWaveHost<'a, F> {
     }
 
     /// Spawns every raider of `wave` and returns the group. The bonus draws happen in
-    /// [`RaiderKind::ALL`] order; the first raider of a kind able to lead gets the banner; a
-    /// ravager gets its rider.
+    /// [`RaiderKind::ALL`] order; the first raider of a kind able to lead becomes the wave's
+    /// leader (its patrol-leader flag and banner are set before it finalizes); a ravager gets
+    /// its rider.
     fn build_group(
         &mut self,
         difficulty: i32,
@@ -395,15 +396,10 @@ impl<'a, F: RaiderFactory> RaidWaveHost<'a, F> {
                 + potential_bonus_spawns(kind, &mut *random, wave, difficulty, bonus);
             let mut ravagers_spawned = 0;
             for _ in 0..count {
-                let Some(created) = self.factory.create(kind, pos) else {
+                let leader = !leader_set && kind.can_be_leader();
+                leader_set |= leader;
+                let Some(created) = self.factory.create(kind, pos, leader) else {
                     break;
-                };
-                let leader = if !leader_set && created.can_be_leader {
-                    self.factory.give_leader_banner(created.entity);
-                    leader_set = true;
-                    true
-                } else {
-                    false
                 };
                 group.raiders.push(SpawnedRaider {
                     uuid: created.uuid,
@@ -413,7 +409,7 @@ impl<'a, F: RaiderFactory> RaidWaveHost<'a, F> {
                 });
                 if kind == RaiderKind::Ravager {
                     if let Some(rider_kind) = ravager_rider(wave, ravagers_spawned)
-                        && let Some(rider) = self.factory.create(rider_kind, pos)
+                        && let Some(rider) = self.factory.create(rider_kind, pos, false)
                     {
                         self.factory.start_riding(rider.entity, created.entity);
                         group.raiders.push(SpawnedRaider {

@@ -23,15 +23,14 @@ use crate::game::ServerState;
 
 /// The raids of one level and whether they changed since they were last saved.
 ///
-/// The store is always there for a level that loads (absent saved data is an empty store), but
-/// the saved data is written only when the level has raids or had the file already: a level
-/// that never had a raid keeps no `raids.dat`.
+/// The store is always there for a level that loads (absent saved data is an empty store), and
+/// a changed store is written even when it holds no raids: Paper's `Raids.tick` marks its
+/// saved data dirty every 200 ticks, so a level without raids still gets an empty
+/// `raids.dat`.
 #[derive(Debug, Default)]
 pub(crate) struct RaidsLevel {
     store: Option<RaidsStore>,
     dirty: AtomicBool,
-    /// Whether the saved data exists on disk (loaded, or written once).
-    persisted: AtomicBool,
 }
 
 impl RaidsLevel {
@@ -40,7 +39,6 @@ impl RaidsLevel {
         Self {
             store: Some(saved.map_or_else(RaidsStore::new, RaidsStore::from_nbt)),
             dirty: AtomicBool::new(false),
-            persisted: AtomicBool::new(saved.is_some()),
         }
     }
 
@@ -55,17 +53,13 @@ impl RaidsLevel {
         self.store = Some(store);
     }
 
-    /// The saved data when it changed since the last call (`SavedData.isDirty`), and when the
-    /// level has raids or already had the file.
+    /// The saved data when it changed since the last call (`SavedData.isDirty`): the store's
+    /// document, empty raids included (Paper writes it every 200 ticks).
     pub(crate) fn take_changes(&self) -> Option<Compound> {
         if !self.dirty.swap(false, Ordering::Relaxed) {
             return None;
         }
         let store = self.store.as_ref()?;
-        if !self.persisted.load(Ordering::Relaxed) && store.raids().is_empty() {
-            return None;
-        }
-        self.persisted.store(true, Ordering::Relaxed);
         Some(store.to_nbt())
     }
 }
@@ -215,11 +209,12 @@ mod tests {
     }
 
     #[test]
-    fn a_level_without_saved_raids_writes_nothing_while_it_has_none() {
+    fn a_level_without_saved_raids_writes_an_empty_document_once_dirty() {
         let mut level = RaidsLevel::from_saved(None);
         assert!(level.store().is_some_and(|store| store.raids().is_empty()));
         level.mark_raids_dirty();
-        assert!(level.take_changes().is_none());
+        let saved = level.take_changes().expect("the empty store is saved");
+        assert!(RaidsStore::from_nbt(&saved).raids().is_empty());
     }
 
     #[test]

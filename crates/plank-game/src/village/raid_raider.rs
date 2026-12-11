@@ -308,6 +308,36 @@ pub fn apply_raid_buffs(
     }
 }
 
+/// Applies a raider's [`RaidBuff`] to its equipment (`Pillager`/`Vindicator.applyRaidBuffs`):
+/// a vindicator always wields a fresh iron axe, and a pillager whose roll passed with a
+/// provider gets a new crossbow.
+///
+/// The provider's own enchantments are not applied yet: `minecraft:enchantment_provider` is
+/// a registry whose definitions are not part of Plank's extracted data (only the registry
+/// type and the entry names are), so the provider cannot be resolved to enchantments.
+pub fn apply_raid_buff_to_mob(mob: &mut crate::entity::mob::Mob, kind: RaiderKind, buff: RaidBuff) {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    fn weapon(name: &str) -> plank_items::ItemStack {
+        plank_items::ItemId::from_name(name).map_or_else(plank_items::ItemStack::default, |id| {
+            plank_items::ItemStack::of(id, 1)
+        })
+    }
+    match kind {
+        RaiderKind::Vindicator => {
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Mainhand, weapon("minecraft:iron_axe"));
+        }
+        RaiderKind::Pillager if buff.enchant && buff.provider.is_some() => {
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Mainhand, weapon("minecraft:crossbow"));
+        }
+        _ => {}
+    }
+}
+
 /// `Raider.getCelebrateSound` of a raider kind.
 pub const fn celebrate_sound(kind: RaiderKind) -> &'static str {
     match kind {
