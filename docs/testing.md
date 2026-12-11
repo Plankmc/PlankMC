@@ -784,6 +784,20 @@ cargo nextest run -p plank-testkit --test inprocess -E 'test(/^bosses_e2e::/)'
 cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(bosses|sculk)::/)'
 ```
 
+## Passive mobs, pets, mounts and vehicles (M11d)
+
+[ADR 0027](adr/0027-passive-mobs-pets-mounts-and-vehicles.md) describes the random and
+persistence rules behind these checks.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle fixtures | `crates/plank-game/src/entity/ai/testdata/{mobdata_d,spawn_d,trace_d,breed}.digest` | Species data, spawning, individual traces and breeding. Breeding comparisons exclude the parent-random `R` line when the oracle's separate streams differ from the shared entity random. |
+| System fixtures | `crates/plank-game/src/entity/ai/testdata/{boat,minecart,ride,leash,hive,rootvehicle}.digest` | Vehicle movement, ridden input, leash forces, hive occupants and vehicle-stack persistence. The vehicle captures do not alone establish connected-client parity. |
+| Differential | `differential_save::plank_pregenerated_creatures_open_in_paper` | Generated creature identities and interoperability on opening a pregenerated world. |
+
+**TODO (milestone lead):** Add the landing SD differential suites and world-lab farm, pets
+and rails scenarios here, with their actual names and results once integrated.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
