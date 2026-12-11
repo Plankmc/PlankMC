@@ -235,6 +235,9 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     containers::sync_mount_equipment(state, connection);
     deliver_now(state, connection, out);
     state.detect_equipment_updates(connection);
+    // M11e ME: a take from a merchant's result slot waits for the trade event and the
+    // merchant's own bookkeeping.
+    crate::game::village::merchant::process_pending_trade(state, connection);
 }
 
 /// `handleContainerClose`: vanilla ignores the window id and closes the container menu

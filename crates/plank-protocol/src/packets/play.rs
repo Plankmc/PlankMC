@@ -69,9 +69,9 @@ pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
-    ContainerSlotStateChanged, MountScreenOpen, OpenScreen, PickItemFromBlock, PickItemFromEntity,
-    ServerboundContainerClose, SetCarriedItem, SetCreativeModeSlot, SetCursorItem,
-    SetPlayerInventory,
+    ContainerSlotStateChanged, MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen,
+    PickItemFromBlock, PickItemFromEntity, SelectTrade, ServerboundContainerClose, SetCarriedItem,
+    SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 pub use light::LightUpdate;
 pub use living::{
@@ -1003,6 +1003,7 @@ serverbound_enum! {
         Punch(Punch),
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
+        SelectTrade(SelectTrade),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),

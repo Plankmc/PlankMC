@@ -1031,6 +1031,13 @@ impl Player {
             ignored @ (S::ContainerButtonClick(_) | S::ContainerSlotStateChanged(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
+            // The merchant screen's selection is handled by the game state (M11e ME).
+            S::SelectTrade(_) => {
+                trace!(
+                    "{}: merchant selection handled by the game loop",
+                    self.profile.name
+                );
+            }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }

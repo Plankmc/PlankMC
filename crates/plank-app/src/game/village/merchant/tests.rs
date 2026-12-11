@@ -1,0 +1,515 @@
+//! Tests for the merchant menu on the application side (M11e ME): opening the screen with
+//! the offers packet, the trade selection, taking a result (experience, uses, level-up), the
+//! Paper trade event's cancel and the close returning the payment.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use plank_game::entity::mob::kinds::villager::data::VillagerData;
+use plank_game::hooks::{Decision, GameHooks, TradeChange};
+use plank_game::menu::merchant::{SLOT_INPUT_1, SLOT_RESULT};
+use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
+use plank_items::{ItemId, ItemStack};
+use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    self, ContainerClick, MerchantOffers as OffersPacket, OpenScreen, SelectTrade,
+    ServerboundContainerClose,
+};
+use plank_protocol::types::{HashedStack, VarInt};
+use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
+
+use super::*;
+use crate::game::tests::{Channel, Recorder, install_hooks, pump, state_with};
+use crate::game::{Inbound, ServerState};
+
+const ALEX: ConnectionId = 1;
+
+fn world() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
+}
+
+/// One simple offer: `buy` of `buy_count` for `sell` of `sell_count`.
+fn offer(buy: (&str, i32), sell: (&str, i32), max_uses: i32, xp: i32) -> Offer {
+    Offer::new(
+        ItemCost::simple(ItemId::from_name(buy.0).unwrap(), buy.1),
+        None,
+        stack(sell.0, sell.1),
+        max_uses,
+        xp,
+        0.0,
+    )
+}
+
+fn offers(entries: Vec<Offer>) -> MerchantOffers {
+    let mut list = MerchantOffers::new();
+    for offer in entries {
+        list.push(offer);
+    }
+    list
+}
+
+struct Game {
+    state: ServerState,
+    storage: Arc<plank_ports::testing::MemoryStorage>,
+    channel: Channel,
+    client: Recorder,
+}
+
+impl Game {
+    fn new() -> Self {
+        let (state, storage, channel) = state_with(2, |_| {}, world());
+        let mut game = Self {
+            state,
+            storage,
+            channel,
+            client: Recorder::default(),
+        };
+        game.state.handle(
+            Inbound::Join(JoinRequest {
+                connection: ALEX,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                address: None,
+                sink: Box::new(game.client.clone()),
+            }),
+            Instant::now(),
+        );
+        game.ticks(2);
+        game.take();
+        game
+    }
+
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            pump(&mut self.state, &self.storage, &self.channel);
+            self.state.tick(Instant::now());
+        }
+        pump(&mut self.state, &self.storage, &self.channel);
+    }
+
+    fn packet(&mut self, packet: play::Serverbound) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: ALEX,
+                packet,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn take(&self) -> Vec<(i32, Bytes)> {
+        let mut sent = self.client.0.lock().unwrap();
+        sent.drain(..)
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = &bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    Some((id, Bytes::copy_from_slice(body)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn open_id(&self) -> i32 {
+        self.state.players[&ALEX]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .container_id()
+    }
+
+    fn state_id(&self) -> i32 {
+        self.state.players[&ALEX]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .core
+            .state_id()
+    }
+
+    fn set_item(&mut self, slot: usize, item: ItemStack) {
+        self.state
+            .players
+            .get_mut(&ALEX)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(slot, item);
+    }
+
+    fn click(&mut self, slot: i16) {
+        let packet = ContainerClick {
+            container_id: VarInt(self.open_id()),
+            state_id: VarInt(self.state_id()),
+            slot,
+            button: 0,
+            input: plank_protocol::packets::play::inventory::ClickType::Pickup,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        };
+        self.packet(play::Serverbound::ContainerClick(packet));
+    }
+
+    fn close(&mut self) {
+        self.packet(play::Serverbound::ContainerClose(
+            ServerboundContainerClose {
+                container_id: VarInt(self.open_id()),
+            },
+        ));
+    }
+
+    fn select(&mut self, index: i32) {
+        self.packet(play::Serverbound::SelectTrade(SelectTrade {
+            item: VarInt(index),
+        }));
+    }
+
+    /// The player's total count of `item` across the 36 item slots.
+    fn count(&self, item: &str) -> i32 {
+        let wanted = ItemId::from_name(item).unwrap();
+        let items = &self.state.players[&ALEX].inventory().items;
+        (0..36)
+            .filter_map(|slot| items.stack(slot))
+            .filter(|stack| stack.item() == wanted)
+            .map(|stack| stack.count())
+            .sum()
+    }
+}
+
+fn decode<T: Decode>(packets: &[(i32, Bytes)], id: i32) -> Vec<T> {
+    packets
+        .iter()
+        .filter(|(i, _)| *i == id)
+        .map(|(_, body)| {
+            let mut bytes: &[u8] = body;
+            T::decode(&mut bytes).unwrap()
+        })
+        .collect()
+}
+
+/// Summons a villager at the player's feet, gives it `list`, starts the trade and returns it.
+fn summon_villager(game: &mut Game, list: MerchantOffers) -> i32 {
+    let feet = game.state.players[&ALEX].pos();
+    let id = game
+        .state
+        .summon_entity("minecraft:villager", feet, None)
+        .unwrap();
+    let player_id = game.state.players[&ALEX].entity_id();
+    let villager = villager_state(&mut game.state, id).unwrap();
+    villager.offers = Some(list);
+    villager.trading_player = Some(player_id);
+    id
+}
+
+/// [`summon_villager`] and opens its merchant screen.
+fn open_villager(game: &mut Game, list: MerchantOffers) -> i32 {
+    let id = summon_villager(game, list);
+    open_merchant_screen(&mut game.state, ALEX, id);
+    id
+}
+
+#[test]
+fn m11e_me_open_sends_screen_offers_and_content() {
+    let mut game = Game::new();
+    let id = summon_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    {
+        let villager = villager_state(&mut game.state, id).unwrap();
+        villager.xp = 12;
+        villager.data = VillagerData::new(villager.data.villager_type, villager.data.profession, 2);
+    }
+    open_merchant_screen(&mut game.state, ALEX, id);
+    let packets = game.take();
+    let screens: Vec<OpenScreen> = decode(&packets, cb::OPEN_SCREEN);
+    assert_eq!(screens.len(), 1);
+    assert_eq!(
+        screens[0].menu_type.0,
+        merchant_menu::menu_type_id().unwrap()
+    );
+    assert_eq!(
+        screens[0].title,
+        TextComponent::translatable("entity.minecraft.villager.none", Vec::new())
+    );
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].villager_level.0, 2);
+    assert_eq!(sent[0].villager_xp.0, 12);
+    assert!(sent[0].show_progress);
+    assert!(sent[0].can_restock);
+    assert_eq!(sent[0].offers.len(), 1);
+    assert_eq!(
+        sent[0].offers[0].buy_a.item_and_count(),
+        Some((
+            i32::from(ItemId::from_name("minecraft:emerald").unwrap().raw()),
+            2
+        ))
+    );
+    assert!(!sent[0].offers[0].out_of_stock);
+    assert_eq!(
+        game.state
+            .containers
+            .merchants
+            .get(ALEX)
+            .map(|session| session.merchant),
+        Some(id)
+    );
+    // The menu stays valid over a tick (the merchant is alive and nearby).
+    game.ticks(1);
+    assert!(game.state.containers.merchants.get(ALEX).is_some());
+}
+
+#[test]
+fn m11e_me_select_trade_moves_the_payment() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    assert!(
+        still_valid(&game.state, ALEX),
+        "the merchant menu is valid (alive, trading player, in range)"
+    );
+    assert_eq!(
+        game.state
+            .containers
+            .merchants
+            .get(ALEX)
+            .map(|session| session.merchant),
+        Some(id)
+    );
+    game.set_item(9, stack("minecraft:emerald", 5));
+    assert_eq!(
+        game.count("minecraft:emerald"),
+        5,
+        "the emeralds were put in the inventory"
+    );
+    game.select(0);
+    assert_eq!(
+        game.count("minecraft:emerald"),
+        0,
+        "the payment left the inventory"
+    );
+    let menu = game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap();
+    let local = menu.local.clone();
+    assert_eq!(
+        local[SLOT_INPUT_1].stack(),
+        Some(&stack("minecraft:emerald", 5)),
+        "local slots: {local:?}"
+    );
+    assert_eq!(
+        local[SLOT_RESULT].stack(),
+        Some(&stack("minecraft:bread", 3)),
+        "local slots: {local:?}"
+    );
+}
+
+#[test]
+fn m11e_me_take_rewards_xp_and_counts_the_use() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let player_id = game.state.players[&ALEX].entity_id();
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.xp, 2, "the offer's experience was awarded");
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .uses,
+        1
+    );
+    assert_eq!(villager.last_traded_player, Some(player_id));
+    assert_eq!(game.count("minecraft:emerald"), 0, "the payment was taken");
+    assert_eq!(
+        game.state.players[&ALEX]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .core
+            .carried,
+        stack("minecraft:bread", 3),
+        "the sold bread is on the cursor"
+    );
+}
+
+#[test]
+fn m11e_me_level_up_generates_the_next_tier() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 1),
+            ("minecraft:bread", 1),
+            12,
+            5,
+        )]),
+    );
+    villager_state(&mut game.state, id).unwrap().xp = 9;
+    game.set_item(9, stack("minecraft:emerald", 1));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.data.level, 2, "10 xp reaches level 2");
+    assert_eq!(villager.xp, 14);
+    let packets = game.take();
+    assert!(
+        !decode::<OffersPacket>(&packets, cb::MERCHANT_OFFERS).is_empty(),
+        "the level-up sends the offers again"
+    );
+}
+
+#[derive(Debug)]
+struct CancelTrade;
+
+impl GameHooks for CancelTrade {
+    fn player_trade(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &PlayerTrade,
+    ) -> Decision<TradeChange> {
+        Decision::Cancel
+    }
+}
+
+#[test]
+fn m11e_me_cancelled_trade_changes_nothing() {
+    let mut game = Game::new();
+    install_hooks(&mut game.state, Arc::new(CancelTrade));
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.xp, 0);
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .uses,
+        0
+    );
+    let menu = game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap();
+    assert_eq!(
+        menu.local[SLOT_INPUT_1].stack(),
+        Some(&stack("minecraft:emerald", 2)),
+        "the payment stays"
+    );
+    assert!(
+        menu.core.carried.is_empty(),
+        "the taken result is discarded"
+    );
+}
+
+#[test]
+fn m11e_me_close_returns_the_payment_and_stops_the_trade() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 5));
+    game.select(0);
+    game.take();
+    game.close();
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.trading_player, None);
+    assert!(game.state.containers.merchants.get(ALEX).is_none());
+    assert_eq!(
+        game.count("minecraft:emerald"),
+        5,
+        "the payment went back into the inventory"
+    );
+}
+
+#[test]
+fn m11e_me_prepare_interaction_generates_the_offers() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let id = game
+        .state
+        .summon_entity("minecraft:villager", feet, None)
+        .unwrap();
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    prepare_interaction(&mut game.state, id, emerald);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert!(
+        villager.offers.is_some(),
+        "getOffers filled the list (empty without a profession)"
+    );
+}
