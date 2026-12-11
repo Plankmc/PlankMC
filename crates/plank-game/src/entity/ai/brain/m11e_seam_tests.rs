@@ -100,7 +100,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::WorkAtComposter,
+        kind: VillagerBehavior::WORK_AT_COMPOSTER,
         duration: (60, 60),
         entry: &[
             (MemoryId::JobSite, MemoryStatus::ValuePresent),
@@ -108,7 +108,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::HarvestFarmland,
+        kind: VillagerBehavior::HARVEST_FARMLAND,
         duration: (60, 60),
         entry: &[
             (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
@@ -117,7 +117,7 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::UseBonemeal,
+        kind: VillagerBehavior::USE_BONEMEAL,
         duration: (60, 60),
         entry: &[
             (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
@@ -740,8 +740,9 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
     let mut memories = Memories::default();
     for case in ONE_SHOT {
         let original = memories.clone();
+        let mut kind = case.kind;
         assert!(
-            !case.kind.trigger(&mut cx, &mut memories, 0),
+            !kind.trigger(&mut cx, &mut memories, 0),
             "{}",
             case.kind.name()
         );
