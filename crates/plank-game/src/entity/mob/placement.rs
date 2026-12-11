@@ -68,7 +68,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:allay"
             // M11d SN: the sniffer registers no placement type, so the default is
             // NO_RESTRICTIONS.
-            | "minecraft:sniffer",
+            | "minecraft:sniffer"
+            // M11d CG: the copper golem's placement is NO_RESTRICTIONS.
+            | "minecraft:copper_golem",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }

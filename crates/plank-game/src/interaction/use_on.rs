@@ -440,6 +440,12 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
+    if let Some(outcome) =
+        crate::blocks::golem_statue::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
     match family(state) {
         Family::Lectern => {
             return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));

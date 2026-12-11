@@ -236,6 +236,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if matches!(record.species, Species::ElderGuardian(_)) {
         record.mob.persistence_required = true;
     }
+    // M11d CG: `CopperGolem`'s constructor sets the persistence too.
+    if matches!(record.species, Species::CopperGolem(_)) {
+        record.mob.persistence_required = true;
+    }
     let mut entity = Entity {
         base,
         kind: EntityKind::Mob(Box::new(record)),

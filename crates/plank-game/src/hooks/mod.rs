@@ -548,6 +548,8 @@ pub enum SpawnReason {
     BuildIronGolem,
     /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
     BuildSnowman,
+    /// `BUILD_COPPER_GOLEM` (M11d CG: a pumpkin pattern's copper golem).
+    BuildCopperGolem,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.

@@ -421,6 +421,8 @@ impl Species {
                 // M11d DM.
                 | Self::Mooshroom(_)
                 | Self::Dolphin(_)
+                // M11d CG.
+                | Self::CopperGolem(_)
         )
     }
 

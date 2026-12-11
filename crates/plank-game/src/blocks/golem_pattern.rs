@@ -1,9 +1,13 @@
-//! Golem building patterns (M11d IG): a carved pumpkin or jack o lantern placed on a body of
-//! blocks summons a golem.
+//! Golem building patterns (M11d IG, the copper golem by M11d CG): a carved pumpkin or jack
+//! o lantern placed on a body of blocks summons a golem.
 //!
 //! **Snow golem**: a pumpkin head over two snow blocks (the pattern is one column of three:
 //! pumpkin, snow, snow). **Iron golem**: a pumpkin head over a T of four iron blocks (three in
-//! a row below the head, one below the middle of them). The pattern search is vanilla's
+//! a row below the head, one below the middle of them). **Copper golem**: a pumpkin head over
+//! one copper block (any block of `#minecraft:copper`, waxed included): the golem spawns at
+//! the pumpkin's cell with the block's oxidation stage (a waxed block through its unwaxed
+//! form, anything else unaffected) and its spawn sound, and the copper block becomes the
+//! copper chest of that stage facing the pumpkin's facing. The pattern search is vanilla's
 //! `BlockPattern.find`: origins in the 3 × 3 × 3 cube starting at the pumpkin (x fastest,
 //! then y, then z), forwards in `Direction` order, then up in `Direction` order (not
 //! parallel), with the pattern's first aisle at the origin and later aisles opposite the up
@@ -95,22 +99,37 @@ impl PatternMatch {
     }
 }
 
-/// One golem pattern: the aisle rows (row 0 the top), the body block name.
+/// What a pattern's body cell accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// One block name.
+    Block(&'static str),
+    /// Any block of `#minecraft:copper`.
+    Copper,
+}
+
+/// One golem pattern: the aisle rows (row 0 the top), the body block.
 struct Pattern {
     rows: &'static [&'static str],
-    body: &'static str,
+    body: Body,
 }
 
 /// The snow golem: a pumpkin over two snow blocks.
 const SNOW: Pattern = Pattern {
     rows: &["^", "#", "#"],
-    body: "minecraft:snow_block",
+    body: Body::Block("minecraft:snow_block"),
 };
 
 /// The iron golem: a pumpkin over a T of four iron blocks.
 const IRON: Pattern = Pattern {
     rows: &["~^~", "###", "~#~"],
-    body: "minecraft:iron_block",
+    body: Body::Block("minecraft:iron_block"),
+};
+
+/// The copper golem: a pumpkin over one copper block.
+const COPPER: Pattern = Pattern {
+    rows: &["^", "#"],
+    body: Body::Copper,
 };
 
 impl Pattern {
@@ -137,7 +156,10 @@ impl Pattern {
         let state = world.state(pos);
         match cell {
             '^' => is_pumpkin_head(state),
-            '#' => block_name(state) == self.body,
+            '#' => match self.body {
+                Body::Block(name) => block_name(state) == name,
+                Body::Copper => crate::blocks::families::state::in_tag(state, "minecraft:copper"),
+            },
             '~' => crate::blocks::families::state::is_air(state),
             _ => false,
         }
@@ -223,7 +245,117 @@ pub fn on_placed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, old_stat
         update_pattern(world, &cleared);
         return true;
     }
+    if let Some(found) = COPPER.find(world, pos) {
+        let copper_pos = found.block(0, 1, 0);
+        let pumpkin_pos = found.block(0, 0, 0);
+        // The pattern's states are read before the cells become air.
+        let copper_state = world.state(copper_pos);
+        let facing = plank_data::blocks::property_of(world.state(pumpkin_pos), "facing")
+            .unwrap_or("north")
+            .to_owned();
+        let weather = copper_weather(copper_state);
+        let cleared = clear_pattern(world, &COPPER, &found);
+        let golem = spawn_golem(
+            world,
+            "minecraft:copper_golem",
+            pumpkin_pos,
+            false,
+            SpawnReason::BuildCopperGolem,
+        );
+        replace_copper_block_with_chest(world, copper_pos, &facing, copper_state);
+        // `copperGolem.spawn(weatherState)`: the stage and the spawn sound.
+        copper_golem_spawn(world, golem, weather);
+        update_pattern(world, &cleared);
+        return true;
+    }
     false
+}
+
+/// `getWeatherStateFromPattern`: the copper block's weathering age, a waxed block's through
+/// its unwaxed form, else unaffected.
+fn copper_weather(state: u16) -> crate::entity::mob::kinds::copper_golem::WeatherState {
+    use crate::entity::mob::kinds::copper_golem::WeatherState;
+    if let Some(age) = crate::blocks::weathering::age(state) {
+        return WeatherState::of_ordinal(usize::from(age));
+    }
+    let name = block_name(state);
+    if let Some(unwaxed) = name.strip_prefix("minecraft:waxed_")
+        && let Some(block) = plank_data::blocks::block(&format!("minecraft:{unwaxed}"))
+        && let Some(age) = crate::blocks::weathering::age(block.default_state)
+    {
+        return WeatherState::of_ordinal(usize::from(age));
+    }
+    WeatherState::Unaffected
+}
+
+/// `replaceCopperBlockWithChest`: the copper block becomes the copper chest of its stage,
+/// facing the pumpkin. The chest is single: the pairing with a neighbour chest is not done.
+/// `copper_state` is the block's state read before the pattern was cleared.
+fn replace_copper_block_with_chest(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    facing: &str,
+    copper_state: u16,
+) {
+    let copper = block_name(copper_state);
+    // The plain copper block maps to the plain copper chest (the fallback).
+    let chest = match copper {
+        "minecraft:exposed_copper" => "minecraft:exposed_copper_chest",
+        "minecraft:weathered_copper" => "minecraft:weathered_copper_chest",
+        "minecraft:oxidized_copper" => "minecraft:oxidized_copper_chest",
+        "minecraft:waxed_copper_block" => "minecraft:waxed_copper_chest",
+        "minecraft:waxed_exposed_copper" => "minecraft:waxed_exposed_copper_chest",
+        "minecraft:waxed_weathered_copper" => "minecraft:waxed_weathered_copper_chest",
+        "minecraft:waxed_oxidized_copper" => "minecraft:waxed_oxidized_copper_chest",
+        _ => "minecraft:copper_chest",
+    };
+    let Some(chest_block) = plank_data::blocks::block(chest) else {
+        return;
+    };
+    let Some(state) = chest_block.state_with(&[("facing", facing)]) else {
+        return;
+    };
+    world.set_block(pos, state, UpdateFlags::ALL, UPDATE_LIMIT);
+}
+
+/// `copperGolem.spawn(weatherState)`: the stage (with its synched value) and the spawn sound.
+fn copper_golem_spawn(
+    world: &mut dyn BlockWorld,
+    id: Option<i32>,
+    weather: crate::entity::mob::kinds::copper_golem::WeatherState,
+) {
+    use crate::entity::mob::kinds::copper_golem;
+    use crate::entity::{EntityKind, mob::species::Species};
+    let Some(id) = id else {
+        return;
+    };
+    let pos = {
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return;
+        };
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && let Species::CopperGolem(data) = &mut mob.species
+        {
+            data.weather_state = weather;
+            copper_golem::sync_data(entity.base.type_id, data, &mut entity.base.data);
+        }
+        entity.base.pos
+    };
+    if let Some(sound) = crate::entity::mob::sounds::sound_id("minecraft:entity.copper_golem.spawn")
+    {
+        world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::Sound {
+                sound,
+                source: crate::world::events::SoundSource::Neutral,
+                pos,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
 }
 
 /// `clearPatternBlocks`: every cell becomes air with client updates, its old state kept for
@@ -272,10 +404,8 @@ fn spawn_golem(
     cell: BlockPos,
     player_created: bool,
     reason: SpawnReason,
-) {
-    let Some(type_id) = crate::entity::types::type_id(name) else {
-        return;
-    };
+) -> Option<i32> {
+    let type_id = crate::entity::types::type_id(name)?;
     let at = Vec3::new(
         f64::from(cell.x) + 0.5,
         f64::from(cell.y) + 0.05,
@@ -292,5 +422,5 @@ fn spawn_golem(
         }
     }
     spawn::sync_data(&mut golem);
-    spawn::add_mob(world, golem, reason);
+    spawn::add_mob(world, golem, reason)
 }
