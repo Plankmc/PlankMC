@@ -88,14 +88,17 @@ fn nearest_wanted_item(cx: &mut MobCtx<'_>, memories: &Memories) -> Option<i32> 
 }
 
 /// `Mob.wantsToPickUp(level, stack)` of the brain mobs that use this sensor: the piglin's
-/// ([`crate::entity::mob::kinds::piglin::wants_to_pick_up`]), the brute's golden axe, else
-/// `canHoldItem` (true).
+/// ([`crate::entity::mob::kinds::piglin::wants_to_pick_up`]), the brute's golden axe, the
+/// villager's inventory rules, else `canHoldItem` (true).
 pub fn wants_to_pick_up(cx: &MobCtx<'_>, memories: &Memories, stack: &ItemStack) -> bool {
     match &cx.mob().species {
         Species::Piglin(_) => {
             crate::entity::mob::kinds::piglin::wants_to_pick_up(cx, memories, stack)
         }
         Species::PiglinBrute(_) => stack.item().name() == "minecraft:golden_axe",
+        Species::Villager(_) => {
+            crate::entity::ai::brain::behaviors::villager_farm::wants_to_pick_up(cx, stack)
+        }
         _ => true,
     }
 }
