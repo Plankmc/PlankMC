@@ -23,6 +23,7 @@ use super::behaviors::look::LookAtTargetSink;
 use super::behaviors::memory_ops::MobPredicate;
 use super::behaviors::swim::Swim;
 use super::behaviors::villager::VillagerBehavior as V;
+use super::behaviors::villager_breed::VillagerMakeLoveState;
 use super::behaviors::walk::{MoveToTargetSink, SetWalkTargetFromLookTarget};
 use super::memory::{MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
@@ -127,7 +128,7 @@ fn core_package() -> ActivitySpec {
 
 fn work_package(farmer: bool) -> ActivitySpec {
     let work = if farmer {
-        (V::WorkAtComposter.node(), 7)
+        (V::WORK_AT_COMPOSTER.node(), 7)
     } else {
         (V::work_at_poi().node(), 7)
     };
@@ -146,8 +147,8 @@ fn work_package(farmer: bool) -> ActivitySpec {
                         (StrollAroundPoi::node_at(MemoryId::JobSite, 0.4, 4), 2),
                         (StrollToPoi::node_at(MemoryId::JobSite, 0.4, 1, 10), 5),
                         (V::stroll_to_poi_list().node(), 5),
-                        (V::HarvestFarmland.node(), harvest),
-                        (V::UseBonemeal.node(), bonemeal),
+                        (V::HARVEST_FARMLAND.node(), harvest),
+                        (V::USE_BONEMEAL.node(), bonemeal),
                     ],
                 )),
             ),
@@ -289,7 +290,7 @@ fn idle_package() -> ActivitySpec {
                     vec![MemoryId::BreedTarget],
                     OrderPolicy::Ordered,
                     RunningPolicy::RunOne,
-                    vec![(V::VillagerMakeLove.node(), 1)],
+                    vec![(V::VillagerMakeLove(VillagerMakeLoveState::NEW).node(), 1)],
                 )),
             ),
             (5, full_look()),

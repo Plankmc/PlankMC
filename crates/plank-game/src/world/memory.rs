@@ -73,7 +73,8 @@ pub struct MemoryWorld {
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
-    /// The points of interest (M11e BJ), created on first use by [`MemoryWorld::poi_mut`].
+    /// The point-of-interest index a test installs (M11e BJ and BR), created on first use by
+    /// [`MemoryWorld::poi_mut`].
     poi: Option<crate::village::poi::PoiManager>,
 }
 
@@ -255,6 +256,11 @@ impl MemoryWorld {
         self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
         self.context.random = crate::loot::random::LegacyRandom::new(level);
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
+    }
+
+    /// Installs the level's point-of-interest index (M11e BR tests).
+    pub fn set_poi_manager(&mut self, poi: crate::village::poi::PoiManager) {
+        self.poi = Some(poi);
     }
 
     /// The players of the port (M10b B9).
@@ -977,6 +983,10 @@ impl BlockWorld for MemoryWorld {
         self
     }
 
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        self.poi.as_mut()
+    }
+
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
     }
@@ -1114,10 +1124,6 @@ impl BlockWorld for MemoryWorld {
 
     fn players(&self) -> &[PlayerFacts] {
         &self.players
-    }
-
-    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
-        self.poi.as_mut()
     }
 }
 
