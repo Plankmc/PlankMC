@@ -81,7 +81,16 @@ where
     )
         -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'b>>,
 {
+    // Alpha joins once so the world has a player file: the statistic is only read for a
+    // player who has one.
     let first = TickServer::start(Kind::Plank, &setup()).unwrap();
+    runtime()
+        .block_on(async {
+            let script = TickScript::start(&first, &[ALPHA]).await?;
+            let _ = script.finish().await;
+            Ok::<(), anyhow::Error>(())
+        })
+        .unwrap();
     let world = first.stop().unwrap();
     let stats = world.path().join("players").join("stats");
     std::fs::create_dir_all(&stats).unwrap();
