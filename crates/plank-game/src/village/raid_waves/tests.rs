@@ -392,9 +392,12 @@ struct FakeFactory {
 }
 
 impl RaiderFactory for FakeFactory {
-    fn create(&mut self, kind: RaiderKind, _pos: BlockPos) -> Option<CreatedRaider> {
+    fn create(&mut self, kind: RaiderKind, _pos: BlockPos, leader: bool) -> Option<CreatedRaider> {
         self.next += 1;
         self.created.push(kind);
+        if leader {
+            self.banners.push(self.next);
+        }
         Some(CreatedRaider {
             uuid: u128::from(self.next.cast_unsigned()),
             entity: self.next,
@@ -405,10 +408,6 @@ impl RaiderFactory for FakeFactory {
 
     fn start_riding(&mut self, rider: i32, mount: i32) {
         self.rides.push((rider, mount));
-    }
-
-    fn give_leader_banner(&mut self, raider: i32) {
-        self.banners.push(raider);
     }
 }
 

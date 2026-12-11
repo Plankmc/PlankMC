@@ -540,3 +540,56 @@ fn mob_effect_data_syncs() {
         "the glowing flag: {items:?}"
     );
 }
+
+/// A raider loaded from disk with a saved `RaidId` rejoins that raid's wave, leading it
+/// again when it was its patrol leader (`Raider.readAdditionalSaveData`).
+#[test]
+fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
+    use plank_game::village::raid::RaidData;
+    use plank_game::village::raid_store::RaidLevel;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    RaidLevel::raids_mut(&mut state.world.raids)
+        .unwrap()
+        .put(RaidData::create(2, BlockPos::new(0, -60, 0), 2));
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:pillager")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(0.5),
+                plank_nbt::Tag::Double(-60.0),
+                plank_nbt::Tag::Double(0.5),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, 7]))
+        .with("Health", 24.0_f32)
+        .with("RaidId", 2_i32)
+        .with("Wave", 3_i32)
+        .with("CanJoinRaid", true)
+        .with("PatrolLeader", true);
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the raider decodes into a record");
+    };
+    let uuid = record.base.uuid;
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let runtime = state
+        .block_changes
+        .context
+        .raids
+        .get(2)
+        .expect("the raid's runtime");
+    assert!(runtime.membership().contains(uuid), "the raider rejoined");
+    assert_eq!(
+        runtime.membership().wave_of(uuid),
+        Some(3),
+        "its saved wave"
+    );
+    assert_eq!(
+        runtime.membership().leader_of_wave(3),
+        Some(uuid),
+        "it leads again"
+    );
+}

@@ -18,8 +18,7 @@
 //!   `Variant`;
 //! * squid: nothing of its own; glow squid: `DarkTicksRemaining`;
 //! * witch (`PatrollingMonster`, then `Raider`): `patrol_target` (when set), `PatrolLeader`,
-//!   `Patrolling`, `Wave`, `CanJoinRaid` (`RaidId` stays an unknown key: raids are not
-//!   simulated);
+//!   `Patrolling`, `Wave`, `CanJoinRaid`, `RaidId` (only while in a raid);
 //! * pig: `variant`, `sound_variant`;
 //! * sheep: `Sheared`, `Color` (the dye id as a byte);
 //! * villager and wandering trader (M11e SK-K): the merchant, villager and trader state of
@@ -1675,7 +1674,7 @@ fn read_dye_byte(tag: Option<&Tag>) -> u8 {
     u8::try_from(byte).ok().filter(|id| *id < 16).unwrap_or(0)
 }
 
-/// `PatrollingMonster` and `Raider`'s saved fields (raids themselves are not simulated).
+/// `PatrollingMonster` and `Raider`'s saved fields.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RaiderData {
     /// `patrolTarget` (`patrol_target`, omitted when unset).
@@ -1688,6 +1687,9 @@ pub struct RaiderData {
     pub wave: i32,
     /// `canJoinRaid` (`CanJoinRaid`).
     pub can_join_raid: bool,
+    /// The current raid (`raid`, saved as `RaidId` only while set; a loaded raider rejoins
+    /// it through the level's raids).
+    pub raid: Option<i32>,
 }
 
 impl RaiderData {
@@ -1703,6 +1705,7 @@ impl RaiderData {
         self.patrolling = nbt.boolean("Patrolling").unwrap_or(false);
         self.wave = nbt.int("Wave").unwrap_or(0);
         self.can_join_raid = nbt.boolean("CanJoinRaid").unwrap_or(false);
+        self.raid = nbt.int("RaidId");
     }
 
     /// `addAdditionalSaveData` of `PatrollingMonster` then `Raider`.
@@ -1714,6 +1717,9 @@ impl RaiderData {
         out.insert("Patrolling", self.patrolling);
         out.insert("Wave", self.wave);
         out.insert("CanJoinRaid", self.can_join_raid);
+        if let Some(raid) = self.raid {
+            out.insert("RaidId", raid);
+        }
     }
 }
 

@@ -6,6 +6,10 @@
 //! experience; RV owns the exact selection, the effect and the loot. This module holds the
 //! reward hook, the record of one award, the effect instance the source creates, and the gift
 //! loot tables and delay the villager gift behavior (WG) throws.
+//!
+//! Vanilla also awards the `raid_win` statistic and triggers the hero-of-the-village
+//! advancement criterion; Plank has neither a statistics nor an advancement system (X2 S15),
+//! so only the effect is modelled (the observable reward).
 
 use crate::hooks::PlayerRef;
 use crate::living::effects::instance::MobEffectInstance;

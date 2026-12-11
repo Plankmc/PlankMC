@@ -311,7 +311,7 @@ struct WorldFactory<'a> {
 }
 
 impl RaiderFactory for WorldFactory<'_> {
-    fn create(&mut self, kind: RaiderKind, pos: BlockPos) -> Option<CreatedRaider> {
+    fn create(&mut self, kind: RaiderKind, pos: BlockPos, leader: bool) -> Option<CreatedRaider> {
         let raider_type = type_id(kind.name())?;
         // `type.create(level, EVENT)`: the constructor draws at the origin.
         let mut entity = spawn::create(self.world, raider_type, Vec3::ZERO);
@@ -324,6 +324,17 @@ impl RaiderFactory for WorldFactory<'_> {
         );
         entity.base.pos = at;
         entity.base.old_pos = at;
+        // `Raid.setLeader` runs before `joinRaid` in `spawnGroup`: the patrol-leader flag,
+        // the ominous banner on the head and its drop chance.
+        if leader && let EntityKind::Mob(mob) = &mut entity.kind {
+            if let Some(data) = mob.species.raider_mut() {
+                data.patrol_leader = true;
+            }
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Head, kinds::illager::ominous_banner());
+            mob.mob.drop_chances.set(EquipmentSlot::Head, 2.0);
+        }
         let difficulty = DifficultyInstance::at(self.world.as_dyn(), pos);
         spawn::finalize_with(
             self.world,
@@ -332,13 +343,17 @@ impl RaiderFactory for WorldFactory<'_> {
             &mut spawn::SpawnGroupData::default(),
             difficulty,
         );
-        // `applyRaidBuffs`: the enchant roll draws from the mob's own random.
-        let _buff = super::raid_raider::apply_raid_buffs(
+        // `applyRaidBuffs`: the enchant roll draws from the mob's own random, and the
+        // provider enchants (or replaces) the weapon.
+        let buff = super::raid_raider::apply_raid_buffs(
             kind,
             self.wave,
             self.omen_level,
             &mut self.world.context().entity_random,
         );
+        if let EntityKind::Mob(mob) = &mut entity.kind {
+            super::raid_raider::apply_raid_buff_to_mob(mob, kind, buff);
+        }
         entity.base.on_ground = true;
         let health = if let EntityKind::Mob(mob) = &mut entity.kind {
             if let Some(raider) = mob.species.raider_mut() {
@@ -373,21 +388,6 @@ impl RaiderFactory for WorldFactory<'_> {
         }
         let _ = crate::entity::mount::mount(self.world, rider, mount);
     }
-
-    fn give_leader_banner(&mut self, raider: i32) {
-        let Some(entity) = self.world.context().entities.get_mut(raider) else {
-            return;
-        };
-        if let EntityKind::Mob(mob) = &mut entity.kind {
-            if let Some(data) = mob.species.raider_mut() {
-                data.patrol_leader = true;
-            }
-            mob.mob
-                .equipment
-                .set(EquipmentSlot::Head, kinds::illager::ominous_banner());
-            mob.mob.drop_chances.set(EquipmentSlot::Head, 2.0);
-        }
-    }
 }
 
 /// The host of one level's raid tick: it owns the level, the raider book and the outputs.
@@ -412,10 +412,23 @@ impl LiveHost<'_> {
 impl RaiderHooks for LiveHost<'_> {
     fn joined(&mut self, raid: i32, raider: i32) {
         self.book.joined(raid, raider);
+        // `Raider.setCurrentRaid`: the RaidId saved with the raider.
+        if let Some(entity) = self.world.context().entities.get_mut(raider)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(data) = mob.species.raider_mut()
+        {
+            data.raid = Some(raid);
+        }
     }
 
     fn left(&mut self, raid: i32, raider: i32) {
         self.book.left(raid, raider);
+        if let Some(entity) = self.world.context().entities.get_mut(raider)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(data) = mob.species.raider_mut()
+        {
+            data.raid = None;
+        }
     }
 }
 

@@ -1997,6 +1997,33 @@ fn a_level_without_a_raids_file_reads_none_and_writes_nothing_until_saved() {
 }
 
 #[test]
+fn a_root_level_raids_file_is_accepted_and_written_back() {
+    let world = World::copy_of("flat");
+    let root = world.paths.root().join("data").join("raids.dat");
+    put(
+        &root,
+        &Compound::new()
+            .with("DataVersion", DATA_VERSION)
+            .with("data", raids_data()),
+    );
+    let (mut documents, info) = world.read();
+    assert_eq!(info.raids, Some(raids_data()));
+    documents.apply_save(
+        &LevelSave {
+            raids: Some(Box::new(raids_data())),
+            ..save(10)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    assert_eq!(doc(&root).compound("data"), Some(&raids_data()));
+    assert!(
+        !level_file(&world, LevelId::OVERWORLD, "minecraft:raids").exists(),
+        "the root file the world had is the one written"
+    );
+}
+
+#[test]
 fn a_saved_raids_compound_is_written_per_level_and_read_back() {
     let world = World::copy_of("flat");
     let (mut documents, _) = world.read();
