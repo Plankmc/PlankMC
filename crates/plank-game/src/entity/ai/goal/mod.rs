@@ -986,6 +986,8 @@ pub struct ScriptedGoal {
     pub every_tick: bool,
     /// Removes its own mob from the store during `tick` (a parrot landing on a shoulder).
     pub removes_mob: bool,
+    /// Removes its own mob from the store during `start` (a bee entering its hive).
+    pub removes_mob_on_start: bool,
     /// Reads the mob (`cx.mob()`) during `tick`: after a removal this panics without the
     /// selector's guard.
     pub reads_mob: bool,
@@ -1019,8 +1021,11 @@ impl ScriptedGoal {
         "ScriptedGoal"
     }
 
-    fn can_use(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+    fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.note("can_use");
+        if self.reads_mob {
+            let _ = cx.mob.mob().mob.body;
+        }
         self.can_use
     }
 
@@ -1033,8 +1038,15 @@ impl ScriptedGoal {
         !self.uninterruptable
     }
 
-    fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+    fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.note("start");
+        if self.removes_mob_on_start {
+            crate::entity::mob::remove_mob(
+                cx.mob.world,
+                cx.mob.id,
+                crate::entity::RemovalReason::Discarded,
+            );
+        }
     }
 
     fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
