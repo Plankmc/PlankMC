@@ -18,9 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::loot::random::RandomSource;
+use plank_types::{BlockPos, SectionPos};
 
-use super::raid::{MAX_NO_ACTION_TIME, OUTSIDE_RAID_BOUNDS_TIMEOUT, RaiderLoss};
+use crate::loot::random::RandomSource;
+use crate::world::BlockWorld;
+
+use super::raid::{MAX_NO_ACTION_TIME, OUTSIDE_RAID_BOUNDS_TIMEOUT, RaidData, RaiderLoss};
 use super::raid_waves::RaiderKind;
 
 /// The raiders of one raid: their UUIDs, each one's wave, and the leader of each wave.
@@ -532,6 +535,236 @@ impl<L: RaiderLookup> super::raid::RaidHost for RaidRaiders<L> {
             .map(|facts| facts.health)
             .sum()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The raider goals' view of a raid
+// ---------------------------------------------------------------------------------------------
+
+/// `ServerLevel.getRaidAt`'s search radius, squared (`Raid.VALID_RAID_RADIUS_SQR`).
+pub const RAID_SEARCH_RADIUS_SQR: i32 = super::raid::VALID_RAID_RADIUS_SQR;
+
+/// One raid as a raider goal sees it: the `Raid` queries its goals use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the source's independent raid queries"
+)]
+pub struct GoalRaid {
+    /// The raid id.
+    pub id: i32,
+    /// `isActive`.
+    pub active: bool,
+    /// `isStarted`.
+    pub started: bool,
+    /// `isOver` (victory or loss).
+    pub over: bool,
+    /// `isLoss`.
+    pub loss: bool,
+    /// `isVictory`.
+    pub victory: bool,
+    /// The raid centre.
+    pub center: BlockPos,
+    /// `getGroupsSpawned`.
+    pub groups_spawned: i32,
+    /// `getRaidOmenLevel`.
+    pub omen_level: i32,
+}
+
+impl GoalRaid {
+    /// The view of one stored raid.
+    pub fn of(data: &RaidData) -> Self {
+        Self {
+            id: data.id,
+            active: data.active,
+            started: data.started,
+            over: data.is_over(),
+            loss: data.is_loss(),
+            victory: data.is_victory(),
+            center: data.center,
+            groups_spawned: data.groups_spawned,
+            omen_level: data.raid_omen_level,
+        }
+    }
+
+    /// `hasActiveRaid` and `!isOver`, the condition of the goals that follow a raid.
+    pub const fn is_active_and_not_over(&self) -> bool {
+        self.active && !self.over
+    }
+
+    /// The bottom centre of the raid (`Vec3.atBottomCenterOf(center)`), the point the
+    /// pathfinding goal walks towards.
+    pub fn bottom_center(&self) -> plank_types::Vec3 {
+        plank_types::Vec3::new(
+            f64::from(self.center.x) + 0.5,
+            f64::from(self.center.y),
+            f64::from(self.center.z) + 0.5,
+        )
+    }
+}
+
+/// A raider's current raid and wave (`getCurrentRaid` and `getWave`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurrentRaid {
+    /// The wave it joined.
+    pub wave: i32,
+    /// The raid.
+    pub raid: GoalRaid,
+}
+
+/// The raid `id` of the level's saved data, if it is loaded.
+pub fn raid_of(world: &mut dyn BlockWorld, id: i32) -> Option<GoalRaid> {
+    world.raid_level()?.raids()?.get(id).map(GoalRaid::of)
+}
+
+/// The nearest active raid around `pos` (`ServerLevel.getRaidAt`).
+pub fn nearby_active_raid(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    world
+        .raid_level()?
+        .raids()?
+        .get_nearby_raid(pos, RAID_SEARCH_RADIUS_SQR)
+}
+
+/// `ServerLevel.isVillage(pos)`: within one section of a village centre.
+pub fn is_village(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let section = SectionPos::new(pos.x >> 4, pos.y >> 4, pos.z >> 4);
+    world.poi_sections_to_village(section) <= 1
+}
+
+/// The raid and wave `uuid` is a member of, if any (`getCurrentRaid`).
+pub fn current_raid(world: &mut dyn BlockWorld, uuid: u128) -> Option<CurrentRaid> {
+    let (id, wave) = world.context().raids.raider_raid(uuid)?;
+    Some(CurrentRaid {
+        wave,
+        raid: raid_of(world, id)?,
+    })
+}
+
+/// The leader of `wave` of `raid`, when one was elected.
+pub fn wave_leader(world: &mut dyn BlockWorld, raid: i32, wave: i32) -> Option<u128> {
+    world
+        .context()
+        .raids
+        .get(raid)?
+        .membership()
+        .leader_of_wave(wave)
+}
+
+/// Makes `uuid` the leader of `wave` (`Raid.setLeader`), returning the previous one.
+pub fn set_wave_leader(
+    world: &mut dyn BlockWorld,
+    raid: i32,
+    wave: i32,
+    uuid: u128,
+) -> Option<u128> {
+    world
+        .context()
+        .raids
+        .get_mut(raid)?
+        .membership_mut()
+        .set_leader(wave, uuid)
+}
+
+/// Removes `wave`'s leader (`Raid.removeLeader`).
+pub fn remove_wave_leader(world: &mut dyn BlockWorld, raid: i32, wave: i32) -> Option<u128> {
+    world
+        .context()
+        .raids
+        .get_mut(raid)?
+        .membership_mut()
+        .remove_leader(wave)
+}
+
+/// Joins raider `uuid` to `raid` as `wave` (`Raid.joinRaid`'s bookkeeping without the entity
+/// placement): the runtime membership and the saved data's dirty flag. Returns whether the
+/// raid exists and the raider was a new member.
+pub fn join_raid(
+    world: &mut dyn BlockWorld,
+    raid: i32,
+    wave: i32,
+    uuid: u128,
+    as_leader: bool,
+) -> bool {
+    if raid_of(world, raid).is_none() {
+        return false;
+    }
+    if let Some(level) = world.raid_level() {
+        level.mark_raids_dirty();
+    }
+    world
+        .context()
+        .raids
+        .entry(raid, || i64::from(raid))
+        .membership_mut()
+        .join_in_wave(uuid, wave, as_leader)
+}
+
+/// Leaves `raid` (`Raid.removeFromRaid`), returning whether it was a member.
+pub fn leave_raid(world: &mut dyn BlockWorld, raid: i32, uuid: u128) -> bool {
+    let left = world
+        .context()
+        .raids
+        .get_mut(raid)
+        .is_some_and(|runtime| runtime.membership_mut().leave(uuid));
+    if left && let Some(level) = world.raid_level() {
+        level.mark_raids_dirty();
+    }
+    left
+}
+
+/// `PathfindToRaidGoal.canUse`'s raid part: no target, no controlling passenger, an active
+/// raid that is not over, and outside a village.
+pub fn pathfind_to_raid_can_use(
+    has_target: bool,
+    controlling_passenger: bool,
+    current: Option<&CurrentRaid>,
+    in_village: bool,
+) -> bool {
+    !has_target
+        && !controlling_passenger
+        && current.is_some_and(|current| current.raid.is_active_and_not_over())
+        && !in_village
+}
+
+/// `PathfindToRaidGoal.canContinueToUse`.
+pub fn pathfind_to_raid_can_continue(current: Option<&CurrentRaid>, in_village: bool) -> bool {
+    current.is_some_and(|current| current.raid.is_active_and_not_over()) && !in_village
+}
+
+/// `ObtainRaidLeaderBannerGoal.cannotPickUpBanner`: Paper's `mob_griefing` rule first, then an
+/// active raid that is not over, a raider able to lead, no banner already worn, and no living
+/// leader of its wave. The leader's aliveness is the membership's: the cleanup drops dead ones.
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "the source's independent conditions"
+)]
+pub fn cannot_pick_up_banner(
+    mob_griefing: bool,
+    current: Option<&CurrentRaid>,
+    can_be_leader: bool,
+    has_banner: bool,
+    leader_present: bool,
+) -> bool {
+    if !mob_griefing {
+        return true;
+    }
+    let Some(current) = current else {
+        return true;
+    };
+    if !current.raid.is_active_and_not_over() || !can_be_leader || has_banner {
+        return true;
+    }
+    leader_present
+}
+
+/// `RaiderCelebration.canUse`: alive, no target, in a raid that was lost.
+pub fn celebration_can_use(alive: bool, has_target: bool, current: Option<&CurrentRaid>) -> bool {
+    alive && !has_target && current.is_some_and(|current| current.raid.loss)
+}
+
+/// `RaiderMoveThroughVillageGoal.isValidRaid`: an active raid that is not over.
+pub fn move_through_village_raid_ok(current: Option<&CurrentRaid>) -> bool {
+    current.is_some_and(|current| current.raid.is_active_and_not_over())
 }
 
 #[cfg(test)]

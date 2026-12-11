@@ -139,6 +139,31 @@ impl JavaRandom {
     }
 }
 
+/// The entity random is vanilla's `RandomSource` too (a `LegacyRandomSource`): the POI
+/// search and the loot tables take it as their stream. The inherent methods answer, so the
+/// names do not recurse.
+impl crate::loot::random::RandomSource for JavaRandom {
+    fn next_long(&mut self) -> i64 {
+        Self::next_long(self)
+    }
+
+    fn next_int(&mut self) -> i32 {
+        self.next_int_unbounded()
+    }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        Self::next_int(self, bound)
+    }
+
+    fn next_float(&mut self) -> f32 {
+        Self::next_float(self)
+    }
+
+    fn next_double(&mut self) -> f64 {
+        Self::next_double(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::JavaRandom;

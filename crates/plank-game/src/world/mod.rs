@@ -214,6 +214,10 @@ pub struct WorldContext {
     pub mob_tick: crate::entity::mob::MobTickScratch,
     /// Paper's per-category despawn distances and distance shape.
     pub despawn_ranges: DespawnRanges,
+    /// The level's raid runtimes (M11e RV): membership by UUID, wave leaders, boss bars and
+    /// each raid's private random. Transient (the saved data is the application's
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel)); a reload rebuilds it.
+    pub raids: crate::village::raid::RaidRuntimes,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -270,6 +274,7 @@ impl WorldContext {
             shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
+            raids: crate::village::raid::RaidRuntimes::new(),
         }
     }
 
@@ -806,6 +811,14 @@ pub trait BlockWorld {
     /// index.
     fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
         let _ = (pos, entity);
+        None
+    }
+
+    /// The level's raids (M11e RV): the `minecraft:raids` saved data, for the raider goals.
+    /// The default answers `None`; a level that owns a
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel) answers it here. The transient
+    /// runtimes are in [`WorldContext::raids`].
+    fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
         None
     }
 
