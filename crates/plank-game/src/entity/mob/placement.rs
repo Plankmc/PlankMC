@@ -53,7 +53,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:vex"
             | "minecraft:vindicator"
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
-            | "minecraft:tadpole",
+            | "minecraft:tadpole"
+            // M11d PN: the panda's placement is NO_RESTRICTIONS.
+            | "minecraft:panda",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }
@@ -174,6 +176,10 @@ pub fn check_mob_rule(
         // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
         Species::Rabbit(_) => {
             super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PN: `PathfinderMob.checkSpawnRules`: the panda's walk target value.
+        Species::Panda(_) => {
+            super::kinds::panda::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d SK-M: an opaque D1 kind has no goals or codec yet, so a standard spawner
         // must not create it (a custom spawner bypasses this rule in its caller).
