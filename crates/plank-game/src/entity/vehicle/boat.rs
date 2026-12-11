@@ -186,7 +186,15 @@ pub fn passenger_attachment(
             offset += 0.2;
         }
     }
-    Some(Vec3::new(0.0, f64::from(height / 3.0), f64::from(offset)))
+    // `rideHeight`: a third of the box for a boat, 8/9 of it for a raft.
+    let raft = crate::entity::types::type_name(entity.base.type_id)
+        .is_some_and(|name| name.ends_with("_raft"));
+    let ride = if raft {
+        height * 0.888_888_9
+    } else {
+        height / 3.0
+    };
+    Some(Vec3::new(0.0, f64::from(ride), f64::from(offset)))
 }
 
 // =============================================================================================

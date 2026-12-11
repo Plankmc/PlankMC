@@ -396,9 +396,10 @@ async fn interact(script: &mut TickScript<'_>, target: i32) -> Result<()> {
 }
 
 /// The line with every entity label normalised (spawn order differs per server).
-/// [`mount_line`] for the camel: its rider's seat position is left out. A summoned camel's
-/// yaw and sitting pose differ from Paper's at the mount (known difference: Paper seats the
-/// rider at x 2.5 and a standing camel's height, Plank's camel starts turned and lower).
+/// [`mount_line`] for the camel: the rider's seat position is left out. A summoned camel's
+/// seat follows its stand-up animation (the world's game time, which the two servers do not
+/// share) and Plank's camel turns slowly where Paper's stays; the seat height itself matches
+/// Paper's for a standing camel.
 fn camel_line(l: &str) -> Option<String> {
     if l.starts_with("player_position ") {
         return None;

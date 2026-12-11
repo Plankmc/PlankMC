@@ -908,6 +908,29 @@ fn m11d_seam_riding_the_vehicle_positions_its_player_rider() {
 }
 
 #[test]
+fn a_player_sits_at_the_passenger_attachment_of_each_mount() {
+    for (kind, attach) in [
+        ("minecraft:pig", 0.86875_f32),
+        ("minecraft:horse", 1.44375),
+        ("minecraft:llama", 1.37),
+        ("minecraft:strider", 1.7),
+        ("minecraft:spider", 0.765),
+    ] {
+        let (mut world, mut players) = riding_world();
+        let vehicle = world.add_mob(kind, AT);
+        assert!(mount_player(&mut world, &mut players, PLAYER, vehicle), "{kind}");
+        let ridden = entity(&world, vehicle).base.clone();
+        let feet = players.inner.get(PLAYER).unwrap().facts.feet;
+        let z: f32 = if kind == "minecraft:llama" { -0.3 } else { 0.0 };
+        let radians = -ridden.yaw * (std::f32::consts::PI / 180.0);
+        let expected_y = ridden.pos.y + f64::from(attach) - 0.6;
+        assert!((feet.y - expected_y).abs() < 1.0e-6, "{kind}: {feet:?}");
+        let expected_z = ridden.pos.z + f64::from(crate::util::mth::cos(radians)) * f64::from(z);
+        assert!((feet.z - expected_z).abs() < 1.0e-6, "{kind}: {feet:?}");
+    }
+}
+
+#[test]
 fn m11d_seam_riding_a_dismount_places_the_player_by_the_animal_offsets() {
     let (mut world, mut players) = riding_world();
     let chicken = world.add_mob("minecraft:chicken", AT);
