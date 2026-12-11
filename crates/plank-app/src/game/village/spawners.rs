@@ -1,5 +1,5 @@
-//! The cat, siege and wandering trader spawners' state (M11e SK-W): their slots in the custom
-//! spawner list. SP and WT fill the rules; the neutral ticks draw nothing and spawn nothing.
+//! The cat, siege and wandering trader spawners' state (M11e SK-W; SP and WT filled the cat,
+//! siege and trader rules): their slots in the custom spawner list.
 
 use plank_game::village::cat_spawn::cat_spawner_tick;
 use plank_game::village::siege::{Siege, siege_tick};
