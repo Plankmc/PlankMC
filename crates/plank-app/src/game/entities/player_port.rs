@@ -457,9 +457,22 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        self.run_living(world, connection, knockback, |state, ctx| {
+        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })
+        })?;
+        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
+        // `hurtServer`); the level tick respawns them.
+        if outcome.hurt
+            && let Some(shoulders) =
+                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
+                    self, world, target,
+                )
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.push_pending_shoulder(shoulders.left);
+            player.push_pending_shoulder(shoulders.right);
+        }
+        Some(outcome)
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance

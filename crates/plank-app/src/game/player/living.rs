@@ -621,15 +621,26 @@ impl ServerState {
     /// M11d PR: `ServerPlayer.handleShoulderEntities` and the drop of the shoulder entities
     /// (after the 20-tick grace) when the player falls, is in water, flies, sleeps or stands in
     /// powder snow: each saved entity respawns at the player's feet + 0.7 with the player as
-    /// its owner.
+    /// its owner. Entities dropped by damage are respawned first.
     fn handle_player_shoulders(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let owner = player.uuid().as_u128();
+        let pos = player.pos();
+        let pending = self
+            .players
+            .get_mut(&connection)
+            .map_or_else(Vec::new, Player::take_pending_shoulders);
+        for tag in pending {
+            self.respawn_shoulder_entity(&tag, pos, owner);
+        }
         let Some(player) = self.players.get(&connection) else {
             return;
         };
         if player.body_removed() {
             return;
         }
-        let pos = player.pos();
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
@@ -670,28 +681,31 @@ impl ServerState {
             &plank_game::entity::mob::shoulder::ShoulderData::default(),
         );
         for tag in [shoulders.left, shoulders.right] {
-            if tag.is_empty() {
-                continue;
-            }
-            let decoded = plank_game::entity::nbt::decode_with(
-                &tag,
-                &mut self.block_changes.context.entity_random,
-            );
-            let plank_game::entity::nbt::Decoded::Record(entity) = decoded else {
-                continue;
-            };
-            let mut entity = *entity;
-            if let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind
-                && let plank_game::entity::mob::species::Species::Parrot(data) = &mut mob.species
-            {
-                data.tame.set_owner(Some(owner));
-                data.tame.tame = true;
-            }
-            entity.base.pos = Vec3::new(pos.x, pos.y + 0.7, pos.z);
-            entity.base.old_pos = entity.base.pos;
-            entity.base.sync_position = true;
-            self.add_store_entity(entity);
+            self.respawn_shoulder_entity(&tag, pos, owner);
         }
+    }
+
+    /// One saved shoulder entity back into the level at `pos` (feet + 0.7), owned by `owner`.
+    fn respawn_shoulder_entity(&mut self, tag: &Compound, pos: Vec3, owner: u128) {
+        if tag.is_empty() {
+            return;
+        }
+        let decoded =
+            plank_game::entity::nbt::decode_with(tag, &mut self.block_changes.context.entity_random);
+        let plank_game::entity::nbt::Decoded::Record(entity) = decoded else {
+            return;
+        };
+        let mut entity = *entity;
+        if let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind
+            && let plank_game::entity::mob::species::Species::Parrot(data) = &mut mob.species
+        {
+            data.tame.set_owner(Some(owner));
+            data.tame.tame = true;
+        }
+        entity.base.pos = Vec3::new(pos.x, pos.y + 0.7, pos.z);
+        entity.base.old_pos = entity.base.pos;
+        entity.base.sync_position = true;
+        self.add_store_entity(entity);
     }
 
     /// One player's living tick and what it asks the application to do.

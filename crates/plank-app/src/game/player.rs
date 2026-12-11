@@ -109,6 +109,9 @@ pub(crate) struct Player {
     /// The game time the last shoulder entity landed (M11d PR). Not saved: the 20-tick
     /// release grace restarts at every join.
     shoulder_time: i64,
+    /// Entities dropped from the shoulders by damage, waiting for the level's tick to
+    /// respawn them (M11d PR). Not saved.
+    pending_shoulders: Vec<Compound>,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
     /// Not saved.
     jump_power: f32,
@@ -238,6 +241,7 @@ impl Player {
                 .cloned(),
             shoulders: shoulder_data(spawn.raw.as_deref()),
             shoulder_time: 0,
+            pending_shoulders: Vec::new(),
             jump_power: 0.0,
             sleeping: None,
             woke_up: None,
@@ -363,6 +367,19 @@ impl Player {
     /// Stamps the last shoulder landing (M11d PR).
     pub(crate) fn set_shoulder_time(&mut self, time: i64) {
         self.shoulder_time = time;
+    }
+
+    /// Queues an entity compound dropped from a shoulder, for the level tick to respawn
+    /// (M11d PR).
+    pub(crate) fn push_pending_shoulder(&mut self, tag: Compound) {
+        if !tag.is_empty() {
+            self.pending_shoulders.push(tag);
+        }
+    }
+
+    /// Takes the shoulder entities waiting to respawn (M11d PR).
+    pub(crate) fn take_pending_shoulders(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.pending_shoulders)
     }
 
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
