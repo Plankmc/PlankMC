@@ -825,6 +825,9 @@ pub trait BlockWorld {
     /// The default answers `None`; a level that owns a
     /// [`RaidLevel`](crate::village::raid_store::RaidLevel) answers it here. The transient
     /// runtimes are in [`WorldContext::raids`].
+    ///
+    /// The villager raid brain (M11e RB) reads the raid at a position through
+    /// [`crate::village::raid::raid_at`] over this seam and the runtimes.
     fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
         None
     }
