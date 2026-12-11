@@ -459,7 +459,7 @@ fn try_to_sit(cx: &mut MobCtx<'_>) {
     let id = cx.id;
     if cx
         .with_other_ai(id, |ai, _| {
-            crate::entity::ai::Navigator::stop(&mut ai.navigation)
+            crate::entity::ai::Navigator::stop(&mut ai.navigation);
         })
         .is_none()
     {

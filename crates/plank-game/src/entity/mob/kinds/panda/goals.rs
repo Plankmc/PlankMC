@@ -299,7 +299,7 @@ impl PandaBreedGoal {
             let ticks = cx.mob.base().tick_count;
             if self.unhappy_cooldown <= ticks {
                 super::update(cx.mob, |data| {
-                    data.unhappy_counter = super::TOTAL_UNHAPPY_TIME
+                    data.unhappy_counter = super::TOTAL_UNHAPPY_TIME;
                 });
                 self.unhappy_cooldown = ticks + 600;
             }
