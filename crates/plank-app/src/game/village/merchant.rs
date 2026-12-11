@@ -192,7 +192,7 @@ fn is_villager(state: &ServerState, merchant: i32) -> bool {
 
 /// The offers of an entity, generating the missing list first (`getOffers`'s lazy
 /// `updateTrades`).
-fn ensure_offers(state: &mut ServerState, merchant: i32) {
+pub(crate) fn ensure_offers(state: &mut ServerState, merchant: i32) {
     if is_villager(state, merchant) {
         let missing =
             villager_state(state, merchant).is_some_and(|villager| villager.offers.is_none());
@@ -271,8 +271,16 @@ fn add_trade_set_with(
     };
     let hooks = Arc::clone(&state.block_changes.context.hooks);
     let scope = state.hook_scope();
-    let offers = {
-        let random = state.block_changes.context.loot_sequences.get(set);
+    // `LootContext.Builder.create(tradeSet.randomSequence())`: the set's own sequence, or the
+    // level random when the set names none.
+    let sequence = trade_data()
+        .trade_set(set)
+        .and_then(|trade_set| trade_set.random_sequence.clone());
+    let offers = if let Some(sequence) = sequence {
+        let random = state.block_changes.context.loot_sequences.get(&sequence);
+        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
+    } else {
+        let random = &mut state.block_changes.context.random;
         add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
     };
     if offers.is_empty() {
@@ -291,8 +299,14 @@ fn add_trade_set_with(
 }
 
 /// `Villager.updateSpecialPrices(player)`: resets every offer's special price, then applies
-/// the player's gossip reputation and hero of the village.
-fn update_special_prices(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
+/// the player's gossip reputation and hero of the village. The call sites are the merchant
+/// screen opening (here) and, in vanilla, gossip changes, restocks and hurts of the trading
+/// player.
+pub(crate) fn update_special_prices(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    merchant: i32,
+) {
     let Some((uuid, hero_amplifier)) = state.players.get(&connection).map(|player| {
         (
             player.uuid().as_u128(),
@@ -643,15 +657,11 @@ fn clear_trading_player(state: &mut ServerState, merchant: i32, player_id: i32) 
         return;
     };
     match &mut mob.species {
-        Species::Villager(villager) => {
-            if villager.trading_player == Some(player_id) {
-                villager.stop_trading();
-            }
+        Species::Villager(villager) if villager.trading_player == Some(player_id) => {
+            villager.stop_trading();
         }
-        Species::WanderingTrader(trader) => {
-            if trader.trading_player == Some(player_id) {
-                trader.trading_player = None;
-            }
+        Species::WanderingTrader(trader) if trader.trading_player == Some(player_id) => {
+            trader.trading_player = None;
         }
         _ => {}
     }
@@ -679,13 +689,13 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
     let Some(session) = state.containers.merchants.remove(connection) else {
         return;
     };
+    let player_id = player.entity_id();
     if player
         .inventory()
         .menus
         .open_menu()
         .is_some_and(|menu| menu.container_id() == session.container_id)
     {
-        let player_id = player.entity_id();
         let mut menu_state = player_state(player);
         menu_state.present = false;
         let mut out = MenuOutput::default();
@@ -694,8 +704,8 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
         // The connection is gone: only the drops matter.
         out.packets.clear();
         deliver_to(player, &mut state.block_changes.context.events, out);
-        clear_trading_player(state, session.merchant, player_id);
     }
+    clear_trading_player(state, session.merchant, player_id);
 }
 
 /// D7 step 6b for merchant menus: forgets sessions whose menu was replaced and closes those
@@ -711,7 +721,7 @@ pub(crate) fn tick(state: &mut ServerState) {
                 .inventory()
                 .menus
                 .open_menu()
-                .map(|menu| menu.container_id())
+                .map(plank_game::menu::Menu::container_id)
         });
         if open != Some(session.container_id) {
             // The menu was replaced: the session ends with it.
@@ -784,6 +794,8 @@ fn apply_trade(
         }
         if level_up {
             update_villager_trades(state, merchant);
+            // `updateTrades` refreshes the special prices of the trading player.
+            update_special_prices(state, connection, merchant);
             add_regeneration(state, merchant);
         }
         if completed.orb {
@@ -950,7 +962,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         .get_mut(&connection)
         .and_then(|player| player.inventory_mut().menus.open_menu_mut())
         .and_then(|menu| menu.logic.as_merchant())
-        .and_then(|merchant| merchant.take_trade_updated());
+        .and_then(merchant_menu::MerchantMenu::take_trade_updated);
     if let Some(valid) = updated {
         let sound = if valid {
             "minecraft:entity.villager.yes"

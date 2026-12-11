@@ -250,7 +250,10 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
     let mut out = MenuOutput::default();
     h.menus
         .broadcast_full_state(&mut h.inventory, None, &mut out);
-    let out = h.click(SLOT_RESULT as i32, ClickInput::Pickup);
+    let out = h.click(
+        i32::try_from(SLOT_RESULT).expect("the result slot fits an i32"),
+        ClickInput::Pickup,
+    );
     assert!(
         out.packets
             .iter()
@@ -301,7 +304,10 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
     let mut out = MenuOutput::default();
     h.menus
         .broadcast_full_state(&mut h.inventory, None, &mut out);
-    let _ = h.click(SLOT_RESULT as i32, ClickInput::QuickMove);
+    let _ = h.click(
+        i32::try_from(SLOT_RESULT).expect("the result slot fits an i32"),
+        ClickInput::QuickMove,
+    );
     let pending = h.menu().pending().cloned().expect("a pending quick trade");
     assert!(pending.quick_move);
     assert_eq!(

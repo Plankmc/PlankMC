@@ -329,9 +329,9 @@ impl MerchantMenu {
         let Some(offer) = self.offer(index).cloned() else {
             return;
         };
-        self.move_from_inventory_to_payment_slot(core, access, SLOT_INPUT_1, &offer.base_cost_a);
+        Self::move_from_inventory_to_payment_slot(SLOT_INPUT_1, &offer.base_cost_a, core, access);
         if let Some(cost_b) = &offer.cost_b {
-            self.move_from_inventory_to_payment_slot(core, access, SLOT_INPUT_2, cost_b);
+            Self::move_from_inventory_to_payment_slot(SLOT_INPUT_2, cost_b, core, access);
         }
         self.update_sell_item(access);
     }
@@ -339,15 +339,13 @@ impl MerchantMenu {
     /// `MerchantMenu.moveFromInventoryToPaymentSlot`: merges matching inventory stacks into a
     /// payment slot up to the stack's maximum.
     fn move_from_inventory_to_payment_slot(
-        &self,
-        core: &MenuCore,
-        access: &mut Access<'_>,
         payment_slot: usize,
         cost: &crate::village::offers::ItemCost,
+        core: &MenuCore,
+        access: &mut Access<'_>,
     ) {
-        for index in PLAYER_START..SLOT_COUNT.min(core.slots.len()) {
-            let slot = core.slots[index];
-            let Some(inventory_item) = access.stack(&slot) else {
+        for slot in core.slots.iter().take(SLOT_COUNT).skip(PLAYER_START) {
+            let Some(inventory_item) = access.stack(slot) else {
                 continue;
             };
             if inventory_item.is_empty() || !cost.test(&inventory_item) {
@@ -367,7 +365,7 @@ impl MerchantMenu {
             let new_payment = inventory_item.copy_with_count(current.count() + moved);
             let mut rest = inventory_item;
             rest.shrink(moved);
-            access.put(&slot, rest);
+            access.put(slot, rest);
             access.local[payment_slot] = ItemSlot::from_stack(new_payment.clone());
             if new_payment.count() >= max {
                 break;
@@ -407,10 +405,11 @@ impl MerchantMenu {
         }
         access.local[SLOT_INPUT_1] = ItemSlot::from_stack(buy_a);
         access.local[SLOT_INPUT_2] = ItemSlot::from_stack(buy_b);
-        if counted_use && replacement.is_none() {
-            if let Some(entry) = self.offer_mut(pending.offer) {
-                entry.increase_uses();
-            }
+        if counted_use
+            && replacement.is_none()
+            && let Some(entry) = self.offer_mut(pending.offer)
+        {
+            entry.increase_uses();
         }
         if pending.quick_move {
             let mut sold = offer.result.clone();

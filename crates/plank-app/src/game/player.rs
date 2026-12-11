@@ -1025,18 +1025,14 @@ impl Player {
             | S::UseItemOn(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
-            // Menu buttons (the lectern's, M9b D35) and the crafter's slot toggles (M9 R8) are
+            // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and
+            // the merchant screen's selection (M11e ME, handled by the game state) are
             // handled by the game state; other button menus (enchanting, stonecutter, loom)
             // do not exist yet (M7 D22).
-            ignored @ (S::ContainerButtonClick(_) | S::ContainerSlotStateChanged(_)) => {
+            ignored @ (S::ContainerButtonClick(_)
+            | S::ContainerSlotStateChanged(_)
+            | S::SelectTrade(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
-            }
-            // The merchant screen's selection is handled by the game state (M11e ME).
-            S::SelectTrade(_) => {
-                trace!(
-                    "{}: merchant selection handled by the game loop",
-                    self.profile.name
-                );
             }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }

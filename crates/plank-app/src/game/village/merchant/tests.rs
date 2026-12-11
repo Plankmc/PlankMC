@@ -159,12 +159,30 @@ impl Game {
     }
 
     fn click(&mut self, slot: i16) {
+        self.click_with(
+            slot,
+            plank_protocol::packets::play::inventory::ClickType::Pickup,
+        );
+    }
+
+    fn quick_click(&mut self, slot: i16) {
+        self.click_with(
+            slot,
+            plank_protocol::packets::play::inventory::ClickType::QuickMove,
+        );
+    }
+
+    fn click_with(
+        &mut self,
+        slot: i16,
+        input: plank_protocol::packets::play::inventory::ClickType,
+    ) {
         let packet = ContainerClick {
             container_id: VarInt(self.open_id()),
             state_id: VarInt(self.state_id()),
             slot,
             button: 0,
-            input: plank_protocol::packets::play::inventory::ClickType::Pickup,
+            input,
             changed_slots: Vec::new(),
             carried: HashedStack::EMPTY,
         };
@@ -512,4 +530,262 @@ fn m11e_me_prepare_interaction_generates_the_offers() {
         villager.offers.is_some(),
         "getOffers filled the list (empty without a profession)"
     );
+}
+
+#[test]
+fn m11e_me_hero_of_the_village_discounts_the_offers() {
+    let mut game = Game::new();
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .living_mut()
+        .effects
+        .add(MobEffectInstance::new(
+            effect_id("minecraft:hero_of_the_village"),
+            200,
+            0,
+        ));
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 10),
+            ("minecraft:bread", 1),
+            4,
+            1,
+        )]),
+    );
+    let villager = villager_state(&mut game.state, id).unwrap();
+    let special = villager
+        .offers
+        .as_ref()
+        .unwrap()
+        .offers()
+        .next()
+        .unwrap()
+        .special_price_diff;
+    assert_eq!(special, -3, "floor((0.3 + 0.0625 * 0) * 10)");
+    let packets = game.take();
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert_eq!(
+        sent[0].offers[0].special_price_diff, -3,
+        "the packet carries the discounted price"
+    );
+}
+
+#[test]
+fn m11e_me_wandering_trader_screen_has_no_progress_or_restock() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let id = game
+        .state
+        .summon_entity("minecraft:wandering_trader", feet, None)
+        .unwrap();
+    let player_id = game.state.players[&ALEX].entity_id();
+    {
+        let trader = trader_state(&mut game.state, id).unwrap();
+        trader.offers = Some(offers(vec![offer(
+            ("minecraft:emerald", 1),
+            ("minecraft:bread", 2),
+            4,
+            1,
+        )]));
+        trader.trading_player = Some(player_id);
+    }
+    open_merchant_screen(&mut game.state, ALEX, id);
+    let packets = game.take();
+    let screens: Vec<OpenScreen> = decode(&packets, cb::OPEN_SCREEN);
+    assert_eq!(
+        screens[0].title,
+        TextComponent::translatable("entity.minecraft.wandering_trader", Vec::new())
+    );
+    let sent: Vec<OffersPacket> = decode(&packets, cb::MERCHANT_OFFERS);
+    assert_eq!(sent[0].villager_level.0, 1);
+    assert_eq!(sent[0].villager_xp.0, 0);
+    assert!(!sent[0].show_progress);
+    assert!(!sent[0].can_restock);
+}
+
+#[test]
+fn m11e_me_quick_move_result_trades_and_gives_the_stack() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.quick_click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .uses,
+        1
+    );
+    assert_eq!(
+        game.count("minecraft:bread"),
+        3,
+        "the sold bread is in the inventory"
+    );
+    assert_eq!(game.count("minecraft:emerald"), 0, "the payment was taken");
+}
+
+#[derive(Debug)]
+struct CancelSelect;
+
+impl GameHooks for CancelSelect {
+    fn trade_select(&self, _scope: plank_game::hooks::Scope, _event: &TradeSelect) -> Decision {
+        Decision::Cancel
+    }
+}
+
+#[test]
+fn m11e_me_cancelled_selection_keeps_the_inventory() {
+    let mut game = Game::new();
+    install_hooks(&mut game.state, Arc::new(CancelSelect));
+    open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 5));
+    game.select(0);
+    let menu = game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap();
+    assert!(menu.local[SLOT_INPUT_1].is_empty(), "nothing moved");
+    assert_eq!(game.count("minecraft:emerald"), 5);
+}
+
+#[derive(Debug)]
+struct CheapTrade;
+
+impl GameHooks for CheapTrade {
+    fn player_trade(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        event: &PlayerTrade,
+    ) -> Decision<TradeChange> {
+        let mut offer = event.offer.clone();
+        offer.base_cost_a = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
+        Decision::Modify(TradeChange {
+            offer: Some(offer),
+            increase_trade_uses: false,
+            reward_exp: false,
+        })
+    }
+}
+
+#[test]
+fn m11e_me_modified_trade_uses_the_replacement_and_the_flags() {
+    let mut game = Game::new();
+    install_hooks(&mut game.state, Arc::new(CheapTrade));
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 2));
+    game.select(0);
+    game.take();
+    game.click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.xp, 0, "rewarding experience was refused");
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .uses,
+        0,
+        "the use was not counted"
+    );
+    assert_eq!(
+        game.state.players[&ALEX]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .local[SLOT_INPUT_1]
+            .stack(),
+        Some(&stack("minecraft:emerald", 1)),
+        "the replacement took one emerald, the rest stays in the payment slot"
+    );
+}
+
+#[test]
+fn m11e_me_disconnect_returns_the_payment_and_stops_the_trade() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 5));
+    game.select(0);
+    game.take();
+    game.state
+        .handle(Inbound::Leave { connection: ALEX }, Instant::now());
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(villager.trading_player, None);
+    assert!(game.state.containers.merchants.get(ALEX).is_none());
+    // The payment could not go back into the leaving player's inventory: it was dropped
+    // (queued as a world event, or already an item entity).
+    let queued = game
+        .state
+        .block_changes
+        .context
+        .events
+        .drain()
+        .any(|event| matches!(event, plank_game::world::events::WorldEvent::SpawnItem { stack, .. } if stack.item() == ItemId::from_name("minecraft:emerald").unwrap()));
+    let area = [-40.0, -80.0, -40.0, 40.0, 40.0, 40.0];
+    let spawned = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .entities_in(&area, |_| true)
+        .into_iter()
+        .any(|id| {
+            matches!(
+                game.state
+                    .block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .map(|entity| &entity.kind),
+                Some(plank_game::entity::EntityKind::Item(item))
+                    if item.stack().item() == ItemId::from_name("minecraft:emerald").unwrap()
+            )
+        });
+    assert!(queued || spawned, "the payment was dropped into the world");
 }
