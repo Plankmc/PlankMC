@@ -73,10 +73,6 @@ fn vehicle_line_raw(l: &str) -> Option<String> {
     if is_pickup(l) {
         return None;
     }
-    // Plank echoes the actor's own swing (Paper sends it to the other players only).
-    if l == "other minecraft:swing_animation" {
-        return None;
-    }
     // Plank does not resend the furnace cart's default synched value Paper sends (the TK
     // default-elision pin).
     if l.starts_with("entity_data ") && l.ends_with(" [13=true]") {

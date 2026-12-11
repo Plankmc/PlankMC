@@ -814,7 +814,9 @@ impl ServerState {
         };
         self.drain_entity_events();
         if let InteractionResult::Success(SwingSource::Server) = result {
-            self.swing_for_server(connection, hand);
+            // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
+            // to the actor too (vanilla's `sendToSelf`).
+            self.swing_for_server_and_self(connection, hand);
         }
     }
 
@@ -933,7 +935,21 @@ impl ServerState {
     }
 
     /// `swing(hand, true)`: the viewers and the player itself see the hand swing.
+    /// M11d: the successful interaction's swing. Paper's `swing(hand, sendToSelf = false)`
+    /// reaches the other players only: the client already animates its own hand.
     fn swing_for_server(&mut self, connection: ConnectionId, hand: i32) {
+        let hand_id = if hand == 1 {
+            entity_hand::OFF_HAND
+        } else {
+            entity_hand::MAIN_HAND
+        };
+        self.tracking
+            .swing_hand(connection, hand_id, &mut self.players);
+    }
+
+    /// The swing of a server-only interaction (`SUCCESS_SERVER`): the viewers get it and so
+    /// does the actor (vanilla's `sendToSelf = true`, as the client predicted nothing).
+    fn swing_for_server_and_self(&mut self, connection: ConnectionId, hand: i32) {
         let hand_id = if hand == 1 {
             entity_hand::OFF_HAND
         } else {

@@ -178,7 +178,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
 
     // A glass bottle on another full hive: a honey bottle.
@@ -200,7 +200,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     Ok(())
 }
@@ -297,7 +297,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     lab.cmd("kill @e[type=minecraft:iron_golem]").await?;
     lab.steps("clear", 22).await?;
@@ -315,7 +315,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     lab.cmd("kill @e[type=minecraft:snow_golem]").await?;
     lab.steps("clear", 22).await?;
@@ -332,7 +332,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     Ok(())
 }
@@ -412,7 +412,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     lab.cmd("kill @e[tag=m]").await?;
     lab.steps("clear", 22).await?;
@@ -438,7 +438,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(l))
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
     Ok(())
 }
@@ -465,21 +465,8 @@ fn hash_ids(l: &str) -> String {
     out
 }
 
-/// The pins of the animals suites, each a reported gap (see the research note): Plank echoes
-/// the actor's own swing (Paper sends it to the other players only), sends neither the
-/// mooshroom's shear particles nor its shear sound, and keeps a sheared hive's honey level
-/// (Paper sets it to 0). Entity labels and raw ids are normalised.
-fn pin_animal_line(l: &str) -> Option<String> {
-    if l == "other minecraft:swing_animation" || l == "other minecraft:level_particles" {
-        return None;
-    }
-    if l.starts_with("sound_entity ") && l.contains("mooshroom.shear") {
-        return None;
-    }
-    let l = hash_ids(&crate::differential_mobs::norm_labels(l, "<none>"));
-    Some(if l.contains("honey_level=") {
-        mask(&l, "honey_level=", "]")
-    } else {
-        l
-    })
+/// Entity labels and raw entity ids normalised (spawn order and id allocation differ per
+/// server); everything else is compared as it arrives.
+fn pin_animal_line(l: &str) -> String {
+    hash_ids(&crate::differential_mobs::norm_labels(l, "<none>"))
 }

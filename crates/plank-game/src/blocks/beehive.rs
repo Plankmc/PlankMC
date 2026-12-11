@@ -87,8 +87,10 @@ pub fn use_item_on(
         return None;
     }
     harvest(world, pos, state, placer);
+    // `BeehiveBlock.useItemOn` returns `InteractionResult.SUCCESS` (client-predicted): the
+    // server does not send the actor its own swing.
     Some(UseOutcome::of(InteractionResult::Success(
-        SwingSource::Server,
+        SwingSource::Client,
     )))
 }
 
@@ -101,6 +103,9 @@ fn harvest(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, placer: &Place
     if hive_contains_bees(world.as_dyn(), pos) {
         anger_nearby_bees(world, pos);
     }
+    // `releaseBeesAndResetHoneyLevel`: the honey level goes back to 0 (and the block update
+    // reaches the clients) before the bees are released.
+    beehive::reset_honey_level(world, pos, state);
     beehive::empty_all_living(
         world,
         pos,
