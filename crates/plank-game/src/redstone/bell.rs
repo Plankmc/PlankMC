@@ -101,6 +101,8 @@ pub fn attempt_to_ring_by(
     if decision.is_cancelled() {
         return false;
     }
+    // `BellBlockEntity.onHit(direction)`: the shake starts (it queues the block event).
+    crate::village::bell::on_hit(world, pos, direction);
     let data = i32::try_from(direction.ordinal()).unwrap_or(0);
     block_event(world, pos, state, EVENT_RING, data);
     play_sound(
@@ -115,7 +117,8 @@ pub fn attempt_to_ring_by(
     true
 }
 
-/// `triggerEvent` (bells): the ring event is sent while the bell's block entity is there.
+/// `triggerEvent` (bells): the ring event is sent while the bell's block entity is there; it
+/// restarts the block entity's shake and refreshes its nearby entities.
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -123,8 +126,11 @@ pub fn trigger_event(
     b0: i32,
     b1: i32,
 ) -> bool {
-    let _ = b1;
-    b0 == EVENT_RING && has_bell_entity(world.as_dyn(), state, pos)
+    if b0 != EVENT_RING || !has_bell_entity(world.as_dyn(), state, pos) {
+        return false;
+    }
+    crate::village::bell::trigger(world, pos, crate::piston::from_3d_data(b1));
+    true
 }
 
 /// `isProperHit`: a side face (not the top or bottom), below the top 3/16, on a side the

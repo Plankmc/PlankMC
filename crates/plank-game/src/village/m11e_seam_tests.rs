@@ -225,16 +225,15 @@ fn m11e_seam_wandering_trader_tick_draws_nothing() {
 // --- bell -----------------------------------------------------------------------------------
 
 #[test]
-fn m11e_seam_bell_tick_is_neutral() {
+fn m11e_seam_bell_tick_advances_the_shake() {
     let mut world = MemoryWorld::new();
     let mut bell = BellResonance {
         ticks: 7,
         shaking: true,
         ..BellResonance::default()
     };
-    let before = bell.clone();
     assert!(!bell_tick(&mut world, bell_pos(), &mut bell));
-    assert_eq!(bell, before, "the neutral step changes nothing");
+    assert_eq!(bell.ticks, 8);
 }
 
 // --- merchant -------------------------------------------------------------------------------
