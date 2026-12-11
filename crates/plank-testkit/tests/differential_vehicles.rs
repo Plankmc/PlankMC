@@ -357,6 +357,7 @@ const BOOSTERS: [&str; 13] = [
 fn cart_loop() {
     differential("vehicles_cart_loop", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.cmds(&LOOP).await?;
             lab.cmds(&BOOSTERS).await?;
