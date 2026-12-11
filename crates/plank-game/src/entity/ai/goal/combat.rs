@@ -106,6 +106,8 @@ pub enum MeleeKind {
     /// `Spider.SpiderAttackGoal` (M11b CS): not while carrying a passenger, and in the light
     /// the target may be forgotten (see [`MeleeAttackGoal::can_continue`]).
     Spider,
+    /// M11d GT: `PolarBear.PolarBearMeleeAttackGoal`, with the standing windup.
+    PolarBear,
 }
 
 /// `MeleeAttackGoal`: chases the target and hits it in reach.
@@ -154,6 +156,7 @@ impl MeleeAttackGoal {
             MeleeKind::Zombie => "ZombieAttackGoal",
             MeleeKind::Skeleton => "",
             MeleeKind::Spider => "SpiderAttackGoal",
+            MeleeKind::PolarBear => "PolarBearMeleeAttackGoal",
         }
     }
 
@@ -218,7 +221,7 @@ impl MeleeAttackGoal {
         match self.kind {
             MeleeKind::Zombie => self.raise_arm_ticks = 0,
             MeleeKind::Skeleton => set_aggressive(cx.mob, true),
-            MeleeKind::Plain | MeleeKind::Spider => {}
+            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::PolarBear => {}
         }
     }
 
@@ -237,6 +240,9 @@ impl MeleeAttackGoal {
         cx.nav.stop();
         if matches!(self.kind, MeleeKind::Zombie | MeleeKind::Skeleton) {
             set_aggressive(cx.mob, false);
+        }
+        if self.kind == MeleeKind::PolarBear {
+            crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
         }
     }
 
@@ -288,12 +294,48 @@ impl MeleeAttackGoal {
     /// `checkAndPerformAttack`: when the cooldown is over, the target in melee range and in
     /// sight, the cooldown restarts and the mob hits.
     fn check_and_perform_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        if self.kind == MeleeKind::PolarBear {
+            self.check_and_perform_polar_bear_attack(cx, target);
+            return;
+        }
         if self.ticks_until_attack <= 0
             && within_melee_range(cx.mob, target)
             && cx.sensing.has_line_of_sight(cx.mob, target)
         {
             self.ticks_until_attack = adjusted_tick_delay(true, 20);
             crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+        }
+    }
+
+    /// `PolarBear.PolarBearMeleeAttackGoal.checkAndPerformAttack`: in reach the hit stands the
+    /// bear down; within `(target width + 3)²` a due attack stands it down and resets the
+    /// cooldown, and with 10 or fewer ticks left it stands up and warns; further away the
+    /// cooldown resets and it stands down.
+    fn check_and_perform_polar_bear_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) {
+        use crate::entity::mob::kinds::polar_bear;
+        let Some(facts) = cx.mob.living(target) else {
+            return;
+        };
+        let distance = super::target::dist_sqr(cx.mob.base().pos, facts.pos);
+        if self.ticks_until_attack <= 0 && within_melee_range(cx.mob, target) {
+            self.ticks_until_attack = adjusted_tick_delay(true, 20);
+            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+            polar_bear::set_standing(cx.mob, false);
+            return;
+        }
+        let width = facts.bounding_box[3] - facts.bounding_box[0];
+        if distance < f64::from((width + 3.0) * (width + 3.0)) {
+            if self.ticks_until_attack <= 0 {
+                polar_bear::set_standing(cx.mob, false);
+                self.ticks_until_attack = adjusted_tick_delay(true, 20);
+            }
+            if self.ticks_until_attack <= 10 {
+                polar_bear::set_standing(cx.mob, true);
+                polar_bear::play_warning_sound(cx.mob);
+            }
+        } else {
+            self.ticks_until_attack = adjusted_tick_delay(true, 20);
+            polar_bear::set_standing(cx.mob, false);
         }
     }
 

@@ -392,6 +392,9 @@ impl Species {
                 // M11d IG.
                 | Self::IronGolem(_)
                 | Self::SnowGolem(_)
+                // M11d GT.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 
@@ -462,6 +465,9 @@ impl Species {
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
+                // M11d GT: the goat and the polar bear are `Animal`s.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 

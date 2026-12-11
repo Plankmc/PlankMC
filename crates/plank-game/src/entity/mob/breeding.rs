@@ -107,6 +107,8 @@ pub fn set_age_of(entity: &mut Entity, age: i32) {
         entity.base.height = height;
         // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
         super::kinds::hoglin::age_boundary_reached(mob);
+        // M11d GT: the goat's `ageBoundaryReached` (its attack damage).
+        super::kinds::goat::age_boundary_reached(mob);
         // M11c1 CU: the sulfur cube grows to size 2 when it comes of age.
         let grew = super::kinds::sulfur_cube::age_boundary_reached(entity, age);
         if grew {
