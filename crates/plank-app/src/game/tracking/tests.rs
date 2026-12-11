@@ -869,6 +869,19 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
             pig
         ));
     }
+    // Mounting teleported the rider's client; its confirmation lets the vehicle moves in.
+    let seat = game.player(2).pos();
+    game.send(
+        2,
+        Serverbound::AcceptTeleportation(plank_protocol::packets::play::AcceptTeleportation {
+            teleport_id: VarInt(2),
+            x: seat.x,
+            y: seat.y,
+            z: seat.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
     let mark = packets(&bravo).len();
     let packet = |x: f64, y: f64| {
         Serverbound::MoveVehicle(plank_protocol::packets::play::MoveVehicle {

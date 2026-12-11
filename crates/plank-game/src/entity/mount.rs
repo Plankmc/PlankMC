@@ -189,6 +189,10 @@ pub fn mount_player(
     {
         drop_passenger(world, previous, player);
     }
+    // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
+    // its client is teleported there (rotation relative).
+    position_player_rider(world, players, vehicle, player);
+    players.teleport_rider(player);
     true
 }
 
@@ -707,8 +711,11 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
 }
 
+/// A player's `VEHICLE` attachment point height (`Avatar.DEFAULT_VEHICLE_ATTACHMENT`).
+const PLAYER_VEHICLE_ATTACHMENT_Y: f64 = 0.6;
+
 /// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
-/// its yaw) is the player's feet (a player's vehicle attachment point is the origin). Moved
+/// its yaw) minus the player's own vehicle attachment point (0.6 up) is the player's feet. Moved
 /// silently through the port, like `Entity.setPos`.
 pub fn position_player_rider(
     world: &mut dyn BlockWorld,
@@ -735,7 +742,7 @@ pub fn position_player_rider(
     let attach = rotate_y(point, ridden.base.yaw);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x,
-        ridden.base.pos.y + attach.y,
+        ridden.base.pos.y + attach.y - PLAYER_VEHICLE_ATTACHMENT_Y,
         ridden.base.pos.z + attach.z,
     );
     players.move_rider(rider, pos);
@@ -791,6 +798,23 @@ fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
         Some("minecraft:chicken") if is_baby(vehicle) => Vec3::new(0.0, 0.375, 0.0),
         Some("minecraft:chicken") => Vec3::new(0.0, f64::from(0.7_f32), f64::from(-0.1_f32)),
         Some("minecraft:spider") => Vec3::new(0.0, f64::from(0.765_f32), 0.0),
+        // The mounts and carts a player rides (`passengerAttachments` of the entity types).
+        Some("minecraft:pig") => Vec3::new(0.0, f64::from(0.868_75_f32), 0.0),
+        Some("minecraft:horse") => Vec3::new(0.0, f64::from(1.443_75_f32), 0.0),
+        Some("minecraft:donkey") => Vec3::new(0.0, f64::from(1.112_5_f32), 0.0),
+        Some("minecraft:mule") => Vec3::new(0.0, f64::from(1.212_5_f32), 0.0),
+        Some("minecraft:skeleton_horse" | "minecraft:zombie_horse") => {
+            Vec3::new(0.0, f64::from(1.318_75_f32), 0.0)
+        }
+        Some(
+            "minecraft:minecart"
+            | "minecraft:chest_minecart"
+            | "minecraft:furnace_minecart"
+            | "minecraft:hopper_minecart"
+            | "minecraft:tnt_minecart"
+            | "minecraft:spawner_minecart"
+            | "minecraft:command_block_minecart",
+        ) => Vec3::new(0.0, f64::from(0.187_5_f32), 0.0),
         // M11d NT: the nautilus's passenger attachment (1.1375, a baby's 0.5).
         Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if is_baby(vehicle) => {
             Vec3::new(0.0, 0.5, 0.0)

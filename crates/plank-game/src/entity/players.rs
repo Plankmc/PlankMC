@@ -241,6 +241,12 @@ pub trait PlayerPort {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         let _ = (player, pos);
     }
+    /// `ServerPlayer.startRiding`'s `connection.teleport(position, ZERO, 0, 0)` with the
+    /// rotation relative: the rider's current position goes to its client (M11d). Does
+    /// nothing by default.
+    fn teleport_rider(&mut self, player: i32) {
+        let _ = player;
+    }
     /// `AbstractBoat.positionRider`'s turn of the player rider `player` on a boat (M11d BT):
     /// the yaw turns with the boat's `delta_rotation`, then the body yaw clamps it to 105
     /// degrees ([`super::vehicle::boat::turn_rider_yaw`]). Returns the clamp's correction
