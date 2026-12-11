@@ -971,6 +971,39 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
         };
         play_merchant_sound(state, session.merchant, sound);
     }
+    // Paper's `QUICK_MOVE` loop on the result slot repeats while the slot still holds the
+    // same item as the one taken (the result is recomputed from the payment left): finish the
+    // next take as well.
+    repeat_quick_move(state, connection, &completed, pending.quick_move);
+}
+
+/// Re-arms and finishes the next take of Paper's repeated quick move (see
+/// [`process_pending_trade`]).
+fn repeat_quick_move(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    completed: &CompletedTrade,
+    quick_move: bool,
+) {
+    if !quick_move {
+        return;
+    }
+    let repeats = with_menus(state, connection, |menus, _items, _external, _| {
+        let menu = menus.open_menu_mut()?;
+        let same = menu.local[merchant_menu::SLOT_RESULT]
+            .stack()
+            .is_some_and(|stack| stack.is_same_item(&completed.result));
+        if same && let Some(merchant) = menu.logic.as_merchant() {
+            merchant.set_pending(PendingTrade {
+                offer: completed.offer,
+                quick_move: true,
+            });
+        }
+        Some(same)
+    });
+    if repeats.flatten() == Some(true) {
+        process_pending_trade(state, connection);
+    }
 }
 
 /// Copies the entity's offers, level and experience into the open menu (after a level-up).

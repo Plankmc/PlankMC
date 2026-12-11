@@ -760,7 +760,18 @@ impl ServerState {
             let Some((view, mut extras)) = tracked(entity) else {
                 continue;
             };
-            extras.dirty_data = item::take_dirty(entity);
+            // The base's dirty values and the effects' (one packet, in index order, like
+            // Paper's `sendDirtyEntityData`).
+            let mut dirty = mob_view::take_effect_data(entity);
+            if let Some(items) = item::take_dirty(entity) {
+                for item in items {
+                    if !dirty.iter().any(|own| own.index == item.index) {
+                        dirty.push(item);
+                    }
+                }
+            }
+            dirty.sort_by_key(|item| item.index);
+            extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
             // M11a: a mob's attributes to sync go out with an update that runs.
             let dirty_attributes = mob_view::take_dirty_attributes(entity);
             extras.dirty_attributes = dirty_attributes.as_ref().map(|(packet, _)| packet.clone());

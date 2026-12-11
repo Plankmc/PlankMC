@@ -297,9 +297,14 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
             out.insert("AgeLocked", ageable.age_locked);
         }
 
-        // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
+        // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ), and neither has the
+        // villager or the wandering trader (`AbstractVillager` is an `AgeableMob`, not an
+        // `Animal`; Paper saves no `InLove` for them).
         if !mob.species.is_ageable_water_creature()
-            && !matches!(mob.species, Species::SulfurCube(_))
+            && !matches!(
+                mob.species,
+                Species::SulfurCube(_) | Species::Villager(_) | Species::WanderingTrader(_)
+            )
         {
             out.insert("InLove", ageable.in_love);
             if let Some(cause) = ageable.love_cause {

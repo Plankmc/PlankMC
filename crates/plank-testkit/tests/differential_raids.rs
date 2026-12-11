@@ -72,12 +72,7 @@ async fn bell_body(lab: &mut Lab<'_>) -> Result<()> {
         .use_on_step("ring", ALPHA, BlockPos::new(0, -60, 3), 3)
         .await?;
     lab.s.run_ticks("shake and resonate", 80).await?;
-    lab.window("bell", from, Style::QUIET, &|l| {
-        // The raider's synched metadata after the glow (`entity_data` with the effect
-        // particles and flags) is not sent for stored mobs yet (see the module doc): the
-        // effect itself is compared from the saved NBT below.
-        (!l.starts_with("entity_data")).then(|| l.to_owned())
-    });
+    lab.window("bell", from, Style::QUIET, &|l| Some(l.to_owned()));
     let saved = saved_with_tag(lab, "m").await?;
     let mut effects: Vec<String> = saved
         .iter()

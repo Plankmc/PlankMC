@@ -20,10 +20,13 @@ use plank_data::entities::DataDefault;
 use plank_game::entity::data::{DataValue, slot};
 use plank_game::entity::mob::Mob;
 use plank_game::entity::{Entity, EntityKind};
+use plank_game::living::effects::EffectParticle;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment, equipment_slot};
-use plank_protocol::packets::play::{SetPassengers, UpdateAttributes};
+use plank_protocol::packets::play::{
+    EntityDataItem, EntityDataValue, ParticleOptions, SetPassengers, UpdateAttributes,
+};
 use plank_protocol::types::{EncodedStack, VarInt};
 use tracing::warn;
 use uuid::Uuid;
@@ -135,6 +138,69 @@ fn is_default(type_id: i32, index: u8, value: &DataValue) -> bool {
         (DataValue::Boolean(v), DataDefault::Bool(d)) => *v == d,
         _ => false,
     }
+}
+
+/// The synched effect values of the mob `entity` for its tracker update
+/// (`LivingEntity.updateDataBeforeSync`): the particle list (index 10), the ambience (index
+/// 11) and the invisibility and glowing bits of the shared flags (index 0), taken from the
+/// effects after their tick. Empty when nothing changed.
+pub(super) fn take_effect_data(entity: &mut Entity) -> Vec<EntityDataItem> {
+    let type_id = entity.base.type_id;
+    let (changes, data) = {
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return Vec::new();
+        };
+        let changes = mob.living.effects.take_data_changes();
+        (changes, mob.living.effects.data().clone())
+    };
+    let mut items = Vec::new();
+    if let Some(index) = plank_game::entity::data::index(type_id, "DATA_SHARED_FLAGS_ID") {
+        let old = match entity.base.data.get(index) {
+            Some(DataValue::Byte(flags)) => flags.cast_signed(),
+            _ => 0,
+        };
+        let mut flags = old;
+        for (bit, on) in [(5, data.invisible), (6, data.glowing)] {
+            if on {
+                flags |= 1 << bit;
+            } else {
+                flags &= !(1 << bit);
+            }
+        }
+        if flags != old {
+            entity
+                .base
+                .data
+                .set(index, DataValue::Byte(flags.cast_unsigned()));
+            items.push(EntityDataItem {
+                index,
+                value: EntityDataValue::Byte(flags.cast_unsigned()),
+            });
+        }
+    }
+    if let Some(particles) = changes.particles {
+        items.push(EntityDataItem {
+            index: 10,
+            value: EntityDataValue::Particles(
+                particles
+                    .into_iter()
+                    .map(|particle| match particle {
+                        EffectParticle::Colored(argb) => ParticleOptions::EntityEffect(argb),
+                        EffectParticle::Simple(id) => {
+                            ParticleOptions::Simple(i32::try_from(id).unwrap_or(0))
+                        }
+                    })
+                    .collect(),
+            ),
+        });
+    }
+    if let Some(ambient) = changes.ambient {
+        items.push(EntityDataItem {
+            index: 11,
+            value: EntityDataValue::Boolean(ambient),
+        });
+    }
+    items
 }
 
 /// `getAttributesToSync` of the mob `entity`, drained: the `update_attributes` an update sends

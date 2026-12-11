@@ -441,6 +441,13 @@ impl MerchantMenu {
         self.pending = None;
         self.update_sell_item(access);
     }
+
+    /// Re-arms a pending result take: Paper's `QUICK_MOVE` loop on the result slot repeats
+    /// while the slot still holds the same item, so the application finishes one take and
+    /// starts the next.
+    pub fn set_pending(&mut self, pending: PendingTrade) {
+        self.pending = Some(pending);
+    }
 }
 
 impl MenuLogic for MerchantMenu {

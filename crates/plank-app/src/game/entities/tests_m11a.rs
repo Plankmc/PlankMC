@@ -14,7 +14,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, DamageEvent, RotateHead, SetEntityData, pack_degrees,
+    AddEntity, DamageEvent, EntityDataValue, RotateHead, SetEntityData, pack_degrees,
 };
 use plank_types::{BlockPos, Vec3};
 
@@ -497,4 +497,46 @@ fn sheep_and_pig_uses_change_the_hand_item() {
     hold(&mut state, "minecraft:carrot", 3);
     state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}
+
+/// A glowing effect added to a stored mob reaches the client in its next `entity_data`:
+/// the particle list (index 10) and the glowing bit (6) of the shared flags (index 0).
+#[test]
+fn mob_effect_data_syncs() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(
+        &mut state,
+        "minecraft:pillager",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    clear(&recorder);
+    {
+        let mut world = state.level_blocks();
+        plank_game::entity::mob::living::with_living(&mut world, id, |living, ctx| {
+            let effect = plank_game::living::effects::MobEffectInstance::new(
+                plank_game::living::effects::effect_id("minecraft:glowing"),
+                60,
+                0,
+            );
+            plank_game::living::effects::add_effect(living, ctx, effect);
+        });
+    }
+    state.tick(Instant::now());
+    let sent = packets(&recorder);
+    let items: Vec<(u8, EntityDataValue)> = sent
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .flat_map(|(_, body)| decode::<SetEntityData>(body).items)
+        .map(|item| (item.index, item.value))
+        .collect();
+    assert!(
+        items.iter().any(|(index, _)| *index == 10),
+        "the effect particles: {items:?}"
+    );
+    assert!(
+        items.iter().any(|(index, value)| *index == 0
+            && matches!(value, EntityDataValue::Byte(flags) if flags & 64 != 0)),
+        "the glowing flag: {items:?}"
+    );
 }

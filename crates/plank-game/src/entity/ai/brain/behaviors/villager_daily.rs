@@ -1609,6 +1609,11 @@ mod tests {
         h.world.put(bed_pos, bed(false));
         h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
         assert!(h.mob(|mob| mob.is_sleeping()));
+        assert_eq!(
+            plank_data::blocks::property_of(h.world.state(bed_pos), "part"),
+            Some("head"),
+            "occupying the bed keeps its head half"
+        );
         // The position snapped onto the bed's sleep height (the bed shape's top).
         let y = h.mob(|mob| mob.base().pos.y);
         assert!(y > 64.4 && y < 65.0, "snapped: {y}");
@@ -1632,6 +1637,11 @@ mod tests {
         assert_eq!(
             plank_data::blocks::property_of(h.world.state(bed_pos), "occupied"),
             Some("false")
+        );
+        assert_eq!(
+            plank_data::blocks::property_of(h.world.state(bed_pos), "part"),
+            Some("head"),
+            "waking keeps the bed's head half"
         );
     }
 

@@ -473,10 +473,13 @@ impl Species {
 
     /// Whether the species is an `AgeableMob` with [`super::state::AgeableState`]: every
     /// [`is_ageable`](Self::is_ageable) animal, every water creature with an age, and the
-    /// villager (an `AgeableMob` that is not an `Animal`). Unlike `is_ageable` this says
-    /// nothing about the `Animal` rules (love, breeding, the ambient interval).
+    /// villager and the wandering trader (`AgeableMob`s that are not `Animal`s). Unlike
+    /// `is_ageable` this says nothing about the `Animal` rules (love, breeding, the ambient
+    /// interval).
     pub const fn has_ageable_state(&self) -> bool {
-        self.is_ageable() || self.is_ageable_water_creature() || matches!(self, Self::Villager(_))
+        self.is_ageable()
+            || self.is_ageable_water_creature()
+            || matches!(self, Self::Villager(_) | Self::WanderingTrader(_))
     }
 
     /// Whether the species is a `Monster`.

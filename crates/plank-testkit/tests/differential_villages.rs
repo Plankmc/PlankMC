@@ -86,23 +86,15 @@ pub(crate) fn key_lines(entity: &Compound, keys: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The saved keys both servers write, minus this base's known differences:
-/// * `InLove`: Paper saves it from `Animal` only; Plank saves it for every ageable mob
-///   (a villager included);
-/// * a wandering trader's age keys: Paper's `AbstractVillager` is an `AgeableMob`, Plank's
-///   trader record carries no age.
+/// The saved keys both servers write: Paper's own keys (`Paper.*`, `Bukkit.*`, `Spigot.*`,
+/// `WorldUUID*`) are left out by [`plank_testkit::tick_cases::vanilla_keys`].
 pub(crate) fn comparable_keys(entity: &Compound) -> Vec<String> {
-    let trader = entity.string("id") == Some("minecraft:wandering_trader");
     plank_testkit::tick_cases::vanilla_keys(entity)
-        .into_iter()
-        .filter(|key| key != "InLove")
-        .filter(|key| !(trader && matches!(key.as_str(), "Age" | "AgeLocked" | "ForcedAge")))
-        .collect()
 }
 
-/// The entity's gossip list with its entries sorted: Paper writes the iteration order of its
-/// `HashMap`, Plank its registry order, so only the set is comparable.
-pub(crate) fn sorted_gossips(entity: &Compound) -> Option<String> {
+/// The entity's gossip list with its entries sorted: Paper writes the JVM identity-hash order
+/// of its inner map, which changes between runs, so only the set is comparable.
+pub(crate) fn gossips_field(entity: &Compound) -> Option<String> {
     let list = entity.list("Gossips")?;
     let mut entries: Vec<String> = list
         .iter()
@@ -221,7 +213,10 @@ async fn saved_data_body(lab: &mut Lab<'_>) -> Result<()> {
          RestocksToday:2,\
          Inventory:[{{id:\"minecraft:wheat\",count:3}},{{id:\"minecraft:emerald\",count:5}}],\
          Gossips:[{{Target:{owner},Type:\"major_positive\",Value:20}},\
-         {{Target:{owner},Type:\"trading\",Value:7}}],\
+         {{Target:{owner},Type:\"trading\",Value:7}},\
+         {{Target:{owner},Type:\"minor_positive\",Value:25}},\
+         {{Target:{owner},Type:\"minor_negative\",Value:25}},\
+         {{Target:{owner},Type:\"major_negative\",Value:25}}],\
          Offers:{{Recipes:[{{buy:{{id:\"minecraft:emerald\",count:2}},\
          sell:{{id:\"minecraft:iron_axe\",count:1}},maxUses:7,xp:3,priceMultiplier:0.05f,\
          demand:2,specialPrice:-1}},{{buy:{{id:\"minecraft:wheat\",count:20}},\
@@ -266,7 +261,7 @@ async fn saved_data_body(lab: &mut Lab<'_>) -> Result<()> {
                 "wander_target",
             ],
         ));
-        if let Some(gossips) = sorted_gossips(entity) {
+        if let Some(gossips) = gossips_field(entity) {
             lines.push(format!("{kind} {gossips}"));
         }
         // The gossip decay clock is the game time (the two servers' clocks differ by their
@@ -371,12 +366,6 @@ async fn dump_memories(lab: &mut Lab<'_>, stage: &str, lines: &mut Vec<String>) 
             .and_then(|brain| brain.compound("memories"))
         {
             for (key, value) in memories.iter() {
-                // Known difference (reported): after sleeping, Plank's villagers lose the
-                // HOME memory (and their bed ticket) where Paper keeps it; job site and
-                // meeting point survive. Pinned out of the t400 set until it is fixed.
-                if stage == "t400" && key == "minecraft:home" {
-                    continue;
-                }
                 // A game time is not part of the behaviour compared here.
                 let timed = key.ends_with("_time")
                     || matches!(
