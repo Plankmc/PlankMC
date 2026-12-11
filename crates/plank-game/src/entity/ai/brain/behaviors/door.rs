@@ -2,8 +2,9 @@
 //! `#mob_interactable_doors` doors on its previous and next nodes and closes the ones it opened
 //! or passed once it is more than one node past them.
 //!
-//! The doors to close live in the behavior (vanilla's `doors_to_close` memory is only this
-//! behavior's); the path is the navigation's (the `path` memory says one is being walked). A
+//! The doors to close live in the behavior and are mirrored into the `doors_to_close` memory
+//! (which `SleepInBed` closes from); the path is the navigation's (the `path` memory says one
+//! is being walked). A
 //! door's open or close (`DoorBlock.setOpen`) writes the state with flags 10 and plays the
 //! door's sound with the level random's pitch; the game event is not sent. Each check draws the
 //! pitch only. Paper's
@@ -13,7 +14,7 @@ use plank_types::BlockPos;
 
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorNode, OneShotKind};
-use crate::entity::ai::brain::memory::{Memories, MemoryId};
+use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
 use crate::entity::ai::path::path::PathNode;
 use crate::entity::{EntityKind, EntityRef};
 use crate::loot::random::RandomSource;
@@ -136,40 +137,97 @@ impl InteractWithDoor {
         true
     }
 
+    /// `closeDoorsThatIHaveOpenedOrPassedThrough`: closes the doors of `doors` that are near,
+    /// still open doors and not being walked through by another mob of the same type; every
+    /// door leaves the list (the source's iterator removes it), except the from and to nodes'.
+    pub fn close_doors_list(
+        cx: &mut AiCx<'_, '_>,
+        memories: &Memories,
+        from: Option<BlockPos>,
+        to: Option<BlockPos>,
+        doors: &mut Vec<BlockPos>,
+    ) {
+        let body = cx.mob.base().pos;
+        let type_id = cx.mob.type_id();
+        let nearby: Vec<EntityRef> = memories.entities(MemoryId::NearestLivingEntities).to_vec();
+        doors.retain(|&door| {
+            if Some(door) == from || Some(door) == to {
+                return true;
+            }
+            if !closer_to_center(door, body, SKIP_CLOSING_FURTHER_THAN) {
+                return false;
+            }
+            let state = cx.mob.world.state(door);
+            if !is_mob_interactable_door(state) || !is_open(state) {
+                return false;
+            }
+            if others_coming_through(cx, &nearby, type_id, door) {
+                return true;
+            }
+            set_door_open(cx.mob.world, state, door, false);
+            false
+        });
+    }
+
+    /// [`InteractWithDoor::close_doors_list`] over the `DOORS_TO_CLOSE` memory (the source's
+    /// static call from `SleepInBed.start`): other dimensions' doors are dropped, the rest
+    /// checked, and the memory keeps the doors still in use.
+    pub fn close_doors_in_memory(
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        from: Option<BlockPos>,
+        to: Option<BlockPos>,
+    ) {
+        let Some(MemoryValue::GlobalPosList(stored)) = memories.get(MemoryId::DoorsToClose) else {
+            return;
+        };
+        let stored = stored.clone();
+        let dimension = cx.mob.world.context_ref().environment.dimension.to_owned();
+        let mut doors: Vec<BlockPos> = stored
+            .into_iter()
+            .filter(|(door_dimension, _)| *door_dimension == dimension)
+            .map(|(_, pos)| pos)
+            .collect();
+        Self::close_doors_list(cx, memories, from, to, &mut doors);
+        if doors.is_empty() {
+            memories.erase(MemoryId::DoorsToClose);
+        } else {
+            let list = doors
+                .into_iter()
+                .map(|pos| (dimension.clone(), pos))
+                .collect();
+            memories.set(MemoryId::DoorsToClose, MemoryValue::GlobalPosList(list));
+        }
+    }
+
     fn remember(&mut self, pos: BlockPos) {
         if !self.doors.contains(&pos) {
             self.doors.push(pos);
         }
     }
 
-    /// `closeDoorsThatIHaveOpenedOrPassedThrough`.
+    /// `closeDoorsThatIHaveOpenedOrPassedThrough` on this behavior's doors, mirrored into the
+    /// `DOORS_TO_CLOSE` memory (the source keeps one set there).
     fn close_doors(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        memories: &Memories,
+        memories: &mut Memories,
         from: BlockPos,
         to: BlockPos,
     ) {
-        let body = cx.mob.base().pos;
-        let type_id = cx.mob.type_id();
-        let nearby: Vec<EntityRef> = memories.entities(MemoryId::NearestLivingEntities).to_vec();
-        let doors = std::mem::take(&mut self.doors);
-        for door in doors {
-            if door == from || door == to {
-                self.doors.push(door);
-                continue;
-            }
-            if !closer_to_center(door, body, SKIP_CLOSING_FURTHER_THAN) {
-                continue;
-            }
-            let state = cx.mob.world.state(door);
-            if !is_mob_interactable_door(state) || !is_open(state) {
-                continue;
-            }
-            if others_coming_through(cx, &nearby, type_id, door) {
-                continue;
-            }
-            set_door_open(cx.mob.world, state, door, false);
+        let mut doors = std::mem::take(&mut self.doors);
+        Self::close_doors_list(cx, memories, Some(from), Some(to), &mut doors);
+        self.doors = doors;
+        let dimension = cx.mob.world.context_ref().environment.dimension.to_owned();
+        if self.doors.is_empty() {
+            memories.erase(MemoryId::DoorsToClose);
+        } else {
+            let list = self
+                .doors
+                .iter()
+                .map(|&pos| (dimension.clone(), pos))
+                .collect();
+            memories.set(MemoryId::DoorsToClose, MemoryValue::GlobalPosList(list));
         }
     }
 }
