@@ -214,12 +214,8 @@ fn monsters_burn_follows_the_day() {
 fn scripted(log: &crate::entity::ai::goal::ScriptLog, id: u8) -> GoalKind {
     GoalKind::Scripted(ScriptedGoal {
         id,
-        flags: 0,
-        can_use: false,
-        can_continue: false,
-        uninterruptable: false,
-        every_tick: false,
         log: Some(log.clone()),
+        ..ScriptedGoal::default()
     })
 }
 

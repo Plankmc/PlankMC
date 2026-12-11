@@ -110,6 +110,11 @@ impl GoalSelector {
     /// all its flags and `canUse` (stopping the holders, lowest flag first), then tick every
     /// running goal.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        // A goal may remove its own mob from the store (a parrot landing on a shoulder):
+        // vanilla keeps ticking the Java object, but a removed record has no mob to read.
+        if cx.mob.entity().is_none() {
+            return;
+        }
         for index in 0..self.goals.len() {
             if self.goals[index].running
                 && (self.has_disabled_flag(index) || !self.goals[index].goal.can_continue(cx))
@@ -137,6 +142,9 @@ impl GoalSelector {
                 self.goals[index].start(cx);
             }
         }
+        if cx.mob.entity().is_none() {
+            return;
+        }
         self.tick_running(cx, true);
     }
 
@@ -144,6 +152,10 @@ impl GoalSelector {
     /// those that require an update every tick (the alternate ticks).
     pub fn tick_running(&mut self, cx: &mut AiCx<'_, '_>, force: bool) {
         for wrapped in &mut self.goals {
+            // A goal before this one removed the mob (the parrot on the shoulder): stop.
+            if cx.mob.entity().is_none() {
+                return;
+            }
             if wrapped.running && (force || wrapped.goal.requires_update_every_tick()) {
                 wrapped.goal.tick(cx);
             }
