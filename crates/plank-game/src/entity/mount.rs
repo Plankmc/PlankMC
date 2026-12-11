@@ -42,9 +42,10 @@
 use plank_types::{BlockPos, Vec3};
 
 use super::players::{PlayerChange, PlayerLiving, PlayerPort};
-use super::{Entity, EntityKind};
+use super::{Entity, EntityKind, EntityRef};
 use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
 /// Whether it now rides.
@@ -74,6 +75,7 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
     if !mount_allowed(world.as_dyn(), passenger, vehicle) {
         return false;
     }
+    let vehicle_pos = ridden.base.pos;
     if rider.base.vehicle.is_some() {
         dismount(world, passenger);
     }
@@ -84,6 +86,12 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
     if let Some(ridden) = store.get_mut(vehicle) {
         ridden.base.passenger_ids.push(passenger);
     }
+    // `level.gameEvent(this, ENTITY_MOUNT, this.vehicle.position)` of the rider.
+    world.post_game_event(
+        GameEvent::ENTITY_MOUNT,
+        vehicle_pos,
+        &GameEventContext::of(EntityRef::Stored(passenger)),
+    );
     true
 }
 
@@ -511,6 +519,16 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     rider.base.pos = target;
     rider.base.sync_position = true;
     position_riders_of(world, passenger);
+    // `level.gameEvent(this, ENTITY_DISMOUNT, oldVehicle.position)`, unless the rider is being
+    // removed for good.
+    if !rider_removed {
+        let origin = ridden.map_or(rider_pos, |(_, pos, _)| pos);
+        world.post_game_event(
+            GameEvent::ENTITY_DISMOUNT,
+            origin,
+            &GameEventContext::of(EntityRef::Stored(passenger)),
+        );
+    }
     true
 }
 

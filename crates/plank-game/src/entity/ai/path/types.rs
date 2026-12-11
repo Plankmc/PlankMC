@@ -756,6 +756,11 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
               (PathType::DamageCautious, -1.0)]),
         "minecraft:villager" => (Nav::Ground, EvalKind::Walk, true, true, true, 48.0, ANIMAL),
         "minecraft:wither" => (Nav::Fly, EvalKind::Fly, false, true, true, 16.0, &[]),
+        // M11c2 WD: `Warden`'s constructor maluses (walk navigation, can float).
+        "minecraft:warden" => (Nav::Ground, EvalKind::Walk, false, true, true, 16.0,
+            &[(PathType::PowderSnow, 8.0), (PathType::Lava, 8.0),
+              (PathType::UnpassableRail, 0.0), (PathType::FireInNeighbor, 0.0),
+              (PathType::Fire, 0.0), (PathType::Damaging, 8.0)]),
         "minecraft:wither_skeleton" | "minecraft:zombified_piglin" =>
             (Nav::Ground, EvalKind::Walk, false, true, false, 16.0, &[(PathType::Lava, 8.0)]),
         _ => return None,

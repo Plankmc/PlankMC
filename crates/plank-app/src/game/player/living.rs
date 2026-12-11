@@ -190,6 +190,8 @@ impl Player {
         }
         // M10b (B22): the player's ender pearls.
         super::pearls::write_pearls(&self.pearls, &mut doc);
+        // M11c2 SC: the warden spawn tracker (its compound, as ServerPlayer saves it).
+        self.warden_tracker.save(&mut doc);
         Some(Arc::new(doc))
     }
 

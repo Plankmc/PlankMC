@@ -25,6 +25,7 @@ use crate::loot::random::RandomSource;
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `neighborChanged` (doors, trapdoors and fence gates); see the module documentation.
@@ -66,6 +67,7 @@ fn door_neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, 
     }
     if powered != get_bool(state, "open") {
         play_toggle_sound(world, state, pos, powered);
+        post_open_event(world, pos, powered);
     }
     let new_state = with_bool(with_bool(state, "powered", powered), "open", powered);
     world.set_block_default(pos, new_state, UpdateFlags::CLIENTS);
@@ -84,6 +86,7 @@ fn trapdoor_neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockP
     if opens_or_closes {
         new_state = with_bool(new_state, "open", signal);
         play_toggle_sound(world, state, pos, signal);
+        post_open_event(world, pos, signal);
     }
     let new_state = with_bool(new_state, "powered", signal);
     world.set_block_default(pos, new_state, UpdateFlags::CLIENTS);
@@ -120,7 +123,18 @@ fn gate_neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) 
     world.set_block_default(pos, new_state, UpdateFlags::CLIENTS);
     if get_bool(state, "open") != signal {
         play_toggle_sound(world, state, pos, signal);
+        post_open_event(world, pos, signal);
     }
+}
+
+/// The `block_open`/`block_close` of a powered door, trapdoor or fence gate (`null` source).
+fn post_open_event(world: &mut dyn BlockWorld, pos: BlockPos, open: bool) {
+    let event = if open {
+        GameEvent::BLOCK_OPEN
+    } else {
+        GameEvent::BLOCK_CLOSE
+    };
+    world.post_game_event(event, block_center(pos), &GameEventContext::default());
 }
 
 /// The sound family of a door or trapdoor (`BlockSetType`) or a gate (`WoodType`).
@@ -264,6 +278,30 @@ mod tests {
         assert_eq!(open_powered(&world, lower), (true, true));
         assert_eq!(open_powered(&world, upper), (true, true));
         assert_eq!(sound_names(&world), ["minecraft:block.lever.click"]);
+    }
+
+    /// GX: a powered door posts `block_open` from the half the update reached, and
+    /// `block_close` when power goes.
+    #[test]
+    fn powered_door_posts_open_and_close() {
+        let mut world = MemoryWorld::new();
+        stone_floor(&mut world);
+        let lower = p(0, 0, 0);
+        door(&mut world, "iron_door", lower);
+        let upper = relative(lower, Direction::Up);
+        world.listen(lower, 16);
+        set(&mut world, p(1, 1, 0), s("redstone_block"));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_OPEN);
+        assert_eq!(posts[0].origin, block_center(upper));
+        world.put(p(1, 1, 0), 0);
+        let state = world.state(lower);
+        neighbor_changed(&mut world, state, lower, block_id(s("stone")), false);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CLOSE);
+        assert_eq!(posts[0].origin, block_center(lower));
     }
 
     #[test]

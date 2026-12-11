@@ -170,11 +170,18 @@ pub(crate) struct Player {
     pearls: pearls::PlayerPearls,
     /// The time since rest (M11c1 PH, decision L4; `player/rest.rs`).
     rest: rest::PlayerRest,
+    /// The warden spawn tracker (M11c2 SC): saved under `warden_spawn_tracker` in the
+    /// player's document and ticked every tick, as `ServerPlayer` does.
+    warden_tracker: plank_game::blocks::sculk::warden::WardenTracker,
 }
 
 impl Player {
     /// A player placed where `spawn` says (the result of
     /// [`resolve_spawn`](super::player_data::resolve_spawn) on their stored data).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one field per line in the player's constructor"
+    )]
     pub fn new(request: JoinRequest, entity_id: i32, spawn: PlayerSpawn, now: Instant) -> Self {
         let pos = spawn.pos;
         let client_view_distance = request
@@ -210,6 +217,11 @@ impl Player {
                 .as_deref()
                 .and_then(|raw| raw.compound("recipeBook")),
             &request.profile.name,
+        );
+        // M11c2 SC: the warden spawn tracker saved in the player's document.
+        let warden_tracker = spawn.raw.as_deref().map_or_else(
+            plank_game::blocks::sculk::warden::WardenTracker::default,
+            plank_game::blocks::sculk::warden::WardenTracker::load,
         );
         Self {
             connection: request.connection,
@@ -280,7 +292,21 @@ impl Player {
             living: plank_game::living::LivingState::new_player(),
             pearls: pearls::PlayerPearls::default(),
             rest: rest::PlayerRest::seeded(spawn.time_since_rest),
+            warden_tracker,
         }
+    }
+
+    /// The warden spawn tracker (M11c2 SC).
+    pub fn warden_tracker(&self) -> plank_game::blocks::sculk::warden::WardenTracker {
+        self.warden_tracker
+    }
+
+    /// Sets the warden spawn tracker (M11c2 SC).
+    pub fn set_warden_tracker(
+        &mut self,
+        tracker: plank_game::blocks::sculk::warden::WardenTracker,
+    ) {
+        self.warden_tracker = tracker;
     }
 
     /// The living state (M10 D22).
@@ -1124,6 +1150,8 @@ impl Player {
         if self.disconnected {
             return;
         }
+        // M11c2 SC: `ServerPlayer` ticks its warden spawn tracker every tick.
+        self.warden_tracker.tick();
         if self.tick_movement() {
             return;
         }

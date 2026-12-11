@@ -171,6 +171,11 @@ pub(crate) fn was_block_placement_attempt(stack: &ItemStack) -> bool {
     block_of_item(stack).is_some() || (name.ends_with("bucket") && name != "minecraft:milk_bucket")
 }
 
+/// Whether `stack` is an end crystal (`EndCrystalItem`).
+fn is_end_crystal_item(stack: &ItemStack) -> bool {
+    stack.item().name() == "minecraft:end_crystal"
+}
+
 /// The `build.tooHigh` overlay (`ServerPlayer.sendBuildLimitMessage`): red, with the limit.
 pub(crate) fn too_high_message(max_y: i32) -> TextComponent {
     build_limit_message("build.tooHigh", max_y)
@@ -338,6 +343,10 @@ impl ServerState {
     ) -> (T, Option<BlockMenu>) {
         let obstacles = self.building_obstacles();
         let game_time = self.game_time();
+        // Vanilla's level holds every entity: the player facts are what a game event posted
+        // by the use resolves its source against (a shrieker hearing a sensor's click, for
+        // example).
+        let players = self.level_inputs().players;
         let online: Vec<u128> = self.players.values().map(|p| p.uuid().as_u128()).collect();
         // Container locks test the main hand (`getMainHandItem`), whichever hand is used.
         let main_hand = self.hand_stack(connection, Hand::Main);
@@ -356,7 +365,8 @@ impl ServerState {
                 &mut self.block_changes,
                 game_time,
                 obstacles,
-            );
+            )
+            .with_players(players);
             let interaction = &mut self.interaction;
             interaction
                 .signs
@@ -683,6 +693,13 @@ impl ServerState {
                 face,
             );
         }
+        // M11c2 DF: `EndCrystalItem.useOn` when nothing before it took the click.
+        if outcome.result == InteractionResult::Pass
+            && placer.mode != GameMode::Spectator
+            && is_end_crystal_item(&before)
+        {
+            outcome.result = self.use_end_crystal(connection, hand, hit.pos);
+        }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
         self.send_use_replies(connection, &outcome);
@@ -776,6 +793,56 @@ impl ServerState {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);
+        InteractionResult::Success(SwingSource::Client)
+    }
+
+    /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and
+    /// no entity in the two blocks there, a crystal is placed (bottom hidden) and the fight
+    /// checks whether it completes the respawn ritual. The item is consumed.
+    fn use_end_crystal(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        pos: BlockPos,
+    ) -> InteractionResult {
+        let below = self.block_state_or_void(pos);
+        let base = plank_data::blocks::block_of_state(below).map(|block| block.name);
+        if !matches!(base, Some("minecraft:obsidian" | "minecraft:bedrock")) {
+            return InteractionResult::Fail;
+        }
+        let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+        if !plank_data::blocks::is_air(self.block_state_or_void(above)) {
+            return InteractionResult::Fail;
+        }
+        let box_min = Vec3::new(f64::from(above.x), f64::from(above.y), f64::from(above.z));
+        let aabb = [
+            box_min.x,
+            box_min.y,
+            box_min.z,
+            box_min.x + 1.0,
+            box_min.y + 2.0,
+            box_min.z + 1.0,
+        ];
+        if !self
+            .block_changes
+            .context
+            .entities
+            .entities_in(&aabb, |_| true)
+            .is_empty()
+        {
+            return InteractionResult::Fail;
+        }
+        let mut nbt = plank_nbt::Compound::new();
+        nbt.insert("ShowBottom", false);
+        let at = Vec3::new(box_min.x + 0.5, box_min.y, box_min.z + 0.5);
+        if self
+            .summon_entity("minecraft:end_crystal", at, Some(&nbt))
+            .is_err()
+        {
+            return InteractionResult::Fail;
+        }
+        self.consume_hand_item(connection, hand);
+        self.try_respawn_end_dragon();
         InteractionResult::Success(SwingSource::Client)
     }
 }

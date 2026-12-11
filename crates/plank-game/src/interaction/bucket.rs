@@ -61,11 +61,13 @@ use super::use_on::{
 };
 use crate::blocks::families::state::{default_of, name};
 use crate::blocks::sign::sound_id;
+use crate::entity::EntityRef;
 use crate::fluids::state::{FluidState, fluid_state, is_water_type};
 use crate::fluids::{self, EMPTY, LAVA, WATER, hold};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, destroy_block, relative};
 
 /// What kind of bucket a stack is.
@@ -431,6 +433,10 @@ fn play_empty_sound(
         ("minecraft:item.bucket.empty", SoundSource::Blocks)
     };
     play_sound(world, sound, source, center(pos), 1.0, 1.0, except);
+    let context = except.map_or_else(GameEventContext::default, |id| {
+        GameEventContext::of(EntityRef::Player(id))
+    });
+    world.post_game_event(GameEvent::FLUID_PLACE, block_center(pos), &context);
 }
 
 /// `SolidBucketItem.emptyContents`: powder snow into air inside the world (flags 3), then its
@@ -450,6 +456,10 @@ fn place_powder_snow(world: &mut dyn BlockWorld, user: Option<&Placer>, pos: Blo
         1.0,
         user.map(|u| u.entity_id),
     );
+    let context = user.map_or_else(GameEventContext::default, |user| {
+        GameEventContext::of(EntityRef::Player(user.entity_id))
+    });
+    world.post_game_event(GameEvent::FLUID_PLACE, block_center(pos), &context);
     true
 }
 
@@ -496,6 +506,11 @@ pub fn pickup(
             1.0,
             1.0,
             Some(user.entity_id),
+        );
+        world.post_game_event(
+            GameEvent::FLUID_PICKUP,
+            block_center(pos),
+            &GameEventContext::of(EntityRef::Player(user.entity_id)),
         );
     }
     Some(taken)

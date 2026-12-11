@@ -83,6 +83,7 @@ fn prime_sources() {
     // A neighbour's power: primed at the bottom centre, the block removed, the sound.
     let mut world = MemoryWorld::new();
     world.put(P, tnt);
+    world.listen(P, 16);
     world.set_block_default(
         BlockPos::new(9, 64, 8),
         s("redstone_block"),
@@ -91,6 +92,12 @@ fn prime_sources() {
     assert_eq!(world.state(P), 0);
     let primed = tnts(&world);
     assert_eq!(primed.len(), 1);
+    // GX: priming posts `prime_fuse` at the block, with no source for a powered block.
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].event, GameEvent::PRIME_FUSE);
+    assert_eq!(posts[0].origin, block_center(P));
+    assert_eq!(posts[0].context, GameEventContext::default());
     let (base, record) = &primed[0];
     assert_eq!(base.pos, centre);
     assert_eq!(record.fuse, DEFAULT_FUSE);

@@ -26,11 +26,15 @@
 //! M11a (design §2) adds [`mob`] (the mob record, [`EntityKind::Mob`]) and [`ai`] (goals,
 //! brains, navigation and pathfinding).
 //!
+//! M11c2 (BB) adds [`boss_bar`]: the boss bar state and the packet operations it queues for
+//! the application.
+//!
 //! The entity phase of a tick ([`tick_entities`], D8 step 6b) runs after the block events and
 //! before the block entities, like vanilla.
 
 pub mod activation;
 pub mod ai;
+pub mod boss_bar;
 pub mod cloud;
 pub mod collider;
 pub mod data;
@@ -43,6 +47,7 @@ pub mod leash;
 pub mod lightning;
 pub mod mob;
 pub mod mount;
+pub mod multipart;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
@@ -147,6 +152,13 @@ impl EntityIds {
     /// The id the next call to [`EntityIds::next`] returns.
     pub fn peek(&self) -> i32 {
         self.0.load(Ordering::Relaxed)
+    }
+
+    /// Reserves `count` ids for a multipart entity's parts (`EnderDragon`: each
+    /// `EnderDragonPart`'s constructor takes the next id) and returns the first: the parts
+    /// take `first .. first + count`. A negative count reserves nothing.
+    pub fn reserve_ids(&self, count: i32) -> i32 {
+        self.0.fetch_add(count.max(0), Ordering::Relaxed)
     }
 }
 
@@ -542,9 +554,30 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     if !matches!(kind, Kind::Static) {
         post_tick_portal(world, id);
     }
+    // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
+    // parent's tick placed them; the index sees them for collisions and damage routing).
+    if matches!(kind, Kind::Mob) {
+        sync_parts(world, id);
+    }
     // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
     if matches!(kind, Kind::Mob | Kind::Vehicle) {
         mount::tick_passengers(world, players, id, active);
+    }
+}
+
+/// M11c2 MP: re-files the child hitboxes of the multipart mob `id` after its tick, from the
+/// part list in its record. The list is cloned out first: the store is borrowed again to file
+/// it.
+fn sync_parts(world: &mut dyn BlockWorld, id: i32) {
+    let parts = match world.context_ref().entities.get(id) {
+        Some(Entity {
+            kind: EntityKind::Mob(mob),
+            ..
+        }) => mob.mob.parts.clone(),
+        _ => None,
+    };
+    if let Some(parts) = parts {
+        world.context().entities.sync_parts(id, &parts);
     }
 }
 

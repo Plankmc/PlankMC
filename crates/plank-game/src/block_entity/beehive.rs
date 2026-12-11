@@ -25,7 +25,7 @@
 //! position yet or the level random says so, the bee's flower position becomes the hive's.
 //! The bee is discarded and `setChanged` counted.
 //!
-//! [`release_occupant`] restores the stored entity without the ignored keys, at the front
+//! `release_occupant` restores the stored entity without the ignored keys, at the front
 //! side of the hive (half a block plus the bee's half width, or the block centre when the
 //! front is blocked), gives it the hive position, moves its age toward zero and lowers its
 //! love time by the ticks spent inside, then adds it to the level.

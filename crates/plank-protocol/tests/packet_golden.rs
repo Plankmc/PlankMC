@@ -1600,3 +1600,84 @@ fn m10_explode_captures_use_the_default_block_particles() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// M11c2: the boss bar (`boss_event`, transcribed from the vanilla codec; no Paper capture yet)
+// ---------------------------------------------------------------------------------------------
+
+/// The boss bar has no Paper capture in W0 (no boss is spawned), so the golden bodies are
+/// transcribed from `ClientboundBossEventPacket`'s codec: the UUID, the operation type and the
+/// operation's payload (`ADD` name/progress/color/overlay/flags, the enum ordinals as
+/// `VarInt`s).
+#[test]
+fn m11c2_boss_event_layouts() {
+    use plank_protocol::packets::play::{
+        BossBarColor, BossBarOverlay, BossEvent, BossEventOperation,
+    };
+    let uuid = Uuid::from_u128(0x2c52_9f98_76bc_3d80_aef8_9634_b44a_ee4b);
+    let id = uuid.as_bytes();
+    // A plain text component: a network NBT string tag, an empty name, then the text.
+    let text = |text: &str| {
+        let mut nbt = vec![8, 0, u8::try_from(text.len()).unwrap()];
+        nbt.extend_from_slice(text.as_bytes());
+        nbt
+    };
+    let body = |operation: BossEventOperation, tail: Vec<u8>| {
+        let mut expected = id.to_vec();
+        expected.extend_from_slice(&tail);
+        assert_eq!(
+            encode(&BossEvent {
+                id: uuid,
+                operation
+            }),
+            expected
+        );
+    };
+    body(
+        BossEventOperation::Add {
+            name: TextComponent::text("Boss"),
+            progress: 0.75,
+            color: BossBarColor::Purple,
+            overlay: BossBarOverlay::Progress,
+            darken_screen: true,
+            play_boss_music: false,
+            create_world_fog: true,
+        },
+        {
+            let mut tail = vec![0];
+            tail.extend(text("Boss"));
+            tail.extend_from_slice(&0.75f32.to_be_bytes());
+            tail.extend_from_slice(&[5, 0, 5]);
+            tail
+        },
+    );
+    body(BossEventOperation::Remove, vec![1]);
+    body(BossEventOperation::UpdateProgress(0.5), {
+        let mut tail = vec![2];
+        tail.extend_from_slice(&0.5f32.to_be_bytes());
+        tail
+    });
+    body(
+        BossEventOperation::UpdateName(TextComponent::text("Hi")),
+        [&[3][..], &text("Hi")].concat(),
+    );
+    body(
+        BossEventOperation::UpdateStyle {
+            color: BossBarColor::Red,
+            overlay: BossBarOverlay::Notched20,
+        },
+        vec![4, 2, 4],
+    );
+    body(
+        BossEventOperation::UpdateProperties {
+            darken_screen: false,
+            play_boss_music: true,
+            create_world_fog: true,
+        },
+        vec![5, 6],
+    );
+    // The whole packet carries the boss_event id (9) first.
+    let bytes = plank_protocol::encode_packet(&BossEvent::remove(uuid)).unwrap();
+    assert_eq!(bytes[0], 9);
+    assert_eq!(bytes[1..].to_vec(), [id.as_slice(), &[1]].concat());
+}

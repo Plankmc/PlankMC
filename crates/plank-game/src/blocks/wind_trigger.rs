@@ -125,7 +125,7 @@ fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         }
         Reactor::Lever => crate::redstone::lever::pull(world, state, pos),
         Reactor::Bell => {
-            crate::redstone::bell::attempt_to_ring(world, pos, None);
+            crate::redstone::bell::attempt_to_ring(world, pos, None, None);
         }
         _ => {
             if is_candle(state) && get_bool(state, "lit") {

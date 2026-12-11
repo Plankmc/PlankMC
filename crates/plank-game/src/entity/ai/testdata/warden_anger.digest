@@ -1,0 +1,24 @@
+# M11c2 warden anger oracle (official jar): `W <fx> <idx> <tick>` keys the warden's anger
+# table (suspects in its sorted order, the highest anger, the active entity and the anger
+# level) every 20 ticks and after each scripted anger change; hash = sha16 of the line.
+W c2w_anger 0 0 008d694704a045e4
+W c2w_anger 0 20 0bd60d779059c712
+W c2w_anger 0 40 6b75ab85ac19f011
+W c2w_anger 0 60 9eb144953c730386
+W c2w_anger 0 80 f4bd96003b974ae3
+W c2w_anger 0 100 f6708edc05d0e365
+W c2w_anger 0 120 8709babd102ca13f
+W c2w_anger 0 140 b2c2e76309c92e64
+W c2w_anger 0 160 007d50beb77de559
+W c2w_anger 0 180 d8de27a983700cc7
+W c2w_anger 0 200 32b6e6d222b725d7
+W c2w_anger 0 220 f91eae9668076d85
+W c2w_anger 0 240 1b8ff7f3715bc09c
+W c2w_anger 0 260 4a02e865c24557bc
+W c2w_anger 0 280 a4104e33ca86b9fd
+W c2w_anger 0 300 5884e59d1d30040e
+W c2w_anger 0 320 add29c4ee7339faf
+W c2w_anger 0 340 5032c4de4249416e
+W c2w_anger 0 360 10b329a6afa8000d
+W c2w_anger 0 380 652520a7cdb0799a
+W c2w_anger 0 400 b6e1ce781e28147a

@@ -4,11 +4,14 @@
 //! the stored state says the scan is done.
 
 use plank_game::world::BlockWorld;
+use plank_game::world::EndFightEvent;
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
-use plank_ports::{EndFightState, LevelData, LevelId};
+use plank_ports::{DragonRespawnStage, EndFightState, LevelData, LevelId};
+use plank_types::Vec3;
 use plank_world::{BlockEntity, LocalPos};
+use uuid::Uuid;
 
-use super::levels::{run, saved_in, three_levels};
+use super::levels::{saved_in, three_levels};
 use super::*;
 
 const END_UUID: u128 = 0x3;
@@ -140,6 +143,22 @@ fn end_state(
     (state, storage, Channel { rx, _tx: tx }, recording)
 }
 
+/// One instant for the whole process: ticks run with a frozen clock, so the wall-clock
+/// keep-alive timeout never fires however long a slow test machine makes the run take.
+fn frozen_now() -> Instant {
+    static AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(Instant::now)
+}
+
+/// Ticks with the frozen clock ([`frozen_now`]).
+fn run_frozen(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel, count: usize) {
+    let at = frozen_now();
+    for _ in 0..count {
+        state.tick(at);
+        pump(state, storage, channel);
+    }
+}
+
 fn fight(state: &ServerState) -> EndFightState {
     state
         .level_world(LevelId::END)
@@ -159,7 +178,7 @@ fn run_until_scanned(
     channel: &Channel,
 ) -> EndFightState {
     for _ in 0..400 {
-        run(state, storage, channel, 1);
+        run_frozen(state, storage, channel, 1);
         let current = fight(state);
         if !current.needs_state_scanning {
             return current;
@@ -239,7 +258,7 @@ fn the_first_player_in_the_end_gets_the_inactive_podium_once_and_it_is_saved() {
         Some(BlockPos::new(0, FLOOR_TOP, 0))
     );
     assert_eq!(scanned.gateways, expected_gateways(5));
-    run(&mut state, &storage, &rx, 100);
+    run_frozen(&mut state, &storage, &rx, 100);
     assert_eq!(
         built(&recording),
         [(
@@ -266,7 +285,7 @@ fn the_first_player_in_the_end_gets_the_inactive_podium_once_and_it_is_saved() {
 }
 
 #[test]
-fn a_stored_finished_scan_rebuilds_nothing() {
+fn a_stored_finished_scan_rebuilds_nothing_and_starts_the_fight() {
     let stored = EndFightState {
         needs_state_scanning: false,
         exit_portal_location: Some(BlockPos::new(0, 61, 0)),
@@ -276,14 +295,25 @@ fn a_stored_finished_scan_rebuilds_nothing() {
     let (mut state, storage, rx, recording) = end_state(end_world(Some(&stored)), false);
     storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
     join(&mut state, &storage, &rx, 1, "Alex");
-    run(&mut state, &storage, &rx, 120);
-    assert_eq!(fight(&state), stored, "the gateways are not shuffled again");
+    let mut spawned = None;
+    for _ in 0..400 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        let current = fight(&state);
+        if let Some(uuid) = current.dragon_uuid {
+            spawned = Some(uuid);
+            break;
+        }
+    }
+    let current = fight(&state);
+    assert!(!current.needs_state_scanning);
+    assert_eq!(current.exit_portal_location, stored.exit_portal_location);
+    assert_eq!(
+        current.gateways, stored.gateways,
+        "the gateways are not shuffled again"
+    );
+    assert!(spawned.is_some(), "the fight starts its dragon");
+    assert!(!current.dragon_killed && !current.previously_killed);
     assert!(built(&recording).is_empty());
-    // Nothing changed, so nothing is saved for the end.
-    storage.clear_requests();
-    state.save_level();
-    storage.complete_all();
-    assert_eq!(storage.level().unwrap().end_fight, None);
 }
 
 #[test]
@@ -302,7 +332,7 @@ fn nothing_scans_without_a_player_in_the_end() {
     let (mut state, storage, rx, recording) = end_state(end_world(None), false);
     storage.script_player(uuid_of("Alex"), saved_in(1));
     join(&mut state, &storage, &rx, 1, "Alex");
-    run(&mut state, &storage, &rx, 60);
+    run_frozen(&mut state, &storage, &rx, 60);
     assert!(fight(&state).needs_state_scanning);
     assert!(built(&recording).is_empty());
     assert!(
@@ -313,5 +343,516 @@ fn nothing_scans_without_a_player_in_the_end() {
             .state(ChunkPos::new(8, 8))
             .is_none(),
         "the arena is not loaded for nobody"
+    );
+}
+
+// --- M11c2 DF: the fight manager -------------------------------------------------------------
+
+/// The dragon of the end, if one is loaded: `(id, uuid)`. Runs with the end as the level
+/// worked on (the entity store of the level is the state's).
+fn dragon(state: &mut ServerState) -> Option<(i32, u128)> {
+    state
+        .in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.base.is_alive()
+                        && plank_game::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                })
+                .map(|entity| (entity.base.id, entity.base.uuid))
+        })
+        .flatten()
+}
+
+/// Ticks until the arena (289 chunks) is loaded, so the fight does its work.
+fn wait_for_arena(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
+    for _ in 0..400 {
+        if state
+            .level_world(LevelId::END)
+            .unwrap()
+            .chunks
+            .get(ChunkPos::new(8, 8))
+            .is_some()
+        {
+            return;
+        }
+        run_frozen(state, storage, channel, 1);
+    }
+    panic!("the arena never loaded");
+}
+
+#[test]
+fn the_first_kill_activates_the_portal_spawns_the_egg_and_a_gateway() {
+    let (mut state, storage, rx, recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let scanned = run_until_scanned(&mut state, &storage, &rx);
+    assert_eq!(
+        scanned.exit_portal_location,
+        Some(BlockPos::new(0, FLOOR_TOP, 0))
+    );
+    let (id, uuid) = dragon(&mut state).expect("the fight started its dragon");
+    assert_eq!(scanned.dragon_uuid, Some(Uuid::from_u128(uuid)));
+    state.in_level(LevelId::END, true, |state| {
+        let bar = state.world.end_fight.as_ref().unwrap().boss();
+        assert!(!bar.players().is_empty(), "the player watches the bar");
+        assert!((bar.progress() - 1.0).abs() < f32::EPSILON);
+        state
+            .block_changes
+            .context
+            .end_fight_events
+            .push(EndFightEvent::DragonKilled { id, uuid });
+    });
+    run_frozen(&mut state, &storage, &rx, 1);
+    let killed = fight(&state);
+    assert!(killed.dragon_killed && killed.previously_killed);
+    state.in_level(LevelId::END, true, |state| {
+        assert!(!state.world.end_fight.as_ref().unwrap().boss().visible());
+    });
+    let features: Vec<String> = built(&recording).into_iter().map(|(id, _)| id).collect();
+    assert!(features.contains(&"minecraft:end_podium_active".to_owned()));
+    assert!(features.contains(&"minecraft:end_gateway_delayed".to_owned()));
+    assert_eq!(killed.gateways.len(), 19, "one gateway was taken");
+    let egg = state
+        .in_level(LevelId::END, true, |state| {
+            let world = state.level_blocks();
+            world.state(BlockPos::new(0, FLOOR_TOP + 1, 0))
+        })
+        .unwrap();
+    assert_eq!(
+        egg,
+        plank_data::blocks::default_state("minecraft:dragon_egg").unwrap()
+    );
+}
+
+#[test]
+fn four_crystals_start_the_respawn_and_it_summons_the_dragon() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    let started = fight(&state);
+    assert_eq!(started.respawn_stage, Some(DragonRespawnStage::Start));
+    assert_eq!(started.respawn_crystals.len(), 4);
+    let mut trace = Vec::new();
+    for i in 0..900 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        let current = fight(&state);
+        if i % 50 == 0 {
+            trace.push((i, current.respawn_stage, current.respawn_time));
+        }
+        if current.respawn_stage.is_none() && !current.dragon_killed {
+            break;
+        }
+    }
+    let finished = fight(&state);
+    assert_eq!(
+        finished.respawn_stage, None,
+        "respawn_time {} trace {trace:?}",
+        finished.respawn_time
+    );
+    assert!(!finished.dragon_killed, "the respawn unmarks the kill");
+    assert!(dragon(&mut state).is_some(), "the ritual summoned a dragon");
+    let spikes = built(&recording)
+        .into_iter()
+        .filter(|(id, _)| id == "minecraft:end_spike")
+        .count();
+    assert_eq!(spikes, 10, "one spike per pillar");
+}
+
+#[test]
+fn a_ritual_crystal_destroyed_aborts_the_respawn() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    let crystal = state
+        .in_level(LevelId::END, true, |state| {
+            let mut crystal = None;
+            for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                let id = state
+                    .summon_entity(
+                        "minecraft:end_crystal",
+                        Vec3::new(
+                            f64::from(center.x + dx) + 0.5,
+                            f64::from(center.y),
+                            f64::from(center.z + dz) + 0.5,
+                        ),
+                        None,
+                    )
+                    .expect("the ritual crystal");
+                crystal.get_or_insert(id);
+            }
+            state.try_respawn_end_dragon();
+            crystal
+        })
+        .flatten()
+        .expect("a ritual crystal");
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let before = built(&recording).len();
+    let destroyed = state
+        .in_level(LevelId::END, true, |state| {
+            state.hurt_end_crystal(crystal, None)
+        })
+        .unwrap();
+    assert!(destroyed);
+    let aborted = fight(&state);
+    assert_eq!(aborted.respawn_stage, None);
+    assert!(aborted.dragon_killed);
+    let features: Vec<String> = built(&recording)
+        .into_iter()
+        .skip(before)
+        .map(|(id, _)| id)
+        .collect();
+    assert!(features.contains(&"minecraft:end_podium_active".to_owned()));
+}
+
+#[test]
+fn a_hit_crystal_explodes_and_an_invulnerable_one_refuses() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let id = state
+        .summon_entity("minecraft:end_crystal", Vec3::new(5.5, 64.0, 5.5), None)
+        .expect("a crystal");
+    assert!(state.hurt_end_crystal(id, None));
+    assert!(
+        state.block_changes.context.entities.get(id).is_none(),
+        "the crystal is gone"
+    );
+    let exploded = state
+        .block_changes
+        .context
+        .events
+        .entities
+        .events()
+        .iter()
+        .any(|event| {
+            matches!(
+                event,
+                plank_game::entity::events::EntityEvent::Explode(outcome)
+                    if (outcome.radius - 6.0).abs() < f32::EPSILON
+            )
+        });
+    assert!(exploded, "the crystal exploded");
+    let guarded = state
+        .summon_entity("minecraft:end_crystal", Vec3::new(6.5, 64.0, 6.5), None)
+        .expect("a guarded crystal");
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(guarded)
+        .unwrap()
+        .base
+        .invulnerable = true;
+    assert!(!state.hurt_end_crystal(guarded, None));
+    assert!(state.block_changes.context.entities.get(guarded).is_some());
+}
+
+// --- M11c2 OR2: the fight digest -------------------------------------------------------------
+
+/// The official jar's fight digest (committed in plank-game's testdata; its loader is
+/// `plank_game::entity::ai::oracle_or2`).
+const FIGHT_DIGEST: &str =
+    include_str!("../../../../plank-game/src/entity/ai/testdata/fight.digest");
+
+/// A digest file as `<key> <hash>`.
+fn digest_entries(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.rsplit_once(' '))
+        .map(|(key, hash)| (key.to_owned(), hash.to_owned()))
+        .collect()
+}
+
+/// The oracle's `sha16`: the first 8 bytes of SHA-256, in hex.
+fn sha16(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// The dragons of the end, as `(id, uuid)`.
+fn dragons(state: &mut ServerState) -> Vec<(i32, u128)> {
+    state
+        .in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && plank_game::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                })
+                .map(|entity| (entity.base.id, entity.base.uuid))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One `F <fx> <idx> <tick>` line of the ritual: stage, time, beam targets (crystals sorted by
+/// position) and the dragon count.
+fn ritual_line(state: &mut ServerState, tick: usize) -> (String, String) {
+    let text = state
+        .in_level(LevelId::END, true, |state| {
+            use plank_game::entity::static_entity::end_crystal;
+            let (stage, time, respawn_crystals) = {
+                let fight = state.world.end_fight.as_ref().expect("the fight");
+                let current = fight.state();
+                (
+                    current.respawn_stage,
+                    current.respawn_time,
+                    current.respawn_crystals.clone(),
+                )
+            };
+            let mut crystals: Vec<((i32, i32, i32), Option<BlockPos>)> = state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && end_crystal::is_end_crystal(entity)
+                        && respawn_crystals.contains(&Uuid::from_u128(entity.base.uuid))
+                })
+                .map(|entity| {
+                    let pos = entity.base.block_pos();
+                    ((pos.x, pos.y, pos.z), end_crystal::beam_target(entity))
+                })
+                .collect();
+            crystals.sort_by_key(|crystal| crystal.0);
+            let beams = crystals
+                .iter()
+                .map(|(_, beam)| {
+                    beam.map_or_else(
+                        || "-".to_owned(),
+                        |pos| format!("{},{},{}", pos.x, pos.y, pos.z),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            let dragons = state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.base.is_alive()
+                        && plank_game::entity::mob::kinds::ender_dragon::record::is_dragon(entity)
+                })
+                .count();
+            format!(
+                "F c2f_arena 0 {tick} stage={} time={time} beams={beams} dragon={dragons}",
+                stage.map_or_else(|| "none".to_owned(), |stage| stage.name().to_owned())
+            )
+        })
+        .expect("the end is loaded");
+    (format!("F c2f_arena 0 {tick}"), text)
+}
+
+/// One `<kill1|kill2>` line: the egg count around the podium, the gateways, the popped one and
+/// the flags of the fight and its boss bar.
+fn kill_line(state: &mut ServerState, name: &str, before: &[i32]) -> (String, String) {
+    let text = state
+        .in_level(LevelId::END, true, |state| {
+            let (current, visible, players) = {
+                let fight = state.world.end_fight.as_ref().expect("the fight");
+                (
+                    fight.state().clone(),
+                    fight.boss().visible(),
+                    fight.boss().players().len(),
+                )
+            };
+            let egg = plank_data::blocks::default_state("minecraft:dragon_egg").unwrap();
+            let mut eggs = 0;
+            if let Some(location) = current.exit_portal_location {
+                let world = state.level_blocks();
+                for x in -6..=6 {
+                    for y in -4..=8 {
+                        for z in -6..=6 {
+                            if world.state(BlockPos::new(location.x + x, location.y + y, location.z + z))
+                                == egg
+                            {
+                                eggs += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let popped = before.last().copied().unwrap_or(-1);
+            format!(
+                "F c2f_arena 0 {name} egg={eggs} gateways={} popped={popped} previously={} killed={} bar={} players={players}",
+                current.gateways.len(),
+                u8::from(current.previously_killed),
+                u8::from(current.dragon_killed),
+                u8::from(visible)
+            )
+        })
+        .expect("the end is loaded");
+    (format!("F c2f_arena 0 {name}"), text)
+}
+
+/// The end of the ritual: the fight's kill flag and the dragon it summoned.
+fn end_line(state: &mut ServerState) -> (String, String) {
+    let killed = fight(state).dragon_killed;
+    let dragon_count = dragons(state).len();
+    (
+        "F c2f_arena 0 end".to_owned(),
+        format!(
+            "F c2f_arena 0 end killed={} dragon={dragon_count}",
+            u8::from(killed)
+        ),
+    )
+}
+
+/// The fight digest: the first kill's outputs, the 600-tick crystal respawn ritual and the
+/// later kill (no second egg, one gateway less).
+#[test]
+fn m11c2_or2_fight_matches_the_oracle() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        ..EndFightState::new()
+    };
+    let mut world = end_world(Some(&stored));
+    world.seed = 1;
+    let (mut state, storage, rx, _recording) = end_state(world, false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let mut spawned = Vec::new();
+    for _ in 0..200 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        spawned = dragons(&mut state);
+        if !spawned.is_empty() {
+            break;
+        }
+    }
+    let (id, uuid) = *spawned.first().expect("the fight starts its dragon");
+    // First kill through the fight's own event path (the oracle calls setDragonKilled).
+    let before = fight(&state).gateways.clone();
+    state.in_level(LevelId::END, true, |state| {
+        state
+            .block_changes
+            .context
+            .end_fight_events
+            .push(EndFightEvent::DragonKilled { id, uuid });
+    });
+    run_frozen(&mut state, &storage, &rx, 1);
+    let mut lines = vec![kill_line(&mut state, "kill1", &before)];
+    state.in_level(LevelId::END, true, |state| {
+        let mut world = state.level_blocks();
+        plank_game::entity::remove_entity(
+            &mut world,
+            id,
+            plank_game::entity::RemovalReason::Discarded,
+        );
+    });
+    // The ritual: four crystals three blocks out from the portal's centre, one per side.
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (3, 0), (0, 3), (-3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    for tick in 1..=700 {
+        run_frozen(&mut state, &storage, &rx, 1);
+        lines.push(ritual_line(&mut state, tick));
+        if fight(&state).respawn_stage.is_none() {
+            break;
+        }
+    }
+    lines.push(end_line(&mut state));
+    if let Some((id, uuid)) = dragons(&mut state).first().copied() {
+        let before = fight(&state).gateways.clone();
+        state.in_level(LevelId::END, true, |state| {
+            state
+                .block_changes
+                .context
+                .end_fight_events
+                .push(EndFightEvent::DragonKilled { id, uuid });
+        });
+        run_frozen(&mut state, &storage, &rx, 1);
+        lines.push(kill_line(&mut state, "kill2", &before));
+    }
+    let expected = digest_entries(FIGHT_DIGEST);
+    let mut problems = Vec::new();
+    for (key, line) in &lines {
+        match expected.get(key) {
+            Some(hash) if *hash == sha16(line) => {}
+            Some(_) => problems.push(format!("{key}: plank {line}")),
+            None => problems.push(format!("{key}: not in the digest")),
+        }
+    }
+    for key in expected.keys() {
+        if !lines.iter().any(|(k, _)| k == key) {
+            problems.push(format!("{key}: missing in Plank"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} problems:\n{}",
+        problems.len(),
+        problems
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }

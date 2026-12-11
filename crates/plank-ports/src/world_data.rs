@@ -318,9 +318,9 @@ impl Default for BorderSettings {
     }
 }
 
-/// The `ender_dragon_fight` saved data Plank owns: the part of vanilla's `EnderDragonFight`
-/// codec that does not need the dragon. Storage preserves the other keys (the dragon's UUID,
-/// the respawn stage, its time and crystals) of a document it read.
+/// The `ender_dragon_fight` saved data Plank owns: vanilla's `EnderDragonFight` codec. Every
+/// key it stores is read and written back, so a world saved by Paper loads and a world Plank
+/// saves keeps Paper's meaning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndFightState {
     /// `needs_state_scanning`: the first scan of the arena is still to run.
@@ -329,11 +329,61 @@ pub struct EndFightState {
     pub dragon_killed: bool,
     /// `previously_killed`: the dragon was killed before, so the egg no longer spawns.
     pub previously_killed: bool,
+    /// `respawn_stage`: the crystal respawn ritual's stage, when one is running.
+    pub respawn_stage: Option<DragonRespawnStage>,
+    /// `respawn_time`: ticks the current respawn stage has run.
+    pub respawn_time: i32,
+    /// `dragon_uuid`: the dragon the fight owns, once one exists.
+    pub dragon_uuid: Option<Uuid>,
     /// `exit_portal_location`: the centre of the exit portal, once known.
     pub exit_portal_location: Option<BlockPos>,
     /// `gateways`: the indices (0 to 19) of the end gateways still to spawn, in the order
     /// they are taken from the end of the list.
     pub gateways: Vec<i32>,
+    /// `respawn_crystals`: the crystals placed by the players for the respawn ritual.
+    pub respawn_crystals: Vec<Uuid>,
+}
+
+/// `DragonRespawnStage`: the five stages of the crystal respawn ritual, stored by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DragonRespawnStage {
+    /// `start`: the crystals point at the island's centre.
+    #[default]
+    Start,
+    /// `preparing_to_summon_pillars`: the 100-tick warning.
+    PreparingToSummonPillars,
+    /// `summoning_pillars`: one spike regenerated every 40 ticks.
+    SummoningPillars,
+    /// `summoning_dragon`: the last 100 ticks.
+    SummoningDragon,
+    /// `end`: the dragon was made.
+    End,
+}
+
+impl DragonRespawnStage {
+    /// The saved name (`getSerializedName`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::PreparingToSummonPillars => "preparing_to_summon_pillars",
+            Self::SummoningPillars => "summoning_pillars",
+            Self::SummoningDragon => "summoning_dragon",
+            Self::End => "end",
+        }
+    }
+
+    /// The stage stored as `name`; `None` for an unknown name (vanilla's codec refuses it).
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Start,
+            Self::PreparingToSummonPillars,
+            Self::SummoningPillars,
+            Self::SummoningDragon,
+            Self::End,
+        ]
+        .into_iter()
+        .find(|stage| stage.name() == name)
+    }
 }
 
 impl EndFightState {
@@ -344,9 +394,18 @@ impl EndFightState {
             needs_state_scanning: true,
             dragon_killed: false,
             previously_killed: false,
+            respawn_stage: None,
+            respawn_time: 0,
+            dragon_uuid: None,
             exit_portal_location: None,
             gateways: Vec::new(),
+            respawn_crystals: Vec::new(),
         }
+    }
+
+    /// Whether a respawn ritual is running (`respawn_stage` present).
+    pub const fn is_respawning(&self) -> bool {
+        self.respawn_stage.is_some()
     }
 }
 

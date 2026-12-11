@@ -768,13 +768,22 @@ impl ServerState {
             base.needs_sync = false;
             base.sync_velocity = false;
             base.sync_position = false;
+            // The `add_entity` data of a projectile: its owner's id, any stored entity.
+            let owner_of = |uuid: u128| {
+                self.block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                    .map(Entity::id)
+            };
             if self.entities.store_tracked.insert(id) {
                 self.tracking
-                    .add_entity_with(&view, &extras, &mut self.players);
+                    .add_entity_with(&view, &extras, &mut self.players, &owner_of);
             }
-            let updated = self
-                .tracking
-                .tick_entity_with(&view, &extras, &mut self.players);
+            let updated =
+                self.tracking
+                    .tick_entity_with(&view, &extras, &mut self.players, &owner_of);
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -798,6 +807,9 @@ impl ServerState {
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
             level::entities(&mut world, &mut players);
+            // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
+            // the player port is held.
+            plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
         }
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);
@@ -1025,9 +1037,16 @@ impl ServerState {
         let Some((view, extras)) = store.get(id).and_then(tracked) else {
             return;
         };
+        // The `add_entity` data of a projectile: its owner's id, any stored entity.
+        let owner_of = |uuid: u128| {
+            store
+                .iter()
+                .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                .map(Entity::id)
+        };
         if self.entities.store_tracked.insert(id) {
             self.tracking
-                .add_entity_with(&view, &extras, &mut self.players);
+                .add_entity_with(&view, &extras, &mut self.players, &owner_of);
         }
     }
 
@@ -1259,6 +1278,8 @@ impl ServerState {
             } => self.pearl_owner_travel(*owner, *pos, *cooldown),
             // M12 Q2: a stored entity's portal fired.
             EntityEvent::Portal { id, kind, entry } => self.entity_portal(*id, *kind, *entry),
+            // M11c2 BB: a boss bar operation for one player.
+            EntityEvent::BossBar(update) => self.send_boss_bar_update(update),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
             // player requests and explosions are handled by the drain itself.
             // M11d LD: the leash link to the viewers of the leashed entity.

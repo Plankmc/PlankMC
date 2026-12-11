@@ -192,6 +192,9 @@ pub enum TargetSelector {
     /// M11d GT: the polar bear's fox goal, only for an adult (`!this.isBaby()`), tested with
     /// the mob.
     MobNotBaby,
+    /// WS: `WitherBoss.LIVING_ENTITY_SELECTOR`: not in `#wither_friends` and attackable (not
+    /// an armor stand).
+    NotWitherFriends,
 }
 
 impl TargetSelector {
@@ -232,6 +235,13 @@ impl TargetSelector {
                 )
             }),
             Self::Enemy => Some(|facts: &LivingFacts| is_enemy(facts.type_id)),
+            Self::NotWitherFriends => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
+                    && !crate::entity::mob::tick::type_tagged(
+                        facts.type_id,
+                        "minecraft:wither_friends",
+                    )
+            }),
         }
     }
 
@@ -251,7 +261,8 @@ impl TargetSelector {
             | Self::FoxLandPrey
             | Self::FoxFish
             | Self::WolfNotTame
-            | Self::Enemy => true,
+            | Self::Enemy
+            | Self::NotWitherFriends => true,
         }
     }
 }

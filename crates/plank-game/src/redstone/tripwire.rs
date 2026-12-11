@@ -35,6 +35,7 @@ use crate::redstone::interact::play_sound;
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction, block_id, updater};
 
@@ -286,26 +287,44 @@ pub fn calculate_state(
     }
 }
 
-/// `TripWireHookBlock.emitState`: the click, attach and detach sounds (volume 0.4).
+/// `TripWireHookBlock.emitState`: the click, attach and detach sounds (volume 0.4), then the
+/// matching game event.
 fn emit_state(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     (attached, powered): (bool, bool),
     (was_attached, was_powered): (bool, bool),
 ) {
-    let (sound, pitch) = if powered && !was_powered {
-        ("minecraft:block.tripwire.click_on", 0.6)
+    let (sound, pitch, event) = if powered && !was_powered {
+        (
+            "minecraft:block.tripwire.click_on",
+            0.6,
+            GameEvent::BLOCK_ACTIVATE,
+        )
     } else if !powered && was_powered {
-        ("minecraft:block.tripwire.click_off", 0.5)
+        (
+            "minecraft:block.tripwire.click_off",
+            0.5,
+            GameEvent::BLOCK_DEACTIVATE,
+        )
     } else if attached && !was_attached {
-        ("minecraft:block.tripwire.attach", 0.7)
+        (
+            "minecraft:block.tripwire.attach",
+            0.7,
+            GameEvent::BLOCK_ATTACH,
+        )
     } else if !attached && was_attached {
         let draw = world.context().random.next_float();
-        ("minecraft:block.tripwire.detach", 1.2 / (draw * 0.2 + 0.9))
+        (
+            "minecraft:block.tripwire.detach",
+            1.2 / (draw * 0.2 + 0.9),
+            GameEvent::BLOCK_DETACH,
+        )
     } else {
         return;
     };
     play_sound(world, pos, sound, SoundSource::Blocks, 0.4, pitch, None);
+    world.post_game_event(event, block_center(pos), &GameEventContext::default());
 }
 
 /// `TripWireHookBlock.notifyNeighbors`: six-neighbour updates around the hook, then around its
@@ -460,6 +479,53 @@ mod tests {
         assert!(!get_bool(world.state(west), "powered"));
         assert!(!get_bool(world.state(east), "powered"));
         assert!(get_bool(world.state(west), "attached"));
+    }
+
+    /// GX: arming a complete line posts `block_attach` from both hooks, an entity on a string
+    /// posts `block_activate` from both, and the release posts `block_deactivate`.
+    #[test]
+    fn tripwire_posts_attach_activate_deactivate() {
+        let (mut world, west, _) = line(2);
+        world.listen(west, 64);
+        let state = world.state(west);
+        hook_set_placed_by(&mut world, state, west);
+        let events: Vec<GameEvent> = world
+            .take_game_events()
+            .iter()
+            .map(|post| post.event)
+            .collect();
+        assert_eq!(events, [GameEvent::BLOCK_ATTACH, GameEvent::BLOCK_ATTACH]);
+        let string = p(1, 64, 0);
+        let item = item_at(&mut world, Vec3::new(1.5, 64.0, 0.5));
+        let state = world.state(string);
+        let mut collector = InsideEffectCollector::new();
+        entity_inside(
+            &mut world,
+            state,
+            string,
+            EntityRef::Stored(item),
+            &mut collector,
+        );
+        let events: Vec<GameEvent> = world
+            .take_game_events()
+            .iter()
+            .map(|post| post.event)
+            .collect();
+        assert_eq!(
+            events,
+            [GameEvent::BLOCK_ACTIVATE, GameEvent::BLOCK_ACTIVATE]
+        );
+        crate::entity::remove_entity(&mut world, item, crate::entity::RemovalReason::Discarded);
+        world.step(10);
+        let events: Vec<GameEvent> = world
+            .take_game_events()
+            .iter()
+            .map(|post| post.event)
+            .collect();
+        assert_eq!(
+            events,
+            [GameEvent::BLOCK_DEACTIVATE, GameEvent::BLOCK_DEACTIVATE]
+        );
     }
 
     /// A disarmed string does not power the hooks; a gap in the line leaves them detached.

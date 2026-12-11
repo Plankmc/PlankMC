@@ -8,7 +8,7 @@
 //! **Synched** ([`sync_data`]): the tamable flags byte (bit 1 sitting pose, bit 4 tame) and
 //! `DATA_VARIANT_ID`; defaults stay unset.
 //!
-//! **Spawn** ([`Hooks::finalize`]): the variant from `L.nextInt(5)`, then the ageable part
+//! **Spawn** (`Hooks::finalize`): the variant from `L.nextInt(5)`, then the ageable part
 //! with an `AgeableMobGroupData(false)` (no baby roll) and `Mob`'s part. The constructor sets
 //! the flying navigation up (no doors, floats) and the fire/cocoa maluses.
 //!

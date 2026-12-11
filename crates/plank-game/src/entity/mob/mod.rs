@@ -162,6 +162,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
         return sitting;
     }
+    // M11c2 WD: the warden's digging box.
+    if let Some(digging) = kinds::warden::pose_dimensions(species, (width, height, eye)) {
+        return digging;
+    }
 
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
@@ -489,9 +493,22 @@ impl MobCtx<'_> {
     }
 
     /// `getTarget`: the raw target through `asValidTarget` (a creative or spectator player, a
-    /// player in peaceful, an invulnerable, dead or missing entity is no target).
+    /// player in peaceful, an invulnerable, dead or missing entity is no target). The
+    /// warden's target is its brain's attack target (`Warden.getTarget`).
     pub fn target(&self) -> Option<EntityRef> {
-        let target = self.mob().mob.target?;
+        let target = match &self.mob().species {
+            crate::entity::mob::species::Species::Warden(_) => self
+                .mob()
+                .ai
+                .as_deref()
+                .and_then(|ai| ai.brain.as_deref())
+                .and_then(|brain| {
+                    brain
+                        .memories
+                        .entity(crate::entity::ai::brain::memory::MemoryId::AttackTarget)
+                })?,
+            _ => self.mob().mob.target?,
+        };
         self.valid_target(target).then_some(target)
     }
 

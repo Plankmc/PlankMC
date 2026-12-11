@@ -705,18 +705,17 @@ mod m9b {
         }
         let classes: Vec<&str> = DEFERRED.iter().map(|(class, _)| *class).collect();
         // M10 (design D46) mapped big dripleaf; M11d MC mapped detector rails.
+        // M11c2 SC mapped the sculk sensors and shrieker.
+        assert_eq!(classes, ["PotentSulfurBlock"]);
+        assert_eq!(family(s("potent_sulfur")), Family::Deferred);
+        // M11c2 SC: the sensors and the shrieker place waterlogged (the calibrated one with
+        // its facing).
+        assert_eq!(family(s("sculk_sensor")), Family::Waterlogged);
+        assert_eq!(family(s("sculk_shrieker")), Family::Waterlogged);
         assert_eq!(
-            classes,
-            [
-                "CalibratedSculkSensorBlock",
-                "PotentSulfurBlock",
-                "SculkSensorBlock",
-                "SculkShriekerBlock",
-            ]
+            family(s("calibrated_sculk_sensor")),
+            Family::Facing(crate::blocks::families::FacingRule::Horizontal)
         );
-        for block in ["sculk_sensor", "sculk_shrieker", "potent_sulfur"] {
-            assert_eq!(family(s(block)), Family::Deferred, "{block}");
-        }
         for (block, expected) in [
             ("bamboo", Family::Bamboo),
             ("bamboo_sapling", Family::BambooSapling),

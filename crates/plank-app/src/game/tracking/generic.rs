@@ -240,13 +240,19 @@ pub(in crate::game) struct EntityTracker {
     pub(super) was_riding: bool,
 }
 
-/// `getOwner` of a projectile for its `add_entity` data: the entity id of the player with
-/// UUID `owner` while that player is in the level (connected, the body not removed).
-fn owner_entity_id(players: &FxHashMap<ConnectionId, Player>, owner: u128) -> Option<i32> {
+/// `getOwner` of a projectile for its `add_entity` data: the entity id of the owner with UUID
+/// `owner`, a player while it is in the level (connected, the body not removed) or any stored
+/// entity of the level (`owner_of`).
+pub(super) fn owner_entity_id(
+    players: &FxHashMap<ConnectionId, Player>,
+    owner_of: &dyn Fn(u128) -> Option<i32>,
+    owner: u128,
+) -> Option<i32> {
     players
         .values()
         .find(|p| p.uuid().as_u128() == owner && !p.is_disconnected() && !p.body_removed())
         .map(Player::entity_id)
+        .or_else(|| owner_of(owner))
 }
 
 /// The values of `values` at the indices of `of` (the view's values the kind owns).
@@ -383,6 +389,7 @@ impl EntityTracker {
         &mut self,
         view: &EntityView,
         players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
     ) {
         let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
         ids.sort_unstable();
@@ -405,7 +412,7 @@ impl EntityTracker {
             let spawn_data = view
                 .pairing
                 .owner
-                .and_then(|owner| owner_entity_id(players, owner))
+                .and_then(|owner| owner_entity_id(players, owner_of, owner))
                 .unwrap_or(self.spawn_data);
             let bundle = self.pairing_bundle(view, spawn_data);
             for id in added {
@@ -715,9 +722,10 @@ impl Tracking {
         view: &EntityView,
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
     ) {
         let mut tracker = EntityTracker::new(view, extras, self.level);
-        tracker.update_viewers(view, players);
+        tracker.update_viewers(view, players, owner_of);
         self.entities.insert(view.id, tracker);
     }
 
@@ -757,11 +765,12 @@ impl Tracking {
         view: &EntityView,
         extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
     ) -> bool {
         let Some(tracker) = self.entities.get_mut(&view.id) else {
             return false;
         };
-        tracker.update_viewers(view, players);
+        tracker.update_viewers(view, players, owner_of);
         tracker.send_changes(view, extras, players)
     }
 

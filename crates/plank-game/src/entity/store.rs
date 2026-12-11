@@ -28,6 +28,7 @@ use plank_types::{ChunkPos, Vec3};
 use super::activation::{ActivationFacts, ActivationState, Activity};
 pub use super::index::Visibility;
 use super::index::{EntityIndex, IndexEntry, Kind, UNKNOWN_KIND};
+use super::multipart::{PartList, part_damage};
 use super::{Entity, RemovalReason};
 
 /// A record's visibility changed (its chunk's level changed, or it moved into a chunk of
@@ -40,6 +41,23 @@ pub struct VisibilityChange {
     pub from: Visibility,
     /// The visibility after.
     pub to: Visibility,
+}
+
+/// One child hitbox filed in the store (`ServerLevel.dragonParts`), by part id (M11c2 MP).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartRef {
+    /// The part's entity id (reserved after its parent's).
+    pub id: i32,
+    /// The parent entity's id.
+    pub parent: i32,
+    /// The part's index in its parent's list.
+    pub index: u8,
+    /// The part's position (bottom centre).
+    pub pos: Vec3,
+    /// The part's exact box.
+    pub bounds: Aabb,
+    /// Whether a hit goes to the parent undiminished (the dragon's head and neck).
+    pub head_like: bool,
 }
 
 /// The store; see the module documentation.
@@ -71,6 +89,10 @@ pub struct EntityStore {
     /// The mobs with a navigation (`ServerLevel.navigatingMobs`, M11a design §2), in insertion
     /// order (vanilla's hash set order is harmless, P7).
     navigating: Vec<i32>,
+    /// M11c2 MP: the child hitboxes filed by part id (`ServerLevel.dragonParts`).
+    parts: FxHashMap<i32, PartRef>,
+    /// The part ids of each multipart parent, in part order.
+    parts_of: FxHashMap<i32, Vec<i32>>,
     /// Changes whenever a record may have changed ([`EntityStore::records_stamp`]).
     stamp: RecordsStamp,
 }
@@ -111,6 +133,11 @@ impl EntityStore {
         if self.entities.contains_key(&id) {
             self.remove(id, RemovalReason::Discarded);
         }
+        // M11c2 MP: the child hitboxes of a multipart entity are filed after its own entry.
+        let parts = match &entity.kind {
+            super::EntityKind::Mob(mob) => mob.mob.parts.clone(),
+            _ => None,
+        };
         self.index.insert_kind(
             IndexEntry::Entity(id),
             entity.base.pos,
@@ -133,6 +160,9 @@ impl EntityStore {
         );
         self.ids.insert(id);
         self.uuids.insert(uuid, id);
+        if let Some(parts) = parts {
+            self.sync_parts(id, &parts);
+        }
         id
     }
 
@@ -188,6 +218,7 @@ impl EntityStore {
     pub fn remove(&mut self, id: i32, reason: RemovalReason) -> Option<Entity> {
         self.touch_records();
         let mut entity = *self.entities.remove(&id)?.entity;
+        self.remove_parts(id);
         self.ids.remove(&id);
         if self.uuids.get(&entity.base.uuid) == Some(&id) {
             self.uuids.remove(&entity.base.uuid);
@@ -241,6 +272,116 @@ impl EntityStore {
         {
             self.transition(id, moved.from, moved.to);
         }
+    }
+
+    /// M11c2 MP: files (or re-files) the child hitboxes of multipart parent `parent` after
+    /// its tick: each part takes an index entry of its own id at its position, of the
+    /// parent's type, and the store keeps its exact box and the parent it routes to. Parts
+    /// that left the list are removed. Nothing happens when `parent` is not in the store.
+    pub fn sync_parts<const N: usize>(&mut self, parent: i32, list: &PartList<N>) {
+        let Some(slot) = self.entities.get(&parent) else {
+            return;
+        };
+        let type_id = slot.type_id;
+        let ids: Vec<i32> = list.ids().collect();
+        if let Some(old) = self.parts_of.get(&parent).cloned() {
+            for id in old {
+                if !ids.contains(&id) {
+                    self.unfile_part(id);
+                }
+            }
+        }
+        for (index, part) in list.parts().iter().enumerate() {
+            let entry = PartRef {
+                id: part.id,
+                parent,
+                index: u8::try_from(index).unwrap_or(u8::MAX),
+                pos: part.pos,
+                bounds: part.bounds,
+                head_like: part.takes_full_damage(),
+            };
+            if self.parts.contains_key(&part.id) {
+                let _moved = self.index.moved(IndexEntry::Entity(part.id), part.pos);
+            } else {
+                self.index
+                    .insert_kind(IndexEntry::Entity(part.id), part.pos, (type_id, false));
+            }
+            self.parts.insert(part.id, entry);
+        }
+        self.parts_of.insert(parent, ids);
+    }
+
+    /// M11c2 MP: removes every child hitbox of multipart parent `parent` from the index and
+    /// the registry (the parent left the level).
+    pub fn remove_parts(&mut self, parent: i32) {
+        if let Some(ids) = self.parts_of.remove(&parent) {
+            for id in ids {
+                self.parts.remove(&id);
+                self.index.remove(IndexEntry::Entity(id));
+            }
+        }
+    }
+
+    /// Takes part `id` out of the index and the registry.
+    fn unfile_part(&mut self, id: i32) {
+        let Some(part) = self.parts.remove(&id) else {
+            return;
+        };
+        self.index.remove(IndexEntry::Entity(id));
+        if let Some(ids) = self.parts_of.get_mut(&part.parent) {
+            ids.retain(|other| *other != id);
+        }
+    }
+
+    /// The child hitbox filed with id `id` (M11c2 MP).
+    pub fn part(&self, id: i32) -> Option<PartRef> {
+        self.parts.get(&id).copied()
+    }
+
+    /// Whether `id` is a child hitbox rather than a record or a player.
+    pub fn is_part(&self, id: i32) -> bool {
+        self.parts.contains_key(&id)
+    }
+
+    /// The record `id` belongs to: itself for a record, its parent for a child hitbox.
+    pub fn resolve(&self, id: i32) -> Option<i32> {
+        if self.entities.contains_key(&id) {
+            Some(id)
+        } else {
+            self.parts.get(&id).map(|part| part.parent)
+        }
+    }
+
+    /// The part ids of multipart parent `parent`, in part order.
+    pub fn part_ids(&self, parent: i32) -> &[i32] {
+        self.parts_of.get(&parent).map_or(&[], Vec::as_slice)
+    }
+
+    /// The child hitboxes inside `aabb`, parents in id order and parts in part order
+    /// (`ServerLevel.dragonParts`; its hash-map order is not reproduced, P7).
+    pub fn parts_in(&self, aabb: &Aabb) -> Vec<PartRef> {
+        self.parts_of
+            .values()
+            .flatten()
+            .filter_map(|id| self.parts.get(id))
+            .filter(|part| intersects(&part.bounds, aabb))
+            .copied()
+            .collect()
+    }
+
+    /// Routes a hit on `id` to the damage its living parent takes (M11c2 MP): a child hitbox
+    /// gives its parent and the part's rule ([`part_damage`]); a hit on the parent itself is
+    /// the body's hit (`EnderDragon.hurtServer` always hurts `this.body`), so it keeps its own
+    /// id and takes the body's rule. `None` for anything else.
+    pub fn part_route(&self, id: i32, damage: f32) -> Option<(i32, f32)> {
+        if let Some(part) = self.parts.get(&id) {
+            return Some((part.parent, part_damage(part.head_like, damage)));
+        }
+        if !self.parts_of.contains_key(&id) {
+            return None;
+        }
+        // The body is never head-like, so its rule is the general one.
+        Some((id, part_damage(false, damage)))
     }
 
     /// The tick list, in order (D7).
@@ -333,11 +474,20 @@ impl EntityStore {
         self.index
             .for_each_candidate_in(aabb, accepts, |entry| match entry {
                 IndexEntry::Entity(id) => {
-                    if let Some(slot) = self.entities.get(&id)
-                        && (of.borrow_mut())(slot.type_id, false)
-                        && intersects(&slot.entity.bounding_box(), aabb)
+                    if let Some(slot) = self.entities.get(&id) {
+                        if (of.borrow_mut())(slot.type_id, false)
+                            && intersects(&slot.entity.bounding_box(), aabb)
+                        {
+                            visit(entry, Some(&slot.entity));
+                        }
+                    } else if let Some(part) = self.parts.get(&id)
+                        && let Some(parent) = self.entities.get(&part.parent)
+                        && intersects(&part.bounds, aabb)
+                        && (of.borrow_mut())(parent.type_id, false)
                     {
-                        visit(entry, Some(&slot.entity));
+                        // M11c2 MP: a child hitbox is visited without a record of its own;
+                        // its parent's record is the one the caller resolves it to.
+                        visit(entry, None);
                     }
                 }
                 IndexEntry::Player(id) => {
@@ -354,15 +504,26 @@ impl EntityStore {
     }
 
     /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
-    /// by id, in query order (`getEntities(except, box, predicate)`).
+    /// by id, in query order (`getEntities(except, box, predicate)`), then the child hitboxes
+    /// of multipart entities (M11c2 MP, vanilla's `dragonParts` loop: the predicate sees the
+    /// parent as their entity and each id resolves to it with [`EntityStore::resolve`]).
     pub fn entities_in(&self, aabb: &Aabb, mut predicate: impl FnMut(&Entity) -> bool) -> Vec<i32> {
-        self.query(aabb, |entry| match entry {
-            IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
-            IndexEntry::Player(_) => false,
-        })
-        .into_iter()
-        .map(IndexEntry::id)
-        .collect()
+        let mut out: Vec<i32> = self
+            .query(aabb, |entry| match entry {
+                IndexEntry::Entity(id) => self.get(id).is_some_and(&mut predicate),
+                IndexEntry::Player(_) => false,
+            })
+            .into_iter()
+            .map(IndexEntry::id)
+            .collect();
+        for part in self.parts_in(aabb) {
+            if let Some(parent) = self.get(part.parent)
+                && predicate(parent)
+            {
+                out.push(part.id);
+            }
+        }
+        out
     }
 
     /// The players whose box intersects `aabb`, by entity id, in query order.
@@ -471,8 +632,9 @@ impl EntityStore {
             .entries_in_chunk(chunk)
             .into_iter()
             .filter_map(|entry| match entry {
-                IndexEntry::Entity(id) => Some(id),
-                IndexEntry::Player(_) => None,
+                // M11c2 MP: child hitboxes are not records (they are never saved).
+                IndexEntry::Entity(id) if self.entities.contains_key(&id) => Some(id),
+                IndexEntry::Entity(_) | IndexEntry::Player(_) => None,
             })
             .collect()
     }

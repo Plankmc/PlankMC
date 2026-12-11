@@ -69,10 +69,11 @@ use crate::entity::mob::{placement, spawn};
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::types::{type_id, type_name};
-use crate::entity::{Entity, EntityKind};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::hooks::{PreEntitySpawn, PreSpawnDecision, SpawnReason};
 use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::light;
 
 /// `DEFAULT_SPAWN_DELAY`.
@@ -659,6 +660,11 @@ fn run_batch(
         };
         level_event(world, LEVEL_EVENT_SPAWNED, pos, 0);
         entity_event(world, id, ENTITY_EVENT_SPAWN_ANIM);
+        world.post_game_event(
+            GameEvent::ENTITY_PLACE,
+            block_center(pos),
+            &GameEventContext::of(EntityRef::Stored(id)),
+        );
     }
     if marked { Batch::Reset } else { Batch::Keep }
 }

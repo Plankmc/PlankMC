@@ -80,6 +80,7 @@ use crate::hooks::{
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `SPEED_MODIFIER_ATTACKING_ID`.
 const ATTACKING: &str = "minecraft:attacking";
@@ -534,6 +535,12 @@ pub fn teleport_to(
     }
     cx.world.context().entities.moved(id);
     cx.entity_event(TELEPORT_EVENT);
+    // `level.gameEvent(GameEvent.TELEPORT, oldPos, Context.of(this))`.
+    cx.world.post_game_event(
+        GameEvent::TELEPORT,
+        old,
+        &GameEventContext::of(EntityRef::Stored(id)),
+    );
     stop_navigation(cx, nav);
     if !cx.base().silent {
         let old_block = crate::entity::ai::goal::target::block_of(old);
