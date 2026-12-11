@@ -748,7 +748,8 @@ pub fn server_ai_step(
     );
     if shulker {
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
-    } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
+    } else if !super::kinds::happy_ghast::look_tick(&mut mob_cx, parts.look, nav_done)
+        && !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
         && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
     {
         parts.look.tick(&mut mob_cx, nav_done);

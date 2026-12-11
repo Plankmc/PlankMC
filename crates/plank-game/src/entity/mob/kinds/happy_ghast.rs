@@ -47,6 +47,7 @@ use crate::world::BlockWorld;
 
 #[path = "happy_ghast/ai.rs"]
 mod ai;
+pub mod goals;
 #[cfg(test)]
 #[path = "happy_ghast/tests.rs"]
 mod tests;
@@ -186,15 +187,11 @@ pub fn notify_leash_holder(mob: &mut Mob, quad_holder: bool) {
 }
 
 /// `setBaby(true)`: the baby start age (the dimensions follow through the shared age code).
-/// A baby happy ghast has no goals (its brain runs instead): the goal selector is emptied,
-/// as `babyGhastSetup`'s `removeAllGoals` does.
+/// A baby happy ghast has no goals (its brain runs instead) and a flying navigation, as
+/// `babyGhastSetup` does.
 pub fn set_baby(entity: &mut crate::entity::Entity) {
     crate::entity::mob::breeding::set_age_of(entity, crate::entity::mob::breeding::BABY_START_AGE);
-    clear_goals(entity);
-}
-
-/// Empties a mob's goal selector (no goal runs, no lock is held).
-fn clear_goals(entity: &mut crate::entity::Entity) {
+    let type_id = entity.base.type_id;
     let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };
@@ -203,6 +200,7 @@ fn clear_goals(entity: &mut crate::entity::Entity) {
     };
     ai.goals.goals.clear();
     ai.goals.locks = [None; 4];
+    ai.navigation.set_flying_baby(type_id);
 }
 
 /// The synched values the record decides.
@@ -339,18 +337,19 @@ fn add_adult_goals(ai: &mut MobAi) {
     use crate::entity::ai::goal::movement::FloatGoal;
 
     let float = FloatGoal::new(&mut ai.navigation);
-    ai.goals.add(3, GoalKind::Float(float));
+    ai.goals
+        .add(3, GoalKind::HappyGhast(goals::HappyGhastGoal::Float(float)));
     ai.goals.add(
         4,
-        GoalKind::Tempt(TemptGoal::for_tag(
+        GoalKind::HappyGhast(goals::HappyGhastGoal::Tempt(TemptGoal::for_tag(
             1.0,
             "minecraft:happy_ghast_tempt_items",
             false,
-        )),
+        ))),
     );
     ai.goals.add(
         5,
-        GoalKind::Ghast(super::ghast::GhastGoal::RandomFloatAround),
+        GoalKind::HappyGhast(goals::HappyGhastGoal::FloatAround(goals::RandomFloatAround)),
     );
 }
 
@@ -494,11 +493,17 @@ fn age_boundary(cx: &mut MobCtx<'_>) {
     if transition {
         set_server_still_timeout(cx, 0);
     }
+    let type_id = cx.type_id();
     if let Some(ai) = cx.mob_mut().ai.as_deref_mut() {
         if baby {
             ai.goals.goals.clear();
             ai.goals.locks = [None; 4];
+            ai.navigation.set_flying_baby(type_id);
         } else {
+            ai.navigation = crate::entity::ai::navigation::PathNavigation::for_type(
+                type_id,
+                crate::entity::ai::navigation::base_follow_range(type_id),
+            );
             add_adult_goals(ai);
         }
     }
@@ -1151,6 +1156,74 @@ pub fn travel(
     };
     entity.base.motion = scale(entity.base.motion, factor);
     None
+}
+
+// =============================================================================================
+// The look control
+// =============================================================================================
+
+/// `Mth.wrapDegrees90`: into `[-45, 45)`.
+fn wrap_degrees90(angle: f32) -> f32 {
+    let mut normalized = angle % 90.0;
+    if normalized >= 45.0 {
+        normalized -= 90.0;
+    }
+    if normalized < -45.0 {
+        normalized += 90.0;
+    }
+    normalized
+}
+
+/// `HappyGhast.HappyGhastLookControl.tick`: while still, the yaw turns to the nearest multiple
+/// of 90 and the head follows it; with no look target, the yaw faces the movement direction.
+/// Whether it handled the tick (the shared control runs otherwise, for a look target).
+pub fn look_tick(
+    cx: &mut MobCtx<'_>,
+    look: &mut crate::entity::ai::control::LookControl,
+    nav_done: bool,
+) -> bool {
+    let _ = nav_done;
+    if !is_happy_ghast(&cx.mob().species) {
+        return false;
+    }
+    if is_on_still_timeout(cx.mob()) {
+        let yaw = cx.base().yaw;
+        let close_angle = wrap_degrees90(yaw);
+        cx.base_mut().yaw = yaw - close_angle;
+        let yaw = cx.base().yaw;
+        cx.mob_mut().mob.body.head_yaw = yaw;
+        return true;
+    }
+    if look.look_at_cooldown > 0 {
+        return false;
+    }
+    face_movement_direction(cx);
+    true
+}
+
+/// `Ghast.faceMovementDirection(ghast)`: the yaw (and the body's) towards the motion without a
+/// target, else towards a target within 64 blocks.
+fn face_movement_direction(cx: &mut MobCtx<'_>) {
+    let to_yaw = |x: f64, z: f64| -> f32 {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let angle = crate::util::mth::atan2(x, z) as f32;
+        -angle * (180.0_f32 / std::f32::consts::PI)
+    };
+    let yaw = match cx.target() {
+        None => {
+            let motion = cx.base().motion;
+            Some(to_yaw(motion.x, motion.z))
+        }
+        Some(target) => cx.living(target).and_then(|facts| {
+            let pos = cx.base().pos;
+            (crate::entity::ai::goal::target::dist_sqr(facts.pos, pos) < 4096.0)
+                .then(|| to_yaw(facts.pos.x - pos.x, facts.pos.z - pos.z))
+        }),
+    };
+    if let Some(yaw) = yaw {
+        cx.base_mut().yaw = yaw;
+        cx.mob_mut().mob.body.body_yaw = yaw;
+    }
 }
 
 // =============================================================================================

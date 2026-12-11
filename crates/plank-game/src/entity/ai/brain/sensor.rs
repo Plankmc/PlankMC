@@ -31,6 +31,8 @@ pub enum SensorKind {
     FoodTemptations,
     /// `AdultSensor`.
     NearestAdult,
+    /// `AdultSensorAnyType` (M11d HG): the nearest visible adult of any type.
+    NearestAdultAnyType,
     /// A mob's own `MobSensor`.
     Mob(MobSensorKind),
     /// `PlayerSensor` (M11c1, HG).
@@ -63,6 +65,7 @@ impl SensorKind {
             Self::HurtBy => "hurt_by",
             Self::FoodTemptations => "food_temptations",
             Self::NearestAdult => "nearest_adult",
+            Self::NearestAdultAnyType => "nearest_adult_any_type",
             Self::Mob(MobSensorKind::ArmadilloScareDetected) => "armadillo_scare_detected",
             Self::NearestPlayers => "nearest_players",
             Self::NearestItems => "nearest_items",
@@ -97,7 +100,7 @@ impl SensorKind {
             Self::FoodTemptations | Self::FrogTemptations | Self::NautilusTemptations => {
                 &[MemoryId::TemptingPlayer]
             }
-            Self::NearestAdult => &[
+            Self::NearestAdult | Self::NearestAdultAnyType => &[
                 MemoryId::NearestVisibleAdult,
                 MemoryId::NearestVisibleLivingEntities,
             ],
@@ -207,6 +210,7 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::HurtBy => hurt_by(cx, memories),
         SensorKind::FoodTemptations => temptations(cx, memories, TemptationKind::Animal),
         SensorKind::NearestAdult => nearest_adult(cx, memories),
+        SensorKind::NearestAdultAnyType => nearest_adult_any_type(cx, memories),
         SensorKind::Mob(kind) => mob_sensor(kind, cx, memories),
         SensorKind::NearestPlayers => super::sensors::players::scan(cx, memories),
         SensorKind::NearestItems => super::sensors::items::scan(cx, memories),
@@ -355,6 +359,19 @@ fn nearest_adult(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     }
     let type_id = cx.mob.type_id();
     let adult = memories.find_visible(cx, &mut |facts| facts.type_id == type_id && !facts.baby);
+    memories.set_optional(
+        MemoryId::NearestVisibleAdult,
+        adult.map(|facts| MemoryValue::Entity(facts.entity)),
+    );
+}
+
+/// `AdultSensorAnyType` (M11d HG): the nearest visible adult, whatever its type (a player
+/// included).
+fn nearest_adult_any_type(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    if !memories.has(MemoryId::NearestVisibleLivingEntities) {
+        return;
+    }
+    let adult = memories.find_visible(cx, &mut |facts| !facts.baby);
     memories.set_optional(
         MemoryId::NearestVisibleAdult,
         adult.map(|facts| MemoryValue::Entity(facts.entity)),
