@@ -41,6 +41,27 @@ mod tests;
 // Per-instance state
 // =============================================================================================
 
+/// The 3x3x3 scan offsets in the source's loop order (x outer, y, z inner).
+const SCAN_OFFSETS: [(i32, i32, i32); 27] = {
+    let mut offsets = [(0, 0, 0); 27];
+    let mut index = 0;
+    let mut x = -1;
+    while x <= 1 {
+        let mut y = -1;
+        while y <= 1 {
+            let mut z = -1;
+            while z <= 1 {
+                offsets[index] = (x, y, z);
+                index += 1;
+                z += 1;
+            }
+            y += 1;
+        }
+        x += 1;
+    }
+    offsets
+};
+
 /// `HarvestFarmland`'s instance fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HarvestFarmlandState {
@@ -50,10 +71,10 @@ pub struct HarvestFarmlandState {
     pub next_ok_start_time: i64,
     /// `timeWorkedSoFar`.
     pub time_worked_so_far: i32,
-    /// The number of scanned positions in `valid_farmland`.
-    valid_len: usize,
-    /// `validFarmlandAroundVillager` (the 27 scanned positions at most).
-    valid_farmland: [BlockPos; 27],
+    /// The block position the valid list was scanned around.
+    origin: BlockPos,
+    /// `validFarmlandAroundVillager` as bits of [`SCAN_OFFSETS`] (the source list order).
+    valid_farmland: u32,
 }
 
 impl HarvestFarmlandState {
@@ -62,30 +83,30 @@ impl HarvestFarmlandState {
         above_farmland_pos: None,
         next_ok_start_time: 0,
         time_worked_so_far: 0,
-        valid_len: 0,
-        valid_farmland: [BlockPos::new(0, 0, 0); 27],
+        origin: BlockPos::new(0, 0, 0),
+        valid_farmland: 0,
     };
 
-    /// `validFarmlandAroundVillager`'s current entries.
-    fn valid(&self) -> &[BlockPos] {
-        &self.valid_farmland[..self.valid_len]
+    /// `validFarmlandAroundVillager`'s entries, in list order.
+    fn valid(&self) -> impl Iterator<Item = BlockPos> + '_ {
+        (0..SCAN_OFFSETS.len())
+            .filter(|index| self.valid_farmland & (1 << index) != 0)
+            .map(|index| {
+                let (x, y, z) = SCAN_OFFSETS[index];
+                offset(self.origin, x, y, z)
+            })
     }
 
-    /// Adds a scanned position (the list holds the 27 scanned blocks at most).
-    fn push_valid(&mut self, pos: BlockPos) {
-        if self.valid_len < self.valid_farmland.len() {
-            self.valid_farmland[self.valid_len] = pos;
-            self.valid_len += 1;
-        }
+    /// The number of valid entries.
+    fn valid_count(&self) -> u32 {
+        self.valid_farmland.count_ones()
     }
 
     /// `List.remove(Object)`: the first equal entry.
     fn remove_valid(&mut self, pos: BlockPos) {
-        if let Some(index) = self.valid().iter().position(|entry| *entry == pos) {
-            for i in index..self.valid_len - 1 {
-                self.valid_farmland[i] = self.valid_farmland[i + 1];
-            }
-            self.valid_len -= 1;
+        let index = self.valid().position(|entry| entry == pos);
+        if let Some(index) = index {
+            self.valid_farmland &= !(1 << index);
         }
     }
 }
@@ -202,8 +223,7 @@ pub fn tick(
     match kind {
         VillagerBehavior::HarvestFarmland(state) => harvest_tick(state, cx, memories, time),
         VillagerBehavior::UseBonemeal(state) => bonemeal_tick(state, cx, memories, time),
-        // `WorkAtPoi` has no tick.
-        VillagerBehavior::WorkAtComposter(_) => {}
+        // `WorkAtPoi` (the composter included) has no tick.
         _ => {}
     }
 }
@@ -218,8 +238,7 @@ pub fn stop(
     match kind {
         VillagerBehavior::HarvestFarmland(state) => harvest_stop(state, memories, time),
         VillagerBehavior::UseBonemeal(state) => bonemeal_stop(state, cx),
-        // `WorkAtPoi` has no stop.
-        VillagerBehavior::WorkAtComposter(_) => {}
+        // `WorkAtPoi` (the composter included) has no stop.
         _ => {}
     }
 }
@@ -403,13 +422,14 @@ fn valid_farmland_pos(cx: &AiCx<'_, '_>, pos: BlockPos) -> bool {
 }
 
 /// `HarvestFarmland.getValidFarmland`: one `L.nextInt(size)` when the list is not empty.
-fn pick_valid_farmland(cx: &mut AiCx<'_, '_>, list: &[BlockPos]) -> Option<BlockPos> {
-    if list.is_empty() {
+fn pick_valid_farmland(cx: &mut AiCx<'_, '_>, state: &HarvestFarmlandState) -> Option<BlockPos> {
+    let count = state.valid_count();
+    if count == 0 {
         return None;
     }
-    let bound = i32::try_from(list.len()).unwrap_or(i32::MAX);
-    let index = cx.mob.l().next_int_bounded(bound);
-    list.get(usize::try_from(index).unwrap_or(0)).copied()
+    let bound = i32::try_from(count).unwrap_or(i32::MAX);
+    let index = u32::try_from(cx.mob.l().next_int_bounded(bound)).unwrap_or(0);
+    state.valid().nth(usize::try_from(index).unwrap_or(0))
 }
 
 fn harvest_check_extra(state: &mut HarvestFarmlandState, cx: &mut AiCx<'_, '_>) -> bool {
@@ -417,18 +437,15 @@ fn harvest_check_extra(state: &mut HarvestFarmlandState, cx: &mut AiCx<'_, '_>) 
         return false;
     }
     let base = cx.mob.base().block_pos();
-    state.valid_len = 0;
-    for x in -1..=1 {
-        for y in -1..=1 {
-            for z in -1..=1 {
-                let pos = offset(base, x, y, z);
-                if valid_farmland_pos(cx, pos) {
-                    state.push_valid(pos);
-                }
-            }
+    state.origin = base;
+    state.valid_farmland = 0;
+    for (index, &(x, y, z)) in SCAN_OFFSETS.iter().enumerate() {
+        let pos = offset(base, x, y, z);
+        if valid_farmland_pos(cx, pos) {
+            state.valid_farmland |= 1 << index;
         }
     }
-    let picked = pick_valid_farmland(cx, state.valid());
+    let picked = pick_valid_farmland(cx, state);
     state.above_farmland_pos = picked;
     state.above_farmland_pos.is_some()
 }
@@ -476,7 +493,7 @@ fn harvest_tick(
         }
         if is_crop(block_state) && !is_max_age_crop(block_state) {
             state.remove_valid(above);
-            let picked = pick_valid_farmland(cx, state.valid());
+            let picked = pick_valid_farmland(cx, state);
             state.above_farmland_pos = picked;
             if let Some(next) = state.above_farmland_pos {
                 state.next_ok_start_time = time + 20;
