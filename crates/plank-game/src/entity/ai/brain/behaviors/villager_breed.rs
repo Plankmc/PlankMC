@@ -12,8 +12,13 @@
 //!
 //! Willingness is the record's: `canBreed` needs 12 food points between `foodLevel` and the
 //! inventory, an awake adult. The pair consumes 12 points each at the birth.
+//!
+//! The dispatch follows the other village packages: [`VillagerBehavior::check_extra`] and
+//! its siblings take the stored behavior by `&mut`, so the birth time of the state-carrying
+//! variant lives in the brain record across ticks.
 
 use super::super::memory::{Memories, MemoryId, MemoryValue, PositionTracker};
+use super::villager::VillagerBehavior;
 use super::{distance_sqr, set_walk_and_look, with_other_memories};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
@@ -56,7 +61,7 @@ impl VillagerMakeLoveState {
 
 /// Neutral one-shot dispatch: `VillagerMakeLove` is timed, so nothing triggers here.
 pub fn trigger(
-    kind: super::villager::VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
@@ -65,9 +70,70 @@ pub fn trigger(
     false
 }
 
-/// `checkExtraStartConditions`: both partners are willing and the target is a visible,
-/// living villager.
+/// The timed `checkExtraStartConditions` of the breed behavior.
 pub fn check_extra(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+) -> bool {
+    match kind {
+        VillagerBehavior::VillagerMakeLove(state) => love_check_extra(state, cx, memories),
+        _ => false,
+    }
+}
+
+/// The timed `start` of the breed behavior.
+pub fn start(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
+    if let VillagerBehavior::VillagerMakeLove(state) = kind {
+        love_start(state, cx, memories, time);
+    }
+}
+
+/// The timed `canStillUse` of the breed behavior.
+pub fn can_still_use(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) -> bool {
+    match kind {
+        VillagerBehavior::VillagerMakeLove(state) => love_can_still_use(state, cx, memories, time),
+        _ => false,
+    }
+}
+
+/// The timed `tick` of the breed behavior.
+pub fn tick(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
+    if let VillagerBehavior::VillagerMakeLove(state) = kind {
+        love_tick(state, cx, memories, time);
+    }
+}
+
+/// The timed `stop` of the breed behavior.
+pub fn stop(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
+    if let VillagerBehavior::VillagerMakeLove(state) = kind {
+        love_stop(state, cx, memories, time);
+    }
+}
+
+/// `VillagerMakeLove.checkExtraStartConditions`: both partners are willing and the target is
+/// a visible, living villager.
+pub fn love_check_extra(
     state: &mut VillagerMakeLoveState,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
@@ -76,9 +142,9 @@ pub fn check_extra(
     is_breeding_possible(cx, memories)
 }
 
-/// `start`: both partners look and walk at each other, both show the love hearts and the
-/// birth time is drawn from the entity random.
-pub fn start(
+/// `VillagerMakeLove.start`: both partners look and walk at each other, both show the love
+/// hearts and the birth time is drawn from the entity random.
+pub fn love_start(
     state: &mut VillagerMakeLoveState,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
@@ -94,8 +160,8 @@ pub fn start(
     state.birth_timestamp = time + i64::from(delay);
 }
 
-/// `canStillUse`: before the birth time and still breeding.
-pub fn can_still_use(
+/// `VillagerMakeLove.canStillUse`: before the birth time and still breeding.
+pub fn love_can_still_use(
     state: &mut VillagerMakeLoveState,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
@@ -104,9 +170,9 @@ pub fn can_still_use(
     time <= state.birth_timestamp && is_breeding_possible(cx, memories)
 }
 
-/// `tick`: keeps the pair locked on each other; at the birth time both eat and give birth,
-/// before it an occasional unhappy event (`E.nextInt(35) == 0`).
-pub fn tick(
+/// `VillagerMakeLove.tick`: keeps the pair locked on each other; at the birth time both eat
+/// and give birth, before it an occasional unhappy event (`E.nextInt(35) == 0`).
+pub fn love_tick(
     state: &mut VillagerMakeLoveState,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
@@ -132,8 +198,8 @@ pub fn tick(
     }
 }
 
-/// `stop`: the body forgets its breed target (the partner's stays).
-pub fn stop(
+/// `VillagerMakeLove.stop`: the body forgets its breed target (the partner's stays).
+pub fn love_stop(
     state: &mut VillagerMakeLoveState,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,

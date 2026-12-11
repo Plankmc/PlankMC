@@ -338,7 +338,14 @@ impl BlockWorld for LevelBlocks<'_> {
         let write = self.chunk_mut(pos)?.set_block_state(x, pos.y, z, state)?;
         // M12 Q2: the level's portal points of interest follow the write.
         self.chunks.portals.on_write(pos, write.old, state);
+        // M11e PO: the level's village points of interest follow the write too.
+        self.chunks.poi.on_block_changed(pos, write.old, state);
         Some(write)
+    }
+
+    /// M11e BR: the level's POI index, the one the villager packages claim beds from.
+    fn poi_manager(&mut self) -> Option<&mut plank_game::village::poi::PoiManager> {
+        Some(self.chunks.poi.manager_mut())
     }
 
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
@@ -803,5 +810,80 @@ mod tests {
         let far = BlockPos::new(500, -60, 4);
         assert!(world.put_block_entity(far, entity(piston)).is_none());
         assert!(tickers(&world).is_empty());
+    }
+
+    /// M11e BR: `BlockWorld::poi_manager` is the level's POI index: a bed written into a
+    /// loaded chunk is indexed, and a ticket claimed through one view is still taken in the
+    /// next one.
+    #[test]
+    fn m11e_br_poi_manager_is_the_levels() {
+        use plank_data::dimension::{DimensionType, dimension_type};
+        use plank_game::village::poi::PoiKind;
+        use plank_ports::testing::{CollectingSink, MemoryStorage};
+        use plank_ports::{ChunkGenerator, ChunkLoadResult, LevelId};
+
+        use super::super::chunks::ChunkCtx;
+        use crate::StorageTuning;
+
+        struct Empty;
+        impl ChunkGenerator for Empty {
+            fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+                Chunk::empty(pos, dimension, 0)
+            }
+            fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+                0
+            }
+        }
+
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunks =
+            ChunkManager::new(LevelId::OVERWORLD, overworld, 2, &StorageTuning::default());
+        let storage = MemoryStorage::new(CollectingSink::new());
+        chunks.add_player(1, ChunkPos::new(0, 0), 0);
+        let ctx = ChunkCtx {
+            storage: &storage,
+            generator: &Empty,
+            game_time: 0,
+            entities: None,
+        };
+        chunks.tick(1, &ctx);
+        let origin = ChunkPos::new(0, 0);
+        chunks.on_loaded(
+            origin,
+            ChunkLoadResult::Loaded(Box::new(Chunk::empty(origin, overworld, 0))),
+            1,
+        );
+        chunks.reconcile_poi(origin);
+
+        // A bed head written through the level view reaches the POI index.
+        let bed = BlockPos::new(3, -60, 4);
+        let bed_state = plank_data::blocks::block_of_state(
+            plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+        )
+        .unwrap()
+        .state_with(&[("part", "head")])
+        .unwrap();
+        let mut changes = BlockChanges::default();
+        let mut world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        assert!(world.write_state(bed, bed_state).is_some());
+        let villager = 7;
+        let ticket = world
+            .poi_manager()
+            .expect("the level keeps a POI index")
+            .take(
+                |kind| kind == PoiKind::Home,
+                |_, _| true,
+                BlockPos::new(0, -60, 0),
+                48,
+                villager,
+            );
+        assert_eq!(ticket.map(|ticket| ticket.pos), Some(bed));
+
+        // The next view shares the manager: the ticket is still taken.
+        drop(world);
+        let mut world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        let manager = world.poi_manager().expect("poi");
+        assert_eq!(manager.get_type(bed), Some(PoiKind::Home));
+        assert_eq!(manager.free_tickets(bed), Some(0));
     }
 }

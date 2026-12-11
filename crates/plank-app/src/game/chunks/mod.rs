@@ -177,6 +177,9 @@ pub(crate) struct ChunkManager {
     spawn_tickets: tickets::TimedTickets,
     /// The level's nether portal points of interest (M12 Q2, `game::portal`).
     pub(in crate::game) portals: super::portal::PortalIndex,
+    /// The level's village points of interest (M11e PO, `game::village::poi`): the real
+    /// `PoiManager` the villager packages reach through `BlockWorld::poi_manager`.
+    pub(in crate::game) poi: super::village::poi::PoiLevel,
     /// Positions a portal search loads only to read their portal blocks, in request order
     /// (M12 Q2).
     probes: VecDeque<ChunkPos>,
@@ -220,6 +223,7 @@ impl ChunkManager {
             travel_tickets: tickets::TimedTickets::default(),
             spawn_tickets: tickets::TimedTickets::default(),
             portals: super::portal::PortalIndex::default(),
+            poi: super::village::poi::PoiLevel::new(),
             probes: VecDeque::new(),
             generation_pool: None,
             debug: None,
@@ -283,6 +287,15 @@ impl ChunkManager {
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
     pub fn take_transitions(&mut self) -> Vec<ChunkTransition> {
         std::mem::take(&mut self.transitions)
+    }
+
+    /// M11e BR: reconciles a chunk that became `Ready` (FULL) with the level's POI index
+    /// (`PoiManager.checkConsistencyWithBlocks` for every section).
+    pub fn reconcile_poi(&mut self, pos: ChunkPos) {
+        let Some(chunk) = self.holders.get(&pos).and_then(ChunkHolder::chunk) else {
+            return;
+        };
+        self.poi.on_chunk_ready(chunk);
     }
 
     /// Queues a lifecycle transition for step 5b.

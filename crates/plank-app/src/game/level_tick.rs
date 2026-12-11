@@ -152,6 +152,8 @@ impl ServerState {
         context.block_ticks.register_chunk(pos, &ticks.blocks);
         context.fluid_ticks.register_chunk(pos, &ticks.fluids);
         context.tickers.add_chunk(chunk, &context.environment);
+        // M11e BR: the level's POI index sees the chunk's blocks.
+        self.world.chunks.reconcile_poi(pos);
     }
 
     /// A `Ready` chunk unloaded: it leaves the runners and takes its live block entities and

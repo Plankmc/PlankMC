@@ -265,14 +265,14 @@ fn m11e_br_oracle_love_cases_match_the_digest() {
         let mut lines = vec![format!("H e2_breed {index} {label}")];
         let can_start = case
             .h
-            .run(|cx| super::check_extra(&mut case.state, cx, &mut case.memories));
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories));
         lines.push(format!(
             "L {label} beds={beds} canStart={can_start} poi={}",
             case.poi_dump()
         ));
         if can_start {
             case.h
-                .run(|cx| super::start(&mut case.state, cx, &mut case.memories, 0));
+                .run(|cx| super::love_start(&mut case.state, cx, &mut case.memories, 0));
         }
         let birth = if can_start {
             case.state.birth_timestamp
@@ -285,12 +285,12 @@ fn m11e_br_oracle_love_cases_match_the_digest() {
         while can_start && t <= birth + 3 && step < 400 {
             let still = case
                 .h
-                .run(|cx| super::can_still_use(&mut case.state, cx, &mut case.memories, t));
+                .run(|cx| super::love_can_still_use(&mut case.state, cx, &mut case.memories, t));
             if !still {
                 break;
             }
             case.h
-                .run(|cx| super::tick(&mut case.state, cx, &mut case.memories, t));
+                .run(|cx| super::love_tick(&mut case.state, cx, &mut case.memories, t));
             let me = case.main();
             let partner = case.partner;
             let (a_pos, b_pos) = {
@@ -314,7 +314,7 @@ fn m11e_br_oracle_love_cases_match_the_digest() {
         }
         if can_start {
             case.h
-                .run(|cx| super::stop(&mut case.state, cx, &mut case.memories, birth + 4));
+                .run(|cx| super::love_stop(&mut case.state, cx, &mut case.memories, birth + 4));
         }
         let breed_a = case.memories.has(MemoryId::BreedTarget);
         let breed_b = other_memories(&mut case.h, case.partner, |m| m.has(MemoryId::BreedTarget));
@@ -344,11 +344,11 @@ fn m11e_br_start_draws_the_birth_delay_from_the_entity_random() {
     let mut case = love(0, false);
     assert!(
         case.h
-            .run(|cx| super::check_extra(&mut case.state, cx, &mut case.memories)),
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories)),
         "both partners are willing"
     );
     case.h
-        .run(|cx| super::start(&mut case.state, cx, &mut case.memories, 100));
+        .run(|cx| super::love_start(&mut case.state, cx, &mut case.memories, 100));
     let mut reference = JavaRandom::new(31);
     assert_eq!(
         case.state.birth_timestamp,
@@ -377,19 +377,19 @@ fn m11e_br_birth_with_a_reachable_bed_breeds_and_gives_the_bed() {
     case.h.nav.path = Some(Path::new(Vec::new(), bed, true));
     assert!(
         case.h
-            .run(|cx| super::check_extra(&mut case.state, cx, &mut case.memories))
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories))
     );
     case.h
-        .run(|cx| super::start(&mut case.state, cx, &mut case.memories, 0));
+        .run(|cx| super::love_start(&mut case.state, cx, &mut case.memories, 0));
     let birth = case.state.birth_timestamp;
     for t in 0..=birth {
         assert!(
             case.h
-                .run(|cx| super::can_still_use(&mut case.state, cx, &mut case.memories, t)),
+                .run(|cx| super::love_can_still_use(&mut case.state, cx, &mut case.memories, t)),
             "t={t}"
         );
         case.h
-            .run(|cx| super::tick(&mut case.state, cx, &mut case.memories, t));
+            .run(|cx| super::love_tick(&mut case.state, cx, &mut case.memories, t));
     }
     // The pair ate, the bed is taken and one baby villager exists.
     assert_eq!(
@@ -452,20 +452,20 @@ fn m11e_br_cancelled_child_releases_the_bed_once() {
     case.h.world.context().hooks = hooks.clone();
     assert!(
         case.h
-            .run(|cx| super::check_extra(&mut case.state, cx, &mut case.memories))
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories))
     );
     case.h
-        .run(|cx| super::start(&mut case.state, cx, &mut case.memories, 0));
+        .run(|cx| super::love_start(&mut case.state, cx, &mut case.memories, 0));
     let birth = case.state.birth_timestamp;
     for t in 0..=birth {
         if !case
             .h
-            .run(|cx| super::can_still_use(&mut case.state, cx, &mut case.memories, t))
+            .run(|cx| super::love_can_still_use(&mut case.state, cx, &mut case.memories, t))
         {
             break;
         }
         case.h
-            .run(|cx| super::tick(&mut case.state, cx, &mut case.memories, t));
+            .run(|cx| super::love_tick(&mut case.state, cx, &mut case.memories, t));
     }
     assert_eq!(case.child_count(), 0, "the spawn was cancelled");
     let record = case.h.world.poi_manager().expect("poi");
@@ -548,14 +548,14 @@ fn m11e_br_two_pairs_compete_for_the_last_bed() {
             jump: &mut first.h.jump,
             sensing: &mut first.h.sensing,
         };
-        assert!(super::check_extra(&mut state, &mut cx, &mut memories));
-        super::start(&mut state, &mut cx, &mut memories, 0);
+        assert!(super::love_check_extra(&mut state, &mut cx, &mut memories));
+        super::love_start(&mut state, &mut cx, &mut memories, 0);
         let birth = state.birth_timestamp;
         for t in 0..=birth {
-            if !super::can_still_use(&mut state, &mut cx, &mut memories, t) {
+            if !super::love_can_still_use(&mut state, &mut cx, &mut memories, t) {
                 break;
             }
-            super::tick(&mut state, &mut cx, &mut memories, t);
+            super::love_tick(&mut state, &mut cx, &mut memories, t);
         }
     }
     assert_eq!(first.child_count(), 1, "only the first pair had a bed");
@@ -567,31 +567,31 @@ fn m11e_br_two_pairs_compete_for_the_last_bed() {
 fn run_to_birth(case: &mut Love) {
     assert!(
         case.h
-            .run(|cx| super::check_extra(&mut case.state, cx, &mut case.memories))
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories))
     );
     case.h
-        .run(|cx| super::start(&mut case.state, cx, &mut case.memories, 0));
+        .run(|cx| super::love_start(&mut case.state, cx, &mut case.memories, 0));
     let birth = case.state.birth_timestamp;
     for t in 0..=birth {
         if !case
             .h
-            .run(|cx| super::can_still_use(&mut case.state, cx, &mut case.memories, t))
+            .run(|cx| super::love_can_still_use(&mut case.state, cx, &mut case.memories, t))
         {
             break;
         }
         case.h
-            .run(|cx| super::tick(&mut case.state, cx, &mut case.memories, t));
+            .run(|cx| super::love_tick(&mut case.state, cx, &mut case.memories, t));
     }
 }
 
 #[test]
-fn m11e_br_the_running_behavior_keeps_its_birth_time() {
+fn m11e_br_the_breed_state_survives_two_ticks() {
     use crate::entity::ai::brain::behavior::BehaviorKind;
 
     use super::super::villager::VillagerBehavior;
 
-    // The brain stores the behavior by value behind a `&mut`; the engine's dispatch
-    // writes the state back, so the birth time survives the tick.
+    // The brain stores the behavior behind a `&mut`; the state is written in place, so the
+    // birth time survives the ticks (a by-value copy would lose it and stop at t=1).
     let mut case = love(0, false);
     let mut kind = BehaviorKind::Villager(VillagerBehavior::VillagerMakeLove(
         VillagerMakeLoveState::NEW,
@@ -601,10 +601,25 @@ fn m11e_br_the_running_behavior_keeps_its_birth_time() {
             .run(|cx| kind.check_extra_start_conditions(cx, &mut case.memories))
     );
     case.h.run(|cx| kind.start(cx, &mut case.memories, 0));
-    let BehaviorKind::Villager(VillagerBehavior::VillagerMakeLove(state)) = kind else {
-        panic!("the make-love behavior");
+    let birth = match &kind {
+        BehaviorKind::Villager(VillagerBehavior::VillagerMakeLove(state)) => state.birth_timestamp,
+        _ => panic!("the make-love behavior"),
     };
-    assert_eq!(state.birth_timestamp, 307);
+    assert_eq!(birth, 307);
+    for t in 0..2 {
+        assert!(
+            case.h
+                .run(|cx| kind.can_still_use(cx, &mut case.memories, t)),
+            "t={t}: the birth time was kept"
+        );
+        case.h.run(|cx| kind.tick(cx, &mut case.memories, t));
+    }
+    match &kind {
+        BehaviorKind::Villager(VillagerBehavior::VillagerMakeLove(state)) => {
+            assert_eq!(state.birth_timestamp, birth);
+        }
+        _ => panic!("the make-love behavior"),
+    }
 }
 
 #[test]
