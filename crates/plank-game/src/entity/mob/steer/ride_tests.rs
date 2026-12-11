@@ -267,6 +267,11 @@ fn place(world: &mut MemoryWorld, case: &Case) -> i32 {
         mob.mob.body.body_yaw = case.yaw;
         mob.mob.body.old_body_yaw = case.yaw;
         mob.mob.persistence_required = true;
+        // The oracle tames a `TamableAnimal` before saddling it (the nautilus):
+        // `setTame(true, true)` only flips the flag, it sets no owner.
+        if let Some(base) = mob.species.nautilus_base_mut() {
+            base.tame.tame = true;
+        }
         mob.mob.equipment.set(
             plank_items::components::equippable::EquipmentSlot::Saddle,
             plank_items::ItemStack::of(
@@ -517,27 +522,39 @@ fn dump(world: &MemoryWorld, id: i32, tick: i32) -> Vec<(String, String)> {
         ("jmp".to_owned(), u8::from(mob.mob.body.jumping).to_string()),
         (
             "jp".to_owned(),
-            crate::entity::mob::kinds::camel::state(mob).map_or_else(
-                || {
-                    crate::entity::mob::kinds::abstract_horse::with_horse(mob, |horse| {
-                        hx32(horse.player_jump_pending_scale)
-                    })
-                    .unwrap_or_else(|| "-".to_owned())
-                },
-                |camel| hx32(camel.jump_pending),
-            ),
+            if let Some(base) = mob.species.nautilus_base() {
+                hx32(base.player_jump_pending_scale)
+            } else {
+                crate::entity::mob::kinds::camel::state(mob).map_or_else(
+                    || {
+                        crate::entity::mob::kinds::abstract_horse::with_horse(mob, |horse| {
+                            hx32(horse.player_jump_pending_scale)
+                        })
+                        .unwrap_or_else(|| "-".to_owned())
+                    },
+                    |camel| hx32(camel.jump_pending),
+                )
+            },
         ),
         (
             "jc".to_owned(),
-            crate::entity::mob::kinds::camel::state(mob)
-                .map_or_else(|| "-1".to_owned(), |camel| camel.dash_cooldown.to_string()),
+            if let Some(base) = mob.species.nautilus_base() {
+                base.dash_cooldown.to_string()
+            } else {
+                crate::entity::mob::kinds::camel::state(mob)
+                    .map_or_else(|| "-1".to_owned(), |camel| camel.dash_cooldown.to_string())
+            },
         ),
         (
             "dash".to_owned(),
-            crate::entity::mob::kinds::camel::state(mob).map_or_else(
-                || "-".to_owned(),
-                |camel| u8::from(camel.dashing).to_string(),
-            ),
+            if let Some(base) = mob.species.nautilus_base() {
+                u8::from(base.dash).to_string()
+            } else {
+                crate::entity::mob::kinds::camel::state(mob).map_or_else(
+                    || "-".to_owned(),
+                    |camel| u8::from(camel.dashing).to_string(),
+                )
+            },
         ),
         (
             "bst".to_owned(),

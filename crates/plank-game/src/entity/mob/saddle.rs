@@ -55,6 +55,18 @@ pub fn saddle_sound(mob: &Mob) -> &'static str {
         super::species::Species::Strider(_) => "minecraft:entity.strider.saddle",
         super::species::Species::Camel(_) => "minecraft:entity.camel.saddle",
         super::species::Species::CamelHusk(_) => "minecraft:entity.camel_husk.saddle",
+        // M11d NT: the underwater form when it last ticked in water.
+        super::species::Species::Nautilus(_) | super::species::Species::ZombieNautilus(_) => {
+            if mob
+                .species
+                .nautilus_base()
+                .is_some_and(|base| base.in_water)
+            {
+                "minecraft:item.nautilus_saddle_underwater_equip"
+            } else {
+                "minecraft:item.nautilus_saddle_equip"
+            }
+        }
         _ => "minecraft:entity.pig.saddle",
     }
 }

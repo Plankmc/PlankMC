@@ -470,6 +470,14 @@ pub fn add_effect(
     ) {
         return false;
     }
+    // M11d NT: `AbstractNautilus.canBeAffected`: poison never affects the nautilus family.
+    if matches!(
+        ctx.entity_type(),
+        "minecraft:nautilus" | "minecraft:zombie_nautilus"
+    ) && effect_name(instance.effect) == behaviour::names_of::POISON
+    {
+        return false;
+    }
     let changed = state.effects.add(instance);
     apply_pending(state, ctx);
     changed

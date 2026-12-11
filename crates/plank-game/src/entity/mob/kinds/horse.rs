@@ -1071,6 +1071,11 @@ pub fn opens_mount_screen(mob: &Mob) -> bool {
     }
     match &mob.species {
         Species::Camel(_) | Species::CamelHusk(_) => true,
+        // M11d NT: a tame nautilus opens its mount screen (saddle and armour).
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => mob
+            .species
+            .nautilus_base()
+            .is_some_and(super::abstract_nautilus::NautilusBase::is_tame),
         _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
     }
 }
