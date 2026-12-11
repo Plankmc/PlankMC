@@ -57,7 +57,10 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
             | "minecraft:tadpole"
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
-            | "minecraft:bee",
+            | "minecraft:bee"
+            // M11d SN: the sniffer registers no placement type, so the default is
+            // NO_RESTRICTIONS.
+            | "minecraft:sniffer",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }

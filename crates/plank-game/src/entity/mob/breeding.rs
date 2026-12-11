@@ -93,6 +93,8 @@ pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
     super::kinds::breed_class_matches(&cx.mob().species, &other_mob.species)
         && is_in_love(cx.mob())
         && is_in_love(other_mob)
+        // The kind's own conditions after the shared ones (the sniffer's states).
+        && super::kinds::can_mate(cx, partner)
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes

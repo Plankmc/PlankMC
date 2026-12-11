@@ -151,6 +151,18 @@ pub enum BehaviorKind {
     ShootTongue(behaviors::frog::ShootTongue),
     /// `PlayDead` (M11d AX).
     AxolotlPlayDead(crate::entity::mob::kinds::axolotl::ai::PlayDead),
+    /// `SnifferAi.Searching` (M11d SN).
+    SnifferSearching(behaviors::sniffer::Searching),
+    /// `SnifferAi.Digging` (M11d SN).
+    SnifferDigging(behaviors::sniffer::Digging),
+    /// `SnifferAi.FinishedDigging` (M11d SN).
+    SnifferFinishedDigging(behaviors::sniffer::FinishedDigging),
+    /// `SnifferAi.FeelingHappy` (M11d SN).
+    SnifferFeelingHappy(behaviors::sniffer::FeelingHappy),
+    /// `SnifferAi.Scenting` (M11d SN).
+    SnifferScenting(behaviors::sniffer::Scenting),
+    /// `SnifferAi.Sniffing` (M11d SN).
+    SnifferSniffing(behaviors::sniffer::Sniffing),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -271,6 +283,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
             Self::ShootTongue(_) => "ShootTongue",
             Self::AxolotlPlayDead(_) => "PlayDead",
+            Self::SnifferSearching(_) => "Searching",
+            Self::SnifferDigging(_) => "Digging",
+            Self::SnifferFinishedDigging(_) => "FinishedDigging",
+            Self::SnifferFeelingHappy(_) => "FeelingHappy",
+            Self::SnifferScenting(_) => "Scenting",
+            Self::SnifferSniffing(_) => "Sniffing",
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -299,6 +317,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
             Self::ShootTongue(b) => b.entry_condition(),
             Self::AxolotlPlayDead(b) => b.entry_condition(),
+            Self::SnifferSearching(b) => b.entry_condition(),
+            Self::SnifferDigging(b) => b.entry_condition(),
+            Self::SnifferFinishedDigging(b) => b.entry_condition(),
+            Self::SnifferFeelingHappy(b) => b.entry_condition(),
+            Self::SnifferScenting(b) => b.entry_condition(),
+            Self::SnifferSniffing(b) => b.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -331,6 +355,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
             Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
             Self::AxolotlPlayDead(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferSearching(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferDigging(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferFinishedDigging(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferFeelingHappy(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferScenting(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferSniffing(b) => b.check_extra_start_conditions(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -359,6 +389,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
             Self::ShootTongue(b) => b.start(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.start(cx, memories, time),
+            Self::SnifferSearching(b) => b.start(cx, memories, time),
+            Self::SnifferDigging(b) => b.start(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.start(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.start(cx, memories, time),
+            Self::SnifferScenting(b) => b.start(cx, memories, time),
+            Self::SnifferSniffing(b) => b.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -392,6 +428,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
             Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferSearching(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferDigging(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferScenting(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferSniffing(b) => b.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -420,6 +462,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
             Self::ShootTongue(b) => b.tick(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.tick(cx, memories, time),
+            Self::SnifferSearching(b) => b.tick(cx, memories, time),
+            Self::SnifferDigging(b) => b.tick(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.tick(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.tick(cx, memories, time),
+            Self::SnifferScenting(b) => b.tick(cx, memories, time),
+            Self::SnifferSniffing(b) => b.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -448,6 +496,12 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
             Self::ShootTongue(b) => b.stop(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.stop(cx, memories, time),
+            Self::SnifferSearching(b) => b.stop(cx, memories, time),
+            Self::SnifferDigging(b) => b.stop(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.stop(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.stop(cx, memories, time),
+            Self::SnifferScenting(b) => b.stop(cx, memories, time),
+            Self::SnifferSniffing(b) => b.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),
@@ -679,6 +733,18 @@ pub trait LeafBehavior {
     fn leaf_tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64);
     /// `stop`.
     fn leaf_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64);
+    /// `stop` with whether the duration ran out (`Behavior.timedOut`), for the leaves whose
+    /// stop depends on it (M11d SN). Defaults to [`Self::leaf_stop`].
+    fn leaf_stop_timed(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+        timed_out: bool,
+    ) {
+        let _ = timed_out;
+        self.leaf_stop(cx, memories, time);
+    }
 }
 
 impl LeafBehavior for BehaviorKind {
@@ -708,6 +774,22 @@ impl LeafBehavior for BehaviorKind {
     }
 
     fn leaf_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        self.stop(cx, memories, time);
+    }
+
+    fn leaf_stop_timed(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+        timed_out: bool,
+    ) {
+        match self {
+            Self::SnifferDigging(b) => return b.stop_with(cx, memories, timed_out),
+            Self::SnifferFinishedDigging(b) => return b.stop_with(cx, memories, timed_out),
+            Self::SnifferSniffing(b) => return b.stop_with(cx, memories, timed_out),
+            _ => {}
+        }
         self.stop(cx, memories, time);
     }
 }
@@ -760,7 +842,8 @@ impl<T: LeafBehavior> Timed<T> {
     /// `doStop`: STOPPED, then `stop`.
     pub fn do_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         self.status = BehaviorStatus::Stopped;
-        self.behavior.leaf_stop(cx, memories, time);
+        let timed_out = time > self.end_timestamp;
+        self.behavior.leaf_stop_timed(cx, memories, time, timed_out);
     }
 }
 

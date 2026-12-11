@@ -403,6 +403,8 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
+                // M11d SN.
+                | Self::Sniffer(_)
         )
     }
 
@@ -490,6 +492,8 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
                 | Self::Bee(_)
+                // M11d SN: the sniffer is an `Animal`.
+                | Self::Sniffer(_)
         )
     }
 
