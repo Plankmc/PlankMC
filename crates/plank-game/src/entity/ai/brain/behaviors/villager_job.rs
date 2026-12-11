@@ -183,10 +183,9 @@ fn valid_bed(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
         && plank_data::blocks::property_of(state, "occupied") != Some("true")
 }
 
-/// Whether the body is sleeping. Sleeping is `SleepInBed`'s (BA, not in this base): nobody
-/// sleeps for now.
-fn is_sleeping(_cx: &AiCx<'_, '_>) -> bool {
-    false
+/// Whether the body is sleeping (`SleepInBed`'s state, read through the mob).
+fn is_sleeping(cx: &AiCx<'_, '_>) -> bool {
+    cx.mob.is_sleeping()
 }
 
 /// `ValidateNearbyPoi.bedIsOccupied`: a sleepable bed with the occupied property, while the
