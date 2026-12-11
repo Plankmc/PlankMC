@@ -21,7 +21,7 @@ fn overworld() -> &'static DimensionType {
 }
 
 /// Generates empty chunks (new content, so unsaved); with `villagers`, the chunk at the origin
-/// carries one generated villager (a kind Plank does not simulate).
+/// carries one generated villager (a simulated kind since M11e VC).
 struct TestGenerator {
     persistent: bool,
     villagers: bool,
@@ -778,12 +778,22 @@ fn generated_entities_join_the_slot_and_are_saved_once() {
     h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
     h.settle();
     let origin = ChunkPos::new(0, 0);
+    // The villager's codec is live (M11e VC): the generated compound decodes into a record,
+    // so nothing stays opaque in the slot (the record waits in the item store).
+    assert!(matches!(
+        plank_game::entity::nbt::decode(&generated_villager()),
+        plank_game::entity::nbt::Decoded::Record(_)
+    ));
     let slot = h.chunks.holders[&origin].entities.as_ref().unwrap();
-    let [villager] = slot.opaque.as_slice() else {
-        panic!("one opaque villager expected: {:?}", slot.opaque);
-    };
-    assert_eq!(villager.string("id"), Some("minecraft:villager"));
-    assert!(matches!(villager.get("UUID"), Some(Tag::IntArray(ints)) if ints.len() == 4));
+    assert!(
+        slot.opaque.is_empty(),
+        "no opaque entity expected: {:?}",
+        slot.opaque
+    );
+    assert!(
+        slot.generated_unsaved,
+        "the generated entity waits to be saved"
+    );
     assert!(
         matches!(h.chunks.state(origin), Some(HolderState::Ready { chunk, .. })
         if chunk.generated_entities().is_empty())
