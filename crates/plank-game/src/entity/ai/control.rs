@@ -602,6 +602,14 @@ impl LookControl {
             reset_pitch =
                 !data.pouncing() && !data.crouching() && !data.interested() && !data.faceplanted();
         }
+        // M11d BE: `BeeLookControl` does nothing while the bee is angry and keeps its
+        // pitch while it pollinates.
+        if let crate::entity::mob::species::Species::Bee(data) = &mob.mob().species {
+            if crate::entity::mob::anger::is_angry(mob) {
+                return;
+            }
+            reset_pitch = !data.pollinating;
+        }
         let mut rotations = LookRotations {
             pitch: mob.base().pitch,
             head_yaw: body.head_yaw,

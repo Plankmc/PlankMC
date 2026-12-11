@@ -608,19 +608,12 @@ impl LocateHiveGoal {
     }
 }
 
-/// The `#minecraft:beehives` blocks within the search distance of `block` that have room.
+/// The hives and nests within the search distance of `block` that have room, from the
+/// level's point-of-interest index (never a block scan).
 fn nearby_hives(world: &mut dyn BlockWorld, block: BlockPos) -> Vec<BlockPos> {
-    let range = HIVE_SEARCH_DISTANCE;
-    let min = BlockPos::new(block.x - range, block.y - range, block.z - range);
-    let max = BlockPos::new(block.x + range, block.y + range, block.z + range);
-    let mut states = Vec::new();
-    world.for_each_state(min, max, &mut |pos, state| {
-        if crate::blocks::families::state::in_tag(state, "minecraft:beehives") {
-            states.push(pos);
-        }
-    });
+    let hives = world.bee_hives_in_square(block, HIVE_SEARCH_DISTANCE);
     let mut found = Vec::new();
-    for hive in states {
+    for hive in hives {
         if bee::hive_has_space(world, hive) {
             found.push(hive);
         }
