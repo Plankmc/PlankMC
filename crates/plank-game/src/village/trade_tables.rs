@@ -5,7 +5,7 @@
 //! their offer generation.
 //!
 //! * [`data`]: the embedded 26.3 trade data and tags, decoded once;
-//! * [`int_provider`]: the `ContextIntProvider`/`ContextFloatProvider` subset trades use;
+//! * `int_provider`: the `ContextIntProvider`/`ContextFloatProvider` subset trades use;
 //! * `enchant`: enchantment definitions and the enchanting algorithm;
 //! * `functions`: the item modifiers of `given_item_modifier`;
 //! * `generate`: offer generation from a trade set, with the Paper acquire hook.

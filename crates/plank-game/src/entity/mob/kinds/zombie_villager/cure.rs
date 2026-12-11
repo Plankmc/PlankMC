@@ -18,7 +18,7 @@
 //! around the mob for blocks in `#minecraft:speeds_up_zombie_villager_curing` (at most
 //! [`MAX_SPECIAL_BLOCKS_COUNT`]), each rolling `E.nextFloat() < 0.3` for one more.
 //!
-//! **The finish** ([`finish_conversion`], `ZombieVillager.finishConversion`): a
+//! **The finish** (`finish_conversion`, `ZombieVillager.finishConversion`): a
 //! `ConversionParams.single(this, false, false)` conversion to a villager with Paper's
 //! `EntityTransformEvent` reason `CURED`. Its callback drops the equipment whose drop chance
 //! is preserved, gives the villager the armour it may not lose (curse of binding), then sets

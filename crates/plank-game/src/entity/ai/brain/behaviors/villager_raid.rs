@@ -8,7 +8,7 @@
 //! priorities already wired in `brain/villager.rs`.
 //!
 //! The raid at the villager's position is the level's `RaidsStore` reached through
-//! [`BlockWorld::raid_level`](crate::world::BlockWorld::raid_level) (the seam the raider
+//! `BlockWorld::raid_level` (the seam the raider
 //! goals use too): the nearest active raid within 96 blocks, as `ServerLevel.getRaidAt`;
 //! the transient `RaidRuntimes` in `WorldContext::raids` give the live raider count.
 //! Activity switches go through the brain's pending requests

@@ -2,7 +2,7 @@
 //!
 //! 26.3 makes trades data-driven. The 391 default `minecraft:villager_trade` entries, their 68
 //! `minecraft:trade_set` pools and the `minecraft:villager_trade` tags are embedded from the
-//! 26.3 data pack ([`VANILLA`]) and decoded once. A [`Trade`] is the template of one offer:
+//! 26.3 data pack (`VANILLA`) and decoded once. A `Trade` is the template of one offer:
 //! its costs, the result and the modifiers applied to it. A [`TradeSet`] is a pool with the
 //! number of offers to generate, the random sequence it draws from and whether duplicates are
 //! allowed (never, in the shipped data).
@@ -10,7 +10,7 @@
 //! `TagSet` resolves a holder set (`#tag`, one id or a list) against the registry tags Plank
 //! already ships (`plank_data::tags`) or, for `minecraft:villager_trade`, the embedded tag map.
 //! `minecraft:structure` tags are not shipped, so a structure set resolves to nothing: the
-//! exploration-map function is a hook (see [`super::functions`]).
+//! exploration-map function is a hook (see `super::functions`).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

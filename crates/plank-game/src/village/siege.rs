@@ -13,7 +13,7 @@
 //! monster spawn rules) and the zombie is finalized at the origin (its position before the
 //! snap), yawed from the level random and added.
 //!
-//! Brightness and the day marker come from the level's [`Environment`]
+//! Brightness and the day marker come from the level's `Environment`
 //! (`sky_darken`, `day_time`): the same values the application refreshes from its clocks and
 //! attributes each tick. The state is not saved, as in the source.
 

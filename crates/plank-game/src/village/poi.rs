@@ -17,7 +17,7 @@
 //! [`PoiManager`] is the per-level collection of loaded sections and reproduces Paper's POI
 //! queries (`PoiAccess.findAnyPoiRecords`/`findNearestPoiRecord`): chunk rows by Z, chunks by
 //! X inside a row, sections from the bottom, and within a section the type and record order of
-//! Java's hash collections ([`PositionSet`] emulates `java.util.HashSet`). `find_closest`
+//! Java's hash collections (`PositionSet` emulates `java.util.HashSet`). `find_closest`
 //! queries return all records at the closest distance in that same scan order, which is what
 //! Paper's BFS plus its order-restoring sort yields. [`PoiManager::get_random`] keeps
 //! vanilla's shuffle (`Util.toShuffledList`), the behaviour the OR oracle captured, instead of

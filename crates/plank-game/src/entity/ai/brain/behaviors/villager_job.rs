@@ -339,7 +339,7 @@ impl PoiRetry {
 }
 
 /// `AcquirePoi`'s `Long2ObjectMap<JitteredLinearRetry>`, as a bounded copyable array (see
-/// [`RETRY_CAPACITY`]).
+/// `RETRY_CAPACITY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoiRetryCache {
     entries: [Option<PoiRetry>; RETRY_CAPACITY],

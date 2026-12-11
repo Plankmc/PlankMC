@@ -252,7 +252,7 @@ impl NearestAttackableWitchTargetGoal {
 /// with a target, the nearby raiders take that target and turn aggressive, and so does the
 /// mob.
 ///
-/// The raid goals (RV) read their raid through [`BlockWorld::raid_level`] and the level's
+/// The raid goals (RV) read their raid through `BlockWorld::raid_level` and the level's
 /// transient [`RaidRuntimes`](crate::village::raid::RaidRuntimes) in the world context:
 /// `PathfindToRaidGoal` walks to the raid centre and recruits nearby raiders,
 /// `RaiderMoveThroughVillageGoal` visits village homes, and `RaiderCelebration` celebrates

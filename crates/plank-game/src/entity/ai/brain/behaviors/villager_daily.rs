@@ -6,9 +6,9 @@
 //! Each behavior follows the 26.3 source (see `dev-notes/m11e/notes/ba.md`): the same
 //! entry conditions, the same draws from the same random source, and the same memory
 //! effects. Per-instance state lives in the behavior's struct (carried by its
-//! [`VillagerBehavior`] variant), never reconstructed from memories.
+//! `VillagerBehavior` variant), never reconstructed from memories.
 //!
-//! One-shot behaviors run from [`trigger`]; timed ones (a duration drawn from `L` at start)
+//! One-shot behaviors run from `trigger`; timed ones (a duration drawn from `L` at start)
 //! run through `check_extra`, `start`, `can_still_use`, `tick` and `stop`.
 
 use plank_types::{BlockPos, SectionPos, Vec3};
