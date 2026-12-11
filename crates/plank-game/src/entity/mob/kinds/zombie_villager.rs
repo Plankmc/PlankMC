@@ -1,4 +1,5 @@
-//! `minecraft:zombie_villager` (M11c1 ZF): a zombie with villager data; no cure yet (L12).
+//! `minecraft:zombie_villager` (M11c1 ZF): a zombie with villager data. The cure is M11e ZC
+//! ([`cure`]).
 //!
 //! **Data** ([`ZombieVillagerData`]): `VillagerData` (type, profession, level; synched
 //! `DATA_VILLAGER_DATA`), `VillagerDataFinalized`, the opaque `Offers` and `Gossips` tags,
@@ -13,9 +14,10 @@
 //! convert in water. A zombie villager with experience (or converting) never despawns far
 //! away.
 //!
-//! Known differences (L12): a golden apple on a weakened zombie villager does nothing (vanilla
-//! starts the cure); a loaded conversion keeps its time but never finishes; a villager killed
-//! by a zombie is not infected (M11e); the baby's voice pitch is a zombie's.
+//! Known differences (L12): a villager killed by a zombie is not infected yet in this base
+//! (M11e VC has it); the baby's voice pitch is a zombie's; a loaded conversion keeps its
+//! time but does not re-apply the strength effect or broadcast the cure event on load (the
+//! load has no level); the cure's advancement trigger is not modelled.
 pub mod cure;
 
 #[cfg(test)]
@@ -37,7 +39,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
 use crate::interaction::place_context::Hand;
-use crate::interaction::use_on::InteractionResult;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
@@ -225,10 +227,11 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     super::skeleton::sync_living_flags(cx);
 }
 
-/// The species part of `tick` before the living tick: `true` when the mob left the level.
+/// The species part of `tick` before the living tick: the cure's countdown; `true` when the
+/// mob left the level (it converted).
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
-    let _ = cx;
-    false
+    cure::tick_conversion(cx);
+    cx.entity().is_none()
 }
 
 /// The species part of `tick` after the living tick.
@@ -257,8 +260,9 @@ pub fn before_hurt(
     None
 }
 
-/// `mobInteract`: a golden apple consumes the action without weakness; with weakness the cure
-/// does not start (L12).
+/// `mobInteract`: a golden apple on a weakened zombie villager consumes one and starts the
+/// cure, drawing the wait from `E`; without weakness it only consumes the action, and any
+/// other item is the zombie's interaction.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -268,11 +272,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let weak = plank_data::effects::mob_effect_id("minecraft:weakness")
         .is_some_and(|effect| cx.mob().living.effects.has(u32::from(effect)));
-    if weak {
-        InteractionResult::Pass
-    } else {
-        InteractionResult::Consume
+    if !weak {
+        return InteractionResult::Consume;
     }
+    // `this.random.nextInt(2401) + 3600`, drawn before the effects change.
+    let time = cx.e().next_int(2401) + cure::VILLAGER_CONVERSION_WAIT_MIN;
+    let uuid = cx.players.living(player).map(|living| living.uuid);
+    cure::start_converting(cx, uuid, time, true);
+    InteractionResult::Success(SwingSource::Server)
 }
 
 /// The mob's sound events.

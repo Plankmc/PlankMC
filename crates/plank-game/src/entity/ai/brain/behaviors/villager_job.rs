@@ -1025,8 +1025,9 @@ fn hero_modifier(living: &crate::entity::players::PlayerLiving) -> f32 {
 
 /// `Villager.updateSpecialPrices`: reset every special price, then apply the player's
 /// reputation and hero effect. The merchant menu refresh and the offer packet are the
-/// merchant package's (ME).
-fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
+/// merchant package's (ME). `pub(crate)` for the cure's oracle replay (ZC), which needs the
+/// same private update the capture invoked.
+pub(crate) fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
     let Some(living) = cx.mob.players.living(player) else {
         return;
     };
