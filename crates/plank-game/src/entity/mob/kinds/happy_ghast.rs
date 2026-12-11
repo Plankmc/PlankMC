@@ -349,7 +349,7 @@ fn add_adult_goals(ai: &mut MobAi) {
     );
     ai.goals.add(
         5,
-        GoalKind::Ghast(super::ghast::GhastGoal::RandomFloatAround),
+        GoalKind::HappyGhast(goals::HappyGhastGoal::FloatAround(goals::RandomFloatAround)),
     );
 }
 
