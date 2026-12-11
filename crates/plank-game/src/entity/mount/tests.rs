@@ -470,6 +470,8 @@ struct RidingPlayers {
     vehicles: BTreeMap<i32, i32>,
     /// Whether `set_vehicle` writes; false simulates a failed player-data write.
     persist: bool,
+    /// The riders whose client was teleported on mount, in order.
+    teleported: Vec<i32>,
 }
 
 impl RidingPlayers {
@@ -478,6 +480,7 @@ impl RidingPlayers {
             inner,
             vehicles: BTreeMap::new(),
             persist: true,
+            teleported: Vec::new(),
         }
     }
 }
@@ -524,6 +527,10 @@ impl PlayerPort for RidingPlayers {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         self.inner.move_rider(player, pos);
     }
+
+    fn teleport_rider(&mut self, player: i32) {
+        self.teleported.push(player);
+    }
 }
 
 const PLAYER: i32 = 100;
@@ -557,6 +564,18 @@ fn a_player_mounts_and_dismounts_both_sides() {
     assert_eq!(players.vehicle(PLAYER), None);
     assert!(passengers(entity(&world, chicken)).is_empty());
     assert!(!dismount_player(&mut world, &mut players, PLAYER));
+}
+
+#[test]
+fn mounting_teleports_the_rider_client_once() {
+    let (mut world, mut players) = riding_world();
+    let chicken = world.add_mob("minecraft:chicken", AT);
+    assert!(!mount_player(&mut world, &mut players, PLAYER, 9999));
+    assert!(players.teleported.is_empty(), "a refused mount sends nothing");
+    assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(players.teleported, vec![PLAYER]);
+    assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
+    assert_eq!(players.teleported, vec![PLAYER], "the same vehicle again");
 }
 
 #[test]
@@ -870,7 +889,8 @@ fn m11d_seam_riding_the_vehicle_positions_its_player_rider() {
     let chicken = world.add_mob("minecraft:chicken", AT);
     assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
     tick_passengers(&mut world, &mut players, chicken, true);
-    // The chicken's passenger point (0, 0.7, -0.1), rotated by its yaw, is the player's feet.
+    // The chicken's passenger point (0, 0.7, -0.1), rotated by its yaw, minus the player's own
+    // vehicle attachment (0.6 up) is the player's feet.
     let ridden = entity(&world, chicken).base.clone();
     let radians = -ridden.yaw * (std::f32::consts::PI / 180.0);
     let cos = f64::from(crate::util::mth::cos(radians));
@@ -881,7 +901,7 @@ fn m11d_seam_riding_the_vehicle_positions_its_player_rider() {
         facts.feet,
         Vec3::new(
             ridden.pos.x + z * sin,
-            ridden.pos.y + f64::from(0.7_f32),
+            ridden.pos.y + f64::from(0.7_f32) - 0.6,
             ridden.pos.z + z * cos,
         )
     );
@@ -903,6 +923,8 @@ fn m11d_seam_riding_a_removed_vehicle_dismounts_through_the_free_position_search
     let (mut world, mut players) = riding_world();
     let chicken = world.add_mob("minecraft:chicken", AT);
     assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    // The mount seated the rider on the chicken; the search starts from the rider's spot.
+    players.move_rider(PLAYER, AT);
     // A bottom slab under the preferred centre: the lowest half of the box is blocked,
     // so the exact search lifts the rider to the slab's top.
     let slab = plank_data::blocks::default_state("minecraft:oak_slab").unwrap();
@@ -927,6 +949,8 @@ fn m11d_seam_riding_a_vehicle_in_a_portal_dismounts_through_the_fallback() {
     let (mut world, mut players) = riding_world();
     let chicken = world.add_mob("minecraft:chicken", AT);
     assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
+    // The mount seated the rider on the chicken; the search starts from the rider's spot.
+    players.move_rider(PLAYER, AT);
     let portal = plank_data::blocks::default_state("minecraft:nether_portal").unwrap();
     world.put(plank_types::BlockPos::new(8, 64, 8), portal);
     assert!(dismount_player(&mut world, &mut players, PLAYER));

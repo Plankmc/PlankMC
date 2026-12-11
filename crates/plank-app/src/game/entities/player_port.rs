@@ -210,6 +210,24 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn teleport_rider(&mut self, player: i32) {
+        use plank_protocol::packets::play::relative;
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            let pos = p.pos();
+            p.teleport_to_destination(
+                pos,
+                Vec3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                relative::Y_ROT | relative::X_ROT,
+            );
+        }
+    }
+
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
         let Some(p) = self
             .players
