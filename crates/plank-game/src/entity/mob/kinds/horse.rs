@@ -1010,11 +1010,57 @@ pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Men
     Some(mount_menu(cx.mob(), container_id, mount_columns(cx.mob())))
 }
 
-/// The chest columns a mount screen shows for `mob`: the chested horse's (and later the
-/// llama's) five, none for the plain horse, the undead horses and the camel.
+/// The mount screen's chest columns (`getInventoryColumns`): a chested donkey's or mule's
+/// five, a llama's strength when it wears a chest, none otherwise.
 pub fn mount_columns(mob: &Mob) -> usize {
-    super::abstract_chested_horse::chest_of(mob)
-        .map_or(0, super::abstract_chested_horse::ChestData::columns)
+    if let Some(chest) = super::abstract_chested_horse::chest_of(mob) {
+        return chest.columns();
+    }
+    let data = match &mob.species {
+        Species::Llama(data) => Some(data),
+        Species::TraderLlama(data) => Some(&data.llama),
+        _ => None,
+    };
+    data.map_or(0, |data| {
+        usize::try_from(data.inventory_columns().max(0)).unwrap_or(0)
+    })
+}
+
+/// The first chest slot of a mount's inventory: a llama's chest is the whole inventory; the
+/// horse family keeps its saddle and armour in front.
+pub fn chest_start(mob: &Mob) -> usize {
+    match &mob.species {
+        Species::Llama(_) | Species::TraderLlama(_) => 0,
+        _ => super::super::inventory::CHEST_START,
+    }
+}
+
+/// The `columns * 3` chest slots the mount screen shows, read from the mount's inventory.
+pub fn read_chest(mob: &Mob, columns: usize) -> Vec<plank_items::ItemSlot> {
+    let start = chest_start(mob);
+    abstract_horse::with_horse(mob, |horse| {
+        horse
+            .inventory
+            .slots()
+            .iter()
+            .skip(start)
+            .take(columns * 3)
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Writes the mount screen's chest slots back into the mount's inventory.
+pub fn write_chest(mob: &mut Mob, columns: usize, slots: &[plank_items::ItemSlot]) {
+    let start = chest_start(mob);
+    let _ = abstract_horse::with_horse_mut(mob, |horse| {
+        for (index, slot) in slots.iter().take(columns * 3).enumerate() {
+            if horse.inventory.get(start + index) != slot {
+                horse.inventory.set(start + index, slot.clone());
+            }
+        }
+    });
 }
 
 /// Whether a player may open `mob`'s mount screen (`HasCustomInventoryScreen`): an adult,

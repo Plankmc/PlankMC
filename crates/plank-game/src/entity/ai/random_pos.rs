@@ -66,6 +66,10 @@ pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> f32 {
     if let Some(value) = crate::entity::mob::kinds::strider::walk_target_value(cx, pos) {
         return value;
     }
+    // M11d TT: the turtle's (water 10 unless going home, sand 10, else the light cost).
+    if let Some(value) = crate::entity::mob::kinds::turtle::walk_target_value(cx, pos) {
+        return value;
+    }
     let world = cx.world.as_dyn();
     let species = &cx.mob().species;
     // ES: the enderman's `getWalkTargetValue` is 0; the cubes are no `Animal`.

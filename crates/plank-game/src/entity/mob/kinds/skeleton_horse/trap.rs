@@ -17,7 +17,7 @@ use crate::entity::EntityKind;
 use crate::entity::mob::kinds::skeleton_horse::SkeletonHorseData;
 use crate::entity::mob::species::Species;
 use crate::entity::mob::{Mob, MobCtx, spawn};
-use crate::hooks::{LightningCause, SpawnReason};
+use crate::hooks::{Decision, LightningCause, PlayerRef, SkeletonHorseTrap, SpawnReason};
 use crate::world::BlockWorld;
 use crate::world::difficulty::DifficultyInstance;
 
@@ -43,12 +43,21 @@ pub fn is_trap(mob: &Mob) -> bool {
     data(mob).is_some_and(|data| data.is_trap)
 }
 
-/// `canUse`: a nearby alive player (not a spectator) within ten blocks.
-fn nearby_player(cx: &MobCtx<'_>, pos: Vec3) -> bool {
+/// `canUse`: the alive players (not spectators) within ten blocks, the event's eligible
+/// humans (`PLAYER_AFFECTS_SPAWNING`).
+fn eligible_players(cx: &MobCtx<'_>, pos: Vec3) -> Vec<PlayerRef> {
     let distance = TRIGGER_DISTANCE * TRIGGER_DISTANCE;
-    cx.world.players().iter().any(|player| {
-        player.alive && !player.spectator && player.feet.distance_squared(pos) <= distance
-    })
+    cx.world
+        .players()
+        .iter()
+        .filter(|player| {
+            player.alive && !player.spectator && player.feet.distance_squared(pos) <= distance
+        })
+        .map(|player| PlayerRef {
+            entity_id: player.entity_id,
+            uuid: player.uuid,
+        })
+        .collect()
 }
 
 /// `ServerLevel.tickThunder`'s trap horse: a skeleton horse with the trap armed and the age
@@ -72,9 +81,26 @@ pub fn spawn_trap_horse(world: &mut dyn BlockWorld, pos: Vec3) {
 }
 
 /// The post-tick of the skeleton horse: trigger the trap when it is armed and a player is
-/// near.
+/// near, after Paper's `SkeletonHorseTrapEvent` (a cancel leaves it trapped).
 pub fn tick(cx: &mut MobCtx<'_>) {
-    if !is_trap(cx.mob()) || !nearby_player(cx, cx.base().pos) {
+    if !is_trap(cx.mob()) {
+        return;
+    }
+    let pos = cx.base().pos;
+    let eligible = eligible_players(cx, pos);
+    if eligible.is_empty() {
+        return;
+    }
+    let event = SkeletonHorseTrap {
+        horse: cx.id,
+        eligible_players: eligible,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.skeleton_horse_trap(scope, &event)),
+        Decision::Cancel
+    ) {
         return;
     }
     trigger(cx);
@@ -108,7 +134,7 @@ fn trigger(cx: &mut MobCtx<'_>) {
     }
     super::sync_horse(cx);
     // The bolt is added visual only (`setVisualOnly(true)`), through Paper's strike hook.
-    crate::entity::lightning::strike(cx.world, pos, true, None, LightningCause::Trap);
+    let _ = crate::entity::lightning::strike(cx.world, pos, true, None, LightningCause::Trap);
     // The rider of the trap horse itself.
     if let Some(mut skeleton) = create_skeleton(cx.world, difficulty, pos) {
         skeleton.base.vehicle = Some(id);

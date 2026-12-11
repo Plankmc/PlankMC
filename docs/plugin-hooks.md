@@ -29,6 +29,7 @@ Columns: **Cancel** says whether `Decision::Cancel` is honoured; **Modify** is t
 | `PlayerDropItemEvent` | `player.drop_item` | yes | none | `ItemDropped` | `game/entities/drops.rs` `drop_from_player`, after the swing and the item's motion |
 | `PlayerAttemptPickupItemEvent`, `EntityPickupItemEvent` | `player.pickup_item` | yes | none | `ItemPickedUp` | `game/entities/item.rs` `touch_items`, at the pickup gate |
 | `PlayerRegisterChannelEvent`, `PlayerUnregisterChannelEvent` | (no hook) | no | none | `ChannelRegistered`, `ChannelUnregistered` | `game/channels.rs` |
+| `InventoryOpenEvent` | `inventory.open` | yes | none | none | `game/containers.rs` `open`, for an entity container (`Target::Entity`: a chest boat, a chest or hopper minecart), after the window id is spent and before the menu is sent |
 
 ### What a cancel shows the client (Paper, from its code)
 
@@ -83,6 +84,11 @@ planned.
 | `EntityRemoveEvent` | (no hook) | n/a | n/a | `EntityRemoved` | Wired | MB, `remove_entity` for mobs |
 | `PlayerLeashEntityEvent` | `entity.leash` | yes: not attached, the lead is kept | none | none | Wired | LD, `entity/mob/leash.rs` `interact`, `bind_player_mobs` and `interact_knot` |
 | `EntityUnleashEvent`, `PlayerUnleashEntityEvent` | `entity.unleash` | yes: the leash stays (ignored when the holder or the leashed entity is gone) | `bool`: whether a lead drops | none | Wired | LD, `entity/mob/leash.rs` `drop_leash` |
+| `TurtleGoHomeEvent` | `entity.turtle_go_home` | yes: the goal does not start | none | none | Wired | TT, `kinds/turtle/goals.rs` `GoHome::can_use` |
+| `TurtleStartDiggingEvent` | `entity.turtle_start_digging` | yes: the dig does not start | none | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
+| `TurtleLayEggEvent` | `entity.turtle_lay_egg` | yes: no egg placed (the laying still ends and love starts) | egg count | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
+| `EntityFertilizeEggEvent` | `entity.fertilize_egg` | yes: no egg flag (the breed bookkeeping already ran) | none (the experience is a gap) | none | Wired | TT, `kinds/turtle.rs` `on_bred` |
+| `SkeletonHorseTrapEvent` | `entity.skeleton_horse_trap` | yes: the horse stays trapped and spawns nothing | none | none | Wired | HC, `kinds/skeleton_horse/trap.rs` `tick` |
 
 ## M11b WPS: witch, pig and sheep
 
@@ -228,7 +234,7 @@ touches the mechanic.
 | `PlayerPickupArrowEvent` | `player.pickup_arrow` | yes | `projectile/arrow.rs` `player_touch` |
 | `EntityDamageByEntityEvent` (melee) | `entity.damage` | yes | `game/combat` attack, through the same damage hook |
 | `PlayerEggThrowEvent` | `player.egg_throw` | no (hatching) | egg hit (chicks arrive with M11) |
-| `InventoryOpenEvent`, `InventoryCloseEvent` | `inventory.open`, `inventory.close` | open: yes | `game/containers.rs` |
+| `InventoryOpenEvent`, `InventoryCloseEvent` | `inventory.open`, `inventory.close` | open: yes | `game/containers.rs` (an entity container's open is wired; block menus and close are not) |
 | `InventoryClickEvent`, `InventoryDragEvent` | `inventory.click`, `inventory.drag` | yes | `menu` clicks |
 | `PrepareItemCraftEvent`, `CraftItemEvent` | `inventory.prepare_craft`, `inventory.craft` | craft: yes | crafting menus |
 | `FurnaceSmeltEvent`, `FurnaceBurnEvent`, `FurnaceExtractEvent` | `block.furnace_smelt`, `block.furnace_burn`, `block.furnace_extract` | smelt, burn: yes | furnace block entities |

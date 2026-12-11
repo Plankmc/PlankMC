@@ -340,7 +340,7 @@ fn break_leaves(cx: &mut MobCtx<'_>) {
         if matches!(decision, Decision::Cancel) {
             cx.mob_mut().mob.body.jumping = false;
         } else {
-            crate::entity::mob::tick::jump_from_ground(cx.world, id);
+            crate::entity::mob::tick::jump_from_ground(cx.world, id, None);
         }
     }
 }

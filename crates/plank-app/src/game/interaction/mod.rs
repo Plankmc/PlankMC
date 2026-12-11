@@ -299,11 +299,20 @@ impl ServerState {
         } else {
             None
         };
-        if matches!(type_name, "minecraft:sheep" | "minecraft:bogged") && name == "minecraft:shears"
+        if matches!(
+            type_name,
+            "minecraft:sheep" | "minecraft:bogged" | "minecraft:snow_golem"
+        ) && name == "minecraft:shears"
         {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:iron_golem"
+            && name == "minecraft:iron_ingot"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11d IG: one ingot repairs the golem.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:sulfur_cube"
             && matches!(name, "minecraft:shears" | "minecraft:flint_and_steel")
         {

@@ -68,11 +68,13 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
     mob.mob.ageable.is_some_and(|ageable| ageable.in_love <= 0)
 }
 
-/// `canAgeUp`: a baby whose age is not locked.
+/// `canAgeUp`: a baby whose age is not locked and whose species may age (the skeleton horse
+/// and the zombie horse never do).
 pub fn can_age_up(mob: &Mob) -> bool {
     mob.mob
         .ageable
         .is_some_and(|ageable| ageable.age < 0 && !ageable.age_locked)
+        && super::kinds::can_age_up(mob)
 }
 
 /// `canMate(partner)`: another animal of the same breed class (the exact same type, except

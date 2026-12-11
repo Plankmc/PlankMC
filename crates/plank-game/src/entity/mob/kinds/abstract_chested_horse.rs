@@ -8,11 +8,12 @@
 //! flag-only codec; [`ChestData::load_inventory`] and [`ChestData::save_inventory`] are the
 //! `Items` list around it.
 //!
-//! **Inventory**: the chest stacks live in the horse base's [`MobInventory`] from slot 0
-//! (the saddle and the body armour are equipment, not inventory slots in Plank: HA's mount
-//! menu reads them from the equipment), so the saved `Slot` bytes are the vanilla ones and
-//! the mount menu can lend the inventory directly. The list is written only while chested,
-//! even when empty; a malformed entry stays locked in its slot (the shared container rule).
+//! **Inventory**: the chest stacks live in the horse base's [`MobInventory`] from
+//! [`CHEST_START`](super::super::inventory::CHEST_START) (the saddle and the body armour are
+//! equipment, not inventory slots in Plank: HA's mount menu reads them from the equipment and
+//! LL's mount chest path reads the chest region), so the saved `Slot` bytes are the vanilla
+//! ones. The list is written only while chested, even when empty; a malformed entry stays
+//! locked in its slot (the shared container rule).
 //!
 //! [`ChestData`] is embedded by HC's donkey and mule and by LL's llama (its slot count
 //! follows the llama's strength).
@@ -44,31 +45,41 @@ impl ChestData {
         out.insert("ChestedHorse", self.chested);
     }
 
-    /// The `Items` list of a chested horse into `inventory` (the inventory is first emptied,
-    /// as `createInventory` does); the number of entries kept locked. Nothing without a chest.
+    /// The `Items` list of a chested horse into the chest region of `inventory` (slots from
+    /// [`CHEST_START`](super::super::inventory::CHEST_START), the saddle and armour in front;
+    /// the region is first emptied, as `createInventory` does); the number of entries kept
+    /// locked. Nothing without a chest.
     pub fn load_inventory(&self, nbt: &Compound, inventory: &mut MobInventory) -> usize {
-        for slot in 0..inventory.slots().len() {
+        let start = super::super::inventory::CHEST_START;
+        let total = inventory.slots().len();
+        for slot in start..total {
             inventory.set(slot, plank_items::ItemSlot::Empty);
         }
         if !self.chested {
             return 0;
         }
-        let size = inventory.slots().len();
+        let size = total - start;
         let (loaded, locked) = MobInventory::decode(nbt, size);
         for slot in 0..size {
-            inventory.set(slot, loaded.get(slot).clone());
+            inventory.set(start + slot, loaded.get(slot).clone());
         }
         locked
     }
 
     /// `AbstractChestedHorse.addAdditionalSaveData`'s `Items` list: only while chested (an
-    /// empty list is written then).
+    /// empty list is written then), from the chest region of `inventory`.
     pub fn save_inventory(&self, out: &mut Compound, inventory: &MobInventory) {
-        if self.chested {
-            // A save cannot fail on a list write; the error is the item codec's, unreachable
-            // for slots the container already holds.
-            let _ = inventory.save(out, false);
+        if !self.chested {
+            return;
         }
+        let start = super::super::inventory::CHEST_START;
+        let mut chest = MobInventory::new(inventory.slots().len() - start);
+        for slot in 0..chest.slots().len() {
+            chest.set(slot, inventory.get(start + slot).clone());
+        }
+        // A save cannot fail on a list write; the error is the item codec's, unreachable for
+        // slots the container already holds.
+        let _ = chest.save(out, false);
     }
 
     /// `getInventoryColumns()`: five with a chest, none without.
@@ -144,48 +155,6 @@ pub fn equip_chest(cx: &mut super::super::MobCtx<'_>, item: plank_items::ItemId)
         cx.sound(sound, 1.0, pitch);
     }
     refresh(cx);
-}
-
-/// Takes the mount inventory of the stored mob `id` out of the entity store (the mount menu
-/// lends it): a donkey's or mule's, `None` for any other kind. The record keeps an empty one
-/// until [`put_inventory`].
-pub fn take_inventory(
-    store: &mut crate::entity::store::EntityStore,
-    id: i32,
-) -> Option<MobInventory> {
-    let crate::entity::EntityKind::Mob(mob) = &mut store.get_mut(id)?.kind else {
-        return None;
-    };
-    match &mut mob.species {
-        super::super::species::Species::Donkey(data) => Some(std::mem::replace(
-            &mut data.horse.inventory,
-            MobInventory::horse(),
-        )),
-        super::super::species::Species::Mule(data) => Some(std::mem::replace(
-            &mut data.horse.inventory,
-            MobInventory::horse(),
-        )),
-        _ => None,
-    }
-}
-
-/// Puts the mount inventory taken by [`take_inventory`] back into the stored mob `id`.
-pub fn put_inventory(
-    store: &mut crate::entity::store::EntityStore,
-    id: i32,
-    inventory: MobInventory,
-) {
-    let Some(entity) = store.get_mut(id) else {
-        return;
-    };
-    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-        return;
-    };
-    match &mut mob.species {
-        super::super::species::Species::Donkey(data) => data.horse.inventory = inventory,
-        super::super::species::Species::Mule(data) => data.horse.inventory = inventory,
-        _ => {}
-    }
 }
 
 /// `AbstractChestedHorse.finalizeSpawn` through `AbstractHorse`'s: the group data (an

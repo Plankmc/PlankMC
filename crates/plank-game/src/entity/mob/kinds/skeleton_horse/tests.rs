@@ -128,6 +128,53 @@ fn m11d_hc_zombie_horse_natural_spawn_brings_its_zombie() {
     );
 }
 
+#[test]
+fn m11d_hc_skeleton_trap_hook_can_cancel() {
+    use std::sync::Arc;
+
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:skeleton_horse", AT);
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::SkeletonHorseTrap, Answer::Cancel);
+    world.context().hooks = hooks;
+    let mut players = world.memory_players().clone();
+    let mut cx = crate::entity::mob::MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    trap::set_trap(&mut cx, true);
+    trap::tick(&mut cx);
+    assert!(trap::is_trap(cx.mob()), "a cancel leaves it trapped");
+    assert!(
+        cx.world
+            .context_ref()
+            .entities
+            .iter()
+            .all(|entity| !matches!(&entity.kind, crate::entity::EntityKind::Lightning(_))),
+        "no bolt"
+    );
+}
+
+#[test]
+fn m11d_hc_skeleton_horse_never_ages_and_slows_less_in_water() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:skeleton_horse", AT);
+    let skeleton = mob(&world, id);
+    assert_eq!(
+        crate::entity::mob::kinds::water_slow_down(skeleton),
+        0.96_f32
+    );
+    assert!(!crate::entity::mob::kinds::can_age_up(skeleton));
+    let donkey = world.add_mob("minecraft:donkey", AT);
+    let donkey = mob(&world, donkey);
+    assert_eq!(crate::entity::mob::kinds::water_slow_down(donkey), 0.8_f32);
+    assert!(crate::entity::mob::kinds::can_age_up(donkey));
+}
+
 /// The jockey is built on a scratch entity random (vanilla's unseeded rider random): a
 /// zombie horse leaves `E` exactly where a donkey with the same seed leaves it.
 #[test]

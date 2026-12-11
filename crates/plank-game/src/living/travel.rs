@@ -150,6 +150,8 @@ pub struct TravelInput {
     pub air_drag_modifier: f64,
     /// `minecraft:water_movement_efficiency`.
     pub water_movement_efficiency: f64,
+    /// `getWaterSlowDown` (0.8 by default, the skeleton horse's 0.96); 0 falls back to 0.8.
+    pub water_slow_down: f32,
     /// The fluids the entity is in.
     pub fluids: FluidHeights,
     /// `getFluidJumpThreshold` (0.4, or 0 for eyes lower than 0.4).
@@ -170,6 +172,11 @@ pub struct TravelInput {
     /// A guardian's `Guardian.travelInWater` (M11c1 GS): `Some(whether it sinks)`, neither
     /// moving nor targeting.
     pub guardian_swim: Option<bool>,
+    /// A turtle's `Turtle.travelInWater` (M11d TT): `Some(whether it sinks)`.
+    pub turtle_swim: Option<bool>,
+    /// A frog's own `Frog.travelInWater` (M11d PX): the input at its speed, the move, ×0.9
+    /// (no water gravity, no sink and no climb out).
+    pub frog_swim: bool,
 }
 
 impl TravelInput {
@@ -220,6 +227,7 @@ impl TravelInput {
         input.friction_modifier = attributes.value("minecraft:friction_modifier");
         input.air_drag_modifier = attributes.value("minecraft:air_drag_modifier");
         input.water_movement_efficiency = attributes.value("minecraft:water_movement_efficiency");
+        input.water_slow_down = crate::entity::mob::kinds::water_slow_down(mob);
         input.fall_flying = mob.living.fall_flying;
         let feet = mob
             .mob
@@ -511,6 +519,15 @@ fn on_climbable_motion(
     )
 }
 
+/// `Frog.travelInWater`: the input at the mob's speed, the move, ×0.9; no water gravity,
+/// no sink and no climb out of the fluid.
+fn frog_travel_in_water(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
+    state.motion = drive_relative(input, state.motion, |drive| drive.speed);
+    travel_move(body, input, state);
+    let m = state.motion;
+    state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+}
+
 /// `travelInFluid`: water (`travelInWater`) or lava (`travelInLava`), then `jumpOutOfFluid`.
 fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
     let falling = state.motion.y <= 0.0;
@@ -545,8 +562,26 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         }
         return;
     }
+    if input.fluids.in_water
+        && let Some(sinks) = input.turtle_swim
+    {
+        // `Turtle.travelInWater`: 0.1 of the input, the move, ×0.9, and a sink of 0.005 when
+        // it has no target and is not going home near its home; no climb out of the water.
+        state.motion = drive_relative(input, state.motion, |_| 0.1);
+        travel_move(body, input, state);
+        let m = state.motion;
+        state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+        if sinks {
+            state.motion.y += -0.005;
+        }
+        return;
+    }
+    if input.fluids.in_water && input.frog_swim {
+        frog_travel_in_water(body, input, state);
+        return;
+    }
     let result = if input.fluids.in_water {
-        let mut slow_down = if input.sprinting { 0.9_f32 } else { 0.8 };
+        let mut slow_down = water_slow_down(input);
         let mut speed = 0.02_f32;
         #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
         let mut efficiency = input.water_movement_efficiency as f32;
@@ -599,6 +634,18 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         if no_collision(world, &probe, &body.context()) && !contains_any_liquid(world, &probe) {
             state.motion.y = f64::from(0.3_f32);
         }
+    }
+}
+
+/// `travelInWater`'s slow-down: 0.9 while sprinting, else `getWaterSlowDown` (0.8, the
+/// skeleton horse's 0.96; an input that never set it keeps 0.8).
+fn water_slow_down(input: &TravelInput) -> f32 {
+    if input.sprinting {
+        0.9
+    } else if input.water_slow_down > 0.0 {
+        input.water_slow_down
+    } else {
+        0.8
     }
 }
 

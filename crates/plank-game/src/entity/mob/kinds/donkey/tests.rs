@@ -42,7 +42,7 @@ fn m11d_hc_chest_codec_writes_the_flag_and_the_items_only_with_a_chest() {
     assert_eq!(out.get("ChestedHorse"), Some(&Tag::Byte(0)));
     assert_eq!(out.get("Items"), None, "no chest, no items");
     data.horse.inventory.set(
-        0,
+        crate::entity::mob::inventory::CHEST_START,
         plank_items::ItemSlot::from_stack(stack("minecraft:stone", 3)),
     );
     let mut chested = Compound::new();
@@ -62,12 +62,14 @@ fn m11d_hc_chest_codec_writes_the_flag_and_the_items_only_with_a_chest() {
     let mut back = DonkeyData::default();
     back.load(&out);
     assert!(back.chest.chested);
+    let start = crate::entity::mob::inventory::CHEST_START;
     assert_eq!(
-        back.horse.inventory.get(0).stack(),
-        Some(&stack("minecraft:stone", 3))
+        back.horse.inventory.get(start).stack(),
+        Some(&stack("minecraft:stone", 3)),
+        "the first chest slot"
     );
     assert_eq!(
-        back.horse.inventory.get(1).stack(),
+        back.horse.inventory.get(start + 1).stack(),
         None,
         "the empty slots stay empty"
     );

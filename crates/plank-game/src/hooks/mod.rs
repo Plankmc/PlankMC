@@ -231,6 +231,21 @@ pub enum HookId {
     Leash,
     /// `entity.unleash`: `EntityUnleashEvent`.
     Unleash,
+    // M11d BT.
+    /// `inventory.open`: `InventoryOpenEvent`.
+    InventoryOpen,
+    // M11d TT.
+    /// `entity.turtle_go_home`: Paper's `TurtleGoHomeEvent`.
+    TurtleGoHome,
+    /// `entity.turtle_start_digging`: Paper's `TurtleStartDiggingEvent`.
+    TurtleStartDigging,
+    /// `entity.turtle_lay_egg`: Paper's `TurtleLayEggEvent`.
+    TurtleLayEgg,
+    /// `entity.fertilize_egg`: Paper's `EntityFertilizeEggEvent`.
+    EntityFertilizeEgg,
+    // M11d HC.
+    /// `entity.skeleton_horse_trap`: Paper's `SkeletonHorseTrapEvent`.
+    SkeletonHorseTrap,
 }
 
 impl HookId {
@@ -292,6 +307,12 @@ impl HookId {
             Self::VehicleExit => "entity.vehicle_exit",
             Self::Leash => "entity.leash",
             Self::Unleash => "entity.unleash",
+            Self::InventoryOpen => "inventory.open",
+            Self::TurtleGoHome => "entity.turtle_go_home",
+            Self::TurtleStartDigging => "entity.turtle_start_digging",
+            Self::TurtleLayEgg => "entity.turtle_lay_egg",
+            Self::EntityFertilizeEgg => "entity.fertilize_egg",
+            Self::SkeletonHorseTrap => "entity.skeleton_horse_trap",
         }
     }
 }
@@ -523,6 +544,10 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `BUILD_IRONGOLEM` (M11d IG: a pumpkin pattern's iron golem).
+    BuildIronGolem,
+    /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
+    BuildSnowman,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -1235,6 +1260,16 @@ pub struct VehicleExit {
     pub cancellable: bool,
 }
 
+/// `inventory.open`: a player is about to open a container's menu (`InventoryOpenEvent`,
+/// cancellable). The holder is an entity for now (a chest boat); block menus are not wired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryOpen {
+    /// The player opening it.
+    pub player: PlayerRef,
+    /// The entity whose container opens.
+    pub entity: i32,
+}
+
 /// `entity.leash`: a player is about to leash `entity` to `holder` (`PlayerLeashEntityEvent`,
 /// cancellable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1273,6 +1308,54 @@ pub struct Unleash {
     pub reason: UnleashReason,
     /// Whether a lead item drops.
     pub drop: bool,
+}
+
+/// `entity.turtle_go_home`: a turtle is about to go home (Paper's `TurtleGoHomeEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleGoHome {
+    /// The turtle.
+    pub entity: i32,
+}
+
+/// `entity.turtle_start_digging`: a turtle on its egg spot is about to start digging
+/// (Paper's `TurtleStartDiggingEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleStartDigging {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+}
+
+/// `entity.turtle_lay_egg`: a turtle finished digging (Paper's `TurtleLayEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleLayEgg {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+    /// How many eggs (1 to 4).
+    pub egg_count: i32,
+}
+
+/// `entity.fertilize_egg`: two turtles bred, the mother about to carry its egg (Paper's
+/// `EntityFertilizeEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityFertilizeEgg {
+    /// The mother (the animal that ran the breed goal).
+    pub mother: i32,
+    /// The father.
+    pub father: i32,
+}
+
+/// `entity.skeleton_horse_trap`: a player came near a trapped skeleton horse (Paper's
+/// `SkeletonHorseTrapEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonHorseTrap {
+    /// The skeleton horse.
+    pub horse: i32,
+    /// The players close enough to trigger it (`getEligibleHumans`).
+    pub eligible_players: Vec<PlayerRef>,
 }
 
 /// What a `player.egg_throw` hook may change.
@@ -1921,6 +2004,55 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// leashed entity is gone (Paper ignores it then); [`Decision::Modify`] sets whether a
     /// lead item drops.
     fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d BT: containers.
+
+    /// `inventory.open` (cancellable): [`Decision::Cancel`] does not open the menu (the
+    /// window id is still spent, as Paper's `openMenu` does). [`Decision::Modify`] is
+    /// ignored.
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d TT: turtles.
+
+    /// `entity.turtle_go_home` (cancellable): [`Decision::Cancel`] keeps the go-home goal from
+    /// starting.
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_start_digging` (cancellable): [`Decision::Cancel`] does not start the
+    /// dig and leaves the egg flag alone.
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_lay_egg` (cancellable): [`Decision::Cancel`] places no egg (the turtle
+    /// still ends its laying and enters love); [`Decision::Modify`] sets the egg count.
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.fertilize_egg` (cancellable): [`Decision::Cancel`] leaves the mother without an
+    /// egg (the breed bookkeeping already ran, a known difference from Paper's early return).
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d HC: skeleton horses.
+
+    /// `entity.skeleton_horse_trap` (cancellable): [`Decision::Cancel`] leaves the skeleton
+    /// horse trapped and spawns nothing. [`Decision::Modify`] is ignored.
+    fn skeleton_horse_trap(&self, scope: Scope, event: &SkeletonHorseTrap) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

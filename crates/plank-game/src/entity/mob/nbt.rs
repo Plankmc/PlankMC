@@ -97,6 +97,13 @@ pub fn decode(
     entity.base = base;
     if let EntityKind::Mob(mob) = &mut entity.kind {
         load(mob, stored, type_id, e);
+        // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
+        // when the egg's home is missing (the species codec has no position).
+        if let Species::Turtle(turtle) = &mut mob.species
+            && !stored.contains_key("home_pos")
+        {
+            turtle.home_pos = crate::entity::ai::goal::target::block_of(entity.base.pos);
+        }
     }
     super::spawn::sync_data(&mut entity);
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -195,6 +202,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     mob.species.load(stored);
     // M11d HA: the legacy `SaddleItem`/`ArmorItem` horse keys.
     super::kinds::horse::convert_legacy_equipment(mob, stored);
+    // M11d LL: the legacy `DecorItem` llama carpet.
+    super::kinds::llama::convert_legacy_equipment(mob, stored);
     // M11d FO: `Fox.readAdditionalSaveData` ends with `setTargetGoals` (the variant's prey).
     super::kinds::fox::after_load(mob);
     // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.
@@ -203,6 +212,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     }
     // M11c1 PG: the piglins' `CanPickUpLoot` default and the baby's speed bonus.
     super::kinds::piglin::after_load(mob, stored);
+    // M11d RB: `setVariant`'s killer bunny side effects after a load.
+    super::kinds::rabbit::after_load(mob);
     // M11c1 PH: `Phantom.readAdditionalSaveData`'s `setPhantomSize`.
     super::kinds::phantom::after_load(mob, stored);
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed

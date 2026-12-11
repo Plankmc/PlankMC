@@ -382,6 +382,8 @@ impl Species {
                 | Self::Camel(_)
                 // M11d FO.
                 | Self::Fox(_)
+                // M11d RB.
+                | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
                 // M11d HC: the chested and undead horses are `Animal`s.
@@ -389,6 +391,12 @@ impl Species {
                 | Self::Mule(_)
                 | Self::SkeletonHorse(_)
                 | Self::ZombieHorse(_)
+                // M11d LL.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
         )
     }
 
@@ -457,8 +465,13 @@ impl Species {
                 | Self::Mule(_)
                 | Self::SkeletonHorse(_)
                 | Self::ZombieHorse(_)
+                // M11d LL: the llama and trader llama are `Animal`s.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
                 // M11d RD: the camel is an `Animal` with `AgeableState`.
                 | Self::Camel(_)
+                // M11d RB: the rabbit is an `Animal`.
+                | Self::Rabbit(_)
         )
     }
 
