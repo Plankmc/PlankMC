@@ -409,6 +409,8 @@ impl Species {
                 | Self::Bee(_)
                 // M11d AL.
                 | Self::Allay(_)
+                // M11d SN.
+                | Self::Sniffer(_)
                 // M11d GT.
                 | Self::Goat(_)
                 | Self::PolarBear(_)
@@ -511,6 +513,8 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
                 | Self::Bee(_)
+                // M11d SN: the sniffer is an `Animal`.
+                | Self::Sniffer(_)
                 // M11d GT: the goat and the polar bear are `Animal`s.
                 | Self::Goat(_)
                 | Self::PolarBear(_)

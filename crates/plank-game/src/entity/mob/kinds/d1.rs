@@ -294,6 +294,12 @@ pub(crate) trait Hooks {
         super::super::breeding::BreedOffspring::Generic
     }
 
+    /// `canMate(partner)`'s kind part, after the shared checks. Neutral: true.
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        let _ = (cx, partner);
+        true
+    }
+
     /// The kind's own spawn after a breeding (an egg, tadpoles), once the parents'
     /// bookkeeping is done and the child (if any) exists.
     fn on_bred(&self, cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {

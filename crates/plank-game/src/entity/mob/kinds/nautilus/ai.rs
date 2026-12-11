@@ -106,6 +106,7 @@ fn zombie_idle_activity(temptation_speed: f32) -> ActivitySpec {
                     close_enough: 3.5,
                     baby_close_enough: 2.5,
                     look_in_the_eyes: false,
+                    reset_sniffing: false,
                 }),
             ),
             (
@@ -142,6 +143,7 @@ fn idle_activity(type_id: i32, temptation_speed: f32) -> ActivitySpec {
                     close_enough: 3.5,
                     baby_close_enough: 2.5,
                     look_in_the_eyes: false,
+                    reset_sniffing: false,
                 }),
             ),
             (

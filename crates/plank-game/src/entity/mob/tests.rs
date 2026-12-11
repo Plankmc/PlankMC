@@ -766,13 +766,15 @@ fn malformed_leash_is_preserved() {
     assert!(!encode(&loaded).expect("encodes").contains_key("leash"));
 }
 
-/// Other mob types stay static entities.
+/// Other mob types stay static entities (the sniffer is an M11d kind now).
 #[test]
 fn other_mobs_stay_static() {
-    let stored = Compound::new().with("id", "minecraft:sniffer").with(
-        "Pos",
-        Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
-    );
+    let stored = Compound::new()
+        .with("id", "minecraft:wandering_trader")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+        );
     if let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) {
         assert!(!matches!(entity.kind, EntityKind::Mob(_)));
     }

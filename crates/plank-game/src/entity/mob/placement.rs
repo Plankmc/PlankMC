@@ -64,6 +64,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:bee"
             // M11d AL: the allay has no SpawnPlacements entry.
             | "minecraft:allay",
+            // M11d SN: the sniffer registers no placement type, so the default is
+            // NO_RESTRICTIONS.
+            | "minecraft:sniffer",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }

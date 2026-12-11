@@ -289,6 +289,9 @@ pub enum MemoryValue {
         /// The block.
         pos: BlockPos,
     },
+    /// Positions in a dimension, newest first (M11d SN: the sniffer's explored positions;
+    /// the codec is a list of global positions and is not saved).
+    GlobalPositions(Vec<(String, BlockPos)>),
 }
 
 impl MemoryValue {

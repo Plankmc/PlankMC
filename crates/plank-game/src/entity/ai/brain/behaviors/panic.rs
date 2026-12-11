@@ -42,6 +42,8 @@ pub struct AnimalPanic {
     pub speed: f32,
     /// The damage types that start it.
     pub causes: PanicCauses,
+    /// The sniffer's `start` override: reset its sniffing before panicking.
+    pub reset_sniffing: bool,
 }
 
 const ENTRY: &[(MemoryId, MemoryStatus)] = &[
@@ -52,16 +54,32 @@ const ENTRY: &[(MemoryId, MemoryStatus)] = &[
 impl AnimalPanic {
     /// `new AnimalPanic(speed, causes)`.
     pub const fn new(speed: f32, causes: PanicCauses) -> Self {
-        Self { speed, causes }
+        Self {
+            speed,
+            causes,
+            reset_sniffing: false,
+        }
+    }
+
+    /// The sniffer's panic: `start` also resets its sniffing.
+    #[must_use]
+    pub const fn with_reset_sniffing(mut self) -> Self {
+        self.reset_sniffing = true;
+        self
+    }
+
+    /// The node of `behavior`.
+    pub const fn node_with(behavior: Self) -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::AnimalPanic(behavior),
+            PANIC_DURATION.0,
+            PANIC_DURATION.1,
+        )
     }
 
     /// The node: a leaf lasting 100 to 120 ticks.
     pub const fn node(speed: f32, causes: PanicCauses) -> BehaviorNode {
-        BehaviorNode::leaf(
-            BehaviorKind::AnimalPanic(Self::new(speed, causes)),
-            PANIC_DURATION.0,
-            PANIC_DURATION.1,
-        )
+        Self::node_with(Self::new(speed, causes))
     }
 
     /// The behavior's memory requirements: `IS_PANICKING` and `HURT_BY` registered.
@@ -84,8 +102,11 @@ impl AnimalPanic {
     }
 
     /// `start`: sets `IS_PANICKING`, forgets the walk target and stops the navigation. The
-    /// armadillo's `ArmadilloPanic` rolls out first.
+    /// armadillo's `ArmadilloPanic` rolls out first, the sniffer's resets its sniffing.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        if self.reset_sniffing {
+            crate::entity::mob::kinds::sniffer::reset_sniffing(cx, memories);
+        }
         crate::entity::mob::kinds::armadillo::roll_out(cx.mob);
         memories.set(MemoryId::IsPanicking, MemoryValue::Bool(true));
         memories.erase(MemoryId::WalkTarget);

@@ -162,6 +162,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
         return sitting;
     }
+    // M11d SN: a digging sniffer's shorter box (`DIGGING_DIMENSIONS`, scaled by age).
+    if let Species::Sniffer(data) = species {
+        return kinds::sniffer::dimensions(data.state, baby, (width, height, eye));
+    }
 
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.

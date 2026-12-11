@@ -417,8 +417,17 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO/GT/PN/NT: the wolf, fox, goat, polar bear, panda and nautilus are Animals.
-                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda | D1::Nautilus)
+                // M11d WF/FO/SN/GT/PN/NT: the wolf, fox, sniffer, goat, polar bear, panda
+                // and nautilus are Animals.
+                | Self::D1(
+                    D1::Wolf
+                        | D1::Fox
+                        | D1::Sniffer
+                        | D1::Goat
+                        | D1::PolarBear
+                        | D1::Panda
+                        | D1::Nautilus,
+                )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -482,6 +491,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
         pig::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Strider(_)) {
         strider::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Sniffer(_)) {
+        // M11d SN: `Sniffer.playEatingSound` (the eat sound, pitch from the level random).
+        sniffer::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Goat(_)) {
         // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
         goat::play_eating_sound(cx);
@@ -712,6 +724,16 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
         }
         Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
         own => std::mem::discriminant(own) == std::mem::discriminant(other),
+    }
+}
+
+/// `canMate(partner)`'s kind part after the shared checks (the sniffer's states). Neutral
+/// for the other kinds.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    match Which::of(&cx.mob().species) {
+        // A kind-specific hook: dispatched directly, not through the shared hook macro.
+        Which::D1(kind) => kind.hooks().can_mate(cx, partner),
+        _ => true,
     }
 }
 
