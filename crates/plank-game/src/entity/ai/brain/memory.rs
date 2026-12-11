@@ -287,12 +287,19 @@ pub enum MemoryValue {
         /// The block.
         pos: BlockPos,
     },
+    /// Positions in dimensions (M11e BJ: `secondary_job_site`, vanilla's
+    /// `List<GlobalPos>`), each as its dimension key and block.
+    GlobalPosList(Vec<(String, BlockPos)>),
 }
 
 impl MemoryValue {
     /// `Brain.isEmptyCollection`.
     fn is_empty_collection(&self) -> bool {
-        matches!(self, Self::Entities(list) if list.is_empty())
+        match self {
+            Self::Entities(list) => list.is_empty(),
+            Self::GlobalPosList(list) => list.is_empty(),
+            _ => false,
+        }
     }
 }
 

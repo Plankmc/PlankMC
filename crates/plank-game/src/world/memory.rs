@@ -73,6 +73,8 @@ pub struct MemoryWorld {
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
+    /// The points of interest (M11e BJ), created on first use by [`MemoryWorld::poi_mut`].
+    poi: Option<crate::village::poi::PoiManager>,
 }
 
 impl Default for MemoryWorld {
@@ -105,7 +107,19 @@ impl MemoryWorld {
             context: WorldContext::default(),
             behaviour,
             ticker_dispatch: None,
+            poi: None,
         }
+    }
+
+    /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
+    pub fn poi(&self) -> Option<&crate::village::poi::PoiManager> {
+        self.poi.as_ref()
+    }
+
+    /// The points of interest, created empty on first use.
+    pub fn poi_mut(&mut self) -> &mut crate::village::poi::PoiManager {
+        self.poi
+            .get_or_insert_with(crate::village::poi::PoiManager::new)
     }
 
     /// Replaces the neighbour updater's cap (with a fresh updater).
@@ -1100,6 +1114,10 @@ impl BlockWorld for MemoryWorld {
 
     fn players(&self) -> &[PlayerFacts] {
         &self.players
+    }
+
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        self.poi.as_mut()
     }
 }
 

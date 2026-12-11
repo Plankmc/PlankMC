@@ -751,6 +751,15 @@ pub trait BlockWorld {
         None
     }
 
+    /// The level's points of interest (M11e BJ): the `PoiManager` of this level, `None` when
+    /// this world has no POI index (the default). The application's level answers from its
+    /// POI view (`PoiLevel`) once it is wired; the village behaviors query and claim tickets
+    /// through it. Searches see only the sections the caller loaded, like vanilla's
+    /// `getOrLoad` after its chunk loads.
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        None
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

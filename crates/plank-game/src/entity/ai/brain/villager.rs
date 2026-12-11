@@ -114,11 +114,11 @@ fn core_package() -> ActivitySpec {
             (2, V::PoiCompetitorScan.node()),
             (3, V::LookAndFollowTradingPlayerSink.node()),
             (5, GoToWantedItem::node(None, SPEED, false, 4)),
-            (6, V::AcquirePoi(MemoryId::PotentialJobSite).node()),
+            (6, V::acquire_poi(MemoryId::PotentialJobSite).node()),
             (7, V::GoToPotentialJobSite.node()),
             (8, V::YieldJobSite.node()),
-            (10, V::AcquirePoi(MemoryId::Home).node()),
-            (10, V::AcquirePoi(MemoryId::MeetingPoint).node()),
+            (10, V::acquire_poi(MemoryId::Home).node()),
+            (10, V::acquire_poi(MemoryId::MeetingPoint).node()),
             (10, V::AssignProfessionFromJobSite.node()),
             (10, V::ResetProfession.node()),
         ],
@@ -129,7 +129,7 @@ fn work_package(farmer: bool) -> ActivitySpec {
     let work = if farmer {
         (V::WorkAtComposter.node(), 7)
     } else {
-        (V::WorkAtPoi.node(), 7)
+        (V::work_at_poi().node(), 7)
     };
     let harvest = if farmer { 2 } else { 5 };
     let bonemeal = if farmer { 4 } else { 7 };
@@ -145,7 +145,7 @@ fn work_package(farmer: bool) -> ActivitySpec {
                         work,
                         (StrollAroundPoi::node_at(MemoryId::JobSite, 0.4, 4), 2),
                         (StrollToPoi::node_at(MemoryId::JobSite, 0.4, 1, 10), 5),
-                        (V::StrollToPoiList.node(), 5),
+                        (V::stroll_to_poi_list().node(), 5),
                         (V::HarvestFarmland.node(), harvest),
                         (V::UseBonemeal.node(), bonemeal),
                     ],
