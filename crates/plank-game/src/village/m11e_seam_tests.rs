@@ -175,12 +175,13 @@ fn assert_randoms_untouched(world: &mut MemoryWorld, entity_seed: i64, level_see
 }
 
 #[test]
-fn m11e_seam_cat_spawner_draws_nothing() {
+fn m11e_seam_cat_spawner_without_a_player_draws_nothing() {
     let mut world = MemoryWorld::new();
     world.seed_randoms(1, 2, 3);
     let mut next_tick = 0;
     assert_eq!(cat_spawner_tick(&mut world, &mut next_tick), 0);
-    assert_eq!(next_tick, 0, "the timer is not touched");
+    assert_eq!(next_tick, super::cat_spawn::TICK_DELAY, "the timer reset");
+    // No player: getRandomPlayer draws nothing.
     assert_randoms_untouched(&mut world, 1, 2);
 }
 
@@ -225,16 +226,15 @@ fn m11e_seam_wandering_trader_tick_draws_nothing() {
 // --- bell -----------------------------------------------------------------------------------
 
 #[test]
-fn m11e_seam_bell_tick_is_neutral() {
+fn m11e_seam_bell_tick_advances_the_shake() {
     let mut world = MemoryWorld::new();
     let mut bell = BellResonance {
         ticks: 7,
         shaking: true,
         ..BellResonance::default()
     };
-    let before = bell.clone();
     assert!(!bell_tick(&mut world, bell_pos(), &mut bell));
-    assert_eq!(bell, before, "the neutral step changes nothing");
+    assert_eq!(bell.ticks, 8);
 }
 
 // --- merchant -------------------------------------------------------------------------------

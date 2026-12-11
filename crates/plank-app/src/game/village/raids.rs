@@ -16,6 +16,11 @@ impl RaidsLevel {
         self.store.as_ref()
     }
 
+    /// Installs the loaded saved data (the storage port's load).
+    pub(crate) fn set_store(&mut self, store: RaidsStore) {
+        self.store = Some(store);
+    }
+
     /// The store when it changed since the last save (and clears the flag).
     pub(crate) fn take_changes(&mut self) -> Option<&RaidsStore> {
         if !std::mem::take(&mut self.dirty) {

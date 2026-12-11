@@ -7,11 +7,13 @@
 //! `SetHiddenState` and `CelebrateVillagersSurvivedRaid`, with `VillagerGoalPackages`'
 //! priorities already wired in `brain/villager.rs`.
 //!
-//! The raid at the villager's position is the level's `RaidsStore`
-//! ([`BlockWorld::raids`](crate::world::BlockWorld::raids)): the nearest active raid within
-//! 96 blocks, as `ServerLevel.getRaidAt`. Activity switches go through the brain's pending
-//! requests ([`Memories::request_activity`] and [`Memories::request_default_activity`]),
-//! applied right after the behavior that asked.
+//! The raid at the villager's position is the level's `RaidsStore` reached through
+//! [`BlockWorld::raid_level`](crate::world::BlockWorld::raid_level) (the seam the raider
+//! goals use too): the nearest active raid within 96 blocks, as `ServerLevel.getRaidAt`;
+//! the transient `RaidRuntimes` in `WorldContext::raids` give the live raider count.
+//! Activity switches go through the brain's pending requests
+//! ([`Memories::request_activity`] and [`Memories::request_default_activity`]), applied
+//! right after the behavior that asked.
 //!
 //! Random sources: `SetRaidStatus`, `ResetRaidStatus` and `RingBell` draw from the level
 //! random `L`; `MoveToSkySeeingSpot`, `LocateHidingPlace`'s random POI pick and the
@@ -107,23 +109,38 @@ impl CelebrateState {
 // =============================================================================================
 
 /// `ServerLevel.getRaidAt(pos)`: the nearest active raid within 96 blocks, as its stored
-/// record. `None` when the level has no raids data or no raid is near.
-pub fn raid_at(world: &dyn BlockWorld, pos: BlockPos) -> Option<RaidData> {
-    let raids = world.raids()?;
-    let id = raids.get_nearby_raid(pos, VALID_RAID_RADIUS_SQR)?;
-    raids.get(id).cloned()
+/// record (`Raids.getNearbyRaid` then the map lookup). `None` when the level has no raids
+/// data or no raid is near.
+pub fn raid_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<RaidData> {
+    let id = world
+        .raid_level()?
+        .raids()?
+        .get_nearby_raid(pos, VALID_RAID_RADIUS_SQR)?;
+    raid_by_id(world, id)
 }
 
-/// `Raid.getTotalRaidersAlive() == 0` from the saved record: the summed living raider health
-/// is the closest available signal (the raider membership is the raid runtime's, not part of
-/// the record the brain can reach). A known approximation.
-fn no_raiders_alive(raid: &RaidData) -> bool {
-    raid.total_health <= 0.0
+/// The stored record of raid `id` (`Raids.get(id)`), `None` when it was removed.
+pub fn raid_by_id(world: &mut dyn BlockWorld, id: i32) -> Option<RaidData> {
+    world.raid_level()?.raids()?.get(id).cloned()
+}
+
+/// `Raid.getTotalRaidersAlive()`: the members of the raid's runtime membership, zero when
+/// the raid has no runtime (nothing loaded, as after a reload before its raiders load).
+pub fn raiders_alive(world: &mut dyn BlockWorld, id: i32) -> i32 {
+    i32::try_from(
+        world
+            .context()
+            .raids
+            .get(id)
+            .map_or(0, |runtime| runtime.membership().len()),
+    )
+    .unwrap_or(i32::MAX)
 }
 
 /// The raid at the body, if any.
-fn raid_at_body(cx: &AiCx<'_, '_>) -> Option<RaidData> {
-    raid_at(&*cx.mob.world, cx.mob.base().block_pos())
+fn raid_at_body(cx: &mut AiCx<'_, '_>) -> Option<RaidData> {
+    let pos = cx.mob.base().block_pos();
+    raid_at(cx.mob.world, pos)
 }
 
 /// The dimension and position of a `GlobalPos` memory, if it holds one.
@@ -189,8 +206,8 @@ pub fn set_raid_status(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
     let Some(raid) = raid_at_body(cx) else {
         return true;
     };
-    let raiders_alive = i32::from(!no_raiders_alive(&raid));
-    let activity = if raid.has_first_wave_spawned() && !raid.is_between_waves(raiders_alive) {
+    let alive = raiders_alive(cx.mob.world, raid.id);
+    let activity = if raid.has_first_wave_spawned() && !raid.is_between_waves(alive) {
         Activity::Raid
     } else {
         Activity::PreRaid
@@ -432,23 +449,22 @@ pub fn celebrate_check_extra(
     _memories: &mut Memories,
 ) -> bool {
     let pos = cx.mob.base().block_pos();
-    let raid = raid_at(&*cx.mob.world, pos);
+    let raid = raid_at(cx.mob.world, pos);
     state.current_raid = raid.as_ref().map(|raid| raid.id);
     raid.is_some_and(|raid| raid.is_victory())
         && has_no_blocks_above(&*cx.mob.world, cx.mob.base().pos.y, pos)
 }
 
-/// `CelebrateVillagersSurvivedRaid.canStillUse`: the remembered raid is not stopped (a raid
-/// record no longer in the store counts as stopped).
+/// `CelebrateVillagersSurvivedRaid.canStillUse`: the remembered raid is not stopped.
+///
+/// A record no longer in the store counts as stopped: `Raids.tick` removes a raid only
+/// after `Raid.stop` set its status to STOPPED, so a removed record is a stopped raid in
+/// vanilla too (the behavior's `currentRaid` reference would read `isStopped()` true).
 pub fn celebrate_can_still_use(state: &mut CelebrateState, cx: &mut AiCx<'_, '_>) -> bool {
     let Some(id) = state.current_raid else {
         return false;
     };
-    cx.mob
-        .world
-        .raids()
-        .and_then(|raids| raids.get(id))
-        .is_some_and(|raid| !raid.is_stopped())
+    raid_by_id(cx.mob.world, id).is_some_and(|raid| !raid.is_stopped())
 }
 
 /// `CelebrateVillagersSurvivedRaid.stop`: forget the raid and follow the schedule again.

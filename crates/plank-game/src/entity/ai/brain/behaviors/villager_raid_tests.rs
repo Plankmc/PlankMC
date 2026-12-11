@@ -51,6 +51,23 @@ fn put_raid(h: &mut Harness, raid: RaidData) {
     h.world.set_raids(store);
 }
 
+/// Joins `uuid` to the runtime membership of `raid`.
+fn join_raider(h: &mut Harness, raid: i32, uuid: u128) {
+    h.world
+        .context()
+        .raids
+        .entry(raid, || i64::from(raid))
+        .membership_mut()
+        .join(uuid, false);
+}
+
+/// Removes `uuid` from the runtime membership of `raid`.
+fn leave_raider(h: &mut Harness, raid: i32, uuid: u128) {
+    if let Some(runtime) = h.world.context().raids.get_mut(raid) {
+        let _ = runtime.membership_mut().leave(uuid);
+    }
+}
+
 /// A level-random seed whose first `nextInt(bound)` is `want`.
 fn seed_for_int(h: &mut Harness, bound: i32, want: i32) {
     for seed in 0..10_000 {
@@ -281,9 +298,9 @@ fn m11e_rb_set_raid_status_switches_default_and_active() {
     let center = h.mob(|mob| mob.base().block_pos());
     let mut raid = RaidData::create(2, center, 2);
     raid.groups_spawned = 1;
-    raid.total_health = 20.0;
     raid.cooldown_ticks = 0;
     put_raid(&mut h, raid);
+    join_raider(&mut h, 2, 100);
     let mut m = Memories::default();
     seed_for_int(&mut h, 20, 0);
     h.run(|cx| assert!(set_raid_status(cx, &mut m)));
@@ -291,8 +308,8 @@ fn m11e_rb_set_raid_status_switches_default_and_active() {
     assert_eq!(m.take_activity_request(), Some(Activity::Raid));
 
     // Between waves (first wave spawned, no raider left, cooldown): pre-raid.
+    leave_raider(&mut h, 2, 100);
     let raid = h.world.raids_mut().unwrap().get_mut(2).unwrap();
-    raid.total_health = 0.0;
     raid.cooldown_ticks = 100;
     seed_for_int(&mut h, 20, 0);
     h.run(|cx| assert!(set_raid_status(cx, &mut m)));
@@ -305,6 +322,35 @@ fn m11e_rb_set_raid_status_switches_default_and_active() {
     seed_for_int(&mut h, 20, 0);
     h.run(|cx| assert!(set_raid_status(cx, &mut m)));
     assert_eq!(m.take_default_activity_request(), Some(Activity::PreRaid));
+}
+
+#[test]
+fn m11e_rb_between_waves_counts_the_runtime_membership() {
+    let mut h = harness();
+    let center = h.mob(|mob| mob.base().block_pos());
+    let mut raid = RaidData::create(2, center, 2);
+    raid.groups_spawned = 1;
+    raid.cooldown_ticks = 100;
+    raid.total_health = 20.0;
+    put_raid(&mut h, raid);
+    let mut m = Memories::default();
+    // Summed health is positive but no raider is a member: between waves.
+    seed_for_int(&mut h, 20, 0);
+    h.run(|cx| assert!(set_raid_status(cx, &mut m)));
+    assert_eq!(m.take_default_activity_request(), Some(Activity::PreRaid));
+    // A member with zero summed health: not between waves.
+    join_raider(&mut h, 2, 100);
+    h.world
+        .raids_mut()
+        .unwrap()
+        .get_mut(2)
+        .unwrap()
+        .total_health = 0.0;
+    seed_for_int(&mut h, 20, 0);
+    h.run(|cx| assert!(set_raid_status(cx, &mut m)));
+    assert_eq!(m.take_default_activity_request(), Some(Activity::Raid));
+    assert_eq!(h.run(|cx| raiders_alive(cx.mob.world, 2)), 1);
+    assert_eq!(h.run(|cx| raiders_alive(cx.mob.world, 7)), 0, "no runtime");
 }
 
 #[test]
@@ -561,6 +607,14 @@ fn m11e_rb_celebrate_needs_a_victory_raid_under_the_sky() {
     // A stopped raid ends the celebration.
     h.world.raids_mut().unwrap().get_mut(2).unwrap().status = RaidStatus::Stopped;
     h.run(|cx| assert!(!celebrate_can_still_use(&mut state, cx)));
+
+    // A removed record ends it too: `Raids.tick` removes a raid only after `Raid.stop`
+    // marked it stopped, so vanilla's remembered reference reads `isStopped()` as well.
+    h.world.raids_mut().unwrap().get_mut(2).unwrap().status = RaidStatus::Victory;
+    h.run(|cx| assert!(celebrate_can_still_use(&mut state, cx)));
+    let _ = h.world.raids_mut().unwrap().remove(2);
+    h.run(|cx| assert!(!celebrate_can_still_use(&mut state, cx)));
+
     celebrate_stop(&mut state, &mut m);
     assert_eq!(state.current_raid, None);
     assert!(m.take_schedule_update());

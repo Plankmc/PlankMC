@@ -581,6 +581,8 @@ pub enum SpawnReason {
     Raid,
     /// `MOB_SUMMONED` (M11e BR: a village's summoned iron golem).
     MobSummoned,
+    /// `VILLAGE_INVASION` (M11e SP: a village siege's zombie).
+    VillageInvasion,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.

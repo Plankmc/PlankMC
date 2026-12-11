@@ -779,6 +779,20 @@ impl RaidRuntimes {
         self.raids.keys().copied()
     }
 
+    /// The raid `(id, wave)` that has raider `uuid` as a member, `None` when none does.
+    ///
+    /// The source keeps the association on the raider (`getCurrentRaid`); Plank keeps it in the
+    /// runtime's membership, so a goal finds it here. The scan is over the level's raids (a
+    /// handful), never over the world's entities.
+    pub fn raider_raid(&self, uuid: u128) -> Option<(i32, i32)> {
+        self.raids.iter().find_map(|(id, runtime)| {
+            runtime
+                .membership()
+                .contains(uuid)
+                .then(|| (*id, runtime.membership().wave_of(uuid).unwrap_or(0)))
+        })
+    }
+
     /// Drops the runtimes of raids no longer in `store` (a reload replaced the saved data).
     pub fn retain_raids(&mut self, store: &super::raid_store::RaidsStore) {
         self.raids.retain(|id, _| store.get(*id).is_some());
@@ -786,7 +800,8 @@ impl RaidRuntimes {
 
     /// Reconciles one raider that loaded (`Raider.readAdditionalSaveData`): when its stored
     /// `RaidId` names a raid of `store` and that raid has a runtime, joins the raider's UUID
-    /// to it (a duplicate UUID collapses) and makes it the leader when it is a patrol leader.
+    /// to it in its saved wave (a duplicate UUID collapses) and makes it that wave's leader
+    /// when it is a patrol leader.
     ///
     /// Returns the raid it joined.
     pub fn reconcile_raider(
@@ -797,7 +812,7 @@ impl RaidRuntimes {
         let id = raider.raid_id?;
         store.get(id)?;
         let runtime = self.raids.get_mut(&id)?;
-        runtime.membership.join(raider.uuid, raider.patrol_leader);
+        runtime.membership.join_loaded(raider);
         Some(id)
     }
 }

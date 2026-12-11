@@ -76,7 +76,8 @@ pub struct MemoryWorld {
     /// The point-of-interest index a test installs (M11e BJ, BR and BA), created on first
     /// use by [`MemoryWorld::poi_mut`].
     poi: Option<crate::village::poi::PoiManager>,
-    /// The raids saved data a test installs (M11e RB).
+    /// The raids saved data a test installs (M11e RV), absent by default; the transient
+    /// runtimes live in the world context ([`WorldContext::raids`]).
     raids: Option<crate::village::raid_store::RaidsStore>,
 }
 
@@ -124,6 +125,21 @@ impl MemoryWorld {
     pub fn poi_mut(&mut self) -> &mut crate::village::poi::PoiManager {
         self.poi
             .get_or_insert_with(crate::village::poi::PoiManager::new)
+    }
+
+    /// The raids saved data, if a test installed it ([`MemoryWorld::set_raids`]).
+    pub fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    /// The raids saved data, for change.
+    pub fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
+        self.raids.as_mut()
+    }
+
+    /// Installs the raids saved data (the transient runtimes stay in the world context).
+    pub fn set_raids(&mut self, raids: crate::village::raid_store::RaidsStore) {
+        self.raids = Some(raids);
     }
 
     /// Replaces the neighbour updater's cap (with a fresh updater).
@@ -269,16 +285,6 @@ impl MemoryWorld {
     /// Installs the level's point-of-interest index (M11e BR tests).
     pub fn set_poi_manager(&mut self, poi: crate::village::poi::PoiManager) {
         self.poi = Some(poi);
-    }
-
-    /// Installs the level's raids saved data (M11e RB tests).
-    pub fn set_raids(&mut self, raids: crate::village::raid_store::RaidsStore) {
-        self.raids = Some(raids);
-    }
-
-    /// The raids saved data, for a test that changes it.
-    pub fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
-        self.raids.as_mut()
     }
 
     /// The players of the port (M10b B9).
@@ -996,6 +1002,18 @@ fn local(coord: i32) -> usize {
     local
 }
 
+impl crate::village::raid_store::RaidLevel for MemoryWorld {
+    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
+        self.raids.as_mut()
+    }
+
+    fn mark_raids_dirty(&mut self) {}
+}
+
 impl BlockWorld for MemoryWorld {
     fn as_dyn(&self) -> &dyn BlockWorld {
         self
@@ -1005,8 +1023,9 @@ impl BlockWorld for MemoryWorld {
         self.poi.as_mut()
     }
 
-    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
-        self.raids.as_ref()
+    fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
+        self.raids.as_ref()?;
+        Some(self)
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {

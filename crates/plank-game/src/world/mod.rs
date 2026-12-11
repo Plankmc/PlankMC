@@ -209,11 +209,20 @@ pub struct WorldContext {
     /// The brains' shuffle random (design D14: every `ShufflingList` draws from it). Seeded
     /// after [`WorldContext::entity_random`], so the earlier seeds stay as they were.
     pub shuffle_random: JavaRandom,
+    /// The stand-in for the JVM's static `Random` that `Collections.shuffle(list)` uses
+    /// (M11e BA): the source's stream is seeded nondeterministically and shared by every
+    /// shuffle, so it cannot be reproduced; this per-level stream keeps those shuffles off
+    /// the entity random. Seeded after [`WorldContext::shuffle_random`].
+    pub jvm_shuffle_random: JavaRandom,
     /// What the tick of one mob keeps aside (the detached mob, its pending block updates, the
     /// reusable path node arena; design §3.1).
     pub mob_tick: crate::entity::mob::MobTickScratch,
     /// Paper's per-category despawn distances and distance shape.
     pub despawn_ranges: DespawnRanges,
+    /// The level's raid runtimes (M11e RV): membership by UUID, wave leaders, boss bars and
+    /// each raid's private random. Transient (the saved data is the application's
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel)); a reload rebuilds it.
+    pub raids: crate::village::raid::RaidRuntimes,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -268,8 +277,11 @@ impl WorldContext {
             loot_sequences: RandomSequences::new(0),
             // Drawn after the entity random, so the earlier seeds stay as they were.
             shuffle_random: JavaRandom::new(seeder.next_long()),
+            // The JVM shuffle stand-in, drawn last so every earlier seed stays.
+            jvm_shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
+            raids: crate::village::raid::RaidRuntimes::new(),
         }
     }
 
@@ -809,10 +821,14 @@ pub trait BlockWorld {
         None
     }
 
-    /// The level's raids, when it keeps them (M11e RB: the villager raid reactions ask
-    /// `ServerLevel.getRaidAt` and read the raid's state). The default has none; a level
-    /// holding the `minecraft:raids` saved data answers its store.
-    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+    /// The level's raids (M11e RV): the `minecraft:raids` saved data, for the raider goals.
+    /// The default answers `None`; a level that owns a
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel) answers it here. The transient
+    /// runtimes are in [`WorldContext::raids`].
+    ///
+    /// The villager raid brain (M11e RB) reads the raid at a position through
+    /// [`crate::village::raid::raid_at`] over this seam and the runtimes.
+    fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
         None
     }
 
