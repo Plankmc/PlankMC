@@ -25,6 +25,8 @@ const MINECART: &str = include_str!("testdata/minecart.digest");
 const BOAT: &str = include_str!("testdata/boat.digest");
 /// The M11d `RootVehicle` digest: `<fixture>:<label>` keys, the boat case included (BT).
 const ROOTVEHICLE: &str = include_str!("testdata/rootvehicle.digest");
+/// The M11d hive digest: `<fixture>:<label>` keys (BE).
+const HIVE: &str = include_str!("testdata/hive.digest");
 /// The pet trace case text copied from the oracle harness (H and T lines).
 const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
 /// The fox trace case text copied from the oracle harness (H, T and U lines).
@@ -304,8 +306,8 @@ struct Fixture {
     entries: usize,
 }
 
-/// The seven M11d digests with their documented key kinds and exact committed counts.
-const FIXTURES: [Fixture; 7] = [
+/// The eight M11d digests with their documented key kinds and exact committed counts.
+const FIXTURES: [Fixture; 8] = [
     Fixture {
         name: "mobdata_d",
         text: MOBDATA,
@@ -348,7 +350,28 @@ const FIXTURES: [Fixture; 7] = [
         prefixes: &["dm_rootveh:"],
         entries: 3,
     },
+    Fixture {
+        name: "hive",
+        text: HIVE,
+        prefixes: &["dm_hive:"],
+        entries: 4,
+    },
 ];
+
+/// The hive digest's entries by `<fixture>:<label>` key (BE's oracle).
+pub fn hive_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("hive", HIVE).unwrap_or_default())
+}
+
+/// The trace digest's entries by key: the raw `T`/`U` line hashes (the bee's `U` lines are
+/// hashed as they are, BE).
+pub fn trace_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("trace_d", TRACE).unwrap_or_default())
+}
 
 /// Parses a digest into its entries, keyed by the oracle line's key.
 ///

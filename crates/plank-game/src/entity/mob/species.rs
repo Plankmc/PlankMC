@@ -394,6 +394,8 @@ impl Species {
                 | Self::SnowGolem(_)
                 // M11d AX.
                 | Self::Axolotl(_)
+                // M11d BE.
+                | Self::Bee(_)
         )
     }
 
@@ -466,6 +468,8 @@ impl Species {
                 | Self::Rabbit(_)
                 // M11d AX: the axolotl is an `Animal`.
                 | Self::Axolotl(_)
+                // M11d BE: the bee is an `Animal`.
+                | Self::Bee(_)
         )
     }
 

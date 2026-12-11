@@ -116,6 +116,8 @@ pub fn anger(mob: &Mob) -> Option<&NeutralAnger> {
         Species::Wolf(data) => Some(&data.anger),
         // M11d IG: the iron golem is a neutral mob.
         Species::IronGolem(data) => Some(&data.anger),
+        // M11d BE: the bee.
+        Species::Bee(data) => Some(&data.anger),
         _ => None,
     }
 }
@@ -127,6 +129,7 @@ pub fn anger_mut(mob: &mut Mob) -> Option<&mut NeutralAnger> {
         Species::ZombifiedPiglin(data) => Some(&mut data.anger),
         Species::Wolf(data) => Some(&mut data.anger),
         Species::IronGolem(data) => Some(&mut data.anger),
+        Species::Bee(data) => Some(&mut data.anger),
         _ => None,
     }
 }

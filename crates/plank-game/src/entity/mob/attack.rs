@@ -101,6 +101,8 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     super::kinds::husk::after_hurt_target(cx, target);
     super::kinds::cave_spider::after_hurt_target(cx, target);
     super::kinds::wither_skeleton::after_hurt_target(cx, target);
+    // M11d BE: the bee's sting (poison by difficulty, the stung flag, the anger dropped).
+    super::kinds::bee::after_hurt_target(cx, target);
     true
 }
 
