@@ -328,6 +328,12 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
     if !entity.base.is_alive() || portal {
         return fallback_dismount(world, passenger, pos);
     }
+    // M11d HG: a happy ghast puts its riders on top of it.
+    if let EntityKind::Mob(mob) = &entity.kind
+        && super::mob::kinds::happy_ghast::is_happy_ghast(&mob.species)
+    {
+        return super::mob::kinds::happy_ghast::dismount_location(pos, top);
+    }
     let animal = matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.ageable.is_some());
     if animal && let Some(found) = animal_dismount(world, entity, pos) {
         return found;
@@ -656,6 +662,7 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     let game_time = world.game_time();
     let point =
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, animal, game_time)
+            .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
             .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, animal))
             .unwrap_or_else(|| passenger_attachment(ridden, index));
     let attach = rotate_y(point, ridden.base.yaw);
@@ -704,6 +711,7 @@ pub fn position_player_rider(
     let game_time = world.game_time();
     let point =
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, false, game_time)
+            .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
             .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, false))
             .unwrap_or_else(|| passenger_attachment(ridden, index));
     let attach = rotate_y(point, ridden.base.yaw);
@@ -746,8 +754,13 @@ fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
     }
     let camel = matches!(&vehicle.kind, EntityKind::Mob(mob)
         if super::mob::kinds::camel::state(mob).is_some());
+    let happy_ghast = matches!(&vehicle.kind, EntityKind::Mob(mob)
+        if super::mob::kinds::happy_ghast::is_happy_ghast(&mob.species));
     if camel {
         vehicle.base.passenger_ids.len() <= super::mob::kinds::camel::MAX_PASSENGERS_BEFORE_ADD
+    } else if happy_ghast {
+        // M11d HG: up to four riders.
+        super::mob::kinds::happy_ghast::can_add_passenger(vehicle.base.passenger_ids.len())
     } else {
         vehicle.base.passenger_ids.is_empty()
     }

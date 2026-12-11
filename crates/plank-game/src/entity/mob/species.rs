@@ -412,6 +412,8 @@ impl Species {
                 | Self::PolarBear(_)
                 // M11d NT.
                 | Self::Nautilus(_)
+                // M11d HG.
+                | Self::HappyGhast(_)
         )
     }
 
@@ -512,6 +514,8 @@ impl Species {
                 | Self::PolarBear(_)
                 // M11d NT: the nautilus is an `Animal`.
                 | Self::Nautilus(_)
+                // M11d HG: the happy ghast is an `Animal`.
+                | Self::HappyGhast(_)
         )
     }
 
