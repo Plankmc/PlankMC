@@ -407,6 +407,38 @@ fn m11d_hg_leash_distances_are_the_ghast_ones() {
 }
 
 #[test]
+fn m11d_hg_shears_take_the_harness_off() {
+    let (mut world, ghast) = world_with_ghast();
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(64.5, 64.0, 70.0));
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:shears").unwrap();
+    facts.sneaking = true;
+    world.add_player(facts);
+    let mut players = world.memory_players().clone();
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: ghast,
+        };
+        cx.mob_mut().mob.equipment.set(
+            EquipmentSlot::Body,
+            plank_items::ItemStack::of(harness_item(), 1),
+        );
+        let result = interact(&mut cx, PLAYER, Hand::Main);
+        assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+        assert!(cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty());
+    }
+    // The harness is dropped as an item entity.
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .any(|entity| matches!(entity.kind, EntityKind::Item(_)))
+    );
+}
+
+#[test]
 fn m11d_hg_quad_leash_holder_is_notified() {
     use crate::entity::EntityRef;
 

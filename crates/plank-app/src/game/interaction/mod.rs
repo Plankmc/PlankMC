@@ -402,6 +402,9 @@ impl ServerState {
         {
             // M11d HG: the harness went into the body slot.
             self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:happy_ghast" && name == "minecraft:shears" {
+            // M11d HG: the shears took the harness off.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);
