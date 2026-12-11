@@ -131,6 +131,8 @@ pub enum LiveState {
     Jukebox(JukeboxLive),
     /// A lectern (package ST).
     Lectern(LecternLive),
+    /// A bell (package BL): its shake and resonance.
+    Bell(crate::village::bell::BellResonance),
 }
 
 /// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
@@ -333,7 +335,8 @@ impl Live {
                 piston.encode(nbt);
                 Ok(())
             }
-            LiveState::EnderChest(_) => Ok(()),
+            // The bell owns no saved keys: its shake and resonance are transient.
+            LiveState::Bell(_) | LiveState::EnderChest(_) => Ok(()),
         }
     }
 }
@@ -561,6 +564,12 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         }
         "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
         "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
+        "minecraft:bell" => {
+            return Some((
+                LiveState::Bell(crate::village::bell::BellResonance::default()),
+                0,
+            ));
+        }
         _ => {}
     }
     let layout = layout(kind)?;
