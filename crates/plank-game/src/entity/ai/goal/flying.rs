@@ -54,8 +54,8 @@ pub fn flying_move_tick(
         return;
     }
     #[allow(clippy::cast_possible_truncation)] // vanilla's float cast
-    let target_yaw = (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32
-        - 90.0;
+    let target_yaw =
+        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
     let yaw = rotlerp(cx.base().yaw, target_yaw, 90.0);
     cx.base_mut().yaw = yaw;
     let speed = if cx.base().on_ground {
@@ -286,16 +286,8 @@ fn tree_pos(cx: &mut MobCtx<'_>, nav: &dyn Navigator) -> Option<Vec3> {
 
     let mob_pos = cx.base().block_pos();
     let pos = cx.base().pos;
-    let (min_x, min_y, min_z) = (
-        floor(pos.x - 3.0),
-        floor(pos.y - 6.0),
-        floor(pos.z - 3.0),
-    );
-    let (max_x, max_y, max_z) = (
-        floor(pos.x + 3.0),
-        floor(pos.y + 6.0),
-        floor(pos.z + 3.0),
-    );
+    let (min_x, min_y, min_z) = (floor(pos.x - 3.0), floor(pos.y - 6.0), floor(pos.z - 3.0));
+    let (max_x, max_y, max_z) = (floor(pos.x + 3.0), floor(pos.y + 6.0), floor(pos.z + 3.0));
     for y in min_y..=max_y {
         for z in min_z..=max_z {
             for x in min_x..=max_x {
@@ -459,11 +451,7 @@ fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) 
 /// `BlockPos.containing(x, y, z)`: the floor of each coordinate.
 fn containing(x: f64, y: f64, z: f64) -> BlockPos {
     #[allow(clippy::cast_possible_truncation)] // vanilla's Mth.floor then (int)
-    BlockPos::new(
-        floor(x),
-        floor(y),
-        floor(z),
-    )
+    BlockPos::new(floor(x), floor(y), floor(z))
 }
 
 /// `RandomPos.generateRandomPos(mob, supplier)`: ten attempts, the best walk-target value.
@@ -605,10 +593,7 @@ impl LandOnShoulder {
         else {
             return;
         };
-        let intersects = boxes_intersect(
-            &cx.mob.base().bounding_box(),
-            &facts.bounding_box,
-        );
+        let intersects = boxes_intersect(&cx.mob.base().bounding_box(), &facts.bounding_box);
         if intersects {
             self.is_sitting_on_shoulder = shoulder::set_entity_on_shoulder(cx.mob, player);
         }
@@ -709,7 +694,9 @@ impl FollowMob {
             .living_in_of(
                 &area,
                 &|type_id, is_player| !is_player && type_id != own_type,
-                &mut |facts| !facts.invisible && !matches!(facts.entity, EntityRef::Stored(id) if id == own),
+                &mut |facts| {
+                    !facts.invisible && !matches!(facts.entity, EntityRef::Stored(id) if id == own)
+                },
             )
             .into_iter()
             .next();
@@ -739,7 +726,9 @@ impl FollowMob {
     /// `start`: the water malus becomes 0 for the goal.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.time_to_recalc_path = 0;
-        self.old_water_cost = cx.nav.malus(crate::entity::ai::path::types::PathType::Water);
+        self.old_water_cost = cx
+            .nav
+            .malus(crate::entity::ai::path::types::PathType::Water);
         cx.nav
             .set_malus(crate::entity::ai::path::types::PathType::Water, 0.0);
     }
@@ -748,8 +737,10 @@ impl FollowMob {
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         self.following = None;
         cx.nav.stop();
-        cx.nav
-            .set_malus(crate::entity::ai::path::types::PathType::Water, self.old_water_cost);
+        cx.nav.set_malus(
+            crate::entity::ai::path::types::PathType::Water,
+            self.old_water_cost,
+        );
     }
 
     /// `tick`: look at the followed mob, then every ten ticks re-path or stop.
@@ -764,7 +755,8 @@ impl FollowMob {
             return;
         };
         let max_pitch = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
-        cx.look.set_look_at_entity(cx.mob, following, 10.0, max_pitch);
+        cx.look
+            .set_look_at_entity(cx.mob, following, 10.0, max_pitch);
         self.time_to_recalc_path -= 1;
         if self.time_to_recalc_path > 0 {
             return;

@@ -47,12 +47,13 @@ fn parrot_of(world: &MemoryWorld, id: i32) -> ParrotData {
     }
 }
 
-fn run_interact(world: &mut MemoryWorld, players: &mut MemoryPlayers, id: i32, hand: Hand) -> InteractionResult {
-    let mut cx = MobCtx {
-        world,
-        players,
-        id,
-    };
+fn run_interact(
+    world: &mut MemoryWorld,
+    players: &mut MemoryPlayers,
+    id: i32,
+    hand: Hand,
+) -> InteractionResult {
+    let mut cx = MobCtx { world, players, id };
     interact(&mut cx, PLAYER, hand)
 }
 
@@ -68,7 +69,11 @@ fn m11d_pr_variant_is_the_legacy_int_codec() {
     let mut out = Compound::new();
     data.save(&mut out);
     assert_eq!(out.int("Variant"), Some(2));
-    assert_eq!(out.boolean("Sitting"), Some(false), "the tamable base writes it");
+    assert_eq!(
+        out.boolean("Sitting"),
+        Some(false),
+        "the tamable base writes it"
+    );
 }
 
 #[test]
@@ -84,7 +89,11 @@ fn m11d_pr_sync_sets_the_variant_and_the_tamable_flags() {
         None,
         "the default variant stays unset"
     );
-    assert_eq!(synched.get(flags_slot), None, "the default flags stay unset");
+    assert_eq!(
+        synched.get(flags_slot),
+        None,
+        "the default flags stay unset"
+    );
     data.variant = 3;
     data.tame.tame = true;
     data.sitting_pose = true;
@@ -180,7 +189,8 @@ fn m11d_pr_a_landed_tamed_owned_parrot_toggles_sitting() {
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
         && let Species::Parrot(data) = &mut mob.species
     {
-        data.tame.set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        data.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
         data.tame.tame = true;
     }
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
@@ -224,8 +234,10 @@ fn m11d_pr_finalize_draws_the_variant_from_the_level_random() {
     let mut expected = LegacyRandom::new(seed);
     let variant = expected.next_int_bounded(5);
     let mut group = SpawnGroupData::default();
-    let difficulty =
-        crate::world::difficulty::DifficultyInstance::at(&world, plank_types::BlockPos::new(8, 64, 8));
+    let difficulty = crate::world::difficulty::DifficultyInstance::at(
+        &world,
+        plank_types::BlockPos::new(8, 64, 8),
+    );
     spawn::finalize_with(
         &mut world,
         &mut entity,
@@ -363,13 +375,9 @@ fn m11d_pr_respawn_keeps_the_owner_and_lands_above_the_player() {
         .unwrap();
     let saved = crate::entity::nbt::encode(&entity).unwrap();
     let pos = Vec3::new(1.0, 65.0, 1.0);
-    let new_id = crate::entity::mob::shoulder::respawn_on_shoulder(
-        &mut world,
-        &saved,
-        pos,
-        Some(77),
-    )
-    .expect("the shoulder entity respawns");
+    let new_id =
+        crate::entity::mob::shoulder::respawn_on_shoulder(&mut world, &saved, pos, Some(77))
+            .expect("the shoulder entity respawns");
     let entity = world.context_ref().entities.get(new_id).unwrap();
     assert_eq!(entity.base.pos, pos);
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -567,7 +575,13 @@ fn m11d_pr_canuse_lines_match_the_oracle() {
         (0, "TamableAnimalPanicGoal", "[MOVE]", false, 0xc090_15b1u32),
         (0, "FloatGoal", "[JUMP]", false, 0xc090_15b1),
         (1, "LookAtPlayerGoal", "[LOOK]", false, 0x1220_4e22),
-        (2, "SitWhenOrderedToGoal", "[MOVE, JUMP]", false, 0xc090_15b1),
+        (
+            2,
+            "SitWhenOrderedToGoal",
+            "[MOVE, JUMP]",
+            false,
+            0xc090_15b1,
+        ),
         (2, "FollowOwnerGoal", "[MOVE, LOOK]", false, 0xc090_15b1),
         (2, "ParrotWanderGoal", "[MOVE]", false, 0x1220_4e22),
         (3, "LandOnOwnersShoulderGoal", "[]", false, 0xc090_15b1),
@@ -606,8 +620,18 @@ const DS_FIXTURES: [(&str, &str, &str, (i32, i32, i32)); 14] = [
     ("ds_savanna", "savanna", "grass_block", (8, 0, 8)),
     ("ds_jungle", "jungle", "grass_block", (8, 0, 8)),
     ("ds_meadow", "meadow", "grass_block", (8, 0, 8)),
-    ("ds_flower_forest", "flower_forest", "grass_block", (8, 0, 8)),
-    ("ds_mushroom_fields", "mushroom_fields", "mycelium", (8, 0, 8)),
+    (
+        "ds_flower_forest",
+        "flower_forest",
+        "grass_block",
+        (8, 0, 8),
+    ),
+    (
+        "ds_mushroom_fields",
+        "mushroom_fields",
+        "mycelium",
+        (8, 0, 8),
+    ),
     ("ds_ice_spikes", "ice_spikes", "snow_block", (8, 0, 8)),
     ("ds_beach", "beach", "sand", (8, 0, 8)),
     ("ds_swamp", "swamp", "grass_block", (4, 0, 4)),
@@ -693,10 +717,19 @@ fn m11d_pr_spawn_lines_match_the_oracle() {
             let placement = placement::placement_for(type_id);
             assert_eq!(placement, Placement::OnGround);
             let position = placement::check_position(&world, type_id, placement, pos);
-            let type_rule =
-                placement::check_type_rule(&world, type_id, crate::hooks::SpawnReason::Natural, pos, &mut level);
-            let mob_rule =
-                placement::check_mob_rule(&world, &mob, crate::hooks::SpawnReason::Natural, &mut level);
+            let type_rule = placement::check_type_rule(
+                &world,
+                type_id,
+                crate::hooks::SpawnReason::Natural,
+                pos,
+                &mut level,
+            );
+            let mob_rule = placement::check_mob_rule(
+                &world,
+                &mob,
+                crate::hooks::SpawnReason::Natural,
+                &mut level,
+            );
             let obstruction = placement::check_obstruction(&world, &mob);
             let lr = level.next_long().cast_unsigned();
             let mr = world.context().entity_random.next_long().cast_unsigned();

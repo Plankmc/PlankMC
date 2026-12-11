@@ -231,10 +231,7 @@ impl PlayerPort for GamePlayers<'_> {
             .and_then(Player::sleeping)
     }
 
-    fn shoulders(
-        &self,
-        player: i32,
-    ) -> plank_game::entity::mob::shoulder::ShoulderData {
+    fn shoulders(&self, player: i32) -> plank_game::entity::mob::shoulder::ShoulderData {
         self.players
             .values()
             .find(|p| p.entity_id() == player && !p.is_disconnected())
@@ -464,9 +461,7 @@ impl GamePlayers<'_> {
         // `hurtServer`); the level tick respawns them.
         if outcome.hurt
             && let Some(shoulders) =
-                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(
-                    self, world, target,
-                )
+                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
             && let Some(player) = self.players.get_mut(&connection)
         {
             player.push_pending_shoulder(shoulders.left);

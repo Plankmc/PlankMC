@@ -825,7 +825,9 @@ impl PlayerPort for MemoryPlayers {
     }
 
     fn shoulder_time(&self, player: i32) -> i64 {
-        self.players.get(&player).map_or(0, |player| player.shoulder_time)
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.shoulder_time)
     }
 
     fn set_shoulder_time(&mut self, player: i32, time: i64) {

@@ -101,14 +101,11 @@ pub fn set_entity_on_shoulder(cx: &mut MobCtx<'_>, player: i32) -> bool {
     else {
         return false;
     };
-    let in_water = crate::fluids::state::fluid_state(cx.world.state(block_of(facts.feet))).is_water();
+    let in_water =
+        crate::fluids::state::fluid_state(cx.world.state(block_of(facts.feet))).is_water();
     let in_powder_snow = crate::blocks::families::state::name(cx.world.state(block_of(facts.feet)))
         == "minecraft:powder_snow";
-    if cx.players.vehicle(player).is_some()
-        || !facts.on_ground
-        || in_water
-        || in_powder_snow
-    {
+    if cx.players.vehicle(player).is_some() || !facts.on_ground || in_water || in_powder_snow {
         return false;
     }
     let mut shoulders = cx.players.shoulders(player);
@@ -139,13 +136,20 @@ pub fn set_entity_on_shoulder(cx: &mut MobCtx<'_>, player: i32) -> bool {
 /// The block position of a position (`BlockPos.containing`).
 fn block_of(pos: plank_types::Vec3) -> plank_types::BlockPos {
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
-    plank_types::BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32)
+    plank_types::BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
 }
 
 /// What a player's tick says about dropping the shoulder entities (`ServerPlayer`'s release
 /// conditions).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "independent release conditions")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent release conditions"
+)]
 pub struct ShoulderRelease {
     /// `fallDistance` above 0.5.
     pub falling: bool,
