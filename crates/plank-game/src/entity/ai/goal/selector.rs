@@ -116,6 +116,10 @@ impl GoalSelector {
             return;
         }
         for index in 0..self.goals.len() {
+            // A goal stopped before this one removed the mob: stop here too.
+            if cx.mob.entity().is_none() {
+                return;
+            }
             if self.goals[index].running
                 && (self.has_disabled_flag(index) || !self.goals[index].goal.can_continue(cx))
             {
@@ -128,6 +132,11 @@ impl GoalSelector {
             }
         }
         for index in 0..self.goals.len() {
+            // A goal started before this one removed the mob (a bee entering its hive in
+            // `start`): vanilla keeps asking the Java object, a removed record has no mob.
+            if cx.mob.entity().is_none() {
+                return;
+            }
             if !self.goals[index].running
                 && !self.has_disabled_flag(index)
                 && self.can_take_locks(index)

@@ -1550,7 +1550,14 @@ fn run_side(
         &running, addr, &mut rcon, scenario, plan, &run_dir, seconds, runtime,
     );
     running.stop(Some(&mut rcon));
-    result
+    result.map_err(|e| match (server, std::fs::read_to_string(run_dir.join("plank/stdout.log"))) {
+        (Server::Plank, Ok(log)) if !log.is_empty() => {
+            let tail: Vec<&str> = log.lines().rev().take(80).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            e.context(format!("server log tail:\n{}", tail.join("\n")))
+        }
+        _ => e,
+    })
 }
 
 #[allow(
