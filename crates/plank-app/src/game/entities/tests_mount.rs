@@ -202,3 +202,24 @@ fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
     assert!(vehicle.base.passengers.is_empty());
     let _ = ChunkPos::new(0, 0);
 }
+
+#[test]
+fn a_summoned_minecart_carries_its_passenger_from_the_start() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let spot = Vec3::new(at.x + 3.0, at.y, at.z);
+    let passengers = plank_nbt::Compound::new().with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new().with("id", plank_nbt::Tag::String("minecraft:pig".into())),
+        )]),
+    );
+    let cart = state
+        .summon_entity("minecraft:minecart", spot, Some(&passengers))
+        .unwrap();
+    let store = &state.block_changes.context.entities;
+    let riders = store.get(cart).unwrap().base.passenger_ids.clone();
+    assert_eq!(riders.len(), 1, "the pig rides the cart");
+    let pig = store.get(riders[0]).unwrap();
+    assert_eq!(pig.base.vehicle, Some(cart));
+}
