@@ -1,6 +1,7 @@
 fixture dt_flat
 size 32 12 32
 base stone
+biome plains
 case trace wolf 4,0,8 ticks=80 seed=202
 case trace cat 8,0,4 ticks=100 seed=204
 case trace ocelot 8,0,8 ticks=100 seed=205

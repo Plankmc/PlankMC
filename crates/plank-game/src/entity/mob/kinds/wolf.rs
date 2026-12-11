@@ -720,7 +720,7 @@ pub struct WolfAmbient {
     pub sound_variant: &'static str,
 }
 
-/// The facts of [`Wolf.getAmbientSound`] for a wolf, `None` for another mob.
+/// The facts of `Wolf.getAmbientSound` for a wolf, `None` for another mob.
 pub fn ambient_facts(mob: &Mob, game_time: i64) -> Option<WolfAmbient> {
     let wolf = wolf_data_of(mob)?;
     Some(WolfAmbient {

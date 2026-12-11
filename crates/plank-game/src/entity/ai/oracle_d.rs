@@ -25,6 +25,8 @@ const MINECART: &str = include_str!("testdata/minecart.digest");
 const BOAT: &str = include_str!("testdata/boat.digest");
 /// The M11d `RootVehicle` digest: `<fixture>:<label>` keys, the boat case included (BT).
 const ROOTVEHICLE: &str = include_str!("testdata/rootvehicle.digest");
+/// The M11d hive digest: `<fixture>:<label>` keys (BE).
+const HIVE: &str = include_str!("testdata/hive.digest");
 /// The pet trace case text copied from the oracle harness (H and T lines).
 const TRACE_PETS: &str = include_str!("testdata/trace_d_pets.txt");
 /// The fox trace case text copied from the oracle harness (H, T and U lines).
@@ -33,6 +35,8 @@ const TRACE_FOX: &str = include_str!("testdata/trace_d_fox.txt");
 const TRACE_TURTLE: &str = include_str!("testdata/trace_d_turtle.txt");
 /// The wolf breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_WOLF: &str = include_str!("testdata/breed_d_wolf.txt");
+/// The llama trace case text copied from the oracle harness (H, T and U lines).
+const TRACE_LLAMA: &str = include_str!("testdata/trace_d_llama.txt");
 /// The fox breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_FOX: &str = include_str!("testdata/breed_d_fox.txt");
 /// The frog breed records copied from the oracle harness (B, P, O, E, Q, R lines).
@@ -169,6 +173,8 @@ pub fn frog_breed_records() -> &'static std::collections::BTreeMap<i64, FrogBree
 
 /// The turtle breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_TURTLE: &str = include_str!("testdata/breed_d_turtle.txt");
+/// The llama breed records copied from the oracle harness (B, P, O, E, Q, R lines).
+const BREED_LLAMA: &str = include_str!("testdata/breed_d_llama.txt");
 
 /// The wolf breed records, by case seed: every case line in order.
 pub fn breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
@@ -189,6 +195,13 @@ pub fn turtle_breed_records() -> &'static std::collections::BTreeMap<i64, Vec<St
     static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
         std::sync::OnceLock::new();
     RECORDS.get_or_init(|| breed_records_of(BREED_TURTLE))
+}
+
+/// The llama breed records, by case seed: every case line in order.
+pub fn llama_breed_records() -> &'static std::collections::BTreeMap<i64, Vec<String>> {
+    static RECORDS: std::sync::OnceLock<std::collections::BTreeMap<i64, Vec<String>>> =
+        std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| breed_records_of(BREED_LLAMA))
 }
 
 /// The breed records of a copied case text, by case seed: a `B <species> <seed>` line starts
@@ -234,6 +247,13 @@ pub fn turtle_trace_lines() -> &'static std::collections::BTreeMap<String, Strin
     static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
         std::sync::OnceLock::new();
     LINES.get_or_init(|| case_lines(TRACE_TURTLE))
+}
+
+/// The oracle `T` and `U` lines of the llama cases, keyed like [`trace_lines`].
+pub fn llama_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| case_lines(TRACE_LLAMA))
 }
 
 /// The oracle `T` and `U` lines of a copied case text, keyed as the digest keys them:
@@ -286,8 +306,8 @@ struct Fixture {
     entries: usize,
 }
 
-/// The seven M11d digests with their documented key kinds and exact committed counts.
-const FIXTURES: [Fixture; 7] = [
+/// The eight M11d digests with their documented key kinds and exact committed counts.
+const FIXTURES: [Fixture; 8] = [
     Fixture {
         name: "mobdata_d",
         text: MOBDATA,
@@ -330,7 +350,28 @@ const FIXTURES: [Fixture; 7] = [
         prefixes: &["dm_rootveh:"],
         entries: 3,
     },
+    Fixture {
+        name: "hive",
+        text: HIVE,
+        prefixes: &["dm_hive:"],
+        entries: 4,
+    },
 ];
+
+/// The hive digest's entries by `<fixture>:<label>` key (BE's oracle).
+pub fn hive_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("hive", HIVE).unwrap_or_default())
+}
+
+/// The trace digest's entries by key: the raw `T`/`U` line hashes (the bee's `U` lines are
+/// hashed as they are, BE).
+pub fn trace_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("trace_d", TRACE).unwrap_or_default())
+}
 
 /// Parses a digest into its entries, keyed by the oracle line's key.
 ///

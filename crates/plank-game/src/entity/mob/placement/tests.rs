@@ -304,19 +304,14 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
 
 /// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so the standard spawner
 /// must refuse it as the pre-seam generic type did; an opaque C1 kind keeps its old answer.
-/// HA's horse has landed since (its codec and type rule exist), so it left the list.
+/// HA's horse, HC's four horse-family kinds and LL's llamas have all landed since (their
+/// codecs and type rules exist), so a still-opaque kind of the family (the parrot) covers the
+/// refusal.
 #[test]
 fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
-    let horse_family = [
-        "donkey",
-        "mule",
-        "skeleton_horse",
-        "zombie_horse",
-        "llama",
-        "trader_llama",
-    ];
+    let opaque_d1 = ["polar_bear"];
     let world = floor_world();
-    for name in horse_family {
+    for name in opaque_d1 {
         let mut e = JavaRandom::new(1000);
         let entity = spawn::construct(1, ty(name), Vec3::new(8.5, 0.0, 8.5), &mut e);
         let mut random = LegacyRandom::new(1000);
@@ -333,8 +328,10 @@ fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
         "an opaque C1 kind keeps its old answer"
     );
     // The gate classifier: the pre-codec D1 skips it, an opaque C1 and a coded species keep it.
-    // HA's horse has landed: it now has a type rule.
+    // HA's horse and LL's llamas have landed: they now have a type rule.
     assert!(has_type_rule(&Species::for_type(ty("horse"))));
+    assert!(has_type_rule(&Species::for_type(ty("llama"))));
+    assert!(has_type_rule(&Species::for_type(ty("trader_llama"))));
     assert!(has_type_rule(&Species::for_type(ty("zombie_nautilus"))));
     assert!(has_type_rule(&Species::for_type(ty("cow"))));
 }

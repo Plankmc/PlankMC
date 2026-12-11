@@ -1,0 +1,397 @@
+//! BE's bee tests: the record codec, the synched flags, the goal set and the `mobdata_d`
+//! lines.
+
+#![allow(clippy::unwrap_used, reason = "test data")]
+
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::EntityKind;
+use crate::entity::ai::test_support::Harness;
+use crate::entity::data::{DataValue, index};
+use crate::entity::mob::tests::{a_line, digest, spawn_line};
+use crate::hooks::SpawnReason;
+use crate::world::BlockWorld;
+
+/// The committed M11d mob data digest.
+const MOBDATA_D: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
+
+fn harness() -> Harness {
+    Harness::new("minecraft:bee", Vec3::new(0.5, 64.0, 0.5))
+}
+
+#[test]
+fn m11d_be_nbt_round_trips_the_vanilla_keys() {
+    let nbt = Compound::new()
+        .with("hive_pos", Tag::IntArray(vec![1, 2, 3]))
+        .with("flower_pos", Tag::IntArray(vec![-1, 64, 7]))
+        .with("HasNectar", true)
+        .with("HasStung", true)
+        .with("TicksSincePollination", 12)
+        .with("CannotEnterHiveTicks", 34)
+        .with("CropsGrownSincePollination", 5)
+        .with("anger_end_time", Tag::Long(99));
+    let mut data = BeeData::default();
+    data.load(&nbt);
+    assert_eq!(data.hive_pos, Some(BlockPos::new(1, 2, 3)));
+    assert_eq!(data.flower_pos, Some(BlockPos::new(-1, 64, 7)));
+    assert!(data.has_nectar);
+    assert!(data.has_stung);
+    assert_eq!(data.ticks_without_nectar_since_exiting_hive, 12);
+    assert_eq!(data.stay_out_of_hive_countdown, 34);
+    assert_eq!(data.crops_grown_since_pollination, 5);
+    assert_eq!(data.anger.end_time, 99);
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(out, nbt);
+}
+
+#[test]
+fn m11d_be_nbt_defaults() {
+    let mut data = BeeData::default();
+    data.load(&Compound::new());
+    assert_eq!(data.hive_pos, None);
+    assert_eq!(data.flower_pos, None);
+    assert!(!data.has_nectar);
+    assert!(!data.has_stung);
+    let mut out = Compound::new();
+    data.save(&mut out);
+    assert_eq!(
+        out.get("hive_pos"),
+        None,
+        "an unset position is not written"
+    );
+    assert_eq!(out.boolean("HasNectar"), Some(false));
+    assert_eq!(out.boolean("HasStung"), Some(false));
+    assert_eq!(out.int("TicksSincePollination"), Some(0));
+    assert_eq!(out.int("CannotEnterHiveTicks"), Some(0));
+    assert_eq!(out.int("CropsGrownSincePollination"), Some(0));
+}
+
+/// `setHasNectar(true)` resets the no-nectar counter, as vanilla's flag setter does.
+#[test]
+fn m11d_be_nectar_resets_the_counter() {
+    let mut data = BeeData {
+        ticks_without_nectar_since_exiting_hive: 50,
+        ..BeeData::default()
+    };
+    data.set_has_nectar(true);
+    assert_eq!(data.ticks_without_nectar_since_exiting_hive, 0);
+    data.ticks_without_nectar_since_exiting_hive = 50;
+    data.drop_off_nectar();
+    assert_eq!(data.ticks_without_nectar_since_exiting_hive, 50);
+    assert_eq!(data.crops_grown_since_pollination, 0);
+    assert!(!data.has_nectar);
+}
+
+#[test]
+fn m11d_be_syncs_its_metadata() {
+    let h = harness();
+    let type_id = h
+        .world
+        .context_ref()
+        .entities
+        .get(h.id)
+        .unwrap()
+        .base
+        .type_id;
+    let mut data = BeeData::default();
+    let mut synched = crate::entity::data::SynchedData::default();
+    sync_data(type_id, &data, &mut synched);
+    for name in ["DATA_FLAGS_ID", "DATA_ANGER_END_TIME"] {
+        assert_eq!(synched.get(index(type_id, name).unwrap()), None, "{name}");
+    }
+    data.rolling = true;
+    data.has_stung = true;
+    data.has_nectar = true;
+    data.anger.end_time = 0x0102_0304_0506_0708;
+    sync_data(type_id, &data, &mut synched);
+    assert_eq!(
+        synched.get(index(type_id, "DATA_FLAGS_ID").unwrap()),
+        Some(&DataValue::Byte(2 | 4 | 8))
+    );
+    assert_eq!(
+        synched.get(index(type_id, "DATA_ANGER_END_TIME").unwrap()),
+        Some(&DataValue::Encoded(
+            0x0102_0304_0506_0708_i64.to_be_bytes().to_vec()
+        ))
+    );
+}
+
+/// The goal set in selector order is the one the trace oracle lists.
+#[test]
+fn m11d_be_goal_set_matches_the_trace_oracle() {
+    let h = harness();
+    let entity = h.world.context_ref().entities.get(h.id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    let ai = mob.ai.as_deref().unwrap();
+    let names = |selector: &crate::entity::ai::goal::selector::GoalSelector| {
+        selector
+            .goals
+            .iter()
+            .map(|wrapped| format!("{}:{}", wrapped.priority, wrapped.goal.java_name()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&ai.goals),
+        [
+            "0:BeeAttackGoal",
+            "1:BeeEnterHiveGoal",
+            "2:BreedGoal",
+            "3:TemptGoal",
+            "3:ValidateHiveGoal",
+            "3:ValidateFlowerGoal",
+            "4:BeePollinateGoal",
+            "5:FollowParentGoal",
+            "5:BeeLocateHiveGoal",
+            "5:BeeGoToHiveGoal",
+            "6:BeeGoToKnownFlowerGoal",
+            "7:BeeGrowCropGoal",
+            "8:BeeWanderGoal",
+            "9:FloatGoal",
+        ]
+    );
+    assert_eq!(
+        names(&ai.targets),
+        [
+            "1:BeeHurtByOtherGoal",
+            "2:BeeBecomeAngryTargetGoal",
+            "3:ResetUniversalAngerTargetGoal",
+        ]
+    );
+}
+
+/// The bee's `A` and `S` lines hash to `mobdata_d.digest`.
+#[test]
+fn m11d_be_mobdata_lines_match_the_oracle() {
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for entry in MOBDATA_D.lines() {
+        let Some((key, expected)) = entry.rsplit_once(' ') else {
+            continue;
+        };
+        let parts: Vec<&str> = key.split(' ').collect();
+        if parts.get(1) != Some(&"bee") {
+            continue;
+        }
+        let line = match parts.as_slice() {
+            ["A", path] => a_line(path),
+            [tag @ ("S" | "P"), path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    tag,
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
+            _ => continue,
+        };
+        checked += 1;
+        if digest(&line) != expected {
+            failures.push(format!("{key}\n  plank: {line}"));
+        }
+    }
+    assert!(checked >= 19, "the A and S lines ({checked})");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The bee `canuse` case's `U` lines, hashed like the trace digest: every goal of both
+/// selectors, the mob random reset to the case seed before each `canUse`, the next int
+/// printed.
+#[test]
+fn m11d_be_canuse_lines_match_the_oracle() {
+    const DT_BRAIN: &str = include_str!("../../../ai/testdata/d_brain.fx");
+    let expected = crate::entity::ai::oracle_d::trace_digest();
+    let actual = canuse_lines(DT_BRAIN, "dt_brain", 4);
+    let mut matched = 0;
+    let mut failures = Vec::new();
+    for line in &actual {
+        let fields: Vec<&str> = line.splitn(7, ' ').collect();
+        let ["U", fx, mob, case, label, priority, rest] = fields.as_slice() else {
+            continue;
+        };
+        let goal = rest.split(' ').next().unwrap_or("");
+        let priority = priority.strip_prefix("p=").unwrap_or(priority);
+        let key = format!("{fx}:{mob}:{case}:U:{label}:{priority}:{goal}#1");
+        match expected.get(&key) {
+            Some(want) if *want == digest(line) => matched += 1,
+            Some(want) => failures.push(format!(
+                "{key}\n  plank:  {line} ({})\n  oracle: {want}",
+                digest(line)
+            )),
+            None => failures.push(format!("{key}\n  plank:  {line}\n  oracle: (missing key)")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} U lines differ:\n{}",
+        failures.len(),
+        actual.len(),
+        failures.join("\n")
+    );
+    assert!(matched >= 17, "matched {matched} U lines");
+}
+
+/// The `U` lines of the `canuse` case `idx` of fixture `fx`, in the oracle's order (both
+/// selectors, priorities ascending within each).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the fixture replay and the U-line formatting"
+)]
+fn canuse_lines(script: &str, fx: &str, idx: usize) -> Vec<String> {
+    use crate::entity::ai::path::fixture::{self, Bench, ORIGIN};
+    use crate::entity::players::NoPlayers;
+
+    // Build the fixture (the oracle's work area) with the shared level accounting.
+    let mut bench = Bench::new();
+    let mut world = None;
+    let mut elapsed = 0_i64;
+    let mut created = 0_u32;
+    for fixture in fixture::parse(script) {
+        bench.build(&fixture);
+        if fixture.name == fx {
+            let cases = fixture
+                .cases
+                .iter()
+                .filter(|c| c[1] == "trace" || c[1] == "canuse");
+            for case in cases.take(idx) {
+                let options = fixture::options(case, 4);
+                if case[1] == "trace" {
+                    elapsed += options
+                        .get("ticks")
+                        .map_or(60, |t| t.parse::<i64>().unwrap());
+                }
+                created += 1 + u32::from(options.contains_key("target"));
+            }
+            world = Some(std::mem::take(&mut bench.world));
+            break;
+        }
+        for case in fixture
+            .cases
+            .iter()
+            .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        {
+            let options = fixture::options(case, 4);
+            if case[1] == "trace" {
+                elapsed += options
+                    .get("ticks")
+                    .map_or(60, |t| t.parse::<i64>().unwrap());
+            }
+            created += 1 + u32::from(options.contains_key("target"));
+        }
+    }
+    let mut world = world.expect("the fixture");
+    world.set_game_time(11 + elapsed);
+    for _ in 0..created {
+        world.context_ref().entity_ids.next();
+    }
+    let fixture = fixture::parse(script)
+        .into_iter()
+        .find(|f| f.name == fx)
+        .unwrap();
+    let case = fixture
+        .cases
+        .iter()
+        .filter(|c| c[1] == "trace" || c[1] == "canuse")
+        .nth(idx)
+        .unwrap();
+    let options = fixture::options(case, 4);
+    let seed: i64 = options.get("seed").map_or(0, |s| s.parse().unwrap());
+    world.context().environment.difficulty = 2;
+    world.context().environment.day_time = 18_000;
+    world.context().environment.sky_darken = 11;
+    let (x, y, z) = fixture::ints(&case[3]);
+    let pos = Vec3::new(
+        f64::from(ORIGIN.x + x) + 0.5,
+        f64::from(ORIGIN.y + y),
+        f64::from(ORIGIN.z + z) + 0.5,
+    );
+    let type_id = crate::entity::types::type_id("minecraft:bee").unwrap();
+    let mut entity = crate::entity::mob::spawn::create(&mut world, type_id, pos);
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = 0.0;
+        mob.mob.body.old_head_yaw = 0.0;
+        mob.mob.body.body_yaw = 0.0;
+        mob.mob.body.old_body_yaw = 0.0;
+        mob.mob.persistence_required = true;
+    }
+    crate::entity::mob::spawn::sync_data(&mut entity);
+    let bee = crate::entity::add_fresh_entity(&mut world, entity);
+    crate::entity::mob::spawn::on_added(&mut world, bee);
+    let mut players = NoPlayers;
+    let mut lines = Vec::new();
+    let mut ai = world
+        .context()
+        .entities
+        .get_mut(bee)
+        .and_then(|e| match &mut e.kind {
+            EntityKind::Mob(mob) => mob.ai.take(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    {
+        let (goals, targets, _brain, parts) = ai.split();
+        for (label, selector) in [("goal", goals), ("target", targets)] {
+            for wrapped in &mut selector.goals {
+                world.context().entity_random.set_seed(seed);
+                let mut mob_cx = crate::entity::mob::MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id: bee,
+                };
+                let mut ai_cx = crate::entity::ai::AiCx {
+                    mob: &mut mob_cx,
+                    nav: &mut *parts.navigation,
+                    moves: &mut *parts.moves,
+                    look: &mut *parts.look,
+                    jump: &mut *parts.jump,
+                    sensing: &mut *parts.sensing,
+                };
+                let can = wrapped.goal.can_use(&mut ai_cx);
+                let next = ai_cx.mob.world.context().entity_random.next_int_unbounded();
+                lines.push(format!(
+                    "U {fx} bee {idx} {label} p={} {} flags={} canUse={} next={:x}",
+                    wrapped.priority,
+                    wrapped.goal.java_name(),
+                    flags_text(wrapped.goal.flags()),
+                    can,
+                    next
+                ));
+            }
+        }
+    }
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(bee).unwrap().kind {
+        mob.ai = Some(ai);
+    }
+    lines
+}
+
+/// The oracle's `[MOVE, LOOK]` flag text.
+fn flags_text(flags: crate::entity::ai::goal::Flags) -> String {
+    use crate::entity::ai::goal::{JUMP, LOOK, MOVE, TARGET};
+    let mut names = Vec::new();
+    if flags & MOVE != 0 {
+        names.push("MOVE");
+    }
+    if flags & LOOK != 0 {
+        names.push("LOOK");
+    }
+    if flags & JUMP != 0 {
+        names.push("JUMP");
+    }
+    if flags & TARGET != 0 {
+        names.push("TARGET");
+    }
+    format!("[{}]", names.join(", "))
+}

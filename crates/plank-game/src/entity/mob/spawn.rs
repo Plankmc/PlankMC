@@ -147,6 +147,9 @@ pub struct SpawnGroupData {
     pub horse: Option<HorseGroup>,
     /// A fox's group (`FoxGroupData`): the type every member of the pack shares (FO).
     pub fox: Option<super::kinds::fox::FoxType>,
+    /// An axolotl's group (`AxolotlGroupData`): the two common variants its members pick
+    /// from (AX).
+    pub axolotl: Option<[plank_items::components::scalar::AxolotlVariant; 2]>,
 }
 
 impl SpawnGroupData {
@@ -158,6 +161,7 @@ impl SpawnGroupData {
             && self.school.is_none()
             && self.horse.is_none()
             && self.fox.is_none()
+            && self.axolotl.is_none()
     }
 }
 
@@ -228,6 +232,11 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
         base,
         kind: EntityKind::Mob(Box::new(record)),
     };
+    // AX: `Axolotl.getMaxAirSupply` is 6000, the constructor's air.
+    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Axolotl(_)))
+    {
+        entity.base.air = super::kinds::axolotl::MAX_AIR;
+    }
     sync_data(&mut entity);
     entity
 }

@@ -43,6 +43,8 @@ pub const fn ambient_interval(mob: &Mob) -> i32 {
     if mob.species.is_ageable()
         || mob.species.is_water_creature()
         || super::kinds::shulker::is_shulker(&mob.species)
+        // M11d IG: every golem is an `AbstractGolem` (120).
+        || matches!(mob.species, super::species::Species::IronGolem(_) | super::species::Species::SnowGolem(_))
     {
         120
     } else {

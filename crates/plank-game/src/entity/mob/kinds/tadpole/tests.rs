@@ -247,3 +247,17 @@ fn m11d_fr_tadpole_sounds() {
     assert_eq!(set.death, sound_id("minecraft:entity.tadpole.death"));
     assert_eq!(set.step, None);
 }
+
+/// The tadpole extends `AbstractFish`, so its `travelInWater` is the fish's; its move
+/// control is the smooth swimming one, not `FishMoveControl`.
+#[test]
+fn m11d_fr_tadpole_travels_like_a_fish() {
+    use crate::entity::mob::kinds::fish::{is_fish, travels_like_fish};
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:tadpole", AT);
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+        panic!("not a mob")
+    };
+    assert!(travels_like_fish(&mob.species));
+    assert!(!is_fish(&mob.species));
+}

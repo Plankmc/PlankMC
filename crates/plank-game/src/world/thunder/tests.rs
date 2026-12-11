@@ -142,7 +142,8 @@ fn thunder_line(f: &Fixture, idx: usize, opts: &BTreeMap<String, String>, seed: 
             _ => None,
         })
         .collect();
-    // Decision L7: the trap horse is not spawned; the line shows where vanilla puts it.
+    // Decision L7: the strike spawns the trap horse at the struck block; the line keeps its
+    // position (the horse itself is checked by the skeleton horse tests).
     let horses: Vec<String> = strike
         .filter(|s| s.trap)
         .map(|s| {

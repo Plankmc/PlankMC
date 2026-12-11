@@ -434,6 +434,12 @@ fn block_use_item_on(
     if let Some(outcome) = m9b_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
     }
+    // M11d BE: a full beehive's shears and bottle harvest.
+    if let Some(outcome) =
+        crate::blocks::beehive::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
     match family(state) {
         Family::Lectern => {
             return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));

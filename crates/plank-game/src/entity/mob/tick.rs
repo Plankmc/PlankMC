@@ -527,6 +527,12 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
         || has_effect(&mob.living, "minecraft:water_breathing")
         || has_effect(&mob.living, "minecraft:conduit_power");
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
+    // AX: the axolotl's maximum is 6000, not the shared 300.
+    let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
+        super::kinds::axolotl::MAX_AIR
+    } else {
+        MAX_AIR
+    };
     let mut drowned = false;
     if under_water && !breathes {
         let spared = oxygen_bonus > 0.0
@@ -538,8 +544,8 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             air = 0;
             drowned = true;
         }
-    } else if air < MAX_AIR {
-        air = (air + 4).min(MAX_AIR);
+    } else if air < max_air {
+        air = (air + 4).min(max_air);
     }
     if let Some((base, _)) = mob_mut(world, id) {
         base.air = air;
@@ -981,8 +987,8 @@ fn travel_mob(
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;
-    // FI: a fish's own `travelInWater`.
-    if super::kinds::fish::is_fish(&mob.species) {
+    // FI: a fish's own `travelInWater`; the tadpole inherits it (`AbstractFish`).
+    if super::kinds::fish::travels_like_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
     }
     // ZF: the drowned's own `travelInWater` under water while it wants to swim (the fish's
@@ -1000,6 +1006,10 @@ fn travel_mob(
             mob,
             entity.base.pos,
         ));
+    }
+    // M11d PX: a frog's own `travelInWater`.
+    if matches!(mob.species, super::species::Species::Frog(_)) {
+        input.frog_swim = true;
     }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {

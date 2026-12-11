@@ -388,6 +388,21 @@ impl Species {
                 | Self::Horse(_)
                 // M11d PR.
                 | Self::Parrot(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
+                // M11d LL.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
+                // M11d AX.
+                | Self::Axolotl(_)
+                // M11d BE.
+                | Self::Bee(_)
         )
     }
 
@@ -457,12 +472,24 @@ impl Species {
                 | Self::Fox(_)
                 // M11d HA: the horse is an `Animal` (the abstract horse family base).
                 | Self::Horse(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
+                // M11d LL: the llama and trader llama are `Animal`s.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
                 // M11d RD: the camel is an `Animal` with `AgeableState`.
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
                 // M11d PR: the parrot is an `Animal` (never a baby).
                 | Self::Parrot(_)
+                // M11d AX: the axolotl is an `Animal`.
+                | Self::Axolotl(_)
+                // M11d BE: the bee is an `Animal`.
+                | Self::Bee(_)
         )
     }
 

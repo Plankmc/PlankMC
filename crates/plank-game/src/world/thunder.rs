@@ -16,8 +16,8 @@
 //! When it rains at the target, the skeleton horse trap is rolled: `spawn_mobs` and
 //! `L.nextDouble() < effective local difficulty ×`
 //! [`super::paper_defaults::SKELETON_HORSE_THUNDER_SPAWN_CHANCE`] and no lightning rod below.
-//! A trap makes the bolt visual only; the horse itself is not spawned until horses exist
-//! (decision L7, a known difference). The bolt strikes at the block's bottom centre through
+//! A trap makes the bolt visual only and its strike spawns the trapped skeleton horse
+//! (decision L7, closed by M11d HC). The bolt strikes at the block's bottom centre through
 //! [`crate::entity::lightning::strike`] (cause `WEATHER`).
 
 use plank_types::{BlockPos, ChunkPos, Vec3};
@@ -37,7 +37,8 @@ use crate::loot::random::RandomSource;
 pub struct Strike {
     /// The struck block (the bolt stands at its bottom centre).
     pub pos: BlockPos,
-    /// The skeleton horse trap was rolled (the bolt is visual only; no horse is spawned).
+    /// The skeleton horse trap was rolled (the bolt is visual only and the trapped horse was
+    /// spawned).
     pub trap: bool,
     /// The bolt's entity id, `None` when the `weather.lightning_strike` hook cancelled it.
     pub bolt: Option<i32>,

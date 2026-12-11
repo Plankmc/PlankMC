@@ -1738,6 +1738,127 @@ fn the_inventory_key_opens_a_camels_mount_screen() {
     assert_eq!(opens.len(), 1);
     assert_eq!(opens[0].entity_id, camel);
 }
+
+#[test]
+fn the_inventory_key_opens_a_chested_llamas_mount_screen() {
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let llama = add_mob(&mut game, "minecraft:llama", feet);
+    mount(&mut game, ALEX, llama);
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(llama)
+        .unwrap()
+        .kind
+        && let plank_game::entity::mob::species::Species::Llama(data) = &mut mob.species
+    {
+        data.horse.tame.tame = true;
+        data.strength = 3;
+        data.chested = true;
+        data.create_inventory();
+        data.horse
+            .inventory
+            .set(0, ItemSlot::from_stack(stack("minecraft:gold_block", 2)));
+    }
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].entity_id, llama);
+    assert_eq!(
+        opens[0].inventory_columns,
+        VarInt(3),
+        "three columns for a strength-3 chested llama"
+    );
+    // The chest slot is the menu's first external slot; quick-moving it reaches the player.
+    game.shift_click(ALEX, 2);
+    let emptied = {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(llama)
+            .unwrap();
+        let plank_game::entity::EntityKind::Mob(mob) = &entity.kind else {
+            panic!()
+        };
+        let plank_game::entity::mob::species::Species::Llama(data) = &mob.species else {
+            panic!()
+        };
+        data.horse.inventory.get(0).stack().is_none()
+    };
+    assert!(emptied, "the chest slot emptied");
+    let gold = ItemId::from_name("minecraft:gold_block").unwrap();
+    assert!(
+        (0..36).any(|slot| game.state.players[&ALEX]
+            .inventory()
+            .items
+            .stack(slot)
+            .is_some_and(|stack| stack.item() == gold)),
+        "the gold block reached the player"
+    );
+}
+
+/// A chested donkey's mount screen shows five chest columns and lends the chest: a quick
+/// moved chest stack leaves the mount for the player.
+#[test]
+fn a_chested_donkeys_mount_screen_lends_its_chest() {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::species::Species;
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let donkey = add_mob(&mut game, "minecraft:donkey", feet);
+    mount(&mut game, ALEX, donkey);
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(donkey)
+            .unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!()
+        };
+        let Species::Donkey(data) = &mut mob.species else {
+            panic!()
+        };
+        data.horse.tame.tame = true;
+        data.chest.chested = true;
+        data.horse
+            .inventory
+            .set(2, ItemSlot::from_stack(stack("minecraft:dirt", 7)));
+    }
+    open_inventory(&mut game, ALEX);
+    let opens = mount_opens(&mut game, ALEX);
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].inventory_columns, VarInt(5));
+    // Menu slot 2 is the first chest slot: a quick move sends it to the player.
+    game.shift_click(ALEX, 2);
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(donkey)
+        .unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!()
+    };
+    let Species::Donkey(data) = &mob.species else {
+        panic!()
+    };
+    assert!(data.horse.inventory.get(2).is_empty());
+    assert_eq!(
+        game.state.players[&ALEX].inventory().items.stack(8),
+        Some(stack("minecraft:dirt", 7)),
+        "the hotbar from the right"
+    );
+}
+
 /// M11d BT: Paper's `InventoryOpenEvent` is asked for an entity container's menu (the
 /// player and the entity), and a cancel opens nothing while the window id stays spent.
 #[test]

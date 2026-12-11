@@ -63,6 +63,7 @@
 //! [`Live::storage`] (menus) or `container::insert` (hoppers, droppers, crafters). Every other
 //! container lends its contents as they are.
 
+pub mod beehive;
 pub mod brewing;
 pub mod campfire;
 pub mod furnace;
@@ -81,6 +82,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::LocalPos;
 
+use self::beehive::BeehiveLive;
 use self::brewing::BrewingLive;
 use self::campfire::CampfireLive;
 use self::furnace::{FurnaceLive, FurnaceSlots};
@@ -131,6 +133,8 @@ pub enum LiveState {
     Jukebox(JukeboxLive),
     /// A lectern (package ST).
     Lectern(LecternLive),
+    /// A beehive or bee nest: its occupants and flower position (M11d BE).
+    Beehive(BeehiveLive),
 }
 
 /// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
@@ -331,6 +335,10 @@ impl Live {
             }
             LiveState::MovingPiston(piston) => {
                 piston.encode(nbt);
+                Ok(())
+            }
+            LiveState::Beehive(hive) => {
+                hive.encode(nbt);
                 Ok(())
             }
             LiveState::EnderChest(_) => Ok(()),
@@ -561,6 +569,7 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         }
         "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
         "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
+        "minecraft:beehive" => return Some((LiveState::Beehive(BeehiveLive::decode(nbt)), 0)),
         _ => {}
     }
     let layout = layout(kind)?;
