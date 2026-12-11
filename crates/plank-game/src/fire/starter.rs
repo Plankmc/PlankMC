@@ -28,10 +28,12 @@ use super::place;
 use crate::blocks::families::state::{get_bool, has, in_tag, name, with_bool};
 use crate::blocks::families::tier2_tools::hurt_held_item;
 use crate::blocks::sign::sound_id;
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative, remove_block};
 
 /// The flint and steel's use sound.
@@ -125,6 +127,23 @@ pub fn use_on(
         UpdateFlags::ALL
     };
     world.set_block_default(pos, new_state, flags);
+    // `gameEvent(player, lights ? BLOCK_CHANGE : BLOCK_PLACE, ...)`: the flint and steel
+    // reports the clicked position, the fire charge the block it set.
+    let event = if lights {
+        GameEvent::BLOCK_CHANGE
+    } else {
+        GameEvent::BLOCK_PLACE
+    };
+    let event_pos = if lights || flint_and_steel {
+        hit.pos
+    } else {
+        pos
+    };
+    world.post_game_event(
+        event,
+        block_center(event_pos),
+        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+    );
     let mut replies = Vec::new();
     if flint_and_steel {
         hurt_held_item(stack, 1, placer, hand, context.random, &mut replies);
@@ -153,12 +172,22 @@ pub fn dispense_flint_and_steel(
     if placeable {
         let fire = place::get_state(world.as_dyn(), target);
         world.set_block_default(target, fire, UpdateFlags::ALL);
+        world.post_game_event(
+            GameEvent::BLOCK_PLACE,
+            block_center(target),
+            &GameEventContext::default(),
+        );
         true
     } else if can_light(target_state) {
         world.set_block_default(
             target,
             with_bool(target_state, "lit", true),
             UpdateFlags::ALL,
+        );
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(target),
+            &GameEventContext::default(),
         );
         true
     } else if name(target_state) == "minecraft:tnt" {

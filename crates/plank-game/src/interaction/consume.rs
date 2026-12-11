@@ -23,13 +23,16 @@
 use std::sync::Arc;
 
 use plank_data::shapes::Aabb;
-use plank_items::components::consume::{Consumable, ConsumeEffect, FoodProperties};
+use plank_items::components::consume::{
+    Consumable, ConsumeEffect, FoodProperties, ItemUseAnimation,
+};
 use plank_items::components::potion::{EffectDetails, PotionContents, StewEffect};
 use plank_items::components::records::SoundHolder;
 use plank_items::registry::{Holder, HolderSet};
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
+use crate::entity::EntityRef;
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::inventory::cooldowns;
@@ -39,6 +42,7 @@ use crate::living::food;
 use crate::living::{LivingCtx, LivingEvent, LivingState};
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The share of the use time without sounds (`Consumable.shouldEmitParticlesAndSounds`).
 const QUIET_SHARE: f32 = 0.21875;
@@ -195,6 +199,23 @@ pub fn finish_consuming(
     for effect in &consumable.on_consume_effects {
         apply_consume_effect(state, ctx, effect);
     }
+    // `user.gameEvent(animation == DRINK ? DRINK : EAT)`.
+    let reference = if ctx.is_player() {
+        EntityRef::Player(ctx.entity_id())
+    } else {
+        EntityRef::Stored(ctx.entity_id())
+    };
+    let event = if consumable.animation == ItemUseAnimation::Drink {
+        GameEvent::DRINK
+    } else {
+        GameEvent::EAT
+    };
+    crate::world::game_event::post_entity_game_event(
+        ctx.world(),
+        event,
+        reference,
+        GameEventContext::of(reference),
+    );
     let infinite = ctx.abilities().instabuild;
     let mut result = stack;
     if !infinite {

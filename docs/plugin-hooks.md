@@ -146,6 +146,22 @@ Hooks of [ADR 0025](adr/0025-hostile-mobs-and-lightning.md). Spawn reasons added
 | `PhantomPreSpawnEvent` | `entity.phantom_pre_spawn` | yes, as `PreSpawnDecision`: cancel skips one phantom, abort stops the player's group | none | Wired | app `game/spawning/phantom.rs` |
 | `EntitySpellCastEvent` | `entity.spell_cast` | yes: nothing is cast | none | Wired | `kinds/spellcaster.rs` |
 
+## M11c2: bosses, the warden and sculk
+
+Hooks of [ADR 0026](adr/0026-bosses-the-warden-and-sculk.md). Spawn reasons added: `BuildWither`
+(a wither skull pattern) and `Triggered` (a shrieker's warden, which emerges). Decision B9 wires
+no hook in M11c2: the Paper events below are catalogued for the package that exposes the API.
+
+| Paper event | Hook id (planned) | Cancel | Modify | Point |
+|---|---|---|---|---|
+| `GenericGameEvent` | `world.post_game_event` | yes: no listener hears it | the radius | `world/game_event/dispatch.rs` `post_game_event` |
+| `BlockReceiveGameEvent` | `block.receive_game_event` | yes: the block ignores it (starts cancelled when it would) | none | the vibration user's `can_receive` |
+| `WardenAngerChangeEvent` | `entity.warden_anger_change` | yes: the anger stays | the new anger (0 to 150) | `kinds/warden_anger.rs`, an anger increase |
+| `SculkBloomEvent` | `block.sculk_bloom` | yes: no cursor | the charge (0 to 1000) | `block_entity/sculk.rs`, the catalyst's new cursor |
+| `EnderDragonChangePhaseEvent` | `entity.dragon_change_phase` | yes: the phase stays | the new phase | `kinds/ender_dragon/phases`, `set_phase` |
+| `DragonEggFormEvent` | `block.dragon_egg_form` | yes: no egg | the new block state | app `game/end/fight.rs`, the first kill |
+| `EnderDragonFireballHitEvent`, `EnderDragonFlameEvent`, `EnderDragonShootFireballEvent` | (none) | n/a | n/a | the breath cloud and the dragon fireball are not entities yet |
+
 ## Planned
 
 Ids follow `<subject>.<verb>`. Each row names the point where the hook goes when the next package

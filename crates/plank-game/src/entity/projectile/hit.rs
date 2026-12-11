@@ -292,7 +292,14 @@ fn entity_position(world: &dyn BlockWorld, entity: EntityRef) -> Option<Vec3> {
             .iter()
             .find(|player| player.entity_id == id)
             .map(|player| player.feet),
-        EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|e| e.base.pos),
+        EntityRef::Stored(id) => {
+            // M11c2 MP: a child hitbox sorts by its own position.
+            let store = &world.context_ref().entities;
+            store
+                .get(id)
+                .map(|e| e.base.pos)
+                .or_else(|| store.part(id).map(|part| part.pos))
+        }
     }
 }
 

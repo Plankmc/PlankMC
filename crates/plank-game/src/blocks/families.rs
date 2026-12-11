@@ -296,12 +296,9 @@ pub enum Family {
 /// Probe classes that are not implemented yet, with the milestone that implements them
 /// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("CalibratedSculkSensorBlock", "M11"),
     // Vehicles (and with them detector rails) are deferred to M11 or later (M10 D1).
     ("DetectorRailBlock", "M11"),
     ("PotentSulfurBlock", "M11"),
-    ("SculkSensorBlock", "M11"),
-    ("SculkShriekerBlock", "M11"),
 ];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
@@ -374,7 +371,9 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "HeavyCoreBlock"
         | "WaterloggedTransparentBlock"
         | "WeatheringCopperGrateBlock"
-        | "MangroveRootsBlock" => F::Waterlogged,
+        | "MangroveRootsBlock"
+        | "SculkSensorBlock"
+        | "SculkShriekerBlock" => F::Waterlogged,
         "RotatedPillarBlock"
         | "InfestedRotatedPillarBlock"
         | "HayBlock"
@@ -395,7 +394,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "VaultBlock"
         | "CopperGolemStatueBlock"
         | "WeatheringCopperGolemStatueBlock" => F::Facing(FacingRule::HorizontalOpposite),
-        "DecoratedPotBlock" => F::Facing(FacingRule::Horizontal),
+        "DecoratedPotBlock" | "CalibratedSculkSensorBlock" => F::Facing(FacingRule::Horizontal),
         "DispenserBlock" | "DropperBlock" | "BarrelBlock" | "CommandBlock" => {
             F::Facing(FacingRule::LookOpposite)
         }
@@ -602,6 +601,14 @@ pub fn state_for_placement(
     use Family as F;
     let pos = context.clicked_pos();
     let fresh = with_water(world, default, pos);
+    // M11c2 CK: the creaking heart takes the clicked axis and updates its state from the
+    // logs around it.
+    if super::creaking_heart::is_heart(default) {
+        let axis_state = facing::state_for_placement(world, fresh, context)?;
+        return Some(super::creaking_heart::placement_state(
+            world, axis_state, pos,
+        ));
+    }
     match family(default) {
         F::Plain
         | F::Deferred
@@ -799,6 +806,10 @@ pub fn default_can_be_replaced(state: u16, context: &PlaceContext<'_>) -> bool {
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     use Family as F;
     let state = update.state;
+    // M11c2 CK: the creaking heart schedules its 1-tick state check on any shape update.
+    if super::creaking_heart::is_heart(state) {
+        return super::creaking_heart::update_shape(world, update);
+    }
     let water_after_survival = waterlogged(state) && water_tick_after_survival(state);
     if waterlogged(state) && !water_after_survival {
         schedule_water_tick(world, update.pos);
@@ -1059,6 +1070,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             _ if super::lightning_rod::is_rod(state) => {
                 super::lightning_rod::on_place(world, state, pos, old);
             }
+            // M11c2 SC: a placed powered sensor resets its power.
+            _ if super::sculk::is_sensor(state) => {
+                super::sculk::sensor::on_place(world, state, pos, old, moved);
+            }
             _ => {}
         }
     }
@@ -1134,6 +1149,11 @@ impl BlockBehaviour for FamiliesBehaviour {
 
     fn tick(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         use Reactor as R;
+        // M11c2 SC: the sculk sensor, shrieker and catalyst own their scheduled ticks.
+        if crate::blocks::sculk::handles_block_entity(state) {
+            crate::blocks::sculk::tick(world, state, pos);
+            return;
+        }
         match reactor(state) {
             R::Liquid => fluids::block::tick(world, state, pos),
             R::BubbleColumn => fluids::bubble::tick(world, state, pos),
@@ -1170,6 +1190,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Cauldron(_) => cauldron::tick(world, state, pos),
             R::Composter => composter::tick(world, state, pos),
             R::Lectern => lectern::tick(world, state, pos),
+            // M11c2 CK: the heart's scheduled state check.
+            R::Analog(AnalogKind::CreakingHeart) => {
+                super::creaking_heart::tick(world, state, pos);
+            }
             // Hanging moss has no reaction of its own: its survival tick comes with its
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
@@ -1281,6 +1305,12 @@ impl BlockBehaviour for FamiliesBehaviour {
         pos: BlockPos,
         player: i32,
     ) {
+        if super::creaking_heart::is_heart(state) {
+            // M11c2 CK: the player kills the heart's protector and a natural heart awards
+            // experience.
+            super::creaking_heart::player_will_destroy(world, state, pos, player);
+            return;
+        }
         match reactor(state) {
             Reactor::Fire | Reactor::SoulFire => {
                 fire::place::player_will_destroy(world, state, pos, player);
@@ -1307,6 +1337,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
             Reactor::Jukebox => jukebox::set_placed_by(world, state, pos),
             _ if tripwire::is_hook(state) => tripwire::hook_set_placed_by(world, state, pos),
+            _ if family(state) == Family::StandingSkull => {
+                crate::blocks::wither_build::check_spawn(world, state, pos);
+            }
             _ if is_growth_plant(family(state)) => {
                 growth_plants::set_placed_by(world, state, pos);
             }
@@ -1327,6 +1360,9 @@ impl BlockBehaviour for FamiliesBehaviour {
 
     fn is_signal_source(&self, state: u16) -> bool {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return true;
+        }
         match reactor(state) {
             R::Wire => wire::is_signal_source(state),
             R::RedstoneTorch => torch::is_signal_source(state),
@@ -1354,6 +1390,9 @@ impl BlockBehaviour for FamiliesBehaviour {
         direction: Direction,
     ) -> i32 {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return crate::blocks::sculk::sensor::signal(world, state, pos, direction);
+        }
         match reactor(state) {
             R::Wire => wire::signal(world, state, pos, direction),
             R::RedstoneTorch => torch::signal(world, state, pos, direction),
@@ -1383,6 +1422,9 @@ impl BlockBehaviour for FamiliesBehaviour {
         direction: Direction,
     ) -> i32 {
         use Reactor as R;
+        if crate::blocks::sculk::is_sensor(state) {
+            return crate::blocks::sculk::sensor::direct_signal(world, state, pos, direction);
+        }
         match reactor(state) {
             R::Wire => wire::direct_signal(world, state, pos, direction),
             R::RedstoneTorch => torch::direct_signal(world, state, pos, direction),
@@ -1451,6 +1493,10 @@ impl BlockBehaviour for FamiliesBehaviour {
     }
 
     fn step_on(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+        if crate::blocks::sculk::handles_block_entity(state) {
+            crate::blocks::sculk::step_on(world, state, pos, entity);
+            return;
+        }
         match reactor(state) {
             Reactor::RedstoneOre => ore::step_on(world, state, pos, entity),
             _ => crate::blocks::contact::step_on(world, state, pos, entity),
@@ -1509,9 +1555,25 @@ impl BlockBehaviour for FamiliesBehaviour {
             && crate::blocks::wind_trigger::reacts(state)
         {
             crate::blocks::wind_trigger::on_explosion_hit(world, state, pos, explosion, drops);
+        } else if crate::blocks::creaking_heart::is_heart(state) {
+            // M11c2 CK: the explosion kills the heart's protector and may award experience.
+            crate::blocks::creaking_heart::on_explosion_hit(world, state, pos, explosion, drops);
         } else {
             crate::world::explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
         }
+    }
+
+    fn pre_remove_side_effects(
+        &self,
+        world: &mut dyn BlockWorld,
+        pos: BlockPos,
+        old_state: u16,
+        block_entity: &plank_world::BlockEntity,
+    ) {
+        if crate::blocks::creaking_heart::is_heart(old_state) {
+            crate::blocks::creaking_heart::pre_remove_side_effects(world, pos);
+        }
+        crate::loot::drops::on_block_entity_removed(world, pos, old_state, block_entity);
     }
 
     fn drop_from_explosion(&self, state: u16, explosion: &ExplosionParams) -> bool {

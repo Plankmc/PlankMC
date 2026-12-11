@@ -1,0 +1,63 @@
+# M11c2 world lab: the wither (M11C2 plan 4.4).
+#
+# A nether stage in the flat overworld: a netherrack platform with a nether brick wall and
+# the wither's build pattern (three soul sand, one below the middle, three wither skeleton
+# skulls on top). A mobs scenario cannot place blocks with a player, so the pattern is a set
+# piece and the boss itself is summoned at it (the pattern's own recognition is the WS unit
+# tests and the `differential_bosses` suite).
+#
+# A tough stand and a survival victim stand nearby: the skulls hurt them, the victim's hurt
+# events, damage and death are metrics. Player hits every 15 s bring the wither down, its
+# block-breaking eats the watched pattern blocks when it drifts back over them, and its
+# nether star shows up in the census.
+
+name     wither_build
+runs     10
+seconds  180
+snapshot 5
+time     6000
+difficulty normal
+rule     mob_griefing true
+
+stand    0 -60 0 tough
+stand    0 -60 10 survival
+
+fill     -10 -61 6 10 -61 26 minecraft:netherrack
+fill     -2 -60 18 2 -60 18 minecraft:nether_bricks
+fill     -2 -59 18 2 -59 18 minecraft:nether_bricks
+# Bedrock under the stands: the wither's block-breaking would drop the floor and the
+# scripted client would be kicked for floating.
+fill     -1 -61 -1 1 -61 1 minecraft:bedrock
+fill     -1 -61 9 1 -61 11 minecraft:bedrock
+
+# The T: three soul sand at -60, one below the middle, three skulls at -59.
+set       -1 -60 16 minecraft:soul_sand
+set       0 -60 16 minecraft:soul_sand
+set       1 -60 16 minecraft:soul_sand
+set       0 -61 16 minecraft:soul_sand
+set       -1 -59 16 minecraft:wither_skeleton_skull
+set       0 -59 16 minecraft:wither_skeleton_skull
+set       1 -59 16 minecraft:wither_skeleton_skull
+
+mob      wither minecraft:wither 1 0 -60 13 0 0
+
+watch    soul  0 -60 16
+watch    skull 0 -59 16
+boss     wither
+mark     60
+mark     120
+
+at 20  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 35  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 50  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 65  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 80  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 95  damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 110 damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 125 damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 140 damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 155 damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+at 170 damage @e[tag=wl_0_0,limit=1] 50 minecraft:player_attack by Mob1
+
+count_floor 2
+damage_floor 6

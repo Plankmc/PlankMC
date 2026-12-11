@@ -71,7 +71,9 @@ pub const TRIDENT_HIT_GROUND_SOUND: &str = "minecraft:item.trident.hit_ground";
 /// Whether `name` (a `minecraft:entity_type` key) is one of the 13 projectile types.
 pub fn is_projectile_type(name: &str) -> bool {
     PROJECTILE_TYPES.contains(&name)
+        || name == super::BREEZE_WIND_CHARGE_TYPE
         || (super::shulker_bullet::SIMULATED && name == "minecraft:shulker_bullet")
+        || (super::wither_skull::SIMULATED && name == "minecraft:wither_skull")
 }
 
 /// Decodes a stored projectile of type `name` (`type_id`, one of [`PROJECTILE_TYPES`]) into a
@@ -86,10 +88,12 @@ pub fn decode(stored: &Compound, name: &str, type_id: i32) -> Option<Box<Entity>
     let base = crate::entity::nbt::decode_common(stored, type_id, &keys)?;
     projectile.common = decode_common_keys(stored);
     decode_kind(stored, &mut projectile.kind);
-    Some(Box::new(Entity {
+    let mut entity = Entity {
         base,
         kind: EntityKind::Projectile(Box::new(projectile)),
-    }))
+    };
+    super::wither_skull::sync_dangerous(&mut entity);
+    Some(Box::new(entity))
 }
 
 /// Writes the projectile's own keys into `out` (after the common keys, before `Passengers`
@@ -140,6 +144,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
             }
         }
         ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::encode(out, bullet),
+        ProjectileKind::WitherSkull(skull) => super::wither_skull::encode(out, skull),
     }
 }
 
@@ -160,6 +165,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         ProjectileKind::WindCharge(_) => (HURTING_KEYS, &[]),
         ProjectileKind::FireworkRocket(_) => (FIREWORK_KEYS, &[]),
         ProjectileKind::ShulkerBullet(_) => (super::shulker_bullet::KEYS, &[]),
+        ProjectileKind::WitherSkull(_) => (super::wither_skull::KEYS, &[]),
     };
     first.iter().chain(second.iter())
 }
@@ -204,7 +210,9 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             decode_fireball(stored, fireball);
             fireball.explosion_power = stored.byte("ExplosionPower").unwrap_or(1);
         }
-        ProjectileKind::WindCharge(HurtingState { acceleration_power }) => {
+        ProjectileKind::WindCharge(HurtingState {
+            acceleration_power, ..
+        }) => {
             *acceleration_power = read_acceleration(stored);
         }
         ProjectileKind::FireworkRocket(FireworkState {
@@ -222,6 +230,7 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             *spawning_entity = read_uuid(stored, "SpawningEntity");
         }
         ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::decode(stored, bullet),
+        ProjectileKind::WitherSkull(skull) => super::wither_skull::decode(stored, skull),
     }
 }
 

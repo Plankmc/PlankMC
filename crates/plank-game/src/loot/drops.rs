@@ -148,15 +148,6 @@ pub fn drop_resources(
 /// pops its draws as they are).
 const UNENCHANTED_EXPERIENCE: &[&str] = &["SpawnerBlock"];
 
-/// Block classes whose experience waits for M11 (the sculk family, design D16).
-const LATER_EXPERIENCE: &[&str] = &[
-    "SculkBlock",
-    "SculkSensorBlock",
-    "CalibratedSculkSensorBlock",
-    "SculkCatalystBlock",
-    "SculkShriekerBlock",
-];
-
 /// The experience breaking `state` with `tool` gives (`spawnAfterBreak`'s amount, Paper's
 /// `getExpDrop`): the provider's base plus one `nextInt` of `random` per draw, then the tool's
 /// `block_experience` effects (Silk Touch: 0) unless the block is a spawner. 0 for blocks
@@ -168,9 +159,6 @@ pub fn block_experience(random: &mut dyn RandomSource, state: u16, tool: &ItemSt
     let Some(provider) = physics.experience else {
         return 0;
     };
-    if LATER_EXPERIENCE.contains(&physics.class) {
-        return 0;
-    }
     let mut amount = i32::from(provider.base);
     for &bound in provider.draws {
         amount += random.next_int_bounded(i32::from(bound));
@@ -682,9 +670,17 @@ mod experience_tests {
             // Spawners ignore the tool's enchantments.
             let spawner = block_experience(&mut random, st("minecraft:spawner"), &silk);
             assert!((15..=43).contains(&spawner));
-            // The sculk family waits for M11.
+            // The sculk family drops its vanilla experience (M11c2 SC).
             assert_eq!(
                 block_experience(&mut random, st("minecraft:sculk_catalyst"), &plain),
+                5
+            );
+            assert_eq!(
+                block_experience(&mut random, st("minecraft:sculk"), &plain),
+                1
+            );
+            assert_eq!(
+                block_experience(&mut random, st("minecraft:sculk_sensor"), &silk),
                 0
             );
         }

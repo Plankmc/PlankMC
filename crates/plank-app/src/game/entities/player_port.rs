@@ -34,6 +34,7 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::players::{
@@ -148,6 +149,24 @@ impl PlayerPort for GamePlayers<'_> {
             won_game: p.won_game(),
             seen_credits: p.seen_credits(),
         })
+    }
+
+    fn warden_tracker(&self, player: i32) -> Option<WardenTracker> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player)
+            .map(Player::warden_tracker)
+    }
+
+    fn set_warden_tracker(
+        &mut self,
+        _world: &mut dyn BlockWorld,
+        player: i32,
+        tracker: WardenTracker,
+    ) {
+        if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
+            p.set_warden_tracker(tracker);
+        }
     }
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
@@ -615,8 +634,18 @@ impl GamePlayers<'_> {
                 else {
                     return;
                 };
+                // The `add_entity` data of a projectile: its owner's id, any stored entity.
+                let owner_of = |uuid: u128| {
+                    world
+                        .context_ref()
+                        .entities
+                        .iter()
+                        .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                        .map(plank_game::entity::Entity::id)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking.add_entity_with(&view, &extras, self.players);
+                    self.tracking
+                        .add_entity_with(&view, &extras, self.players, &owner_of);
                 }
             }
             EntityEvent::Removed { id, .. } => {
@@ -755,6 +784,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
+            | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. } => {}
         }
     }
@@ -790,6 +820,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
+        | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. } => false,
     }
 }

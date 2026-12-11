@@ -361,6 +361,7 @@ fn run(
             body.body_yaw = yaw;
         } else if !super::kinds::armadillo::body_rotation_frozen(mob)
             && !super::kinds::shulker::is_shulker(&mob.species)
+            && !super::kinds::creaking::body_rotation_frozen(mob)
         {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }
@@ -742,6 +743,7 @@ pub fn server_ai_step(
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
     } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
         && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
+        && !super::kinds::creaking::look_frozen(mob_cx.mob())
     {
         parts.look.tick(&mut mob_cx, nav_done);
     }

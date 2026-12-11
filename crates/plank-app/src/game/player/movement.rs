@@ -1331,6 +1331,7 @@ impl Player {
             armor: [plank_items::ItemId::AIR; 4],
             uuid: self.uuid().as_u128(),
             time_since_rest: self.rest.ticks(),
+            warden_tracker: self.warden_tracker,
         }
     }
 

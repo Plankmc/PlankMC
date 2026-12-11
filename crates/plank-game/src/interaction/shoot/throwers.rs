@@ -12,9 +12,9 @@
 use plank_items::ItemStack;
 
 use super::{Archer, EYE_OFFSET, fresh_projectile, kind_mut, sound_at};
+use crate::entity::projectile::ProjectileKind;
 use crate::entity::projectile::firework;
 use crate::entity::projectile::shoot::{shoot_from_rotation, spawn_projectile};
-use crate::entity::projectile::{HurtingState, ProjectileKind};
 use crate::interaction::place_context::{Hit, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::world::BlockWorld;
@@ -130,9 +130,7 @@ pub(super) fn throw(
         | ProjectileKind::LingeringPotion(thrown) => thrown.stack = stack.copy_with_count(1),
         // `AbstractWindCharge`'s constructors: no acceleration (X1 S1).
         ProjectileKind::WindCharge(charge) => {
-            *charge = HurtingState {
-                acceleration_power: 0.0,
-            };
+            charge.acceleration_power = 0.0;
         }
         _ => {}
     }

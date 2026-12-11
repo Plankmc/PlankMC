@@ -67,10 +67,11 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         return;
     };
     let acceleration = charge.acceleration_power;
+    let breeze = charge.breeze;
     let pos = entity.base.pos;
     let max_y = world.min_y() + world.height() - 1;
     if entity.base.block_pos().y > max_y + ABOVE_LIMIT {
-        burst(world, pos, Some(EntityRef::Stored(id)));
+        burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
         remove_entity(world, id, RemovalReason::Discarded);
         return;
     }
@@ -88,7 +89,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
         return;
     }
-    on_hit(world, players, id, &found);
+    on_hit(world, players, id, &found, breeze);
 }
 
 /// `AbstractWindCharge.canHitEntity`'s own refusals: other wind charges and end crystals (no
@@ -106,7 +107,13 @@ fn refuses(world: &dyn BlockWorld, target: EntityRef) -> bool {
 }
 
 /// `onHit`: the entity or block reaction (each with its burst), then the discard.
-fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &MoveHit) {
+fn on_hit(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    hit: &MoveHit,
+    breeze: bool,
+) {
     match hit {
         MoveHit::Entity(entity) => {
             redirect_if_redirectable(world, &*players, id, entity.entity);
@@ -123,13 +130,13 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
             hurt_entity(world, players, id, entity.entity, source, DAMAGE);
             if let Some(charge) = world.context_ref().entities.get(id) {
                 let pos = charge.base.pos;
-                burst(world, pos, Some(EntityRef::Stored(id)));
+                burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
             }
         }
         MoveHit::Block(block) => {
             hit_block(world, &*players, id, block);
             let pos = block_burst_position(block.hit.location, block.hit.face);
-            burst(world, pos, Some(EntityRef::Stored(id)));
+            burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
         }
     }
     remove_entity(world, id, RemovalReason::Discarded);
@@ -144,6 +151,21 @@ pub fn block_burst_position(location: Vec3, face: crate::world::Direction) -> Ve
 /// owner the indirect source, by its stored UUID); see the module documentation.
 pub fn burst(world: &mut dyn BlockWorld, pos: Vec3, source: Option<EntityRef>) {
     explosion::explode(world, ExplosionParams::wind_charge(pos, source));
+}
+
+/// `BreezeWindCharge.explode(pos)`: the TRIGGER explosion of radius 3 with the abstract wind
+/// charge's calculator and the breeze visuals.
+pub fn breeze_burst(world: &mut dyn BlockWorld, pos: Vec3, source: Option<EntityRef>) {
+    explosion::explode(world, ExplosionParams::breeze_wind_charge(pos, source));
+}
+
+/// The burst of a wind charge (`breeze`: a breeze's) at `pos`.
+fn burst_kind(world: &mut dyn BlockWorld, pos: Vec3, source: Option<EntityRef>, breeze: bool) {
+    if breeze {
+        breeze_burst(world, pos, source);
+    } else {
+        burst(world, pos, source);
+    }
 }
 
 #[cfg(test)]

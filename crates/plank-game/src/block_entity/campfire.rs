@@ -41,6 +41,7 @@ use plank_types::BlockPos;
 
 use super::LiveState;
 use crate::blocks::families::state::get_bool;
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::random::RandomSource;
@@ -48,6 +49,7 @@ use crate::recipe::cooking;
 use crate::recipe::model::RecipeType;
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// Number of slots.
 pub const SLOTS: usize = 4;
@@ -232,6 +234,11 @@ fn cook_tick(world: &mut dyn BlockWorld, pos: BlockPos, campfire: &mut CampfireL
         }
         campfire.items[slot] = ItemSlot::Empty;
         world.block_changed(pos);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(pos),
+            &GameEventContext::of_state(world.state(pos)),
+        );
     }
     changed
 }
@@ -282,6 +289,7 @@ fn place_food(
     campfire: &mut CampfireLive,
     stack: &mut ItemStack,
     infinite_materials: bool,
+    source: Option<EntityRef>,
 ) -> bool {
     let Some(slot) = campfire.items.iter().position(ItemSlot::is_empty) else {
         return false;
@@ -299,6 +307,12 @@ fn place_food(
     }
     world.context().block_entities.set_changed(pos);
     world.block_changed(pos);
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &context.with_state(world.state(pos)),
+    );
     true
 }
 
@@ -321,7 +335,14 @@ pub fn use_item_on(
     let pos = hit.pos;
     let infinite = context.placer.infinite_materials();
     let placed = super::with_live(world, pos, |world, live| match &mut live.state {
-        LiveState::Campfire(campfire) => Some(place_food(world, pos, campfire, stack, infinite)),
+        LiveState::Campfire(campfire) => Some(place_food(
+            world,
+            pos,
+            campfire,
+            stack,
+            infinite,
+            Some(EntityRef::Player(context.placer.entity_id)),
+        )),
         _ => None,
     })??;
     Some(UseOutcome::of(if placed {
@@ -458,12 +479,18 @@ mod tests {
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(2, -60, 0);
         place(&mut world, pos, "minecraft:campfire", true);
+        world.listen(pos, 16);
         let mut beef = stack("minecraft:beef", 5);
         let outcome = use_on(&mut world, pos, GameMode::Survival, &mut beef).unwrap();
         assert_eq!(
             outcome.result,
             InteractionResult::Success(SwingSource::Server)
         );
+        // GX: placing food posts `block_change` with the new state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(pos));
         assert_eq!(beef.count(), 4);
         let keys = live(&world, pos);
         assert_eq!(keys.items[0].stack(), Some(&stack("minecraft:beef", 1)));

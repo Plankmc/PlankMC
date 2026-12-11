@@ -40,6 +40,7 @@ use crate::living::damage::{DamageSource, break_event};
 use crate::living::knockback::knockback;
 use crate::living::{LivingCtx, LivingEvent, LivingState, SourceEntity};
 use crate::loot::random::RandomSource;
+use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 
 /// Paper's distance check on shield side effects: the attacker within 200 blocks
@@ -248,7 +249,16 @@ pub fn blocking_item_effects(
             }
             _ => None,
         };
-        block_using_item(state, ctx, attacker, (blocked >= damage, broke), ravager);
+        // `getSecondsToDisableBlocking`: the warden's 5 seconds (M11c2 WD), else the weapon's.
+        let seconds = disable_seconds(ctx.world().as_dyn(), source, &attacker.weapon);
+        block_using_item(
+            state,
+            ctx,
+            attacker,
+            (blocked >= damage, broke),
+            ravager,
+            seconds,
+        );
     }
     broke
 }
@@ -315,6 +325,7 @@ fn block_using_item(
     attacker: &SourceEntity,
     (fully_blocked, broke): (bool, bool),
     ravager: Option<i32>,
+    seconds: f32,
 ) {
     if let Some(ravager) = ravager {
         crate::entity::mob::kinds::ravager::blocked_by_item(ctx, ravager);
@@ -346,9 +357,22 @@ fn block_using_item(
     if attacker.using_other_item {
         return;
     }
-    let seconds = disable_blocking_seconds(&attacker.weapon);
     if seconds > 0.0 {
         disable(state, ctx, seconds);
+    }
+}
+
+/// `getSecondsToDisableBlocking`: the warden's 5 seconds (M11c2 WD), else the weapon's
+/// `weapon.disable_blocking_for_seconds` (axes 5.0). The weapon is the attacker's main hand,
+/// also for `/damage … by <player>` (X2 S7).
+pub fn disable_seconds(world: &dyn BlockWorld, source: &DamageSource, weapon: &ItemStack) -> f32 {
+    match source.direct {
+        Some(EntityRef::Stored(id))
+            if crate::entity::mob::kinds::warden::is_warden(world, EntityRef::Stored(id)) =>
+        {
+            crate::entity::mob::kinds::warden::SHIELD_DISABLE_SECONDS
+        }
+        _ => disable_blocking_seconds(weapon),
     }
 }
 

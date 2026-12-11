@@ -262,6 +262,11 @@ impl ContactBody {
             // in lava is never set on fire).
             fire_immune: match &entity.kind {
                 EntityKind::Item(item) => crate::entity::item::fire_immune(base, item),
+                // M11c2 CK: a heart-bound creaking is fire immune.
+                EntityKind::Mob(mob) => {
+                    facts.is_some_and(|t| t.fire_immune)
+                        || crate::entity::mob::kinds::creaking::is_heart_bound(mob)
+                }
                 _ => facts.is_some_and(|t| t.fire_immune),
             },
             // `canFreeze` of a mob (M11a): its type, its worn items and the skeleton.
