@@ -664,6 +664,39 @@ fn m11e_po_sections_save_and_load_through_the_engine() {
 }
 
 #[test]
+fn m11e_po_duplicate_records_are_read_in_order_and_the_last_wins_on_store() {
+    let mut root = Compound::new().with(
+        "Sections",
+        Compound::new().with(
+            "4",
+            Compound::new().with("Valid", true).with(
+                "Records",
+                Tag::List(vec![
+                    Tag::Compound(stored_tag(1, 70, 2, "minecraft:home", 1)),
+                    Tag::Compound(stored_tag(1, 70, 2, "minecraft:meeting", 30)),
+                ]),
+            ),
+        ),
+    );
+    // The record list is read as stored; a section is a map keyed by position in the game.
+    assert_eq!(section(&root, 4).unwrap().records.len(), 2);
+    // Storing the position keeps the last stored compound (its unknown data), with the new
+    // type and tickets.
+    assert!(store_section(
+        &mut root,
+        &StoredPoiSection {
+            y: 4,
+            valid: true,
+            records: vec![stored(1, 70, 2, "minecraft:home", 1)],
+        }
+    ));
+    assert_eq!(
+        section(&root, 4).unwrap().records,
+        [stored(1, 70, 2, "minecraft:home", 1)]
+    );
+}
+
+#[test]
 fn m11e_po_saves_of_unreadable_records_fail_and_write_nothing() {
     use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
 

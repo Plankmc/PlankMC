@@ -34,6 +34,9 @@ pub(crate) struct PoiLevel {
     chunks: FxHashSet<ChunkPos>,
     /// The chunks whose stored record was refused or unreadable: never written back.
     refused: FxHashSet<ChunkPos>,
+    /// The chunks already asked from the chunk source for a POI search (vanilla's
+    /// `loadedChunks`).
+    requested: FxHashSet<ChunkPos>,
 }
 
 impl PoiLevel {
@@ -125,6 +128,40 @@ impl PoiLevel {
         if let Some(kind) = new_kind {
             self.manager.add(pos, kind);
         }
+    }
+
+    /// `PoiManager.ensureLoadedAndValid`: the chunks to ask the chunk source for (at `EMPTY`)
+    /// before searching around `center`, so their stored sections are read (a valid section is
+    /// trusted, an invalid one is rebuilt once its blocks are there).
+    ///
+    /// The sections are those of the chunks within `radius / 16` of the center chunk and of
+    /// the section Y layers within `radius` of the center's section (the level height is not
+    /// known here; no search reads further). Each chunk is asked once per level, like
+    /// vanilla's `loadedChunks` set, in `SectionPos.aroundChunk` order (X fastest, then Y,
+    /// then Z).
+    pub(crate) fn ensure_loaded_and_valid(
+        &mut self,
+        center: BlockPos,
+        radius: i32,
+    ) -> Vec<ChunkPos> {
+        let chunk_radius = radius.div_euclid(16);
+        let center_section = center.section();
+        let mut request = Vec::new();
+        for z in (center_section.z - chunk_radius)..=(center_section.z + chunk_radius) {
+            for x in (center_section.x - chunk_radius)..=(center_section.x + chunk_radius) {
+                for y in (center_section.y - chunk_radius)..=(center_section.y + chunk_radius) {
+                    let pos = SectionPos::new(x, y, z);
+                    if self.manager.section(pos).is_some_and(PoiSection::is_valid) {
+                        continue;
+                    }
+                    let chunk = pos.chunk();
+                    if self.requested.insert(chunk) {
+                        request.push(chunk);
+                    }
+                }
+            }
+        }
+        request
     }
 
     /// The changed sections of chunk `pos` (their dirty flag is cleared), in section Y order,
@@ -623,6 +660,37 @@ mod tests {
         level.save_poi(&storage, key);
         assert!(!storage.requests().contains(&Request::SavePoi(key)));
         assert!(level.on_chunk_unload(key.pos).is_empty());
+    }
+
+    #[test]
+    fn m11e_po_ensure_loaded_asks_each_chunk_once() {
+        let mut level = PoiLevel::new();
+        let requested = level.ensure_loaded_and_valid(BlockPos::new(0, 64, 0), 16);
+        assert_eq!(requested.len(), 9, "the 3x3 chunks around the center");
+        assert_eq!(requested[0], ChunkPos::new(-1, -1));
+        assert_eq!(requested[8], ChunkPos::new(1, 1));
+        assert!(
+            level
+                .ensure_loaded_and_valid(BlockPos::new(0, 64, 0), 16)
+                .is_empty(),
+            "each chunk is asked once"
+        );
+
+        // A chunk whose searched sections are all valid is not asked.
+        let chunk = ChunkPos::new(5, 5);
+        for y in 3..=5 {
+            level.load_section(
+                chunk,
+                y,
+                PoiSectionData {
+                    valid: true,
+                    records: Vec::new(),
+                },
+            );
+        }
+        let requested = level.ensure_loaded_and_valid(BlockPos::new(80, 64, 80), 16);
+        assert_eq!(requested.len(), 8);
+        assert!(!requested.contains(&chunk));
     }
 
     #[test]
