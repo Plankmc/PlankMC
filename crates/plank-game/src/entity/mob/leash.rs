@@ -396,6 +396,10 @@ pub fn can_be_leashed(world: &dyn BlockWorld, mob: &entity::mob::Mob) -> bool {
         species if is_water_animal(species) => false,
         // `Panda.canBeLeashed`, `Turtle.canBeLeashed`.
         Species::Panda(_) | Species::Turtle(_) => false,
+        // M11d NT: `Nautilus.canBeLeashed` (not aggravated); the zombie refuses a
+        // mob-controlled one too.
+        Species::Nautilus(_) => !is_aggravated(mob),
+        Species::ZombieNautilus(data) => !is_aggravated(mob) && !data.base.mob_controlled,
         // `Wolf.canBeLeashed`: not while angry (`NeutralMob.isAngry`: an end time ahead).
         Species::Wolf(data) => {
             let end = data.anger.end_time;
@@ -417,9 +421,18 @@ fn is_water_animal(species: &entity::mob::species::Species) -> bool {
             | Species::TropicalFish(_)
             | Species::Pufferfish(_)
             | Species::Tadpole(_)
-            | Species::Nautilus(_)
-            | Species::ZombieNautilus(_)
     )
+}
+
+/// `AbstractNautilus.isAggravated`: the brain has an anger target or an attack target.
+fn is_aggravated(mob: &entity::mob::Mob) -> bool {
+    use entity::ai::brain::memory::MemoryId;
+    mob.ai
+        .as_deref()
+        .and_then(|ai| ai.brain.as_deref())
+        .is_some_and(|brain| {
+            brain.memories.has(MemoryId::AngryAt) || brain.memories.has(MemoryId::AttackTarget)
+        })
 }
 
 /// `supportQuadLeash`: the mobs with four leash attachment points (the horses, the llamas,
@@ -899,6 +912,15 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
     {
         mob.mob.home = Some((block, 5));
     }
+    // M11d HG: `notifyLeashHolder` of a quad-leash holder (its leash-holder flag lasts five
+    // ticks).
+    if holder.quad_holder
+        && let crate::entity::EntityRef::Stored(holder_id) = holder.holder
+        && let Some(entity) = world.context().entities.get_mut(holder_id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        crate::entity::mob::kinds::happy_ghast::notify_leash_holder(mob, true);
+    }
 }
 
 /// `closeRangeLeashBehaviour` of a `PathfinderMob`: MOVE enabled, navigation to within 2
@@ -915,6 +937,15 @@ fn close_range(
     };
     // `shouldStayCloseToLeashHolder() && !isPanicking()`: a panicking mob is not steered.
     if crate::entity::ai::goal::animal::is_panicking(ai) {
+        return;
+    }
+    // M11d HG: a happy ghast does not navigate to its leash holder.
+    if entity_mob(world.as_dyn(), id).is_some_and(|mob| {
+        matches!(
+            mob.species,
+            crate::entity::mob::species::Species::HappyGhast(_)
+        )
+    }) {
         return;
     }
     ai.goals.enable_flag(MOVE);

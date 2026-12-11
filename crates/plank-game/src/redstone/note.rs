@@ -144,6 +144,9 @@ fn play_note(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, source: Opti
         block_event(world, pos, state, 0, 0);
         let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
         world.post_game_event(GameEvent::NOTE_BLOCK_PLAY, block_center(pos), &context);
+        // `level.gameEvent(source, GameEvent.NOTE_BLOCK_PLAY, pos)`: the allay's vibration
+        // listener is not registered with the GE seam yet, so it is asked directly.
+        crate::entity::mob::kinds::allay::on_note_block_play(world, pos);
     }
 }
 

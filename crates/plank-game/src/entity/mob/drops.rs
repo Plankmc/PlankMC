@@ -256,6 +256,8 @@ pub fn capture(
     super::kinds::abstract_horse::capture_inventory_drops(world, id, &mut out.items);
     // M11c2 WS: `WitherBoss.dropCustomDeathLoot`'s nether star.
     super::kinds::wither::capture_custom_drops(world.as_dyn(), id, &mut out.items);
+    // M11d AL: `Allay.dropEquipment`'s inventory, then its guaranteed main hand.
+    super::kinds::allay::capture_drops(world, id, &mut out.items, &mut out.cleared);
     out
 }
 

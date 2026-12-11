@@ -359,6 +359,8 @@ impl Species {
                 | Self::Giant(_)
                 // M11c1 MR.
                 | Self::CamelHusk(_)
+                // M11d NT: the zombie nautilus.
+                | Self::ZombieNautilus(_)
                 // M11c1 PG.
                 | Self::Piglin(_)
                 | Self::PiglinBrute(_)
@@ -420,6 +422,10 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
+                // M11d AL.
+                | Self::Allay(_)
+                // M11d SN.
+                | Self::Sniffer(_)
                 // M11d GT.
                 | Self::Goat(_)
                 | Self::PolarBear(_)
@@ -433,6 +439,10 @@ impl Species {
                 | Self::EnderDragon(_)
                 // M11c2 WD.
                 | Self::Warden(_)
+                // M11d NT.
+                | Self::Nautilus(_)
+                // M11d HG.
+                | Self::HappyGhast(_)
         )
     }
 
@@ -466,6 +476,12 @@ impl Species {
                 // M11d FR: the tadpole is a `WaterAnimal`.
                 | Self::Tadpole(_)
         )
+    }
+
+    /// Whether fluids push it (`Entity.isPushedByFluid`): false for the nautilus family
+    /// (M11d NT), true otherwise (the water animals are handled by their own rule).
+    pub const fn is_pushed_by_fluid(&self) -> bool {
+        !matches!(self, Self::Nautilus(_) | Self::ZombieNautilus(_))
     }
 
     /// Whether the species overrides `omnidirectionalAirMover` (the parrot flies: its
@@ -522,9 +538,15 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
                 | Self::Bee(_)
+                // M11d SN: the sniffer is an `Animal`.
+                | Self::Sniffer(_)
                 // M11d GT: the goat and the polar bear are `Animal`s.
                 | Self::Goat(_)
                 | Self::PolarBear(_)
+                // M11d NT: the nautilus is an `Animal`.
+                | Self::Nautilus(_)
+                // M11d HG: the happy ghast is an `Animal`.
+                | Self::HappyGhast(_)
         )
     }
 
@@ -789,6 +811,26 @@ impl Species {
             Self::Slime(data)
             | Self::MagmaCube(MagmaCubeData { cube: data })
             | Self::SulfurCube(SulfurCubeData { cube: data, .. }) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractNautilus` fields of the living or zombie nautilus.
+    pub const fn nautilus_base(&self) -> Option<&super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&data.base),
+            Self::ZombieNautilus(data) => Some(&data.base),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractNautilus` fields, mutable.
+    pub fn nautilus_base_mut(
+        &mut self,
+    ) -> Option<&mut super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&mut data.base),
+            Self::ZombieNautilus(data) => Some(&mut data.base),
             _ => None,
         }
     }

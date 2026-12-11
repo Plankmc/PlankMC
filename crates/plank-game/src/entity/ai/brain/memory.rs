@@ -178,7 +178,7 @@ memory_ids! {
     SonicBoomSoundCooldown = "sonic_boom_sound_cooldown", Unit;
     SonicBoomSoundDelay = "sonic_boom_sound_delay", Unit;
     LikedPlayer = "liked_player", Uuid;
-    LikedNoteblockPosition = "liked_noteblock", Other;
+    LikedNoteblockPosition = "liked_noteblock", GlobalPos;
     LikedNoteblockCooldownTicks = "liked_noteblock_cooldown_ticks", Int;
     ItemPickupCooldownTicks = "item_pickup_cooldown_ticks", Int;
     SnifferExploredPositions = "sniffer_explored_positions", Other;
@@ -289,6 +289,9 @@ pub enum MemoryValue {
         /// The block.
         pos: BlockPos,
     },
+    /// Positions in a dimension, newest first (M11d SN: the sniffer's explored positions;
+    /// the codec is a list of global positions and is not saved).
+    GlobalPositions(Vec<(String, BlockPos)>),
 }
 
 impl MemoryValue {

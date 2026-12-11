@@ -112,6 +112,7 @@ pub mod snow_golem;
 
 // M11d SK-M tranche E: the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and
 // copper golem.
+pub mod abstract_nautilus;
 pub mod allay;
 pub mod copper_golem;
 pub mod dolphin;
@@ -456,8 +457,17 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO/GT/PN: the wolf, fox, goat, polar bear and panda are Animals.
-                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda)
+                // M11d WF/FO/SN/GT/PN/NT: the wolf, fox, sniffer, goat, polar bear, panda
+                // and nautilus are Animals.
+                | Self::D1(
+                    D1::Wolf
+                        | D1::Fox
+                        | D1::Sniffer
+                        | D1::Goat
+                        | D1::PolarBear
+                        | D1::Panda
+                        | D1::Nautilus,
+                )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -523,6 +533,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
         pig::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Strider(_)) {
         strider::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Sniffer(_)) {
+        // M11d SN: `Sniffer.playEatingSound` (the eat sound, pitch from the level random).
+        sniffer::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Goat(_)) {
         // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
         goat::play_eating_sound(cx);
@@ -776,6 +789,16 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
     }
 }
 
+/// `canMate(partner)`'s kind part after the shared checks (the sniffer's states). Neutral
+/// for the other kinds.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    match Which::of(&cx.mob().species) {
+        // A kind-specific hook: dispatched directly, not through the shared hook macro.
+        Which::D1(kind) => kind.hooks().can_mate(cx, partner),
+        _ => true,
+    }
+}
+
 /// `canFallInLove`: animals through the breeding core.
 pub fn can_fall_in_love(mob: &Mob) -> bool {
     Which::of(&mob.species).is_animal()
@@ -875,17 +898,21 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 /// tick and `in_water` its `wasTouchingWater`: the fish's `WaterAnimal.handleAirSupply`, the
 /// squids' `AgeableWaterCreature` one.
 pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, in_water: bool) {
-    let (fish, squid) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+    let (fish, squid, nautilus) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(crate::entity::EntityKind::Mob(mob)) => (
             fish::is_fish(&mob.species),
             mob.species.is_ageable_water_creature(),
+            mob.species.nautilus_base().is_some(),
         ),
-        _ => (false, false),
+        _ => (false, false, false),
     };
     if fish {
         fish::handle_air_supply(world, id, pre_tick_air);
     } else if squid {
         squid::handle_air_supply(world, id, pre_tick_air, in_water);
+    } else if nautilus {
+        // M11d NT: the nautilus's own air supply.
+        abstract_nautilus::handle_air_supply(world, id, pre_tick_air, in_water);
     }
 }
 
@@ -1203,6 +1230,7 @@ pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_tim
         Which::Pig => pig::ridden_input(mob, input),
         Which::C1(C1::Strider) => strider::ridden_input(mob, input),
         Which::C1(C1::CamelHusk) => camel_husk::ridden_input(mob, input, game_time),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_input(mob, input, game_time),
         Which::D1(kind) => kind.hooks().ridden_input(mob, input, game_time),
         _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
     }
@@ -1215,6 +1243,7 @@ pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
         Which::Pig => pig::ridden_speed(mob),
         Which::C1(C1::Strider) => strider::ridden_speed(mob),
         Which::C1(C1::CamelHusk) => camel_husk::ridden_speed(mob, rider_sprinting),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_speed(mob, rider_sprinting),
         Which::D1(kind) => kind.hooks().ridden_speed(mob, rider_sprinting),
         _ => mob.mob.body.speed,
     }
@@ -1226,6 +1255,7 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
         Which::Pig => pig::tick_ridden(cx, rider, input),
         Which::C1(C1::Strider) => strider::tick_ridden(cx, rider, input),
         Which::C1(C1::CamelHusk) => camel_husk::tick_ridden(cx, rider, input),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::tick_ridden(cx, rider, input),
         Which::D1(kind) => kind.hooks().tick_ridden(cx, rider, input),
         _ => {}
     }
@@ -1237,6 +1267,7 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
         Which::Pig => pig::can_use_saddle(mob),
         Which::C1(C1::Strider) => strider::can_use_saddle(mob),
         Which::C1(C1::CamelHusk) => camel_husk::can_use_saddle(mob),
+        Which::C1(C1::ZombieNautilus) => abstract_nautilus::can_use_saddle(mob),
         Which::D1(kind) => kind.hooks().can_use_saddle(mob),
         _ => false,
     }
@@ -1250,6 +1281,7 @@ pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
         Which::Pig => pig::player_controls(mob, hands),
         Which::C1(C1::Strider) => strider::player_controls(mob, hands),
         Which::C1(C1::CamelHusk) => camel_husk::player_controls(mob),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
         Which::D1(kind) => kind.hooks().player_controls(mob, hands),
         _ => true,
     }
@@ -1259,6 +1291,7 @@ pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
 pub fn can_jump(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
         Which::C1(C1::CamelHusk) => camel_husk::can_jump(mob),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::can_jump(mob),
         Which::D1(kind) => kind.hooks().can_jump(mob),
         _ => false,
     }
@@ -1268,6 +1301,7 @@ pub fn can_jump(mob: &Mob) -> bool {
 pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
     match Which::of(&cx.mob().species) {
         Which::C1(C1::CamelHusk) => camel_husk::on_player_jump(cx, power),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::on_player_jump(cx, power),
         Which::D1(kind) => kind.hooks().on_player_jump(cx, power),
         _ => {}
     }
@@ -1277,6 +1311,7 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
     match Which::of(&cx.mob().species) {
         Which::C1(C1::CamelHusk) => camel_husk::handle_start_jump(cx, scale),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_start_jump(cx, scale),
         Which::D1(kind) => kind.hooks().handle_start_jump(cx, scale),
         _ => {}
     }
@@ -1286,6 +1321,7 @@ pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
 pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::C1(C1::CamelHusk) => camel_husk::handle_stop_jump(cx),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_stop_jump(cx),
         Which::D1(kind) => kind.hooks().handle_stop_jump(cx),
         _ => {}
     }
@@ -1297,6 +1333,8 @@ pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
 pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> breeding::BreedOffspring {
     match Which::of(&cx.mob().species) {
         Which::D1(kind) => kind.hooks().get_breed_offspring(cx, partner),
+        // M11d NT: `ZombieNautilus.getBreedOffspring` is null.
+        Which::C1(C1::ZombieNautilus) => breeding::BreedOffspring::None,
         _ => breeding::BreedOffspring::Generic,
     }
 }

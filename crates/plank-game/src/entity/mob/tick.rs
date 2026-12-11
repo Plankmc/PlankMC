@@ -1013,6 +1013,10 @@ fn travel_mob(
     if matches!(mob.species, super::species::Species::Frog(_)) {
         input.frog_swim = true;
     }
+    // M11d NT: a nautilus's own `travelInWater`.
+    if mob.species.nautilus_base().is_some() {
+        input.nautilus_swim = true;
+    }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
         input.fluids.in_lava = false;

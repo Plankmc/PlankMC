@@ -105,6 +105,7 @@ fn input(forward: bool, left: bool) -> RideInput {
         sprint: false,
         backward: false,
         right: false,
+        rider_pitch: 0.0,
     }
 }
 

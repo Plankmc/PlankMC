@@ -27,6 +27,8 @@ pub struct FollowTemptation {
     pub baby_close_enough: f64,
     /// `lookInTheEyes`.
     pub look_in_the_eyes: bool,
+    /// The sniffer's `start` override: reset its sniffing before following.
+    pub reset_sniffing: bool,
 }
 
 const TEMPT_ENTRY: &[(MemoryId, MemoryStatus)] = &[
@@ -46,7 +48,15 @@ impl FollowTemptation {
             close_enough,
             baby_close_enough: close_enough,
             look_in_the_eyes: false,
+            reset_sniffing: false,
         }
+    }
+
+    /// The sniffer's temptation: `start` also resets its sniffing.
+    #[must_use]
+    pub const fn with_reset_sniffing(mut self) -> Self {
+        self.reset_sniffing = true;
+        self
     }
 
     /// The node of `behavior`: a leaf that never times out (the armadillo: speed 1.25,
@@ -69,8 +79,12 @@ impl FollowTemptation {
         true
     }
 
-    /// `start`: nothing.
-    pub fn start(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
+    /// `start`: nothing (the sniffer's resets its sniffing).
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
+        if self.reset_sniffing {
+            crate::entity::mob::kinds::sniffer::reset_sniffing(cx, memories);
+        }
+    }
 
     /// `canStillUse`: a tempting player, no breed target, no panic.
     pub fn can_still_use(&mut self, _: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) -> bool {

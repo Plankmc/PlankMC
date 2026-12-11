@@ -96,6 +96,18 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
     // CU: a sulfur cube's `canPickUpLoot` is "no body item", whatever the flag.
     let can_pick_up = match &mob.species {
         super::species::Species::SulfurCube(data) => !data.has_body,
+        // M11d AL: `Allay.canPickUpLoot` is dynamic: no pickup cooldown and a held item.
+        super::species::Species::Allay(_) => {
+            let on_cooldown = ai
+                .as_deref()
+                .and_then(|ai| ai.brain.as_deref())
+                .is_some_and(|brain| {
+                    brain
+                        .memories
+                        .has(crate::entity::ai::brain::memory::MemoryId::ItemPickupCooldownTicks)
+                });
+            super::kinds::allay::can_pick_up_loot(cx, on_cooldown)
+        }
         _ => mob.mob.can_pick_up_loot,
     };
     if !can_pick_up || !cx.is_alive() || mob.living.dead || !cx.rules().mob_griefing {
@@ -143,6 +155,9 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
                         } else if matches!(cx.mob().species, super::species::Species::Fox(_)) {
                             // FO: `Fox.canHoldItem`.
                             super::kinds::fox::can_hold_item(cx, item.stack())
+                        } else if matches!(cx.mob().species, super::species::Species::Allay(_)) {
+                            // M11d AL: the held item, `mob_griefing` and the inventory room.
+                            super::kinds::allay::wants_to_pick_up(cx, item.stack())
                         } else if matches!(cx.mob().species, super::species::Species::Panda(_)) {
                             // PN: `Panda.canPickUpAndEat`, an empty main hand and ground
                             // food.
@@ -157,6 +172,9 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
         };
         if ready && piglin {
             super::kinds::piglin::pick_up_item(cx, ai.as_deref_mut(), id);
+        } else if ready && matches!(cx.mob().species, super::species::Species::Allay(_)) {
+            // M11d AL: the item goes into the allay's inventory, not a slot.
+            super::kinds::allay::pick_up_item(cx, id);
         } else if ready {
             pick_up_item(cx, id);
         }

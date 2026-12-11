@@ -166,6 +166,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(digging) = kinds::warden::pose_dimensions(species, (width, height, eye)) {
         return digging;
     }
+    // M11d SN: a digging sniffer's shorter box (`DIGGING_DIMENSIONS`, scaled by age).
+    if let Species::Sniffer(data) = species {
+        return kinds::sniffer::dimensions(data.state, baby, (width, height, eye));
+    }
 
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
@@ -209,6 +213,12 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
         Species::Goat(_) => (0.45, 0.65, 0.593_75),
         Species::PolarBear(_) => (0.7, 0.7, 0.343_75),
+        // M11d HG: `HappyGhast.BABY_DIMENSIONS` (the type's box scaled 0.2375, eye 0.46875).
+        Species::HappyGhast(_) => (
+            width * kinds::happy_ghast::BABY_SCALE,
+            height * kinds::happy_ghast::BABY_SCALE,
+            kinds::happy_ghast::BABY_EYE_HEIGHT,
+        ),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

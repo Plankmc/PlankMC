@@ -44,7 +44,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:guardian"
             | "minecraft:elder_guardian"
             // M11d AX: the axolotl spawns in water.
-            | "minecraft:axolotl",
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus spawns in water.
+            | "minecraft:nautilus",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
@@ -61,7 +63,12 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
             | "minecraft:bee"
             // M11c2 WD: NO_RESTRICTIONS.
-            | "minecraft:warden",
+            | "minecraft:warden"
+            // M11d AL: the allay has no SpawnPlacements entry.
+            | "minecraft:allay"
+            // M11d SN: the sniffer registers no placement type, so the default is
+            // NO_RESTRICTIONS.
+            | "minecraft:sniffer",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }
@@ -76,7 +83,9 @@ pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
             "minecraft:drowned"
             | "minecraft:guardian"
             | "minecraft:elder_guardian"
-            | "minecraft:axolotl",
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus registration uses MOTION_BLOCKING_NO_LEAVES.
+            | "minecraft:nautilus",
         ) => HeightmapKind::MotionBlockingNoLeaves,
         // M11d PR: the parrot's registration uses MOTION_BLOCKING.
         Some("minecraft:parrot") => HeightmapKind::MotionBlocking,

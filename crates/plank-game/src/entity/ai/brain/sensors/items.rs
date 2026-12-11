@@ -96,6 +96,8 @@ pub fn wants_to_pick_up(cx: &MobCtx<'_>, memories: &Memories, stack: &ItemStack)
             crate::entity::mob::kinds::piglin::wants_to_pick_up(cx, memories, stack)
         }
         Species::PiglinBrute(_) => stack.item().name() == "minecraft:golden_axe",
+        // M11d AL: the allay wants items matching its held item while the inventory has room.
+        Species::Allay(_) => crate::entity::mob::kinds::allay::wants_to_pick_up(cx, stack),
         _ => true,
     }
 }

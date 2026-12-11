@@ -47,6 +47,8 @@ pub enum SensorKind {
     FrogAttackables,
     /// `TemptingSensor` with the frog's food (M11d FR).
     FrogTemptations,
+    /// `TemptingSensor` with the nautilus's food (M11d NT).
+    NautilusTemptations,
     /// `IsInWaterSensor` (M11d FR).
     IsInWater,
     /// `AxolotlAttackablesSensor` (M11d AX).
@@ -73,6 +75,7 @@ impl SensorKind {
             Self::PiglinBruteSpecific => "piglin_brute_specific_sensor",
             Self::FrogAttackables => "frog_attackables",
             Self::FrogTemptations => "frog_temptations",
+            Self::NautilusTemptations => "nautilus_temptations",
             Self::IsInWater => "is_in_water",
             Self::AxolotlAttackables => "axolotl_attackables",
             Self::BreezeAttackEntity => "breeze_attack_entity_sensor",
@@ -97,7 +100,9 @@ impl SensorKind {
                 MemoryId::NearestVisibleLivingEntities,
             ],
             Self::HurtBy => &[MemoryId::HurtBy, MemoryId::HurtByEntity],
-            Self::FoodTemptations | Self::FrogTemptations => &[MemoryId::TemptingPlayer],
+            Self::FoodTemptations | Self::FrogTemptations | Self::NautilusTemptations => {
+                &[MemoryId::TemptingPlayer]
+            }
             Self::NearestAdult => &[
                 MemoryId::NearestVisibleAdult,
                 MemoryId::NearestVisibleLivingEntities,
@@ -220,6 +225,8 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         // `TemptingSensor(FrogAi.getTemptations())`: the `#minecraft:frog_food` item tag (the
         // frog's and the tadpole's temptation).
         SensorKind::FrogTemptations => temptations(cx, memories, TemptationKind::Frog),
+        // `TemptingSensor(NautilusAi.getTemptations())`: the `#minecraft:nautilus_food` tag.
+        SensorKind::NautilusTemptations => temptations(cx, memories, TemptationKind::Nautilus),
         SensorKind::IsInWater => {
             memories.set_optional(
                 MemoryId::IsInWater,
@@ -305,6 +312,8 @@ enum TemptationKind {
     Animal,
     /// `FrogAi.getTemptations()`: the frog food item tag.
     Frog,
+    /// `NautilusAi.getTemptations()`: the nautilus food item tag.
+    Nautilus,
 }
 
 /// `TemptingSensor`: the nearest non-spectator player within the tempt range (no line of
@@ -338,6 +347,7 @@ fn temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories, kind: TemptationK
             && facts.hands.iter().any(|&item| match kind {
                 TemptationKind::Animal => kinds::is_food(type_id, item),
                 TemptationKind::Frog => kinds::frog::is_food(item),
+                TemptationKind::Nautilus => kinds::abstract_nautilus::is_food(item),
             })
     });
     players.retain(|facts| conditions.test(cx.mob, None, facts));

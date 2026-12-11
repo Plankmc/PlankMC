@@ -41,7 +41,8 @@ const TRACE_LLAMA: &str = include_str!("testdata/trace_d_llama.txt");
 const BREED_FOX: &str = include_str!("testdata/breed_d_fox.txt");
 /// The frog breed records copied from the oracle harness (B, P, O, E, Q, R lines).
 const BREED_FROG: &str = include_str!("testdata/breed_d_frog.txt");
-/// The frog and tadpole brain trace case text copied from the oracle harness (T lines).
+/// The frog, tadpole and allay brain trace case text copied from the oracle harness
+/// (T lines).
 const TRACE_BRAIN: &str = include_str!("testdata/trace_d_brain.txt");
 /// The polar bear trace case text copied from the oracle harness (H, T and U lines).
 const TRACE_POLAR: &str = include_str!("testdata/trace_d_polar.txt");
