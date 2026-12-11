@@ -140,3 +140,18 @@ fn m11d_seam_vehicle_entity_rests_on_a_boat() {
     let base = &world.context_ref().entities.get(free).unwrap().base;
     assert!((base.pos.y - (-59.7)).abs() < 1.0e-9, "{}", base.pos.y);
 }
+
+/// A vehicle mover (`AbstractBoat.canVehicleCollide`) also collides with what is pushable: a
+/// minecart is stopped by another minecart and by a mob, a chicken is not stopped by a cart.
+#[test]
+fn a_vehicle_mover_collides_with_pushable_entities() {
+    let mut world = MemoryWorld::new();
+    let mover = spawn(&mut world, "minecraft:minecart", [0.5, -60.0, 0.5], 1);
+    let cart = spawn(&mut world, "minecraft:minecart", [0.5, -60.0, 1.5], 2);
+    let chicken = spawn(&mut world, "minecraft:chicken", [0.5, -60.0, -0.5], 3);
+    let area = around([0.5, -60.0, 0.5], 8.0);
+    let found = colliding_entities(&world, &area, Some(EntityRef::Stored(mover)));
+    assert_eq!(ids(&found), [cart, chicken], "{found:?}");
+    let found = colliding_entities(&world, &area, Some(EntityRef::Stored(chicken)));
+    assert!(found.is_empty(), "{found:?}");
+}
