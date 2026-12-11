@@ -50,6 +50,23 @@ M7), so that nothing written before then has to be revisited.
   villagers, portal linking, bees or lodestones; even then `Valid:0b` for edited sections remains
   a cheap safety net.
 
+### M11e PO amendment (villages)
+
+Villagers hold tickets on beds, job sites and meeting points, so Plank now owns the POI
+records it reads:
+
+- A loaded section keeps its `Valid` flag and every record's `free_tickets`; a `Valid:1b`
+  section is trusted and never rebuilt.
+- A `Valid:0b` (or absent-`Valid`) section is rebuilt from its blocks when its chunk becomes
+  FULL, keeping the stored record (type and tickets) at every position that still holds a
+  point of interest, exactly like vanilla's `PoiSection.refresh`; the section is then
+  `Valid:1b`.
+- A section Plank changes is written back `Valid:1b` with its records (`pos`, `type`,
+  `free_tickets`), preserving unknown root, section and record keys and records of unknown
+  types.
+- Ticket counts stay in `0..=max_tickets`: acquiring at zero and releasing at capacity fail.
+- The M7 invalidation above stays as the fallback for records Plank cannot read.
+
 ### M3
 
 M3 implements none of the above, because it needs none of it: Plank opens neither `entities/` nor

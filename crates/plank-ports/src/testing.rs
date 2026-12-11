@@ -26,9 +26,9 @@ use crate::{
     AdminListEntries, AdminListStore, AdminLists, AuthOutcome, Authenticator, ChunkKey,
     ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer, ForwardingError,
     IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
-    PlayerSave, PoiInvalidation, ProfileKeyAuthority, ProxyForwarding, SaveIntent, SessionQuery,
-    ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, StoredEntities, StoredPlayer,
-    UserCache, WorldStorage,
+    PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, PoiSectionSave, ProfileKeyAuthority,
+    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, StorageBacklog, StorageError,
+    StorageErrorKind, StoredEntities, StoredPlayer, UserCache, WorldStorage,
 };
 
 /// An authenticator that never confirms an account (offline-mode tests).
@@ -146,6 +146,10 @@ pub enum Request {
     SaveEntities(ChunkKey, usize),
     /// [`WorldStorage::invalidate_poi`].
     InvalidatePoi(ChunkKey),
+    /// [`WorldStorage::load_poi`].
+    LoadPoi(ChunkKey),
+    /// [`WorldStorage::save_poi`].
+    SavePoi(ChunkKey),
     /// [`WorldStorage::load_player`].
     LoadPlayer(Uuid),
     /// [`WorldStorage::save_player`].
@@ -209,6 +213,9 @@ struct State {
     failed_entities: HashMap<ChunkKey, EntitySave>,
     refused_entities: HashSet<ChunkKey>,
     poi: HashMap<ChunkKey, Vec<BlockPos>>,
+    poi_sections: HashMap<ChunkKey, Vec<PoiSectionSave>>,
+    scripted_poi: HashMap<ChunkKey, PoiLoadResult>,
+    refused_poi: HashSet<ChunkKey>,
     players: HashMap<Uuid, PlayerSave>,
     level: Option<LevelSave>,
     failed: HashMap<ChunkKey, ChunkSave>,
@@ -226,6 +233,8 @@ enum Job {
     SaveChunk(ChunkKey, ChunkSave),
     SaveEntities(ChunkKey, EntitySave),
     InvalidatePoi(ChunkKey, PoiInvalidation),
+    LoadPoi(ChunkKey),
+    SavePoi(ChunkKey, PoiSave),
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
     SaveLevel(LevelSave),
@@ -234,7 +243,10 @@ enum Job {
 
 impl Job {
     const fn is_read(&self) -> bool {
-        matches!(self, Self::LoadChunk(_) | Self::LoadPlayer(_))
+        matches!(
+            self,
+            Self::LoadChunk(_) | Self::LoadPoi(_) | Self::LoadPlayer(_)
+        )
     }
 
     const fn is_write(&self) -> bool {
@@ -243,6 +255,7 @@ impl Job {
             Self::SaveChunk(..)
                 | Self::SaveEntities(..)
                 | Self::InvalidatePoi(..)
+                | Self::SavePoi(..)
                 | Self::SavePlayer(..)
                 | Self::SaveLevel(_)
         )
@@ -267,6 +280,12 @@ impl MemoryStorage {
     /// `Missing`).
     pub fn script_entities(&self, key: ChunkKey, result: EntityLoadResult) {
         self.state().scripted_entities.insert(key, result);
+    }
+
+    /// What POI loads of `key` return while no POI save was stored for it (default
+    /// `Missing`).
+    pub fn script_poi(&self, key: ChunkKey, result: PoiLoadResult) {
+        self.state().scripted_poi.insert(key, result);
     }
 
     /// What loads of `uuid` return while nothing was saved for it (default `NotFound`).
@@ -342,6 +361,15 @@ impl MemoryStorage {
         self.state().poi.get(&key).cloned().unwrap_or_default()
     }
 
+    /// The written POI sections of a chunk, in section Y order.
+    pub fn poi_sections(&self, key: ChunkKey) -> Vec<PoiSectionSave> {
+        self.state()
+            .poi_sections
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The last stored save of a player.
     pub fn player(&self, uuid: Uuid) -> Option<PlayerSave> {
         self.state().players.get(&uuid).cloned()
@@ -391,6 +419,11 @@ impl State {
                 self.poi.entry(key).or_default().extend(changed.changed);
                 None
             }
+            Job::LoadPoi(key) => Some(IoCompletion::PoiLoaded {
+                key,
+                result: self.read_poi(key),
+            }),
+            Job::SavePoi(key, save) => self.write_poi(key, &save),
             Job::LoadPlayer(request) => Some(IoCompletion::PlayerLoaded {
                 uuid: request.uuid,
                 result: self.read_player(request.uuid),
@@ -534,6 +567,58 @@ impl State {
         result
     }
 
+    fn read_poi(&mut self, key: ChunkKey) -> PoiLoadResult {
+        let queued = self.jobs.iter().filter_map(|job| match job {
+            Job::SavePoi(k, save) if *k == key => Some(save),
+            _ => None,
+        });
+        let mut sections = self.poi_sections.get(&key).cloned().unwrap_or_default();
+        let mut queued_any = false;
+        for save in queued {
+            merge_poi_sections(&mut sections, save);
+            queued_any = true;
+        }
+        if queued_any || self.poi_sections.contains_key(&key) {
+            return PoiLoadResult::Loaded(sections);
+        }
+        let result = self
+            .scripted_poi
+            .get(&key)
+            .cloned()
+            .unwrap_or(PoiLoadResult::Missing);
+        if matches!(
+            result,
+            PoiLoadResult::Refused { .. } | PoiLoadResult::Corrupt { .. }
+        ) {
+            self.refused_poi.insert(key);
+        }
+        result
+    }
+
+    fn write_poi(&mut self, key: ChunkKey, save: &PoiSave) -> Option<IoCompletion> {
+        if self.refused_poi.contains(&key) {
+            return Some(IoCompletion::PoiSaveFailed {
+                key,
+                error: StorageError::new(
+                    StorageErrorKind::Refused,
+                    format!(
+                        "Refusing to overwrite the POI data of chunk {}: it could not be read this \
+                         session",
+                        key.pos
+                    ),
+                ),
+            });
+        }
+        if let Some(kind) = self.fail_saves {
+            return Some(IoCompletion::PoiSaveFailed {
+                key,
+                error: injected(kind),
+            });
+        }
+        merge_poi_sections(self.poi_sections.entry(key).or_default(), save);
+        None
+    }
+
     fn write_entities(&mut self, key: ChunkKey, save: EntitySave) -> Option<IoCompletion> {
         if self.refused_entities.contains(&key) {
             return Some(IoCompletion::EntitySaveFailed {
@@ -572,6 +657,18 @@ impl State {
             self.jobs.push_back(Job::SaveEntities(key, save));
         }
         self.failed_entities.remove(&key);
+    }
+
+    fn absorb_poi_save(&mut self, key: ChunkKey, save: PoiSave) {
+        if let Some(Job::SavePoi(_, queued)) = self
+            .jobs
+            .iter_mut()
+            .find(|job| matches!(job, Job::SavePoi(k, _) if *k == key))
+        {
+            merge_poi_sections(&mut queued.sections, &save);
+        } else {
+            self.jobs.push_back(Job::SavePoi(key, save));
+        }
     }
 
     fn absorb_poi(&mut self, key: ChunkKey, changed: PoiInvalidation) {
@@ -664,6 +761,22 @@ impl WorldStorage for MemoryStorage {
         state.requests.push(Request::InvalidatePoi(key));
         if !state.shut_down {
             state.absorb_poi(key, changed);
+        }
+    }
+
+    fn load_poi(&self, key: ChunkKey) {
+        let mut state = self.state();
+        state.requests.push(Request::LoadPoi(key));
+        if !state.shut_down {
+            state.jobs.push_back(Job::LoadPoi(key));
+        }
+    }
+
+    fn save_poi(&self, key: ChunkKey, save: PoiSave) {
+        let mut state = self.state();
+        state.requests.push(Request::SavePoi(key));
+        if !state.shut_down {
+            state.absorb_poi_save(key, save);
         }
     }
 
@@ -860,6 +973,18 @@ fn stored_entities(save: &EntitySave) -> EntityLoadResult {
 
 fn injected(kind: StorageErrorKind) -> StorageError {
     StorageError::new(kind, format!("injected {kind:?} failure"))
+}
+
+/// Merges `save`'s sections into `stored` (a section replaces one with the same Y) and sorts
+/// them by Y.
+fn merge_poi_sections(stored: &mut Vec<PoiSectionSave>, save: &PoiSave) {
+    for section in &save.sections {
+        match stored.iter_mut().find(|old| old.y == section.y) {
+            Some(slot) => *slot = section.clone(),
+            None => stored.push(section.clone()),
+        }
+    }
+    stored.sort_by_key(|section| section.y);
 }
 
 /// What a stored save reads back as: the owned fields become stored values (items given in
