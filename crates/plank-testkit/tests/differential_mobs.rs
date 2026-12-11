@@ -632,25 +632,43 @@ pub(crate) fn uuid_ints(uuid: uuid::Uuid) -> String {
 }
 
 /// An `entity_data` line without the entry `index` (`19=...`): the index and its value (up to
-/// the next entry or the closing bracket) are removed. Other lines are returned unchanged.
+/// the next entry or the closing bracket) are removed. A value may hold a `, ` of its own
+/// (`Variant { serializer: 26, id: 3 }`), so entries end only outside braces. Other lines are
+/// returned unchanged.
 pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
     let key = format!("{index}=");
     let Some(i) = l.find(&key) else {
         return l.to_owned();
     };
-    let rest = &l[i..];
-    let end = rest
-        .find(", ")
-        .map(|j| i + j + 2)
-        .or_else(|| rest.find(']').map(|j| i + j));
+    let rest = &l[i + key.len()..];
+    let mut depth = 0_i32;
+    let mut end = None;
+    let mut separator = 0;
+    for (j, c) in rest.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ')' if depth > 0 => depth -= 1,
+            ']' if depth > 0 => depth -= 1,
+            ']' => {
+                end = Some(i + key.len() + j);
+                break;
+            }
+            ',' if depth == 0 && rest[j + 1..].starts_with(' ') => {
+                end = Some(i + key.len() + j);
+                separator = 2;
+                break;
+            }
+            _ => {}
+        }
+    }
     match end {
         // The last entry: the separator before it goes too, so both servers print the list
         // alike whichever of them sent the removed entry.
-        Some(end) if l[end..].starts_with(']') => {
+        Some(end) if separator == 0 => {
             let head = &l[..i];
             format!("{}{}", head.strip_suffix(", ").unwrap_or(head), &l[end..])
         }
-        Some(end) => format!("{}{}", &l[..i], &l[end..]),
+        Some(end) => format!("{}{}", &l[..i], &l[end + separator..]),
         None => l.to_owned(),
     }
 }
