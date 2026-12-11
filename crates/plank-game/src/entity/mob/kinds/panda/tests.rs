@@ -253,9 +253,9 @@ fn finalized_panda(difficulty: i32, seed: i64) -> (MemoryWorld, i32) {
 }
 
 /// The oracle's `S panda <difficulty> <seed>` fields: genes, follow-range modifier amount, mob
-/// random's next long and level random's next long. The committed `lr` of seeds 0..2 is not
-/// the naive replay of the level random (see the module notes); the table keeps it for the
-/// record, and the test only compares what the stream explains.
+/// random's next long and level random's next long. The `lr` hex is Java's `nextLong` text,
+/// whose upper half borrows when the lower int is negative (the Rust codec keeps the same
+/// signed arithmetic).
 #[allow(clippy::unreadable_literal)]
 const PANDA_S: [(i64, Gene, Gene, f64, u64, u64); 6] = [
     (0, Gene::Normal, Gene::Normal, -0.04558178396158979, 0xb5ceadaf3f35da2f, 0x1df4250298f8ba3e),
@@ -269,7 +269,7 @@ const PANDA_S: [(i64, Gene, Gene, f64, u64, u64); 6] = [
 #[test]
 fn m11d_pn_finalize_draws_the_two_genes_then_the_mob_part() {
     for difficulty in [1, 2, 3] {
-        for (seed, main, hidden, amount, mr, _lr) in PANDA_S {
+        for (seed, main, hidden, amount, mr, lr) in PANDA_S {
             let (mut world, id) = finalized_panda(difficulty, seed);
             let data = panda_of(&world, id);
             assert_eq!(data.main_gene, main, "seed {seed} main");
@@ -286,6 +286,11 @@ fn m11d_pn_finalize_draws_the_two_genes_then_the_mob_part() {
                 world.context().entity_random.next_long().cast_unsigned(),
                 mr,
                 "seed {seed} mob random"
+            );
+            assert_eq!(
+                world.context().random.next_long().cast_unsigned(),
+                lr,
+                "seed {seed} level random"
             );
             // The genes are drawn first: two bounded 16s.
             let mut reference = LegacyRandom::new(seed);
@@ -720,7 +725,7 @@ fn m11d_pn_trace_lines_match_the_oracle() {
 
 #[test]
 fn m11d_pn_mobdata_lines_match_the_oracle() {
-    use crate::entity::mob::tests::a_line;
+    use crate::entity::mob::tests::{a_line, spawn_line};
 
     const DIGEST: &str = include_str!("../../../ai/testdata/mobdata_d.digest");
     let mut checked = 0;
@@ -735,12 +740,26 @@ fn m11d_pn_mobdata_lines_match_the_oracle() {
         let line = match parts.as_slice() {
             ["A", path] => a_line(path),
             ["N", path] => navigation_line(path),
+            [tag @ ("S" | "P"), path, difficulty, seed] => {
+                let level = match *difficulty {
+                    "easy" => 1,
+                    "normal" => 2,
+                    _ => 3,
+                };
+                spawn_line(
+                    tag,
+                    path,
+                    (difficulty, level),
+                    seed.parse().unwrap(),
+                    SpawnReason::Natural,
+                )
+            }
             _ => continue,
         };
         checked += 1;
         assert_eq!(sha16(line.as_bytes()), expected, "{key}\n  plank: {line}");
     }
-    assert_eq!(checked, 2, "the panda A and N lines");
+    assert_eq!(checked, 20, "the panda A, N and S lines");
 }
 
 /// The oracle `N` line of a mob: its navigation's kind, evaluator, doors, float and the
@@ -1045,4 +1064,171 @@ fn spawn_world(f: &crate::entity::ai::path::fixture::Fixture) -> MemoryWorld {
     context.environment.day_time = 18_000;
     context.environment.sky_darken = 11;
     world
+}
+
+// =============================================================================================
+// More behaviour: eating, lying, hurting and the food interaction
+// =============================================================================================
+
+/// A world with the player `PLAYER` holding `hand` and one panda.
+const PLAYER: i32 = 5;
+
+fn world_with_player(hand: plank_items::ItemId) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = hand;
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:panda", AT);
+    (world, id)
+}
+
+#[test]
+fn m11d_pn_bamboo_on_an_adult_in_love_makes_it_sit_hold_and_eat_it() {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let (mut world, id) = world_with_player(bamboo);
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    mob.mob.ageable.as_mut().unwrap().in_love = 600;
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Success(SwingSource::Server)
+        );
+    }
+    let data = panda_of(&world, id);
+    assert!(data.is_sitting(), "the food makes it sit");
+    assert!(data.is_eating(), "and eat");
+    let hand = mob_of(&world, id).mob.equipment.get(EquipmentSlot::Mainhand);
+    assert_eq!(hand.item().name(), "minecraft:bamboo");
+}
+
+#[test]
+fn m11d_pn_bamboo_grows_a_baby_up() {
+    use crate::interaction::use_on::{InteractionResult, SwingSource};
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let (mut world, id) = world_with_player(bamboo);
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    mob.mob.ageable.as_mut().unwrap().age = -24_000;
+    let age = {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        crate::entity::mob::breeding::age(cx.mob())
+    };
+    assert!(age > -24_000, "fed, it grows: {age}");
+}
+
+#[test]
+fn m11d_pn_a_hurt_stands_a_sitting_panda_up() {
+    let (mut world, id) = world_with();
+    edit_panda(&mut world, id, |data| data.sit(true));
+    let source = crate::living::damage::DamageSource::of("minecraft:mob_attack");
+    let _ = crate::entity::mob::kinds::before_hurt(&mut world, id, &source, 1.0);
+    assert!(!panda_of(&world, id).is_sitting());
+}
+
+#[test]
+fn m11d_pn_lie_on_back_only_for_a_lazy_panda() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:panda", AT);
+    let mut goal = PandaLieOnBackGoal::default();
+    h.run(|cx| {
+        cx.mob.base_mut().tick_count = 1;
+        *cx.mob.e() = JavaRandom::new(1);
+        assert!(!goal.can_use(cx), "not lazy: no roll");
+        super::update(cx.mob, |data| data.main_gene = Gene::Lazy);
+    });
+    // reducedTickDelay(400) = 200.
+    let seed = (0..10_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(200) == 1)
+        .unwrap();
+    h.run(|cx| {
+        *cx.mob.e() = JavaRandom::new(seed);
+        assert!(goal.can_use(cx));
+        goal.start(cx);
+    });
+    assert!(panda_of(&h.world, h.id).is_on_back());
+}
+
+#[test]
+fn m11d_pn_eating_starts_after_the_sitting_roll() {
+    use crate::entity::ai::test_support::Harness;
+
+    let mut h = Harness::new("minecraft:panda", AT);
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    h.run(|cx| {
+        super::update(cx.mob, |data| data.sit(true));
+        cx.mob.mob_mut().mob.equipment.set(
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::of(bamboo, 1),
+        );
+    });
+    let seed = (0..10_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(80) == 1)
+        .unwrap();
+    h.run(|cx| {
+        *cx.mob.e() = JavaRandom::new(seed);
+        super::tick(cx.mob);
+    });
+    assert!(panda_of(&h.world, h.id).is_eating());
+}
+
+#[test]
+fn m11d_pn_picks_up_ground_food_only_with_an_empty_hand() {
+    let (mut world, id) = world_with();
+    let item = |name: &str| plank_items::ItemId::from_name(name).unwrap();
+    let stack = |item| plank_items::ItemStack::of(item, 2);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert!(can_pick_up_and_eat_item(&cx, &stack(item("minecraft:bamboo"))));
+    assert!(can_pick_up_and_eat_item(&cx, &stack(item("minecraft:cake"))));
+    assert!(!can_pick_up_and_eat_item(&cx, &stack(item("minecraft:apple"))));
+    assert!(pick_up_item(&mut cx, &stack(item("minecraft:bamboo"))));
+    assert_eq!(
+        cx.mob()
+            .mob
+            .equipment
+            .get(EquipmentSlot::Mainhand)
+            .count(),
+        2,
+        "the whole stack"
+    );
+    assert_eq!(
+        cx.mob()
+            .mob
+            .drop_chances
+            .get(EquipmentSlot::Mainhand),
+        2.0,
+        "a guaranteed drop"
+    );
+    assert!(
+        !can_pick_up_and_eat_item(&cx, &stack(item("minecraft:cake"))),
+        "the hand is full"
+    );
 }

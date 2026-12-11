@@ -143,6 +143,10 @@ pub fn tick_with(cx: &mut MobCtx<'_>, mut ai: Option<&mut crate::entity::ai::Mob
                         } else if matches!(cx.mob().species, super::species::Species::Fox(_)) {
                             // FO: `Fox.canHoldItem`.
                             super::kinds::fox::can_hold_item(cx, item.stack())
+                        } else if matches!(cx.mob().species, super::species::Species::Panda(_)) {
+                            // PN: `Panda.canPickUpAndEat`, an empty main hand and ground
+                            // food.
+                            super::kinds::panda::can_pick_up_and_eat_item(cx, item.stack())
                         } else {
                             wants_to_pick_up(type_id, item.stack())
                         }
@@ -180,6 +184,14 @@ fn pick_up_item(cx: &mut MobCtx<'_>, item_entity: i32) {
     if matches!(cx.mob().species, super::species::Species::SulfurCube(_)) {
         if super::kinds::sulfur_cube::pick_up_item(cx, item_entity, &stack) {
             finish_take(cx, item_entity, &stack, 1);
+        }
+        return;
+    }
+    // PN: `Panda.pickUpItem` takes the whole stack to its main hand with a guaranteed drop.
+    if matches!(cx.mob().species, super::species::Species::Panda(_)) {
+        if super::kinds::panda::pick_up_item(cx, &stack) {
+            let count = stack.count();
+            finish_take(cx, item_entity, &stack, count);
         }
         return;
     }

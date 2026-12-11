@@ -20,7 +20,9 @@
 //! perform an action.
 //!
 //! Known differences: the cross-goal look-at of the breed goal, the eating particles (their
-//! draws are kept), and the passenger attachment of the baby box.
+//! draws are kept), the passenger attachment of the baby box, the bite flag and the bite
+//! sound (the attack path has no species hook), and the item pickup is the generic one with
+//! the panda's own hand rule.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
@@ -336,6 +338,31 @@ fn can_pick_up_and_eat(entity: &crate::entity::Entity) -> bool {
     entity.base.is_alive()
         && item.pickup_delay == 0
         && item_tagged(item.stack().item(), "minecraft:panda_eats_from_ground")
+}
+
+/// `Panda.canPickUpAndEat` for an item stack: the main hand is empty and the item is
+/// `#minecraft:panda_eats_from_ground`.
+pub(crate) fn can_pick_up_and_eat_item(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
+    cx.mob()
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand)
+        .is_empty()
+        && item_tagged(stack.item(), "minecraft:panda_eats_from_ground")
+}
+
+/// `Panda.pickUpItem`'s equipment part: the whole stack to the main hand, whose drop is then
+/// guaranteed.
+pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
+    if !can_pick_up_and_eat_item(cx, stack) {
+        return false;
+    }
+    let mob = cx.mob_mut();
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, stack.clone());
+    mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    true
 }
 
 /// The ids of the panda-eatable item entities within `range` of `cx`'s mob's box.
