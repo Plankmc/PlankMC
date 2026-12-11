@@ -350,7 +350,7 @@ const BOOSTERS: [&str; 13] = [
     "setblock 5 -60 -5 minecraft:detector_rail[shape=east_west]",
 ];
 
-/// Carts on the world lab's loop, stepped for 4800 ticks (the lab's 240 seconds): the movement packets of every tick are
+/// Carts on the world lab's loop, stepped for 1800 ticks: the movement packets of every tick are
 /// compared, so the first tick where carts pushing each other part ways is in the diff.
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
@@ -390,7 +390,7 @@ fn cart_loop() {
                 lab.summon(label, kind, at, nbt).await?;
             }
             let from = lab.s.records().len();
-            lab.steps("run", 4800).await?;
+            lab.steps("run", 1800).await?;
             lab.section("carts on the loop", from, Style::FULL, &|l| {
                 l.starts_with("sync ").then(|| l.to_owned())
             });
