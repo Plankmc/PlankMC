@@ -399,12 +399,17 @@ impl Species {
                 // M11d IG.
                 | Self::IronGolem(_)
                 | Self::SnowGolem(_)
+                // M11d PN.
+                | Self::Panda(_)
                 // M11d AX.
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
                 // M11d AL.
                 | Self::Allay(_)
+                // M11d GT.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 
@@ -486,12 +491,17 @@ impl Species {
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
+                // M11d PN: the panda is an `Animal`.
+                | Self::Panda(_)
                 // M11d PR: the parrot is an `Animal` (never a baby).
                 | Self::Parrot(_)
                 // M11d AX: the axolotl is an `Animal`.
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
                 | Self::Bee(_)
+                // M11d GT: the goat and the polar bear are `Animal`s.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 

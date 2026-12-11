@@ -769,7 +769,7 @@ fn malformed_leash_is_preserved() {
 /// Other mob types stay static entities.
 #[test]
 fn other_mobs_stay_static() {
-    let stored = Compound::new().with("id", "minecraft:goat").with(
+    let stored = Compound::new().with("id", "minecraft:sniffer").with(
         "Pos",
         Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
     );

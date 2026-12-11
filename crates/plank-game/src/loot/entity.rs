@@ -21,7 +21,7 @@ use crate::world::BlockWorld;
 
 /// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
 /// are `minecraft:gift` tables of one pool each).
-const GIFT_TABLES: [(&str, &str); 5] = [
+const GIFT_TABLES: [(&str, &str); 6] = [
     // M11d CT: the cat's morning gift, dropped when its sleeping owner wakes up.
     (
         "minecraft:gameplay/cat_morning_gift",
@@ -37,6 +37,11 @@ const GIFT_TABLES: [(&str, &str); 5] = [
     ),
     (
         "minecraft:brush/armadillo",
+        r#""#,
+    ),
+    // M11d PN: the panda's sneeze gift.
+    (
+        "minecraft:gameplay/panda_sneeze",
         r#""#,
     ),
     // M11c1 PG: the piglin's bartering.

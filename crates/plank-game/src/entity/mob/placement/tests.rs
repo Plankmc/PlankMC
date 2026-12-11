@@ -309,7 +309,20 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
 /// refusal.
 #[test]
 fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
-    let opaque_d1 = ["polar_bear"];
+    // Whichever D1 kinds still have no codec (packages land one by one; none left ends the check).
+    let opaque_d1: Vec<&str> = [
+        "panda",
+        "sniffer",
+        "allay",
+        "happy_ghast",
+        "nautilus",
+        "dolphin",
+        "mooshroom",
+        "copper_golem",
+    ]
+    .into_iter()
+    .filter(|name| !Species::for_type(ty(name)).has_runtime_codec())
+    .collect();
     let world = floor_world();
     for name in opaque_d1 {
         let mut e = JavaRandom::new(1000);

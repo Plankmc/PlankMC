@@ -35,6 +35,8 @@ pub enum EntityClass {
     Turtle,
     /// `Wolf`.
     Wolf,
+    /// `Fox` (M11d GT).
+    Fox,
     /// `AbstractSkeleton`: the skeleton and its variants (M11d WF).
     AbstractSkeleton,
     /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
@@ -110,6 +112,7 @@ impl EntityClass {
             Self::IronGolem => type_id == ids.iron_golem,
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
+            Self::Fox => crate::entity::types::type_name(type_id) == Some("minecraft:fox"),
             Self::AbstractSkeleton => matches!(
                 crate::entity::types::type_name(type_id),
                 Some(
@@ -186,12 +189,19 @@ pub enum TargetSelector {
     /// M11d IG: `target instanceof Enemy`, a monster (the snow golem's target; the iron
     /// golem's creeper exclusion is its `canAttack`).
     Enemy,
+    /// M11d GT: the polar bear's fox goal, only for an adult (`!this.isBaby()`), tested with
+    /// the mob.
+    MobNotBaby,
 }
 
 impl TargetSelector {
     fn function(self) -> Option<fn(&LivingFacts) -> bool> {
         match self {
-            Self::None | Self::DrownedOkTarget | Self::AngryAt | Self::WithinHeight4 => None,
+            Self::None
+            | Self::DrownedOkTarget
+            | Self::AngryAt
+            | Self::WithinHeight4
+            | Self::MobNotBaby => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
             Self::Attackable => Some(|facts: &LivingFacts| {
@@ -232,6 +242,7 @@ impl TargetSelector {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
             Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
+            Self::MobNotBaby => !mob.mob().is_baby(),
             Self::None
             | Self::TurtleBabyOnLand
             | Self::NotBaby

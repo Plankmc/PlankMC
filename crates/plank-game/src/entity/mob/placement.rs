@@ -56,6 +56,8 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:vindicator"
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
             | "minecraft:tadpole"
+            // M11d PN: the panda's placement is NO_RESTRICTIONS.
+            | "minecraft:panda"
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
             | "minecraft:bee"
             // M11d AL: the allay has no SpawnPlacements entry.
@@ -185,6 +187,10 @@ pub fn check_mob_rule(
         // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
         Species::Rabbit(_) => {
             super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PN: `PathfinderMob.checkSpawnRules`: the panda's walk target value.
+        Species::Panda(_) => {
+            super::kinds::panda::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d PR: the parrot's `Animal.getWalkTargetValue`.
         Species::Parrot(_) => {

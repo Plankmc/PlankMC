@@ -44,6 +44,8 @@ const BREED_FROG: &str = include_str!("testdata/breed_d_frog.txt");
 /// The frog, tadpole and allay brain trace case text copied from the oracle harness
 /// (T lines).
 const TRACE_BRAIN: &str = include_str!("testdata/trace_d_brain.txt");
+/// The polar bear trace case text copied from the oracle harness (H, T and U lines).
+const TRACE_POLAR: &str = include_str!("testdata/trace_d_polar.txt");
 
 /// The brain trace lines by digest key `<fixture>:<mob>:<case>:<tick>`.
 pub fn brain_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
@@ -255,6 +257,13 @@ pub fn llama_trace_lines() -> &'static std::collections::BTreeMap<String, String
     static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
         std::sync::OnceLock::new();
     LINES.get_or_init(|| case_lines(TRACE_LLAMA))
+}
+
+/// The oracle `T` and `U` lines of the polar bear cases, keyed like [`trace_lines`].
+pub fn polar_bear_trace_lines() -> &'static std::collections::BTreeMap<String, String> {
+    static LINES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    LINES.get_or_init(|| case_lines(TRACE_POLAR))
 }
 
 /// The oracle `T` and `U` lines of a copied case text, keyed as the digest keys them:

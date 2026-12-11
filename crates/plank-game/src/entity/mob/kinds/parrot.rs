@@ -28,13 +28,13 @@ use super::super::species::Species;
 use super::super::tame::TameData;
 use super::super::{Mob, MobCtx};
 use super::cow::{hand_item, item_tagged};
+use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::PanicGoal;
 use crate::entity::ai::goal::flying::FlyingGoal;
 use crate::entity::ai::goal::look::LookAtPlayerGoal;
 use crate::entity::ai::goal::movement::FloatGoal;
-use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::ai::goal::tame::{FollowOwnerGoal, SitWhenOrderedToGoal};
-use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::ai::{MobAi, Navigator};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::interaction::place_context::Hand;
@@ -103,7 +103,10 @@ impl ParrotData {
     pub fn load(&mut self, nbt: &Compound) {
         self.tame.load(nbt);
         self.sitting_pose = self.tame.sitting;
-        self.variant = nbt.int("Variant").unwrap_or(DEFAULT_VARIANT).clamp(0, MAX_VARIANT);
+        self.variant = nbt
+            .int("Variant")
+            .unwrap_or(DEFAULT_VARIANT)
+            .clamp(0, MAX_VARIANT);
     }
 
     /// `addAdditionalSaveData`: the tamable base, then `Variant`.
@@ -179,8 +182,10 @@ impl super::d1::Hooks for Hooks {
         ai.navigation.set_can_open_doors(false);
         ai.navigation.set_can_float(true);
         // `setPathfindingMalus(FIRE_IN_NEIGHBOR/FIRE/COCOA, -1)`.
-        ai.navigation
-            .set_malus(crate::entity::ai::path::types::PathType::FireInNeighbor, -1.0);
+        ai.navigation.set_malus(
+            crate::entity::ai::path::types::PathType::FireInNeighbor,
+            -1.0,
+        );
         ai.navigation
             .set_malus(crate::entity::ai::path::types::PathType::Fire, -1.0);
         ai.navigation
@@ -380,8 +385,7 @@ pub fn check_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 /// (a grass block below values 10, else the light cost) is at least 0.
 pub fn check_mob_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    let grass =
-        crate::blocks::families::state::name(world.state(below)) == "minecraft:grass_block";
+    let grass = crate::blocks::families::state::name(world.state(below)) == "minecraft:grass_block";
     let value = if grass {
         10.0
     } else {
@@ -439,7 +443,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Success(SwingSource::Server);
     }
     let flying = !cx.base().on_ground;
-    if !flying && data.tame.tame && data.tame.is_owned_by_entity(cx, crate::entity::EntityRef::Player(player)) {
+    if !flying
+        && data.tame.tame
+        && data
+            .tame
+            .is_owned_by_entity(cx, crate::entity::EntityRef::Player(player))
+    {
         let type_id = cx.type_id();
         let updated = if let Some(data) = parrot_of_mut(cx) {
             data.tame.sitting = !data.tame.sitting;
@@ -520,16 +529,32 @@ pub fn is_dancing(cx: &MobCtx<'_>) -> bool {
 }
 
 /// The imitated sound of an entity type name (`MOB_SOUND_MAP`), `None` for a type outside it.
+#[allow(clippy::too_many_lines, reason = "one entry per imitated mob")]
 pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
     const MAP: &[(&str, &str)] = &[
         ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
         ("minecraft:bogged", "minecraft:entity.parrot.imitate.bogged"),
         ("minecraft:breeze", "minecraft:entity.parrot.imitate.breeze"),
-        ("minecraft:camel_husk", "minecraft:entity.parrot.imitate.camel_husk"),
-        ("minecraft:cave_spider", "minecraft:entity.parrot.imitate.spider"),
-        ("minecraft:creaking", "minecraft:entity.parrot.imitate.creaking"),
-        ("minecraft:creeper", "minecraft:entity.parrot.imitate.creeper"),
-        ("minecraft:drowned", "minecraft:entity.parrot.imitate.drowned"),
+        (
+            "minecraft:camel_husk",
+            "minecraft:entity.parrot.imitate.camel_husk",
+        ),
+        (
+            "minecraft:cave_spider",
+            "minecraft:entity.parrot.imitate.spider",
+        ),
+        (
+            "minecraft:creaking",
+            "minecraft:entity.parrot.imitate.creaking",
+        ),
+        (
+            "minecraft:creeper",
+            "minecraft:entity.parrot.imitate.creeper",
+        ),
+        (
+            "minecraft:drowned",
+            "minecraft:entity.parrot.imitate.drowned",
+        ),
         (
             "minecraft:elder_guardian",
             "minecraft:entity.parrot.imitate.elder_guardian",
@@ -538,28 +563,67 @@ pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
             "minecraft:ender_dragon",
             "minecraft:entity.parrot.imitate.ender_dragon",
         ),
-        ("minecraft:endermite", "minecraft:entity.parrot.imitate.endermite"),
+        (
+            "minecraft:endermite",
+            "minecraft:entity.parrot.imitate.endermite",
+        ),
         ("minecraft:evoker", "minecraft:entity.parrot.imitate.evoker"),
         ("minecraft:ghast", "minecraft:entity.parrot.imitate.ghast"),
-        ("minecraft:guardian", "minecraft:entity.parrot.imitate.guardian"),
+        (
+            "minecraft:guardian",
+            "minecraft:entity.parrot.imitate.guardian",
+        ),
         ("minecraft:hoglin", "minecraft:entity.parrot.imitate.hoglin"),
         ("minecraft:husk", "minecraft:entity.parrot.imitate.husk"),
-        ("minecraft:illusioner", "minecraft:entity.parrot.imitate.illusioner"),
-        ("minecraft:magma_cube", "minecraft:entity.parrot.imitate.magma_cube"),
-        ("minecraft:parched", "minecraft:entity.parrot.imitate.parched"),
-        ("minecraft:phantom", "minecraft:entity.parrot.imitate.phantom"),
+        (
+            "minecraft:illusioner",
+            "minecraft:entity.parrot.imitate.illusioner",
+        ),
+        (
+            "minecraft:magma_cube",
+            "minecraft:entity.parrot.imitate.magma_cube",
+        ),
+        (
+            "minecraft:parched",
+            "minecraft:entity.parrot.imitate.parched",
+        ),
+        (
+            "minecraft:phantom",
+            "minecraft:entity.parrot.imitate.phantom",
+        ),
         ("minecraft:piglin", "minecraft:entity.parrot.imitate.piglin"),
-        ("minecraft:piglin_brute", "minecraft:entity.parrot.imitate.piglin_brute"),
-        ("minecraft:pillager", "minecraft:entity.parrot.imitate.pillager"),
-        ("minecraft:ravager", "minecraft:entity.parrot.imitate.ravager"),
-        ("minecraft:shulker", "minecraft:entity.parrot.imitate.shulker"),
-        ("minecraft:silverfish", "minecraft:entity.parrot.imitate.silverfish"),
-        ("minecraft:skeleton", "minecraft:entity.parrot.imitate.skeleton"),
+        (
+            "minecraft:piglin_brute",
+            "minecraft:entity.parrot.imitate.piglin_brute",
+        ),
+        (
+            "minecraft:pillager",
+            "minecraft:entity.parrot.imitate.pillager",
+        ),
+        (
+            "minecraft:ravager",
+            "minecraft:entity.parrot.imitate.ravager",
+        ),
+        (
+            "minecraft:shulker",
+            "minecraft:entity.parrot.imitate.shulker",
+        ),
+        (
+            "minecraft:silverfish",
+            "minecraft:entity.parrot.imitate.silverfish",
+        ),
+        (
+            "minecraft:skeleton",
+            "minecraft:entity.parrot.imitate.skeleton",
+        ),
         ("minecraft:slime", "minecraft:entity.parrot.imitate.slime"),
         ("minecraft:spider", "minecraft:entity.parrot.imitate.spider"),
         ("minecraft:stray", "minecraft:entity.parrot.imitate.stray"),
         ("minecraft:vex", "minecraft:entity.parrot.imitate.vex"),
-        ("minecraft:vindicator", "minecraft:entity.parrot.imitate.vindicator"),
+        (
+            "minecraft:vindicator",
+            "minecraft:entity.parrot.imitate.vindicator",
+        ),
         ("minecraft:warden", "minecraft:entity.parrot.imitate.warden"),
         ("minecraft:witch", "minecraft:entity.parrot.imitate.witch"),
         ("minecraft:wither", "minecraft:entity.parrot.imitate.wither"),
@@ -582,7 +646,9 @@ pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
             "minecraft:entity.parrot.imitate.zombie_villager",
         ),
     ];
-    MAP.iter().find(|(name, _)| *name == type_name).map(|(_, sound)| *sound)
+    MAP.iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, sound)| *sound)
 }
 
 /// `imitateNearbyMobs`: half the time, a random nearby mob in the imitation map has its sound
