@@ -14,6 +14,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::*;
 use crate::entity::ai::NavRequest;
+use crate::entity::ai::brain::behavior::{BehaviorNode, OneShotKind};
 use crate::entity::ai::path::path::{Path, PathNode};
 use crate::entity::ai::test_support::Harness;
 use crate::entity::events::EntityEvent;
@@ -243,6 +244,30 @@ fn m11e_bj_acquire_poi_schedules_from_level_random() {
         acquire_state(&kind).next_scheduled_start,
         due + 20 + i64::from(second)
     );
+}
+
+#[test]
+fn m11e_bj_acquire_poi_state_survives_across_ticks() {
+    let mut h = harness();
+    let mut memories = new_memories(&[MemoryId::JobSite, MemoryId::PotentialJobSite]);
+    // The node is the brain record's unit: its state must persist between ticks.
+    let mut node = VillagerBehavior::acquire_poi(MemoryId::PotentialJobSite).node();
+    assert!(!h.run(|cx| node.try_start(cx, &mut memories, 100)));
+    let scheduled = match &node {
+        BehaviorNode::OneShot(OneShotKind::Villager(VillagerBehavior::AcquirePoi(state))) => {
+            state.next_scheduled_start
+        }
+        _ => panic!("not the AcquirePoi one-shot"),
+    };
+    assert!(scheduled > 0, "the first tick scheduled the next one");
+    assert!(h.run(|cx| node.try_start(cx, &mut memories, scheduled)));
+    let next = match &node {
+        BehaviorNode::OneShot(OneShotKind::Villager(VillagerBehavior::AcquirePoi(state))) => {
+            state.next_scheduled_start
+        }
+        _ => panic!("not the AcquirePoi one-shot"),
+    };
+    assert!(next > scheduled, "the state advanced in the same node");
 }
 
 #[test]
