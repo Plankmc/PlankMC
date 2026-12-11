@@ -529,6 +529,7 @@ pub fn is_dancing(cx: &MobCtx<'_>) -> bool {
 }
 
 /// The imitated sound of an entity type name (`MOB_SOUND_MAP`), `None` for a type outside it.
+#[allow(clippy::too_many_lines, reason = "one entry per imitated mob")]
 pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
     const MAP: &[(&str, &str)] = &[
         ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
