@@ -150,7 +150,7 @@ fn m11d_bt_boat_status_water_land_and_air() {
 // =============================================================================================
 
 /// In the air the boat keeps 0.9 of its lateral motion and gravity pulls it down; on water the
-/// buoyancy lift is `(waterLevel ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ y) / height` and the motion is 0.9 damped.
+/// buoyancy lift is `(waterLevel − y) / height` and the motion is 0.9 damped.
 #[test]
 fn m11d_bt_boat_float_gravity_and_buoyancy() {
     let mut world = MemoryWorld::new();
@@ -219,7 +219,7 @@ fn m11d_bt_boat_land_friction_halves_under_a_player() {
 // Steering
 // =============================================================================================
 
-/// Forward accelerates 0.04 along the facing; a lone left key turns ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢1 degree and accelerates
+/// Forward accelerates 0.04 along the facing; a lone left key turns −1 degree and accelerates
 /// 0.005 sideways; the paddles follow the input.
 #[test]
 fn m11d_bt_boat_steering_constants() {
@@ -275,7 +275,7 @@ fn m11d_bt_boat_steering_constants() {
 // Seats
 // =============================================================================================
 
-/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and ÃƒÆ’Ã‚Â¢Ãƒâ€¹Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢0.6 (the chest
+/// A boat takes two passengers, a chest boat one; the seats sit at 0.2 and −0.6 (the chest
 /// boat's at 0.15) and `rideHeight` is a third of the boat's height, rotated by its yaw.
 #[test]
 fn m11d_bt_boat_two_seats_and_chest_capacity() {
