@@ -1090,7 +1090,7 @@ impl RandomSource for EntityRandom<'_> {
 
 /// `AbstractVillager.getOffers`'s lazy generation: the first read of a villager without offers
 /// makes the empty list and adds the current profession and level's trade set.
-fn ensure_offers(cx: &mut AiCx<'_, '_>) {
+pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let Some(state) = villager_state(cx.mob.mob()) else {
         return;
     };
