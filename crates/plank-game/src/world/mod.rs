@@ -761,6 +761,54 @@ pub trait BlockWorld {
         None
     }
 
+    /// `PoiManager.getType(pos)`: the point-of-interest type at `pos` when its section is
+    /// loaded. The default has no POI index; the server's level answers from its POI store.
+    fn poi_type(&self, pos: BlockPos) -> Option<crate::village::poi::PoiKind> {
+        let _ = pos;
+        None
+    }
+
+    /// `PoiManager.findAllWithType`: the positions of `kind` within `radius` of `center`
+    /// accepted by `filter`, in the manager's scan order. The default has no POI index.
+    fn poi_find_all_with_type(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        let _ = (kind, filter, center, radius, occupancy);
+        Vec::new()
+    }
+
+    /// `PoiManager.findClosest`: the closest record of `kind` within `radius` of `center`.
+    /// The default has no POI index.
+    fn poi_find_closest(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        let _ = (kind, center, radius, occupancy);
+        None
+    }
+
+    /// `PoiManager.sectionsToVillage`: the section's distance level to the nearest village
+    /// center (`MAX_VILLAGE_DISTANCE + 1` when there is none, the empty manager's answer).
+    fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {
+        let _ = pos;
+        crate::village::poi::MAX_VILLAGE_DISTANCE + 1
+    }
+
+    /// `PoiManager.release(pos, entity)`: returns a claimed ticket. The default has no POI
+    /// index.
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        let _ = (pos, entity);
+        None
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

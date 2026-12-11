@@ -348,6 +348,51 @@ impl BlockWorld for LevelBlocks<'_> {
         Some(self.chunks.poi.manager_mut())
     }
 
+    /// M11e BA: the villager daily queries over the same live index.
+    fn poi_type(&self, pos: BlockPos) -> Option<plank_game::village::poi::PoiKind> {
+        self.chunks.poi.manager().get_type(pos)
+    }
+
+    fn poi_find_all_with_type(
+        &self,
+        kind: plank_game::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: plank_game::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        // The manager's scan order, then the caller's filter (which only rejects positions).
+        self.chunks
+            .poi
+            .manager()
+            .get_in_range(|k| k == kind, center, radius, occupancy)
+            .into_iter()
+            .map(plank_game::village::poi::PoiRecord::pos)
+            .filter(|&pos| filter(pos))
+            .collect()
+    }
+
+    fn poi_find_closest(
+        &self,
+        kind: plank_game::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: plank_game::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        self.chunks
+            .poi
+            .manager()
+            .find_closest(|k| k == kind, center, radius, occupancy)
+    }
+
+    fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {
+        self.chunks.poi.manager().sections_to_village(pos)
+    }
+
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.chunks.poi.manager_mut().release(pos, entity)
+    }
+
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
         self.chunk(pos)?.block_entities().get(local_pos(pos))
     }

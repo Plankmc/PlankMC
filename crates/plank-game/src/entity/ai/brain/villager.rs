@@ -24,6 +24,9 @@ use super::behaviors::memory_ops::MobPredicate;
 use super::behaviors::swim::Swim;
 use super::behaviors::villager::VillagerBehavior as V;
 use super::behaviors::villager_breed::VillagerMakeLoveState;
+use super::behaviors::villager_daily::{
+    ClosestHomeAsWalkTarget, JumpOnBed, SetWalkTargetFromBlockMemory, SleepInBed, VillageStroll,
+};
 use super::behaviors::walk::{MoveToTargetSink, SetWalkTargetFromLookTarget};
 use super::memory::{MemoryId, MemoryStatus};
 use super::sensor::SensorKind;
@@ -154,7 +157,10 @@ fn work_package(farmer: bool) -> ActivitySpec {
             ),
             (10, V::ShowTradesToPlayer.node()),
             (10, SetLookAndInteract::node("minecraft:player", 4)),
-            (2, V::SetWalkTargetFromBlockMemory(MemoryId::JobSite).node()),
+            (
+                2,
+                V::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::job_site()).node(),
+            ),
             (3, V::GiveGiftToHero.node()),
             (99, V::UpdateActivityFromSchedule.node()),
         ],
@@ -176,9 +182,12 @@ fn play_package() -> ActivitySpec {
                     vec![
                         (InteractWith::node("minecraft:villager", 8, SPEED, 2), 2),
                         (InteractWith::node("minecraft:cat", 8, SPEED, 2), 1),
-                        (V::VillageBoundRandomStroll.node(), 1),
+                        (
+                            V::VillageBoundRandomStroll(VillageStroll::INITIAL).node(),
+                            1,
+                        ),
                         (SetWalkTargetFromLookTarget::node(SPEED, 2), 1),
-                        (V::JumpOnBed.node(), 2),
+                        (V::JumpOnBed(JumpOnBed::INITIAL).node(), 2),
                         (DoNothing::node(20, 40), 2),
                     ],
                 )),
@@ -192,15 +201,21 @@ fn rest_package() -> ActivitySpec {
     ActivitySpec::new(
         Activity::Rest,
         vec![
-            (2, V::SetWalkTargetFromBlockMemory(MemoryId::Home).node()),
+            (
+                2,
+                V::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::home()).node(),
+            ),
             (3, V::ValidateNearbyPoi(MemoryId::Home).node()),
-            (3, V::SleepInBed.node()),
+            (3, V::SleepInBed(SleepInBed::INITIAL).node()),
             (
                 5,
                 BehaviorNode::Gate(GateBehavior::run_one(
                     vec![(MemoryId::Home, MemoryStatus::ValueAbsent)],
                     vec![
-                        (V::SetClosestHomeAsWalkTarget.node(), 1),
+                        (
+                            V::SetClosestHomeAsWalkTarget(ClosestHomeAsWalkTarget::new(0.5)).node(),
+                            1,
+                        ),
                         (V::InsideBrownianWalk.node(), 4),
                         (V::GoToClosestVillage.node(), 2),
                         (DoNothing::node(20, 40), 2),
@@ -228,7 +243,8 @@ fn meet_package() -> ActivitySpec {
             (10, SetLookAndInteract::node("minecraft:player", 4)),
             (
                 2,
-                V::SetWalkTargetFromBlockMemory(MemoryId::MeetingPoint).node(),
+                V::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::meeting_point())
+                    .node(),
             ),
             (3, V::GiveGiftToHero.node()),
             (3, V::ValidateNearbyPoi(MemoryId::MeetingPoint).node()),
@@ -263,9 +279,12 @@ fn idle_package() -> ActivitySpec {
                         // BREED_TARGET and requires a breeding pair; BR fills it.
                         (InteractWith::node("minecraft:villager", 8, SPEED, 2), 1),
                         (InteractWith::node("minecraft:cat", 8, SPEED, 2), 1),
-                        (V::VillageBoundRandomStroll.node(), 1),
+                        (
+                            V::VillageBoundRandomStroll(VillageStroll::INITIAL).node(),
+                            1,
+                        ),
                         (SetWalkTargetFromLookTarget::node(SPEED, 2), 1),
-                        (V::JumpOnBed.node(), 1),
+                        (V::JumpOnBed(JumpOnBed::INITIAL).node(), 1),
                         (DoNothing::node(30, 60), 1),
                     ],
                 )),
@@ -324,7 +343,7 @@ fn panic_package() -> ActivitySpec {
                     false,
                 )),
             ),
-            (3, V::VillageBoundRandomStroll.node()),
+            (3, V::VillageBoundRandomStroll(VillageStroll::PANIC).node()),
             (5, minimal_look()),
         ],
     )
@@ -340,11 +359,14 @@ fn pre_raid_package() -> ActivitySpec {
                 BehaviorNode::OneShot(OneShotKind::TriggerOneShuffled(vec![
                     (
                         OneShotKind::Villager(V::SetWalkTargetFromBlockMemory(
-                            MemoryId::MeetingPoint,
+                            SetWalkTargetFromBlockMemory::pre_raid_meeting_point(),
                         )),
                         6,
                     ),
-                    (OneShotKind::Villager(V::VillageBoundRandomStroll), 2),
+                    (
+                        OneShotKind::Villager(V::VillageBoundRandomStroll(VillageStroll::INITIAL)),
+                        2,
+                    ),
                 ])),
             ),
             (5, minimal_look()),
@@ -363,7 +385,12 @@ fn raid_package() -> ActivitySpec {
                     MobPredicate(super::behaviors::villager_raid::raid_exists_and_not_victory),
                     Box::new(OneShotKind::TriggerOneShuffled(vec![
                         (OneShotKind::Villager(V::MoveToSkySeeingSpot), 5),
-                        (OneShotKind::Villager(V::VillageBoundRandomStroll), 2),
+                        (
+                            OneShotKind::Villager(V::VillageBoundRandomStroll(
+                                VillageStroll::INITIAL,
+                            )),
+                            2,
+                        ),
                     ])),
                 )),
             ),

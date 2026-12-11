@@ -187,6 +187,42 @@ pub struct Sensor {
     pub kind: SensorKind,
     /// `timeToTick`.
     pub time_to_tick: i64,
+    /// M11e BA: the villager bed search's per-sensor fields (`batchCache`, `triedCount`,
+    /// `lastUpdate`); unused by every other sensor.
+    pub bed_search: BedSearch,
+}
+
+/// `NearestBedSensor`'s per-instance state (M11e BA): the batch cache of positions with
+/// their expiry times, how many were tried this scan and the last update time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BedSearch {
+    /// `Long2LongMap batchCache`: position keys with their expiry.
+    pub cache: Vec<(i64, i64)>,
+    /// `triedCount`.
+    pub tried: i32,
+    /// `lastUpdate`.
+    pub last_update: i64,
+}
+
+impl BedSearch {
+    /// `batchCache.containsKey`.
+    pub fn contains(&self, key: i64) -> bool {
+        self.cache.iter().any(|&(cached, _)| cached == key)
+    }
+
+    /// `batchCache.put`.
+    pub fn put(&mut self, key: i64, expiry: i64) {
+        if let Some(entry) = self.cache.iter_mut().find(|(cached, _)| *cached == key) {
+            entry.1 = expiry;
+        } else {
+            self.cache.push((key, expiry));
+        }
+    }
+
+    /// `long2LongEntrySet().removeIf(entry -> entry.getLongValue() < lastUpdate)`.
+    pub fn remove_expired(&mut self, now: i64) {
+        self.cache.retain(|&(_, expiry)| expiry >= now);
+    }
 }
 
 impl Sensor {
@@ -195,6 +231,7 @@ impl Sensor {
         Self {
             kind,
             time_to_tick: i64::from(e.next_int(kind.scan_rate())),
+            bed_search: BedSearch::default(),
         }
     }
 
@@ -212,13 +249,24 @@ impl Sensor {
     /// `Sensor.tick`: counts down and scans when due.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         if self.advance() {
-            scan(self.kind, cx, memories);
+            scan_with(self.kind, &mut self.bed_search, cx, memories);
         }
     }
 }
 
-/// `doTick` of a sensor of type `kind`.
+/// `doTick` of a sensor of type `kind` (without per-sensor state: a fresh bed search).
 pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let mut bed_search = BedSearch::default();
+    scan_with(kind, &mut bed_search, cx, memories);
+}
+
+/// `doTick` of a sensor of type `kind`, with the villager bed search's state.
+pub fn scan_with(
+    kind: SensorKind,
+    bed_search: &mut BedSearch,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+) {
     match kind {
         SensorKind::NearestLivingEntities => nearest_living(cx, memories),
         SensorKind::HurtBy => hurt_by(cx, memories),
@@ -231,8 +279,8 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
         SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
         SensorKind::FrogAttackables => super::sensors::frog::scan_attackables(cx, memories),
-        SensorKind::NearestBed
-        | SensorKind::VillagerHostiles
+        SensorKind::NearestBed => super::sensors::villager::scan_bed(bed_search, cx, memories),
+        SensorKind::VillagerHostiles
         | SensorKind::VillagerBabies
         | SensorKind::SecondaryPois
         | SensorKind::GolemDetected => {

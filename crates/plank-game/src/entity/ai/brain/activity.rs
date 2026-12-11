@@ -70,6 +70,27 @@ impl Activity {
     }
 }
 
+/// The length of the overworld day in ticks (the period of the villager timelines).
+pub const DAY_LENGTH: i64 = 24_000;
+
+/// The activity a timeline keyframes at `day_time` (M11e BA): the last keyframe at or before
+/// `day_time mod 24000`; before the first keyframe the period's last one still applies (the
+/// track wraps). An empty timeline answers the idle default.
+pub fn schedule_activity(timeline: &[(i32, Activity)], day_time: i64) -> Activity {
+    let time = day_time.rem_euclid(DAY_LENGTH);
+    let mut current = timeline
+        .last()
+        .map_or(Activity::Idle, |&(_, activity)| activity);
+    for &(ticks, activity) in timeline {
+        if i64::from(ticks) <= time {
+            current = activity;
+        } else {
+            break;
+        }
+    }
+    current
+}
+
 /// One activity of a brain spec (`ActivityData`): `Brain.addActivity`.
 #[derive(Debug, Clone)]
 pub struct ActivitySpec {

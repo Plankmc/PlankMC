@@ -15,12 +15,16 @@
 use super::super::behavior::{BehaviorKind, BehaviorNode, OneShotKind};
 use super::super::memory::{Memories, MemoryId, MemoryStatus};
 use super::NO_TIMEOUT;
+use super::villager_daily::{
+    ClosestHomeAsWalkTarget, JumpOnBed, SetWalkTargetFromBlockMemory, SleepInBed, VillageStroll,
+};
 use super::villager_job;
 use crate::entity::ai::AiCx;
 
 /// A reserved village behavior identity (one entry per source behavior class; the source
-/// names are the Java class names).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// names are the Java class names). The variants carrying per-instance state (the lead's
+/// W2 ruling) keep it in their payload.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VillagerBehavior {
     /// `VillagerPanicTrigger` (timed).
     VillagerPanicTrigger,
@@ -58,8 +62,8 @@ pub enum VillagerBehavior {
     UseBonemeal(super::villager_farm::UseBonemealState),
     /// `ShowTradesToPlayer` (timed).
     ShowTradesToPlayer,
-    /// `SetWalkTargetFromBlockMemory` (reads `present(memory)`).
-    SetWalkTargetFromBlockMemory(MemoryId),
+    /// `SetWalkTargetFromBlockMemory` (reads `present(memory)`), with its parameters.
+    SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory),
     /// `GiveGiftToHero` (timed).
     GiveGiftToHero,
     /// `UpdateActivityFromSchedule`.
@@ -67,17 +71,17 @@ pub enum VillagerBehavior {
     /// `PlayTagWithOtherKids`.
     PlayTagWithOtherKids,
     /// `VillageBoundRandomStroll`.
-    VillageBoundRandomStroll,
+    VillageBoundRandomStroll(VillageStroll),
     /// `JumpOnBed` (timed).
-    JumpOnBed,
+    JumpOnBed(JumpOnBed),
     /// `SetClosestHomeAsWalkTarget`.
-    SetClosestHomeAsWalkTarget,
+    SetClosestHomeAsWalkTarget(ClosestHomeAsWalkTarget),
     /// `InsideBrownianWalk`.
     InsideBrownianWalk,
     /// `GoToClosestVillage`.
     GoToClosestVillage,
     /// `SleepInBed` (timed).
-    SleepInBed,
+    SleepInBed(SleepInBed),
     /// `SocializeAtBell`.
     SocializeAtBell,
     /// `TradeWithVillager` (timed).
@@ -137,16 +141,22 @@ impl VillagerBehavior {
         Self::HarvestFarmland(super::villager_farm::HarvestFarmlandState::INITIAL),
         Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL),
         Self::ShowTradesToPlayer,
-        Self::SetWalkTargetFromBlockMemory(MemoryId::JobSite),
+        Self::SetWalkTargetFromBlockMemory(SetWalkTargetFromBlockMemory::new(
+            MemoryId::JobSite,
+            0.5,
+            9,
+            100,
+            1200,
+        )),
         Self::GiveGiftToHero,
         Self::UpdateActivityFromSchedule,
         Self::PlayTagWithOtherKids,
-        Self::VillageBoundRandomStroll,
-        Self::JumpOnBed,
-        Self::SetClosestHomeAsWalkTarget,
+        Self::VillageBoundRandomStroll(VillageStroll::INITIAL),
+        Self::JumpOnBed(JumpOnBed::INITIAL),
+        Self::SetClosestHomeAsWalkTarget(ClosestHomeAsWalkTarget::new(0.5)),
         Self::InsideBrownianWalk,
         Self::GoToClosestVillage,
-        Self::SleepInBed,
+        Self::SleepInBed(SleepInBed::INITIAL),
         Self::SocializeAtBell,
         Self::TradeWithVillager,
         Self::VillagerMakeLove(super::villager_breed::VillagerMakeLoveState::NEW),
@@ -194,12 +204,12 @@ impl VillagerBehavior {
             Self::GiveGiftToHero => "GiveGiftToHero",
             Self::UpdateActivityFromSchedule => "UpdateActivityFromSchedule",
             Self::PlayTagWithOtherKids => "PlayTagWithOtherKids",
-            Self::VillageBoundRandomStroll => "VillageBoundRandomStroll",
-            Self::JumpOnBed => "JumpOnBed",
-            Self::SetClosestHomeAsWalkTarget => "SetClosestHomeAsWalkTarget",
+            Self::VillageBoundRandomStroll(_) => "VillageBoundRandomStroll",
+            Self::JumpOnBed(_) => "JumpOnBed",
+            Self::SetClosestHomeAsWalkTarget(_) => "SetClosestHomeAsWalkTarget",
             Self::InsideBrownianWalk => "InsideBrownianWalk",
             Self::GoToClosestVillage => "GoToClosestVillage",
-            Self::SleepInBed => "SleepInBed",
+            Self::SleepInBed(_) => "SleepInBed",
             Self::SocializeAtBell => "SocializeAtBell",
             Self::TradeWithVillager => "TradeWithVillager",
             Self::VillagerMakeLove(_) => "VillagerMakeLove",
@@ -227,8 +237,8 @@ impl VillagerBehavior {
                 | Self::UseBonemeal(_)
                 | Self::ShowTradesToPlayer
                 | Self::GiveGiftToHero
-                | Self::JumpOnBed
-                | Self::SleepInBed
+                | Self::JumpOnBed(_)
+                | Self::SleepInBed(_)
                 | Self::TradeWithVillager
                 | Self::VillagerMakeLove(_)
                 | Self::CelebrateVillagersSurvivedRaid
@@ -238,9 +248,13 @@ impl VillagerBehavior {
     /// The duration range of a timed behavior (`Behavior(entry[, min[, max]])`, the default
     /// 60). `LookAndFollowTradingPlayerSink` passes `Integer.MAX_VALUE`: the reserved
     /// [`NO_TIMEOUT`] keeps vanilla's single `nextInt(1)` draw without overflowing.
+    /// `JumpOnBed` and `SleepInBed` override `timedOut` to false: they also keep the single
+    /// `nextInt(1)` draw of the default 60 but never time out.
     pub const fn durations(self) -> (i32, i32) {
         match self {
-            Self::LookAndFollowTradingPlayerSink => (NO_TIMEOUT, NO_TIMEOUT),
+            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed(_) | Self::SleepInBed(_) => {
+                (NO_TIMEOUT, NO_TIMEOUT)
+            }
             Self::GoToPotentialJobSite => (1200, 1200),
             Self::ShowTradesToPlayer => (400, 1600),
             Self::GiveGiftToHero => (100, 100),
@@ -293,11 +307,11 @@ impl VillagerBehavior {
                 (MemoryId::InteractionTarget, MemoryStatus::Registered),
                 (MemoryId::NearestVisiblePlayer, MemoryStatus::ValuePresent),
             ],
-            Self::JumpOnBed => &[
+            Self::JumpOnBed(_) => &[
                 (MemoryId::NearestBed, MemoryStatus::ValuePresent),
                 (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
             ],
-            Self::SleepInBed => &[
+            Self::SleepInBed(_) => &[
                 (MemoryId::Home, MemoryStatus::ValuePresent),
                 (MemoryId::LastWoken, MemoryStatus::Registered),
                 (MemoryId::LastSlept, MemoryStatus::Registered),
@@ -329,9 +343,8 @@ impl VillagerBehavior {
             register(memory);
         }
         match self {
-            Self::ValidateNearbyPoi(memory) | Self::SetWalkTargetFromBlockMemory(memory) => {
-                register(memory);
-            }
+            Self::ValidateNearbyPoi(memory) => register(memory),
+            Self::SetWalkTargetFromBlockMemory(state) => register(state.memory()),
             Self::AcquirePoi(state) => state.register(register),
             _ => {}
         }
@@ -365,11 +378,11 @@ impl VillagerBehavior {
                 MemoryId::LookTarget,
                 MemoryId::InteractionTarget,
             ],
-            Self::VillageBoundRandomStroll
+            Self::VillageBoundRandomStroll(_)
             | Self::InsideBrownianWalk
             | Self::GoToClosestVillage
             | Self::MoveToSkySeeingSpot => &[MemoryId::WalkTarget],
-            Self::SetClosestHomeAsWalkTarget => &[MemoryId::WalkTarget, MemoryId::Home],
+            Self::SetClosestHomeAsWalkTarget(_) => &[MemoryId::WalkTarget, MemoryId::Home],
             Self::SocializeAtBell => &[
                 MemoryId::WalkTarget,
                 MemoryId::LookTarget,
@@ -397,23 +410,41 @@ impl VillagerBehavior {
         }
     }
 
-    /// Dispatches a one-shot to the owning package's neutral implementation. Timed
-    /// behaviors answer false (they run through [`Self::check_extra`] and the other leaf
-    /// methods instead).
+    /// Dispatches a one-shot to the owning package's implementation. Timed behaviors answer
+    /// false (they run through [`Self::check_extra`] and the other leaf methods instead).
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
-        let kind = *self;
-        match kind {
-            Self::WakeUp
-            | Self::LookAndFollowTradingPlayerSink
-            | Self::SetWalkTargetFromBlockMemory(_)
-            | Self::UpdateActivityFromSchedule
-            | Self::PlayTagWithOtherKids
-            | Self::VillageBoundRandomStroll
-            | Self::JumpOnBed
-            | Self::SetClosestHomeAsWalkTarget
-            | Self::InsideBrownianWalk
-            | Self::GoToClosestVillage
-            | Self::SleepInBed => super::villager_daily::trigger(kind, cx, memories, time),
+        match self {
+            Self::WakeUp => super::villager_daily::wake_up(cx, memories),
+            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed(_) | Self::SleepInBed(_) => {
+                false
+            }
+            Self::SetWalkTargetFromBlockMemory(state) => {
+                super::villager_daily::set_walk_target_from_block_memory(state, cx, memories)
+            }
+            Self::UpdateActivityFromSchedule => {
+                super::villager_daily::update_activity_from_schedule(memories)
+            }
+            Self::PlayTagWithOtherKids => {
+                super::villager_daily::play_tag_with_other_kids(cx, memories)
+            }
+            Self::VillageBoundRandomStroll(state) => {
+                super::villager_daily::village_bound_random_stroll(
+                    cx,
+                    memories,
+                    state.speed(),
+                    state.max_xz(),
+                    state.max_y(),
+                )
+            }
+            Self::SetClosestHomeAsWalkTarget(state) => {
+                super::villager_daily::set_closest_home_as_walk_target(state, cx, memories)
+            }
+            Self::InsideBrownianWalk => {
+                super::villager_daily::inside_brownian_walk(cx, memories, 0.5)
+            }
+            Self::GoToClosestVillage => {
+                super::villager_daily::go_to_closest_village(cx, memories, 0.5, 4)
+            }
             Self::ValidateNearbyPoi(_)
             | Self::PoiCompetitorScan
             | Self::AcquirePoi(_)
@@ -429,7 +460,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer
             | Self::GiveGiftToHero
             | Self::SocializeAtBell
-            | Self::TradeWithVillager => super::villager_social::trigger(kind, cx, memories, time),
+            | Self::TradeWithVillager => super::villager_social::trigger(*self, cx, memories, time),
             Self::VillagerMakeLove(_) => super::villager_breed::trigger(self, cx, memories, time),
             Self::VillagerPanicTrigger
             | Self::ReactToBell
@@ -440,16 +471,19 @@ impl VillagerBehavior {
             | Self::CelebrateVillagersSurvivedRaid
             | Self::LocateHidingPlace
             | Self::ResetRaidStatus
-            | Self::SetHiddenState => super::villager_raid::trigger(kind, cx, memories, time),
+            | Self::SetHiddenState => super::villager_raid::trigger(*self, cx, memories, time),
         }
     }
 
-    /// The timed `checkExtraStartConditions`: neutral until the owning package implements it.
+    /// The timed `checkExtraStartConditions`.
     pub fn check_extra(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
-        let kind = *self;
-        match kind {
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::check_extra(kind, cx, memories)
+        match self {
+            Self::LookAndFollowTradingPlayerSink => {
+                super::villager_daily::look_and_follow_trading_player_check(cx, memories)
+            }
+            Self::JumpOnBed(state) => super::villager_daily::jump_on_bed_check(state, cx, memories),
+            Self::SleepInBed(state) => {
+                super::villager_daily::sleep_in_bed_check(state, cx, memories)
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
                 super::villager_job::check_extra(self, cx, memories)
@@ -458,22 +492,27 @@ impl VillagerBehavior {
                 super::villager_farm::check_extra(self, cx, memories)
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::check_extra(kind, cx, memories)
+                super::villager_social::check_extra(*self, cx, memories)
             }
             Self::VillagerMakeLove(_) => super::villager_breed::check_extra(self, cx, memories),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::check_extra(kind, cx, memories)
+                super::villager_raid::check_extra(*self, cx, memories)
             }
             _ => false,
         }
     }
 
-    /// The timed `start`: neutral until the owning package implements it.
+    /// The timed `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        let kind = *self;
-        match kind {
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::start(kind, cx, memories, time);
+        match self {
+            Self::LookAndFollowTradingPlayerSink => {
+                super::villager_daily::look_and_follow_trading_player_start(cx, memories);
+            }
+            Self::JumpOnBed(state) => {
+                super::villager_daily::jump_on_bed_start(state, cx, memories);
+            }
+            Self::SleepInBed(state) => {
+                super::villager_daily::sleep_in_bed_start(state, cx, memories, time);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
                 super::villager_job::start(self, cx, memories, time);
@@ -482,27 +521,32 @@ impl VillagerBehavior {
                 super::villager_farm::start(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::start(kind, cx, memories, time);
+                super::villager_social::start(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::start(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::start(kind, cx, memories, time);
+                super::villager_raid::start(*self, cx, memories, time);
             }
             _ => {}
         }
     }
 
-    /// The timed `canStillUse`: neutral until the owning package implements it.
+    /// The timed `canStillUse`.
     pub fn can_still_use(
         &mut self,
         cx: &mut AiCx<'_, '_>,
         memories: &mut Memories,
         time: i64,
     ) -> bool {
-        let kind = *self;
-        match kind {
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::can_still_use(kind, cx, memories, time)
+        match self {
+            Self::LookAndFollowTradingPlayerSink => {
+                super::villager_daily::look_and_follow_trading_player_check(cx, memories)
+            }
+            Self::JumpOnBed(state) => {
+                super::villager_daily::jump_on_bed_can_still_use(state, cx, memories)
+            }
+            Self::SleepInBed(state) => {
+                super::villager_daily::sleep_in_bed_can_still_use(state, cx, memories)
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
                 super::villager_job::can_still_use(self, cx, memories, time)
@@ -511,24 +555,29 @@ impl VillagerBehavior {
                 super::villager_farm::can_still_use(self, cx, memories, time)
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::can_still_use(kind, cx, memories, time)
+                super::villager_social::can_still_use(*self, cx, memories, time)
             }
             Self::VillagerMakeLove(_) => {
                 super::villager_breed::can_still_use(self, cx, memories, time)
             }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::can_still_use(kind, cx, memories, time)
+                super::villager_raid::can_still_use(*self, cx, memories, time)
             }
             _ => false,
         }
     }
 
-    /// The timed `tick`: neutral until the owning package implements it.
+    /// The timed `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        let kind = *self;
-        match kind {
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::tick(kind, cx, memories, time);
+        match self {
+            Self::LookAndFollowTradingPlayerSink => {
+                super::villager_daily::look_and_follow_trading_player_tick(cx, memories);
+            }
+            Self::JumpOnBed(state) => {
+                super::villager_daily::jump_on_bed_tick(state, cx, memories);
+            }
+            Self::SleepInBed(state) => {
+                super::villager_daily::sleep_in_bed_tick(state, cx, memories);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
                 super::villager_job::tick(self, cx, memories, time);
@@ -537,22 +586,27 @@ impl VillagerBehavior {
                 super::villager_farm::tick(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::tick(kind, cx, memories, time);
+                super::villager_social::tick(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::tick(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::tick(kind, cx, memories, time);
+                super::villager_raid::tick(*self, cx, memories, time);
             }
             _ => {}
         }
     }
 
-    /// The timed `stop`: neutral until the owning package implements it.
+    /// The timed `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        let kind = *self;
-        match kind {
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::stop(kind, cx, memories, time);
+        match self {
+            Self::LookAndFollowTradingPlayerSink => {
+                super::villager_daily::look_and_follow_trading_player_stop(memories);
+            }
+            Self::JumpOnBed(state) => {
+                super::villager_daily::jump_on_bed_stop(state, cx, memories);
+            }
+            Self::SleepInBed(state) => {
+                super::villager_daily::sleep_in_bed_stop(state, cx, memories, time);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
                 super::villager_job::stop(self, cx, memories, time);
@@ -561,11 +615,11 @@ impl VillagerBehavior {
                 super::villager_farm::stop(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::stop(kind, cx, memories, time);
+                super::villager_social::stop(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::stop(self, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::stop(kind, cx, memories, time);
+                super::villager_raid::stop(*self, cx, memories, time);
             }
             _ => {}
         }
