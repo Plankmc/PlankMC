@@ -993,8 +993,13 @@ pub trait RaidHost: RaiderHooks + RaidRewardHooks {
     fn play_sound(&mut self, _raid: i32, _pos: BlockPos, _random: &mut dyn RandomSource) {}
 
     /// The raiders that must leave (`Raid.updateRaiders`): dead, removed, in another level, too
-    /// far, or outside a raid for too long.
-    fn update_raiders(&mut self, _raid: i32, _membership: &RaidMembership) -> Vec<RaiderLoss> {
+    /// far from the raid's current `center`, or outside a raid for too long.
+    fn update_raiders(
+        &mut self,
+        _raid: i32,
+        _center: BlockPos,
+        _membership: &RaidMembership,
+    ) -> Vec<RaiderLoss> {
         Vec::new()
     }
 
@@ -1154,9 +1159,9 @@ impl Raid<'_> {
     /// `updateRaiders`: the host names the raiders to drop, the raid removes them from its
     /// membership and total health and updates the bar.
     fn update_raiders(&mut self, tick: &mut RaidTick<'_>) {
-        let losses = tick
-            .host
-            .update_raiders(self.data.id, self.runtime.membership());
+        let losses =
+            tick.host
+                .update_raiders(self.data.id, self.data.center, self.runtime.membership());
         for loss in losses {
             if self.runtime.membership.leave(loss.uuid) {
                 self.data.total_health -= loss.health;

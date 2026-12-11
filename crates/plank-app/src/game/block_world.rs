@@ -287,6 +287,7 @@ fn rules(rules: &GameRules) -> Rules {
         spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
         spawn_patrols: rules.get_bool("spawn_patrols"),
         spawn_wandering_traders: rules.get_bool("spawn_wandering_traders"),
+        raids: rules.get_bool("raids"),
     }
 }
 
@@ -363,6 +364,29 @@ impl BlockWorld for LevelBlocks<'_> {
         self.raids
             .as_deref_mut()
             .map(|raids| raids as &mut dyn plank_game::village::raid_store::RaidLevel)
+    }
+
+    /// M11e RA: the level's raids saved data for a shared read.
+    fn raid_store(&self) -> Option<&plank_game::village::raid_store::RaidsStore> {
+        self.raids
+            .as_deref()
+            .and_then(super::village::RaidsLevel::store)
+    }
+
+    /// M11e RA: the occupied village points within `radius` of `center`.
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        self.chunks
+            .poi
+            .manager()
+            .get_in_range(
+                plank_game::village::poi::PoiKind::is_village,
+                center,
+                radius,
+                plank_game::village::poi::Occupancy::IsOccupied,
+            )
+            .into_iter()
+            .map(plank_game::village::poi::PoiRecord::pos)
+            .collect()
     }
 
     /// M11e BA: the villager daily queries over the same live index.

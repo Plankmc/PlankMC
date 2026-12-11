@@ -285,7 +285,7 @@ fn player_block(player: crate::world::PlayerFacts) -> BlockPos {
 /// `Level.getHeight(WORLD_SURFACE, x, z)`: the Y above the column's highest non-air block,
 /// from the chunk's heightmap (a freshly primed one while the stored ones are stale); the
 /// minimum Y when the chunk is not loaded; sea level + 1 outside the horizontal world limit.
-fn height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
+pub(crate) fn height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
     let inside = (-crate::world::WORLD_BORDER_LIMIT..crate::world::WORLD_BORDER_LIMIT).contains(&x)
         && (-crate::world::WORLD_BORDER_LIMIT..crate::world::WORLD_BORDER_LIMIT).contains(&z);
     if !inside {

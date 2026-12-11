@@ -470,9 +470,29 @@ impl<L: RaiderLookup> RaidRaiders<L> {
     /// leave, with the source's conditions in order, counting the ticks each spends outside
     /// the raid bounds. Leader removal is the membership's (`leave` drops a wave's leader).
     pub fn cleanup(&mut self, raid: i32, membership: &RaidMembership) -> Vec<RaiderLoss> {
-        let level = self.lookup.level_key();
         let lookup = &self.lookup;
-        let aux = self.raids.entry(raid).or_default();
+        Self::cleanup_in(&mut self.raids, lookup, raid, membership)
+    }
+
+    /// [`Self::cleanup`] over a lookup the caller supplies for this call (one that borrows the
+    /// level, which a stored lookup cannot), keeping this book's per-raid state.
+    pub fn cleanup_with(
+        &mut self,
+        lookup: &dyn RaiderLookup,
+        raid: i32,
+        membership: &RaidMembership,
+    ) -> Vec<RaiderLoss> {
+        Self::cleanup_in(&mut self.raids, lookup, raid, membership)
+    }
+
+    fn cleanup_in(
+        raids: &mut BTreeMap<i32, RaidAux>,
+        lookup: &dyn RaiderLookup,
+        raid: i32,
+        membership: &RaidMembership,
+    ) -> Vec<RaiderLoss> {
+        let level = lookup.level_key();
+        let aux = raids.entry(raid).or_default();
         let mut losses = Vec::new();
         for uuid in membership.raiders() {
             let Some(facts) = lookup.raider(uuid) else {
@@ -524,7 +544,12 @@ impl<L: RaiderLookup> RaiderHooks for RaidRaiders<L> {
 impl<L: RaiderLookup> super::raid_rewards::RaidRewardHooks for RaidRaiders<L> {}
 
 impl<L: RaiderLookup> super::raid::RaidHost for RaidRaiders<L> {
-    fn update_raiders(&mut self, raid: i32, membership: &RaidMembership) -> Vec<RaiderLoss> {
+    fn update_raiders(
+        &mut self,
+        raid: i32,
+        _center: BlockPos,
+        membership: &RaidMembership,
+    ) -> Vec<RaiderLoss> {
         self.cleanup(raid, membership)
     }
 

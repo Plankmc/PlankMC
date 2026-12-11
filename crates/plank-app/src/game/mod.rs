@@ -1415,8 +1415,10 @@ impl ServerState {
         self.update_ticking_levels();
         // M12 (D3): the end's fight, without the dragon.
         self.tick_end_fight();
-        // M11e (SK-W): the level's raids; RS fills the tick.
-        self.world.raids.tick();
+        // M11e: the level's raids, only while the game runs normally.
+        if runs {
+            self.tick_raids();
+        }
         if runs {
             let players = self.player_facts();
             let level_spawn = self.world.level_state.spawn().pos;
@@ -1562,6 +1564,10 @@ impl ServerState {
                 .level_world(level)
                 .and_then(|world| world.end_fight.as_ref())
                 .and_then(end::EndFight::take_changes);
+            save.raids = self
+                .level_world(level)
+                .and_then(|world| world.raids.take_changes())
+                .map(Box::new);
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
                 .level_world(level)

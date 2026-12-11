@@ -123,6 +123,8 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         }
         Decision::Allow => {}
     }
+    // `Raider.die`: the raider leaves its raid, and a player that killed it is a hero.
+    raider_leaves_raid(world, id, source);
     // (5) The sound, the killing blow, the post-event.
     let mut players = NoPlayers;
     let mut cx = MobCtx {
@@ -260,6 +262,23 @@ pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
         });
     remove_mob(world, id, RemovalReason::Killed);
     true
+}
+
+/// `Raider.die`'s raid part: the dead raider leaves its raid, and the killing player becomes a
+/// hero of the village. Nothing for a mob that is not in a raid.
+fn raider_leaves_raid(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let Some(uuid) = world.context_ref().entities.get(id).map(|e| e.base.uuid) else {
+        return;
+    };
+    let killer = match source.causing {
+        Some(crate::entity::EntityRef::Player(player)) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .map(|facts| facts.uuid),
+        _ => None,
+    };
+    let _ = crate::village::raid_live::raider_died(world, uuid, killer);
 }
 
 #[cfg(test)]

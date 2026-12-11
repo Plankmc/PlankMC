@@ -223,6 +223,8 @@ pub struct WorldContext {
     /// each raid's private random. Transient (the saved data is the application's
     /// [`RaidLevel`](crate::village::raid_store::RaidLevel)); a reload rebuilds it.
     pub raids: crate::village::raid::RaidRuntimes,
+    /// The raid raiders' book (M11e): what the cleanup keeps of each raid's raiders. Transient.
+    pub raid_book: crate::village::raid_live::RaidBook,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -282,6 +284,7 @@ impl WorldContext {
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
             raids: crate::village::raid::RaidRuntimes::new(),
+            raid_book: crate::village::raid_live::RaidBook::default(),
         }
     }
 
@@ -380,6 +383,8 @@ pub struct Rules {
     pub spawn_patrols: bool,
     /// `spawn_wandering_traders` (default on; M11e WT: the wandering trader spawner).
     pub spawn_wandering_traders: bool,
+    /// `raids` (default on; M11e: a raid ticks and a raid omen starts one).
+    pub raids: bool,
 }
 
 impl Default for Rules {
@@ -420,6 +425,7 @@ impl Default for Rules {
             spawner_blocks_work: true,
             spawn_patrols: true,
             spawn_wandering_traders: true,
+            raids: true,
         }
     }
 }
@@ -830,6 +836,20 @@ pub trait BlockWorld {
     /// `crate::village::raid::raid_at` over this seam and the runtimes.
     fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
         None
+    }
+
+    /// The level's raids saved data for a read through a shared view (the omen rules ask the
+    /// level what raid is near a player without changing it). The default has none.
+    fn raid_store(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        None
+    }
+
+    /// The occupied village points of interest within `radius` of `center`, in the manager's
+    /// query order (`PoiManager.getInRange` over `#minecraft:village` with `IS_OCCUPIED`: the
+    /// raid's village centre is their average). The default has no POI index.
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let _ = (center, radius);
+        Vec::new()
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.

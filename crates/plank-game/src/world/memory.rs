@@ -79,6 +79,10 @@ pub struct MemoryWorld {
     /// The raids saved data a test installs (M11e RV), absent by default; the transient
     /// runtimes live in the world context ([`WorldContext::raids`]).
     raids: Option<crate::village::raid_store::RaidsStore>,
+    /// Whether the raids were handed over for a raid tick and not yet given back.
+    raids_taken: bool,
+    /// Whether the raids asked to be saved ([`MemoryWorld::raids_dirty`]).
+    raids_dirty: bool,
 }
 
 impl Default for MemoryWorld {
@@ -113,6 +117,8 @@ impl MemoryWorld {
             ticker_dispatch: None,
             poi: None,
             raids: None,
+            raids_taken: false,
+            raids_dirty: false,
         }
     }
 
@@ -135,6 +141,11 @@ impl MemoryWorld {
     /// The raids saved data, for change.
     pub fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
         self.raids.as_mut()
+    }
+
+    /// Whether the raids marked themselves dirty (their saved data must be written).
+    pub fn raids_dirty(&self) -> bool {
+        self.raids_dirty
     }
 
     /// Installs the raids saved data (the transient runtimes stay in the world context).
@@ -1011,7 +1022,20 @@ impl crate::village::raid_store::RaidLevel for MemoryWorld {
         self.raids.as_mut()
     }
 
-    fn mark_raids_dirty(&mut self) {}
+    fn mark_raids_dirty(&mut self) {
+        self.raids_dirty = true;
+    }
+
+    fn take_raids(&mut self) -> Option<crate::village::raid_store::RaidsStore> {
+        let store = self.raids.take();
+        self.raids_taken = store.is_some();
+        store
+    }
+
+    fn restore_raids(&mut self, store: crate::village::raid_store::RaidsStore) {
+        self.raids = Some(store);
+        self.raids_taken = false;
+    }
 }
 
 impl BlockWorld for MemoryWorld {
@@ -1024,8 +1048,29 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
-        self.raids.as_ref()?;
+        if self.raids.is_none() && !self.raids_taken {
+            return None;
+        }
         Some(self)
+    }
+
+    fn raid_store(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let Some(poi) = self.poi.as_ref() else {
+            return Vec::new();
+        };
+        poi.get_in_range(
+            crate::village::poi::PoiKind::is_village,
+            center,
+            radius,
+            crate::village::poi::Occupancy::IsOccupied,
+        )
+        .into_iter()
+        .map(crate::village::poi::PoiRecord::pos)
+        .collect()
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {

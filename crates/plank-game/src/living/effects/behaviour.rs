@@ -209,6 +209,12 @@ pub fn apply_tick(
     ctx: &mut dyn LivingCtx,
     instance: &MobEffectInstance,
 ) -> bool {
+    // M11e: the omen effects start raids (the village rules of `Raids.createOrExtendRaid`).
+    match effect_name(instance.effect) {
+        names_of::BAD_OMEN => return crate::village::omen_live::bad_omen_tick(state, ctx),
+        names_of::RAID_OMEN => return crate::village::omen_live::raid_omen_tick(state, ctx),
+        _ => {}
+    }
     let inverted = is_inverted_heal_and_harm(&*ctx);
     let action = match (inverted, effect_name(instance.effect)) {
         // `isInvertedHealAndHarm`: undead take harm from healing and heal from harm.

@@ -46,6 +46,8 @@ pub(super) const WORLD_BORDER: &str = "minecraft:world_border";
 pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
 /// A level's persistent chunk tickets (M12 Q3).
 pub(super) const CHUNK_TICKETS: &str = "minecraft:chunk_tickets";
+/// A level's raids (M11e).
+pub(super) const RAIDS: &str = "minecraft:raids";
 /// Paper's world UUID.
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.

@@ -99,7 +99,13 @@ pub struct LivingState {
     pub fall_flying: bool,
     /// `fallFlyTicks`: the ticks spent gliding (M10b B31; not saved).
     pub fall_fly_ticks: i32,
+    /// `ServerPlayer.raidOmenPosition` (M11e): where the bad omen became a raid omen, saved as
+    /// `raid_omen_position` while set.
+    pub raid_omen_position: Option<BlockPos>,
 }
+
+/// The saved key of [`LivingState::raid_omen_position`].
+pub const RAID_OMEN_POSITION_KEY: &str = "raid_omen_position";
 
 /// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
 /// negated value.
@@ -145,6 +151,7 @@ impl LivingState {
             weapons: crate::combat::attack::WeaponMemory::default(),
             fall_flying: false,
             fall_fly_ticks: 0,
+            raid_omen_position: None,
         }
     }
 
@@ -187,6 +194,12 @@ impl LivingState {
             absorption: nbt.float("AbsorptionAmount").unwrap_or(0.0).max(0.0),
             hurt_time: nbt.short("HurtTime").map_or(0, i32::from),
             death_time: nbt.short("DeathTime").map_or(0, i32::from),
+            raid_omen_position: match nbt.get(RAID_OMEN_POSITION_KEY) {
+                Some(Tag::IntArray(xyz)) if xyz.len() == 3 => {
+                    Some(BlockPos::new(xyz[0], xyz[1], xyz[2]))
+                }
+                _ => None,
+            },
             ..fresh
         };
         let max = state.max_health();
@@ -214,6 +227,12 @@ impl LivingState {
         out.insert("fall_distance", Tag::Double(self.fall_distance));
         if self.invulnerable_time > 0 {
             out.insert("invulnerable_time", Tag::Int(self.invulnerable_time));
+        }
+        if let Some(pos) = self.raid_omen_position {
+            out.insert(
+                RAID_OMEN_POSITION_KEY,
+                Tag::IntArray(vec![pos.x, pos.y, pos.z]),
+            );
         }
         self.attributes.write_nbt(out);
         self.effects.write_nbt(out);
