@@ -90,15 +90,27 @@ fn m11d_pn_gene_ids_and_names_are_vanilla_order() {
 fn m11d_pn_recessive_genes_show_only_when_both_are_equal() {
     assert!(Gene::Brown.is_recessive());
     assert!(Gene::Weak.is_recessive());
-    for gene in [Gene::Normal, Gene::Lazy, Gene::Worried, Gene::Playful, Gene::Aggressive] {
+    for gene in [
+        Gene::Normal,
+        Gene::Lazy,
+        Gene::Worried,
+        Gene::Playful,
+        Gene::Aggressive,
+    ] {
         assert!(!gene.is_recessive());
     }
     assert_eq!(Gene::variant_from(Gene::Weak, Gene::Weak), Gene::Weak);
     assert_eq!(Gene::variant_from(Gene::Brown, Gene::Brown), Gene::Brown);
     assert_eq!(Gene::variant_from(Gene::Weak, Gene::Brown), Gene::Normal);
-    assert_eq!(Gene::variant_from(Gene::Weak, Gene::Aggressive), Gene::Normal);
+    assert_eq!(
+        Gene::variant_from(Gene::Weak, Gene::Aggressive),
+        Gene::Normal
+    );
     assert_eq!(Gene::variant_from(Gene::Lazy, Gene::Normal), Gene::Lazy);
-    assert_eq!(Gene::variant_from(Gene::Aggressive, Gene::Weak), Gene::Aggressive);
+    assert_eq!(
+        Gene::variant_from(Gene::Aggressive, Gene::Weak),
+        Gene::Aggressive
+    );
 }
 
 #[test]
@@ -128,7 +140,10 @@ fn m11d_pn_the_random_gene_maps_sixteen_draws() {
     let mut random = LegacyRandom::new(7);
     let mut reference = LegacyRandom::new(7);
     for _ in 0..20 {
-        assert_eq!(Gene::random(&mut random), Gene::from_draw(reference.next_int_bounded(16)));
+        assert_eq!(
+            Gene::random(&mut random),
+            Gene::from_draw(reference.next_int_bounded(16))
+        );
     }
 }
 
@@ -145,7 +160,10 @@ fn m11d_pn_codec_round_trips_and_reads_unknown_names_as_normal() {
     assert_eq!(nbt.string("HiddenGene"), Some("brown"));
     let mut loaded = PandaData::default();
     loaded.load(&nbt);
-    assert_eq!((loaded.main_gene, loaded.hidden_gene), (Gene::Weak, Gene::Brown));
+    assert_eq!(
+        (loaded.main_gene, loaded.hidden_gene),
+        (Gene::Weak, Gene::Brown)
+    );
     // An absent or unknown name reads normal.
     let mut loaded = PandaData {
         main_gene: Gene::Lazy,
@@ -153,7 +171,10 @@ fn m11d_pn_codec_round_trips_and_reads_unknown_names_as_normal() {
         ..PandaData::default()
     };
     loaded.load(&Compound::new());
-    assert_eq!((loaded.main_gene, loaded.hidden_gene), (Gene::Normal, Gene::Normal));
+    assert_eq!(
+        (loaded.main_gene, loaded.hidden_gene),
+        (Gene::Normal, Gene::Normal)
+    );
     let mut nbt = Compound::new();
     nbt.insert("MainGene", Tag::String("unknown".to_owned()));
     let mut loaded = PandaData::default();
@@ -170,7 +191,10 @@ fn m11d_pn_flags_counters_and_attributes() {
     data.set_on_back(true);
     data.sneeze(true);
     data.sneeze_counter = 5;
-    assert_eq!(data.flags, FLAG_SIT | FLAG_ROLL | FLAG_ON_BACK | FLAG_SNEEZE);
+    assert_eq!(
+        data.flags,
+        FLAG_SIT | FLAG_ROLL | FLAG_ON_BACK | FLAG_SNEEZE
+    );
     assert!(data.is_sitting() && data.is_rolling() && data.is_on_back() && data.is_sneezing());
     data.sneeze(false);
     assert_eq!(data.sneeze_counter, 0, "clearing resets the counter");
@@ -193,7 +217,10 @@ fn m11d_pn_flags_counters_and_attributes() {
         ..PandaData::default()
     };
     lazy.set_attributes(&mut attributes);
-    assert_eq!(attributes.base("minecraft:movement_speed"), f64::from(0.07_f32));
+    assert_eq!(
+        attributes.base("minecraft:movement_speed"),
+        f64::from(0.07_f32)
+    );
     PandaData::default().set_attributes(&mut attributes);
     assert_eq!(attributes.base("minecraft:max_health"), 10.0, "never reset");
     assert_eq!(
@@ -218,11 +245,23 @@ fn m11d_pn_sync_writes_the_non_default_values() {
     let mut synched = SynchedData::default();
     sync_data(type_id, &data, &mut synched);
     assert_eq!(synched.get(slot("MAIN_GENE_ID")), Some(&DataValue::Byte(6)));
-    assert_eq!(synched.get(slot("HIDDEN_GENE_ID")), Some(&DataValue::Byte(5)));
-    assert_eq!(synched.get(slot("UNHAPPY_COUNTER")), Some(&DataValue::Int(3)));
-    assert_eq!(synched.get(slot("SNEEZE_COUNTER")), Some(&DataValue::Int(2)));
+    assert_eq!(
+        synched.get(slot("HIDDEN_GENE_ID")),
+        Some(&DataValue::Byte(5))
+    );
+    assert_eq!(
+        synched.get(slot("UNHAPPY_COUNTER")),
+        Some(&DataValue::Int(3))
+    );
+    assert_eq!(
+        synched.get(slot("SNEEZE_COUNTER")),
+        Some(&DataValue::Int(2))
+    );
     assert_eq!(synched.get(slot("EAT_COUNTER")), Some(&DataValue::Int(1)));
-    assert_eq!(synched.get(slot("DATA_ID_FLAGS")), Some(&DataValue::Byte(8)));
+    assert_eq!(
+        synched.get(slot("DATA_ID_FLAGS")),
+        Some(&DataValue::Byte(8))
+    );
     // Defaults stay unset.
     let mut synched = SynchedData::default();
     sync_data(type_id, &PandaData::default(), &mut synched);
@@ -258,12 +297,54 @@ fn finalized_panda(difficulty: i32, seed: i64) -> (MemoryWorld, i32) {
 /// signed arithmetic).
 #[allow(clippy::unreadable_literal)]
 const PANDA_S: [(i64, Gene, Gene, f64, u64, u64); 6] = [
-    (0, Gene::Normal, Gene::Normal, -0.04558178396158979, 0xb5ceadaf3f35da2f, 0x1df4250298f8ba3e),
-    (1, Gene::Normal, Gene::Worried, 0.023241731675458357, 0xb5c8cec1841525cf, 0xa8ab85dcf7bed9d5),
-    (2, Gene::Normal, Gene::Aggressive, 0.04647118476431395, 0xb5da6b88b57742ef, 0x885634ddb6c7b0f),
-    (3, Gene::Normal, Gene::Weak, 4.4470211276044573E-4, 0xb5d48c9bfa568e8f, 0x933cc4283a329aa6),
-    (4, Gene::Normal, Gene::Normal, 1.2276875204400684E-5, 0xb5b731fb52b308af, 0x48d1a86c1411389c),
-    (5, Gene::Normal, Gene::Playful, -0.04601420919914583, 0xb5b1530d9792544f, 0xd389094772d75834),
+    (
+        0,
+        Gene::Normal,
+        Gene::Normal,
+        -0.04558178396158979,
+        0xb5ceadaf3f35da2f,
+        0x1df4250298f8ba3e,
+    ),
+    (
+        1,
+        Gene::Normal,
+        Gene::Worried,
+        0.023241731675458357,
+        0xb5c8cec1841525cf,
+        0xa8ab85dcf7bed9d5,
+    ),
+    (
+        2,
+        Gene::Normal,
+        Gene::Aggressive,
+        0.04647118476431395,
+        0xb5da6b88b57742ef,
+        0x885634ddb6c7b0f,
+    ),
+    (
+        3,
+        Gene::Normal,
+        Gene::Weak,
+        4.4470211276044573E-4,
+        0xb5d48c9bfa568e8f,
+        0x933cc4283a329aa6,
+    ),
+    (
+        4,
+        Gene::Normal,
+        Gene::Normal,
+        1.2276875204400684E-5,
+        0xb5b731fb52b308af,
+        0x48d1a86c1411389c,
+    ),
+    (
+        5,
+        Gene::Normal,
+        Gene::Playful,
+        -0.04601420919914583,
+        0xb5b1530d9792544f,
+        0xd389094772d75834,
+    ),
 ];
 
 #[test]
@@ -296,7 +377,11 @@ fn m11d_pn_finalize_draws_the_two_genes_then_the_mob_part() {
             let mut reference = LegacyRandom::new(seed);
             let expected_main = Gene::from_draw(reference.next_int_bounded(16));
             let expected_hidden = Gene::from_draw(reference.next_int_bounded(16));
-            assert_eq!((expected_main, expected_hidden), (main, hidden), "seed {seed}");
+            assert_eq!(
+                (expected_main, expected_hidden),
+                (main, hidden),
+                "seed {seed}"
+            );
         }
     }
 }
@@ -592,10 +677,28 @@ const PANDA_CANUSE: [(i32, &str, &str, bool, u32); 16] = [
     (8, "PandaLieOnBackGoal", "[]", false, 0xc072_bb10),
     (8, "PandaSneezeGoal", "[]", false, 0xc072_bb10),
     (9, "PandaLookAtPlayerGoal", "[LOOK]", false, 0x6a7c_c842),
-    (10, "RandomLookAroundGoal", "[MOVE, LOOK]", false, 0x6a7c_c842),
-    (12, "PandaRollGoal", "[MOVE, LOOK, JUMP]", false, 0xc072_bb10),
+    (
+        10,
+        "RandomLookAroundGoal",
+        "[MOVE, LOOK]",
+        false,
+        0x6a7c_c842,
+    ),
+    (
+        12,
+        "PandaRollGoal",
+        "[MOVE, LOOK, JUMP]",
+        false,
+        0xc072_bb10,
+    ),
     (13, "FollowParentGoal", "[]", false, 0xc072_bb10),
-    (14, "WaterAvoidingRandomStrollGoal", "[MOVE]", false, 0x6a7c_c842),
+    (
+        14,
+        "WaterAvoidingRandomStrollGoal",
+        "[MOVE]",
+        false,
+        0x6a7c_c842,
+    ),
     (1, "PandaHurtByTargetGoal", "[TARGET]", false, 0xc072_bb10),
 ];
 
@@ -1108,7 +1211,10 @@ fn m11d_pn_bamboo_on_an_adult_in_love_makes_it_sit_hold_and_eat_it() {
     let data = panda_of(&world, id);
     assert!(data.is_sitting(), "the food makes it sit");
     assert!(data.is_eating(), "and eat");
-    let hand = mob_of(&world, id).mob.equipment.get(EquipmentSlot::Mainhand);
+    let hand = mob_of(&world, id)
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand);
     assert_eq!(hand.item().name(), "minecraft:bamboo");
 }
 
@@ -1206,24 +1312,26 @@ fn m11d_pn_picks_up_ground_food_only_with_an_empty_hand() {
         players: &mut players,
         id,
     };
-    assert!(can_pick_up_and_eat_item(&cx, &stack(item("minecraft:bamboo"))));
-    assert!(can_pick_up_and_eat_item(&cx, &stack(item("minecraft:cake"))));
-    assert!(!can_pick_up_and_eat_item(&cx, &stack(item("minecraft:apple"))));
+    assert!(can_pick_up_and_eat_item(
+        &cx,
+        &stack(item("minecraft:bamboo"))
+    ));
+    assert!(can_pick_up_and_eat_item(
+        &cx,
+        &stack(item("minecraft:cake"))
+    ));
+    assert!(!can_pick_up_and_eat_item(
+        &cx,
+        &stack(item("minecraft:apple"))
+    ));
     assert!(pick_up_item(&mut cx, &stack(item("minecraft:bamboo"))));
     assert_eq!(
-        cx.mob()
-            .mob
-            .equipment
-            .get(EquipmentSlot::Mainhand)
-            .count(),
+        cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).count(),
         2,
         "the whole stack"
     );
     assert_eq!(
-        cx.mob()
-            .mob
-            .drop_chances
-            .get(EquipmentSlot::Mainhand),
+        cx.mob().mob.drop_chances.get(EquipmentSlot::Mainhand),
         2.0,
         "a guaranteed drop"
     );

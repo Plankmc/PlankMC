@@ -298,7 +298,9 @@ impl PandaBreedGoal {
         if !can_find_bamboo(cx) {
             let ticks = cx.mob.base().tick_count;
             if self.unhappy_cooldown <= ticks {
-                super::update(cx.mob, |data| data.unhappy_counter = super::TOTAL_UNHAPPY_TIME);
+                super::update(cx.mob, |data| {
+                    data.unhappy_counter = super::TOTAL_UNHAPPY_TIME
+                });
                 self.unhappy_cooldown = ticks + 600;
             }
             return false;
@@ -980,13 +982,7 @@ impl Default for PandaHurtByTargetGoal {
 /// `alertOther(other, hurtByMob)`: a nearby panda without a target that is aggressive takes
 /// the attacker as target.
 fn alert_aggressive_pandas(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-    let Some(attacker) = cx
-        .mob
-        .mob()
-        .mob
-        .last_hurt_by_mob
-        .map(|(entity, _)| entity)
-    else {
+    let Some(attacker) = cx.mob.mob().mob.last_hurt_by_mob.map(|(entity, _)| entity) else {
         return;
     };
     let within = cx.mob.attribute("minecraft:follow_range");
@@ -997,7 +993,9 @@ fn alert_aggressive_pandas(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
     let panda_type = cx.mob.type_id();
     let nearby: Vec<i32> = cx
         .mob
-        .living_in(&area, &mut |facts| !facts.is_player && facts.type_id == panda_type)
+        .living_in(&area, &mut |facts| {
+            !facts.is_player && facts.type_id == panda_type
+        })
         .into_iter()
         .filter_map(|facts| match facts.entity {
             EntityRef::Stored(id) => Some(id),

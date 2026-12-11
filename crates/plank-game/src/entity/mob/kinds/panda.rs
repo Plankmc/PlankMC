@@ -35,6 +35,7 @@ use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::attribute::map::AttributeMap;
+use crate::entity::EntityKind;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{FollowParentGoal, TemptGoal};
@@ -42,7 +43,6 @@ use crate::entity::ai::goal::look::RandomLookAroundGoal;
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::EntityKind;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
@@ -54,7 +54,7 @@ pub mod goals;
 
 pub use genes::Gene;
 use goals::{
-    PandaAvoidGoal, PandaAttackGoal, PandaBreedGoal, PandaGoal, PandaHurtByTargetGoal,
+    PandaAttackGoal, PandaAvoidGoal, PandaBreedGoal, PandaGoal, PandaHurtByTargetGoal,
     PandaLieOnBackGoal, PandaLookAtPlayerGoal, PandaPanicGoal, PandaRollGoal, PandaSitGoal,
     PandaSneezeGoal,
 };
@@ -369,22 +369,15 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
 pub(super) fn nearby_ground_food(cx: &MobCtx<'_>, range: f64) -> Vec<i32> {
     use crate::entity::index::IndexEntry;
 
-    let area = crate::entity::ai::goal::target::inflate(
-        cx.base().bounding_box(),
-        range,
-        range,
-        range,
-    );
+    let area =
+        crate::entity::ai::goal::target::inflate(cx.base().bounding_box(), range, range, range);
     let entities = &cx.world.context_ref().entities;
     let mut out = Vec::new();
     for entry in entities.query(&area, |_| true) {
         let IndexEntry::Entity(id) = entry else {
             continue;
         };
-        if entities
-            .get(id)
-            .is_some_and(can_pick_up_and_eat)
-        {
+        if entities.get(id).is_some_and(can_pick_up_and_eat) {
             out.push(id);
         }
     }
@@ -465,7 +458,9 @@ fn try_to_sit(cx: &mut MobCtx<'_>) {
     cx.mob_mut().mob.body.zza = 0.0;
     let id = cx.id;
     if cx
-        .with_other_ai(id, |ai, _| crate::entity::ai::Navigator::stop(&mut ai.navigation))
+        .with_other_ai(id, |ai, _| {
+            crate::entity::ai::Navigator::stop(&mut ai.navigation)
+        })
         .is_none()
     {
         cx.mob_mut()
@@ -518,11 +513,7 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     );
     goals.add(
         4,
-        GoalKind::Tempt(TemptGoal::for_tag(
-            1.0,
-            "minecraft:panda_food",
-            false,
-        )),
+        GoalKind::Tempt(TemptGoal::for_tag(1.0, "minecraft:panda_food", false)),
     );
     for (class, distance) in [(EntityClass::Player, 8.0), (EntityClass::Monster, 4.0)] {
         goals.add(
@@ -705,10 +696,7 @@ fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
         let multiplier = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
         let sin = crate::util::mth::sin(angle);
         let cos = crate::util::mth::cos(angle);
-        #[allow(
-            clippy::cast_lossless,
-            reason = "the float products widen to double"
-        )]
+        #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
         let delta = Vec3::new(
             movement.x + f64::from(-sin * multiplier),
             0.0,
@@ -718,7 +706,11 @@ fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
         let motion = Vec3::new(delta.x, delta.y + 0.27, delta.z);
         cx.base_mut().motion = motion;
     } else if data.roll_counter == 7 || data.roll_counter == 15 || data.roll_counter == 23 {
-        let y = if cx.base().on_ground { 0.27 } else { movement.y };
+        let y = if cx.base().on_ground {
+            0.27
+        } else {
+            movement.y
+        };
         cx.base_mut().motion = Vec3::new(0.0, y, 0.0);
     } else {
         cx.base_mut().motion = Vec3::new(data.roll_delta.x, movement.y, data.roll_delta.z);
@@ -728,12 +720,7 @@ fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
 /// `handleEating`: starts eating while sitting with an item, ends it, and clears a
 /// from-ground item past counter 100.
 fn handle_eating(cx: &mut MobCtx<'_>, data: &mut PandaData) {
-    let hand = cx
-        .mob()
-        .mob
-        .equipment
-        .get(EquipmentSlot::Mainhand)
-        .clone();
+    let hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
     let scared = data.is_worried() && cx.environment().thundering;
     if !data.is_eating()
         && data.is_sitting()
@@ -777,7 +764,12 @@ fn add_eating_particles(cx: &mut MobCtx<'_>, data: &PandaData) {
     let volume = half + half * cx.e().next_int(2) as f32;
     let a = cx.e().next_float();
     let b = cx.e().next_float();
-    play(cx, "minecraft:entity.panda.eat", volume, (a - b) * 0.2 + 1.0);
+    play(
+        cx,
+        "minecraft:entity.panda.eat",
+        volume,
+        (a - b) * 0.2 + 1.0,
+    );
     if cx
         .mob()
         .mob
@@ -849,7 +841,9 @@ pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring 
         .get(partner)
         .map(|entity| &entity.kind)
         .and_then(|kind| match kind {
-            EntityKind::Mob(mob) => data(&mob.species).map(|data| (data.main_gene, data.hidden_gene)),
+            EntityKind::Mob(mob) => {
+                data(&mob.species).map(|data| (data.main_gene, data.hidden_gene))
+            }
             _ => None,
         });
     let type_id = cx.type_id();
@@ -857,12 +851,7 @@ pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring 
     let mut child = super::super::spawn::create(cx.world, type_id, pos);
     let entity_random = cx.e();
     if let EntityKind::Mob(child_mob) = &mut child.kind {
-        set_gene_from_parents(
-            &mut SharedRandom(entity_random),
-            child_mob,
-            own,
-            theirs,
-        );
+        set_gene_from_parents(&mut SharedRandom(entity_random), child_mob, own, theirs);
         if let Species::Panda(child_data) = &child_mob.species {
             child_data.set_attributes(&mut child_mob.living.attributes);
             sync_data(type_id, child_data, &mut child.base.data);
