@@ -1101,3 +1101,55 @@ fn m11d_wf_breed_fields_match_the_oracle() {
         assert_eq!(lr, expected_lr, "seed {seed}: the level random");
     }
 }
+
+/// Sets the tame and sitting fields of the stored wolf `id`.
+fn set_wolf(world: &mut MemoryWorld, id: i32, tame: bool, sitting: bool) {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob");
+    };
+    let Species::Wolf(data) = &mut mob.species else {
+        panic!("not a wolf");
+    };
+    data.tame.tame = tame;
+    data.tame.sitting = sitting;
+}
+
+/// `Wolf.canMate`: a tamed wolf only, and never with a sitting partner.
+#[test]
+fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
+    let mut world = MemoryWorld::new();
+    world.add_player(facts(ItemId::AIR));
+    let me = world.add_mob("minecraft:wolf", AT);
+    let partner = world.add_mob("minecraft:wolf", Vec3::new(AT.x + 1.0, AT.y, AT.z));
+    let mut players = NoPlayers;
+    set_wolf(&mut world, me, true, false);
+    set_wolf(&mut world, partner, true, false);
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: me,
+        };
+        assert!(mate_allowed(&cx, partner), "two standing tamed wolves");
+    }
+    set_wolf(&mut world, partner, true, true);
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: me,
+        };
+        assert!(!mate_allowed(&cx, partner), "a sitting partner");
+    }
+    set_wolf(&mut world, me, false, false);
+    set_wolf(&mut world, partner, true, false);
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: me,
+        };
+        assert!(!mate_allowed(&cx, partner), "an untamed wolf");
+    }
+}
