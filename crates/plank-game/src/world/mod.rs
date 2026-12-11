@@ -209,6 +209,11 @@ pub struct WorldContext {
     /// The brains' shuffle random (design D14: every `ShufflingList` draws from it). Seeded
     /// after [`WorldContext::entity_random`], so the earlier seeds stay as they were.
     pub shuffle_random: JavaRandom,
+    /// The stand-in for the JVM's static `Random` that `Collections.shuffle(list)` uses
+    /// (M11e BA): the source's stream is seeded nondeterministically and shared by every
+    /// shuffle, so it cannot be reproduced; this per-level stream keeps those shuffles off
+    /// the entity random. Seeded after [`WorldContext::shuffle_random`].
+    pub jvm_shuffle_random: JavaRandom,
     /// What the tick of one mob keeps aside (the detached mob, its pending block updates, the
     /// reusable path node arena; design §3.1).
     pub mob_tick: crate::entity::mob::MobTickScratch,
@@ -268,6 +273,8 @@ impl WorldContext {
             loot_sequences: RandomSequences::new(0),
             // Drawn after the entity random, so the earlier seeds stay as they were.
             shuffle_random: JavaRandom::new(seeder.next_long()),
+            // The JVM shuffle stand-in, drawn last so every earlier seed stays.
+            jvm_shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
         }
