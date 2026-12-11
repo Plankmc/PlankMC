@@ -5,7 +5,7 @@ use crate::entity::ai::brain::memory::Memories;
 
 /// Until implemented, no behavior starts and no random source is used.
 pub fn trigger(
-    kind: VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
@@ -15,19 +15,28 @@ pub fn trigger(
 }
 
 /// Neutral timed `checkExtraStartConditions`: nothing starts and no duration is drawn.
-pub fn check_extra(kind: VillagerBehavior, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+pub fn check_extra(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+) -> bool {
     let _ = (kind, cx, memories);
     false
 }
 
 /// Neutral timed `start`: no effect.
-pub fn start(kind: VillagerBehavior, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+pub fn start(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
     let _ = (kind, cx, memories, time);
 }
 
 /// Neutral timed `canStillUse`: nothing keeps running.
 pub fn can_still_use(
-    kind: VillagerBehavior,
+    kind: &mut VillagerBehavior,
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
     time: i64,
@@ -37,12 +46,22 @@ pub fn can_still_use(
 }
 
 /// Neutral timed `tick`: no effect.
-pub fn tick(kind: VillagerBehavior, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+pub fn tick(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
     let _ = (kind, cx, memories, time);
 }
 
 /// Neutral timed `stop`: no effect.
-pub fn stop(kind: VillagerBehavior, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+pub fn stop(
+    kind: &mut VillagerBehavior,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+    time: i64,
+) {
     let _ = (kind, cx, memories, time);
 }
 

@@ -1026,7 +1026,7 @@ fn hero_modifier(living: &crate::entity::players::PlayerLiving) -> f32 {
 /// `Villager.updateSpecialPrices`: reset every special price, then apply the player's
 /// reputation and hero effect. The merchant menu refresh and the offer packet are the
 /// merchant package's (ME).
-fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
+pub(crate) fn update_special_prices(cx: &mut AiCx<'_, '_>, player: i32) {
     let Some(living) = cx.mob.players.living(player) else {
         return;
     };
@@ -1089,7 +1089,7 @@ impl RandomSource for EntityRandom<'_> {
 
 /// `AbstractVillager.getOffers`'s lazy generation: the first read of a villager without offers
 /// makes the empty list and adds the current profession and level's trade set.
-fn ensure_offers(cx: &mut AiCx<'_, '_>) {
+pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let Some(state) = villager_state(cx.mob.mob()) else {
         return;
     };

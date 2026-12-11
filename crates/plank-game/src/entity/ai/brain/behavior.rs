@@ -570,6 +570,7 @@ impl OneShotKind {
     pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
         match self {
             Self::Villager(kind) => kind.required_memories(register),
+            Self::InteractWith(b) => b.register(register),
             Self::StrollToPoi(b) => b.register(register),
             Self::StrollAroundPoi(b) => b.register(register),
             Self::SetWalkTargetAwayFrom(b) => b.register(register),
@@ -630,6 +631,7 @@ impl OneShotKind {
             | Self::BecomePassiveIfMemoryPresent(_)
             | Self::TriggerIf(..)
             | Self::TriggerOneShuffled(_)
+            | Self::InteractWith(_)
             | Self::Always => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
@@ -637,7 +639,6 @@ impl OneShotKind {
             Self::DismountOrSkipMounting(_) => behaviors::ride::DismountOrSkipMounting::REQUIRED,
             Self::SetEntityLookTarget(_) => behaviors::interact::SetEntityLookTarget::REQUIRED,
             Self::SetLookAndInteract(_) => behaviors::interact::SetLookAndInteract::REQUIRED,
-            Self::InteractWith(_) => behaviors::interact::InteractWith::REQUIRED,
             Self::InteractWithDoor(_) => behaviors::door::InteractWithDoor::REQUIRED,
             Self::BackUpIfTooClose(_) => behaviors::back_up::BackUpIfTooClose::REQUIRED,
             Self::StartAdmiringItemIfSeen(_) => crate::entity::mob::kinds::piglin_ai::StartAdmiringItemIfSeen::REQUIRED,
