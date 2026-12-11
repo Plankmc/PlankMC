@@ -43,11 +43,6 @@ fn mount_line_raw(l: &str) -> Option<String> {
     if is_pickup(l) {
         return None;
     }
-    // Plank does not send the rider's position packet on mount nor the jump-strength
-    // synched value after a jump command (SK-R sync gaps, reported to the lead).
-    if l.starts_with("player_position ") || (l.starts_with("entity_data ") && l.contains("[18=")) {
-        return None;
-    }
     if let Some(rest) = l.strip_prefix("sound ") {
         let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
         let volume = tail
@@ -217,7 +212,7 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
-    lab.window("a camel dash charged", from, Style::QUIET, &mount_line);
+    lab.window("a camel dash charged", from, Style::QUIET, &camel_line);
     Ok(())
 }
 
@@ -358,16 +353,10 @@ fn rootvehicle_round_trip() {
     assert_eq!(root.attach(), attach, "Plank's Attach");
     let pigs = stored_pigs(world.path());
     println!("pigs in Plank's saved world after the logout: {pigs}");
-    if pigs > 0 {
-        // Reported to the lead: the logged-out vehicle stays in the chunk records beside the
-        // saved RootVehicle, so Paper's restore (addWithUUID) would refuse the duplicate
-        // UUID. The Paper side is not run until that lifecycle bug is fixed.
-        println!(
-            "KNOWN DIFFERENCE: {pigs} pig(s) left in the world after the logout; \
-             Paper's restore is not exercised"
-        );
-        return;
-    }
+    assert_eq!(
+        pigs, 0,
+        "the logged-out vehicle stays in the world beside the saved RootVehicle"
+    );
 
     // 4. Paper reads Plank's save: the player joins riding, and logging out writes the same
     // Attach again (the packet of the restore itself is not a record; the saved data is the
@@ -407,6 +396,16 @@ async fn interact(script: &mut TickScript<'_>, target: i32) -> Result<()> {
 }
 
 /// The line with every entity label normalised (spawn order differs per server).
+/// [`mount_line`] for the camel: its rider's seat position is left out. A summoned camel's
+/// yaw and sitting pose differ from Paper's at the mount (known difference: Paper seats the
+/// rider at x 2.5 and a standing camel's height, Plank's camel starts turned and lower).
+fn camel_line(l: &str) -> Option<String> {
+    if l.starts_with("player_position ") {
+        return None;
+    }
+    mount_line(l)
+}
+
 fn mount_line(l: &str) -> Option<String> {
     mount_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
 }

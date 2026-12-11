@@ -685,6 +685,47 @@ fn a_riding_player_saves_root_vehicle_and_reattaches_on_rejoin() {
     );
 }
 
+#[test]
+fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    let pos = state.block_changes.context.entities.get(pig).unwrap().base.pos;
+    #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
+    let pig_block = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    let pig_chunk = pig_block.chunk();
+    let pigs_in = |state: &mut ServerState| {
+        let store = &state.block_changes.context.entities;
+        state
+            .world
+            .chunks
+            .items
+            .encode_chunk(pig_chunk, Some(store))
+            .iter()
+            .filter(|record| record.string("id") == Some("minecraft:pig"))
+            .count()
+    };
+    // A save built the records while the pig was ridden in the level.
+    state.refresh_store_records();
+    assert_eq!(pigs_in(&mut state), 1);
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    assert_eq!(pigs_in(&mut state), 0, "the pig is saved in RootVehicle only");
+}
+
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
 /// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
 fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {
