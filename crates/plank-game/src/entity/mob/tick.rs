@@ -344,6 +344,7 @@ fn run(
         return;
     }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
+    let game_time = world.game_time();
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -364,6 +365,7 @@ fn run(
         } else if !super::kinds::armadillo::body_rotation_frozen(mob)
             && !super::kinds::shulker::is_shulker(&mob.species)
             && !super::kinds::creaking::body_rotation_frozen(mob)
+            && !super::kinds::camel::body_rotation_frozen(mob, game_time)
         {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }

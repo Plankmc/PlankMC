@@ -396,10 +396,10 @@ async fn interact(script: &mut TickScript<'_>, target: i32) -> Result<()> {
 }
 
 /// The line with every entity label normalised (spawn order differs per server).
-/// [`mount_line`] for the camel: the rider's seat position is left out. A summoned camel's
-/// seat follows its stand-up animation (the world's game time, which the two servers do not
-/// share) and Plank's camel turns slowly where Paper's stays; the seat height itself matches
-/// Paper's for a standing camel.
+/// [`mount_line`] for the camel: the rider's seat position is left out. The seat follows the
+/// camel's stand-up animation, which runs on the world's game time (the two servers do not
+/// share it: the camel is mid-animation at the mount), and a small yaw the camel gets on
+/// Plank before the mount is not explained yet.
 fn camel_line(l: &str) -> Option<String> {
     if l.starts_with("player_position ") {
         return None;
