@@ -178,14 +178,14 @@ fn trade() {
                 .await?;
             script.steps("taken", 3).await?;
 
-            // The client's menu: the payment's remainder is in the payment slot, the sold
-            // stack was quick-moved into the player's slots.
+            // The client's menu: Paper's quick-move loop traded twice (5 emeralds, cost 2),
+            // so one emerald is left in the payment slot and both breads are in the slots.
             let view = script.session(ALPHA)?.menu_view()?;
             let emerald = plank_items::ItemId::from_name("minecraft:emerald").unwrap();
             let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
             let payment = view.slot(window, 0);
             ensure!(
-                payment.item() == emerald && payment.count() == 3,
+                payment.item() == emerald && payment.count() == 1,
                 "payment slot after the trade: {payment:?}"
             );
             let sold: i32 = (3usize..39)
@@ -193,18 +193,18 @@ fn trade() {
                 .filter(|stack| stack.item() == bread)
                 .map(|stack| stack.count())
                 .sum();
-            ensure!(sold == 3, "bread received: {sold}, expected 3");
+            ensure!(sold == 6, "bread received: {sold}, expected 6");
 
             let saved = saved_with_tag(script, "m").await?;
             ensure!(saved.len() == 1, "{} villagers saved", saved.len());
             let villager = &saved[0];
             ensure!(
-                field(villager, &["Xp"]).as_deref() == Some("2"),
+                field(villager, &["Xp"]).as_deref() == Some("4"),
                 "xp: {:?}",
                 field(villager, &["Xp"])
             );
             ensure!(
-                field(villager, &["Offers"]).is_some_and(|offers| offers.contains("uses: 1")),
+                field(villager, &["Offers"]).is_some_and(|offers| offers.contains("uses: 2")),
                 "offers: {:?}",
                 field(villager, &["Offers"])
             );
@@ -347,8 +347,7 @@ fn poi_persistence() {
     let world = server.stop().unwrap();
 
     // The poi region file of the level: the bell's 32 tickets minus the villager's meeting
-    // claim, the composter's one ticket taken. (The bed has no record by then: a villager's
-    // HOME claim is lost after it sleeps - reported, see the M11e SD report.)
+    // claim, the composter's one ticket taken and the bed's one ticket taken.
     let records = saved_poi_records(world.path());
     assert!(
         records
@@ -361,6 +360,12 @@ fn poi_persistence() {
             .iter()
             .any(|record| record.starts_with("minecraft:farmer") && record.ends_with("tickets=0")),
         "the composter's ticket is not taken: {records:?}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record.starts_with("minecraft:home") && record.ends_with("tickets=0")),
+        "the bed's ticket is not taken: {records:?}"
     );
 
     // The villager reloads its job-site memory from the same POI section.

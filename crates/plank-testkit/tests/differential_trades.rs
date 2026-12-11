@@ -242,7 +242,7 @@ async fn trade_take_body(lab: &mut Lab<'_>) -> Result<()> {
                 window,
                 2,
                 0,
-                plank_protocol::packets::play::inventory::ClickType::Pickup,
+                plank_protocol::packets::play::inventory::ClickType::QuickMove,
             ),
         )
         .await?;

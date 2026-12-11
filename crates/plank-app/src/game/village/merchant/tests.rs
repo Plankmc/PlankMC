@@ -404,6 +404,37 @@ fn m11e_me_take_rewards_xp_and_counts_the_use() {
 }
 
 #[test]
+fn m11e_me_quick_move_repeats_while_the_result_refills() {
+    let mut game = Game::new();
+    let id = open_villager(
+        &mut game,
+        offers(vec![offer(
+            ("minecraft:emerald", 2),
+            ("minecraft:bread", 3),
+            4,
+            2,
+        )]),
+    );
+    game.set_item(9, stack("minecraft:emerald", 5));
+    game.select(0);
+    game.quick_click(2);
+    let villager = villager_state(&mut game.state, id).unwrap();
+    assert_eq!(
+        villager
+            .offers
+            .as_ref()
+            .unwrap()
+            .offers()
+            .next()
+            .unwrap()
+            .uses,
+        2,
+        "Paper's QUICK_MOVE loop takes again while the result refills"
+    );
+    assert_eq!(villager.xp, 4, "both trades awarded experience");
+}
+
+#[test]
 fn m11e_me_level_up_generates_the_next_tier() {
     let mut game = Game::new();
     let id = open_villager(

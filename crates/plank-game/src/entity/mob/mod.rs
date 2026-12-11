@@ -145,6 +145,19 @@ fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
     Some(f64::from(pos.y) + max_y)
 }
 
+/// `state` with the property `name` set to `value`, keeping every other property (unlike
+/// [`plank_data::blocks::Block::state_with`], which starts from the block's default state).
+fn with_property(state: u16, name: &str, value: &str) -> Option<u16> {
+    let block = plank_data::blocks::block_of_state(state)?;
+    let mut properties = block.property_values(state)?;
+    for (key, current) in &mut properties {
+        if *key == name {
+            *current = value;
+        }
+    }
+    block.state_with(&properties)
+}
+
 /// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
 /// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5, pig 0.45 × 0.45, sheep
 /// 0.45 × 0.65, turtle the adult's × 0.3; other ageable types the adult's × 0.5).
@@ -452,9 +465,7 @@ impl MobCtx<'_> {
         let Some(sleep_height) = bed_sleep_height(state, pos) else {
             return false;
         };
-        let Some(asleep) = plank_data::blocks::block_of_state(state)
-            .and_then(|block| block.state_with(&[("occupied", "true")]))
-        else {
+        let Some(asleep) = with_property(state, "occupied", "true") else {
             return false;
         };
         let base = self.base_mut();
@@ -473,9 +484,7 @@ impl MobCtx<'_> {
             return;
         };
         let state = self.world.state(bed);
-        if let Some(awake) = plank_data::blocks::block_of_state(state)
-            .and_then(|block| block.state_with(&[("occupied", "false")]))
-        {
+        if let Some(awake) = with_property(state, "occupied", "false") {
             self.set_block(bed, awake, UpdateFlags::ALL);
         }
         let base = self.base_mut();

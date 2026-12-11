@@ -8,9 +8,9 @@
 //! order for the subject map exactly (`UuidMap`: bucket index from the spread UUID hash,
 //! insertion order inside a bucket, doubling at a 0.75 load factor, stable bucket splits).
 //! The inner type map is a fastutil open hash map keyed by enum constants, so its order is
-//! JVM identity-hash order: it cannot be reproduced and Plank iterates the types in
-//! declaration order ([`GossipType::ALL`]) instead. Multi-type-per-subject transfer is
-//! therefore deterministic here but is not claimed to match a particular JVM run.
+//! JVM identity-hash order: it changes between Paper runs and cannot be reproduced, so Plank
+//! iterates the types in declaration order ([`GossipType::ALL`]). Multi-type-per-subject
+//! transfer is therefore deterministic here but is not claimed to match a particular JVM run.
 //!
 //! The `Gossips` codec is lossless in Plank: a list element the typed model cannot read
 //! (unknown type, bad target, non-positive value, missing field) is kept verbatim and written
@@ -189,8 +189,9 @@ impl Reputation {
 /// `GossipContainer.EntityGossips`: the values one subject accumulated, by type.
 ///
 /// Vanilla backs this with an `Object2IntOpenHashMap<GossipType>` whose iteration order is
-/// JVM identity-hash order; Plank iterates in [`GossipType::ALL`] order (see the module
-/// documentation).
+/// the JVM's identity-hash order of the enum constants: it changes between Paper runs (two
+/// runs gave `trading` before and after `minor_positive`), so Plank iterates in
+/// [`GossipType::ALL`] declaration order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EntityGossips {
     values: [Option<i32>; 5],
