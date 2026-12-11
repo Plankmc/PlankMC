@@ -51,7 +51,8 @@ use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Tag;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    Attack, Interact, InteractionHand, Punch, RotateHead, UpdateAttributes,
+    Attack, Interact, InteractionHand, PlayerInput, Punch, RotateHead, SetEntityLink,
+    SetPassengers, UpdateAttributes,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -223,6 +224,23 @@ pub(crate) fn packet_line(
                 parts.join("; ")
             )
         }),
+        cb::SET_PASSENGERS => decode::<SetPassengers>(body).map(|set| {
+            let passengers: Vec<String> =
+                set.passengers.iter().map(|p| labels.label(p.0)).collect();
+            format!(
+                "passengers {} [{}]",
+                labels.label(set.vehicle.0),
+                passengers.join(", ")
+            )
+        }),
+        cb::SET_ENTITY_LINK => decode::<SetEntityLink>(body).map(|link| {
+            let dest = if link.dest == 0 {
+                "none".to_owned()
+            } else {
+                labels.label(link.dest)
+            };
+            format!("leash {} -> {dest}", labels.label(link.source))
+        }),
         _ => None,
     };
     if own.is_some() {
@@ -347,6 +365,48 @@ impl<'a> Lab<'a> {
             })
             .await?;
         self.s.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// Alpha sends its movement keys (the server keeps them for the ridden mob's travel).
+    pub(crate) async fn input(&mut self, flags: u8) -> Result<()> {
+        self.s.session(ALPHA)?.send(&PlayerInput { flags }).await?;
+        Ok(())
+    }
+
+    /// Alpha uses its main hand on `target` with the packet's secondary-action (sneak) flag,
+    /// recorded as an action.
+    pub(crate) async fn interact_sneak(&mut self, label: &str, target: &str) -> Result<()> {
+        let id = self.entity_id(target)?;
+        let marks = self.s.begin();
+        self.s
+            .session(ALPHA)?
+            .send(&Interact {
+                entity_id: VarInt(id),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+                using_secondary_action: true,
+            })
+            .await?;
+        self.s.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// Alpha sends a player command (a jump-bar start or stop, an inventory open).
+    pub(crate) async fn command_action(&mut self, action: i32, data: i32) -> Result<()> {
+        let id = self
+            .s
+            .labels()
+            .id_of("@Alpha")
+            .context("no entity id for @Alpha")?;
+        self.s
+            .session(ALPHA)?
+            .send(&plank_protocol::packets::play::PlayerCommand {
+                entity_id: VarInt(id),
+                action: VarInt(action),
+                data: VarInt(data),
+            })
+            .await?;
         Ok(())
     }
 
@@ -556,6 +616,35 @@ pub(crate) fn mask(l: &str, from: &str, to: &str) -> String {
                 None => l.to_owned(),
             }
         }
+        None => l.to_owned(),
+    }
+}
+
+/// The four big-endian int words of `uuid` as an NBT int-array (`[I;a, b, c, d]`, vanilla's
+/// `UUIDUtil.CODEC` form).
+pub(crate) fn uuid_ints(uuid: uuid::Uuid) -> String {
+    let words: Vec<i32> = uuid
+        .as_bytes()
+        .chunks(4)
+        .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+        .collect();
+    format!("[I;{}, {}, {}, {}]", words[0], words[1], words[2], words[3])
+}
+
+/// An `entity_data` line without the entry `index` (`19=...`): the index and its value (up to
+/// the next entry or the closing bracket) are removed. Other lines are returned unchanged.
+pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
+    let key = format!("{index}=");
+    let Some(i) = l.find(&key) else {
+        return l.to_owned();
+    };
+    let rest = &l[i..];
+    let end = rest
+        .find(", ")
+        .map(|j| i + j + 2)
+        .or_else(|| rest.find(']').map(|j| i + j));
+    match end {
+        Some(end) => format!("{}{}", &l[..i], &l[end..]),
         None => l.to_owned(),
     }
 }

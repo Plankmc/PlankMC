@@ -1,0 +1,309 @@
+//! M11d SD: boats and minecarts against a throwaway Paper 26.3 (M11d plan section 4.3).
+//!
+//! The scenarios share the lab of [`crate::differential_mobs`]: each one is a script run on
+//! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
+//! received, normalised), and the texts must be equal. Anything a random decides is masked.
+//!
+//! * [`summons`]: `/summon` of every boat and minecart kind with its data.
+//! * [`boat_ride`]: a boat entered by Alpha, paddled with the forward key, coasting.
+//! * [`detector_rail`]: a minecart standing on a detector rail lights the lamp below it.
+//! * [`tnt_minecart`]: a primed TNT minecart's fuse and explosion.
+//! * [`chest_boat_menu`]: a sneaking use opens the chest boat's menu and its contents.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_vehicles::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+
+use anyhow::Result;
+use plank_protocol::packets::play::input_flags;
+use plank_testkit::tick_cases::RenderExtras;
+
+use crate::differential_mobs::{Lab, Style, differential, is_pickup, mask, shape_only};
+
+/// The boat and minecart kinds, each with the data of its family.
+const KINDS: [(&str, &str, &str); 11] = [
+    ("oak boat", "oak_boat", ""),
+    ("spruce boat", "spruce_boat", ""),
+    ("bamboo raft", "bamboo_raft", ""),
+    (
+        "chest boat",
+        "oak_chest_boat",
+        ",Items:[{slot:0b,id:\"minecraft:stone\",count:3}]",
+    ),
+    ("minecart", "minecart", ""),
+    (
+        "chest minecart",
+        "chest_minecart",
+        ",Items:[{slot:0b,id:\"minecraft:dirt\",count:5}]",
+    ),
+    ("hopper minecart", "hopper_minecart", ",Enabled:1b"),
+    ("furnace minecart", "furnace_minecart", ",Fuel:100s"),
+    ("tnt minecart", "tnt_minecart", ",TNTFuse:-1"),
+    (
+        "command minecart",
+        "command_block_minecart",
+        ",Command:\"say hi\"",
+    ),
+    ("spawner minecart", "spawner_minecart", ""),
+];
+
+async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await
+}
+
+/// A line of a vehicle trace: sounds lose their drawn pitch, spawns their drawn position.
+fn vehicle_line_raw(l: &str) -> Option<String> {
+    if is_pickup(l) {
+        return None;
+    }
+    // Plank echoes the actor's own swing (Paper sends it to the other players only).
+    if l == "other minecraft:swing_animation" {
+        return None;
+    }
+    // Plank does not resend the furnace cart's default synched value Paper sends (the TK
+    // default-elision pin).
+    if l.starts_with("entity_data ") && l.ends_with(" [13=true]") {
+        return None;
+    }
+    if let Some(rest) = l.strip_prefix("sound ") {
+        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+        let volume = tail
+            .split_once(" volume ")
+            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+        return Some(format!("sound {head} volume {volume}"));
+    }
+    if l.starts_with("add_entity ") {
+        return Some(mask(l, " at (", ") data"));
+    }
+    Some(l.to_owned())
+}
+
+// =============================================================================================
+// Summons
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn summons() {
+    differential("vehicles_summons", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,Silent:1b";
+            let from = lab.s.records().len();
+            for (i, (label, kind, extra)) in KINDS.iter().enumerate() {
+                let x = 3.5 + 3.0 * (i % 8) as f64;
+                let z = 0.5 + 4.0 * (i / 8) as f64;
+                let tag = format!("{nbt}{extra}");
+                lab.summon(label, kind, [x, -60.0, z], &format!("{tag}}}"))
+                    .await?;
+            }
+            lab.steps("nbt tick", 3).await?;
+            lab.window("vehicle nbt summons", from, Style::QUIET, &vehicle_line);
+
+            lab.cmd("kill @e[tag=m]").await?;
+            lab.steps("clear", 22).await?;
+            let from_bare = lab.s.records().len();
+            for (i, (label, kind, _)) in KINDS.iter().enumerate() {
+                let x = 3.5 + 3.0 * (i % 8) as f64;
+                let z = 0.5 + 4.0 * (i / 8) as f64;
+                lab.summon(label, kind, [x, -60.0, z], "{}").await?;
+            }
+            lab.steps("bare tick", 3).await?;
+            lab.window(
+                "vehicle bare summons (shape only)",
+                from_bare,
+                Style::SHAPE,
+                &|l| shape_only(l),
+            );
+            Ok(())
+        })
+    });
+}
+
+// =============================================================================================
+// Boat ride
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn boat_ride() {
+    differential("vehicles_boat_ride", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "fill -5 -61 -5 9 -59 9 minecraft:glass",
+                "fill -4 -61 -4 8 -60 8 minecraft:water",
+                "tp Alpha 4.5 -60 4.5",
+            ])
+            .await?;
+            lab.steps("settle water", 5).await?;
+            let boat = lab
+                .summon(
+                    "boat",
+                    "oak_boat",
+                    [4.5, -60.0, 4.5],
+                    "{Tags:[\"m\"],PersistenceRequired:1b}",
+                )
+                .await?;
+            lab.steps("float", 5).await?;
+            let from = lab.s.records().len();
+            lab.interact("mount", &boat).await?;
+            lab.steps("mount tick", 2).await?;
+            lab.input(input_flags::FORWARD).await?;
+            lab.steps("forward", 10).await?;
+            lab.input(0).await?;
+            lab.steps("coast", 5).await?;
+            lab.section(
+                "a boat entered and paddled",
+                from,
+                Style::QUIET,
+                &vehicle_line,
+            );
+            Ok(())
+        })
+    });
+}
+
+// =============================================================================================
+// Detector rail
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn detector_rail() {
+    differential("vehicles_detector_rail", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "setblock 4 -60 2 minecraft:rail",
+                "setblock 4 -60 4 minecraft:detector_rail",
+                "setblock 4 -60 5 minecraft:rail",
+                "setblock 4 -61 4 minecraft:redstone_lamp",
+            ])
+            .await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            lab.summon(
+                "cart",
+                "minecart",
+                [4.5, -60.0, 4.5],
+                "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+            )
+            .await?;
+            lab.steps("on the rail", 6).await?;
+            lab.section("a minecart on a detector rail", from, Style::QUIET, &|l| {
+                let kept = l.starts_with("block_update")
+                    || l.starts_with("section_update")
+                    || l.starts_with("entity_data")
+                    || l.starts_with("add_entity");
+                kept.then(|| l.to_owned())
+            });
+            Ok(())
+        })
+    });
+}
+
+// =============================================================================================
+// TNT minecart
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn tnt_minecart() {
+    differential("vehicles_tnt_minecart", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
+            let from = lab.s.records().len();
+            lab.summon(
+                "tnt",
+                "tnt_minecart",
+                [6.5, -60.0, 0.5],
+                "{Tags:[\"m\"],PersistenceRequired:1b,TNTFuse:20}",
+            )
+            .await?;
+            lab.steps("fuse", 25).await?;
+            lab.window(
+                "a primed TNT minecart (positions and drops masked)",
+                from,
+                Style::QUIET,
+                &|l| {
+                    if l.starts_with("add_entity") && l.contains(" minecraft:item ") {
+                        return None;
+                    }
+                    vehicle_line(l).map(|l| {
+                        if l.starts_with("explode ") {
+                            mask(&l, " at (", ") r")
+                        } else {
+                            l
+                        }
+                    })
+                },
+            );
+            Ok(())
+        })
+    });
+}
+
+// =============================================================================================
+// Chest boat menu
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn chest_boat_menu() {
+    differential("vehicles_chest_boat_menu", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.s.set_extras(RenderExtras::MENUS);
+            let boat = lab
+                .summon(
+                    "boat",
+                    "oak_chest_boat",
+                    [2.5, -60.0, 2.5],
+                    "{Tags:[\"m\"],PersistenceRequired:1b,Items:[{slot:0b,id:\"minecraft:stone\",count:3}]}",
+                )
+                .await?;
+            lab.cmd("tp Alpha 1.5 -60 2.5").await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            lab.interact_sneak("open", &boat).await?;
+            lab.steps("menu tick", 2).await?;
+            lab.section("a chest boat opened", from, Style::QUIET, &|l| {
+                if l.starts_with("open w") || l.starts_with("content w") {
+                    Some(l.to_owned())
+                } else {
+                    vehicle_line(l)
+                }
+            });
+            Ok(())
+        })
+    });
+}
+
+/// The line with every entity label normalised (spawn order differs per server).
+fn vehicle_line(l: &str) -> Option<String> {
+    vehicle_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
+}

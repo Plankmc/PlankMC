@@ -1,0 +1,485 @@
+//! M11d SD: the hatching blocks, hives, buckets, golems, snow and mooshrooms against a
+//! throwaway Paper 26.3 (M11d plan section 4.3).
+//!
+//! The scenarios share the lab of [`crate::differential_mobs`]: each one is a script run on
+//! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
+//! received, normalised), and the texts must be equal. Anything a random decides is masked.
+//!
+//! * [`hatching`]: turtle eggs (random ticks at night, chance 1), then a sniffer egg, frogspawn
+//!   and a waterlogged dried ghast on their scheduled ticks.
+//! * [`hive_harvest`]: shears and a bottle on a full beehive.
+//! * [`mob_buckets`]: an axolotl into its bucket and back into water.
+//! * [`golem_build`]: the iron, snow and copper golem patterns.
+//! * [`snow_trail`]: a snow golem leaves snow wherever it walks.
+//! * [`mooshroom`]: shearing and the bowl.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_animals::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use anyhow::Result;
+use plank_testkit::tick_cases::{chunks_of, saved_tick_entries};
+use plank_types::BlockPos;
+
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
+};
+
+/// A sound line reduced to its name and volume (the pitch is drawn).
+fn sound_shape(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("sound ")?;
+    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+    let volume = tail
+        .split_once(" volume ")
+        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+    Some(format!("sound {head} volume {volume}"))
+}
+
+/// A spawn reduced to its kind (the position, yaw and motion are drawn).
+fn spawn_shape(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("add_entity ")?;
+    let kind = rest.split(' ').nth(1)?;
+    Some(format!("add_entity {kind}"))
+}
+
+// =============================================================================================
+// Hatching
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hatching() {
+    // Random ticks on for the turtle egg (night makes its hatch chance 1).
+    differential_with(
+        &setup().with_random_tick_speed(4096),
+        "animals_hatching",
+        |lab| Box::pin(hatching_body(lab)),
+    );
+}
+
+async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "gamerule advance_time false",
+        // Sand under the egg, the egg at its last stage with two eggs.
+        "setblock 4 -61 2 minecraft:sand",
+        "setblock 4 -60 2 minecraft:turtle_egg[hatch=2,eggs=2]",
+    ])
+    .await?;
+    let from = lab.s.records().len();
+    lab.steps("turtle", 3).await?;
+    lab.cmd("gamerule random_tick_speed 0").await?;
+    lab.cmd("kill @e[type=minecraft:turtle]").await?;
+    lab.window("turtle eggs hatch at night", from, Style::QUIET, &|l| {
+        if l.starts_with("block_update") || l.starts_with("section_update") {
+            return l.contains("turtle").then(|| l.to_owned());
+        }
+        if l.starts_with("level_event") {
+            return Some(l.to_owned());
+        }
+        sound_shape(l)
+            .filter(|s| s.contains("turtle"))
+            .or_else(|| spawn_shape(l))
+    });
+
+    // The scheduled hatchers: a sniffer egg on dirt, frogspawn on water and a waterlogged
+    // dried ghast at full hydration. Their delays are drawn from the level random, so the
+    // saved block ticks are compared by block, position and priority (the delay only as
+    // "positive"); the hatch bodies themselves are unit tests of `growth/eggs.rs`, a
+    // 12000-tick differential running minutes per server.
+    lab.cmds(&[
+        "setblock 6 -61 2 minecraft:dirt",
+        "setblock 6 -60 2 minecraft:sniffer_egg[hatch=2]",
+        "setblock 8 -61 2 minecraft:water",
+        "setblock 8 -60 2 minecraft:frogspawn",
+        "setblock 10 -60 2 minecraft:dried_ghast[hydration=3,waterlogged=true]",
+        "gamerule random_tick_speed 4096",
+    ])
+    .await?;
+    lab.steps("schedule", 2).await?;
+    lab.cmd("gamerule random_tick_speed 0").await?;
+    let positions = [
+        BlockPos::new(6, -60, 2),
+        BlockPos::new(8, -60, 2),
+        BlockPos::new(10, -60, 2),
+    ];
+    let records = lab.s.saved(&chunks_of(&positions)).await?;
+    let mut rows: Vec<String> = saved_tick_entries(&records, "block_ticks")
+        .iter()
+        .filter(|t| positions.contains(&t.pos))
+        .map(|t| {
+            format!(
+                "{} {:?} priority {} delay positive {}",
+                t.id,
+                t.pos,
+                t.priority,
+                t.delay > 0
+            )
+        })
+        .collect();
+    rows.sort();
+    lab.out
+        .push("## scheduled hatch ticks (delay masked)".to_owned());
+    lab.out.extend(rows);
+    Ok(())
+}
+
+// =============================================================================================
+// Hive
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hive_harvest() {
+    differential("animals_hive_harvest", |lab| Box::pin(hive_body(lab)));
+}
+
+async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    // Shears on a full hive: honeycomb and an empty hive.
+    lab.cmds(&[
+        "setblock 3 -60 2 minecraft:beehive[honey_level=5]",
+        "give Alpha minecraft:shears 1",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("shear", ALPHA, BlockPos::new(3, -60, 2), 1)
+        .await?;
+    lab.steps("after", 3).await?;
+    lab.window("shears on a full hive", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+
+    // A glass bottle on another full hive: a honey bottle.
+    lab.cmds(&[
+        "setblock 5 -60 2 minecraft:beehive[honey_level=5]",
+        "give Alpha minecraft:glass_bottle 1",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("bottle", ALPHA, BlockPos::new(5, -60, 2), 1)
+        .await?;
+    lab.steps("after", 3).await?;
+    lab.window("a bottle on a full hive", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// Mob buckets
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mob_buckets() {
+    differential("animals_mob_buckets", |lab| Box::pin(bucket_body(lab)));
+}
+
+async fn bucket_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 4.5 -60 4.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "fill 2 -61 2 7 -60 7 minecraft:water",
+    ])
+    .await?;
+    lab.steps("pool", 3).await?;
+    let axolotl = lab
+        .summon(
+            "axolotl",
+            "axolotl",
+            [4.5, -60.0, 4.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,Variant:3,Age:-24000}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:bucket 1").await?;
+    lab.steps("settle", 3).await?;
+    let from = lab.s.records().len();
+    // The bucket on the mob: the mob leaves and the bucket item is filled.
+    lab.interact("bucket the axolotl", &axolotl).await?;
+    lab.steps("after", 3).await?;
+    lab.window("an axolotl bucketed", from, Style::QUIET, &|l| {
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        Some(l.to_owned())
+    });
+    // Pouring it back: a new axolotl with the bucket's data.
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("pour", ALPHA, BlockPos::new(3, -61, 3), 1)
+        .await?;
+    lab.steps("after", 3).await?;
+    lab.window("the bucket poured back", from, Style::QUIET, &|l| {
+        if l.starts_with("add_entity ") {
+            return Some(mask(&mask(l, " at (", ")"), " data ", " data "));
+        }
+        Some(l.to_owned())
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// Golem building
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn golem_build() {
+    differential("animals_golem_build", |lab| Box::pin(golem_body(lab)));
+}
+
+async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+
+    // Iron: the T of four iron blocks, the pumpkin placed last.
+    let from = lab.s.records().len();
+    lab.cmds(&[
+        "setblock 3 -59 2 minecraft:iron_block",
+        "setblock 4 -59 2 minecraft:iron_block",
+        "setblock 5 -59 2 minecraft:iron_block",
+        "setblock 4 -60 2 minecraft:iron_block",
+        "setblock 4 -58 2 minecraft:carved_pumpkin",
+    ])
+    .await?;
+    lab.steps("iron after", 3).await?;
+    lab.window("an iron golem built", from, Style::QUIET, &|l| {
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    lab.cmd("kill @e[type=minecraft:iron_golem]").await?;
+    lab.steps("clear", 22).await?;
+
+    // Snow: a pumpkin over two snow blocks.
+    let from = lab.s.records().len();
+    lab.cmds(&[
+        "setblock 8 -60 2 minecraft:snow_block",
+        "setblock 8 -59 2 minecraft:snow_block",
+        "setblock 8 -58 2 minecraft:carved_pumpkin",
+    ])
+    .await?;
+    lab.steps("snow after", 3).await?;
+    lab.window("a snow golem built", from, Style::QUIET, &|l| {
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    lab.cmd("kill @e[type=minecraft:snow_golem]").await?;
+    lab.steps("clear", 22).await?;
+
+    // Copper: a pumpkin over a copper block; the block becomes a chest.
+    let from = lab.s.records().len();
+    lab.cmds(&[
+        "setblock 12 -60 2 minecraft:copper_block",
+        "setblock 12 -59 2 minecraft:carved_pumpkin",
+    ])
+    .await?;
+    lab.steps("copper after", 3).await?;
+    lab.window("a copper golem built", from, Style::QUIET, &|l| {
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// Snow trail
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn snow_trail() {
+    differential("animals_snow_trail", |lab| Box::pin(snow_body(lab)));
+}
+
+async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    lab.summon(
+        "golem",
+        "snow_golem",
+        [4.5, -60.0, 4.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
+    )
+    .await?;
+    let from = lab.s.records().len();
+    lab.s.run_ticks("walk", 200).await?;
+    // The golem walks at random: only whether a snow layer appeared is compared.
+    let snow = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .any(|l| l.starts_with("block_update") && l.contains("snow"));
+    lab.out.push(format!("snow appeared {snow}"));
+    Ok(())
+}
+
+// =============================================================================================
+// Mooshroom
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mooshroom() {
+    differential("animals_mooshroom", |lab| Box::pin(mooshroom_body(lab)));
+}
+
+async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 2.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let mooshroom = lab
+        .summon(
+            "mooshroom",
+            "mooshroom",
+            [2.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:shears 1").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("shear", &mooshroom).await?;
+    lab.steps("after", 5).await?;
+    lab.window("a mooshroom sheared", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    lab.cmd("kill @e[tag=m]").await?;
+    lab.steps("clear", 22).await?;
+
+    // A bowl on a mooshroom gives mushroom stew.
+    let mooshroom = lab
+        .summon(
+            "mooshroom",
+            "mooshroom",
+            [2.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:bowl 1").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("stew", &mooshroom).await?;
+    lab.steps("after", 3).await?;
+    lab.window("a bowl on a mooshroom", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| pin_animal_line(l))
+    });
+    Ok(())
+}
+
+/// Replaces every `#<digits>` entity id (an entity that never spawned in view) with `#<e>`:
+/// the raw ids depend on how many entities each server allocated before.
+fn hash_ids(l: &str) -> String {
+    let mut out = String::new();
+    let mut rest = l;
+    while let Some(i) = rest.find('#') {
+        out.push_str(&rest[..=i]);
+        let digits: String = rest[i + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if digits.is_empty() {
+            rest = &rest[i + 1..];
+            continue;
+        }
+        out.push_str("<e>");
+        rest = &rest[i + 1 + digits.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The pins of the animals suites, each a reported gap (see the research note): Plank echoes
+/// the actor's own swing (Paper sends it to the other players only), sends neither the
+/// mooshroom's shear particles nor its shear sound, and keeps a sheared hive's honey level
+/// (Paper sets it to 0). Entity labels and raw ids are normalised.
+fn pin_animal_line(l: &str) -> Option<String> {
+    if l == "other minecraft:swing_animation" || l == "other minecraft:level_particles" {
+        return None;
+    }
+    if l.starts_with("sound_entity ") && l.contains("mooshroom.shear") {
+        return None;
+    }
+    let l = hash_ids(&crate::differential_mobs::norm_labels(l, "<none>"));
+    Some(if l.contains("honey_level=") {
+        mask(&l, "honey_level=", "]")
+    } else {
+        l
+    })
+}
