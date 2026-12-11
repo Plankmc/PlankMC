@@ -137,8 +137,15 @@ impl Mob {
     }
 }
 
-/// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
-/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
+/// `AbstractBedBlock.getSleepHeight`: the highest point of the block's collision shape, as an
+/// absolute Y, `None` for an empty shape.
+fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
+    let shape = crate::blocks::support::collision_shape(state);
+    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
+    Some(f64::from(pos.y) + max_y)
+}
+
+/// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
 /// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5, pig 0.45 × 0.45, sheep
 /// 0.45 × 0.65, turtle the adult's × 0.3; other ageable types the adult's × 0.5).
 pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
@@ -438,30 +445,46 @@ impl MobCtx<'_> {
     }
 
     /// `LivingEntity.startSleeping(pos)`: only a bed can be slept in (it has an `occupied`
-    /// property); the bed's `occupied` becomes true and the position is remembered.
+    /// property and a shape to lie on). The position snaps onto the bed's sleep height, the
+    /// bed becomes occupied and the motion stops.
     pub fn start_sleeping(&mut self, pos: BlockPos) -> bool {
         let state = self.world.state(pos);
+        let Some(sleep_height) = bed_sleep_height(state, pos) else {
+            return false;
+        };
         let Some(asleep) = plank_data::blocks::block_of_state(state)
             .and_then(|block| block.state_with(&[("occupied", "true")]))
         else {
             return false;
         };
+        let base = self.base_mut();
+        base.pos.y = sleep_height;
+        base.motion = Vec3::default();
         self.set_block(pos, asleep, UpdateFlags::ALL);
         self.mob_mut().mob.sleeping_pos = Some(pos);
         true
     }
 
-    /// `LivingEntity.stopSleeping`: the bed is freed and the position forgotten.
+    /// `LivingEntity.stopSleeping`: the bed is freed, the mob stands above it and the
+    /// position is forgotten. (`AbstractBedBlock.findStandUpPosition`'s fallback position;
+    /// the full dismount search is not ported, a known difference.)
     pub fn stop_sleeping(&mut self) {
-        let Some(pos) = self.mob().mob.sleeping_pos else {
+        let Some(bed) = self.mob().mob.sleeping_pos else {
             return;
         };
-        let state = self.world.state(pos);
+        let state = self.world.state(bed);
         if let Some(awake) = plank_data::blocks::block_of_state(state)
             .and_then(|block| block.state_with(&[("occupied", "false")]))
         {
-            self.set_block(pos, awake, UpdateFlags::ALL);
+            self.set_block(bed, awake, UpdateFlags::ALL);
         }
+        let base = self.base_mut();
+        base.pos = Vec3::new(
+            f64::from(bed.x) + 0.5,
+            f64::from(bed.y + 1) + 0.1,
+            f64::from(bed.z) + 0.5,
+        );
+        base.motion = Vec3::default();
         self.mob_mut().mob.sleeping_pos = None;
     }
 

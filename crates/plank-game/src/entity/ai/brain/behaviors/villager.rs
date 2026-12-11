@@ -444,8 +444,7 @@ impl VillagerBehavior {
             }
             Self::GoToClosestVillage => {
                 super::villager_daily::go_to_closest_village(cx, memories, 0.5, 4)
-            }
-            Self::ValidateNearbyPoi(_)
+            }            Self::ValidateNearbyPoi(_)
             | Self::PoiCompetitorScan
             | Self::AcquirePoi(_)
             | Self::GoToPotentialJobSite

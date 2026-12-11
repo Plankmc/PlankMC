@@ -70,7 +70,11 @@ pub fn scan_bed(search: &mut BedSearch, cx: &mut AiCx<'_, '_>, memories: &mut Me
         48,
         Occupancy::Any,
     );
-    let path = crate::entity::ai::brain::behaviors::villager_daily::find_path_to_pois(cx, &pois);
+    let path = crate::entity::ai::brain::behaviors::villager_daily::find_path_to_pois(
+        cx,
+        PoiKind::Home,
+        &pois,
+    );
     if let Some(path) = path
         && path.reached
     {

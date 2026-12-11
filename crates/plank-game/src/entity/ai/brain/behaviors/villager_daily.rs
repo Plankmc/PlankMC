@@ -25,6 +25,7 @@ use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::random_pos;
 use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
 use crate::village::poi::{Occupancy, PoiKind};
 
 // =============================================================================================
@@ -403,7 +404,7 @@ pub fn set_closest_home_as_walk_target(
         Occupancy::Any,
     );
     state.cache = cache;
-    let path = find_path_to_pois(cx, &pois);
+    let path = find_path_to_pois(cx, PoiKind::Home, &pois);
     if let Some(path) = path
         && path.reached
         && cx.mob.world.poi_type(path.target).is_some()
@@ -434,9 +435,10 @@ pub fn inside_brownian_walk(cx: &mut AiCx<'_, '_>, memories: &mut Memories, spee
     if crate::entity::ai::navigation::ground::can_see_sky(cx.mob.world, body_pos) {
         return false;
     }
-    // `BlockPos.betweenClosedStream(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))` shuffled by
-    // `Collections.shuffle` (whose default `Random` is not the level's: a known difference,
-    // this walks the list in source order) and filtered.
+    // `BlockPos.betweenClosedStream(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))` (x fastest)
+    // shuffled by `Collections.shuffle`: the same algorithm with the entity random (the source
+    // uses a static JVM `Random`, whose draws cannot be reproduced; the lead's ruling picks
+    // the entity random) and filtered.
     let mut positions = Vec::with_capacity(27);
     for z in -1..=1 {
         for y in -1..=1 {
@@ -449,6 +451,7 @@ pub fn inside_brownian_walk(cx: &mut AiCx<'_, '_>, memories: &mut Memories, spee
             }
         }
     }
+    shuffle_positions(&mut positions, cx.mob.e());
     let found = positions.into_iter().find(|&pos| {
         !crate::entity::ai::navigation::ground::can_see_sky(cx.mob.world, pos)
             && cx.nav.is_stable_destination(cx.mob, pos)
@@ -716,6 +719,7 @@ pub fn sleep_in_bed_start(
     time: i64,
 ) {
     if time > state.next_ok_start_time {
+        super::door::InteractWithDoor::close_doors_in_memory(cx, memories, None, None);
         if let Some((_, bed)) = global_pos(memories, MemoryId::Home)
             && cx.mob.start_sleeping(bed)
         {
@@ -845,27 +849,33 @@ fn section_closest_to_village(cx: &AiCx<'_, '_>, center: SectionPos, radius: i32
     best.map_or(center, |(_, section)| section)
 }
 
-/// `AcquirePoi.findPathToPois(body, pois)`: a path to one of the positions, with the longest
-/// valid range of their types. The navigator plans to one position at a time, so this asks
-/// for each in the set's order and keeps the first path that reaches (a documented
-/// difference: the source's path finder picks the best target of the whole set).
+/// `AcquirePoi.findPathToPois(body, pois)`: a path to any of the positions, with the largest
+/// valid range of their type (the navigator's multi-target search).
 pub fn find_path_to_pois(
     cx: &mut AiCx<'_, '_>,
+    kind: PoiKind,
     pois: &[BlockPos],
 ) -> Option<crate::entity::ai::path::path::Path> {
-    let mut best = None;
-    for &pos in pois {
-        let path = cx.nav.create_path_to_pos(cx.mob, pos, 1);
-        if let Some(path) = path {
-            if path.reached {
-                return Some(path);
-            }
-            if best.is_none() {
-                best = Some(path);
-            }
-        }
+    if pois.is_empty() {
+        return None;
     }
-    best
+    let max_range = kind.valid_range().max(1);
+    cx.nav.create_path_to_positions(cx.mob, pois, max_range)
+}
+
+/// `Collections.shuffle(list, random)`: from the end, swap each entry with a draw in `0..=i`.
+pub fn shuffle_positions(positions: &mut [BlockPos], e: &mut JavaRandom) {
+    for i in (1..positions.len()).rev() {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "i fits an i32"
+        )]
+        let bound = i as i32 + 1;
+        #[allow(clippy::cast_sign_loss, reason = "nextInt returns 0..bound")]
+        let j = e.next_int(bound) as usize;
+        positions.swap(i, j);
+    }
 }
 
 /// `WalkTarget` targeting the memory's block: the global position's block.
@@ -983,6 +993,7 @@ fn chase_kid(_cx: &mut AiCx<'_, '_>, memories: &mut Memories, kid: EntityRef) {
 mod tests {
     use super::super::walk_target;
     use super::*;
+    use crate::entity::EntityKind;
     use crate::entity::ai::brain::activity::ActivitySpec;
     use crate::entity::ai::brain::villager::{ADULT_SCHEDULE, BABY_SCHEDULE};
     use crate::entity::ai::brain::{Brain, BrainSpec};
@@ -1483,5 +1494,167 @@ mod tests {
         );
         assert!(m.has(MemoryId::WalkTarget));
         assert!(m.has(MemoryId::LookTarget));
+    }
+
+    #[test]
+    fn m11e_ba_play_tag_ties_keep_the_insertion_order() {
+        // The source's HashMap of chased kids iterates by identity hash, which no run can
+        // reproduce; Plank keeps insertion order and the stable sort by chaser count.
+        let mut h = harness();
+        h.mob(|mob| mob.mob_mut().mob.ageable.as_mut().unwrap().age = -24000);
+        let first = h
+            .world
+            .add_mob("minecraft:villager", Vec3::new(1.5, 64.0, 0.5));
+        let second = h
+            .world
+            .add_mob("minecraft:villager", Vec3::new(2.5, 64.0, 0.5));
+        let chaser_one = h
+            .world
+            .add_mob("minecraft:villager", Vec3::new(-1.5, 64.0, 0.5));
+        let chaser_two = h
+            .world
+            .add_mob("minecraft:villager", Vec3::new(-2.5, 64.0, 0.5));
+        // The first chaser chases the second kid, the second chaser the first kid.
+        for (chaser, target) in [(chaser_one, second), (chaser_two, first)] {
+            let Some(crate::entity::EntityKind::Mob(mob)) = h
+                .world
+                .context()
+                .entities
+                .get_mut(chaser)
+                .map(|e| &mut e.kind)
+            else {
+                panic!("not a mob");
+            };
+            let brain = mob
+                .ai
+                .as_deref_mut()
+                .and_then(|ai| ai.brain.as_deref_mut())
+                .unwrap();
+            brain.memories.register(MemoryId::InteractionTarget);
+            brain.memories.set(
+                MemoryId::InteractionTarget,
+                MemoryValue::Entity(EntityRef::Stored(target)),
+            );
+        }
+        let friends = vec![EntityRef::Stored(chaser_one), EntityRef::Stored(chaser_two)];
+        let mut chosen = None;
+        h.run(|cx| chosen = someone_being_chased(cx, &friends));
+        assert_eq!(
+            chosen,
+            Some(EntityRef::Stored(second)),
+            "one chaser each, first kid first"
+        );
+    }
+
+    #[test]
+    fn m11e_ba_shuffle_is_the_source_swap_sequence() {
+        use crate::util::java_random::JavaRandom;
+        let mut positions: Vec<BlockPos> = (0..27).map(|i| BlockPos::new(i, 0, 0)).collect();
+        let mut e = JavaRandom::new(5);
+        let mut reference = JavaRandom::new(5);
+        shuffle_positions(&mut positions, &mut e);
+        let mut expected: Vec<BlockPos> = (0..27).map(|i| BlockPos::new(i, 0, 0)).collect();
+        for i in (1..27).rev() {
+            let bound = i32::try_from(i).unwrap() + 1;
+            let j = usize::try_from(reference.next_int(bound)).unwrap();
+            expected.swap(i, j);
+        }
+        assert_eq!(positions, expected);
+        // Exactly the descending bounds, no other draw.
+        assert_eq!(e.next_int(1000), reference.next_int(1000));
+    }
+
+    #[test]
+    fn m11e_ba_set_closest_home_asks_for_every_poi_at_once() {
+        let mut h = harness();
+        floor(&mut h);
+        h.world.set_game_time(20);
+        h.world.add_poi(BlockPos::new(6, 64, 6), PoiKind::Home);
+        h.world.add_poi(BlockPos::new(-6, 64, -6), PoiKind::Home);
+        h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+            Vec::new(),
+            BlockPos::new(6, 64, 6),
+            true,
+        ));
+        let mut m = memories(&[MemoryId::WalkTarget, MemoryId::Home]);
+        let mut state = ClosestHomeAsWalkTarget::new(0.5);
+        h.run(|cx| assert!(set_closest_home_as_walk_target(&mut state, cx, &mut m)));
+        let crate::entity::ai::NavRequest::CreatePathToPositions { targets, reach } =
+            h.nav.requests.last().unwrap()
+        else {
+            panic!("a multi-target path request");
+        };
+        assert_eq!(targets.len(), 2, "the whole POI list in one search");
+        assert_eq!(*reach, 1, "the home's valid range");
+    }
+
+    #[test]
+    fn m11e_ba_sleep_in_bed_snaps_stands_up_and_saves() {
+        let mut h = harness();
+        let bed_pos = BlockPos::new(0, 64, 0);
+        h.world.put(bed_pos, bed(false));
+        h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
+        assert!(h.mob(|mob| mob.is_sleeping()));
+        // The position snapped onto the bed's sleep height (the bed shape's top).
+        let y = h.mob(|mob| mob.base().pos.y);
+        assert!(y > 64.4 && y < 65.0, "snapped: {y}");
+        // The sleeping position is saved and read back.
+        let saved =
+            crate::entity::nbt::encode(h.world.context_ref().entities.get(h.id).unwrap()).unwrap();
+        assert_eq!(saved.int_array("sleeping_pos"), Some(&[0, 64, 0][..]));
+        let crate::entity::nbt::Decoded::Record(loaded) = crate::entity::nbt::decode(&saved) else {
+            panic!("the villager decodes");
+        };
+        let EntityKind::Mob(mob) = &loaded.kind else {
+            panic!("a mob");
+        };
+        assert_eq!(mob.mob.sleeping_pos, Some(bed_pos));
+        // Waking stands it up above the bed and frees it.
+        h.run(|cx| cx.mob.stop_sleeping());
+        assert!(!h.mob(|mob| mob.is_sleeping()));
+        let pos = h.mob(|mob| mob.base().pos);
+        assert_eq!((pos.x, pos.z), (0.5, 0.5));
+        assert!(pos.y >= 65.0);
+        assert_eq!(
+            plank_data::blocks::property_of(h.world.state(bed_pos), "occupied"),
+            Some("false")
+        );
+    }
+
+    #[test]
+    fn m11e_ba_sleep_in_bed_closes_the_doors_memory() {
+        let mut h = harness();
+        let bed_pos = BlockPos::new(0, 64, 0);
+        h.world.put(bed_pos, bed(false));
+        let door = BlockPos::new(1, 64, 0);
+        let open_door = plank_data::blocks::block("minecraft:oak_door")
+            .unwrap()
+            .state_with(&[("open", "true")])
+            .unwrap();
+        h.world.put(door, open_door);
+        let mut m = memories(&[
+            MemoryId::Home,
+            MemoryId::LastWoken,
+            MemoryId::LastSlept,
+            MemoryId::WalkTarget,
+            MemoryId::CantReachWalkTargetSince,
+            MemoryId::DoorsToClose,
+            MemoryId::NearestLivingEntities,
+        ]);
+        m.set(MemoryId::Home, home(bed_pos));
+        m.set(
+            MemoryId::DoorsToClose,
+            MemoryValue::GlobalPosList(vec![("minecraft:overworld".to_owned(), door)]),
+        );
+        m.set_active_activities(Activity::Rest.bit());
+        let mut state = SleepInBed::INITIAL;
+        h.run(|cx| sleep_in_bed_start(&mut state, cx, &mut m, 1));
+        assert!(h.mob(|mob| mob.is_sleeping()));
+        assert_eq!(
+            plank_data::blocks::property_of(h.world.state(door), "open"),
+            Some("false"),
+            "the door was closed"
+        );
+        assert!(!m.has(MemoryId::DoorsToClose), "and left the memory");
     }
 }
