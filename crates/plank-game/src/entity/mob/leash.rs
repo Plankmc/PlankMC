@@ -898,8 +898,15 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
         && let EntityKind::Mob(mob) = &mut entity.kind
     {
         mob.mob.home = Some((block, 5));
-        // M11d HG: a quad-leash holder is notified (its leash-holder flag lasts five ticks).
-        crate::entity::mob::kinds::happy_ghast::notify_leash_holder(mob, holder.quad_holder);
+    }
+    // M11d HG: `notifyLeashHolder` of a quad-leash holder (its leash-holder flag lasts five
+    // ticks).
+    if holder.quad_holder
+        && let crate::entity::EntityRef::Stored(holder_id) = holder.holder
+        && let Some(entity) = world.context().entities.get_mut(holder_id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        crate::entity::mob::kinds::happy_ghast::notify_leash_holder(mob, true);
     }
 }
 

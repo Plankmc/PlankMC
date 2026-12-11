@@ -215,6 +215,128 @@ fn m11d_hg_ridden_input_reads_the_look() {
 }
 
 #[test]
+fn m11d_hg_ridden_travel_moves_along_the_look() {
+    let (mut world, ghast) = world_with_ghast();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    let mut players = world.memory_players().clone();
+    players.get_mut(PLAYER).unwrap().yaw = 0.0;
+    players.get_mut(PLAYER).unwrap().pitch = 0.0;
+    let start = AT;
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: ghast,
+        };
+        cx.mob_mut().mob.equipment.set(
+            EquipmentSlot::Body,
+            plank_items::ItemStack::of(harness_item(), 1),
+        );
+        assert!(crate::entity::mount::mount_player(
+            cx.world, cx.players, PLAYER, ghast
+        ));
+        cx.players.set_ride_input(
+            PLAYER,
+            RideInput {
+                forward: true,
+                ..RideInput::default()
+            },
+        );
+        let input = ridden_input(
+            cx.mob(),
+            RideInput {
+                forward: true,
+                ..RideInput::default()
+            },
+        );
+        tick_ridden(&mut cx, PLAYER, input);
+    }
+    travel(&mut world, ghast);
+    let end = world.context_ref().entities.get(ghast).unwrap().base.pos;
+    assert!(
+        end.z > start.z,
+        "forward at yaw 0 goes +z: {start:?} -> {end:?}"
+    );
+    assert!(
+        (end.x - start.x).abs() < 0.01,
+        "no strafe: {start:?} -> {end:?}"
+    );
+}
+
+#[test]
+fn m11d_hg_unharnessed_ghast_is_not_ridden() {
+    let (mut world, ghast) = world_with_ghast();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    let mut players = world.memory_players().clone();
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: ghast,
+        };
+        // The mount link can exist without a harness (a summon or a plugin), but no player
+        // controls it then.
+        assert!(crate::entity::mount::mount_player(
+            cx.world, cx.players, PLAYER, ghast
+        ));
+    }
+    let drive = crate::entity::riding::ridden_drive(world.as_dyn(), &players, ghast);
+    assert!(drive.is_none());
+    let start = world.context_ref().entities.get(ghast).unwrap().base.pos;
+    travel(&mut world, ghast);
+    let end = world.context_ref().entities.get(ghast).unwrap().base.pos;
+    assert_eq!(start, end, "no input, no motion");
+}
+
+#[test]
+fn m11d_hg_hatched_ghastling_persists() {
+    let (mut world, ghast) = world_with_ghast();
+    let entity = world.context().entities.get_mut(ghast).unwrap();
+    set_baby(entity);
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Species::HappyGhast(data) = &mut mob.species
+    {
+        data.still_timeout = 4;
+    }
+    let entity = world.context_ref().entities.get(ghast).unwrap().clone();
+    let stored = crate::entity::nbt::encode(&entity).unwrap();
+    assert_eq!(stored.int("still_timeout"), Some(4));
+    let crate::entity::nbt::Decoded::Record(loaded) =
+        crate::entity::nbt::decode_with(&stored, &mut JavaRandom::new(0))
+    else {
+        panic!("a happy ghast decodes into a record");
+    };
+    let EntityKind::Mob(mob) = &loaded.kind else {
+        panic!("a mob");
+    };
+    assert_eq!(
+        mob.species,
+        Species::HappyGhast(HappyGhastData {
+            still_timeout: 4,
+            ..HappyGhastData::default()
+        })
+    );
+    assert!(mob.is_baby());
+    assert_eq!(
+        mob.mob.ageable.unwrap().age,
+        crate::entity::mob::breeding::BABY_START_AGE
+    );
+}
+
+#[test]
+fn m11d_hg_baby_brain_runs_the_idle_activity() {
+    use crate::entity::ai::brain::activity::Activity;
+
+    let (world, ghast) = world_with_ghast();
+    let mob = mob_in(&world, ghast);
+    let ai = mob.ai.as_deref().unwrap();
+    let brain = ai.brain.as_deref().unwrap();
+    assert!(brain.is_active(Activity::Core));
+    assert!(brain.is_active(Activity::Idle));
+    // The adult's goals are registered, the brain exists for the baby tick.
+    assert_eq!(ai.goals.goals.len(), 3);
+}
+#[test]
 fn m11d_hg_still_timeout_counts_down_after_the_grace() {
     let (mut world, ghast) = world_with_ghast();
     if let Some(data) = data_mut(mob_in_mut(&mut world, ghast)) {
@@ -282,6 +404,24 @@ fn m11d_hg_leash_distances_are_the_ghast_ones() {
     assert!(crate::entity::mob::leash::supports_quad_leash_as_holder(
         mob
     ));
+}
+
+#[test]
+fn m11d_hg_quad_leash_holder_is_notified() {
+    use crate::entity::EntityRef;
+
+    let mut world = MemoryWorld::new();
+    let ghast = world.add_mob("minecraft:happy_ghast", AT);
+    let llama = world.add_mob("minecraft:llama", Vec3::new(64.5, 64.0, 66.5));
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        &mut world,
+        llama,
+        EntityRef::Stored(ghast)
+    ));
+    let mut players = world.memory_players().clone();
+    crate::entity::mob::leash::tick(&mut world, &mut players, llama, None);
+    // The happy ghast is a quad-leash holder: it keeps the leash-holder flag for five ticks.
+    assert_eq!(data(mob_in(&world, ghast)).unwrap().leash_holder_time, 5);
 }
 
 /// The committed M11d mob data digest.
