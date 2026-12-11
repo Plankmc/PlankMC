@@ -303,3 +303,115 @@ fn chest_boat_menu() {
 fn vehicle_line(l: &str) -> Option<String> {
     vehicle_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
 }
+
+// =============================================================================================
+// Carts on a loop
+// =============================================================================================
+
+/// The rail loop of the `rails` world lab: a 20 x 10 loop of powered rails with a detector
+/// rail, every shape explicit.
+const LOOP: [&str; 20] = [
+    "setblock -8 -61 -5 minecraft:redstone_block",
+    "setblock -4 -61 -5 minecraft:redstone_block",
+    "setblock 0 -61 -5 minecraft:redstone_block",
+    "setblock 4 -61 -5 minecraft:redstone_block",
+    "setblock 8 -61 -5 minecraft:redstone_block",
+    "setblock -8 -61 5 minecraft:redstone_block",
+    "setblock -4 -61 5 minecraft:redstone_block",
+    "setblock 0 -61 5 minecraft:redstone_block",
+    "setblock 4 -61 5 minecraft:redstone_block",
+    "setblock 8 -61 5 minecraft:redstone_block",
+    "setblock -10 -61 0 minecraft:redstone_block",
+    "setblock 10 -61 0 minecraft:redstone_block",
+    "fill -9 -60 -5 9 -60 -5 minecraft:rail[shape=east_west]",
+    "fill -9 -60 5 9 -60 5 minecraft:rail[shape=east_west]",
+    "fill -10 -60 -4 -10 -60 4 minecraft:rail[shape=north_south]",
+    "fill 10 -60 -4 10 -60 4 minecraft:rail[shape=north_south]",
+    "setblock -10 -60 -5 minecraft:rail[shape=south_east]",
+    "setblock 10 -60 -5 minecraft:rail[shape=south_west]",
+    "setblock 10 -60 5 minecraft:rail[shape=north_west]",
+    "setblock -10 -60 5 minecraft:rail[shape=north_east]",
+];
+
+/// The boosters and the detector rail of the loop.
+const BOOSTERS: [&str; 13] = [
+    "setblock -8 -60 -5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock -4 -60 -5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 0 -60 -5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 4 -60 -5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 8 -60 -5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock -8 -60 5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock -4 -60 5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 0 -60 5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 4 -60 5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock 8 -60 5 minecraft:powered_rail[shape=east_west,powered=true]",
+    "setblock -10 -60 0 minecraft:powered_rail[shape=north_south,powered=true]",
+    "setblock 10 -60 0 minecraft:powered_rail[shape=north_south,powered=true]",
+    "setblock 5 -60 -5 minecraft:detector_rail[shape=east_west]",
+];
+
+/// The value of a `data get entity` answer.
+fn data_value(answer: &str) -> String {
+    answer
+        .split_once("data: ")
+        .map_or(answer, |(_, v)| v)
+        .trim()
+        .to_owned()
+}
+
+/// Carts on the world lab's loop, stepped one tick at a time: every tick the position and
+/// motion of each cart is read, so the first tick where carts pushing each other part ways is
+/// in the diff.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn cart_loop() {
+    differential("vehicles_cart_loop", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&LOOP).await?;
+            lab.cmds(&BOOSTERS).await?;
+            lab.steps("settle", 3).await?;
+            let carts = [
+                (
+                    "ca",
+                    "minecart",
+                    [4.5, -60.0, -4.5],
+                    "{Tags:[\"ca\"],PersistenceRequired:1b,Silent:1b,Motion:[0.5d,0.0d,0.0d]}",
+                ),
+                (
+                    "cb",
+                    "minecart",
+                    [-3.5, -60.0, 5.5],
+                    "{Tags:[\"cb\"],PersistenceRequired:1b,Silent:1b,Motion:[-0.5d,0.0d,0.0d],Passengers:[{id:\"minecraft:pig\",NoAI:1b,Silent:1b}]}",
+                ),
+                (
+                    "ch",
+                    "hopper_minecart",
+                    [-7.5, -60.0, -4.5],
+                    "{Tags:[\"ch\"],PersistenceRequired:1b,Silent:1b,Motion:[0.5d,0.0d,0.0d]}",
+                ),
+            ];
+            for (label, kind, at, nbt) in carts {
+                lab.summon(label, kind, at, nbt).await?;
+            }
+            for tick in 0..400 {
+                lab.steps("tick", 1).await?;
+                for (label, ..) in carts {
+                    let pos = lab
+                        .cmd(&format!("data get entity @e[tag={label},limit=1] Pos"))
+                        .await?;
+                    let motion = lab
+                        .cmd(&format!("data get entity @e[tag={label},limit=1] Motion"))
+                        .await?;
+                    lab.out.push(format!(
+                        "t{tick} {label} pos {} motion {}",
+                        data_value(&pos),
+                        data_value(&motion)
+                    ));
+                }
+            }
+            Ok(())
+        })
+    });
+}
