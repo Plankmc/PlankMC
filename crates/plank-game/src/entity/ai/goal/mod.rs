@@ -984,6 +984,11 @@ pub struct ScriptedGoal {
     pub uninterruptable: bool,
     /// `requiresUpdateEveryTick`.
     pub every_tick: bool,
+    /// Removes its own mob from the store during `tick` (a parrot landing on a shoulder).
+    pub removes_mob: bool,
+    /// Reads the mob (`cx.mob()`) during `tick`: after a removal this panics without the
+    /// selector's guard.
+    pub reads_mob: bool,
     /// Where the calls go.
     pub log: Option<ScriptLog>,
 }
@@ -1036,8 +1041,18 @@ impl ScriptedGoal {
         self.note("stop");
     }
 
-    fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+    fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         self.note("tick");
+        if self.removes_mob {
+            crate::entity::mob::remove_mob(
+                cx.mob.world,
+                cx.mob.id,
+                crate::entity::RemovalReason::Discarded,
+            );
+        }
+        if self.reads_mob {
+            let _ = cx.mob.mob().mob.body;
+        }
     }
 
     fn requires_update_every_tick(&self) -> bool {

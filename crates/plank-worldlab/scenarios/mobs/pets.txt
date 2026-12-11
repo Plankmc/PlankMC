@@ -5,12 +5,8 @@
 # standing cats, a sitting cat and a parrot are summoned tamed (Owner = the offline UUID of
 # Mob1; the lab has no /data command, so NBT at summon time is the only control). Wild
 # skeletons with bows, phantoms and creepers harass the player; wolves retaliate when their
-# owner is hurt and cats scare phantoms.
-#
-# The parrot starts sitting: a free parrot lands on the owner's shoulder and the Plank
-# server panics right after (`MobCtx::mob` on the parrot it just removed), a finding
-# outside this package. Sitting keeps the scenario runnable; its owner distance is still
-# measured.
+# owner is hurt and cats scare phantoms. The parrot lands on the owner's shoulder (the
+# player's shoulder data), where a hurt or falling owner releases it again.
 #
 # Compared over ten runs per server, per run (the player path drives every pet):
 #  * pet-to-owner distance (`owner.<group>.dist` and its mean) of sitting and standing pets;
@@ -40,7 +36,7 @@ mob     wolves    minecraft:wolf    3 20 -60 20 2 5 {Owner:[I;1624017605,2388282
 mob     roamers   minecraft:wolf    2 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030]}
 mob     cats      minecraft:cat     2 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:0b}
 mob     sitters   minecraft:cat     1 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:1b}
-mob     parrot    minecraft:parrot  1 20 -60 20 1 3 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:1b}
+mob     parrot    minecraft:parrot  1 20 -60 20 1 3 {Owner:[I;1624017605,238828207,-1489115151,-1301428030]}
 mob     skeletons minecraft:skeleton 3 20 -60 20 8 12 {equipment:{mainhand:{id:"minecraft:bow",count:1}}}
 mob     phantoms  minecraft:phantom  2 20 -60 20 8 12
 mob     creepers  minecraft:creeper  2 20 -60 20 6 10
