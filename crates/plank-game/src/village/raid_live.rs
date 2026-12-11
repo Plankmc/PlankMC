@@ -352,7 +352,12 @@ impl RaiderFactory for WorldFactory<'_> {
             &mut self.world.context().entity_random,
         );
         if let EntityKind::Mob(mob) = &mut entity.kind {
-            super::raid_raider::apply_raid_buff_to_mob(mob, kind, buff);
+            super::raid_raider::apply_raid_buff_to_mob(
+                mob,
+                kind,
+                buff,
+                &mut self.world.context().entity_random,
+            );
         }
         entity.base.on_ground = true;
         let health = if let EntityKind::Mob(mob) = &mut entity.kind {
