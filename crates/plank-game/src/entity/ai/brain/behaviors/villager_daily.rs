@@ -436,9 +436,9 @@ pub fn inside_brownian_walk(cx: &mut AiCx<'_, '_>, memories: &mut Memories, spee
         return false;
     }
     // `BlockPos.betweenClosedStream(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))` (x fastest)
-    // shuffled by `Collections.shuffle`: the same algorithm with the entity random (the source
-    // uses a static JVM `Random`, whose draws cannot be reproduced; the lead's ruling picks
-    // the entity random) and filtered.
+    // shuffled by `Collections.shuffle`: the same algorithm drawn from the level's
+    // `jvm_shuffle_random` stand-in (the source shuffles with a static JVM `Random`, which is
+    // seeded nondeterministically; it must not shift the entity random) and filtered.
     let mut positions = Vec::with_capacity(27);
     for z in -1..=1 {
         for y in -1..=1 {
@@ -451,7 +451,10 @@ pub fn inside_brownian_walk(cx: &mut AiCx<'_, '_>, memories: &mut Memories, spee
             }
         }
     }
-    shuffle_positions(&mut positions, cx.mob.e());
+    shuffle_positions(
+        &mut positions,
+        &mut cx.mob.world.context().jvm_shuffle_random,
+    );
     let found = positions.into_iter().find(|&pos| {
         !crate::entity::ai::navigation::ground::can_see_sky(cx.mob.world, pos)
             && cx.nav.is_stable_destination(cx.mob, pos)
@@ -1548,11 +1551,14 @@ mod tests {
 
     #[test]
     fn m11e_ba_shuffle_is_the_source_swap_sequence() {
-        use crate::util::java_random::JavaRandom;
+        // `Collections.shuffle(list)` draws from the JVM's static `Random`, an internal
+        // stream no run can reproduce: the world's `jvm_shuffle_random` is the stand-in and
+        // the entity random must not be touched by these shuffles.
+        let mut h = harness();
+        h.world.context().jvm_shuffle_random = JavaRandom::new(5);
         let mut positions: Vec<BlockPos> = (0..27).map(|i| BlockPos::new(i, 0, 0)).collect();
-        let mut e = JavaRandom::new(5);
         let mut reference = JavaRandom::new(5);
-        shuffle_positions(&mut positions, &mut e);
+        shuffle_positions(&mut positions, &mut h.world.context().jvm_shuffle_random);
         let mut expected: Vec<BlockPos> = (0..27).map(|i| BlockPos::new(i, 0, 0)).collect();
         for i in (1..27).rev() {
             let bound = i32::try_from(i).unwrap() + 1;
@@ -1561,7 +1567,15 @@ mod tests {
         }
         assert_eq!(positions, expected);
         // Exactly the descending bounds, no other draw.
-        assert_eq!(e.next_int(1000), reference.next_int(1000));
+        assert_eq!(
+            h.world.context().jvm_shuffle_random.next_int(1000),
+            reference.next_int(1000)
+        );
+        // The entity random kept its own stream (the harness seeds it with 11).
+        assert_eq!(
+            h.world.context().entity_random.next_int(1000),
+            JavaRandom::new(11).next_int(1000)
+        );
     }
 
     #[test]
