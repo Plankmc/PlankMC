@@ -5,13 +5,13 @@
 //! adds nothing, so [`KEYS`] is empty and [`SnifferData::load`] / [`SnifferData::save`] are
 //! no-ops. The explored positions and the other sniffing memories live in the brain.
 //!
-//! **Brain** ([`ai`]): `SnifferAi`'s sensors, activities and behaviors; the state
+//! **Brain** (`ai`): `SnifferAi`'s sensors, activities and behaviors; the state
 //! transitions, digging and the seed loot are here, the behaviors in
 //! `entity::ai::brain::behaviors::sniffer`.
 //!
 //! **Breeding**: a sniffer has no child: both parents are finalized (age 6000, no love,
 //! hearts, experience orb) and the mother drops a sniffer egg item with the egg-plop
-//! sound ([`on_bred`]).
+//! sound (`on_bred`).
 //!
 //! **Food**: `#minecraft:sniffer_food`; the sniffer's own eating sound.
 use plank_items::ItemId;

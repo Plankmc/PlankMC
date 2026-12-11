@@ -74,6 +74,10 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
                 0
             }
         }
+        // M11c2 CK: the creaking heart's signal is its block entity's.
+        R::Analog(A::CreakingHeart) => {
+            crate::blocks::creaking_heart::analog_output(world, state, pos)
+        }
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
         // M10 gave cakes and respawn anchors their own reactors (design D46).
         R::Cake if property(state, "bites").is_some() => {
@@ -239,6 +243,7 @@ fn crafter(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
 fn by_kind(world: &dyn BlockWorld, state: u16, pos: BlockPos, kind: AnalogKind) -> i32 {
     use AnalogKind as A;
     match kind {
+        // The creaking heart is answered by its block entity before `by_kind` (M11c2 CK).
         A::ShulkerBox | A::CreakingHeart => 0,
         A::Cake => (7 - int_property(state, "bites")) * 2,
         A::CandleCake => 14,

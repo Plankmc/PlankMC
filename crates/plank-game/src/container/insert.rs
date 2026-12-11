@@ -347,7 +347,9 @@ pub fn insert_from(
                     | LiveState::Campfire(_)
                     | LiveState::Jukebox(_)
                     | LiveState::Lectern(_)
-                    | LiveState::Beehive(_) => {}
+                    | LiveState::Beehive(_)
+                    | LiveState::CreakingHeart(_)
+                    | LiveState::Sculk(_) => {}
                 }
             });
         }

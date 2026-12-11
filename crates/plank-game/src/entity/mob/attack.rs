@@ -42,6 +42,8 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     }
     // M11c1 IP: `Ravager.doHurtTarget`'s attack ticks, event and sound first.
     super::kinds::ravager::before_hurt_target(cx);
+    // M11c2 CK: `Creaking.doHurtTarget`'s attack animation, event and sound first.
+    super::kinds::creaking::before_hurt_target(cx);
     if cx.entity().is_none() {
         return false;
     }

@@ -6,7 +6,7 @@
 //!
 //! **Synched** ([`sync_data`]): `DASH` from the base.
 //!
-//! **Spawn** ([`Hooks::finalize`]): the brain's attack target cooldown from `L`, then the
+//! **Spawn** (`Hooks::finalize`): the brain's attack target cooldown from `L`, then the
 //! ageable and `Mob` parts. `check_spawn_rules` is `AbstractNautilus.checkNautilusSpawnRules`:
 //! between sea level − 25 and sea level − 5, water below and a water block above.
 //!

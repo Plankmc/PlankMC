@@ -1,0 +1,136 @@
+# M11c2 sculk oracle (official jar): `K <fx> <idx> <tick>` keys the saved catalyst cursors
+# after each tick (tick 0 also carries the experience the death added), `K <fx> <idx> set
+# <pos>` keys every block the spread changed from its built state; hash = sha16 of the line.
+K c2k_spread 0 0 36170bd5256a46a8
+K c2k_spread 0 1 30127b3e33118627
+K c2k_spread 0 2 c0984e8bcaa3161d
+K c2k_spread 0 3 c7360aa771b9245f
+K c2k_spread 0 4 c82743b3ff9bb6a5
+K c2k_spread 0 5 ad053c3fc4416a40
+K c2k_spread 0 6 4b81d223453b6c9a
+K c2k_spread 0 7 7c4323c52af40d90
+K c2k_spread 0 8 beb6a6b8950b903d
+K c2k_spread 0 9 03161d3460f88564
+K c2k_spread 0 10 d4b3faa1ab2682d2
+K c2k_spread 0 11 39346e15b7b6ab7d
+K c2k_spread 0 12 cdc26dc85fa377e4
+K c2k_spread 0 13 4f05b9606abb0f48
+K c2k_spread 0 14 83b1527b0eb39980
+K c2k_spread 0 15 5388566f5fae3ea8
+K c2k_spread 0 16 b247603f3a40372f
+K c2k_spread 0 17 ece4f4dca37b4ccd
+K c2k_spread 0 18 b48f8635a1921d58
+K c2k_spread 0 19 e5fce735adb7e2c1
+K c2k_spread 0 20 677c536676dc5527
+K c2k_spread 0 21 54676e3a9e2783bd
+K c2k_spread 0 22 b44c4b8233ce1e86
+K c2k_spread 0 23 0a1267100da8d5a5
+K c2k_spread 0 24 17b707f201708e02
+K c2k_spread 0 25 440a526bff433038
+K c2k_spread 0 26 a473935c4bff7232
+K c2k_spread 0 27 534d87bf13374b4b
+K c2k_spread 0 28 edbff9c88fdfcfe9
+K c2k_spread 0 29 2b7c9fa2685e0b37
+K c2k_spread 0 30 3a7556b94d871856
+K c2k_spread 0 31 3abb363c354490de
+K c2k_spread 0 32 d598995363324915
+K c2k_spread 0 33 78b35198e4381804
+K c2k_spread 0 34 8a435c6a444e4494
+K c2k_spread 0 35 c85e7a891418bf41
+K c2k_spread 0 36 ecc244a1e6799c4a
+K c2k_spread 0 37 031dc45868ce7a4a
+K c2k_spread 0 38 8537e824b80823c8
+K c2k_spread 0 39 a2d3348da7e3c3d6
+K c2k_spread 0 40 3e9f77065f4fea5c
+K c2k_spread 0 41 a4bf673d0195ff4c
+K c2k_spread 0 42 57f47f55f23bb5e0
+K c2k_spread 0 43 6a197c9d7d4c5404
+K c2k_spread 0 44 114e58ebeb2df5ef
+K c2k_spread 0 45 5a77b03d54a83f3c
+K c2k_spread 0 46 1005ae2009f247a8
+K c2k_spread 0 47 6796d86b59f4b26d
+K c2k_spread 0 48 a2d74080cedb87df
+K c2k_spread 0 49 0f2f63ea56c751c8
+K c2k_spread 0 50 5e7012537bd7460f
+K c2k_spread 0 51 136ea541026baeea
+K c2k_spread 0 52 dade2d2cf5b85c8f
+K c2k_spread 0 53 2eb85491eab7e333
+K c2k_spread 0 54 bf55ae37c135145c
+K c2k_spread 0 55 5a7d6682064713ba
+K c2k_spread 0 56 1a857a43c6a94741
+K c2k_spread 0 57 5fd42cbdaf7ec054
+K c2k_spread 0 58 8cbd80a31f79ef0f
+K c2k_spread 0 59 de64daf875c7aff0
+K c2k_spread 0 60 c933ca52d90d7e95
+K c2k_spread 0 61 1f123cc797a0c948
+K c2k_spread 0 62 7edf509392f41cac
+K c2k_spread 0 63 731a94f6ca51e511
+K c2k_spread 0 64 ba8513fe1276024a
+K c2k_spread 0 65 a8c3894b3ff3dc6c
+K c2k_spread 0 66 bb1f83f4266d5a8a
+K c2k_spread 0 67 39dbdd313a4f0191
+K c2k_spread 0 68 f479132e1479d703
+K c2k_spread 0 69 c629d5e3425aa60a
+K c2k_spread 0 70 a385fb32e80d8348
+K c2k_spread 0 71 7f28b5e56c6fe393
+K c2k_spread 0 72 62f28d342b668f94
+K c2k_spread 0 73 1c46a44b520c6ab3
+K c2k_spread 0 74 771f3ba0b6ec201f
+K c2k_spread 0 75 2285ce8dc4ff6abc
+K c2k_spread 0 76 2d255f3da834e02b
+K c2k_spread 0 77 f8402129562442d6
+K c2k_spread 0 78 7a0dff3c5731ae49
+K c2k_spread 0 79 20cfbdcecf2b3d6b
+K c2k_spread 0 80 b7b3ffa1197e3cea
+K c2k_spread 0 81 a8bc664be57acaeb
+K c2k_spread 0 82 38e9510c3adb3d20
+K c2k_spread 0 83 616be21572e0f68d
+K c2k_spread 0 84 6ca46db25e7116d2
+K c2k_spread 0 85 9067f673272e4182
+K c2k_spread 0 86 ea5f0eb568a7606d
+K c2k_spread 0 87 deaff1791c912637
+K c2k_spread 0 88 7db6d358da47a76d
+K c2k_spread 0 89 71a841a41dfcd50e
+K c2k_spread 0 90 6989dc18b50302c7
+K c2k_spread 0 91 311d049cd4f8f9e7
+K c2k_spread 0 92 4ab96c89280af599
+K c2k_spread 0 93 fb20f1462b3a789f
+K c2k_spread 0 94 fca7564c81e8328a
+K c2k_spread 0 95 9f3d8efee90b3ef0
+K c2k_spread 0 96 8b6d075254792658
+K c2k_spread 0 97 f2fe853d81ed26d6
+K c2k_spread 0 98 36a01fd0a745dfac
+K c2k_spread 0 99 e52f5f6ff08b12e9
+K c2k_spread 0 100 a5196bab8f670cf2
+K c2k_spread 0 101 e678add569ed65e1
+K c2k_spread 0 102 e4ed7d6c03379a26
+K c2k_spread 0 103 284008d65cfad34a
+K c2k_spread 0 104 8ebea39ccef6f9cb
+K c2k_spread 0 105 9f510f75d20acc9b
+K c2k_spread 0 106 62c18e9248417619
+K c2k_spread 0 107 bc01795a29b50603
+K c2k_spread 0 108 bb9780fcf3e0fc1e
+K c2k_spread 0 109 d8a6240615e178fc
+K c2k_spread 0 110 8b3d712982aff2e4
+K c2k_spread 0 111 02f6c10e87d8e6cb
+K c2k_spread 0 112 e643e09b7016d768
+K c2k_spread 0 113 ffbedb2704c54533
+K c2k_spread 0 114 bcd3daa21153d366
+K c2k_spread 0 115 91897e638ab32463
+K c2k_spread 0 116 91c75427931e07f5
+K c2k_spread 0 117 fe1c14c5e6af088c
+K c2k_spread 0 118 925b135519be14d5
+K c2k_spread 0 119 7725c609e2850702
+K c2k_spread 0 120 bae3606d9934dbd5
+K c2k_spread 0 set 8,0,8 293d690c8560c999
+K c2k_spread 0 set 11,0,11 dd7ad5d5d6b471cc
+K c2k_spread 0 set 12,0,11 0464c5e9c8e8cfbe
+K c2k_spread 0 set 10,0,12 a0e73b7eda8381bd
+K c2k_spread 0 set 13,0,12 b497ad223b005453
+K c2k_spread 0 set 11,0,13 83dd15b21221479b
+K c2k_spread 0 set 13,0,13 fd40a59a964d7072
+K c2k_spread 0 set 11,0,14 53ac42edcd43d774
+K c2k_spread 0 set 13,0,14 559d0549d6325930
+K c2k_spread 0 set 11,0,15 625dce5fe1fff13b
+K c2k_spread 0 set 13,0,15 6fc17ae0a3dc5bb2
+K c2k_spread 0 set 12,0,16 512ad2b5160d56b2

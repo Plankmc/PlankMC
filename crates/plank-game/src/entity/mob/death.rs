@@ -70,6 +70,10 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
 
 /// `LivingEntity.die` of the stored mob `id`, killed by `source` (design D7); see the module
 /// documentation. A removed mob, or one already dead, is left alone.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's die, one numbered step after the other"
+)]
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
@@ -136,13 +140,23 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
         cx.sound(sound, volume, pitch);
     }
-    cx.mob_mut().living.dead = true;
+    // The species' own killing blow (the ender dragon keeps one health and starts dying).
+    if !super::kinds::handle_killing_blow(&mut cx) {
+        cx.mob_mut().living.dead = true;
+    }
     let pos = cx.base().pos;
     world.context().observe(|| Observed::EntityDied {
         entity: id,
         entity_type,
         cause: source.kind.clone(),
     });
+    // `this.gameEvent(GameEvent.ENTITY_DIE)`, the dying entity as the source.
+    die_event(world, id, pos);
+    if world.context_ref().entities.get(id).is_some_and(
+        |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.skip_drop_experience),
+    ) {
+        experience = 0;
+    }
     // (6) The killer's part (Paper runs `killedEntity` after the death event).
     let drop_loot = match source.causing {
         Some(crate::entity::EntityRef::Stored(killer)) if killer != id => {
@@ -179,6 +193,15 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     {
         entity.base.data.set(slot, DataValue::Int(POSE_DYING));
     }
+}
+
+/// The `entity_die` game event of the mob `id` dying at `pos`.
+fn die_event(world: &mut dyn BlockWorld, id: i32, pos: plank_types::Vec3) {
+    world.post_game_event(
+        crate::world::game_event::GameEvent::ENTITY_DIE,
+        pos,
+        &crate::world::game_event::GameEventContext::of(crate::entity::EntityRef::Stored(id)),
+    );
 }
 
 /// The main-hand stack of the player behind `source` when the application said which one
@@ -237,6 +260,13 @@ pub fn spawn_at_location(
 /// `tickDeath` of the stored mob `id`: `deathTime` up to 20, then entity event 60 and the
 /// removal. Returns whether the mob was removed.
 pub fn tick_death(world: &mut dyn BlockWorld, id: i32) -> bool {
+    // M11c2 CK: a tearing-down creaking has its own 45-tick death.
+    if super::kinds::creaking::tick_death(world, id) {
+        return true;
+    }
+    if let Some(removed) = super::kinds::tick_death(world, id) {
+        return removed;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;
     };

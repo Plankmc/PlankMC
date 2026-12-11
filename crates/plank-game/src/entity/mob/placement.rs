@@ -64,6 +64,8 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:panda"
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
             | "minecraft:bee"
+            // M11c2 WD: NO_RESTRICTIONS.
+            | "minecraft:warden"
             // M11d AL: the allay has no SpawnPlacements entry.
             | "minecraft:allay"
             // M11d SN: the sniffer registers no placement type, so the default is
@@ -191,9 +193,15 @@ pub fn check_mob_rule(
         | Species::ZombifiedPiglin(_)
         | Species::Vindicator(_)
         | Species::Ravager(_)
-        | Species::Blaze(_) => {
+        | Species::Blaze(_)
+        // M11c2 BR and WS: `Monster.getWalkTargetValue`.
+        | Species::Breeze(_)
+        | Species::Wither(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
+        // M11c2 WD: the warden's own `getWalkTargetValue` is always 0 (so the rule holds
+        // whenever the floor does).
+        Species::Warden(_) => true,
         Species::Giant(_) => {
             crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
@@ -251,11 +259,16 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
         return false;
     }
     // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep
-    // `Mob.checkSpawnObstruction`'s liquid test too.
+    // `Mob.checkSpawnObstruction`'s liquid test too; M11c2 WD: the warden (NO_RESTRICTIONS).
     let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
         || matches!(
             crate::entity::types::type_name(mob.base.type_id),
-            Some("minecraft:shulker" | "minecraft:vindicator" | "minecraft:phantom")
+            Some(
+                "minecraft:shulker"
+                    | "minecraft:vindicator"
+                    | "minecraft:phantom"
+                    | "minecraft:warden"
+            )
         );
     !(liquid_test && contains_liquid(world, &aabb))
 }

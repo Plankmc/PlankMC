@@ -55,6 +55,10 @@ pub enum SensorKind {
     IsInWater,
     /// `AxolotlAttackablesSensor` (M11d AX).
     AxolotlAttackables,
+    /// `BreezeAttackEntitySensor` (M11c2, BR).
+    BreezeAttackEntity,
+    /// `WardenEntitySensor` (M11c2, WD).
+    WardenEntity,
 }
 
 impl SensorKind {
@@ -77,6 +81,8 @@ impl SensorKind {
             Self::NautilusTemptations => "nautilus_temptations",
             Self::IsInWater => "is_in_water",
             Self::AxolotlAttackables => "axolotl_attackables",
+            Self::BreezeAttackEntity => "breeze_attack_entity_sensor",
+            Self::WardenEntity => "warden_entity_sensor",
         }
     }
 
@@ -115,6 +121,8 @@ impl SensorKind {
             Self::AxolotlAttackables => {
                 crate::entity::mob::kinds::axolotl::ai::ATTACKABLES_REQUIRES
             }
+            Self::BreezeAttackEntity => super::sensors::breeze::REQUIRES,
+            Self::WardenEntity => crate::entity::mob::kinds::warden_sensors::REQUIRES,
         }
     }
 }
@@ -236,12 +244,16 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::AxolotlAttackables => {
             crate::entity::mob::kinds::axolotl::ai::scan_attackables(cx, memories);
         }
+        SensorKind::BreezeAttackEntity => super::sensors::breeze::scan(cx, memories),
+        SensorKind::WardenEntity => {
+            crate::entity::mob::kinds::warden_sensors::scan(cx, memories);
+        }
     }
 }
 
 /// `NearestLivingEntitySensor`: the alive living entities other than the mob in its box
 /// inflated by the follow range, stable-sorted by squared distance.
-fn nearest_living(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+pub(crate) fn nearest_living(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     let range = cx.mob.attribute(FOLLOW_RANGE);
     let base = cx.mob.base();
     let pos = base.pos;

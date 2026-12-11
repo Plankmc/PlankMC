@@ -21,7 +21,7 @@
 //! on timeout.
 //!
 //! **Growth**: the dried ghast block hatches a baby (`growth/eggs.rs`), the brain runs as a
-//! baby ([`ai`]), and the age boundary swaps the baby's flying move control for the adult's
+//! baby (`ai`), and the age boundary swaps the baby's flying move control for the adult's
 //! ghast move control.
 
 use plank_items::ItemId;

@@ -46,6 +46,7 @@ use crate::loot::random::RandomSource;
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::WorldEvent;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, set_block, updater};
 
 /// The saved disc.
@@ -251,14 +252,20 @@ fn play(world: &mut dyn BlockWorld, pos: BlockPos, id: u32, counted: bool) {
     song_changed(world, pos, counted);
 }
 
-/// `JukeboxSongPlayer.stop`: a playing song stops (level event 1011, then the song change).
-/// Returns whether one was playing.
+/// `JukeboxSongPlayer.stop`: a playing song stops (the stop game event, level event 1011, then
+/// the song change). Returns whether one was playing.
 fn stop(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) -> bool {
     let Some(jukebox) = live_jukebox(world, pos).filter(|jukebox| jukebox.song.is_some()) else {
         return false;
     };
     jukebox.song = None;
     jukebox.ticks_since_song_started = 0;
+    let state = world.state(pos);
+    world.post_game_event(
+        GameEvent::JUKEBOX_STOP_PLAY,
+        block_center(pos),
+        &GameEventContext::of_state(state),
+    );
     level_event(world, STOP_EVENT, pos, 0);
     // `level.gameEvent(GameEvent.JUKEBOX_STOP_PLAY, pos, ...)`: the allay's jukebox listener.
     crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
@@ -267,16 +274,16 @@ fn stop(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) -> bool {
 }
 
 /// `notifyItemChangedInJukebox`: `has_record` follows the disc (flags 2) while the block is a
-/// jukebox.
+/// jukebox, then `block_change` with the new state.
 fn notify_item_changed(world: &mut dyn BlockWorld, pos: BlockPos, inserted: bool) {
     let state = world.state(pos);
     if reactor(state) == Reactor::Jukebox {
-        set_block(
-            world,
-            pos,
-            with_bool(state, "has_record", inserted),
-            UpdateFlags::CLIENTS,
-            UPDATE_LIMIT,
+        let new_state = with_bool(state, "has_record", inserted);
+        set_block(world, pos, new_state, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(pos),
+            &GameEventContext::of_state(new_state),
         );
     }
 }
@@ -355,8 +362,23 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
         if song(id).is_none_or(|song| song.has_finished(jukebox.ticks_since_song_started)) {
             jukebox.song = None;
             jukebox.ticks_since_song_started = 0;
+            let state = world.state(pos);
+            world.post_game_event(
+                GameEvent::JUKEBOX_STOP_PLAY,
+                block_center(pos),
+                &GameEventContext::of_state(state),
+            );
             level_event(world, STOP_EVENT, pos, 0);
             return true;
+        }
+        // `shouldEmitJukeboxPlayingEvent`: every 20 ticks, before the counter advances.
+        if jukebox.ticks_since_song_started % 20 == 0 {
+            let state = world.state(pos);
+            world.post_game_event(
+                GameEvent::JUKEBOX_PLAY,
+                block_center(pos),
+                &GameEventContext::of_state(state),
+            );
         }
         jukebox.ticks_since_song_started += 1;
         false
@@ -446,6 +468,11 @@ pub fn pop_on_removal(
         crate::redstone::signal::update_neighbour_for_output_signal(world, pos, block);
     };
     if live.song.is_some() {
+        world.post_game_event(
+            GameEvent::JUKEBOX_STOP_PLAY,
+            block_center(pos),
+            &GameEventContext::of_state(world.state(pos)),
+        );
         level_event(world, STOP_EVENT, pos, 0);
         removed_song_changed(world);
     }
@@ -467,10 +494,15 @@ pub fn pop_on_removal(
     removed_song_changed(world);
 }
 
-/// `JukeboxBlockEntity.setRemoved`: a removed jukebox block entity sends level event 1011
-/// (stop) whether or not a song played (vanilla's `jukebox_stop_play` game event is not
-/// sent).
+/// `JukeboxBlockEntity.setRemoved`: a removed jukebox block entity posts `jukebox_stop_play`
+/// and sends level event 1011 (stop) whether or not a song played.
 pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let state = world.state(pos);
+    world.post_game_event(
+        GameEvent::JUKEBOX_STOP_PLAY,
+        block_center(pos),
+        &GameEventContext::of_state(state),
+    );
     level_event(world, STOP_EVENT, pos, 0);
 }
 
@@ -659,6 +691,45 @@ mod tests {
             .tickers()
             .iter()
             .any(|ticker| ticker.pos == POS)
+    }
+
+    /// GX: inserting a disc posts `block_change`; while it plays `jukebox_play` every 20
+    /// ticks; ejecting posts `block_change` then `jukebox_stop_play`.
+    #[test]
+    fn jukebox_posts_play_and_stop() {
+        let mut world = MemoryWorld::new();
+        let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        world.listen(POS, 16);
+        let events = |world: &mut MemoryWorld| -> Vec<GameEvent> {
+            world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect()
+        };
+        let mut disc = stack("minecraft:music_disc_11", 1);
+        assert_eq!(
+            insert(&mut world, GameMode::Survival, &mut disc),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(events(&mut world), [GameEvent::BLOCK_CHANGE]);
+        world.step(1);
+        assert_eq!(events(&mut world), [GameEvent::JUKEBOX_PLAY]);
+        world.step(20);
+        assert_eq!(events(&mut world), [GameEvent::JUKEBOX_PLAY]);
+        eject(&mut world);
+        assert_eq!(
+            events(&mut world),
+            [GameEvent::BLOCK_CHANGE, GameEvent::JUKEBOX_STOP_PLAY]
+        );
+        // With no listener the posts do nothing.
+        let mut world = MemoryWorld::new();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        let mut disc = stack("minecraft:music_disc_11", 1);
+        insert(&mut world, GameMode::Survival, &mut disc);
+        world.step(1);
+        assert!(world.game_events().is_empty());
     }
 
     /// D35, GR §1.12: a disc goes in by use (`has_record` with flags 2, the ticker, level event

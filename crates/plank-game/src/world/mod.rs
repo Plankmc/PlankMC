@@ -53,10 +53,12 @@
 pub mod be_tickers;
 pub mod block_events;
 pub mod difficulty;
+pub mod end_spikes;
 pub mod events;
 pub mod explosion;
 pub mod features;
 pub mod flags;
+pub mod game_event;
 pub mod level;
 pub mod light;
 pub mod memory;
@@ -214,6 +216,47 @@ pub struct WorldContext {
     pub mob_tick: crate::entity::mob::MobTickScratch,
     /// Paper's per-category despawn distances and distance shape.
     pub despawn_ranges: DespawnRanges,
+    // M11c2 (GE).
+    /// The game event listeners of the level, by chunk section.
+    pub game_events: game_event::GameEventListenerRegistry,
+    /// Vibration particles sent by listeners, drained by the application.
+    pub vibration_particles: Vec<game_event::VibrationParticle>,
+    /// The shrieker-to-warden summon (the warden kind's [`crate::entity::mob::kinds::warden::WardenSummoner`]).
+    pub shriek_warden: std::sync::Arc<dyn game_event::ShriekWarden>,
+    /// Darkness pulses queued by rules that hold no player port (the shrieker, M11c2 WD):
+    /// the application drains them into the players while it holds the port.
+    pub darkness_pulses: Vec<DarknessPulse>,
+    /// The end fight's signals from the entity rules to the application's fight manager
+    /// (DF), drained each tick: the dragon's death, which the saved data alone cannot see.
+    pub end_fight_events: Vec<EndFightEvent>,
+    /// The warden spawn tracker changes the sculk shriekers asked for (M11c2 SC), applied to
+    /// the players by the application and cleared after.
+    pub warden_tracker_updates: Vec<(i32, crate::blocks::sculk::warden::WardenTracker)>,
+}
+
+/// A darkness pulse queued in [`WorldContext::darkness_pulses`] by a rule with no player port
+/// (the shrieker, M11c2 WD): the application applies it to the players around.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DarknessPulse {
+    /// Where the pulse comes from.
+    pub position: Vec3,
+    /// Its radius in blocks.
+    pub radius: i32,
+    /// The entity behind it, if any.
+    pub source: Option<crate::entity::EntityRef>,
+}
+
+/// A signal from the entity rules to the end's fight manager (DF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndFightEvent {
+    /// The dragon `id` (UUID `uuid`) finished its death animation and leaves the level: the
+    /// fight activates the exit portal, spawns the egg and gateway and marks the kill.
+    DragonKilled {
+        /// The dragon's entity id.
+        id: i32,
+        /// The dragon's UUID, to check it is the fight's own dragon.
+        uuid: u128,
+    },
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -270,6 +313,13 @@ impl WorldContext {
             shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
+            // M11c2 (GE).
+            game_events: game_event::GameEventListenerRegistry::new(),
+            vibration_particles: Vec::new(),
+            shriek_warden: std::sync::Arc::new(crate::entity::mob::kinds::warden::WardenSummoner),
+            darkness_pulses: Vec::new(),
+            end_fight_events: Vec::new(),
+            warden_tracker_updates: Vec::new(),
         }
     }
 
@@ -366,6 +416,8 @@ pub struct Rules {
     pub spawner_blocks_work: bool,
     /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
     pub spawn_patrols: bool,
+    /// `spawn_wardens` (default on; M11c2 WD: the shrieker's warden).
+    pub spawn_wardens: bool,
 }
 
 impl Default for Rules {
@@ -405,6 +457,7 @@ impl Default for Rules {
             spawn_phantoms: true,
             spawner_blocks_work: true,
             spawn_patrols: true,
+            spawn_wardens: true,
         }
     }
 }
@@ -498,6 +551,8 @@ pub struct Environment {
     /// `gameplay/piglins_zombify` (M11c1 HG): piglins and hoglins zombify here (on outside
     /// the nether).
     pub piglins_zombify: bool,
+    /// `gameplay/creaking_active` (M11c2 CK): creaking hearts are awake (at night).
+    pub creaking_active: bool,
 }
 
 impl Default for Environment {
@@ -523,6 +578,7 @@ impl Default for Environment {
             moon_brightness: 0.0,
             monsters_burn: false,
             piglins_zombify: true,
+            creaking_active: false,
         }
     }
 }
@@ -571,6 +627,8 @@ pub struct PlayerFacts {
     pub uuid: u128,
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
     pub time_since_rest: i32,
+    /// The player's warden spawn tracker (M11c2 SC: the shrieker's warning levels).
+    pub warden_tracker: crate::blocks::sculk::warden::WardenTracker,
 }
 
 impl PlayerFacts {
@@ -602,6 +660,7 @@ impl PlayerFacts {
             armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
             time_since_rest: 0,
+            warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
         }
     }
 }
@@ -747,6 +806,33 @@ pub trait BlockWorld {
     fn bee_hives_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         let _ = (center, radius);
         Vec::new()
+    }
+
+    /// Posts a game event at `origin` (M11c2 GE): the listeners of the level hear it.
+    ///
+    /// A no-op when no listener is registered, so emitters can call it everywhere.
+    fn post_game_event(
+        &mut self,
+        event: game_event::GameEvent,
+        origin: Vec3,
+        context: &game_event::GameEventContext,
+    ) -> bool {
+        game_event::post_game_event(self.as_dyn_mut(), event, origin, context)
+    }
+
+    /// Hands one game event delivery to its owner (M11c2 GE), which updates its own record
+    /// (a sculk block entity's vibration data, a warden's) and returns whether it handled it.
+    ///
+    /// The default ignores it: a level whose block entities or entities hold listeners
+    /// overrides this and routes the delivery by [`Delivery::key`](game_event::Delivery).
+    fn handle_game_event(
+        &mut self,
+        delivery: game_event::Delivery,
+        event: game_event::GameEvent,
+        context: &game_event::GameEventContext,
+        origin: Vec3,
+    ) -> bool {
+        game_event::route_delivery(self.as_dyn_mut(), delivery, event, context, origin)
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
@@ -1084,7 +1170,25 @@ pub fn destroy_block(
             breaker,
         });
     }
-    set_block(world, pos, fluid_block(state), UpdateFlags::ALL, limit)
+    let destroyed = set_block(world, pos, fluid_block(state), UpdateFlags::ALL, limit);
+    if destroyed {
+        // `Level.destroyBlock`'s game event, with the breaker as its source entity.
+        let context = breaker.map_or_else(
+            || game_event::GameEventContext::of_state(state),
+            |id| {
+                game_event::GameEventContext::of_entity_and_state(
+                    crate::entity::EntityRef::Stored(id),
+                    state,
+                )
+            },
+        );
+        world.post_game_event(
+            game_event::GameEvent::BLOCK_DESTROY,
+            game_event::block_center(pos),
+            &context,
+        );
+    }
+    destroyed
 }
 
 /// `Level.removeBlock`: replaces the block with its fluid (or air), flags 3 (plus 64 for a

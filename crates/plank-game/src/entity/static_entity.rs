@@ -44,6 +44,8 @@ use plank_types::{BlockPos, Vec3};
 use super::{EntityBase, data, nbt};
 use crate::attribute::map::AttributeMap;
 
+pub mod end_crystal;
+
 /// A stored, unsimulated entity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticEntity {

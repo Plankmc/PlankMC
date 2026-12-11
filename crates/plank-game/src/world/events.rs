@@ -205,6 +205,14 @@ pub enum Particle {
         /// Its duration in ticks.
         duration: i32,
     },
+    /// `minecraft:vibration` (`VibrationParticleOption`): the signal flying from a listener's
+    /// vibration to its destination (M11c2 SC).
+    Vibration {
+        /// Where it ends.
+        destination: crate::world::game_event::PositionSource,
+        /// Ticks until it arrives.
+        arrival_ticks: i32,
+    },
     /// An option-less particle (its `minecraft:particle_type` id): a squid's ink (M11b AQ).
     Simple(u32),
 }

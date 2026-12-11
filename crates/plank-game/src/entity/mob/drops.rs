@@ -254,6 +254,8 @@ pub fn capture(
     super::kinds::piglin::capture_inventory_drops(world, id, &mut out.items);
     // M11d HA: `AbstractHorse.dropEquipment`'s chest inventory.
     super::kinds::abstract_horse::capture_inventory_drops(world, id, &mut out.items);
+    // M11c2 WS: `WitherBoss.dropCustomDeathLoot`'s nether star.
+    super::kinds::wither::capture_custom_drops(world.as_dyn(), id, &mut out.items);
     // M11d AL: `Allay.dropEquipment`'s inventory, then its guaranteed main hand.
     super::kinds::allay::capture_drops(world, id, &mut out.items, &mut out.cleared);
     out
@@ -275,6 +277,23 @@ pub fn experience(world: &mut dyn BlockWorld, id: i32) -> i32 {
     let amount = base_reward(&dying, &mut random);
     world.context().entity_random = random;
     amount
+}
+
+/// `LivingEntity.getExperienceReward`: the mob's reward, drawn from the entity random, with
+/// no player-credit or game-rule gate (a sculk catalyst consumes it when it hears the death).
+pub fn experience_reward(world: &mut dyn BlockWorld, id: i32) -> i32 {
+    let Some(dying) = Dying::read(world.as_dyn(), id) else {
+        return 0;
+    };
+    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
+    let amount = base_reward(&dying, &mut random);
+    world.context().entity_random = random;
+    amount
+}
+
+/// `Mob.shouldDropExperience`: a monster always, any other mob unless it is a baby.
+pub fn should_drop_experience(world: &dyn BlockWorld, id: i32) -> bool {
+    Dying::read(world, id).is_none_or(|dying| dying.should_drop_experience())
 }
 
 /// `getBaseExperienceReward` of the mob `cx` is running for: a `Monster` 5 plus 1 to 3 per

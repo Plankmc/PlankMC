@@ -10,16 +10,16 @@
 //! `DATA_CAN_DUPLICATE` (a boolean, unset while true: the default).
 //!
 //! **Behaviour**:
-//! - [`Hooks::interact`]: a dancing allay with an amethyst shard duplicates; an item given
+//! - `Hooks::interact`: a dancing allay with an amethyst shard duplicates; an item given
 //!   to an allay with an empty hand fills its main hand and makes the player liked; an
 //!   empty hand on a holding allay takes the item back, throws out the inventory and
 //!   forgets the player.
-//! - [`Hooks::ai_step`]: heals one every ten ticks, stops dancing when the jukebox is gone,
+//! - `Hooks::ai_step`: heals one every ten ticks, stops dancing when the jukebox is gone,
 //!   counts the duplication cooldown down.
-//! - [`Hooks::custom_server_ai_step`]: the brain tick and activity update, then the
+//! - `Hooks::custom_server_ai_step`: the brain tick and activity update, then the
 //!   vibration delivery and the dancing stop while panicking.
-//! - [`Hooks::move_control_tick`]: the flying move control (max turn 20, hovering in
-//!   place); [`Hooks::overrides_travel`] and [`Hooks::travel`]: `travelFlying`.
+//! - `Hooks::move_control_tick`: the flying move control (max turn 20, hovering in
+//!   place); `Hooks::overrides_travel` and `Hooks::travel`: `travelFlying`.
 //! - [`on_note_block_play`] and [`on_jukebox_play`]: the game-event entry points the note
 //!   block and jukebox code call (the GE seam is not in this tree; the listener state lives
 //!   in the record, see [`ListenerData`]).

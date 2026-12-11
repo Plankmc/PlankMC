@@ -318,8 +318,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Witch(witch) => super::kinds::witch::sync_drinking(type_id, witch, data),
         Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
         Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
-        // M11c1/SK-M: each C1 or D1 kind's synched values in its kind file.
-        species if super::kinds::has_species_sync_data(species) => {
+        // M11c1/SK-M: each C1 or D1 kind's synched values in its kind file;
+        // M11c2 adds its C2 kinds.
+        species if super::kinds::has_species_sync_data(species) || super::kinds::is_c2(species) => {
             super::kinds::sync_data(type_id, species, data);
         }
         // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
@@ -1481,6 +1482,15 @@ pub fn egg_y_offset(world: &dyn BlockWorld, spawn_pos: BlockPos, moved_up: bool,
 /// ([`super::kinds::zombie::sync_door_goal`]: `finalizeSpawn`, a conversion and
 /// `readAdditionalSaveData` set only the flag).
 pub fn on_added(world: &mut dyn BlockWorld, id: i32) {
+    // M11c2 WD: a warden joins the game event listeners under its entity key.
+    let is_warden = matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Warden(_))
+    );
+    if is_warden {
+        super::kinds::warden::register_listener(world, id);
+        return;
+    }
     // The equipment's attribute modifiers wait for the first tick's `detectEquipmentUpdates`:
     // `addFreshEntity` pairs the mob before it (SD's summons: Paper's pairing has no armour
     // modifiers, its first update has them).

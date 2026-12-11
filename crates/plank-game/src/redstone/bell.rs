@@ -15,12 +15,14 @@ use plank_types::BlockPos;
 
 use super::interact::play_sound;
 use crate::blocks::families::state::{axis, get, get_bool, get_dir, is_horizontal, with_bool};
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hit, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::block_events::block_event;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction};
 
 /// The bell's block event: rung, with the hit direction as its parameter.
@@ -55,18 +57,19 @@ pub fn neighbor_changed(
         return;
     }
     if signal {
-        attempt_to_ring(world, pos, None);
+        attempt_to_ring(world, pos, None, None);
     }
     world.set_block_default(pos, with_bool(state, "powered", signal), UpdateFlags::ALL);
 }
 
 /// `attemptToRing(level, pos, direction)`: with its block entity there, the bell queues its
-/// block event (`direction`, or its `facing` when `None`) and plays its sound. Returns whether
-/// it rang.
+/// block event (`direction`, or its `facing` when `None`), plays its sound and posts
+/// `block_change`. Returns whether it rang.
 pub fn attempt_to_ring(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     direction: Option<Direction>,
+    source: Option<EntityRef>,
 ) -> bool {
     let state = world.state(pos);
     if !has_bell_entity(world.as_dyn(), state, pos) {
@@ -86,6 +89,8 @@ pub fn attempt_to_ring(
         1.0,
         None,
     );
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     true
 }
 
@@ -127,12 +132,16 @@ pub fn use_without_item(
     state: u16,
     hit: &Hit,
 ) -> InteractionResult {
-    let _ = placer;
     let click_y = hit.location.y - f64::from(hit.pos.y);
     if !is_proper_hit(state, hit.face, click_y) {
         return InteractionResult::Pass;
     }
-    attempt_to_ring(world, hit.pos, Some(hit.face));
+    attempt_to_ring(
+        world,
+        hit.pos,
+        Some(hit.face),
+        Some(EntityRef::Player(placer.entity_id)),
+    );
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -204,6 +213,7 @@ mod tests {
         let bell = p(0, 0, 0);
         let state = sw("bell", &[("attachment", "floor"), ("facing", "north")]);
         set(&mut world, bell, state);
+        world.listen(bell, 16);
         let click = |face, y: f64| Hit {
             pos: bell,
             face,
@@ -225,6 +235,7 @@ mod tests {
             InteractionResult::Pass
         );
         assert!(world.context_ref().block_events.is_empty());
+        assert!(world.game_events().is_empty());
         assert_eq!(
             use_without_item(&mut world, &who, state, &click(Direction::South, 0.8)),
             InteractionResult::Success(SwingSource::Client)
@@ -233,6 +244,11 @@ mod tests {
             world.context_ref().block_events.records(),
             [ring(bell, Direction::South)]
         );
+        // GX: the ring posts `block_change` with the player.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
         assert!(is_proper_hit(
             sw(
                 "bell",

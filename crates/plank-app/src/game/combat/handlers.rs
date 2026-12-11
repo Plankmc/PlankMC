@@ -152,6 +152,8 @@ enum TargetKind {
     Mob,
     /// M11d SK-V: a boat or minecart (attackable: the vehicle damage rules).
     Vehicle,
+    /// M11c2 DF: an end crystal, which explodes when hit.
+    EndCrystal,
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
@@ -358,6 +360,15 @@ impl ServerState {
             TargetKind::Inert => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
+            }
+            // M11c2 DF: `EndCrystal.hurtServer`: the crystal explodes; an invulnerable one
+            // refuses and nothing happens.
+            TargetKind::EndCrystal => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                let id = target.entity.id();
+                let player = self.players.get(&connection).map(Player::entity_id);
+                self.hurt_end_crystal(id, player);
             }
             // M10b (B48): AIM_DEFLECT along the attacker's look (SM).
             TargetKind::Redirectable => {
@@ -1039,6 +1050,12 @@ impl ServerState {
                 TargetKind::ArmorStand {
                     invulnerable: entity.base.invulnerable,
                 }
+            }
+            // M11c2 DF: a crystal is hit and explodes.
+            EntityKind::Static(_)
+                if plank_game::entity::static_entity::end_crystal::is_end_crystal(entity) =>
+            {
+                TargetKind::EndCrystal
             }
             EntityKind::Static(_)
                 if ARROWS.iter().any(|name| is_type(entity.base.type_id, name)) =>

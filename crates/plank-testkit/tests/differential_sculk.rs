@@ -1,0 +1,253 @@
+//! M11c2 SD: the sculk family against a throwaway Paper 26.3 (M11c2 plan section 4.3).
+//!
+//! The scenarios share the lab of [`crate::differential_mobs`]: each one is a script run on
+//! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
+//! received, normalised), and the texts must be equal. Anything a random decides is masked.
+//!
+//! * [`sensor_vibrations`]: scripted `block_place` / `block_destroy` vibrations beside a sculk
+//!   sensor: the phase and power block updates, the tendrils game event and click sound, the
+//!   cooldown and the return to inactive.
+//! * [`shrieker_warden`]: Alpha places blocks beside a sculk sensor next to a `can_summon`
+//!   shrieker four times (the warning cooldown between them): the shrieking state, the
+//!   warning reply sounds and, at warning 4, the warden that digs out.
+//! * [`catalyst_spread`]: a zombie killed by Alpha next to a sculk catalyst: the bloom pulse
+//!   and the sculk the spreader grows from the consumed experience.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_sculk::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+
+use anyhow::Result;
+use plank_types::BlockPos;
+
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
+
+/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
+/// from the level random.
+fn sound_shape(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("sound ")?;
+    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+    let volume = tail
+        .split_once(" volume ")
+        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+    Some(format!("sound {head} volume {volume}"))
+}
+
+/// The lines every sculk scenario may show: block updates of the sculk blocks, sounds without
+// their drawn position and pitch, level events, game events, block entity data and the
+// entities' synched data.
+fn sculk_line(l: &str) -> Option<String> {
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
+    }
+    if l.starts_with("add_entity ") {
+        return Some(mask(l, " at (", ")"));
+    }
+    if l.starts_with("entity_data ") || l.starts_with("attributes ") {
+        return Some(mask(l, " at (", ")"));
+    }
+    let kept = l.starts_with("block_update ")
+        || l.starts_with("section_update ")
+        || l.starts_with("level_event ")
+        || l.starts_with("game_event ")
+        || l.starts_with("block_entity ")
+        || l.starts_with("entity_event ")
+        || l.starts_with("update_mob_effect ")
+        || l.starts_with("remove_effect ")
+        || l.starts_with("remove ");
+    kept.then(|| l.to_owned())
+}
+
+/// The sensor's lines, with Paper's second activation at power 15 pinned out (it follows the
+/// destroy with a vibration at the sensor's own block; Plank does not reproduce it).
+fn sensor_line(l: &str) -> Option<String> {
+    if l.starts_with("block_update ") && l.contains("power=15,") {
+        return None;
+    }
+    sculk_line(l)
+}
+
+/// The shrieker chain's lines: the sensor's updates and sounds, the shrieker's state and
+/// level event, the warden's spawn by type only (a mob's add data is its owner, only resolved
+/// for players, M10b B10), its sounds (the step sound follows its wandering) and synched data
+/// without poses (not synched yet) or default values.
+fn shrieker_line(l: &str) -> Option<String> {
+    if let Some(sound) = sound_shape(l) {
+        return (!sound.contains("warden.step")).then_some(sound);
+    }
+    if l.starts_with("add_entity ") {
+        let kind = l.split(' ').nth(2).unwrap_or("");
+        return Some(format!("add_entity <e> {kind}"));
+    }
+    if l.starts_with("entity_data ") {
+        let line = crate::differential_bosses::without_pose(l)?;
+        let line = crate::differential_bosses::strip_defaults(&line);
+        return (!line.ends_with("[]")).then_some(line);
+    }
+    sculk_line(l)
+}
+
+// =============================================================================================
+// Sensor
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sensor_vibrations() {
+    differential("sculk_sensor_vibrations", |lab| Box::pin(sensor_body(lab)));
+}
+
+async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
+    lab.steps("registered", 3).await?;
+    let from = lab.s.records().len();
+    // A placed and a destroyed block, one block beside the sensor.
+    lab.cmd("setblock 4 -60 2 minecraft:stone").await?;
+    lab.s.run_ticks("place", 12).await?;
+    lab.cmd("setblock 4 -60 2 minecraft:air destroy").await?;
+    lab.s.run_ticks("destroy", 50).await?;
+    lab.window(
+        "sensor on scripted vibrations",
+        from,
+        Style::QUIET,
+        &sensor_line,
+    );
+    Ok(())
+}
+
+// =============================================================================================
+// Shrieker and warden
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn shrieker_warden() {
+    differential("sculk_shrieker_warden", |lab| Box::pin(shrieker_body(lab)));
+}
+
+async fn shrieker_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    // A sensor beside the shrieker; Alpha places a block next to the sensor, whose tendrils
+    // click carries the player on to the shrieker.
+    lab.cmds(&[
+        "setblock 4 -60 2 minecraft:sculk_sensor",
+        "setblock 4 -60 4 minecraft:sculk_shrieker[can_summon=true]",
+        "tp Alpha 4.5 -60 1.5 0 0",
+        "give Alpha minecraft:dirt 8",
+    ])
+    .await?;
+    lab.steps("settle", 3).await?;
+    let from = lab.s.records().len();
+    // Four placements, 210 ticks apart (a warning's cooldown is 200 ticks).
+    for i in 0..4 {
+        lab.s
+            .use_on_step(
+                &format!("place {i}"),
+                ALPHA,
+                BlockPos::new(2 + i, -61, 0),
+                1,
+            )
+            .await?;
+        lab.s.run_ticks(&format!("cooldown {i}"), 210).await?;
+    }
+    // The warden digs out at warning 4 (its emerge takes 134 ticks).
+    lab.s.run_ticks("warden", 160).await?;
+    lab.window("shrieks and the warden", from, Style::QUIET, &shrieker_line);
+    Ok(())
+}
+
+// =============================================================================================
+// Catalyst
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn catalyst_spread() {
+    differential("sculk_catalyst_spread", |lab| Box::pin(catalyst_body(lab)));
+}
+
+async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "setblock 3 -60 2 minecraft:sculk_catalyst",
+        "tp Alpha 3.5 -60 0.5 0 0",
+    ])
+    .await?;
+    lab.steps("settle", 3).await?;
+    let victim = lab
+        .summon(
+            "zombie",
+            "zombie",
+            [4.5, -60.0, 3.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Health:0.5f,DeathLootTable:\"minecraft:empty\"}",
+        )
+        .await?;
+    lab.steps("ready", 2).await?;
+    let from = lab.s.records().len();
+    lab.attack("kill", &victim).await?;
+    lab.s.run_ticks("spread", 100).await?;
+    // Counts rather than lines in order: the app groups a tick's block changes per section,
+    // and the spread's directions follow the shared level random, whose state differs after
+    // the death's loot and orb draws. Paper also resends the dying mob's attributes (TK pin).
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for index in from..lab.s.records().len() {
+        for line in lab.record_lines(index, Style::QUIET) {
+            if line.starts_with("attributes ")
+                || line.contains("experience_orb")
+                || line.starts_with("take ")
+                || line.contains("set_experience")
+            {
+                continue;
+            }
+            if line.starts_with("section_update [") {
+                let changes = line.strip_prefix("section_update [").unwrap_or(&line);
+                let changes = changes.strip_suffix(']').unwrap_or(changes);
+                for change in changes.split("; ") {
+                    let state = change.split_once(") ").map_or(change, |(_, s)| s);
+                    // The veins' faces and count follow the spread's direction (the shared
+                    // random's state differs after the death's loot and orb draws): left out.
+                    if state.starts_with("sculk_vein") {
+                        continue;
+                    }
+                    *counts.entry(format!("block {state}")).or_default() += 1;
+                }
+            } else if let Some(rest) = line.strip_prefix("level_event 3006 ") {
+                let data = rest.rsplit(' ').next().unwrap_or("");
+                *counts
+                    .entry(format!("level_event 3006 {data}"))
+                    .or_default() += 1;
+            } else if let Some(sound) = sound_shape(&line) {
+                *counts.entry(sound).or_default() += 1;
+            } else if let Some(state) = line.strip_prefix("block_update ") {
+                let state = state.split_once(") ").map_or(state, |(_, s)| s);
+                // See the veins left out above.
+                if state.starts_with("sculk_vein") {
+                    continue;
+                }
+                *counts.entry(format!("block_update {state}")).or_default() += 1;
+            } else if line.starts_with("entity_data ")
+                || line.starts_with("entity_event ")
+                || line.starts_with("remove ")
+            {
+                *counts.entry(line).or_default() += 1;
+            }
+        }
+    }
+    lab.out
+        .push("## catalyst after the death (counts)".to_owned());
+    lab.out
+        .extend(counts.into_iter().map(|(line, n)| format!("  {n} {line}")));
+    Ok(())
+}

@@ -7,7 +7,7 @@
 //! **Synched** ([`sync_data`]): `DASH` from the base and `DATA_VARIANT_ID` (the registry id,
 //! unset for the default).
 //!
-//! **Spawn** ([`finalize`]): the variant by the spawn conditions from `L`, then the brain's
+//! **Spawn** (`finalize`): the variant by the spawn conditions from `L`, then the brain's
 //! attack target cooldown from `L`, then the ageable and `Mob` parts. No spawn placement is
 //! registered for it: it appears as a drowned's jockey or from a spawner.
 //!

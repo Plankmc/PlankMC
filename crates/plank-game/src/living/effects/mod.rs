@@ -459,6 +459,10 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
+    // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).
+    if !crate::entity::mob::kinds::wither::can_be_affected(ctx.entity_type()) {
+        return false;
+    }
     // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
     if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
         return false;

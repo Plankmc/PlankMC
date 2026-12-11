@@ -2,6 +2,7 @@
 
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorKind, BehaviorNode, DEFAULT_DURATION};
+use crate::entity::ai::brain::behaviors::memory_ops::MobPredicate;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::mob::dimensions;
 use crate::entity::physics::fluid::update_body;
@@ -15,18 +16,35 @@ use crate::living::travel::FLUID_JUMP_THRESHOLD;
 pub struct Swim {
     /// The jump chance per tick.
     pub chance: f32,
+    /// An extra start condition (M11c2 CK: a creaking only swims while it may move).
+    pub condition: Option<MobPredicate>,
 }
 
 impl Swim {
     /// `new Swim(chance)`.
     pub const fn new(chance: f32) -> Self {
-        Self { chance }
+        Self {
+            chance,
+            condition: None,
+        }
     }
 
     /// The node: a leaf with the default duration (60 ticks; it is restarted at once).
     pub const fn node(chance: f32) -> BehaviorNode {
         BehaviorNode::leaf(
             BehaviorKind::Swim(Self::new(chance)),
+            DEFAULT_DURATION,
+            DEFAULT_DURATION,
+        )
+    }
+
+    /// The node of a swim that only starts while `condition` holds.
+    pub const fn node_if(chance: f32, condition: MobPredicate) -> BehaviorNode {
+        BehaviorNode::leaf(
+            BehaviorKind::Swim(Self {
+                chance,
+                condition: Some(condition),
+            }),
             DEFAULT_DURATION,
             DEFAULT_DURATION,
         )
@@ -41,17 +59,26 @@ impl Swim {
     pub fn check_extra_start_conditions(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        _: &mut Memories,
+        memories: &mut Memories,
     ) -> bool {
-        should_swim(cx)
+        self.condition
+            .is_none_or(|condition| condition.test(cx, memories))
+            && should_swim(cx)
     }
 
     /// `start`: nothing.
     pub fn start(&mut self, _: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) {}
 
     /// `canStillUse`: the start conditions.
-    pub fn can_still_use(&mut self, cx: &mut AiCx<'_, '_>, _: &mut Memories, _: i64) -> bool {
-        should_swim(cx)
+    pub fn can_still_use(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        _: i64,
+    ) -> bool {
+        self.condition
+            .is_none_or(|condition| condition.test(cx, memories))
+            && should_swim(cx)
     }
 
     /// `tick`: jumps when `E.nextFloat() < chance`.

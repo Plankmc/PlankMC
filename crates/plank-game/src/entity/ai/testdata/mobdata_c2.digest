@@ -1,0 +1,105 @@
+# M11c2 mob data oracle (official jar): `A <type>` and `N <type>` lines and `S <type> <difficulty> <seed>`
+# (finalizeSpawn, reason NATURAL) of ender_dragon, wither, breeze, creaking and warden; the hash covers the
+# whole oracle line after masking: EggLayTime and scute_time values (mob::tests::normalise), then every
+# UUID:[I;a,b,c,d] -> UUID:* and profession:"<id>" -> profession:* (constructor draws of the oracle's own
+# mob random).
+A breeze b054672f753b146e
+N breeze a2fbb8ac0345c3f0
+S breeze easy 0 42cec97d58ee2635
+S breeze easy 1 467262bb4b2d3b43
+S breeze easy 2 d37a9186f2c6c583
+S breeze easy 3 a487d8eb36d9a053
+S breeze easy 4 15d5821e700cbddf
+S breeze easy 5 85ca9652c3887241
+S breeze normal 0 fc53512544f24f47
+S breeze normal 1 ca115c65fad61bb8
+S breeze normal 2 968682a642f7cb79
+S breeze normal 3 83d9ec2317b7ccbf
+S breeze normal 4 9aa189583290c2dd
+S breeze normal 5 8b6c999142abc079
+S breeze hard 0 5dec53f5c929a4ef
+S breeze hard 1 4b973d8f46b640c8
+S breeze hard 2 c85702d1f704a38f
+S breeze hard 3 376e28e9c2604a5c
+S breeze hard 4 4b21652161bf64e8
+S breeze hard 5 5de20d99d327d946
+A creaking edfdb30fb395e483
+N creaking 69a778c6c29b793a
+S creaking easy 0 c6ba9528dbc74e26
+S creaking easy 1 2e35b4e71c113992
+S creaking easy 2 d4b3c171de167b6b
+S creaking easy 3 b870f1c89d856246
+S creaking easy 4 2143ffc1c71c735a
+S creaking easy 5 29127ccbf1630e58
+S creaking normal 0 bf285a31c4108173
+S creaking normal 1 f519d015664bdaf0
+S creaking normal 2 0c7b2b85e1fb8eb4
+S creaking normal 3 5270c4c437c4604b
+S creaking normal 4 f5517f3ea27bdb1d
+S creaking normal 5 2df0306d96418455
+S creaking hard 0 71df4dd1d9c4aef1
+S creaking hard 1 1b7969be55b5c84c
+S creaking hard 2 6c04b3600987e0eb
+S creaking hard 3 01f34027112fbaf0
+S creaking hard 4 c4f127787a9212e6
+S creaking hard 5 e14013d69a770643
+A ender_dragon e7610485ad9daca8
+N ender_dragon 8771bd3d0812f079
+S ender_dragon easy 0 23851c0970ac531e
+S ender_dragon easy 1 52e66c1daa0af3ff
+S ender_dragon easy 2 0eb378cc3add5366
+S ender_dragon easy 3 3367fded2235bb1f
+S ender_dragon easy 4 86429c53ae610f3b
+S ender_dragon easy 5 c9152cf1b558eede
+S ender_dragon normal 0 bd4349e10e00a248
+S ender_dragon normal 1 a732e8c100351e8a
+S ender_dragon normal 2 0dc032f5015c8e04
+S ender_dragon normal 3 a5233c2344b31ee0
+S ender_dragon normal 4 7c584d8909692fb7
+S ender_dragon normal 5 8472f95f7fc9f391
+S ender_dragon hard 0 28d3dbbba24d62ae
+S ender_dragon hard 1 aa3b11ae7929a966
+S ender_dragon hard 2 7838d788744afbe9
+S ender_dragon hard 3 13b188a9bbd72202
+S ender_dragon hard 4 7efdc25d9a283f70
+S ender_dragon hard 5 35b6440961a24808
+A warden 1efbdb078dd54928
+N warden 067cd548fe452b58
+S warden easy 0 4019092a576599d7
+S warden easy 1 c758e4a7cf1de8f1
+S warden easy 2 9fa5aafe977d6aa2
+S warden easy 3 458d82e26d4df848
+S warden easy 4 1817c82b9e053649
+S warden easy 5 e358ad89f08e3e3b
+S warden normal 0 19b0be820f00c9ca
+S warden normal 1 ee9452e1efa9a49f
+S warden normal 2 155ce51268aee32f
+S warden normal 3 3be4c238efc0f129
+S warden normal 4 1ea0212724b5a654
+S warden normal 5 7eb3096f7c562a8f
+S warden hard 0 253171ecdc262a7a
+S warden hard 1 427da890b6346893
+S warden hard 2 154222d86d5ff7f2
+S warden hard 3 c6f9d6f883fc77df
+S warden hard 4 966e5539ffed0918
+S warden hard 5 336d0b9e07d72225
+A wither 16edc0f9b379b3be
+N wither 550347ec126be5e1
+S wither easy 0 32b7c8c7c03cba2d
+S wither easy 1 3246799f8a3872a7
+S wither easy 2 8012a1a46c9b8dfd
+S wither easy 3 aa81384dc411800e
+S wither easy 4 3aecb94882a49eec
+S wither easy 5 a51cff4d7c4980d9
+S wither normal 0 59f67dc0c0e25432
+S wither normal 1 bbc02bec633ea499
+S wither normal 2 5315b323af1db1d3
+S wither normal 3 0f993f9f24f1e257
+S wither normal 4 1f58292b2d9319c2
+S wither normal 5 3a9dd8064153837c
+S wither hard 0 c28ddbeb5844aadd
+S wither hard 1 824195f11550b16c
+S wither hard 2 8ab73ddab9eee2d2
+S wither hard 3 08c7d48c118f61dd
+S wither hard 4 aa3950e3107eb058
+S wither hard 5 eee743d9b4ad6106

@@ -12,6 +12,7 @@
 //! keeps them in submission order per player (G2).
 
 mod block_world;
+mod boss;
 mod broadcast;
 mod channels;
 mod chat;

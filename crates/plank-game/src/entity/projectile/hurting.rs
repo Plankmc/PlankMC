@@ -68,6 +68,7 @@ use crate::interaction::clip::{ColliderHit, view_vector};
 use crate::living::damage::DamageSource;
 use crate::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// The damage of a small fireball's entity hit.
@@ -104,6 +105,12 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         return;
     };
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
+        return;
+    }
+    // M11c2 BR: a breeze deflects the projectile instead of being hurt.
+    if let MoveHit::Entity(entity) = &found
+        && crate::entity::mob::kinds::breeze::deflection(world, entity.entity, id)
+    {
         return;
     }
     if large {
@@ -169,7 +176,27 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             }
         }
     }
+    land_event(world, id, hit);
     remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// `Projectile.onHit`'s `projectile_land`: at the hit location for an entity, at the block
+/// centre for a block, with the projectile as the source and the block's state for a block.
+fn land_event(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+    let context = GameEventContext::of(EntityRef::Stored(id));
+    match hit {
+        MoveHit::Entity(entity) => {
+            world.post_game_event(GameEvent::PROJECTILE_LAND, entity.location, &context);
+        }
+        MoveHit::Block(block) => {
+            let state = world.state(block.hit.pos);
+            world.post_game_event(
+                GameEvent::PROJECTILE_LAND,
+                block_center(block.hit.pos),
+                &context.with_state(state),
+            );
+        }
+    }
 }
 
 /// `LargeFireball.onHit`: the entity or block reaction, the explosion, the discard.
@@ -190,6 +217,7 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
         }
         MoveHit::Block(block) => hit_block(world, &*players, id, block),
     }
+    land_event(world, id, hit);
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };

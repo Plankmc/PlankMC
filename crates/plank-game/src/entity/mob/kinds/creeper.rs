@@ -70,6 +70,7 @@ use crate::living::damage::DamageSource;
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
 use crate::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The lingering cloud's radius.
 const CLOUD_RADIUS: f32 = 2.5;
@@ -265,11 +266,16 @@ pub fn tick(cx: &mut MobCtx<'_>) -> bool {
     let Some((dir, swell)) = data(cx).map(|data| (data.swell_dir, data.swell)) else {
         return false;
     };
-    if dir > 0
-        && swell == 0
-        && let Some(sound) = sound_id("minecraft:entity.creeper.primed")
-    {
-        cx.sound(sound, 1.0, 0.5);
+    if dir > 0 && swell == 0 {
+        if let Some(sound) = sound_id("minecraft:entity.creeper.primed") {
+            cx.sound(sound, 1.0, 0.5);
+        }
+        let position = cx.base().pos;
+        cx.world.post_game_event(
+            GameEvent::PRIME_FUSE,
+            position,
+            &GameEventContext::of(EntityRef::Stored(cx.id)),
+        );
     }
     let fused = with_data(cx, |data, _, _| {
         data.swell = (data.swell + dir).max(0);

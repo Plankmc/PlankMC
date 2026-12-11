@@ -23,7 +23,7 @@
 use super::behaviors;
 use super::memory::{Memories, MemoryId, MemoryStatus};
 use crate::entity::ai::AiCx;
-use crate::entity::mob::kinds::{armadillo, camel};
+use crate::entity::mob::kinds::{armadillo, breeze_ai, camel, warden_ai};
 use crate::loot::random::RandomSource;
 
 /// `Behavior.Status`.
@@ -167,6 +167,16 @@ pub enum BehaviorKind {
     PrepareRamNearestTarget(behaviors::goat::PrepareRamNearestTarget),
     /// `RamTarget` (M11d GT).
     RamTarget(behaviors::goat::RamTarget),
+    /// `BreezeAi.SlideToTargetSink` (M11c2 BR).
+    BreezeSlideToTargetSink(breeze_ai::SlideToTargetSink),
+    /// `Shoot` (M11c2 BR).
+    BreezeShoot(breeze_ai::Shoot),
+    /// `LongJump` (M11c2 BR).
+    BreezeLongJump(breeze_ai::LongJump),
+    /// `Slide` (M11c2 BR).
+    BreezeSlide(breeze_ai::Slide),
+    /// A warden behavior (M11c2 WD).
+    Warden(warden_ai::WardenBehavior),
     /// `GoAndGiveItemsToTarget` (M11d AL).
     GoAndGiveItemsToTarget(behaviors::allay::GoAndGiveItemsToTarget),
     /// `TransportItemsBetweenContainers` (M11d CG).
@@ -268,6 +278,10 @@ pub enum OneShotKind {
     AxolotlValidatePlayDead(crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead),
     /// `TryFindWater` (M11d AX).
     AxolotlTryFindWater(crate::entity::mob::kinds::axolotl::ai::TryFindWater),
+    /// `ShootWhenStuck` (M11c2 BR).
+    BreezeShootWhenStuck(breeze_ai::ShootWhenStuck),
+    /// A warden one-shot (M11c2 WD).
+    Warden(warden_ai::WardenOneShot),
     /// `StayCloseToTarget` (M11d AL).
     StayCloseToTarget(behaviors::allay::StayCloseToTarget),
 }
@@ -308,6 +322,11 @@ impl BehaviorKind {
             Self::SpearAttack(_) => "SpearAttack",
             Self::SpearRetreat(_) => "SpearRetreat",
             Self::ChargeAttack(_) => "ChargeAttack",
+            Self::BreezeSlideToTargetSink(_) => "SlideToTargetSink",
+            Self::BreezeShoot(_) => "Shoot",
+            Self::BreezeLongJump(_) => "LongJump",
+            Self::BreezeSlide(_) => "Slide",
+            Self::Warden(b) => b.java_name(),
         }
     }
 
@@ -346,6 +365,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.entry_condition(),
             Self::SpearRetreat(b) => b.entry_condition(),
             Self::ChargeAttack(b) => b.entry_condition(),
+            Self::BreezeSlideToTargetSink(b) => b.entry_condition(),
+            Self::BreezeShoot(b) => b.entry_condition(),
+            Self::BreezeLongJump(b) => b.entry_condition(),
+            Self::BreezeSlide(b) => b.entry_condition(),
+            Self::Warden(b) => b.entry_condition(),
         }
     }
 
@@ -388,6 +412,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearRetreat(b) => b.check_extra_start_conditions(cx, memories),
             Self::ChargeAttack(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeSlideToTargetSink(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeShoot(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeLongJump(b) => b.check_extra_start_conditions(cx, memories),
+            Self::BreezeSlide(b) => b.check_extra_start_conditions(cx, memories),
+            Self::Warden(b) => b.check_extra_start_conditions(cx, memories),
         }
     }
 
@@ -426,6 +455,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.start(cx, memories, time),
             Self::SpearRetreat(b) => b.start(cx, memories, time),
             Self::ChargeAttack(b) => b.start(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.start(cx, memories, time),
+            Self::BreezeShoot(b) => b.start(cx, memories, time),
+            Self::BreezeLongJump(b) => b.start(cx, memories, time),
+            Self::BreezeSlide(b) => b.start(cx, memories, time),
+            Self::Warden(b) => b.start(cx, memories, time),
         }
     }
 
@@ -469,6 +503,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearRetreat(b) => b.can_still_use(cx, memories, time),
             Self::ChargeAttack(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeShoot(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeLongJump(b) => b.can_still_use(cx, memories, time),
+            Self::BreezeSlide(b) => b.can_still_use(cx, memories, time),
+            Self::Warden(b) => b.can_still_use(cx, memories, time),
         }
     }
 
@@ -507,6 +546,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.tick(cx, memories, time),
             Self::SpearRetreat(b) => b.tick(cx, memories, time),
             Self::ChargeAttack(b) => b.tick(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.tick(cx, memories, time),
+            Self::BreezeShoot(b) => b.tick(cx, memories, time),
+            Self::BreezeLongJump(b) => b.tick(cx, memories, time),
+            Self::BreezeSlide(b) => b.tick(cx, memories, time),
+            Self::Warden(b) => b.tick(cx, memories, time),
         }
     }
 
@@ -545,6 +589,11 @@ impl BehaviorKind {
             Self::SpearAttack(b) => b.stop(cx, memories, time),
             Self::SpearRetreat(b) => b.stop(cx, memories, time),
             Self::ChargeAttack(b) => b.stop(cx, memories, time),
+            Self::BreezeSlideToTargetSink(b) => b.stop(cx, memories, time),
+            Self::BreezeShoot(b) => b.stop(cx, memories, time),
+            Self::BreezeLongJump(b) => b.stop(cx, memories, time),
+            Self::BreezeSlide(b) => b.stop(cx, memories, time),
+            Self::Warden(b) => b.stop(cx, memories, time),
         }
     }
 }
@@ -597,6 +646,8 @@ impl OneShotKind {
             Self::TryLaySpawnOnFluidNearLand(_) => "TryLaySpawnOnFluidNearLand",
             Self::AxolotlValidatePlayDead(_) => "ValidatePlayDead",
             Self::AxolotlTryFindWater(_) => "TryFindWater",
+            Self::BreezeShootWhenStuck(_) => "ShootWhenStuck",
+            Self::Warden(b) => b.java_name(),
             Self::StayCloseToTarget(_) => "StayCloseToTarget",
         }
     }
@@ -656,6 +707,8 @@ impl OneShotKind {
             Self::TryLaySpawnOnFluidNearLand(b) => b.trigger(cx, memories, time),
             Self::AxolotlValidatePlayDead(b) => b.trigger(cx, memories, time),
             Self::AxolotlTryFindWater(b) => b.trigger(cx, memories, time),
+            Self::BreezeShootWhenStuck(b) => b.trigger(cx, memories, time),
+            Self::Warden(b) => b.trigger(cx, memories, time),
             Self::StayCloseToTarget(b) => b.trigger(cx, memories, time),
         }
     }
@@ -692,6 +745,7 @@ impl OneShotKind {
                     register(memory);
                 }
             }
+            Self::Warden(b) => b.required_memories(register),
             _ => {
                 for &memory in self.static_required() {
                     register(memory);
@@ -724,6 +778,7 @@ impl OneShotKind {
             | Self::BecomePassiveIfMemoryPresent(_)
             | Self::TriggerIf(..)
             | Self::TriggerOneShuffled(_)
+            | Self::Warden(_)
             | Self::Always => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
             Self::GoToWantedItem(_) => behaviors::items::GoToWantedItem::REQUIRED,
@@ -749,6 +804,7 @@ impl OneShotKind {
             Self::TryLaySpawnOnFluidNearLand(_) => behaviors::frog::TryLaySpawnOnFluidNearLand::REQUIRED,
             Self::AxolotlValidatePlayDead(_) => crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead::REQUIRED,
             Self::AxolotlTryFindWater(_) => crate::entity::mob::kinds::axolotl::ai::TryFindWater::REQUIRED,
+            Self::BreezeShootWhenStuck(_) => breeze_ai::ShootWhenStuck::REQUIRED,
             Self::StayCloseToTarget(_) => &[MemoryId::LookTarget, MemoryId::WalkTarget],
         }
     }
