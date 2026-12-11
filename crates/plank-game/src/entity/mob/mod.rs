@@ -177,7 +177,14 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Husk(_) => (0.49, 0.98, 0.825),
         Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
         Species::ZombifiedPiglin(_) | Species::Piglin(_) => (0.49, 0.98, 0.78),
-        Species::Cow(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `MushroomCow.BABY_DIMENSIONS`, the same box as the cow's.
+        Species::Cow(_) | Species::Mooshroom(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `Dolphin.BABY_DIMENSIONS` (the type's box scaled 0.65, eye 0.09375).
+        Species::Dolphin(_) => (
+            width * kinds::dolphin::BABY_SCALE,
+            height * kinds::dolphin::BABY_SCALE,
+            kinds::dolphin::BABY_EYE_HEIGHT,
+        ),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
         Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),

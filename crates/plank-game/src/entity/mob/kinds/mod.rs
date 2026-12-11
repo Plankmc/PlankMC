@@ -417,8 +417,12 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO/GT/PN/NT: the wolf, fox, goat, polar bear, panda and nautilus are Animals.
-                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda | D1::Nautilus)
+                // M11d WF/FO/GT/PN/NT/DM: the wolf, fox, goat, polar bear, panda, nautilus and
+                // mooshroom are Animals.
+                | Self::D1(
+                    D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear | D1::Panda | D1::Nautilus
+                        | D1::Mooshroom
+                )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -738,6 +742,9 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
 pub fn max_head_pitch(mob: &Mob) -> f32 {
     if guardian::is_guardian(&mob.species) || shulker::is_shulker(&mob.species) {
         guardian::MAX_HEAD_X_ROT
+    } else if matches!(mob.species, Species::Dolphin(_)) {
+        // M11d DM: `Dolphin.getMaxHeadXRot`.
+        dolphin::MAX_HEAD_ROT
     } else {
         crate::entity::ai::control::DEFAULT_MAX_HEAD_X_ROT
     }
@@ -813,7 +820,10 @@ pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, i
     let (fish, squid, nautilus) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(crate::entity::EntityKind::Mob(mob)) => (
             fish::is_fish(&mob.species),
-            mob.species.is_ageable_water_creature(),
+            // M11d DM: the dolphin overrides `handleAirSupply` to do nothing (its air never
+            // drops; the moistness does).
+            mob.species.is_ageable_water_creature()
+                && !matches!(mob.species, Species::Dolphin(_)),
             mob.species.nautilus_base().is_some(),
         ),
         _ => (false, false, false),

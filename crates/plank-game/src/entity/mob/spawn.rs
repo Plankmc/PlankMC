@@ -228,6 +228,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if matches!(record.species, Species::Panda(_)) {
         record.mob.can_pick_up_loot = true;
     }
+    // M11d DM: `Dolphin`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Dolphin(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
     if matches!(record.species, Species::ElderGuardian(_)) {
         record.mob.persistence_required = true;
@@ -240,6 +244,11 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Axolotl(_)))
     {
         entity.base.air = super::kinds::axolotl::MAX_AIR;
+    }
+    // M11d DM: `Dolphin.getMaxAirSupply` is 4800 (its finalize sets the maximum too).
+    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Dolphin(_)))
+    {
+        entity.base.air = super::kinds::dolphin::MAX_AIR;
     }
     sync_data(&mut entity);
     entity

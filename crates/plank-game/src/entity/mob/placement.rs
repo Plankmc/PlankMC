@@ -46,7 +46,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11d AX: the axolotl spawns in water.
             | "minecraft:axolotl"
             // M11d NT: the nautilus spawns in water.
-            | "minecraft:nautilus",
+            | "minecraft:nautilus"
+            // M11d DM: the dolphin spawns in water.
+            | "minecraft:dolphin",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
@@ -78,7 +80,9 @@ pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
             | "minecraft:elder_guardian"
             | "minecraft:axolotl"
             // M11d NT: the nautilus registration uses MOTION_BLOCKING_NO_LEAVES.
-            | "minecraft:nautilus",
+            | "minecraft:nautilus"
+            // M11d DM: the dolphin registration uses MOTION_BLOCKING_NO_LEAVES too.
+            | "minecraft:dolphin",
         ) => HeightmapKind::MotionBlockingNoLeaves,
         // M11d PR: the parrot's registration uses MOTION_BLOCKING.
         Some("minecraft:parrot") => HeightmapKind::MotionBlocking,
@@ -197,6 +201,10 @@ pub fn check_mob_rule(
         // M11d PR: the parrot's `Animal.getWalkTargetValue`.
         Species::Parrot(_) => {
             super::kinds::parrot::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d DM: `MushroomCow.getWalkTargetValue` (mycelium 10, else the light cost).
+        Species::Mooshroom(_) => {
+            super::kinds::mooshroom::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d SK-M: an opaque D1 kind has no goals or codec yet, so a standard spawner
         // must not create it (a custom spawner bypasses this rule in its caller).

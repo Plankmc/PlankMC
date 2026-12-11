@@ -414,6 +414,9 @@ impl Species {
                 | Self::Nautilus(_)
                 // M11d HG.
                 | Self::HappyGhast(_)
+                // M11d DM.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
         )
     }
 
@@ -429,8 +432,12 @@ impl Species {
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
     /// [`super::state::AgeableState`] that is not an `Animal`.
     pub const fn is_ageable_water_creature(&self) -> bool {
-        // M11d FR: the tadpole is a `WaterAnimal` with an age.
-        matches!(self, Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_))
+        // M11d FR: the tadpole is a `WaterAnimal` with an age; M11d DM: the dolphin is an
+        // `AgeableWaterCreature`.
+        matches!(
+            self,
+            Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_) | Self::Dolphin(_)
+        )
     }
 
     /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
@@ -444,8 +451,10 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
-                // M11d FR: the tadpole is a `WaterAnimal`.
+                // M11d FR: the tadpole is a `WaterAnimal`; M11d DM: the dolphin an
+                // `AgeableWaterCreature`.
                 | Self::Tadpole(_)
+                | Self::Dolphin(_)
         )
     }
 
@@ -516,6 +525,9 @@ impl Species {
                 | Self::Nautilus(_)
                 // M11d HG: the happy ghast is an `Animal`.
                 | Self::HappyGhast(_)
+                // M11d DM: the mooshroom is an `Animal`; the dolphin is an `AgeableMob`.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
         )
     }
 
