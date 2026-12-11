@@ -1044,6 +1044,48 @@ mod tests {
     }
 
     #[test]
+    fn m11e_ba_villager_spawns_with_the_brain_and_sensors() {
+        use crate::entity::ai::brain::sensor::SensorKind;
+        let mut h = harness();
+        h.mob(|mob| {
+            let brain = mob
+                .mob()
+                .ai
+                .as_deref()
+                .and_then(|ai| ai.brain.as_deref())
+                .expect("the villager brain");
+            let kinds: Vec<SensorKind> = brain.sensors().iter().map(|sensor| sensor.kind).collect();
+            assert_eq!(
+                kinds,
+                crate::entity::ai::brain::villager::SENSORS.to_vec(),
+                "the source sensor order"
+            );
+            assert!(brain.has_activity(Activity::Work));
+            assert!(!brain.has_activity(Activity::Play));
+        });
+    }
+
+    #[test]
+    fn m11e_ba_refresh_swaps_baby_and_adult_packages() {
+        let mut h = harness();
+        let mut brain = h.mob(|mob| {
+            mob.mob_mut()
+                .ai
+                .as_deref_mut()
+                .and_then(|ai| ai.brain.take())
+                .expect("the villager brain")
+        });
+        // An adult's first refresh keeps the work package and sets the schedule.
+        h.run(|cx| villager::refresh_brain(cx.mob, &mut brain));
+        assert!(brain.has_activity(Activity::Work));
+        assert!(brain.has_schedule());
+        // A baby's swaps to play.
+        h.mob(|mob| mob.mob_mut().mob.ageable.as_mut().unwrap().age = -24000);
+        h.run(|cx| villager::refresh_brain(cx.mob, &mut brain));
+        assert!(brain.has_activity(Activity::Play));
+        assert!(!brain.has_activity(Activity::Work));
+    }
+    #[test]
     fn m11e_ba_schedule_samples_the_timeline_with_the_midnight_wrap() {
         let cases: &[(i64, Activity)] = &[
             (0, Activity::Rest),

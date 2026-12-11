@@ -507,7 +507,10 @@ pub fn check_spawn_rules(
 /// raid splash roll, and the end of a trade with no offers.
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     if let Some(brain) = brain {
-        refresh_brain(cx.mob, brain);
+        if refresh_needed(cx.mob, brain) {
+            brain.stop_all(cx);
+            refresh_brain(cx.mob, brain);
+        }
         brain.tick(cx);
     }
     // `lastTradedPlayer`: the TRADE reputation event and the happy particles; the
@@ -541,13 +544,21 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
     }
 }
 
+/// Whether the brain's packages no longer match the villager (a fresh brain or an age
+/// change): the caller stops its running behaviors before [`refresh_brain`], as the source's
+/// `refreshBrain` does.
+pub(crate) fn refresh_needed(mob: &MobCtx<'_>, brain: &Brain) -> bool {
+    use crate::entity::ai::brain::activity::Activity;
+    !brain.has_schedule() || brain.has_activity(Activity::Play) != mob.mob().is_baby()
+}
+
 /// The villager's `refreshBrain` when its age changed the packages (PLAY for a baby, WORK
 /// for an adult): the schedule is set, and a spec swap keeps the memories and the sensor
 /// countdowns (a known difference: the source redraws the sensor delays from the entity
 /// random when it rebuilds the brain). The first tick of a fresh brain rebuilds it once, so
 /// the loaded profession picks its work package; a later profession change does not rebuild
 /// it (the source refreshes only on load and age changes).
-fn refresh_brain(mob: &MobCtx<'_>, brain: &mut Brain) {
+pub(crate) fn refresh_brain(mob: &MobCtx<'_>, brain: &mut Brain) {
     use crate::entity::ai::brain::activity::Activity;
     use crate::entity::ai::brain::villager::{
         ADULT_SCHEDULE, BABY_SCHEDULE, neutral_farmer_spec, neutral_spec,
