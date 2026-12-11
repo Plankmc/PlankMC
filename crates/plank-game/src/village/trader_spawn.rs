@@ -28,6 +28,7 @@ use crate::entity::mob::species::Species;
 use crate::entity::mob::{leash, placement, spawn};
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::hooks::SpawnReason;
+use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::{BlockWorld, PlayerFacts, WORLD_BORDER_LIMIT};
 
@@ -205,9 +206,9 @@ fn spawn(
     if alive.is_empty() {
         return SpawnOutcome::SuccessNoSpawn;
     }
-    let pick = data
-        .random
-        .next_int(i32::try_from(alive.len()).unwrap_or(i32::MAX));
+    // `ServerLevel.getRandomPlayer` picks from the LEVEL random, not the spawner's.
+    let count = i32::try_from(alive.len()).unwrap_or(i32::MAX);
+    let pick = world.context().random.next_int_bounded(count);
     #[allow(clippy::cast_sign_loss, reason = "nextInt(size) is 0..size")]
     let player = alive[pick as usize];
     if data.random.next_int(SPAWN_ONE_IN_X_CHANCE) != 0 {
@@ -489,10 +490,10 @@ mod tests {
     #[test]
     fn m11e_wt_spawner_spawns_a_trader_with_two_llamas() {
         let (mut world, _) = flat(7);
-        // nextInt(100) (the chance), nextInt(1) (the one player), nextInt(10) (the gate).
+        // nextInt(100) (the chance) and nextInt(10) (the gate) on the spawner stream; the
+        // player pick draws from the level random.
         let seed = seed_where(|random| {
             let _ = random.next_int(100);
-            let _ = random.next_int(1);
             random.next_int(SPAWN_ONE_IN_X_CHANCE) == 0
         });
         let mut data = seeded();
@@ -551,7 +552,6 @@ mod tests {
         world.context().hooks = hooks.clone();
         let seed = seed_where(|random| {
             let _ = random.next_int(100);
-            let _ = random.next_int(1);
             random.next_int(SPAWN_ONE_IN_X_CHANCE) == 0
         });
         let mut data = seeded();
@@ -592,7 +592,6 @@ mod tests {
         }
         let seed = seed_where(|random| {
             let _ = random.next_int(100);
-            let _ = random.next_int(1);
             random.next_int(SPAWN_ONE_IN_X_CHANCE) == 0
         });
         let mut data = seeded();
@@ -608,6 +607,75 @@ mod tests {
                 Some("minecraft:wandering_trader" | "minecraft:trader_llama")
             )
         }));
+    }
+
+    #[test]
+    fn m11e_wt_spawner_matches_the_oracle_seed_search() {
+        use std::fmt::Write as _;
+
+        use crate::loot::random::{LegacyRandom, RandomSource};
+
+        // The oracle's setup (SpawnerGolden, fixture e3): a flat world, one player, the
+        // saved data at 1200/25, a tick delay of 1, the spawner random seeded with the
+        // attempt's seed and the level random with seed ^ 0x00C0_FFEE. The meeting POI only
+        // moves the spawn position; the draws are the same.
+        let (mut world, _) = flat(11);
+        for x in -60..=60 {
+            for z in -60..=60 {
+                world.put(BlockPos::new(x, 63, z), stone());
+            }
+        }
+        let trader_count = |world: &MemoryWorld| {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| {
+                    crate::entity::types::type_name(entity.base.type_id)
+                        == Some("minecraft:wandering_trader")
+                })
+                .count()
+        };
+        let fresh = |seed: i64| {
+            let mut data = WanderingTraderData::new();
+            data.spawn_delay = 1200;
+            data.spawn_chance = 25;
+            data.tick_delay = 1;
+            data.random = JavaRandom::new(seed);
+            data
+        };
+        let mut trace = String::new();
+        let mut found = -1;
+        for seed in 0..400 {
+            let before = trader_count(&world);
+            world.context().random = LegacyRandom::new(seed ^ 0x00C0_FFEE);
+            let mut data = fresh(seed);
+            tick(&mut world, &mut data);
+            let spawned = trader_count(&world) > before;
+            let _ = write!(trace, "{seed}:{} ", i32::from(spawned));
+            if spawned {
+                found = seed;
+                break;
+            }
+        }
+        assert_eq!(found, 10, "trace {trace}");
+        assert_eq!(
+            trace, "0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0 8:0 9:0 10:1 ",
+            "the seed search"
+        );
+        // The replay: the same seed again, then the two randoms' next long.
+        world.context().random = LegacyRandom::new(found ^ 0x00C0_FFEE);
+        let mut data = fresh(found);
+        tick(&mut world, &mut data);
+        assert_eq!((data.spawn_delay, data.spawn_chance), (24000, 25));
+        assert_eq!(
+            format!("{:x}", data.random.next_long().cast_unsigned()),
+            "d19d77cb5b54ed4c"
+        );
+        assert_eq!(
+            format!("{:x}", world.context().random.next_long().cast_unsigned()),
+            "b6d0f49dd5ddf946"
+        );
     }
 
     #[test]

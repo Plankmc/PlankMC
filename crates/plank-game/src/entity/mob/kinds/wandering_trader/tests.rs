@@ -378,6 +378,23 @@ fn m11e_wt_interact_opens_trade_only_with_offers() {
     let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, 1, Hand::Main));
     assert_eq!(result, InteractionResult::Success(SwingSource::Server));
     assert_eq!(trader_of(&h.world, h.id).trading_player, Some(1));
+
+    // Another spawn egg is no special item: the trade still opens.
+    trader_mut(&mut h.world, h.id, |state| state.trading_player = None);
+    let mut facts = crate::world::PlayerFacts::standing(1, AT);
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:zombie_spawn_egg").unwrap();
+    h.world.set_players(vec![facts]);
+    let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, 1, Hand::Main));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(trader_of(&h.world, h.id).trading_player, Some(1));
+
+    // The villager spawn egg falls through to the ageable interaction, which does not trade.
+    trader_mut(&mut h.world, h.id, |state| state.trading_player = None);
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:villager_spawn_egg").unwrap();
+    h.world.set_players(vec![facts]);
+    let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, 1, Hand::Main));
+    assert_ne!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(trader_of(&h.world, h.id).trading_player, None);
 }
 
 #[test]

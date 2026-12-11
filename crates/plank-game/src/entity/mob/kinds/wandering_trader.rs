@@ -843,7 +843,9 @@ fn mob_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Hand::Main => 0,
         Hand::Off => 1,
     }];
-    let spawn_egg = item.name().ends_with("_spawn_egg");
+    // Only the villager spawn egg goes to the ageable interaction (the source checks that
+    // one item, not every spawn egg).
+    let spawn_egg = plank_items::ItemId::from_name("minecraft:villager_spawn_egg") == Some(item);
     let (alive, trading, baby, empty_offers) = {
         let alive = cx.is_alive();
         let state = data(cx);
