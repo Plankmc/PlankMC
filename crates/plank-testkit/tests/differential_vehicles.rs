@@ -350,24 +350,13 @@ const BOOSTERS: [&str; 13] = [
     "setblock 5 -60 -5 minecraft:detector_rail[shape=east_west]",
 ];
 
-/// The value of a `data get entity` answer.
-fn data_value(answer: &str) -> String {
-    answer
-        .split_once("data: ")
-        .map_or(answer, |(_, v)| v)
-        .trim()
-        .to_owned()
-}
-
-/// Carts on the world lab's loop, stepped one tick at a time: every tick the position and
-/// motion of each cart is read, so the first tick where carts pushing each other part ways is
-/// in the diff.
+/// Carts on the world lab's loop, stepped for 600 ticks: the movement packets of every tick are
+/// compared, so the first tick where carts pushing each other part ways is in the diff.
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn cart_loop() {
     differential("vehicles_cart_loop", |lab| {
         Box::pin(async move {
-            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.cmds(&LOOP).await?;
             lab.cmds(&BOOSTERS).await?;
@@ -395,22 +384,16 @@ fn cart_loop() {
             for (label, kind, at, nbt) in carts {
                 lab.summon(label, kind, at, nbt).await?;
             }
-            for tick in 0..400 {
-                lab.steps("tick", 1).await?;
-                for (label, ..) in carts {
-                    let pos = lab
-                        .cmd(&format!("data get entity @e[tag={label},limit=1] Pos"))
-                        .await?;
-                    let motion = lab
-                        .cmd(&format!("data get entity @e[tag={label},limit=1] Motion"))
-                        .await?;
-                    lab.out.push(format!(
-                        "t{tick} {label} pos {} motion {}",
-                        data_value(&pos),
-                        data_value(&motion)
-                    ));
-                }
-            }
+            let from = lab.s.records().len();
+            lab.steps("run", 600).await?;
+            lab.section("carts on the loop", from, Style::FULL, &|l| {
+                let kept = l.starts_with("move ")
+                    || l.starts_with("teleport ")
+                    || l.starts_with("sync ")
+                    || l.starts_with("motion ")
+                    || l.starts_with("rot ");
+                kept.then(|| l.to_owned())
+            });
             Ok(())
         })
     });
