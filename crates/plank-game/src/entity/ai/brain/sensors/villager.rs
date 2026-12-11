@@ -328,6 +328,41 @@ mod tests {
     }
 
     #[test]
+    fn m11e_ba_bed_sensor_fires_on_its_scan_cadence() {
+        use crate::entity::ai::brain::sensor::Sensor;
+        use crate::util::java_random::JavaRandom;
+        let mut h = harness();
+        set_age(&mut h, -24000);
+        let bed = BlockPos::new(3, 64, 3);
+        h.world.add_poi(bed, PoiKind::Home);
+        h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+            Vec::new(),
+            bed,
+            true,
+        ));
+        let mut m = Memories::default();
+        m.register(MemoryId::NearestBed);
+        let mut sensor = Sensor::new(SensorKind::NearestBed, &mut JavaRandom::new(0));
+        sensor.time_to_tick = 1;
+        // One level-random jitter draw per scan: a reference stream counts them.
+        let mut reference = LegacyRandom::new(22);
+        h.run(|cx| sensor.tick(cx, &mut m));
+        reference.next_int_bounded(20);
+        // Nineteen ticks are not a scan.
+        for _ in 0..19 {
+            h.run(|cx| sensor.tick(cx, &mut m));
+        }
+        assert_eq!(
+            h.world.context().random.next_long(),
+            reference.next_long(),
+            "no draw in the nineteen ticks"
+        );
+        // The twentieth fires (one more jitter draw).
+        h.run(|cx| sensor.tick(cx, &mut m));
+        reference.next_int_bounded(20);
+        assert_eq!(h.world.context().random.next_long(), reference.next_long());
+    }
+    #[test]
     fn m11e_ba_nearest_bed_paths_to_a_home_and_caches_it() {
         let mut h = harness();
         set_age(&mut h, -24000);
