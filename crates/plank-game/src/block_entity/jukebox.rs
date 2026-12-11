@@ -246,6 +246,8 @@ fn play(world: &mut dyn BlockWorld, pos: BlockPos, id: u32, counted: bool) {
         jukebox.ticks_since_song_started = 0;
     }
     level_event(world, PLAY_EVENT, pos, i32::try_from(id).unwrap_or(0));
+    // `level.gameEvent(GameEvent.JUKEBOX_PLAY, pos, ...)`: the allay's jukebox listener.
+    crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, true);
     song_changed(world, pos, counted);
 }
 
@@ -258,6 +260,8 @@ fn stop(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) -> bool {
     jukebox.song = None;
     jukebox.ticks_since_song_started = 0;
     level_event(world, STOP_EVENT, pos, 0);
+    // `level.gameEvent(GameEvent.JUKEBOX_STOP_PLAY, pos, ...)`: the allay's jukebox listener.
+    crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
     song_changed(world, pos, counted);
     true
 }

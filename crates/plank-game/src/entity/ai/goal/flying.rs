@@ -21,19 +21,34 @@ use crate::entity::mob::shoulder;
 /// The parrot's move control's max turn (degrees per tick), `FlyingMoveControl(mob, 10,
 /// false)`.
 pub const PARROT_MAX_TURN: f32 = 10.0;
+/// The allay's move control's max turn, `FlyingMoveControl(mob, 20, true)`.
+pub const ALLAY_MAX_TURN: f32 = 20.0;
 
 /// `FlyingMoveControl.tick` on the mob: always handles the tick (vanilla's class replaces
-/// `MoveControl.tick` entirely). Gravity is off while moving and reset when idle (the
-/// `hoversInPlace` flag is false for the parrot).
+/// `MoveControl.tick` entirely). Gravity is off while moving and reset when idle unless the
+/// control hovers in place (the parrot does not, the allay does).
 pub fn flying_move_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut super::super::control::MoveControl,
     max_turn: f32,
 ) {
+    flying_move_tick_with(cx, moves, max_turn, false);
+}
+
+/// [`flying_move_tick`] with the `hoversInPlace` flag: when it hovers, the idle branch keeps
+/// gravity off.
+pub fn flying_move_tick_with(
+    cx: &mut MobCtx<'_>,
+    moves: &mut super::super::control::MoveControl,
+    max_turn: f32,
+    hovers_in_place: bool,
+) {
     use super::super::control::{MoveOperation, rotlerp};
 
     if moves.operation != MoveOperation::MoveTo {
-        cx.base_mut().no_gravity = false;
+        if !hovers_in_place {
+            cx.base_mut().no_gravity = false;
+        }
         let body = &mut cx.mob_mut().mob.body;
         body.yya = 0.0;
         body.zza = 0.0;
@@ -54,8 +69,8 @@ pub fn flying_move_tick(
         return;
     }
     #[allow(clippy::cast_possible_truncation)] // vanilla's float cast
-    let target_yaw = (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32
-        - 90.0;
+    let target_yaw =
+        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
     let yaw = rotlerp(cx.base().yaw, target_yaw, 90.0);
     cx.base_mut().yaw = yaw;
     let speed = if cx.base().on_ground {
@@ -286,16 +301,8 @@ fn tree_pos(cx: &mut MobCtx<'_>, nav: &dyn Navigator) -> Option<Vec3> {
 
     let mob_pos = cx.base().block_pos();
     let pos = cx.base().pos;
-    let (min_x, min_y, min_z) = (
-        floor(pos.x - 3.0),
-        floor(pos.y - 6.0),
-        floor(pos.z - 3.0),
-    );
-    let (max_x, max_y, max_z) = (
-        floor(pos.x + 3.0),
-        floor(pos.y + 6.0),
-        floor(pos.z + 3.0),
-    );
+    let (min_x, min_y, min_z) = (floor(pos.x - 3.0), floor(pos.y - 6.0), floor(pos.z - 3.0));
+    let (max_x, max_y, max_z) = (floor(pos.x + 3.0), floor(pos.y + 6.0), floor(pos.z + 3.0));
     for y in min_y..=max_y {
         for z in min_z..=max_z {
             for x in min_x..=max_x {
@@ -377,9 +384,10 @@ fn hover_pos(
     })
 }
 
-/// `AirAndWaterRandomPos.getPos(mob, 8, 4, -2, xDir, zDir, PI/2)`.
+/// `AirAndWaterRandomPos.getPos(mob, 8, 4, -2, xDir, zDir, PI/2)` (also the brain's
+/// `RandomStroll.fly`, which passes 10 and 7).
 #[allow(clippy::too_many_arguments, reason = "vanilla's signature")]
-fn air_and_water_pos(
+pub(crate) fn air_and_water_pos(
     cx: &mut MobCtx<'_>,
     nav: &dyn Navigator,
     horizontal: i32,
@@ -433,6 +441,8 @@ fn land_candidate(
 fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) -> BlockPos {
     let mut xt = f64::from(direction.x);
     let mut zt = f64::from(direction.z);
+    // `if (mob.hasHome() && xzDist > 1.0)`: only then the random offset; no home draws
+    // nothing (vanilla 26.3, not the older form that always offset).
     let home = cx.mob().mob.home;
     if let Some((center, _)) = home
         && xz_dist > 1.0
@@ -448,9 +458,6 @@ fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) 
         } else {
             zt += cx.e().next_double() * xz_dist / 2.0;
         }
-    } else {
-        xt += cx.e().next_double() * xz_dist - xz_dist / 2.0;
-        zt += cx.e().next_double() * xz_dist - xz_dist / 2.0;
     }
     let pos = cx.base().pos;
     containing(xt + pos.x, f64::from(direction.y) + pos.y, zt + pos.z)
@@ -459,11 +466,7 @@ fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) 
 /// `BlockPos.containing(x, y, z)`: the floor of each coordinate.
 fn containing(x: f64, y: f64, z: f64) -> BlockPos {
     #[allow(clippy::cast_possible_truncation)] // vanilla's Mth.floor then (int)
-    BlockPos::new(
-        floor(x),
-        floor(y),
-        floor(z),
-    )
+    BlockPos::new(floor(x), floor(y), floor(z))
 }
 
 /// `RandomPos.generateRandomPos(mob, supplier)`: ten attempts, the best walk-target value.
@@ -605,10 +608,7 @@ impl LandOnShoulder {
         else {
             return;
         };
-        let intersects = boxes_intersect(
-            &cx.mob.base().bounding_box(),
-            &facts.bounding_box,
-        );
+        let intersects = boxes_intersect(&cx.mob.base().bounding_box(), &facts.bounding_box);
         if intersects {
             self.is_sitting_on_shoulder = shoulder::set_entity_on_shoulder(cx.mob, player);
         }
@@ -709,7 +709,9 @@ impl FollowMob {
             .living_in_of(
                 &area,
                 &|type_id, is_player| !is_player && type_id != own_type,
-                &mut |facts| !facts.invisible && !matches!(facts.entity, EntityRef::Stored(id) if id == own),
+                &mut |facts| {
+                    !facts.invisible && !matches!(facts.entity, EntityRef::Stored(id) if id == own)
+                },
             )
             .into_iter()
             .next();
@@ -739,7 +741,9 @@ impl FollowMob {
     /// `start`: the water malus becomes 0 for the goal.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.time_to_recalc_path = 0;
-        self.old_water_cost = cx.nav.malus(crate::entity::ai::path::types::PathType::Water);
+        self.old_water_cost = cx
+            .nav
+            .malus(crate::entity::ai::path::types::PathType::Water);
         cx.nav
             .set_malus(crate::entity::ai::path::types::PathType::Water, 0.0);
     }
@@ -748,8 +752,10 @@ impl FollowMob {
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         self.following = None;
         cx.nav.stop();
-        cx.nav
-            .set_malus(crate::entity::ai::path::types::PathType::Water, self.old_water_cost);
+        cx.nav.set_malus(
+            crate::entity::ai::path::types::PathType::Water,
+            self.old_water_cost,
+        );
     }
 
     /// `tick`: look at the followed mob, then every ten ticks re-path or stop.
@@ -764,7 +770,8 @@ impl FollowMob {
             return;
         };
         let max_pitch = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
-        cx.look.set_look_at_entity(cx.mob, following, 10.0, max_pitch);
+        cx.look
+            .set_look_at_entity(cx.mob, following, 10.0, max_pitch);
         self.time_to_recalc_path -= 1;
         if self.time_to_recalc_path > 0 {
             return;

@@ -30,6 +30,9 @@ pub mod walk;
 // M11d FR: the frog's and tadpole's own behaviors.
 pub mod frog;
 
+// M11d AL: the allay's deposit behaviors.
+pub mod allay;
+
 // M11c1 SK: the shared combat behaviors (implemented) and the stubs of HG, PG and MR.
 pub mod anger;
 pub mod avoid;

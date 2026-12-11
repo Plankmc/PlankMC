@@ -140,6 +140,10 @@ fn play_note(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let instrument = get(state, "instrument").unwrap_or("harp");
     if works_above_note_block(instrument) || is_air(world.state(relative(pos, Direction::Up))) {
         block_event(world, pos, state, 0, 0);
+        // `level.gameEvent(source, GameEvent.NOTE_BLOCK_PLAY, pos)`: the allay's
+        // vibration listener (the GE seam is not in this tree, so the listener is asked
+        // directly).
+        crate::entity::mob::kinds::allay::on_note_block_play(world, pos);
     }
 }
 

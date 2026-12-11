@@ -403,6 +403,8 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
+                // M11d AL.
+                | Self::Allay(_)
         )
     }
 
