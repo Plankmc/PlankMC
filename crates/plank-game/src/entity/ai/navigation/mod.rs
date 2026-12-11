@@ -530,6 +530,22 @@ impl PathNavigation {
         self.max_visited_nodes_multiplier = multiplier;
     }
 
+    /// The baby happy ghast's `BabyFlyingPathNavigation` (M11d HG): a flying navigation
+    /// (no doors opened, doors passed, floating allowed) with a required path length of 48,
+    /// and the node cap recomputed for it.
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    pub fn set_flying_baby(&mut self, type_id: i32) {
+        self.kind = NavKind::Fly;
+        self.evaluator = Evaluator::Fly(FlyNodeEvaluator::new());
+        let flags = self.evaluator.flags_mut();
+        flags.can_open_doors = false;
+        flags.can_pass_doors = true;
+        flags.can_float = true;
+        self.required_path_length = 48.0;
+        let max = (base_follow_range(type_id) as f32).max(self.required_path_length);
+        self.finder.max_visited_nodes = floor(f64::from(max * 16.0));
+    }
+
     /// `resetMaxVisitedNodesMultiplier`.
     pub fn reset_max_visited_nodes_multiplier(&mut self) {
         self.max_visited_nodes_multiplier = 1.0;

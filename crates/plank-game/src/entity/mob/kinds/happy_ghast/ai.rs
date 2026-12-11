@@ -6,9 +6,9 @@
 //! Activities:
 //! - `CORE` (0): swim 0.8, animal panic 2.0, look at the target (45..90), move to the walk
 //!   target (150..250), count down the temptation cooldown.
-//! - `IDLE`: follow a temptation (1.25, close enough 3), a baby follows a nearby adult
-//!   (3..16, 1.1), then a run-one of a random stroll (1.0) and walking to the look target
-//!   (1.0, close enough 3) while it has no walk target.
+//! - `IDLE`: follow a temptation (1.25, close enough 3), a baby follows a nearby adult of
+//!   any type (3..16, 1.1), then a run-one of a flying random stroll (1.0) and walking to the
+//!   look target (1.0, close enough 3) while it has no walk target.
 //! - `PANIC`: requirements `IS_PANICKING` present.
 //!
 //! After each brain tick the activity is the first valid of `PANIC` and `IDLE`
@@ -35,7 +35,7 @@ pub const SENSORS: &[SensorKind] = &[
     SensorKind::NearestLivingEntities,
     SensorKind::HurtBy,
     SensorKind::FoodTemptations,
-    SensorKind::NearestAdult,
+    SensorKind::NearestAdultAnyType,
     SensorKind::NearestPlayers,
 ];
 
@@ -63,7 +63,7 @@ pub fn brain_spec(type_id: i32) -> BrainSpec {
                 BehaviorNode::Gate(GateBehavior::run_one(
                     vec![(MemoryId::WalkTarget, MemoryStatus::ValueAbsent)],
                     vec![
-                        (RandomStroll::node(1.0), 1),
+                        (RandomStroll::fly_node(1.0), 1),
                         (SetWalkTargetFromLookTarget::node(1.0, 3), 1),
                     ],
                 )),

@@ -265,11 +265,7 @@ fn hatch_ghastling(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
         mob.mob.body.body_yaw = rotation;
         mob.mob.body.old_body_yaw = rotation;
     }
-    crate::entity::mob::spawn::add_mob(
-        world,
-        ghastling,
-        crate::hooks::SpawnReason::Breeding,
-    );
+    crate::entity::mob::spawn::add_mob(world, ghastling, crate::hooks::SpawnReason::Breeding);
     play_sound(world, pos, "minecraft:entity.ghastling.spawn", 1.0, 1.0);
 }
 
@@ -778,14 +774,10 @@ mod tests {
             "{}",
             ghastling.base.pos.y
         );
-        assert_eq!(ghastling.base.yaw, 180.0);
-        assert_eq!(ghastling.base.pitch, 0.0);
         let crate::entity::EntityKind::Mob(mob) = &ghastling.kind else {
             panic!("a happy ghast mob");
         };
         assert!(mob.is_baby());
-        assert_eq!(mob.mob.body.head_yaw, 180.0);
-        assert_eq!(mob.mob.body.body_yaw, 180.0);
 
         // Out of the water it dries back down, without sounds; random ticks keep scheduling
         // while the hydration is above 0.

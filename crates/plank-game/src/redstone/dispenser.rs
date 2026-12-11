@@ -461,6 +461,8 @@ enum Behaviour {
     SpawnEgg,
     /// A saddle (M11d RD): equips a saddleable entity in front, else drops.
     Saddle,
+    /// A harness (M11d HG): equips a happy ghast in front, else drops.
+    Harness,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -520,6 +522,10 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
         // M11d RD: the saddle row.
         "saddle" => Behaviour::Saddle,
+        // M11d HG: the harness row (a body-slot equippable allowed by the harness tag).
+        _ if crate::entity::mob::kinds::happy_ghast::can_equip_harness(stack.item()) => {
+            Behaviour::Harness
+        }
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
         _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
@@ -800,6 +806,15 @@ fn execute(
                 (default_execute(world, source, stack), true)
             }
         }
+        // M11d HG: `EquipmentDispenseItemBehavior` for a harness.
+        Behaviour::Harness => {
+            if equip_harness_in_front(world, source.target(), &stack) {
+                stack.shrink(1);
+                (stack, true)
+            } else {
+                (default_execute(world, source, stack), true)
+            }
+        }
         Behaviour::Tnt => {
             let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
             if primed {
@@ -856,6 +871,50 @@ fn equip_saddle_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &Item
         .equipment
         .set(EquipmentSlot::Saddle, stack.copy_with_count(1));
     mob.mob.drop_chances.set(EquipmentSlot::Saddle, 2.0);
+    mob.mob.persistence_required = true;
+    true
+}
+
+/// `EquipmentDispenseItemBehavior.dispenseEquipment` for a harness (M11d HG): the first
+/// happy ghast whose box intersects the block in front, alive, adult and with an empty body
+/// slot, gets the harness, a guaranteed drop and persistence. Whether one was equipped.
+fn equip_harness_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &ItemStack) -> bool {
+    let [x, y, z] = [pos.x, pos.y, pos.z];
+    let aabb = [
+        f64::from(x),
+        f64::from(y),
+        f64::from(z),
+        f64::from(x) + 1.0,
+        f64::from(y) + 1.0,
+        f64::from(z) + 1.0,
+    ];
+    let target = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| {
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            crate::entity::mob::kinds::happy_ghast::is_happy_ghast(&mob.species)
+                && entity.base.is_alive()
+                && crate::entity::mob::kinds::happy_ghast::can_use_body_slot(mob)
+                && mob.mob.equipment.get(EquipmentSlot::Body).is_empty()
+        })
+        .first()
+        .copied();
+    let Some(id) = target else {
+        return false;
+    };
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return false;
+    };
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Body, stack.copy_with_count(1));
+    mob.mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     mob.mob.persistence_required = true;
     true
 }
@@ -2061,5 +2120,51 @@ mod tests {
         fire(&mut world);
         assert_eq!(spawned(&world).len(), 1);
         assert_eq!(spawned(&world)[0].item, "saddle");
+    }
+
+    /// M11d HG: the harness row equips a happy ghast in front (a guaranteed drop and
+    /// persistence), a second harness drops, and a baby or an absent ghast drops it.
+    #[test]
+    fn m11d_hg_dispenser_equips_a_harness() {
+        use crate::entity::EntityKind;
+        use crate::entity::mob::kinds::happy_ghast::{self, set_baby};
+        use plank_items::components::equippable::EquipmentSlot;
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("white_harness", 2))]);
+        let ghast = world.add_mob("minecraft:happy_ghast", Vec3::new(0.5, 64.0, -0.5));
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "white_harness".into(), 1)]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(ghast).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+            "minecraft:white_harness"
+        );
+        assert!(mob.mob.persistence_required);
+        assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Body), 2.0);
+        // The body slot is taken: the next harness is dropped.
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "white_harness");
+        // A baby cannot wear it.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("white_harness", 1))]);
+        let baby = world.add_mob("minecraft:happy_ghast", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(baby) {
+            set_baby(entity);
+        }
+        fire(&mut world);
+        assert_eq!(spawned(&world).len(), 1);
+        assert_eq!(spawned(&world)[0].item, "white_harness");
+        assert!(!happy_ghast::can_use_body_slot({
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(baby).unwrap().kind else {
+                panic!("a mob")
+            };
+            mob
+        }));
     }
 }
