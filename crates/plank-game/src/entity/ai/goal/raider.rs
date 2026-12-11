@@ -12,14 +12,18 @@ use super::target::{EntityClass, NearestAttackableTargetGoal, TargetBase, dist_s
 use super::{Flags, LOOK, MOVE, TARGET};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
+use crate::entity::ai::path::path::Path;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::{Species, WitchData};
-use crate::hooks::TargetReason;
+use crate::hooks::{Decision, EntityPickupItem, ItemRef, TargetReason};
 use crate::village::raid_raider::{
     CurrentRaid, cannot_pick_up_banner, celebrate_sound, celebration_can_use, current_raid,
     is_village, join_raid, move_through_village_raid_ok, pathfind_to_raid_can_continue,
     pathfind_to_raid_can_use, wave_leader,
 };
+use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_types::BlockPos;
 
 /// `PathfindToRaidGoal`'s state: when it may recruit nearby raiders again.
@@ -72,6 +76,31 @@ impl RaiderCelebration {
     /// Whether the goal is celebrating.
     pub const fn is_celebrating(&self) -> bool {
         self.celebrating
+    }
+}
+
+/// `ObtainRaidLeaderBannerGoal`'s state: the banners found unreachable (item entity, the game
+/// time to retry after) and the path to the banner it pursues.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObtainBanner {
+    unreachable_banners: Vec<(i32, i64)>,
+    path_to_banner: Option<Path>,
+    pursued_banner: Option<i32>,
+}
+
+impl ObtainBanner {
+    /// A fresh goal.
+    pub const fn new() -> Self {
+        Self {
+            unreachable_banners: Vec::new(),
+            path_to_banner: None,
+            pursued_banner: None,
+        }
+    }
+
+    /// The banner it is walking to, if any.
+    pub const fn pursued_banner(&self) -> Option<i32> {
+        self.pursued_banner
     }
 }
 
@@ -227,17 +256,17 @@ impl NearestAttackableWitchTargetGoal {
 /// transient [`RaidRuntimes`](crate::village::raid::RaidRuntimes) in the world context:
 /// `PathfindToRaidGoal` walks to the raid centre and recruits nearby raiders,
 /// `RaiderMoveThroughVillageGoal` visits village homes, and `RaiderCelebration` celebrates
-/// a lost village raid. `ObtainRaidLeaderBannerGoal`'s gate decides when a raider may pick
-/// up the ominous banner; the dropped-banner item search is not ported yet.
+/// a lost village raid. `ObtainRaidLeaderBannerGoal` follows a dropped ominous banner and the
+/// raider that takes it leads its wave (the head banner, `setLeader` and `setPatrolLeader`).
 ///
 /// Every raid goal keeps its own state in the variant, so the selector's goal instance
 /// persists it across ticks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RaiderGoal {
     /// `HoldGroundAttackGoal` (hostile radius 10).
     HoldGroundAttack,
     /// `ObtainRaidLeaderBannerGoal`.
-    ObtainRaidLeaderBanner,
+    ObtainRaidLeaderBanner(ObtainBanner),
     /// `RaiderMoveThroughVillageGoal` (speed 1.05, distance 1 to the POI).
     RaiderMoveThroughVillage(MoveThroughVillage),
     /// `RaiderCelebration`.
@@ -260,7 +289,10 @@ pub fn register_raider_goals(ai: &mut crate::entity::ai::MobAi) {
     use super::GoalKind;
     let goals = &mut ai.goals;
     goals.add(4, GoalKind::Patrol(super::patrol::PatrolGoal::default()));
-    goals.add(1, GoalKind::Raider(RaiderGoal::ObtainRaidLeaderBanner));
+    goals.add(
+        1,
+        GoalKind::Raider(RaiderGoal::ObtainRaidLeaderBanner(ObtainBanner::new())),
+    );
     goals.add(
         3,
         GoalKind::Raider(RaiderGoal::PathfindToRaid(PathfindToRaid::new())),
@@ -281,7 +313,7 @@ impl RaiderGoal {
     /// Every goal of the enum, in declaration order.
     pub const ALL: &'static [Self] = &[
         Self::HoldGroundAttack,
-        Self::ObtainRaidLeaderBanner,
+        Self::ObtainRaidLeaderBanner(ObtainBanner::new()),
         Self::RaiderMoveThroughVillage(MoveThroughVillage::new()),
         Self::RaiderCelebration(RaiderCelebration::new()),
         Self::RaiderOpenDoor,
@@ -293,7 +325,7 @@ impl RaiderGoal {
     pub fn flags(&self) -> Flags {
         match self {
             Self::HoldGroundAttack => MOVE | LOOK,
-            Self::ObtainRaidLeaderBanner => MOVE,
+            Self::ObtainRaidLeaderBanner(_) => MOVE,
             Self::RaiderMoveThroughVillage(_) => MOVE,
             Self::RaiderCelebration(_) => MOVE,
             Self::RaiderOpenDoor => 0,
@@ -305,7 +337,7 @@ impl RaiderGoal {
     pub fn java_name(&self) -> &'static str {
         match self {
             Self::HoldGroundAttack => "HoldGroundAttackGoal",
-            Self::ObtainRaidLeaderBanner => "ObtainRaidLeaderBannerGoal",
+            Self::ObtainRaidLeaderBanner(_) => "ObtainRaidLeaderBannerGoal",
             Self::RaiderMoveThroughVillage(_) => "RaiderMoveThroughVillageGoal",
             Self::RaiderCelebration(_) => "RaiderCelebration",
             Self::RaiderOpenDoor => "RaiderOpenDoorGoal",
@@ -317,7 +349,7 @@ impl RaiderGoal {
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
             Self::HoldGroundAttack => hold_ground_can_use(cx),
-            Self::ObtainRaidLeaderBanner => obtain_banner_can_use(cx),
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_use(cx, goal),
             Self::RaiderMoveThroughVillage(goal) => move_through_can_use(cx, goal),
             Self::RaiderCelebration(_) => celebration_can_use_goal(cx),
             Self::RaiderOpenDoor => false,
@@ -332,7 +364,8 @@ impl RaiderGoal {
             Self::RaiderCelebration(_) => celebration_can_use_goal(cx),
             Self::PathfindToRaid(_) => pathfind_can_continue_goal(cx),
             Self::RaiderMoveThroughVillage(goal) => move_through_can_continue(cx, goal),
-            Self::ObtainRaidLeaderBanner | Self::RaiderOpenDoor => false,
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_continue(cx, goal),
+            Self::RaiderOpenDoor => false,
         }
     }
 
@@ -356,7 +389,8 @@ impl RaiderGoal {
             }
             Self::RaiderCelebration(goal) => goal.celebrating = true,
             Self::RaiderMoveThroughVillage(goal) => move_through_start(cx, goal),
-            Self::ObtainRaidLeaderBanner | Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_start(cx, goal),
+            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
         }
     }
 
@@ -379,7 +413,8 @@ impl RaiderGoal {
             }
             Self::RaiderCelebration(goal) => goal.celebrating = false,
             Self::RaiderMoveThroughVillage(goal) => move_through_stop(cx, goal),
-            Self::ObtainRaidLeaderBanner | Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_stop(goal),
+            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
         }
     }
 
@@ -390,7 +425,8 @@ impl RaiderGoal {
             Self::RaiderCelebration(_) => celebration_tick(cx),
             Self::RaiderMoveThroughVillage(goal) => move_through_tick(cx, goal),
             Self::PathfindToRaid(goal) => pathfind_tick(cx, goal),
-            Self::ObtainRaidLeaderBanner | Self::RaiderOpenDoor => {}
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_tick(cx, goal),
+            Self::RaiderOpenDoor => {}
         }
     }
 
@@ -602,31 +638,221 @@ fn raider_kind_of(species: &Species) -> Option<crate::village::raid_waves::Raide
 
 /// `ObtainRaidLeaderBannerGoal.canUse`'s gate: the mob-griefing rule, an active raid, a kind
 /// that can lead, no banner on the head and no leader of the wave.
-///
-/// `has_banner` is the head slot holding the ominous banner; until the banner components are
-/// modelled it is the white banner the ominous banner is made of.
-fn obtain_banner_can_use(cx: &mut AiCx<'_, '_>) -> bool {
+fn cannot_pick_up_banner_goal(cx: &mut AiCx<'_, '_>) -> bool {
     let mob_griefing = cx.mob.world.context_ref().rules.mob_griefing;
     let Some(current) = current(cx) else {
-        return false;
+        return true;
     };
     let can_be_leader = raider_kind_of(&cx.mob.mob().species)
         .is_some_and(crate::village::raid_waves::RaiderKind::can_be_leader);
-    let head = cx
-        .mob
-        .mob()
-        .mob
-        .equipment
-        .get(plank_items::components::equippable::EquipmentSlot::Head);
-    let has_banner = !head.is_empty() && head.item().name() == "minecraft:white_banner";
+    let has_banner = {
+        let head = cx.mob.mob().mob.equipment.get(EquipmentSlot::Head);
+        is_ominous_banner(head)
+    };
     let leader_present = wave_leader(cx.mob.world, current.raid.id, current.wave).is_some();
-    !cannot_pick_up_banner(
+    cannot_pick_up_banner(
         mob_griefing,
         Some(&current),
         can_be_leader,
         has_banner,
         leader_present,
     )
+}
+
+/// Whether `stack` is the ominous banner. Until the banner components are modelled it is the
+/// white banner the ominous banner is made of.
+fn is_ominous_banner(stack: &ItemStack) -> bool {
+    !stack.is_empty() && stack.item().name() == "minecraft:white_banner"
+}
+
+/// The item entities in `area` a raider may want: alive, not empty, no pickup delay, an
+/// ominous banner (`Raider.ALLOWED_ITEMS`).
+fn banner_items(cx: &AiCx<'_, '_>, area: Aabb) -> Vec<i32> {
+    let entities = &cx.mob.world.context_ref().entities;
+    entities
+        .query(&area, |_| true)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            crate::entity::index::IndexEntry::Entity(id) => Some(id),
+            crate::entity::index::IndexEntry::Player(_) => None,
+        })
+        .filter(|id| {
+            entities.get(*id).is_some_and(|entity| {
+                entity.base.is_alive()
+                    && matches!(
+                        &entity.kind,
+                        crate::entity::EntityKind::Item(item)
+                            if item.pickup_delay == 0
+                                && !item.stack().is_empty()
+                                && is_ominous_banner(item.stack())
+                    )
+            })
+        })
+        .collect()
+}
+
+/// The stack of the item entity `id`.
+fn item_stack(cx: &AiCx<'_, '_>, id: i32) -> Option<ItemStack> {
+    match &cx.mob.world.context_ref().entities.get(id)?.kind {
+        crate::entity::EntityKind::Item(item) => Some(item.stack().clone()),
+        _ => None,
+    }
+}
+
+/// `ObtainRaidLeaderBannerGoal.canUse`: the gate, then the banners in the follow-range box
+/// (the box grown by the follow range horizontally and 8 vertically). A banner whose path is
+/// reachable is pursued; the others are cached as unreachable for 600 ticks. The cached list is
+/// rebuilt on every search, as the source's temporary map.
+fn obtain_banner_can_use(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) -> bool {
+    if cannot_pick_up_banner_goal(cx) {
+        return false;
+    }
+    let follow_range = crate::entity::ai::navigation::base_follow_range(cx.mob.type_id());
+    let area = inflate(
+        cx.mob.base().bounding_box(),
+        follow_range,
+        8.0,
+        follow_range,
+    );
+    let candidates = banner_items(cx, area);
+    let game_time = cx.mob.world.game_time();
+    let mut unreachable = Vec::new();
+    for id in candidates {
+        if let Some((_, until)) = goal
+            .unreachable_banners
+            .iter()
+            .find(|(cached, _)| *cached == id)
+            && game_time < *until
+        {
+            unreachable.push((id, *until));
+            continue;
+        }
+        let path = cx
+            .nav
+            .create_path_to_entity(cx.mob, EntityRef::Stored(id), 1)
+            .filter(|path| path.reached);
+        if let Some(path) = path {
+            goal.path_to_banner = Some(path);
+            goal.pursued_banner = Some(id);
+            return true;
+        }
+        unreachable.push((id, game_time + 600));
+    }
+    goal.unreachable_banners = unreachable;
+    false
+}
+
+/// `ObtainRaidLeaderBannerGoal.canContinueToUse`: the pursued banner still exists, the path
+/// is not done, and the gate still allows it.
+fn obtain_banner_can_continue(cx: &mut AiCx<'_, '_>, goal: &ObtainBanner) -> bool {
+    let (Some(pursued), Some(path)) = (goal.pursued_banner, goal.path_to_banner.as_ref()) else {
+        return false;
+    };
+    let gone = cx
+        .mob
+        .world
+        .context_ref()
+        .entities
+        .get(pursued)
+        .is_none_or(|entity| !entity.base.is_alive());
+    if gone || path.is_done() {
+        return false;
+    }
+    !cannot_pick_up_banner_goal(cx)
+}
+
+/// `ObtainRaidLeaderBannerGoal.start`: follow the path at 1.15.
+fn obtain_banner_start(cx: &mut AiCx<'_, '_>, goal: &ObtainBanner) {
+    let path = goal.path_to_banner.clone();
+    cx.nav.move_to_path(cx.mob, path, 1.15);
+}
+
+/// `ObtainRaidLeaderBannerGoal.stop`.
+fn obtain_banner_stop(goal: &mut ObtainBanner) {
+    goal.path_to_banner = None;
+    goal.pursued_banner = None;
+}
+
+/// Whether the item entity `id` is within `distance` of the mob.
+fn closer_than(cx: &AiCx<'_, '_>, id: i32, distance: f64) -> bool {
+    let Some(entity) = cx.mob.world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let pos = entity.base.pos;
+    let me = cx.mob.base().pos;
+    let (dx, dy, dz) = (pos.x - me.x, pos.y - me.y, pos.z - me.z);
+    dx * dx + dy * dy + dz * dz < distance * distance
+}
+
+/// `Raider.pickUpItem` for the ominous banner: Paper's pickup event, the old head item's drop
+/// chance, the banner on the head with a guaranteed drop, then the take animation.
+fn pick_up_banner(cx: &mut AiCx<'_, '_>, item_entity: i32, stack: &ItemStack) -> bool {
+    let event = EntityPickupItem {
+        entity: cx.mob.id,
+        item_entity,
+        item: ItemRef::of(stack),
+        remaining: 0,
+    };
+    let hooks = cx.mob.hooks();
+    let scope = cx.mob.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
+        Decision::Cancel
+    ) {
+        return false;
+    }
+    let head = cx.mob.mob().mob.equipment.get(EquipmentSlot::Head).clone();
+    let chance = cx.mob.mob().mob.drop_chances.get(EquipmentSlot::Head);
+    if !head.is_empty() && (cx.mob.e().next_float() - 0.1).max(0.0) < chance {
+        crate::entity::mob::pickup::drop_at_mob(cx.mob, head);
+    }
+    cx.mob
+        .mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Head, stack.clone());
+    cx.mob
+        .mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Head, 2.0);
+    crate::entity::mob::pickup::finish_take(cx.mob, item_entity, stack, stack.count());
+    true
+}
+
+/// `ObtainRaidLeaderBannerGoal.tick`: within 1.414 blocks of the pursued banner, take it.
+/// With an active raid that has no wave leader the taker becomes the leader (the head banner,
+/// a guaranteed drop, `setLeader` and `setPatrolLeader`); otherwise it is the normal equip.
+fn obtain_banner_tick(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) {
+    let Some(pursued) = goal.pursued_banner else {
+        return;
+    };
+    if !closer_than(cx, pursued, 1.414) {
+        return;
+    }
+    let Some(stack) = item_stack(cx, pursued) else {
+        return;
+    };
+    let current = current(cx);
+    let has_leader = current
+        .is_some_and(|current| wave_leader(cx.mob.world, current.raid.id, current.wave).is_some());
+    if let Some(current) = current.filter(|_| !has_leader) {
+        if pick_up_banner(cx, pursued, &stack) {
+            let uuid = uuid(cx);
+            let _ = crate::village::raid_raider::set_wave_leader(
+                cx.mob.world,
+                current.raid.id,
+                current.wave,
+                uuid,
+            );
+            let me = cx.mob.id;
+            if let Some(data) = raider_data(cx.mob.world, me) {
+                data.patrol_leader = true;
+            }
+        }
+    } else if crate::entity::mob::pickup::equip_item_if_possible(cx.mob, pursued) {
+        crate::entity::mob::pickup::finish_take(cx.mob, pursued, &stack, stack.count());
+    }
 }
 
 /// `RaiderCelebration.canUse`.
