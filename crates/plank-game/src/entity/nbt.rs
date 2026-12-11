@@ -331,8 +331,20 @@ pub(crate) fn passengers_tag<'a>(
 /// ([`super::mount::link`]).
 pub fn take_passenger_records(entity: &mut Entity, e: &mut JavaRandom) -> Vec<Entity> {
     let stored = std::mem::take(&mut entity.base.passengers);
+    let pos = entity.base.pos;
     let mut records = Vec::new();
-    for compound in stored {
+    for mut compound in stored {
+        // A passenger compound with no `Pos` is made where its vehicle is.
+        if compound.get("Pos").is_none() {
+            compound.insert(
+                "Pos",
+                Tag::List(vec![
+                    Tag::Double(pos.x),
+                    Tag::Double(pos.y),
+                    Tag::Double(pos.z),
+                ]),
+            );
+        }
         match decode_with(&compound, e) {
             Decoded::Record(record) => records.push(*record),
             Decoded::Opaque(kept) => entity.base.passengers.push(kept),
