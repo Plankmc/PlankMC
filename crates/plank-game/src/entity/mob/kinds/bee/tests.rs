@@ -12,6 +12,7 @@ use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
 use crate::entity::mob::tests::{a_line, digest, spawn_line};
 use crate::hooks::SpawnReason;
+use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 
 /// The committed M11d mob data digest.
@@ -394,4 +395,182 @@ fn flags_text(flags: crate::entity::ai::goal::Flags) -> String {
         names.push("TARGET");
     }
     format!("[{}]", names.join(", "))
+}
+
+// =============================================================================================
+// The spawn_d R lines
+// =============================================================================================
+
+/// The `ds_` fixtures of the M11d spawn oracle.
+const SPAWN_D_SCRIPT: &str = include_str!("../../../ai/testdata/d_spawn.fx");
+
+fn ty(name: &str) -> i32 {
+    crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap()
+}
+
+fn placement_name(placement: crate::entity::mob::placement::Placement) -> &'static str {
+    use crate::entity::mob::placement::Placement;
+    match placement {
+        Placement::NoRestrictions => "no_restrictions",
+        Placement::InWater => "in_water",
+        Placement::InLava => "in_lava",
+        Placement::OnGround => "on_ground",
+    }
+}
+
+fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
+    match kind {
+        plank_world::HeightmapKind::OceanFloor => "OCEAN_FLOOR",
+        _ => "MOTION_BLOCKING_NO_LEAVES",
+    }
+}
+
+/// The oracle level of a `ds_` fixture: the fixture built, its biome everywhere, the flat
+/// level's sea level -63, normal difficulty at day time 18000, lit by the light engine.
+fn spawn_world(f: &crate::entity::ai::path::fixture::Fixture) -> crate::world::memory::MemoryWorld {
+    use crate::entity::ai::path::fixture;
+    use crate::world::BlockWorld;
+    let mut world = f.world();
+    let biome = f.biome.as_deref().unwrap_or("plains");
+    let id = crate::environment::climate::biome_id(&format!("minecraft:{biome}")).unwrap();
+    for x in (0..=192).step_by(16) {
+        for z in (0..=160).step_by(16) {
+            let pos = BlockPos::new(x, 0, z);
+            if world.state(pos) == 0 {
+                world.put(pos, 0);
+            }
+        }
+    }
+    world.fill_biome(id);
+    world.set_sea_level(-63);
+    world.light_all();
+    let context = world.context();
+    context.environment.difficulty = 2;
+    context.environment.day_time = 18_000;
+    context.environment.sky_darken = 11;
+    let _ = fixture::ORIGIN;
+    world
+}
+
+/// The `R` line of `name` at fixture cell `cell` with `seed` (`SpawnGolden`'s placement case).
+fn r_line(
+    world: &mut crate::world::memory::MemoryWorld,
+    (fx, idx): (&str, usize),
+    name: &str,
+    seed: i64,
+    cell: (i32, i32, i32),
+) -> String {
+    use crate::entity::mob::placement::{
+        check_mob_rule, check_obstruction, check_position, check_type_rule, heightmap_for,
+        placement_for,
+    };
+    use crate::world::BlockWorld;
+    let pos = BlockPos::new(64 + cell.0, 64 + cell.1, 64 + cell.2);
+    let type_id = ty(name);
+    let entity = crate::entity::mob::spawn::create(
+        world,
+        type_id,
+        Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y),
+            f64::from(pos.z) + 0.5,
+        ),
+    );
+    world.context().random = crate::loot::random::LegacyRandom::new(seed);
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(seed + 1000);
+    let placement = placement_for(type_id);
+    let position = check_position(world, type_id, placement, pos);
+    let mut l = std::mem::replace(
+        &mut world.context().random,
+        crate::loot::random::LegacyRandom::new(0),
+    );
+    let type_rule = check_type_rule(world, type_id, SpawnReason::Natural, pos, &mut l);
+    let mob_rule = check_mob_rule(world, &entity, SpawnReason::Natural, &mut l);
+    world.context().random = l;
+    let obstruction = check_obstruction(world, &entity);
+    format!(
+        "R {fx} {idx} {name} {seed} pos={},{},{} place={} height={} ok={position}/{type_rule}/{mob_rule}/{obstruction} lr={:x} mr={:x}",
+        cell.0,
+        cell.1,
+        cell.2,
+        placement_name(placement),
+        heightmap_name(heightmap_for(type_id, placement)),
+        world.context().random.next_long(),
+        world.context().entity_random.next_long()
+    )
+}
+
+/// The bee's `R` placement lines in every `ds_` fixture hash to `spawn_d.digest` (the
+/// placement gate, the type rule with its `L` draws, the mob rule and the obstruction).
+#[test]
+fn m11d_be_spawn_placement_lines_match_the_oracle() {
+    use crate::entity::ai::path::fixture;
+    let expected = crate::entity::ai::oracle_d::spawn_digest();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for f in fixture::parse(SPAWN_D_SCRIPT)
+        .iter()
+        .filter(|f| f.name.starts_with("ds_"))
+    {
+        let mut world = spawn_world(f);
+        let cases = f.cases.iter().filter(|c| c[1] == "placement");
+        for (idx, case) in cases.enumerate() {
+            let cell = fixture::ints(&case[2]);
+            let options = fixture::options(case, 3);
+            if !options["types"].split(',').any(|name| name == "bee") {
+                continue;
+            }
+            for seed in options["seeds"].split(',') {
+                let seed: i64 = seed.parse().unwrap();
+                let line = r_line(&mut world, (&f.name, idx), "bee", seed, cell);
+                let key = line.split(' ').take(5).collect::<Vec<_>>().join(" ");
+                checked += 1;
+                if expected.get(&key) != Some(&digest(&line)) {
+                    failures.push(format!("{key}\n  {line}"));
+                }
+            }
+        }
+    }
+    // The committed fixture script holds three of the ds_ fixtures: six lines.
+    assert!(checked >= 6, "{checked} lines checked");
+    assert!(
+        failures.is_empty(),
+        "{} differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// The flying move control: a wanted position turns the bee, sets its flying speed and
+/// vertical input, consumes the operation and keeps gravity off; a wait clears the inputs.
+#[test]
+fn m11d_be_flying_move_control() {
+    use crate::entity::ai::control::MoveOperation;
+    use crate::entity::players::NoPlayers;
+
+    let mut h = harness();
+    h.moves.set_wanted_position(3.0, 70.0, 0.5, 2.0);
+    let mut players = NoPlayers;
+    let mut cx = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: h.id,
+    };
+    let ran = move_control_tick(&mut cx, &mut h.moves, &mut h.jump, false);
+    assert!(ran);
+    assert_eq!(
+        h.moves.operation,
+        MoveOperation::Wait,
+        "the operation is consumed"
+    );
+    assert!(cx.base().no_gravity, "a moving flying mob has no gravity");
+    let body = cx.mob_mut().mob.body;
+    assert!(body.speed > 0.0, "the flying speed drives it");
+    assert!(body.yya > 0.0, "the target above pulls it up");
+    assert!(cx.base().yaw != 0.0, "it turns toward the target");
+    // Waiting: the inputs are cleared, the gravity untouched.
+    let ran = move_control_tick(&mut cx, &mut h.moves, &mut h.jump, false);
+    assert!(ran);
+    assert_eq!(cx.mob().mob.body.yya, 0.0);
+    assert_eq!(cx.mob().mob.body.zza, 0.0);
 }

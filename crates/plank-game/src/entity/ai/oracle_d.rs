@@ -358,6 +358,13 @@ const FIXTURES: [Fixture; 8] = [
     },
 ];
 
+/// The spawn digest's entries by key: the `R` placement lines (BE's bee lines among them).
+pub fn spawn_digest() -> &'static std::collections::BTreeMap<String, String> {
+    static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse("spawn_d", SPAWN).unwrap_or_default())
+}
+
 /// The hive digest's entries by `<fixture>:<label>` key (BE's oracle).
 pub fn hive_digest() -> &'static std::collections::BTreeMap<String, String> {
     static ENTRIES: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =

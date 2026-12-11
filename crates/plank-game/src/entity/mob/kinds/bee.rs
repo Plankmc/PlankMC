@@ -252,10 +252,87 @@ impl BeeData {
     }
 }
 
+/// `FlyingMoveControl`'s max turn of the bee.
+pub const MOVE_MAX_TURN: i32 = 20;
+
+/// `FlyingMoveControl.tick` for the bee (`maxTurn` 20, hovering in place): a wanted
+/// position turns the bee toward it, sets its speed (flying or walking on the ground) and
+/// its vertical input; the operation is consumed (`WAIT`), and while hovering the gravity
+/// stays on.
+pub fn move_control_tick(
+    cx: &mut MobCtx<'_>,
+    moves: &mut crate::entity::ai::control::MoveControl,
+    _jump: &mut crate::entity::ai::control::JumpControl,
+    _nav_done: bool,
+) -> bool {
+    use crate::entity::ai::control::{MoveOperation, rotlerp};
+    if !matches!(cx.mob().species, Species::Bee(_)) {
+        return false;
+    }
+    if moves.operation != MoveOperation::MoveTo {
+        let body = &mut cx.mob_mut().mob.body;
+        body.yya = 0.0;
+        body.zza = 0.0;
+        return true;
+    }
+    moves.operation = MoveOperation::Wait;
+    cx.base_mut().no_gravity = true;
+    let pos = cx.base().pos;
+    let (xd, yd, zd) = (
+        moves.wanted.x - pos.x,
+        moves.wanted.y - pos.y,
+        moves.wanted.z - pos.z,
+    );
+    let dd = xd * xd + yd * yd + zd * zd;
+    // `MoveControl.MIN_SPEED_SQR`.
+    if dd < f64::from(2.500_000_3e-7_f32) {
+        let body = &mut cx.mob_mut().mob.body;
+        body.yya = 0.0;
+        body.zza = 0.0;
+        return true;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let yaw_d =
+        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
+    let yaw = rotlerp(cx.base().yaw, yaw_d, 90.0);
+    cx.base_mut().yaw = yaw;
+    let on_ground = cx.base().on_ground;
+    let attribute = if on_ground {
+        cx.attribute(crate::attribute::definitions::names::MOVEMENT_SPEED)
+    } else {
+        cx.attribute("minecraft:flying_speed")
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let speed = (moves.speed_modifier * attribute) as f32;
+    cx.mob_mut().mob.body.speed = speed;
+    let sd = (xd * xd + zd * zd).sqrt();
+    if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+        let pitch_d =
+            (-(crate::util::mth::atan2(yd, sd) * 180.0 / f64::from(std::f32::consts::PI))) as f32;
+        #[allow(clippy::cast_precision_loss, reason = "a small constant")]
+        let pitch = rotlerp(cx.base().pitch, pitch_d, MOVE_MAX_TURN as f32);
+        cx.base_mut().pitch = pitch;
+        let yya = if yd > 0.0 { speed } else { -speed };
+        cx.mob_mut().mob.body.yya = yya;
+    }
+    true
+}
+
 /// `Bee`'s hooks: BE overrides only the hooks it implements.
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
+    fn move_control_tick(
+        &self,
+        cx: &mut MobCtx<'_>,
+        moves: &mut crate::entity::ai::control::MoveControl,
+        jump: &mut crate::entity::ai::control::JumpControl,
+        nav_done: bool,
+    ) -> bool {
+        move_control_tick(cx, moves, jump, nav_done)
+    }
+
     fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
         register_goals(ai, type_id);
     }

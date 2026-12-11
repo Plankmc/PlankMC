@@ -55,7 +55,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:vex"
             | "minecraft:vindicator"
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
-            | "minecraft:tadpole",
+            | "minecraft:tadpole"
+            // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
+            | "minecraft:bee",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }
