@@ -376,6 +376,20 @@ pub fn check_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && crate::world::light::raw_brightness(world, pos, 0) > 8
 }
 
+/// `PathfinderMob.checkSpawnRules` for the parrot: `Animal.getWalkTargetValue` at its block
+/// (a grass block below values 10, else the light cost) is at least 0.
+pub fn check_mob_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let grass =
+        crate::blocks::families::state::name(world.state(below)) == "minecraft:grass_block";
+    let value = if grass {
+        10.0
+    } else {
+        crate::entity::ai::random_pos::light_cost(world, pos)
+    };
+    value >= 0.0
+}
+
 /// `Parrot.mobInteract`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = hand_item(cx, player, hand) else {

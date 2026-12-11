@@ -67,6 +67,8 @@ pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
         Some("minecraft:drowned" | "minecraft:guardian" | "minecraft:elder_guardian") => {
             HeightmapKind::MotionBlockingNoLeaves
         }
+        // M11d PR: the parrot's registration uses MOTION_BLOCKING.
+        Some("minecraft:parrot") => HeightmapKind::MotionBlocking,
         _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
         _ => HeightmapKind::MotionBlockingNoLeaves,
     }
@@ -174,6 +176,10 @@ pub fn check_mob_rule(
         // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
         Species::Rabbit(_) => {
             super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PR: the parrot's `Animal.getWalkTargetValue`.
+        Species::Parrot(_) => {
+            super::kinds::parrot::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d SK-M: an opaque D1 kind has no goals or codec yet, so a standard spawner
         // must not create it (a custom spawner bypasses this rule in its caller).
