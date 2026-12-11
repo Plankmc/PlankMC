@@ -108,7 +108,14 @@ impl World {
                     .and_then(|data| data.end_fight.as_ref());
                 EndFight::new(info.seed, stored)
             }),
-            raids: super::village::RaidsLevel::default(),
+            raids: super::village::RaidsLevel::from_saved(if level == LevelId::OVERWORLD {
+                info.raids.as_ref()
+            } else {
+                info.levels
+                    .iter()
+                    .find(|data| data.level == level)
+                    .and_then(|data| data.raids.as_ref())
+            }),
             border: info.border_of(level),
         })
     }

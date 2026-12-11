@@ -61,7 +61,7 @@ use super::Player;
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
 /// decides them; a save writes them from the living state and the body.
-pub(in crate::game) const LIVING_KEYS: [&str; 24] = [
+pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -87,6 +87,8 @@ pub(in crate::game) const LIVING_KEYS: [&str; 24] = [
     // M10b (B29): the impulse context.
     plank_game::living::impulse::IMPACT_KEY,
     plank_game::living::impulse::GRACE_KEY,
+    // M11e: where the bad omen became a raid omen.
+    plank_game::living::state::RAID_OMEN_POSITION_KEY,
 ];
 
 /// At most this many moves are kept for the contact pass.

@@ -9,10 +9,8 @@
 //! * [`poi_persistence`]: a bed, a job site and a bell claimed by a villager are saved in the
 //!   `poi` region file with their tickets taken, and survive a restart.
 //!
-//! A raid end-to-end case is not here yet: the application does not load or tick the `raids`
-//! saved data (`RaidsLevel::tick` is the neutral seam), no live effect tick dispatches the
-//! omen rules, and no host spawns a raid wave, so a raid cannot start, be won or be lost
-//! in-process (see the M11e SD report).
+//! * [`raid`]: bad omen in a village becomes a raid omen, the raid forms when it ends, its
+//!   boss bar reaches the player, the first wave spawns and the raids saved data is written.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --test inprocess -E 'test(/^villages_e2e::/)'
@@ -27,7 +25,10 @@ use anyhow::{Context, Result, ensure};
 use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::inventory::ClickType;
-use plank_protocol::packets::play::{Interact, InteractionHand, OpenScreen, SelectTrade};
+use plank_protocol::packets::play::{
+    BossBarOverlay, BossEvent, BossEventOperation, Interact, InteractionHand, OpenScreen,
+    SelectTrade,
+};
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_testkit::inventory_cases::blind;
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -387,4 +388,94 @@ fn poi_persistence() {
         })
         .unwrap();
     drop(server.stop().unwrap());
+}
+
+// =============================================================================================
+// Raid
+// =============================================================================================
+
+/// The `raids.dat` of the overworld in a world directory.
+fn saved_raids(world: &std::path::Path) -> Option<plank_nbt::Compound> {
+    [
+        world.join("data/minecraft/raids.dat"),
+        world.join("dimensions/minecraft/overworld/data/minecraft/raids.dat"),
+    ]
+    .iter()
+    .find(|path| path.is_file())
+    .and_then(|path| plank_anvil::nbt_file::read_gzip_nbt(path).ok().flatten())
+}
+
+#[test]
+fn raid() {
+    let setup = setup().with_distances(12, 12);
+    let server = TickServer::start(Kind::Plank, &setup).unwrap();
+    runtime()
+        .block_on(async {
+            let mut script = TickScript::start(&server, &[ALPHA]).await?;
+            // The poi_persistence village: a bell the villager claims as its meeting point.
+            script
+                .commands(&[
+                    "gamemode creative Alpha",
+                    "difficulty hard",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                    "gamerule advance_time false",
+                    "setblock 4 -60 0 minecraft:red_bed[part=head,facing=north]",
+                    "setblock 4 -60 1 minecraft:red_bed[part=foot,facing=north]",
+                    "setblock 2 -60 4 minecraft:composter",
+                    "setblock 0 -60 3 minecraft:bell[attachment=floor,facing=north]",
+                    "summon minecraft:villager 3.5 -60 2.5 {Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+                ])
+                .await?;
+            script.steps("settle", 5).await?;
+            script.command("time set 18000").await?;
+            script.run_ticks("brain", 150).await?;
+            // Bad omen inside the village: it is consumed into a raid omen.
+            script
+                .command("effect give Alpha minecraft:bad_omen 1000000 0")
+                .await?;
+            script.run_ticks("omen", 5).await?;
+            // The raid omen lasts 30 s; the raid forms when it ends, then its pre-raid
+            // cooldown (15 s) runs before the first wave.
+            for stretch in 0..6 {
+                script.run_ticks(&format!("raid {stretch}"), 200).await?;
+            }
+            let bars: Vec<BossEvent> = script
+                .session(ALPHA)?
+                .trace()
+                .packets
+                .iter()
+                .filter(|packet| packet.id == cb::BOSS_EVENT)
+                .filter_map(|packet| decode_exact::<BossEvent>(packet.body.as_slice()).ok())
+                .collect();
+            ensure!(!bars.is_empty(), "no boss bar packet reached Alpha");
+            ensure!(
+                bars.iter().any(|bar| matches!(
+                    &bar.operation,
+                    BossEventOperation::Add {
+                        overlay: BossBarOverlay::Notched10,
+                        ..
+                    }
+                )),
+                "no raid boss bar was added: {bars:?}"
+            );
+            let raiders = script
+                .command("execute if entity @e[type=minecraft:pillager]")
+                .await?;
+            ensure!(
+                !raiders.to_ascii_lowercase().contains("failed"),
+                "no pillager of the first wave: {raiders}"
+            );
+            script.finish().await?;
+            anyhow::Ok(())
+        })
+        .unwrap();
+    let world = server.stop().unwrap();
+
+    let saved = saved_raids(world.path()).expect("the raids saved data");
+    let data = saved.compound("data").expect("the data compound");
+    let raids = data.list("raids").expect("the raids list");
+    assert_eq!(raids.len(), 1, "one raid: {saved:?}");
+    let raid = raids[0].as_compound().expect("a raid compound");
+    assert_eq!(raid.int("groups_spawned"), Some(1));
+    assert_eq!(raid.boolean("started"), Some(true));
 }

@@ -611,7 +611,10 @@ impl Finalize<'_, '_> {
         if let Species::Witch(witch) = &mut self.mob.species {
             witch.raider.can_join_raid = !natural;
         }
-        let _leader_roll = self.l().next_float() < 0.06;
+        // A raid's `EVENT` reason never rolls for a leader.
+        if self.reason != SpawnReason::Raid {
+            let _leader_roll = self.l().next_float() < 0.06;
+        }
     }
 
     /// The cow's, chicken's or pig's variant and sound variant.

@@ -153,7 +153,10 @@ pub(crate) fn raider_finalize(
     use plank_items::components::equippable::EquipmentSlot;
     let reason = fin.reason;
     let witch = matches!(fin.mob.species, super::super::species::Species::Witch(_));
-    let rolls = !matches!(reason, SpawnReason::Patrol | SpawnReason::ChunkGen);
+    let rolls = !matches!(
+        reason,
+        SpawnReason::Patrol | SpawnReason::ChunkGen | SpawnReason::Raid
+    );
     let leader_roll = rolls && fin.l().next_float() < 0.06 && can_be_leader;
     let Some(raider) = fin.mob.species.raider_mut() else {
         return;

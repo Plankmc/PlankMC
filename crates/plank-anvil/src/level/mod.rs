@@ -47,7 +47,7 @@ use crate::nbt_file;
 
 use saved_data::{
     CHUNK_TICKETS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, METADATA,
-    SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    RAIDS, SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -85,6 +85,8 @@ pub(crate) struct LevelDocuments {
     weather_saved: bool,
     /// The overworld's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The overworld's `raids` document (M11e).
+    raids: RaidsDocument,
     /// The documents of every level other than the overworld, in level order.
     others: Vec<OtherLevelDocuments>,
 }
@@ -97,6 +99,51 @@ struct TicketsDocument {
     path: PathBuf,
     /// Whether a save has carried the tickets this session.
     saved: bool,
+}
+
+/// A level's `raids` document and where it lives (M11e): written once a save carried the
+/// raids (`None` inside: refused or unreadable, never written). The `data` compound is the raids
+/// store's, kept whole, so the keys Plank does not own survive.
+#[derive(Debug, Clone, PartialEq)]
+struct RaidsDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the raids this session.
+    saved: bool,
+}
+
+impl RaidsDocument {
+    /// Reads `level`'s `raids` and the `data` compound it holds (`None` when the file does not
+    /// exist or cannot be used).
+    fn read(paths: &WorldPaths, level: LevelId) -> Result<(Self, Option<Compound>), OpenError> {
+        let path = saved_data::data_file(paths, DataScope::Dimension(level), RAIDS)?;
+        let found = SavedDoc::read(&path, RAIDS);
+        found.warn_if_ignored(&path);
+        let stored = found.data().cloned();
+        let document = Self {
+            document: writable(found),
+            path,
+            saved: false,
+        };
+        Ok((document, stored))
+    }
+
+    /// Merges the save's raids, when it carries them.
+    fn apply_save(&mut self, save: &LevelSave) {
+        if let (Some(raids), Some(document)) = (&save.raids, &mut self.document) {
+            document.insert("DataVersion", DATA_VERSION);
+            document.insert("data", (**raids).clone());
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the raids.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl TicketsDocument {
@@ -162,6 +209,8 @@ struct OtherLevelDocuments {
     end_fight: Option<EndFightDocument>,
     /// The level's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The level's `raids` document (M11e).
+    raids: RaidsDocument,
 }
 
 /// The end's `ender_dragon_fight` as read: written once a save carried the fight's values.
@@ -220,6 +269,7 @@ impl LevelDocuments {
         }
         level_dat::apply_save(&mut self.level_dat, save, &self.level_name, now_ms);
         self.chunk_tickets.apply_save(save);
+        self.raids.apply_save(save);
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
@@ -321,6 +371,7 @@ impl LevelDocuments {
             record(write_saved_data(&self.weather_path, weather));
         }
         record(self.chunk_tickets.write());
+        record(self.raids.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
     }
@@ -368,6 +419,7 @@ impl OtherLevelDocuments {
             (None, None)
         };
         let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, level)?;
+        let (raids, stored_raids) = RaidsDocument::read(paths, level)?;
         let documents = Self {
             level,
             level_overrides: writable(overrides),
@@ -377,6 +429,7 @@ impl OtherLevelDocuments {
             saved: false,
             end_fight,
             chunk_tickets,
+            raids,
         };
         Ok((
             documents,
@@ -384,6 +437,7 @@ impl OtherLevelDocuments {
                 level,
                 world_uuid,
                 end_fight: stored_fight,
+                raids: stored_raids,
                 border: saved_data::read_border(border.data()),
                 portal_tickets,
             },
@@ -407,6 +461,7 @@ impl OtherLevelDocuments {
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
         self.chunk_tickets.apply_save(save);
+        self.raids.apply_save(save);
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
             && let Some(document) = &mut fight.document
         {
@@ -458,6 +513,9 @@ impl OtherLevelDocuments {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.chunk_tickets.write() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.raids.write() {
             first_error.get_or_insert(error);
         }
         first_error.map_or(Ok(()), Err)
@@ -561,6 +619,7 @@ pub(crate) fn read_level(
     }
 
     let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, LevelId::OVERWORLD)?;
+    let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {
@@ -583,6 +642,7 @@ pub(crate) fn read_level(
         world_uuid,
         border: saved_data::read_border(border.data()),
         portal_tickets,
+        raids: stored_raids,
     };
     let documents = LevelDocuments {
         paths: paths.clone(),
@@ -599,6 +659,7 @@ pub(crate) fn read_level(
         weather_path: saved_data::overworld_file(paths, WEATHER)?,
         weather_saved: false,
         chunk_tickets,
+        raids,
         others,
     };
     Ok(Some((documents, info)))

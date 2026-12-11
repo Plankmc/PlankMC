@@ -377,7 +377,12 @@ impl RaidHost for FakeHost {
         self.sounds.push((raid, pos, random.next_long()));
     }
 
-    fn update_raiders(&mut self, _raid: i32, _membership: &RaidMembership) -> Vec<RaiderLoss> {
+    fn update_raiders(
+        &mut self,
+        _raid: i32,
+        _center: BlockPos,
+        _membership: &RaidMembership,
+    ) -> Vec<RaiderLoss> {
         std::mem::take(&mut self.losses)
     }
 

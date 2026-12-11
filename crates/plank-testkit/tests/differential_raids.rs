@@ -9,12 +9,9 @@
 //!   village: the effect packets, the omen sounds and the synched effect particles.
 //!
 //! The raid itself (bad omen converting to raid omen in a village, the raid's start, its
-//! waves, the boss bar, victory and hero rewards) has no differential here: the application
-//! does not load or tick the `raids` saved data (`RaidsLevel::tick` is still the neutral
-//! seam), no live effect tick dispatches the omen rules, and no host spawns a wave, so on
-//! Plank a bad omen never becomes a raid. The `m11e_raid.digest` lines and the `Raid` unit
-//! tests cover the state machine; the protocol-level raid test belongs to the wiring (see
-//! the M11e SD report).
+//! waves, the boss bar, victory and hero rewards) has no Paper differential here: wave spawn
+//! positions are random. The in-process case `villages_e2e::raid`, the `Raid` unit tests, the
+//! `m11e_raid.digest` lines and the world-lab scenario `mobs/raid` cover it.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \

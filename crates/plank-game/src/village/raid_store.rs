@@ -180,6 +180,17 @@ pub trait RaidLevel {
 
     /// The store changed: its saved data must be written.
     fn mark_raids_dirty(&mut self) {}
+
+    /// Hands the loaded store over for a raid tick, which needs the store and the level at
+    /// once; [`Self::restore_raids`] gives it back. The default has none.
+    fn take_raids(&mut self) -> Option<RaidsStore> {
+        None
+    }
+
+    /// Puts the store [`Self::take_raids`] handed over back.
+    fn restore_raids(&mut self, store: RaidsStore) {
+        let _ = store;
+    }
 }
 
 /// The neutral level hook: no raids, nothing to mark.

@@ -1,37 +1,73 @@
-//! The level's raids on the application side (M11e SK-W): the `minecraft:raids` saved data
-//! once RS loads it. Neutral: no store and nothing dirty.
+//! The level's raids on the application side (M11e SK-W): the `minecraft:raids` saved data,
+//! its dirty tracking for the save, and the raid tick's outputs (the boss bar's packets, the
+//! horn and the hero effect).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use plank_game::entity::mob::sounds::sound_id;
+use plank_game::living::effects;
+use plank_game::village::raid_live::RaidOutput;
+use plank_game::village::raid_rewards::hero_effect;
 use plank_game::village::raid_store::{RaidLevel, RaidsStore};
+use plank_game::world::events::SoundSource;
+use plank_nbt::Compound;
+use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::{
+    BossBarColor, BossBarOverlay, BossEvent, BossEventOperation, Sound, SoundEventRef,
+};
+use plank_protocol::types::VarInt;
+use plank_types::BlockPos;
+use uuid::Uuid;
+
+use crate::game::ServerState;
 
 /// The raids of one level and whether they changed since they were last saved.
+///
+/// The store is always there for a level that loads (absent saved data is an empty store), but
+/// the saved data is written only when the level has raids or had the file already: a level
+/// that never had a raid keeps no `raids.dat`.
 #[derive(Debug, Default)]
 pub(crate) struct RaidsLevel {
     store: Option<RaidsStore>,
-    dirty: bool,
+    dirty: AtomicBool,
+    /// Whether the saved data exists on disk (loaded, or written once).
+    persisted: AtomicBool,
 }
 
 impl RaidsLevel {
+    /// The level's raids from its saved data (`None`: a level without a file, no raids).
+    pub(crate) fn from_saved(saved: Option<&Compound>) -> Self {
+        Self {
+            store: Some(saved.map_or_else(RaidsStore::new, RaidsStore::from_nbt)),
+            dirty: AtomicBool::new(false),
+            persisted: AtomicBool::new(saved.is_some()),
+        }
+    }
+
     /// The store, if the saved data was loaded.
     pub(crate) fn store(&self) -> Option<&RaidsStore> {
         self.store.as_ref()
     }
 
     /// Installs the loaded saved data (the storage port's load).
+    #[cfg(test)]
     pub(crate) fn set_store(&mut self, store: RaidsStore) {
         self.store = Some(store);
     }
 
-    /// The store when it changed since the last save (and clears the flag).
-    pub(crate) fn take_changes(&mut self) -> Option<&RaidsStore> {
-        if !std::mem::take(&mut self.dirty) {
+    /// The saved data when it changed since the last call (`SavedData.isDirty`), and when the
+    /// level has raids or already had the file.
+    pub(crate) fn take_changes(&self) -> Option<Compound> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
             return None;
         }
-        self.store.as_ref()
+        let store = self.store.as_ref()?;
+        if !self.persisted.load(Ordering::Relaxed) && store.raids().is_empty() {
+            return None;
+        }
+        self.persisted.store(true, Ordering::Relaxed);
+        Some(store.to_nbt())
     }
-
-    /// One tick of the level's raids: RS fills it; neutral does nothing.
-    #[allow(clippy::unused_self, reason = "RS fills the raid tick")]
-    pub(crate) fn tick(&mut self) {}
 }
 
 impl RaidLevel for RaidsLevel {
@@ -44,6 +80,183 @@ impl RaidLevel for RaidsLevel {
     }
 
     fn mark_raids_dirty(&mut self) {
-        self.dirty = true;
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    fn take_raids(&mut self) -> Option<RaidsStore> {
+        self.store.take()
+    }
+
+    fn restore_raids(&mut self, store: RaidsStore) {
+        self.store = Some(store);
+    }
+}
+
+/// The distance within which the raid horn reaches a player outside the raid's bar.
+const HORN_RANGE: f64 = 64.0;
+/// How far the horn is placed from the player (`Raid.playSound`'s 13 blocks).
+const HORN_DISTANCE: f64 = 13.0;
+
+impl ServerState {
+    /// One tick of the level's raids (`Raids.tick`): the domain tick over the live level, then
+    /// its outputs: the boss bar's packets, the horn and the hero effect.
+    pub(in crate::game) fn tick_raids(&mut self) {
+        if self.world.is_debug() {
+            return;
+        }
+        let outputs = {
+            let mut world = self.level_blocks();
+            plank_game::village::raid_live::tick_level_raids(&mut world)
+        };
+        for output in outputs {
+            self.apply_raid_output(output);
+        }
+    }
+
+    fn apply_raid_output(&mut self, output: RaidOutput) {
+        match output {
+            RaidOutput::BarAdd {
+                player,
+                bar,
+                name,
+                progress,
+            } => self.send_bar(
+                &[player],
+                bar,
+                BossEventOperation::Add {
+                    name: name.text(),
+                    progress,
+                    color: BossBarColor::Red,
+                    overlay: BossBarOverlay::Notched10,
+                    flags: 0,
+                },
+            ),
+            RaidOutput::BarRemove { player, bar } => {
+                self.send_bar(&[player], bar, BossEventOperation::Remove);
+            }
+            RaidOutput::BarName { bar, players, name } => {
+                self.send_bar(&players, bar, BossEventOperation::UpdateName(name.text()));
+            }
+            RaidOutput::BarProgress {
+                bar,
+                players,
+                progress,
+            } => self.send_bar(&players, bar, BossEventOperation::UpdateProgress(progress)),
+            RaidOutput::Horn {
+                pos, seed, players, ..
+            } => self.send_horn(pos, seed, &players),
+            RaidOutput::Hero { player, omen_level } => {
+                let Some(connection) = self.connection_of_uuid(player.uuid) else {
+                    return;
+                };
+                if let Some(instance) = hero_effect(omen_level) {
+                    let _ = self.with_living(connection, |state, ctx| {
+                        effects::add_effect(state, ctx, instance)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Sends one boss event of the bar `bar` to each online player in `players`.
+    fn send_bar(&mut self, players: &[u128], bar: u128, operation: BossEventOperation) {
+        let packet = BossEvent {
+            id: Uuid::from_u128(bar),
+            operation,
+        };
+        for uuid in players {
+            if let Some(connection) = self.connection_of_uuid(*uuid)
+                && let Some(player) = self.players.get_mut(&connection)
+            {
+                player.send(&packet);
+            }
+        }
+    }
+
+    /// `Raid.playSound`: the horn at `origin` for each player of the level within 64 blocks (or
+    /// in the raid's bar), placed 13 blocks from them towards the raid.
+    fn send_horn(&mut self, origin: BlockPos, seed: i64, bar_players: &[u128]) {
+        let Some(sound) = sound_id("minecraft:event.raid.horn") else {
+            return;
+        };
+        let raid_x = f64::from(origin.x) + 0.5;
+        let raid_z = f64::from(origin.z) + 0.5;
+        for player in self.players.values_mut() {
+            let at = player.pos();
+            let distance = ((raid_x - at.x).powi(2) + (raid_z - at.z).powi(2)).sqrt();
+            if distance > HORN_RANGE && !bar_players.contains(&player.uuid().as_u128()) {
+                continue;
+            }
+            let x = at.x + HORN_DISTANCE / distance * (raid_x - at.x);
+            let z = at.z + HORN_DISTANCE / distance * (raid_z - at.z);
+            player.send(&Sound {
+                sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+                source: VarInt(SoundSource::Neutral as i32),
+                x: sound_coord(x),
+                y: sound_coord(at.y),
+                z: sound_coord(z),
+                volume: 64.0,
+                pitch: 1.0,
+                seed,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_game::village::raid::RaidData;
+    use plank_types::BlockPos;
+
+    use super::*;
+
+    fn raid() -> RaidData {
+        RaidData::create(1, BlockPos::new(8, 64, 8), 2)
+    }
+
+    #[test]
+    fn a_level_without_saved_raids_writes_nothing_while_it_has_none() {
+        let mut level = RaidsLevel::from_saved(None);
+        assert!(level.store().is_some_and(|store| store.raids().is_empty()));
+        level.mark_raids_dirty();
+        assert!(level.take_changes().is_none());
+    }
+
+    #[test]
+    fn a_new_raid_is_saved_once_and_the_file_then_follows_the_store() {
+        let mut level = RaidsLevel::from_saved(None);
+        level.raids_mut().expect("store").put(raid());
+        // Not dirty yet.
+        assert!(level.take_changes().is_none());
+        level.mark_raids_dirty();
+        let saved = level.take_changes().expect("the raid is saved");
+        assert_eq!(RaidsStore::from_nbt(&saved).raids().len(), 1);
+        // The flag clears with the take.
+        assert!(level.take_changes().is_none());
+        // The raid ends: the now empty store is still written, the file exists.
+        let _ = level.raids_mut().expect("store").remove(1);
+        level.mark_raids_dirty();
+        let saved = level.take_changes().expect("the empty store is saved");
+        assert!(RaidsStore::from_nbt(&saved).raids().is_empty());
+    }
+
+    #[test]
+    fn a_loaded_file_is_written_even_without_raids() {
+        let mut store = RaidsStore::new();
+        store.put(raid());
+        let mut level = RaidsLevel::from_saved(Some(&store.to_nbt()));
+        assert_eq!(level.store().map(|store| store.raids().len()), Some(1));
+        let _ = level.raids_mut().expect("store").remove(1);
+        level.mark_raids_dirty();
+        assert!(level.take_changes().is_some());
+    }
+
+    #[test]
+    fn the_store_is_handed_out_for_a_tick_and_back() {
+        let mut level = RaidsLevel::from_saved(None);
+        let store = level.take_raids().expect("the store");
+        assert!(level.store().is_none());
+        level.restore_raids(store);
+        assert!(level.store().is_some());
     }
 }
