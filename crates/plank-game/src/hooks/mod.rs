@@ -568,6 +568,8 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `INFECTION` (M11e VC: a villager turned by a zombie).
+    Infection,
     /// `RAID` (M11e: a raid wave's raider).
     Raid,
 }

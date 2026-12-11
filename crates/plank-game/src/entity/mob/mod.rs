@@ -200,6 +200,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         ),
         // M11d RB: `Rabbit.BABY_DIMENSIONS`.
         Species::Rabbit(_) => (0.24, 0.4, 0.39),
+        // M11e VC: `Villager.BABY_DIMENSIONS`.
+        Species::Villager(_) => (0.49, 0.98, 0.63),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

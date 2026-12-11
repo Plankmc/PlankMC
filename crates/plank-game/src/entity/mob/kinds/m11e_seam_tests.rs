@@ -290,11 +290,8 @@ fn m11e_seam_villager_on_disk_stays_opaque() {
                 "Pos",
                 Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
             );
-        let decoded = crate::entity::nbt::decode(&stored);
-        match decoded {
-            Decoded::Opaque(kept) => assert_eq!(kept, stored, "{name} stays byte for byte"),
-            Decoded::Record(_) => panic!("{name} decoded into a record"),
         }
+        Decoded::Opaque(_) => panic!("villager decodes into a record"),
     }
 }
 
