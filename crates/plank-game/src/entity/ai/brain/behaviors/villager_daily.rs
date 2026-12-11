@@ -33,29 +33,31 @@ use crate::village::poi::{Occupancy, PoiKind};
 
 /// The source's `Long2LongMap` batch cache (the bed sensor's and the closest-home search's):
 /// block position keys with their expiry time. A bounded array, linearly searched; the
-/// source's map and this cache hold the same entries whenever fewer than [`Self::CAPACITY`]
-/// are live (five new positions per scan and a forty-tick expiry keep it below that).
+/// source's map and this cache hold the same entries while at most [`Self::CAPACITY`] are
+/// live (five new positions per scan and a forty-tick expiry rarely keep more).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoiBatchCache {
-    entries: [Option<(i64, i64)>; Self::CAPACITY],
+    /// The position key and its expiry; an expiry of 0 marks an empty slot (a real expiry is
+    /// `gameTime + 40` or more, never 0).
+    entries: [(i64, i64); Self::CAPACITY],
 }
 
 impl Default for PoiBatchCache {
     fn default() -> Self {
         Self {
-            entries: [None; Self::CAPACITY],
+            entries: [(0, 0); Self::CAPACITY],
         }
     }
 }
 
 impl PoiBatchCache {
     /// How many entries fit.
-    pub const CAPACITY: usize = 16;
+    pub const CAPACITY: usize = 8;
 
     /// An empty cache.
     pub const fn new() -> Self {
         Self {
-            entries: [None; Self::CAPACITY],
+            entries: [(0, 0); Self::CAPACITY],
         }
     }
 
@@ -63,49 +65,41 @@ impl PoiBatchCache {
     pub fn contains(&self, key: i64) -> bool {
         self.entries
             .iter()
-            .flatten()
-            .any(|&(cached, _)| cached == key)
+            .any(|&(cached, expiry)| expiry != 0 && cached == key)
     }
 
     /// Puts `key` with `expiry` (the source's `put`).
     pub fn insert(&mut self, key: i64, expiry: i64) {
         for entry in &mut self.entries {
-            if let Some((cached, _)) = entry
-                && *cached == key
-            {
-                *entry = Some((key, expiry));
+            if entry.1 != 0 && entry.0 == key {
+                entry.1 = expiry;
                 return;
             }
         }
-        if let Some(slot) = self.entries.iter_mut().find(|entry| entry.is_none()) {
-            *slot = Some((key, expiry));
-            return;
+        for entry in &mut self.entries {
+            if entry.1 == 0 {
+                *entry = (key, expiry);
+                return;
+            }
         }
-        // Full: drop the entry expiring first (the source's map would have grown instead;
-        // unreachable with the source's live-entry count).
+        // Full: drop the entry expiring first (the source's map would have grown instead).
         let mut oldest = 0;
         for index in 1..Self::CAPACITY {
-            if expiry_of(self.entries[index]) < expiry_of(self.entries[oldest]) {
+            if self.entries[index].1 < self.entries[oldest].1 {
                 oldest = index;
             }
         }
-        self.entries[oldest] = Some((key, expiry));
+        self.entries[oldest] = (key, expiry);
     }
 
     /// `long2LongEntrySet().removeIf(entry -> entry.getLongValue() < lastUpdate)`.
     pub fn remove_expired(&mut self, now: i64) {
         for entry in &mut self.entries {
-            if let Some((_, expiry)) = entry
-                && *expiry < now
-            {
-                *entry = None;
+            if entry.1 != 0 && entry.1 < now {
+                *entry = (0, 0);
             }
         }
     }
-}
-
-fn expiry_of(entry: Option<(i64, i64)>) -> i64 {
-    entry.map_or(i64::MAX, |(_, expiry)| expiry)
 }
 
 /// `SetWalkTargetFromBlockMemory`: the parameters of its call site (memory, speed, the
@@ -295,7 +289,9 @@ pub fn village_bound_random_stroll(
     } else {
         let section = body_pos.section();
         let optimal = section_closest_to_village(cx, section, 2);
-        if optimal != section {
+        if optimal == section {
+            random_pos::land_pos(cx.mob, &*cx.nav, max_xz, max_y)
+        } else {
             let center = section_center(optimal);
             random_pos::land_pos_towards(
                 cx.mob,
@@ -308,8 +304,6 @@ pub fn village_bound_random_stroll(
                     f64::from(center.z) + 0.5,
                 ),
             )
-        } else {
-            random_pos::land_pos(cx.mob, &*cx.nav, max_xz, max_y)
         }
     };
     memories.set_optional(
@@ -629,10 +623,9 @@ pub fn jump_on_bed_can_still_use(
         return false;
     };
     let over_bed = on_or_over_bed(cx);
-    cx.mob.mob().is_baby()
-        && is_jumpable(cx, bed)
-        && !(!over_bed && state.remaining_time_to_reach_bed <= 0)
-        && !(over_bed && state.remaining_jumps <= 0)
+    let tired_of_walking = !over_bed && state.remaining_time_to_reach_bed <= 0;
+    let tired_of_jumping = over_bed && state.remaining_jumps <= 0;
+    cx.mob.mob().is_baby() && is_jumpable(cx, bed) && !tired_of_walking && !tired_of_jumping
 }
 
 /// `JumpOnBed.tick`: walk first, then jump on the bed surface with a cooldown.
@@ -1123,6 +1116,48 @@ mod tests {
         brain.update_activity_from_schedule(100, 2000);
         assert!(brain.is_active(Activity::Idle));
         assert!(!brain.is_active(Activity::Work));
+    }
+
+    #[test]
+    fn m11e_ba_brain_applies_the_schedule_update_from_the_behavior() {
+        let mut h = harness();
+        // Every activity carries the update one-shot at 99, as the source packages do.
+        let package = |activity| {
+            ActivitySpec::new(
+                activity,
+                vec![(
+                    99,
+                    super::super::villager::VillagerBehavior::UpdateActivityFromSchedule.node(),
+                )],
+            )
+        };
+        let spec = BrainSpec {
+            sensors: &[],
+            activities: vec![
+                package(Activity::Idle),
+                package(Activity::Rest),
+                package(Activity::Work),
+            ],
+            core: Activity::Core,
+            default: Activity::Idle,
+        };
+        let mut brain = Brain::new(&spec, &mut JavaRandom::new(0));
+        brain.set_schedule(ADULT_SCHEDULE);
+        h.world.set_game_time(21);
+        h.world.context().environment.day_time = 12000;
+        h.run(|cx| brain.tick(cx));
+        assert!(
+            brain.is_active(Activity::Rest),
+            "the behavior applied at 21"
+        );
+        // The twenty-tick throttle: another tick at 30 does not update.
+        h.world.context().environment.day_time = 2000;
+        h.world.set_game_time(30);
+        h.run(|cx| brain.tick(cx));
+        assert!(brain.is_active(Activity::Rest), "still throttled at 30");
+        h.world.set_game_time(42);
+        h.run(|cx| brain.tick(cx));
+        assert!(brain.is_active(Activity::Work), "updated at 42");
     }
 
     #[test]

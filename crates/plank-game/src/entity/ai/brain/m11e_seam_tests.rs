@@ -717,6 +717,18 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
     use crate::world::memory::MemoryWorld;
     use plank_types::Vec3;
 
+    // Every one-shot of the still-neutral packages stays inert through its dispatch. BA's
+    // filled daily behaviors (which can act in this bare level) are covered by BA's own
+    // tests: the schedule update, the village stroll and the closest-village walk.
+    fn filled_by_ba(kind: &VillagerBehavior) -> bool {
+        matches!(
+            kind,
+            VillagerBehavior::UpdateActivityFromSchedule
+                | VillagerBehavior::VillageBoundRandomStroll(_)
+                | VillagerBehavior::GoToClosestVillage
+        )
+    }
+
     let mut world = MemoryWorld::new();
     let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
     let mut players = NoPlayers;
@@ -739,20 +751,9 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
         sensing: &mut sensing,
     };
 
-    // Every one-shot of the still-neutral packages stays inert through its dispatch. BA's
-    // filled daily behaviors (which can act in this bare level) are covered by BA's own
-    // tests: the schedule update, the village stroll and the closest-village walk.
-    fn filled_by_ba(kind: VillagerBehavior) -> bool {
-        matches!(
-            kind,
-            VillagerBehavior::UpdateActivityFromSchedule
-                | VillagerBehavior::VillageBoundRandomStroll(_)
-                | VillagerBehavior::GoToClosestVillage
-        )
-    }
     let mut memories = Memories::default();
     for case in ONE_SHOT {
-        if filled_by_ba(case.kind) {
+        if filled_by_ba(&case.kind) {
             continue;
         }
         let mut kind = case.kind;

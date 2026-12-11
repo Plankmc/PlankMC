@@ -1009,7 +1009,7 @@ impl BlockWorld for MemoryWorld {
         self.pois
             .get_in_range(|k| k == kind, center, radius, occupancy)
             .into_iter()
-            .map(|record| record.pos())
+            .map(crate::village::poi::PoiRecord::pos)
             .filter(|&pos| filter(pos))
             .collect()
     }
