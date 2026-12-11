@@ -351,6 +351,23 @@ M11c1 leaves out or does differently. The zombie nautilus slipped to M11d.
 | Strider jockeys in `mobdata_c1` | The oracle level spawns no monsters (`isSpawningMonsters` is false) and a baby strider jockey is saved as a passenger of its strider, drawing from its own random | The rolls follow the game rules `spawn_mobs` and `spawn_monsters`; Plank's mob save has no passengers (a rider waits for its mount in the spawn scratch), so the `S` and `P` lines of the strider's seed 3 (a baby jockey) cannot hash alike; the `lr` of that seed agrees | Unscheduled (test-harness limit) |
 | Blaze `isOnFire` and strider steps | A charged blaze answers `isOnFire`; the strider steps every `moveDist + 0.6` | Not modelled: the blaze's synched charge flag is sent, the strider uses the shared step cadence | Unscheduled (client-visible only) |
 
+## Villagers, trades and raids (M11e)
+
+The following are open differences in the village systems ([ADR 0028](adr/0028-villagers-trades-and-raids.md)).
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Gossip serialization | List order can depend on JVM identity hashes | Compare gossip entries as a set, not by saved order | Intentional |
+| Raid iteration | The raid map uses JVM hash order | Raids are visited in stored order; their world view is a start-of-tick snapshot, so changes can appear a tick later | Later |
+| Hero awards | Victory also awards a statistic and advancement | The hero effect is applied, but statistics and advancements do not yet exist | Later |
+| Enchantment providers | Difficulty-based equipment providers apply where called | `by_cost_with_difficulty` is a hook without a call site | Later |
+| Trade definitions and maps | Trade data is loaded from the data set; exploration maps locate structures | Trade tables are embedded in the module; `exploration_map` is a hook and map offers requiring a located structure are unavailable | Later |
+| POI acquisition retries | The retry cache follows the reference's batch behavior | The job-acquisition retry cache is bounded to six entries | Later |
+| Raid banners | The ominous banner is identified by its full item details | It is matched as `white_banner` | Later |
+| Trade acquisition event | A plugin can replace an acquired recipe | The hook can allow or cancel but cannot replace the offer | Later |
+| Cure reload | Loading a converting zombie villager reapplies conversion effects | The conversion time and starter survive, but the load does not reapply the effect | Later |
+| Villager daily behavior | Identity-hash order breaks ties in baby chasing; sleeping uses the sleeping pose and full stand-up search | Chaser ties use insertion order; sleeping does not use that pose or the full stand-up search and has no first-tick bed check on load | Later |
+
 ## Recipes
 
 Crafting and the recipe book (M7).
