@@ -809,6 +809,13 @@ pub trait BlockWorld {
         None
     }
 
+    /// The level's raids, when it keeps them (M11e RB: the villager raid reactions ask
+    /// `ServerLevel.getRaidAt` and read the raid's state). The default has none; a level
+    /// holding the `minecraft:raids` saved data answers its store.
+    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        None
+    }
+
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());

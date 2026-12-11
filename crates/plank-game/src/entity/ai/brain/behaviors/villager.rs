@@ -94,14 +94,14 @@ pub enum VillagerBehavior {
     RingBell,
     /// `MoveToSkySeeingSpot`.
     MoveToSkySeeingSpot,
-    /// `CelebrateVillagersSurvivedRaid` (timed).
-    CelebrateVillagersSurvivedRaid,
-    /// `LocateHidingPlace`.
-    LocateHidingPlace,
+    /// `CelebrateVillagersSurvivedRaid` (timed), with the raid it celebrates.
+    CelebrateVillagersSurvivedRaid(super::villager_raid::CelebrateState),
+    /// `LocateHidingPlace`, with its call site's parameters.
+    LocateHidingPlace(super::villager_raid::LocateHidingPlace),
     /// `ResetRaidStatus`.
     ResetRaidStatus,
-    /// `SetHiddenState`.
-    SetHiddenState,
+    /// `SetHiddenState`, with its instance counter.
+    SetHiddenState(super::villager_raid::SetHiddenStateState),
 }
 
 impl VillagerBehavior {
@@ -163,10 +163,10 @@ impl VillagerBehavior {
         Self::VillagerCalmDown,
         Self::RingBell,
         Self::MoveToSkySeeingSpot,
-        Self::CelebrateVillagersSurvivedRaid,
-        Self::LocateHidingPlace,
+        Self::CelebrateVillagersSurvivedRaid(super::villager_raid::CelebrateState::NEW),
+        Self::LocateHidingPlace(super::villager_raid::LocateHidingPlace::HIDE),
         Self::ResetRaidStatus,
-        Self::SetHiddenState,
+        Self::SetHiddenState(super::villager_raid::SetHiddenStateState::NEW),
     ];
 
     /// The initial `WorkAtComposter` identity (the brain spec, the tests and `ALL`).
@@ -216,10 +216,10 @@ impl VillagerBehavior {
             Self::VillagerCalmDown => "VillagerCalmDown",
             Self::RingBell => "RingBell",
             Self::MoveToSkySeeingSpot => "MoveToSkySeeingSpot",
-            Self::CelebrateVillagersSurvivedRaid => "CelebrateVillagersSurvivedRaid",
-            Self::LocateHidingPlace => "LocateHidingPlace",
+            Self::CelebrateVillagersSurvivedRaid(_) => "CelebrateVillagersSurvivedRaid",
+            Self::LocateHidingPlace(_) => "LocateHidingPlace",
             Self::ResetRaidStatus => "ResetRaidStatus",
-            Self::SetHiddenState => "SetHiddenState",
+            Self::SetHiddenState(_) => "SetHiddenState",
         }
     }
 
@@ -241,7 +241,7 @@ impl VillagerBehavior {
                 | Self::SleepInBed(_)
                 | Self::TradeWithVillager
                 | Self::VillagerMakeLove(_)
-                | Self::CelebrateVillagersSurvivedRaid
+                | Self::CelebrateVillagersSurvivedRaid(_)
         )
     }
 
@@ -259,7 +259,7 @@ impl VillagerBehavior {
             Self::ShowTradesToPlayer => (400, 1600),
             Self::GiveGiftToHero => (100, 100),
             Self::VillagerMakeLove(_) => (350, 350),
-            Self::CelebrateVillagersSurvivedRaid => (600, 600),
+            Self::CelebrateVillagersSurvivedRaid(_) => (600, 600),
             _ => (60, 60),
         }
     }
@@ -396,7 +396,7 @@ impl VillagerBehavior {
                 MemoryId::NearestHostile,
             ],
             Self::RingBell => &[MemoryId::MeetingPoint],
-            Self::LocateHidingPlace => &[
+            Self::LocateHidingPlace(_) => &[
                 MemoryId::WalkTarget,
                 MemoryId::Home,
                 MemoryId::HidingPlace,
@@ -405,7 +405,7 @@ impl VillagerBehavior {
                 MemoryId::BreedTarget,
                 MemoryId::InteractionTarget,
             ],
-            Self::SetHiddenState => &[MemoryId::HidingPlace, MemoryId::HeardBellTime],
+            Self::SetHiddenState(_) => &[MemoryId::HidingPlace, MemoryId::HeardBellTime],
             _ => &[],
         }
     }
@@ -415,9 +415,10 @@ impl VillagerBehavior {
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
         match self {
             Self::WakeUp => super::villager_daily::wake_up(cx, memories),
-            Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed(_) | Self::SleepInBed(_) => {
-                false
-            }
+            Self::LookAndFollowTradingPlayerSink
+            | Self::JumpOnBed(_)
+            | Self::SleepInBed(_)
+            | Self::CelebrateVillagersSurvivedRaid(_) => false,
             Self::SetWalkTargetFromBlockMemory(state) => {
                 super::villager_daily::set_walk_target_from_block_memory(state, cx, memories)
             }
@@ -468,10 +469,13 @@ impl VillagerBehavior {
             | Self::VillagerCalmDown
             | Self::RingBell
             | Self::MoveToSkySeeingSpot
-            | Self::CelebrateVillagersSurvivedRaid
-            | Self::LocateHidingPlace
-            | Self::ResetRaidStatus
-            | Self::SetHiddenState => super::villager_raid::trigger(*self, cx, memories, time),
+            | Self::ResetRaidStatus => super::villager_raid::trigger(*self, cx, memories, time),
+            Self::LocateHidingPlace(state) => {
+                super::villager_raid::locate_hiding_place(state, cx, memories)
+            }
+            Self::SetHiddenState(state) => {
+                super::villager_raid::set_hidden_state(state, cx, memories, time)
+            }
         }
     }
 
@@ -495,8 +499,9 @@ impl VillagerBehavior {
                 super::villager_social::check_extra(*self, cx, memories)
             }
             Self::VillagerMakeLove(_) => super::villager_breed::check_extra(self, cx, memories),
-            Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::check_extra(*self, cx, memories)
+            Self::VillagerPanicTrigger => super::villager_raid::check_extra(*self, cx, memories),
+            Self::CelebrateVillagersSurvivedRaid(state) => {
+                super::villager_raid::celebrate_check_extra(state, cx, memories)
             }
             _ => false,
         }
@@ -524,7 +529,7 @@ impl VillagerBehavior {
                 super::villager_social::start(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::start(self, cx, memories, time),
-            Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
+            Self::VillagerPanicTrigger => {
                 super::villager_raid::start(*self, cx, memories, time);
             }
             _ => {}
@@ -560,8 +565,11 @@ impl VillagerBehavior {
             Self::VillagerMakeLove(_) => {
                 super::villager_breed::can_still_use(self, cx, memories, time)
             }
-            Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
+            Self::VillagerPanicTrigger => {
                 super::villager_raid::can_still_use(*self, cx, memories, time)
+            }
+            Self::CelebrateVillagersSurvivedRaid(state) => {
+                super::villager_raid::celebrate_can_still_use(state, cx)
             }
             _ => false,
         }
@@ -589,8 +597,11 @@ impl VillagerBehavior {
                 super::villager_social::tick(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::tick(self, cx, memories, time),
-            Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
+            Self::VillagerPanicTrigger => {
                 super::villager_raid::tick(*self, cx, memories, time);
+            }
+            Self::CelebrateVillagersSurvivedRaid(state) => {
+                super::villager_raid::celebrate_tick(state, cx);
             }
             _ => {}
         }
@@ -618,8 +629,8 @@ impl VillagerBehavior {
                 super::villager_social::stop(*self, cx, memories, time);
             }
             Self::VillagerMakeLove(_) => super::villager_breed::stop(self, cx, memories, time),
-            Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::stop(*self, cx, memories, time);
+            Self::CelebrateVillagersSurvivedRaid(state) => {
+                super::villager_raid::celebrate_stop(state, memories);
             }
             _ => {}
         }

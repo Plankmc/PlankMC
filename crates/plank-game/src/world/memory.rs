@@ -76,6 +76,8 @@ pub struct MemoryWorld {
     /// The point-of-interest index a test installs (M11e BJ, BR and BA), created on first
     /// use by [`MemoryWorld::poi_mut`].
     poi: Option<crate::village::poi::PoiManager>,
+    /// The raids saved data a test installs (M11e RB).
+    raids: Option<crate::village::raid_store::RaidsStore>,
 }
 
 impl Default for MemoryWorld {
@@ -109,6 +111,7 @@ impl MemoryWorld {
             behaviour,
             ticker_dispatch: None,
             poi: None,
+            raids: None,
         }
     }
 
@@ -266,6 +269,16 @@ impl MemoryWorld {
     /// Installs the level's point-of-interest index (M11e BR tests).
     pub fn set_poi_manager(&mut self, poi: crate::village::poi::PoiManager) {
         self.poi = Some(poi);
+    }
+
+    /// Installs the level's raids saved data (M11e RB tests).
+    pub fn set_raids(&mut self, raids: crate::village::raid_store::RaidsStore) {
+        self.raids = Some(raids);
+    }
+
+    /// The raids saved data, for a test that changes it.
+    pub fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
+        self.raids.as_mut()
     }
 
     /// The players of the port (M10b B9).
@@ -990,6 +1003,10 @@ impl BlockWorld for MemoryWorld {
 
     fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
         self.poi.as_mut()
+    }
+
+    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {

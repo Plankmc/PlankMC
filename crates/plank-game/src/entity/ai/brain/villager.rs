@@ -394,12 +394,20 @@ fn raid_package() -> ActivitySpec {
                     ])),
                 )),
             ),
-            (0, V::CelebrateVillagersSurvivedRaid.node()),
+            (
+                0,
+                V::CelebrateVillagersSurvivedRaid(
+                    super::behaviors::villager_raid::CelebrateState::NEW,
+                )
+                .node(),
+            ),
             (
                 2,
                 BehaviorNode::OneShot(OneShotKind::TriggerIf(
                     MobPredicate(super::behaviors::villager_raid::raid_exists_and_active),
-                    Box::new(OneShotKind::Villager(V::LocateHidingPlace)),
+                    Box::new(OneShotKind::Villager(V::LocateHidingPlace(
+                        super::behaviors::villager_raid::LocateHidingPlace::RAID,
+                    ))),
                 )),
             ),
             (5, minimal_look()),
@@ -412,8 +420,15 @@ fn hide_package() -> ActivitySpec {
     ActivitySpec::new(
         Activity::Hide,
         vec![
-            (0, V::SetHiddenState.node()),
-            (1, V::LocateHidingPlace.node()),
+            (
+                0,
+                V::SetHiddenState(super::behaviors::villager_raid::SetHiddenStateState::NEW).node(),
+            ),
+            (
+                1,
+                V::LocateHidingPlace(super::behaviors::villager_raid::LocateHidingPlace::HIDE)
+                    .node(),
+            ),
             (5, minimal_look()),
         ],
     )

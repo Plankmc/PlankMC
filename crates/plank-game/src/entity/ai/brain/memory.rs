@@ -366,6 +366,13 @@ pub struct Memories {
     /// A schedule update some behavior requested this tick (M11e BA): the brain applies it
     /// right after that behavior, exactly where the source's call sits.
     schedule_update: bool,
+    /// An activity a behavior asked to activate this tick (M11e RB):
+    /// `brain.setActiveActivityIfPossible(activity)`, applied by the brain right after that
+    /// behavior.
+    activity_request: Option<Activity>,
+    /// An activity a behavior asked to become the default (M11e RB):
+    /// `brain.setDefaultActivity(activity)`, applied right after that behavior.
+    default_activity_request: Option<Activity>,
 }
 
 impl Memories {
@@ -553,6 +560,27 @@ impl Memories {
     /// Takes the pending schedule update request.
     pub fn take_schedule_update(&mut self) -> bool {
         std::mem::take(&mut self.schedule_update)
+    }
+
+    /// Requests the source's `brain.setActiveActivityIfPossible(activity)` call: the brain
+    /// applies it right after the behavior that asked (M11e RB).
+    pub fn request_activity(&mut self, activity: Activity) {
+        self.activity_request = Some(activity);
+    }
+
+    /// Requests the source's `brain.setDefaultActivity(activity)` call (M11e RB).
+    pub fn request_default_activity(&mut self, activity: Activity) {
+        self.default_activity_request = Some(activity);
+    }
+
+    /// Takes the pending activity request.
+    pub fn take_activity_request(&mut self) -> Option<Activity> {
+        self.activity_request.take()
+    }
+
+    /// Takes the pending default-activity request.
+    pub fn take_default_activity_request(&mut self) -> Option<Activity> {
+        self.default_activity_request.take()
     }
 
     /// `isMemoryValue(memory, value)`.

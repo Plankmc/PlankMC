@@ -186,7 +186,9 @@ const TIMED: &[TimedCase] = &[
         ],
     },
     TimedCase {
-        kind: VillagerBehavior::CelebrateVillagersSurvivedRaid,
+        kind: VillagerBehavior::CelebrateVillagersSurvivedRaid(
+            super::behaviors::villager_raid::CelebrateState::NEW,
+        ),
         duration: (600, 600),
         entry: &[],
     },
@@ -309,7 +311,9 @@ const ONE_SHOT: &[OneShotCase] = &[
         required: &[MemoryId::WalkTarget],
     },
     OneShotCase {
-        kind: VillagerBehavior::LocateHidingPlace,
+        kind: VillagerBehavior::LocateHidingPlace(
+            super::behaviors::villager_raid::LocateHidingPlace::HIDE,
+        ),
         required: &[
             MemoryId::WalkTarget,
             MemoryId::Home,
@@ -325,7 +329,9 @@ const ONE_SHOT: &[OneShotCase] = &[
         required: &[],
     },
     OneShotCase {
-        kind: VillagerBehavior::SetHiddenState,
+        kind: VillagerBehavior::SetHiddenState(
+            super::behaviors::villager_raid::SetHiddenStateState::NEW,
+        ),
         required: &[MemoryId::HidingPlace, MemoryId::HeardBellTime],
     },
 ];
@@ -709,6 +715,10 @@ fn m11e_seam_villager_spec_registers_required_memories_without_extra_draws() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table-driven check over the seam's neutral dispatch"
+)]
 fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
     use crate::entity::ai::control::{JumpControl, LookControl, MoveControl};
     use crate::entity::ai::sensing::Sensing;
@@ -728,6 +738,24 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
             VillagerBehavior::UpdateActivityFromSchedule
                 | VillagerBehavior::VillageBoundRandomStroll(_)
                 | VillagerBehavior::GoToClosestVillage
+        )
+    }
+
+    // RB's raid reactions act in this bare level (or draw the level random): they are
+    // covered by RB's own tests.
+    fn filled_by_rb(kind: &VillagerBehavior) -> bool {
+        matches!(
+            kind,
+            VillagerBehavior::VillagerPanicTrigger
+                | VillagerBehavior::VillagerCalmDown
+                | VillagerBehavior::ReactToBell
+                | VillagerBehavior::SetRaidStatus
+                | VillagerBehavior::ResetRaidStatus
+                | VillagerBehavior::RingBell
+                | VillagerBehavior::MoveToSkySeeingSpot
+                | VillagerBehavior::LocateHidingPlace(_)
+                | VillagerBehavior::SetHiddenState(_)
+                | VillagerBehavior::CelebrateVillagersSurvivedRaid(_)
         )
     }
 
@@ -755,7 +783,7 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
 
     let mut memories = Memories::default();
     for case in ONE_SHOT {
-        if filled_by_ba(&case.kind) {
+        if filled_by_ba(&case.kind) || filled_by_rb(&case.kind) {
             continue;
         }
         let mut kind = case.kind;
@@ -767,6 +795,9 @@ fn m11e_seam_villager_behaviors_do_not_draw_or_mutate_memories() {
     // Every timed leaf refuses to start, with every required memory registered or not,
     // and neither draws a duration nor changes a memory.
     for case in TIMED {
+        if filled_by_rb(&case.kind) {
+            continue;
+        }
         for register_required in [false, true] {
             let mut memories = Memories::default();
             if register_required {

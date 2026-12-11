@@ -159,8 +159,16 @@ impl Brain {
                     entry.node.try_start(cx, &mut self.memories, time);
                 }
             }
-            // A behavior that called `updateActivityFromSchedule` (M11e BA) gets it applied
-            // at its own point in the start pass, like the source's call.
+            // A behavior that called `setDefaultActivity`, `setActiveActivityIfPossible` or
+            // `updateActivityFromSchedule` gets it applied at its own point in the start
+            // pass, like the source's calls (M11e BA and RB).
+            if let Some(activity) = self.memories.take_default_activity_request() {
+                self.default = activity;
+            }
+            if let Some(activity) = self.memories.take_activity_request() {
+                self.set_active_activity_if_possible(activity);
+                self.publish_activity();
+            }
             if self.memories.take_schedule_update() {
                 let day_time = cx.mob.world.context_ref().environment.day_time;
                 self.update_activity_from_schedule(time, day_time);
