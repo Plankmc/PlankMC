@@ -1,0 +1,80 @@
+# M11d world lab: tamed pets and a moving owner (M11D plan 4.5).
+#
+# A 40 x 40 fenced field at night with one survival player (Resistance IV, `tough`) that is
+# teleported along a fixed path every 20 s. Three sitting wolves, two standing wolves, two
+# standing cats, a sitting cat and a parrot are summoned tamed (Owner = the offline UUID of
+# Mob1; the lab has no /data command, so NBT at summon time is the only control). Wild
+# skeletons with bows, phantoms and creepers harass the player; wolves retaliate when their
+# owner is hurt and cats scare phantoms. The parrot lands on the owner's shoulder (the
+# player's shoulder data), where a hurt or falling owner releases it again.
+#
+# Compared over ten runs per server, per run (the player path drives every pet):
+#  * pet-to-owner distance (`owner.<group>.dist` and its mean) of sitting and standing pets;
+#  * teleports per minute (a snapshot jump above 12 blocks that ends within 4 blocks of the
+#    owner: a heuristic for the teleport-to-owner rule);
+#  * sitting counts (`track ... Sitting 1`), pet survivors and kills (skeleton survivors,
+#    drops such as bones and arrows), and the lifetime of phantoms and creepers.
+#
+# Mob1's offline UUID is 60cc8ac5-0e3c-3aaf-a73d-e7f1b26dc8c2.
+
+name    pets
+runs    10
+seconds 240
+snapshot 5
+time    18000
+difficulty normal
+
+stand   20 -60 20 tough
+
+# The field.
+fill    0 -60 0 40 -60 0 minecraft:oak_fence
+fill    0 -60 40 40 -60 40 minecraft:oak_fence
+fill    0 -60 1 0 -60 39 minecraft:oak_fence
+fill    40 -60 1 40 -60 39 minecraft:oak_fence
+
+mob     wolves    minecraft:wolf    3 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:1b}
+mob     roamers   minecraft:wolf    2 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030]}
+mob     cats      minecraft:cat     2 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:0b}
+mob     sitters   minecraft:cat     1 20 -60 20 2 5 {Owner:[I;1624017605,238828207,-1489115151,-1301428030],Sitting:1b}
+mob     parrot    minecraft:parrot  1 20 -60 20 1 3 {Owner:[I;1624017605,238828207,-1489115151,-1301428030]}
+mob     skeletons minecraft:skeleton 3 20 -60 20 8 12 {equipment:{mainhand:{id:"minecraft:bow",count:1}}}
+mob     phantoms  minecraft:phantom  2 20 -60 20 8 12
+mob     creepers  minecraft:creeper  2 20 -60 20 6 10
+
+# The owner's path: a jump of 12 to 26 blocks every 20 s, so pets lag and teleport.
+at 20  tp Mob1 6 -60 20
+at 40  tp Mob1 6 -60 32
+at 60  tp Mob1 32 -60 32
+at 80  tp Mob1 32 -60 8
+at 100 tp Mob1 8 -60 8
+at 120 tp Mob1 8 -60 32
+at 140 tp Mob1 34 -60 20
+at 160 tp Mob1 6 -60 20
+at 180 tp Mob1 6 -60 34
+at 200 tp Mob1 34 -60 34
+
+# Distance to stand 1 and teleports, for sitting and standing pets.
+owner   wolves  1 12
+owner   roamers 1 12
+owner   cats    1 12
+owner   sitters 1 12
+owner   parrot  1 8
+
+track   wolves  Sitting 1
+track   cats    Sitting 1
+track   sitters Sitting 1
+track   roamers Sitting 0
+
+boss    phantoms
+boss    creepers
+
+mark    60
+mark    120
+mark    180
+
+per_run wolves.travel roamers.travel cats.travel
+disp_floor   3
+travel_floor 12
+count_floor  2
+time_floor   10
+share_floor  0.25

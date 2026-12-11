@@ -170,6 +170,14 @@ no hook in M11c2: the Paper events below are catalogued for the package that exp
 | `DragonEggFormEvent` | `block.dragon_egg_form` | yes: no egg | the new block state | app `game/end/fight.rs`, the first kill |
 | `EnderDragonFireballHitEvent`, `EnderDragonFlameEvent`, `EnderDragonShootFireballEvent` | (none) | n/a | n/a | the breath cloud and the dragon fireball are not entities yet |
 
+## M11d: passive mobs and vehicles
+
+[ADR 0027](adr/0027-passive-mobs-pets-mounts-and-vehicles.md) adds live riding and leash
+interactions. The wired leash, turtle and skeleton-horse trap hooks are listed in the M11a
+table above; `inventory.open` also covers entity containers, as listed in the M10 table.
+Those rows describe their cancellation and modification behavior; they do not imply that
+every corresponding Paper event is exposed.
+
 ## Planned
 
 Ids follow `<subject>.<verb>`. Each row names the point where the hook goes when the next package

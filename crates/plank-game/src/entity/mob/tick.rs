@@ -1018,6 +1018,10 @@ fn travel_mob(
     if mob.species.nautilus_base().is_some() {
         input.nautilus_swim = true;
     }
+    // M11d DM: a dolphin's own `travelInWater` (it sinks without a target).
+    if matches!(mob.species, super::species::Species::Dolphin(_)) {
+        input.dolphin_swim = Some(mob.mob.target.is_some());
+    }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
         input.fluids.in_lava = false;

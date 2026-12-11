@@ -25,7 +25,8 @@
 //! * **Entities (M10):** [`entities`] runs an entity scenario (falling blocks, TNT craters, or
 //!   players at real time) on both servers and compares the saved worlds with their entity
 //!   chunks, crater statistics, or the players' health and food.
-//! * **Mobs (M11a):** [`mobs`] runs a mob scenario (`pasture`, `siege`, `maze`, `herd`) ten times
+//! * **Mobs (M11a):** [`mobs`] runs a mob scenario (`pasture`, `siege`, `maze`, `herd`, and
+//!   the M11d `farm`, `pets` and `rails`) ten times
 //!   on both servers and compares displacement, time to target, survival, drops and heat maps
 //!   as distributions.
 //!

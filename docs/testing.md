@@ -784,6 +784,20 @@ cargo nextest run -p plank-testkit --test inprocess -E 'test(/^bosses_e2e::/)'
 cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(bosses|sculk)::/)'
 ```
 
+## Passive mobs, pets, mounts and vehicles (M11d)
+
+[ADR 0027](adr/0027-passive-mobs-pets-mounts-and-vehicles.md) describes the random and
+persistence rules behind these checks.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle fixtures | `crates/plank-game/src/entity/ai/testdata/{mobdata_d,spawn_d,trace_d,breed}.digest` | Species data, spawning, individual traces and breeding. Breeding comparisons exclude the parent-random `R` line when the oracle's separate streams differ from the shared entity random. |
+| System fixtures | `crates/plank-game/src/entity/ai/testdata/{boat,minecart,ride,leash,hive,rootvehicle}.digest` | Vehicle movement, ridden input, leash forces, hive occupants and vehicle-stack persistence. The vehicle captures do not alone establish connected-client parity. |
+| Differential | `differential_save::plank_pregenerated_creatures_open_in_paper` | Generated creature identities and interoperability on opening a pregenerated world. |
+
+**TODO (milestone lead):** Add the landing SD differential suites and world-lab farm, pets
+and rails scenarios here, with their actual names and results once integrated.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
@@ -960,7 +974,11 @@ end arena: four crystals heal it, destroyed at 90 s, player hits bring it down a
 death animation runs), `deep_dark` (a roofed sculk field: a shrieker summons a warden, four cow
 deaths with player credit feed a catalyst that spreads, a sensor primes TNT) and `wither_build`
 (the wither summoned at its build pattern in a nether stage: skull hurts, block breaking, the
-nether star). Per metric the means must
+nether star). M11d adds `farm` (breeding pairs of the passive and tamable animals, turtles,
+bees: births per species, child ages and variants, eggs, honey level), `pets` (tamed wolves,
+cats and a parrot with a moving owner, skeletons, phantoms: owner distance, teleports, sitting)
+and `rails` (a powered loop, a hopper minecart: lap time, position bins, item units,
+collisions). Per metric the means must
 agree within three pooled standard deviations plus a floor, distributions within a
 Kolmogorov-Smirnov limit, heat maps within a total variation limit, and Plank's tick rate may
 not be below Paper's by more than a floor; the thresholds are in each scenario file and in the

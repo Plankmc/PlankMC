@@ -336,6 +336,20 @@ pub enum DolphinGoal {
         /// The player it swims with.
         player: Option<i32>,
     },
+    /// `Dolphin.MoveToItemGoal`.
+    MoveToItem {
+        /// `cooldown`: the next tick it may start.
+        cooldown: i32,
+    },
+    /// `Dolphin.PlayWithItemsGoal`.
+    PlayWithItems,
+    /// `FollowPlayerRiddenEntityGoal` for a ridden boat or nautilus.
+    FollowRidden {
+        /// The boat variant (else the nautilus).
+        boat: bool,
+        /// The player it follows.
+        following: Option<i32>,
+    },
     /// `RandomSwimmingGoal`.
     RandomSwim {
         /// `speedModifier`.
@@ -362,7 +376,10 @@ impl DolphinGoal {
             | Self::TryFindLiquid
             | Self::SwimToTreasure { .. }
             | Self::SwimWithPlayer { .. }
-            | Self::RandomSwim { .. } => MOVE | LOOK,
+            | Self::RandomSwim { .. }
+            | Self::FollowRidden { .. } => MOVE | LOOK,
+            Self::MoveToItem { .. } => MOVE,
+            Self::PlayWithItems => 0,
             Self::Jump { .. } => JUMP,
         }
     }
@@ -375,6 +392,9 @@ impl DolphinGoal {
             Self::SwimToTreasure { .. } => "DolphinSwimToTreasureGoal",
             Self::SwimWithPlayer { .. } => "DolphinSwimWithPlayerGoal",
             Self::RandomSwim { .. } => "RandomSwimmingGoal",
+            Self::MoveToItem { .. } => "MoveToItemGoal",
+            Self::PlayWithItems => "PlayWithItemsGoal",
+            Self::FollowRidden { .. } => "FollowPlayerRiddenEntityGoal",
             Self::Jump { .. } => "DolphinJumpGoal",
         }
     }
@@ -417,6 +437,15 @@ impl DolphinGoal {
                     None => false,
                 }
             }
+            Self::MoveToItem { cooldown } => {
+                if *cooldown > cx.mob.base().tick_count {
+                    return false;
+                }
+                !nearby_items(cx).is_empty()
+            }
+            Self::PlayWithItems => has_held_item(cx.mob),
+            // `hasMovedHorizontallyRecently` is a player fact the port does not expose.
+            Self::FollowRidden { .. } => false,
             Self::Jump { interval, .. } => {
                 let roll = cx.mob.e().next_int(*interval);
                 if roll != 0 {
@@ -431,7 +460,7 @@ impl DolphinGoal {
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
             Self::BreathAir => cx.mob.base().air < 140,
-            Self::TryFindLiquid => false,
+            Self::TryFindLiquid | Self::FollowRidden { .. } => false,
             Self::SwimToTreasure { stuck } => {
                 let pos = dolphin(&cx.mob.mob().species).and_then(|data| data.treasure_pos);
                 pos.is_some_and(|treasure| {
@@ -444,6 +473,9 @@ impl DolphinGoal {
                 player_is_swimming(cx.mob, player) && player_distance_sqr(cx.mob, player) < 256.0
             }),
             Self::RandomSwim { .. } => !cx.nav.is_done(),
+            // The default `Goal.canContinueToUse` is `canUse` (no extra draw here).
+            Self::MoveToItem { .. } => true,
+            Self::PlayWithItems => has_held_item(cx.mob),
             Self::Jump { .. } => {
                 let motion = cx.mob.base().motion;
                 let pitch = cx.mob.base().pitch;
@@ -505,6 +537,18 @@ impl DolphinGoal {
                     give_grace(cx.mob, player);
                 }
             }
+            Self::MoveToItem { cooldown } => {
+                let items = nearby_items(cx);
+                if let Some(first) = items.first() {
+                    let target = crate::entity::EntityRef::Stored(*first);
+                    cx.nav.move_to_entity(cx.mob, target, 1.2);
+                    if let Some(sound) = sound_id("minecraft:entity.dolphin.play") {
+                        cx.mob.sound(sound, 1.0, 1.0);
+                    }
+                }
+                *cooldown = 0;
+            }
+            Self::PlayWithItems | Self::FollowRidden { .. } => {}
             Self::RandomSwim { wanted, speed, .. } => {
                 let Vec3 { x, y, z } = *wanted;
                 cx.nav.move_to_pos(cx.mob, x, y, z, *speed);
@@ -547,6 +591,15 @@ impl DolphinGoal {
                 *player = None;
                 cx.nav.stop();
             }
+            Self::MoveToItem { cooldown } => {
+                if drop_item(cx.mob) {
+                    *cooldown = cx.mob.base().tick_count + cx.mob.e().next_int(100);
+                }
+            }
+            Self::PlayWithItems => {
+                drop_item(cx.mob);
+            }
+            Self::FollowRidden { following, .. } => *following = None,
             Self::RandomSwim { .. } => cx.nav.stop(),
             Self::Jump { .. } => cx.mob.base_mut().pitch = 0.0,
             Self::BreathAir | Self::TryFindLiquid => {}
@@ -559,7 +612,7 @@ impl DolphinGoal {
             Self::BreathAir => find_air_position(cx),
             // The treasure body is unreachable: the locator answers none today, so the goal
             // is always stuck; M11e fills the locator.
-            Self::TryFindLiquid | Self::SwimToTreasure { .. } => {}
+            Self::TryFindLiquid | Self::SwimToTreasure { .. } | Self::FollowRidden { .. } => {}
             Self::SwimWithPlayer { player, speed } => {
                 let Some(player) = *player else {
                     return;
@@ -583,6 +636,16 @@ impl DolphinGoal {
             Self::RandomSwim { wanted, speed, .. } => {
                 let Vec3 { x, y, z } = *wanted;
                 let _ = (x, y, z, speed);
+            }
+            Self::MoveToItem { .. } => {
+                let items = nearby_items(cx);
+                if let Some(first) = items.first() {
+                    let target = crate::entity::EntityRef::Stored(*first);
+                    cx.nav.move_to_entity(cx.mob, target, 1.2);
+                }
+            }
+            Self::PlayWithItems => {
+                drop_item(cx.mob);
             }
             Self::Jump { breached, .. } => {
                 let pos = cx.mob.base().block_pos();
@@ -672,6 +735,25 @@ pub fn register_goals(ai: &mut MobAi, _type_id: i32) {
         )),
     );
     goals.add(
+        7,
+        GoalKind::Dolphin(DolphinGoal::MoveToItem { cooldown: 0 }),
+    );
+    goals.add(8, GoalKind::Dolphin(DolphinGoal::PlayWithItems));
+    goals.add(
+        8,
+        GoalKind::Dolphin(DolphinGoal::FollowRidden {
+            boat: true,
+            following: None,
+        }),
+    );
+    goals.add(
+        8,
+        GoalKind::Dolphin(DolphinGoal::FollowRidden {
+            boat: false,
+            following: None,
+        }),
+    );
+    goals.add(
         9,
         GoalKind::AvoidEntity(movement::AvoidEntityGoal::new(
             target::EntityClass::Guardian,
@@ -692,6 +774,96 @@ pub fn register_goals(ai: &mut MobAi, _type_id: i32) {
 // =============================================================================================
 // Goal helpers
 // =============================================================================================
+
+/// The item entities within 8 blocks the dolphin may pick up: no pickup delay, alive and in
+/// water (`Dolphin.ALLOWED_ITEMS`).
+fn nearby_items(cx: &AiCx<'_, '_>) -> Vec<i32> {
+    let aabb =
+        crate::entity::ai::goal::target::inflate(cx.mob.base().bounding_box(), 8.0, 8.0, 8.0);
+    let entities = &cx.mob.world.context_ref().entities;
+    entities
+        .query(&aabb, |_| true)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            crate::entity::index::IndexEntry::Entity(id) => Some(id),
+            crate::entity::index::IndexEntry::Player(_) => None,
+        })
+        .filter(|id| {
+            entities.get(*id).is_some_and(|entity| {
+                entity.base.is_alive()
+                    && entity.base.physics.in_water
+                    && matches!(
+                        &entity.kind,
+                        crate::entity::EntityKind::Item(item) if item.pickup_delay == 0
+                    )
+            })
+        })
+        .collect()
+}
+
+/// Whether the dolphin holds an item in its main hand.
+fn has_held_item(mob: &MobCtx<'_>) -> bool {
+    !mob.mob()
+        .mob
+        .equipment
+        .get(plank_items::components::equippable::EquipmentSlot::Mainhand)
+        .is_empty()
+}
+
+/// `Dolphin.ItemGoal.dropItem`: take the main hand and throw it; whether there was one.
+fn drop_item(cx: &mut MobCtx<'_>) -> bool {
+    let stack = cx.mob_mut().mob.equipment.set(
+        plank_items::components::equippable::EquipmentSlot::Mainhand,
+        plank_items::ItemStack::EMPTY,
+    );
+    if stack.is_empty() {
+        return false;
+    }
+    throw_item(cx, stack);
+    true
+}
+
+/// `Dolphin.ItemGoal.drop`: a new item entity at the dolphin's eye minus 0.3, pickup delay 40,
+/// thrown by it, with its motion from the yaw and pitch and two `E` draws (`dir`, `pow2`).
+fn throw_item(cx: &mut MobCtx<'_>, stack: plank_items::ItemStack) {
+    use std::f32::consts::{PI, TAU};
+
+    let pos = cx.base().pos;
+    let eye = cx.eye_pos().y;
+    let yaw = cx.base().yaw;
+    let pitch = cx.base().pitch;
+    let thrower = cx.base().uuid;
+    let context = cx.world.context();
+    let id = context.entity_ids.next();
+    let random = &mut context.entity_random;
+    let uuid = crate::util::uuid::insecure_uuid(random);
+    let item_yaw = random.next_float() * 360.0;
+    // The constructor's default motion draws happen before the override.
+    let _ = crate::entity::item::default_motion(random);
+    let dir = random.next_float() * TAU;
+    let pow2 = 0.02 * random.next_float();
+    let yaw_rad = yaw * (PI / 180.0);
+    let pitch_rad = pitch * (PI / 180.0);
+    let motion = [
+        f64::from(
+            0.3 * -crate::util::mth::sin(yaw_rad) * crate::util::mth::cos(pitch_rad)
+                + crate::util::mth::cos(dir) * pow2,
+        ),
+        f64::from(0.3 * crate::util::mth::sin(pitch_rad) * 1.5),
+        f64::from(
+            0.3 * crate::util::mth::cos(yaw_rad) * crate::util::mth::cos(pitch_rad)
+                + crate::util::mth::sin(dir) * pow2,
+        ),
+    ];
+    let spec = crate::entity::item::SpawnSpec {
+        pos: [pos.x, eye - 0.3, pos.z],
+        motion,
+        pickup_delay: 40,
+        thrower: Some(thrower),
+    };
+    let entity = crate::entity::item::new_entity(id, uuid, stack, &spec, item_yaw);
+    crate::entity::add_fresh_entity(cx.world, entity);
+}
 
 /// `getNearestPlayer(targeting, this)` narrowed to the players whose swimming state is known.
 fn nearest_swimming_player(mob: &mut MobCtx<'_>) -> Option<i32> {

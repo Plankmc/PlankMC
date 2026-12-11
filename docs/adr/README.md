@@ -31,3 +31,4 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0024](0024-natural-spawning-and-despawning.md) | Natural spawning and despawning | Accepted, amended by 0025 |
 | [0025](0025-hostile-mobs-and-lightning.md) | Hostile mobs and lightning | Accepted |
 | [0026](0026-bosses-the-warden-and-sculk.md) | Bosses, the warden and sculk | Accepted |
+| [0027](0027-passive-mobs-pets-mounts-and-vehicles.md) | Passive mobs, pets, mounts and vehicles | Accepted |

@@ -183,6 +183,9 @@ pub struct TravelInput {
     /// A nautilus's own `AbstractNautilus.travelInWater` (M11d NT): the same shape as the
     /// frog's.
     pub nautilus_swim: bool,
+    /// A dolphin's own `Dolphin.travelInWater` (M11d DM): `Some(whether it has a target)`,
+    /// which decides the 0.005 sink.
+    pub dolphin_swim: Option<bool>,
 }
 
 impl TravelInput {
@@ -539,6 +542,40 @@ fn frog_travel_in_water(body: &mut dyn TravelBody, input: &TravelInput, state: &
     state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
 }
 
+/// `AbstractFish.travelInWater`: 0.01 of the input, the move, ×0.9, and a sink of 0.005
+/// without a target; no climb out of the water.
+fn fish_travel_in_water(
+    body: &mut dyn TravelBody,
+    input: &TravelInput,
+    state: &mut TravelState,
+    has_target: bool,
+) {
+    state.motion = drive_relative(input, state.motion, |_| 0.01);
+    travel_move(body, input, state);
+    let m = state.motion;
+    state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+    if !has_target {
+        state.motion.y += -0.005;
+    }
+}
+
+/// `Dolphin.travelInWater`: the input at the mob's speed, the move, ×0.9, and a sink of
+/// 0.005 without a target; no climb out of the water.
+fn dolphin_travel_in_water(
+    body: &mut dyn TravelBody,
+    input: &TravelInput,
+    state: &mut TravelState,
+    has_target: bool,
+) {
+    state.motion = drive_relative(input, state.motion, |drive| drive.speed);
+    travel_move(body, input, state);
+    let m = state.motion;
+    state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
+    if !has_target {
+        state.motion.y += -0.005;
+    }
+}
+
 /// `travelInFluid`: water (`travelInWater`) or lava (`travelInLava`), then `jumpOutOfFluid`.
 fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
     let falling = state.motion.y <= 0.0;
@@ -548,15 +585,7 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
     if input.fluids.in_water
         && let Some(has_target) = input.fish_swim
     {
-        // `AbstractFish.travelInWater`: 0.01 of the input, the move, ×0.9, and a sink of
-        // 0.005 without a target; no climb out of the water.
-        state.motion = drive_relative(input, state.motion, |_| 0.01);
-        travel_move(body, input, state);
-        let m = state.motion;
-        state.motion = Vec3::new(m.x * 0.9, m.y * 0.9, m.z * 0.9);
-        if !has_target {
-            state.motion.y += -0.005;
-        }
+        fish_travel_in_water(body, input, state, has_target);
         return;
     }
     if input.fluids.in_water
@@ -589,6 +618,12 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
     }
     if input.fluids.in_water && (input.frog_swim || input.nautilus_swim) {
         frog_travel_in_water(body, input, state);
+        return;
+    }
+    if input.fluids.in_water
+        && let Some(has_target) = input.dolphin_swim
+    {
+        dolphin_travel_in_water(body, input, state, has_target);
         return;
     }
     let result = if input.fluids.in_water {
