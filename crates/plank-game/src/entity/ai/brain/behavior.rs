@@ -151,6 +151,10 @@ pub enum BehaviorKind {
     ShootTongue(behaviors::frog::ShootTongue),
     /// `PlayDead` (M11d AX).
     AxolotlPlayDead(crate::entity::mob::kinds::axolotl::ai::PlayDead),
+    /// `PrepareRamNearestTarget` (M11d GT).
+    PrepareRamNearestTarget(behaviors::goat::PrepareRamNearestTarget),
+    /// `RamTarget` (M11d GT).
+    RamTarget(behaviors::goat::RamTarget),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -271,6 +275,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
             Self::ShootTongue(_) => "ShootTongue",
             Self::AxolotlPlayDead(_) => "PlayDead",
+            Self::PrepareRamNearestTarget(_) => "PrepareRamNearestTarget",
+            Self::RamTarget(_) => "RamTarget",
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -299,6 +305,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
             Self::ShootTongue(b) => b.entry_condition(),
             Self::AxolotlPlayDead(b) => b.entry_condition(),
+            Self::PrepareRamNearestTarget(b) => b.entry_condition(),
+            Self::RamTarget(b) => b.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -331,6 +339,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
             Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
             Self::AxolotlPlayDead(b) => b.check_extra_start_conditions(cx, memories),
+            Self::PrepareRamNearestTarget(b) => b.check_extra_start_conditions(cx, memories),
+            Self::RamTarget(b) => b.check_extra_start_conditions(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -359,6 +369,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
             Self::ShootTongue(b) => b.start(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.start(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.start(cx, memories, time),
+            Self::RamTarget(b) => b.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -392,6 +404,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
             Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.can_still_use(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.can_still_use(cx, memories, time),
+            Self::RamTarget(b) => b.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -420,6 +434,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
             Self::ShootTongue(b) => b.tick(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.tick(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.tick(cx, memories, time),
+            Self::RamTarget(b) => b.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -448,6 +464,8 @@ impl BehaviorKind {
             Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
             Self::ShootTongue(b) => b.stop(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.stop(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.stop(cx, memories, time),
+            Self::RamTarget(b) => b.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),

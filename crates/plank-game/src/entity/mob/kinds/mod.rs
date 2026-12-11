@@ -416,8 +416,8 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
-                // M11d WF/FO: the wolf and the fox are Animals.
-                | Self::D1(D1::Wolf | D1::Fox)
+                // M11d WF/FO/GT: the wolf, fox, goat and polar bear are Animals.
+                | Self::D1(D1::Wolf | D1::Fox | D1::Goat | D1::PolarBear)
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -481,6 +481,9 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
         pig::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Strider(_)) {
         strider::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Goat(_)) {
+        // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
+        goat::play_eating_sound(cx);
     }
 }
 

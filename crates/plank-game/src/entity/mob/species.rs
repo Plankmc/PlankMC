@@ -403,6 +403,9 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE.
                 | Self::Bee(_)
+                // M11d GT.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 
@@ -490,6 +493,9 @@ impl Species {
                 | Self::Axolotl(_)
                 // M11d BE: the bee is an `Animal`.
                 | Self::Bee(_)
+                // M11d GT: the goat and the polar bear are `Animal`s.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
         )
     }
 
