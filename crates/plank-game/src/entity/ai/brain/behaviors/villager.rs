@@ -15,6 +15,7 @@
 use super::super::behavior::{BehaviorKind, BehaviorNode, OneShotKind};
 use super::super::memory::{Memories, MemoryId, MemoryStatus};
 use super::NO_TIMEOUT;
+use super::villager_job;
 use crate::entity::ai::AiCx;
 
 /// A reserved village behavior identity (one entry per source behavior class; the source
@@ -35,8 +36,8 @@ pub enum VillagerBehavior {
     PoiCompetitorScan,
     /// `LookAndFollowTradingPlayerSink` (timed).
     LookAndFollowTradingPlayerSink,
-    /// `AcquirePoi` (reads `absent(memory)`).
-    AcquirePoi(MemoryId),
+    /// `AcquirePoi` (reads `absent(memory)`), with its scheduler and retry cache.
+    AcquirePoi(villager_job::AcquirePoi),
     /// `GoToPotentialJobSite` (timed).
     GoToPotentialJobSite,
     /// `YieldJobSite`.
@@ -45,12 +46,12 @@ pub enum VillagerBehavior {
     AssignProfessionFromJobSite,
     /// `ResetProfession`.
     ResetProfession,
-    /// `WorkAtPoi` (timed).
-    WorkAtPoi,
+    /// `WorkAtPoi` (timed), with its check clock.
+    WorkAtPoi(villager_job::WorkAtPoi),
     /// `WorkAtComposter` (timed), with its instance fields.
     WorkAtComposter(super::villager_farm::WorkAtComposterState),
-    /// `StrollToPoiList`.
-    StrollToPoiList,
+    /// `StrollToPoiList`, with its next start time.
+    StrollToPoiList(villager_job::StrollToPoiList),
     /// `HarvestFarmland` (timed), with its instance fields.
     HarvestFarmland(super::villager_farm::HarvestFarmlandState),
     /// `UseBonemeal` (timed), with its instance fields.
@@ -100,6 +101,21 @@ pub enum VillagerBehavior {
 }
 
 impl VillagerBehavior {
+    /// `AcquirePoi` for `memory`, with a fresh scheduler and retry cache.
+    pub const fn acquire_poi(memory: MemoryId) -> Self {
+        Self::AcquirePoi(villager_job::AcquirePoi::new(memory))
+    }
+
+    /// `WorkAtPoi` with no check yet.
+    pub const fn work_at_poi() -> Self {
+        Self::WorkAtPoi(villager_job::WorkAtPoi::new())
+    }
+
+    /// `StrollToPoiList`, never run yet.
+    pub const fn stroll_to_poi_list() -> Self {
+        Self::StrollToPoiList(villager_job::StrollToPoiList::new())
+    }
+
     /// All reserved identities, in declaration order, with the canonical memory of the
     /// parameterized ones.
     pub const ALL: &'static [Self] = &[
@@ -110,14 +126,14 @@ impl VillagerBehavior {
         Self::ValidateNearbyPoi(MemoryId::JobSite),
         Self::PoiCompetitorScan,
         Self::LookAndFollowTradingPlayerSink,
-        Self::AcquirePoi(MemoryId::PotentialJobSite),
+        Self::acquire_poi(MemoryId::PotentialJobSite),
         Self::GoToPotentialJobSite,
         Self::YieldJobSite,
         Self::AssignProfessionFromJobSite,
         Self::ResetProfession,
-        Self::WorkAtPoi,
+        Self::work_at_poi(),
         Self::WorkAtComposter(super::villager_farm::WorkAtComposterState::INITIAL),
-        Self::StrollToPoiList,
+        Self::stroll_to_poi_list(),
         Self::HarvestFarmland(super::villager_farm::HarvestFarmlandState::INITIAL),
         Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL),
         Self::ShowTradesToPlayer,
@@ -168,9 +184,9 @@ impl VillagerBehavior {
             Self::YieldJobSite => "YieldJobSite",
             Self::AssignProfessionFromJobSite => "AssignProfessionFromJobSite",
             Self::ResetProfession => "ResetProfession",
-            Self::WorkAtPoi => "WorkAtPoi",
+            Self::WorkAtPoi(_) => "WorkAtPoi",
             Self::WorkAtComposter(_) => "WorkAtComposter",
-            Self::StrollToPoiList => "StrollToPoiList",
+            Self::StrollToPoiList(_) => "StrollToPoiList",
             Self::HarvestFarmland(_) => "HarvestFarmland",
             Self::UseBonemeal(_) => "UseBonemeal",
             Self::ShowTradesToPlayer => "ShowTradesToPlayer",
@@ -205,7 +221,7 @@ impl VillagerBehavior {
             Self::VillagerPanicTrigger
                 | Self::LookAndFollowTradingPlayerSink
                 | Self::GoToPotentialJobSite
-                | Self::WorkAtPoi
+                | Self::WorkAtPoi(_)
                 | Self::WorkAtComposter(_)
                 | Self::HarvestFarmland(_)
                 | Self::UseBonemeal(_)
@@ -255,7 +271,7 @@ impl VillagerBehavior {
             Self::GoToPotentialJobSite => {
                 &[(MemoryId::PotentialJobSite, MemoryStatus::ValuePresent)]
             }
-            Self::WorkAtPoi | Self::WorkAtComposter(_) => &[
+            Self::WorkAtPoi(_) | Self::WorkAtComposter(_) => &[
                 (MemoryId::JobSite, MemoryStatus::ValuePresent),
                 (MemoryId::LookTarget, MemoryStatus::Registered),
             ],
@@ -313,9 +329,10 @@ impl VillagerBehavior {
             register(memory);
         }
         match self {
-            Self::ValidateNearbyPoi(memory)
-            | Self::AcquirePoi(memory)
-            | Self::SetWalkTargetFromBlockMemory(memory) => register(memory),
+            Self::ValidateNearbyPoi(memory) | Self::SetWalkTargetFromBlockMemory(memory) => {
+                register(memory);
+            }
+            Self::AcquirePoi(state) => state.register(register),
             _ => {}
         }
     }
@@ -337,7 +354,7 @@ impl VillagerBehavior {
             Self::SetWalkTargetFromBlockMemory(_) => {
                 &[MemoryId::CantReachWalkTargetSince, MemoryId::WalkTarget]
             }
-            Self::StrollToPoiList => &[
+            Self::StrollToPoiList(_) => &[
                 MemoryId::WalkTarget,
                 MemoryId::SecondaryJobSite,
                 MemoryId::JobSite,
@@ -404,8 +421,8 @@ impl VillagerBehavior {
             | Self::YieldJobSite
             | Self::AssignProfessionFromJobSite
             | Self::ResetProfession
-            | Self::WorkAtPoi
-            | Self::StrollToPoiList => super::villager_job::trigger(kind, cx, memories, time),
+            | Self::WorkAtPoi(_)
+            | Self::StrollToPoiList(_) => super::villager_job::trigger(self, cx, memories, time),
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::trigger(self, cx, memories, time)
             }
@@ -434,8 +451,8 @@ impl VillagerBehavior {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::check_extra(kind, cx, memories)
             }
-            Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::check_extra(kind, cx, memories)
+            Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
+                super::villager_job::check_extra(self, cx, memories)
             }
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::check_extra(self, cx, memories)
@@ -458,8 +475,8 @@ impl VillagerBehavior {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::start(kind, cx, memories, time);
             }
-            Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::start(kind, cx, memories, time);
+            Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
+                super::villager_job::start(self, cx, memories, time);
             }
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::start(self, cx, memories, time);
@@ -487,8 +504,8 @@ impl VillagerBehavior {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::can_still_use(kind, cx, memories, time)
             }
-            Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::can_still_use(kind, cx, memories, time)
+            Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
+                super::villager_job::can_still_use(self, cx, memories, time)
             }
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::can_still_use(self, cx, memories, time)
@@ -513,8 +530,8 @@ impl VillagerBehavior {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::tick(kind, cx, memories, time);
             }
-            Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::tick(kind, cx, memories, time);
+            Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
+                super::villager_job::tick(self, cx, memories, time);
             }
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::tick(self, cx, memories, time);
@@ -537,8 +554,8 @@ impl VillagerBehavior {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
                 super::villager_daily::stop(kind, cx, memories, time);
             }
-            Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::stop(kind, cx, memories, time);
+            Self::GoToPotentialJobSite | Self::WorkAtPoi(_) => {
+                super::villager_job::stop(self, cx, memories, time);
             }
             Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::stop(self, cx, memories, time);

@@ -751,10 +751,12 @@ pub trait BlockWorld {
         None
     }
 
-    /// The level's point-of-interest index, when the level keeps one (M11e BR: the breeding
-    /// bed claim and the golem agreement read village points of interest). The default
-    /// answers `None`; a level that owns a [`PoiManager`](crate::village::poi::PoiManager)
-    /// answers it here.
+    /// The level's point-of-interest index, when the level keeps one (M11e BJ and BR: the
+    /// villager job claims, the breeding bed claim and the golem agreement read village
+    /// points of interest). The default answers `None`; a level that owns a
+    /// [`PoiManager`](crate::village::poi::PoiManager) answers it here (the application wires
+    /// its live `PoiLevel`). Searches see only the sections the caller loaded, like vanilla's
+    /// `getOrLoad` after its chunk loads.
     fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
         None
     }
