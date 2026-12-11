@@ -200,6 +200,12 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         ),
         // M11d RB: `Rabbit.BABY_DIMENSIONS`.
         Species::Rabbit(_) => (0.24, 0.4, 0.39),
+        // M11d HG: `HappyGhast.BABY_DIMENSIONS` (the type's box scaled 0.2375, eye 0.46875).
+        Species::HappyGhast(_) => (
+            width * kinds::happy_ghast::BABY_SCALE,
+            height * kinds::happy_ghast::BABY_SCALE,
+            kinds::happy_ghast::BABY_EYE_HEIGHT,
+        ),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }

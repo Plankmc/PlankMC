@@ -22,7 +22,8 @@
 //! * **Dried ghasts** (random and scheduled ticks): a random tick of a waterlogged one or one
 //!   with hydration above 0 schedules a tick in 5000 when none is pending (no `onPlace`).
 //!   Waterlogged, the tick raises the hydration (flags 2) with `block.dried_ghast.transition`
-//!   (volume 1, pitch 1) until 3, where it re-schedules 5000 instead of becoming a ghastling;
+//!   (volume 1, pitch 1) until 3, where it spawns a baby happy ghast in the block's place
+//!   (the block removed, the ghastling facing the block's facing, the ghastling spawn sound);
 //!   dry, it lowers the hydration (flags 2, no sound).
 
 use plank_types::BlockPos;
@@ -131,7 +132,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                         1.0,
                     );
                 } else {
-                    schedule_block_tick(world, pos, state, DRIED_GHAST_DELAY);
+                    hatch_ghastling(world, pos, state);
                 }
             } else if level > 0 {
                 let drier = with_int(state, "hydration", level - 1);
@@ -235,6 +236,41 @@ fn hatch_turtle_eggs(
 
 fn hydration(state: u16) -> i32 {
     get_int(state, "hydration").unwrap_or(0)
+}
+
+/// `DriedGhastBlock.spawnGhastling`: the block removed (no drops), a baby happy ghast at its
+/// bottom centre facing the block's facing, added for the BREEDING reason (no
+/// `finalizeSpawn`), then the ghastling spawn sound.
+fn hatch_ghastling(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    crate::world::remove_block(world, pos, false);
+    let Some(type_id) = crate::entity::types::type_id("minecraft:happy_ghast") else {
+        return;
+    };
+    let spawn_at = plank_types::Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    );
+    let mut ghastling = crate::entity::mob::spawn::create(world, type_id, spawn_at);
+    crate::entity::mob::kinds::happy_ghast::set_baby(&mut ghastling);
+    let rotation = crate::blocks::families::state::get_dir(state, "facing")
+        .map_or(0.0, crate::blocks::families::state::to_y_rot);
+    ghastling.base.yaw = rotation;
+    ghastling.base.old_yaw = rotation;
+    ghastling.base.pitch = 0.0;
+    ghastling.base.old_pitch = 0.0;
+    if let crate::entity::EntityKind::Mob(mob) = &mut ghastling.kind {
+        mob.mob.body.head_yaw = rotation;
+        mob.mob.body.old_head_yaw = rotation;
+        mob.mob.body.body_yaw = rotation;
+        mob.mob.body.old_body_yaw = rotation;
+    }
+    crate::entity::mob::spawn::add_mob(
+        world,
+        ghastling,
+        crate::hooks::SpawnReason::Breeding,
+    );
+    play_sound(world, pos, "minecraft:entity.ghastling.spawn", 1.0, 1.0);
 }
 
 /// `TurtleEggBlock.onSand`: `#sand` below.
@@ -716,22 +752,52 @@ mod tests {
             eggs_random_tick(&mut world, &mut random);
         }
         assert_eq!(sounds(&world).len(), 3);
-        // At 3 the ghastling step keeps the block and schedules 5000 again.
+
+        // At 3 the next tick hatches: the block is removed, a baby happy ghast appears at its
+        // bottom centre facing the block's facing (north is 180 degrees) and the spawn sound
+        // plays.
         run_pending(&mut world);
-        assert_eq!(world.state(AT), ghast(3, true));
-        assert_eq!(pending(&world, AT), Some(i64::from(DRIED_GHAST_DELAY)));
-        assert_eq!(sounds(&world).len(), 3);
+        // `removeBlock` leaves the fluid of a waterlogged block: the water source stays and
+        // the ghastling spawns in it.
+        assert_eq!(world.state(AT), s("water"));
+        assert_eq!(entities(&world, "happy_ghast"), 1);
+        let spawn = sound_id("minecraft:entity.ghastling.spawn").unwrap();
+        assert_eq!(sounds(&world).last(), Some(&(spawn, 1.0, 1.0)));
+        let type_id = crate::entity::types::type_id("minecraft:happy_ghast").unwrap();
+        let ghastling = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|entity| entity.base.type_id == type_id)
+            .unwrap();
+        assert_eq!(ghastling.base.pos.x, 8.5);
+        assert_eq!(ghastling.base.pos.z, 8.5);
+        // The float goal of the first tick may lift it out of the water a little.
+        assert!(
+            (64.0..=64.1).contains(&ghastling.base.pos.y),
+            "{}",
+            ghastling.base.pos.y
+        );
+        assert_eq!(ghastling.base.yaw, 180.0);
+        assert_eq!(ghastling.base.pitch, 0.0);
+        let crate::entity::EntityKind::Mob(mob) = &ghastling.kind else {
+            panic!("a happy ghast mob");
+        };
+        assert!(mob.is_baby());
+        assert_eq!(mob.mob.body.head_yaw, 180.0);
+        assert_eq!(mob.mob.body.body_yaw, 180.0);
 
         // Out of the water it dries back down, without sounds; random ticks keep scheduling
         // while the hydration is above 0.
+        let mut world = world_on("stone");
         world.put(AT, ghast(3, false));
         for level in (0..3).rev() {
+            eggs_random_tick(&mut world, &mut random);
             run_pending(&mut world);
             assert_eq!(world.state(AT), ghast(level, false));
-            eggs_random_tick(&mut world, &mut random);
         }
         assert_eq!(pending(&world, AT), None, "dry at 0: nothing more");
-        assert_eq!(sounds(&world).len(), 3);
+        assert!(sounds(&world).is_empty());
     }
 
     /// The dried ghast's random tick (called directly: the families route only turtle eggs'

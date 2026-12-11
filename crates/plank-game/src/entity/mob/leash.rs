@@ -898,6 +898,8 @@ fn when_leashed_to(world: &mut dyn BlockWorld, id: i32, holder: &HolderView) {
         && let EntityKind::Mob(mob) = &mut entity.kind
     {
         mob.mob.home = Some((block, 5));
+        // M11d HG: a quad-leash holder is notified (its leash-holder flag lasts five ticks).
+        crate::entity::mob::kinds::happy_ghast::notify_leash_holder(mob, holder.quad_holder);
     }
 }
 
@@ -915,6 +917,15 @@ fn close_range(
     };
     // `shouldStayCloseToLeashHolder() && !isPanicking()`: a panicking mob is not steered.
     if crate::entity::ai::goal::animal::is_panicking(ai) {
+        return;
+    }
+    // M11d HG: a happy ghast does not navigate to its leash holder.
+    if entity_mob(world.as_dyn(), id).is_some_and(|mob| {
+        matches!(
+            mob.species,
+            crate::entity::mob::species::Species::HappyGhast(_)
+        )
+    }) {
         return;
     }
     ai.goals.enable_flag(MOVE);

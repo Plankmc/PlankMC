@@ -396,6 +396,12 @@ impl ServerState {
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
+        } else if type_name == "minecraft:happy_ghast"
+            && plank_game::entity::mob::kinds::happy_ghast::can_equip_harness(item)
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d HG: the harness went into the body slot.
+            self.consume_hand_item(connection, hand);
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);
