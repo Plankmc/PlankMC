@@ -761,6 +761,23 @@ cargo nextest run -p plank-testkit --test inprocess -E 'test(/^hostiles_e2e::/)'
 cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(hostiles|weather)::/)'
 ```
 
+## Villagers, trades and raids (M11e)
+
+The official-jar `m11e_*` digests cover villager data, spawning, brain schedules, trades,
+POIs, gossip, breeding and curing, village spawners and raid transitions. Entity-random
+fingerprints are excluded where the shared entity stream prevents a per-entity comparison.
+Gossip lists are compared as sets where JVM identity-hash ordering is unstable. The POI
+capture covers acquisition but not profession assignment, and the breeding capture did not
+produce a child; neither is evidence for those outcomes.
+
+The M11e suites are `differential_villages`, `differential_trades`, `differential_raids`
+and the in-process `villages_e2e`. World-lab scenarios are `village_day`, `trade_hall`
+and `raid`.
+
+**TODO (milestone lead):** SD differentials and the village world-lab scenarios are still
+landing; record their final cases, commands and judged results after integration. Do not
+interpret their presence here as a completed differential or world-lab run.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

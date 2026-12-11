@@ -30,3 +30,4 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted, amended by 0024 and 0025 |
 | [0024](0024-natural-spawning-and-despawning.md) | Natural spawning and despawning | Accepted, amended by 0025 |
 | [0025](0025-hostile-mobs-and-lightning.md) | Hostile mobs and lightning | Accepted |
+| [0028](0028-villagers-trades-and-raids.md) | Villagers, trades and raids | Accepted |
