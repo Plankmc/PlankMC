@@ -957,10 +957,10 @@ impl Tracking {
             plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(&shoulders.right);
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set(player_data::SHOULDER_PARROT_LEFT, |v| {
-                v.shoulder_left = left
+                v.shoulder_left = left;
             });
             tracked.data.set(player_data::SHOULDER_PARROT_RIGHT, |v| {
-                v.shoulder_right = right
+                v.shoulder_right = right;
             });
         }
     }
