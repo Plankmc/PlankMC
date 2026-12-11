@@ -44,7 +44,9 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:guardian"
             | "minecraft:elder_guardian"
             // M11d AX: the axolotl spawns in water.
-            | "minecraft:axolotl",
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus spawns in water.
+            | "minecraft:nautilus",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
@@ -56,6 +58,8 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:vindicator"
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
             | "minecraft:tadpole"
+            // M11d PN: the panda's placement is NO_RESTRICTIONS.
+            | "minecraft:panda"
             // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
             | "minecraft:bee"
             // M11d SN: the sniffer registers no placement type, so the default is
@@ -75,7 +79,9 @@ pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
             "minecraft:drowned"
             | "minecraft:guardian"
             | "minecraft:elder_guardian"
-            | "minecraft:axolotl",
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus registration uses MOTION_BLOCKING_NO_LEAVES.
+            | "minecraft:nautilus",
         ) => HeightmapKind::MotionBlockingNoLeaves,
         // M11d PR: the parrot's registration uses MOTION_BLOCKING.
         Some("minecraft:parrot") => HeightmapKind::MotionBlocking,
@@ -186,6 +192,10 @@ pub fn check_mob_rule(
         // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
         Species::Rabbit(_) => {
             super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PN: `PathfinderMob.checkSpawnRules`: the panda's walk target value.
+        Species::Panda(_) => {
+            super::kinds::panda::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d PR: the parrot's `Animal.getWalkTargetValue`.
         Species::Parrot(_) => {

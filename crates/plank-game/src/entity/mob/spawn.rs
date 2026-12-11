@@ -224,6 +224,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if matches!(record.species, Species::Fox(_)) {
         record.mob.can_pick_up_loot = true;
     }
+    // M11d PN: `Panda`'s constructor lets an adult pick up loot (it is never a baby yet).
+    if matches!(record.species, Species::Panda(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
     if matches!(record.species, Species::ElderGuardian(_)) {
         record.mob.persistence_required = true;

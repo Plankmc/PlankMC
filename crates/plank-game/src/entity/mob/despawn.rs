@@ -103,6 +103,10 @@ fn requires_custom_persistence(species: &Species) -> bool {
         // FI: a fish from a bucket.
         // AX: an axolotl from a bucket.
         Species::Axolotl(data) => data.from_bucket,
+        // NT: a tamed nautilus (`super.requiresCustomPersistence() || isTame()`).
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => {
+            species.nautilus_base().is_some_and(|base| base.tame.tame)
+        }
         species => super::kinds::fish::requires_custom_persistence(species),
     }
 }

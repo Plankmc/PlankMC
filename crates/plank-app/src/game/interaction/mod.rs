@@ -299,6 +299,13 @@ impl ServerState {
         } else if type_name == "minecraft:axolotl" && name == "minecraft:tropical_fish_bucket" {
             // AX: `Axolotl.usePlayerItem` gives a water bucket for the tropical fish bucket.
             plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
+        } else if matches!(
+            type_name,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && plank_game::entity::mob::kinds::abstract_nautilus::is_bucket_food(item)
+        {
+            // NT: `AbstractNautilus.usePlayerItem` gives a water bucket for a bucket food.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
         } else {
             None
         };

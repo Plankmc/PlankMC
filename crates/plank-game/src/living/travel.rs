@@ -180,6 +180,9 @@ pub struct TravelInput {
     /// A frog's own `Frog.travelInWater` (M11d PX): the input at its speed, the move, ×0.9
     /// (no water gravity, no sink and no climb out).
     pub frog_swim: bool,
+    /// A nautilus's own `AbstractNautilus.travelInWater` (M11d NT): the same shape as the
+    /// frog's.
+    pub nautilus_swim: bool,
 }
 
 impl TravelInput {
@@ -584,7 +587,7 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         }
         return;
     }
-    if input.fluids.in_water && input.frog_swim {
+    if input.fluids.in_water && (input.frog_swim || input.nautilus_swim) {
         frog_travel_in_water(body, input, state);
         return;
     }

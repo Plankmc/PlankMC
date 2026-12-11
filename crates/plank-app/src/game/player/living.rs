@@ -690,8 +690,10 @@ impl ServerState {
         if tag.is_empty() {
             return;
         }
-        let decoded =
-            plank_game::entity::nbt::decode_with(tag, &mut self.block_changes.context.entity_random);
+        let decoded = plank_game::entity::nbt::decode_with(
+            tag,
+            &mut self.block_changes.context.entity_random,
+        );
         let plank_game::entity::nbt::Decoded::Record(entity) = decoded else {
             return;
         };

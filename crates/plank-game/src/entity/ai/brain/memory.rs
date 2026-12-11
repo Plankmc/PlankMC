@@ -280,6 +280,8 @@ pub enum MemoryValue {
     Uuid(u128),
     /// A block position (M11c1 HG: `nearest_repellent`, `celebrate_location`).
     Pos(BlockPos),
+    /// A position vector (M11d GT: `ram_target`).
+    Vec(Vec3),
     /// A position in a dimension (M11c1: `home`).
     GlobalPos {
         /// The dimension key, e.g. `minecraft:overworld`.
