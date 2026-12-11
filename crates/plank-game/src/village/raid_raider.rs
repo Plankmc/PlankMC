@@ -310,12 +310,15 @@ pub fn apply_raid_buffs(
 
 /// Applies a raider's [`RaidBuff`] to its equipment (`Pillager`/`Vindicator.applyRaidBuffs`):
 /// a vindicator always wields a fresh iron axe, and a pillager whose roll passed with a
-/// provider gets a new crossbow.
-///
-/// The provider's own enchantments are not applied yet: `minecraft:enchantment_provider` is
-/// a registry whose definitions are not part of Plank's extracted data (only the registry
-/// type and the entry names are), so the provider cannot be resolved to enchantments.
-pub fn apply_raid_buff_to_mob(mob: &mut crate::entity::mob::Mob, kind: RaiderKind, buff: RaidBuff) {
+/// provider gets a new crossbow; when the roll passed, the provider enchants the weapon
+/// through [`crate::enchant::provider`]. The provider entries are `single` ones, so no
+/// random draw happens here (the roll was the one `nextFloat`).
+pub fn apply_raid_buff_to_mob(
+    mob: &mut crate::entity::mob::Mob,
+    kind: RaiderKind,
+    buff: RaidBuff,
+    random: &mut dyn RandomSource,
+) {
     use plank_items::components::equippable::EquipmentSlot;
 
     fn weapon(name: &str) -> plank_items::ItemStack {
@@ -323,16 +326,30 @@ pub fn apply_raid_buff_to_mob(mob: &mut crate::entity::mob::Mob, kind: RaiderKin
             plank_items::ItemStack::of(id, 1)
         })
     }
+
+    /// Enchants `stack` from the provider, if any.
+    fn enchant(
+        stack: &mut plank_items::ItemStack,
+        provider: Option<&str>,
+        random: &mut dyn RandomSource,
+    ) {
+        if let Some(provider) = provider {
+            let _ = crate::enchant::provider::apply(stack, provider, random);
+        }
+    }
+
     match kind {
         RaiderKind::Vindicator => {
-            mob.mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, weapon("minecraft:iron_axe"));
+            let mut axe = weapon("minecraft:iron_axe");
+            if buff.enchant {
+                enchant(&mut axe, buff.provider, random);
+            }
+            mob.mob.equipment.set(EquipmentSlot::Mainhand, axe);
         }
         RaiderKind::Pillager if buff.enchant && buff.provider.is_some() => {
-            mob.mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, weapon("minecraft:crossbow"));
+            let mut crossbow = weapon("minecraft:crossbow");
+            enchant(&mut crossbow, buff.provider, random);
+            mob.mob.equipment.set(EquipmentSlot::Mainhand, crossbow);
         }
         _ => {}
     }
