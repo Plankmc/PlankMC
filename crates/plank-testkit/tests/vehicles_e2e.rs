@@ -117,7 +117,7 @@ fn swept(script: &TickScript<'_>, label: &str, from: usize) -> [f64; 3] {
     let mut pos = [0.0; 3];
     let mut first: Option<[f64; 3]> = None;
     let mut last = [0.0; 3];
-    let mut note = |pos: [f64; 3], first: &mut Option<[f64; 3]>, last: &mut [f64; 3]| {
+    let note = |pos: [f64; 3], first: &mut Option<[f64; 3]>, last: &mut [f64; 3]| {
         first.get_or_insert(pos);
         *last = pos;
     };

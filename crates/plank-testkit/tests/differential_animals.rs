@@ -178,7 +178,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
 
     // A glass bottle on another full hive: a honey bottle.
@@ -200,7 +200,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     Ok(())
 }
@@ -297,7 +297,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     lab.cmd("kill @e[type=minecraft:iron_golem]").await?;
     lab.steps("clear", 22).await?;
@@ -315,7 +315,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     lab.cmd("kill @e[type=minecraft:snow_golem]").await?;
     lab.steps("clear", 22).await?;
@@ -332,7 +332,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     Ok(())
 }
@@ -412,7 +412,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     lab.cmd("kill @e[tag=m]").await?;
     lab.steps("clear", 22).await?;
@@ -438,7 +438,7 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
-        sound_shape(l).or_else(|| pin_animal_line(&l))
+        sound_shape(l).or_else(|| pin_animal_line(l))
     });
     Ok(())
 }

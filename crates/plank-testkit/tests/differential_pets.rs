@@ -466,8 +466,8 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
             let l = if l.starts_with("add_entity") {
                 mask(&mask(l, " at (", ")"), " data ", "")
             } else if l.contains("entity_data") {
-                let l = mask(&l, "Variant { serializer: 26, id: ", " }");
-                let l = crate::differential_mobs::without_data_entry(&l, "19");
+                let l = mask(l, "Variant { serializer: 26, id: ", " }");
+                let l = crate::differential_mobs::without_data_entry(l.as_str(), "19");
                 if l.contains("[8=") {
                     mask(&l, "[8=", "]")
                 } else {

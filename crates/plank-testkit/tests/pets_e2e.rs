@@ -170,7 +170,7 @@ fn taming_with_the_real_random() {
                 .list("attributes")
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|a| match a {
+                .find_map(|a| match a {
                     plank_nbt::Tag::Compound(c)
                         if c.string("id") == Some("minecraft:max_health") =>
                     {
@@ -182,8 +182,7 @@ fn taming_with_the_real_random() {
                         })
                     }
                     _ => None,
-                })
-                .next();
+                });
             ensure!(max == Some(40.0), "max health {max:?}");
             Ok(())
         })
