@@ -631,6 +631,24 @@ pub(crate) fn uuid_ints(uuid: uuid::Uuid) -> String {
     format!("[I;{}, {}, {}, {}]", words[0], words[1], words[2], words[3])
 }
 
+/// An `entity_data` line without the entry `index` (`19=...`): the index and its value (up to
+/// the next entry or the closing bracket) are removed. Other lines are returned unchanged.
+pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
+    let key = format!("{index}=");
+    let Some(i) = l.find(&key) else {
+        return l.to_owned();
+    };
+    let rest = &l[i..];
+    let end = rest
+        .find(", ")
+        .map(|j| i + j + 2)
+        .or_else(|| rest.find(']').map(|j| i + j));
+    match end {
+        Some(end) => format!("{}{}", &l[..i], &l[end..]),
+        None => l.to_owned(),
+    }
+}
+
 /// Gaps between the servers that are known and owned elsewhere; every line that matches is
 /// dropped from both sides (or rewritten), so a scenario keeps checking everything else. A pin
 /// that is closed by a later package shows as a difference of its own once removed.

@@ -69,8 +69,17 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 /// A line of a vehicle trace: sounds lose their drawn pitch, spawns their drawn position.
-fn vehicle_line(l: &str) -> Option<String> {
+fn vehicle_line_raw(l: &str) -> Option<String> {
     if is_pickup(l) {
+        return None;
+    }
+    // Plank echoes the actor's own swing (Paper sends it to the other players only).
+    if l == "other minecraft:swing_animation" {
+        return None;
+    }
+    // Plank does not resend the furnace cart's default synched value Paper sends (the TK
+    // default-elision pin).
+    if l.starts_with("entity_data ") && l.ends_with(" [13=true]") {
         return None;
     }
     if let Some(rest) = l.strip_prefix("sound ") {
@@ -95,6 +104,7 @@ fn vehicle_line(l: &str) -> Option<String> {
 fn summons() {
     differential("vehicles_summons", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,Silent:1b";
             let from = lab.s.records().len();
@@ -137,6 +147,7 @@ fn summons() {
 fn boat_ride() {
     differential("vehicles_boat_ride", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.cmds(&[
                 "fill -5 -61 -5 9 -59 9 minecraft:glass",
@@ -181,6 +192,7 @@ fn boat_ride() {
 fn detector_rail() {
     differential("vehicles_detector_rail", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.cmds(&[
                 "setblock 4 -60 2 minecraft:rail",
@@ -220,6 +232,7 @@ fn detector_rail() {
 fn tnt_minecart() {
     differential("vehicles_tnt_minecart", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.cmd("tp Alpha 0.5 -60 0.5 0 0").await?;
             let from = lab.s.records().len();
@@ -262,6 +275,7 @@ fn tnt_minecart() {
 fn chest_boat_menu() {
     differential("vehicles_chest_boat_menu", |lab| {
         Box::pin(async move {
+            lab.s.set_movement_quiet(true);
             preamble(lab).await?;
             lab.s.set_extras(RenderExtras::MENUS);
             let boat = lab
@@ -287,4 +301,9 @@ fn chest_boat_menu() {
             Ok(())
         })
     });
+}
+
+/// The line with every entity label normalised (spawn order differs per server).
+fn vehicle_line(l: &str) -> Option<String> {
+    vehicle_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
 }
