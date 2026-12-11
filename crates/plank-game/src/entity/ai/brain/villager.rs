@@ -127,7 +127,7 @@ fn core_package() -> ActivitySpec {
 
 fn work_package(farmer: bool) -> ActivitySpec {
     let work = if farmer {
-        (V::WorkAtComposter.node(), 7)
+        (V::WORK_AT_COMPOSTER.node(), 7)
     } else {
         (V::WorkAtPoi.node(), 7)
     };
@@ -146,8 +146,8 @@ fn work_package(farmer: bool) -> ActivitySpec {
                         (StrollAroundPoi::node_at(MemoryId::JobSite, 0.4, 4), 2),
                         (StrollToPoi::node_at(MemoryId::JobSite, 0.4, 1, 10), 5),
                         (V::StrollToPoiList.node(), 5),
-                        (V::HarvestFarmland.node(), harvest),
-                        (V::UseBonemeal.node(), bonemeal),
+                        (V::HARVEST_FARMLAND.node(), harvest),
+                        (V::USE_BONEMEAL.node(), bonemeal),
                     ],
                 )),
             ),
