@@ -45,7 +45,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
-use crate::world::events::SoundSource;
+use crate::world::events::{Particle, SoundSource, WorldEvent};
 
 /// `MushroomCow.TAG_STEW_EFFECTS`: the saved effects key.
 pub const STEW_EFFECTS_TAG: &str = "stew_effects";
@@ -311,29 +311,16 @@ fn play_at_self(cx: &mut MobCtx<'_>, sound: &str, volume: f32) {
     }
 }
 
-/// `shear(level, source, tool)`: the shear sound at the mob, then the conversion into a cow
-/// whose callback drops the variant's mushrooms.
+/// `shear(level, source, tool)`: the conversion into a cow whose callback drops the variant's
+/// mushrooms, then the shear sound on the cow and the explosion particle (the sound is queued
+/// after the conversion because the mooshroom is gone by the drain).
 pub fn shear(cx: &mut MobCtx<'_>) {
-    if let Some(sound) = sound_id("minecraft:entity.mooshroom.shear") {
-        let entity = cx.id;
-        cx.world
-            .context()
-            .events
-            .entities
-            .push(EntityEvent::SoundEntity {
-                sound,
-                source: SoundSource::Players,
-                entity,
-                volume: 1.0,
-                pitch: 1.0,
-                except: None,
-            });
-    }
     let Some(cow_type) = crate::entity::types::type_id("minecraft:cow") else {
         return;
     };
     let variant = mooshroom(&cx.mob().species).map(|data| data.variant);
-    let _ = convert::convert_to_with(
+    let pos = cx.base().pos;
+    let cow = convert::convert_to_with(
         cx,
         cow_type,
         TransformReason::Unknown,
@@ -355,6 +342,36 @@ pub fn shear(cx: &mut MobCtx<'_>) {
             }
         },
     );
+    let entity = cow.unwrap_or(cx.id);
+    if let Some(sound) = sound_id("minecraft:entity.mooshroom.shear") {
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Players,
+                entity,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+    // `sendParticles(ParticleTypes.EXPLOSION, x, y(0.5), z, 1, 0, 0, 0, 0)`.
+    let particle = Particle::Simple(
+        plank_data::registry::static_registry("minecraft:particle_type")
+            .and_then(|registry| registry.id_of("minecraft:explosion"))
+            .unwrap_or(0),
+    );
+    cx.world.context().events.push(WorldEvent::Particles {
+        particle,
+        override_limiter: false,
+        always_show: false,
+        pos: [pos.x, pos.y + 0.5, pos.z],
+        dist: [0.0; 3],
+        max_speed: [0.0; 3],
+        count: 1,
+    });
 }
 
 /// The `SuspiciousStewEffects` of a flower item (`FlowerBlock.getSuspiciousEffects`), if it
