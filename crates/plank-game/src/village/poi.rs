@@ -19,14 +19,16 @@
 //! X inside a row, sections from the bottom, and within a section the type and record order of
 //! Java's hash collections ([`PositionSet`] emulates `java.util.HashSet`). `find_closest`
 //! queries return all records at the closest distance in that same scan order, which is what
-//! Paper's BFS plus its order-restoring sort yields.
+//! Paper's BFS plus its order-restoring sort yields. [`PoiManager::get_random`] keeps
+//! vanilla's shuffle (`Util.toShuffledList`), the behaviour the OR oracle captured, instead of
+//! Paper's single-pick optimisation.
 //!
 //! [`PoiManager::sections_to_village`] is vanilla's `DistanceTracker` steady state: the
 //! Chebyshev distance in sections from a queried section to the nearest loaded section holding
-//! an occupied village point of interest, capped at 6, and 7 when there is none within 6 (the
-//! tracker's default level). It is computed directly by a breadth-first search over the loaded
-//! sections instead of maintaining the incremental priority-queue graph; the result is the
-//! same after `runAllUpdates`.
+//! an occupied village point of interest, up to 5, and 7 beyond (the tracker's default level;
+//! it stops propagating at `levelCount - 2`, so 6 never appears). It is computed directly by a
+//! breadth-first search over the loaded sections instead of maintaining the incremental
+//! priority-queue graph; the result is the same after `runAllUpdates`.
 //!
 //! [`PoiOccupancyHooks`] is the seam between the manager and the rest of the game: the manager
 //! asks before it hands out a ticket and reports when one is taken or returned. The neutral
@@ -356,6 +358,7 @@ impl PoiRecord {
 }
 
 /// `SectionPos.sectionRelativePos`: the position inside its section as a short key.
+#[allow(clippy::cast_possible_truncation)] // twelve bits (three times 0..=15)
 fn relative_key(pos: BlockPos) -> i16 {
     let x = pos.x & 15;
     let y = pos.y & 15;
@@ -683,7 +686,7 @@ impl PoiSection {
     }
 
     /// `PoiSection.Packed.unpack`: a section from stored data (its records enter the by-type
-    /// sets in stored order).
+    /// sets in stored order). It starts clean: it matches what was stored.
     pub fn unpack(data: PoiSectionData) -> Self {
         let mut section = Self::restored(data.valid);
         for record in data.records {
@@ -691,6 +694,7 @@ impl PoiSection {
             let record = PoiRecord::restored(record.pos, record.kind, record.free_tickets);
             section.add_record(record);
         }
+        section.dirty = false;
         section
     }
 }
@@ -1129,8 +1133,13 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         Some(released)
     }
 
-    /// Paper's `PoiManager.getRandom`: one uniform pick (`nextInt(size)`, one draw) among the
-    /// accepted records in range that pass `filter`.
+    /// `PoiManager.getRandom`: the first accepted record after shuffling the in-range ones
+    /// with `random` (`Util.toShuffledList`: Java's backward Fisher-Yates, `size - 1` draws,
+    /// then the position filter).
+    ///
+    /// Paper replaces the shuffle with one `nextInt(size)` pick (its `PoiAccess` lookup, a
+    /// distribution-equivalent optimisation that consumes a different number of draws); the
+    /// OR oracle captured the vanilla jar, so Plank keeps vanilla's stream here.
     pub fn get_random(
         &self,
         predicate: impl Fn(PoiKind) -> bool,
@@ -1140,22 +1149,24 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         radius: i32,
         random: &mut impl RandomSource,
     ) -> Option<BlockPos> {
-        let records = self.scan(
+        let mut records = self.scan(
             predicate,
-            Some(&|_, pos| filter(pos)),
+            None,
             center,
             radius,
             f64::from(radius) * f64::from(radius),
             occupancy,
         );
-        if records.is_empty() {
-            return None;
+        for i in (2..=records.len()).rev() {
+            let swap_to =
+                usize::try_from(random.next_int_bounded(i32::try_from(i).unwrap_or(i32::MAX)))
+                    .unwrap_or(0);
+            records.swap(i - 1, swap_to);
         }
-        let index = usize::try_from(
-            random.next_int_bounded(i32::try_from(records.len()).unwrap_or(i32::MAX)),
-        )
-        .unwrap_or(0);
-        Some(records[index].pos)
+        records
+            .into_iter()
+            .find(|record| filter(record.pos))
+            .map(|record| record.pos)
     }
 
     /// Paper's `PoiAccess.findAnyPoiRecords` scan: the accepted records in source order.
@@ -1208,8 +1219,11 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
 
     /// `PoiManager.sectionsToVillage`: the section's level in the village distance index
     /// (see the module documentation on [`PoiManager`]).
+    ///
+    /// `SectionTracker` stops propagating at `levelCount - 2` (level 5), so a section six or
+    /// more away reads 7, the default, and level 6 is never assigned.
     pub fn sections_to_village(&self, pos: SectionPos) -> i32 {
-        for distance in 0..=MAX_VILLAGE_DISTANCE {
+        for distance in 0..=MAX_PROPAGATED_DISTANCE {
             for dy in -distance..=distance {
                 for dx in -distance..=distance {
                     for dz in -distance..=distance {
@@ -1250,29 +1264,27 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         may_have_poi: bool,
         blocks: impl FnOnce(&mut dyn FnMut(BlockPos, PoiKind)),
     ) {
-        match self.sections.get_mut(&pos) {
-            Some(section) => {
-                section.refresh(|out| {
-                    if may_have_poi {
-                        blocks(out);
-                    }
-                });
-            }
-            None => {
-                if !may_have_poi {
-                    return;
+        if let Some(section) = self.sections.get_mut(&pos) {
+            section.refresh(|out| {
+                if may_have_poi {
+                    blocks(out);
                 }
-                let section = self.sections.entry(pos).or_insert_with(PoiSection::fresh);
-                blocks(&mut |block, kind| {
-                    section.add(block, kind);
-                });
-            }
+            });
+        } else if may_have_poi {
+            let section = self.sections.entry(pos).or_insert_with(PoiSection::fresh);
+            blocks(&mut |block, kind| {
+                section.add(block, kind);
+            });
         }
     }
 }
 
 /// `PoiManager.MAX_VILLAGE_DISTANCE`: the tracker's level count minus one.
 pub const MAX_VILLAGE_DISTANCE: i32 = 6;
+
+/// The furthest level the tracker propagates: `SectionTracker` only updates neighbours of a
+/// node whose level is below `levelCount - 2`, so levels 6 and above never appear.
+pub const MAX_PROPAGATED_DISTANCE: i32 = MAX_VILLAGE_DISTANCE - 1;
 
 #[cfg(test)]
 #[allow(
@@ -1608,7 +1620,7 @@ mod tests {
     }
 
     #[test]
-    fn m11e_po_get_random_draws_once() {
+    fn m11e_po_get_random_shuffles_like_java() {
         let manager = manager_with(&[
             (pos(0, 64, 0), PoiKind::Home),
             (pos(1, 64, 0), PoiKind::Home),
@@ -1616,25 +1628,36 @@ mod tests {
         ]);
         let center = pos(0, 64, 0);
         let mut random = LegacyRandom::new(42);
-        let expected = {
-            let mut probe = LegacyRandom::new(42);
-            let index = usize::try_from(probe.next_int_bounded(3)).unwrap();
-            [pos(0, 64, 0), pos(1, 64, 0), pos(2, 64, 0)][index]
-        };
+        let picked = manager.get_random(|_| true, |_| true, Occupancy::Any, center, 8, &mut random);
+        // `Util.shuffle`: one `nextInt(i)` per i from the size down to 2, then the first.
+        let mut probe = LegacyRandom::new(42);
+        let mut order = [pos(0, 64, 0), pos(1, 64, 0), pos(2, 64, 0)];
+        for i in (2..=order.len()).rev() {
+            let swap_to =
+                usize::try_from(probe.next_int_bounded(i32::try_from(i).unwrap())).unwrap();
+            order.swap(i - 1, swap_to);
+        }
+        assert_eq!(picked, Some(order[0]));
+        assert_eq!(random.next_int(), probe.next_int(), "the same draws");
+
+        // The filter runs after the shuffle: it does not change the draws.
+        let mut filtered = LegacyRandom::new(42);
         assert_eq!(
-            manager.get_random(|_| true, |_| true, Occupancy::Any, center, 8, &mut random),
-            Some(expected)
-        );
-        // The same one draw: the streams stay in step.
-        assert_eq!(random.next_int(), {
-            let mut probe = LegacyRandom::new(42);
-            probe.next_int_bounded(3);
-            probe.next_int()
-        });
-        assert_eq!(
-            manager.get_random(|_| true, |_| false, Occupancy::Any, center, 8, &mut random),
+            manager.get_random(
+                |_| true,
+                |_| false,
+                Occupancy::Any,
+                center,
+                8,
+                &mut filtered
+            ),
             None
         );
+        let mut probe = LegacyRandom::new(42);
+        for i in (2..=3).rev() {
+            probe.next_int_bounded(i);
+        }
+        assert_eq!(filtered.next_int(), probe.next_int());
     }
 
     // --- tickets and hooks ------------------------------------------------------------------
@@ -1720,7 +1743,9 @@ mod tests {
         manager.take(|k| k == PoiKind::Meeting, |_, _| true, bell, 8, 1);
         assert_eq!(manager.sections_to_village(SectionPos::new(0, 4, 0)), 0);
         assert_eq!(manager.sections_to_village(SectionPos::new(1, 4, 0)), 1);
-        assert_eq!(manager.sections_to_village(SectionPos::new(6, 4, -6)), 6);
+        assert_eq!(manager.sections_to_village(SectionPos::new(5, 4, -5)), 5);
+        // Level 6 is never assigned (the tracker stops propagating at 5).
+        assert_eq!(manager.sections_to_village(SectionPos::new(6, 4, -6)), 7);
         assert_eq!(manager.sections_to_village(SectionPos::new(7, 4, 0)), 7);
         assert!(manager.is_close_to_village(pos(16, 64, 0), 1));
         assert!(!manager.is_close_to_village(pos(16, 64, 0), 0));
@@ -1766,6 +1791,237 @@ mod tests {
         manager.check_consistency_with_blocks(section_pos, true, |_| {
             panic!("valid sections are trusted")
         });
+    }
+
+    // --- the OR oracle digest -----------------------------------------------------------------
+
+    /// The OR `PoiGolden` capture (`m11e_poi.digest`): each entry is
+    /// `<key>#<occurrence> <hash>`, the hash being the first 8 bytes of SHA-256 over the
+    /// canonical output line.
+    const POI_DIGEST: &str = include_str!("../entity/ai/testdata/m11e_poi.digest");
+
+    fn digest_entries() -> Vec<(&'static str, &'static str)> {
+        POI_DIGEST
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .map(|line| line.rsplit_once(' ').expect("key and hash"))
+            .collect()
+    }
+
+    fn sha16(line: &str) -> String {
+        use sha2::{Digest, Sha256};
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let digest = Sha256::digest(line.as_bytes());
+        let mut out = String::with_capacity(16);
+        for byte in digest.iter().take(8) {
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xf)]));
+        }
+        out
+    }
+
+    fn type_name(kind: PoiKind) -> &'static str {
+        kind.name()
+            .strip_prefix("minecraft:")
+            .unwrap_or(kind.name())
+    }
+
+    fn rel_name(pos: BlockPos) -> String {
+        format!("{},{},{}", pos.x, pos.y, pos.z)
+    }
+
+    fn records(manager: &PoiManager, center: BlockPos, radius: i32) -> String {
+        let rows: Vec<String> = manager
+            .get_in_range(|_| true, center, radius, Occupancy::Any)
+            .into_iter()
+            .map(|record| {
+                format!(
+                    "{}:{}:free={}:occ={}",
+                    rel_name(record.pos()),
+                    type_name(record.kind()),
+                    record.free_tickets(),
+                    i32::from(u8::from(record.is_occupied()))
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            "-".to_owned()
+        } else {
+            rows.join(";")
+        }
+    }
+
+    fn raw_order(manager: &PoiManager, center: BlockPos, radius: i32) -> String {
+        let rows: Vec<String> = manager
+            .get_in_range(|_| true, center, radius, Occupancy::Any)
+            .into_iter()
+            .map(|record| rel_name(record.pos()))
+            .collect();
+        if rows.is_empty() {
+            "-".to_owned()
+        } else {
+            rows.join(",")
+        }
+    }
+
+    fn counts(manager: &PoiManager, center: BlockPos, radius: i32) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for (occupancy, name) in [
+            (Occupancy::HasSpace, "HAS_SPACE"),
+            (Occupancy::IsOccupied, "IS_OCCUPIED"),
+            (Occupancy::Any, "ANY"),
+        ] {
+            write!(
+                out,
+                "{name}={};",
+                manager.count_in_range(|_| true, center, radius, occupancy)
+            )
+            .unwrap();
+        }
+        out
+    }
+
+    /// `villageLevels`: the 15×15 section grid around the center section (rows by dz, then
+    /// dx), each level as one digit.
+    fn village_levels(manager: &PoiManager) -> String {
+        let center = SectionPos::new(1, 0, 1);
+        let mut rows = Vec::new();
+        for dz in -7..=7 {
+            let mut row = String::new();
+            for dx in -7..=7 {
+                let level = manager.sections_to_village(SectionPos::new(
+                    center.x + dx,
+                    center.y,
+                    center.z + dz,
+                ));
+                row.push(char::from_digit(u32::try_from(level).unwrap(), 10).unwrap());
+            }
+            rows.push(row);
+        }
+        rows.join("/")
+    }
+
+    /// Replays `PoiGolden.manager` and returns its `P` lines in order.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear replay of the oracle scenario"
+    )]
+    fn poi_manager_oracle_lines() -> Vec<String> {
+        let center = pos(16, 0, 16);
+        let (bed1, bed2) = (pos(2, 0, 2), pos(3, 0, 2));
+        let (bell, farm, lib) = (pos(20, 0, 20), pos(5, 0, 21), pos(21, 0, 5));
+        let mut manager = PoiManager::new();
+        for (at, kind) in [
+            (bed1, PoiKind::Home),
+            (bed2, PoiKind::Home),
+            (bell, PoiKind::Meeting),
+            (farm, PoiKind::Farmer),
+            (lib, PoiKind::Librarian),
+        ] {
+            manager.add(at, kind);
+        }
+        let mut lines: Vec<String> = vec![format!("P add state={}", records(&manager, center, 48))];
+        lines.push(format!(
+            "P exists home={} farmer={} meeting@farm={} type@lib={}",
+            manager.exists_at_position(PoiKind::Home, bed1),
+            manager.exists_at_position(PoiKind::Farmer, farm),
+            manager.exists_at_position(PoiKind::Meeting, farm),
+            manager.get_type(lib).map_or("-", type_name)
+        ));
+        lines.push(format!("P counts r=8 {}", counts(&manager, center, 8)));
+        lines.push(format!("P counts r=48 {}", counts(&manager, center, 48)));
+        lines.push(format!(
+            "P rawOrder r=48 {}",
+            raw_order(&manager, center, 48)
+        ));
+        lines.push(format!(
+            "P closest home={}",
+            manager
+                .find_closest(|kind| kind == PoiKind::Home, center, 48, Occupancy::Any)
+                .map_or_else(|| "-".to_owned(), rel_name)
+        ));
+        for seed in 0..8 {
+            let mut random = LegacyRandom::new(seed);
+            let picked = manager.get_random(
+                |kind| kind == PoiKind::Home,
+                |_| true,
+                Occupancy::Any,
+                center,
+                48,
+                &mut random,
+            );
+            lines.push(format!(
+                "P random seed={seed} home={} next={:x}",
+                picked.map_or_else(|| "-".to_owned(), rel_name),
+                random.next_long()
+            ));
+        }
+        for index in 0..5 {
+            let taken = manager.take(|kind| kind == PoiKind::Home, |_, _| true, center, 48, 0);
+            lines.push(format!(
+                "P take {index} pos={} state={}",
+                taken.map_or_else(|| "-".to_owned(), |ticket| rel_name(ticket.pos)),
+                records(&manager, center, 48)
+            ));
+        }
+        for label in ["bed1", "bed1-again"] {
+            lines.push(format!(
+                "P release {label}={} state={}",
+                manager.release(bed1, 0).unwrap(),
+                records(&manager, center, 48)
+            ));
+        }
+        lines.push(format!("P village before={}", village_levels(&manager)));
+        manager.add(bell, PoiKind::Meeting);
+        lines.push(format!("P village bell-repos={}", village_levels(&manager)));
+        manager.remove(bell);
+        lines.push(format!(
+            "P village after-remove={}",
+            village_levels(&manager)
+        ));
+        manager.remove(bed2);
+        lines.push(format!(
+            "P remove bed2 state={}",
+            records(&manager, center, 48)
+        ));
+        for label in ["bed2", "bed2-again"] {
+            lines.push(format!(
+                "P readd {label}={} state={}",
+                manager.add(bed2, PoiKind::Home).is_some(),
+                records(&manager, center, 48)
+            ));
+        }
+        lines
+    }
+
+    /// Checks every line against the committed digest, keyed by its first three tokens and
+    /// occurrence.
+    fn check_poi_digest(lines: &[String]) {
+        let entries = digest_entries();
+        for line in lines {
+            let base: Vec<&str> = line.split(' ').take(3).collect();
+            let key = format!("{}#1", base.join(" "));
+            let expected = entries
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map_or_else(|| panic!("no digest entry for {key}"), |(_, hash)| *hash);
+            assert_eq!(sha16(line), expected, "{line}");
+        }
+    }
+
+    /// The `P` lines of the OR capture: the `PoiManager` state machine. The `C`/`T` brain lines
+    /// belong to the villager behavior packages.
+    #[test]
+    fn m11e_po_manager_matches_the_oracle_digest() {
+        let lines = poi_manager_oracle_lines();
+        check_poi_digest(&lines);
+        assert_eq!(lines.len(), 27, "every P line of the oracle is replayed");
+        let oracle_p = digest_entries()
+            .iter()
+            .filter(|(key, _)| key.starts_with("P "))
+            .count();
+        assert_eq!(oracle_p, 27, "and none is left unchecked");
     }
 
     #[test]

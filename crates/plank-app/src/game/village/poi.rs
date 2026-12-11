@@ -19,8 +19,9 @@
 //! they see the same sections and ticket counts.
 
 use plank_game::village::poi::{
-    Occupancy, PoiKind, PoiManager, PoiSection, PoiSectionData, TakenTicket,
+    Occupancy, PoiKind, PoiManager, PoiRecord, PoiSection, PoiSectionData, TakenTicket,
 };
+use plank_ports::{ChunkKey, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave, WorldStorage};
 use plank_types::{BlockPos, ChunkPos, SectionPos};
 use plank_world::{Chunk, Palette};
 use rustc_hash::FxHashSet;
@@ -31,6 +32,8 @@ pub(crate) struct PoiLevel {
     manager: PoiManager,
     /// The chunks whose sections are loaded.
     chunks: FxHashSet<ChunkPos>,
+    /// The chunks whose stored record was refused or unreadable: never written back.
+    refused: FxHashSet<ChunkPos>,
 }
 
 impl PoiLevel {
@@ -150,6 +153,7 @@ impl PoiLevel {
     /// handed back for its POI record, in section Y order.
     pub(crate) fn on_chunk_unload(&mut self, pos: ChunkPos) -> Vec<(i32, PoiSectionData)> {
         self.chunks.remove(&pos);
+        let refused = self.refused.remove(&pos);
         let mut ys: Vec<i32> = self
             .manager
             .sections()
@@ -165,11 +169,74 @@ impl PoiLevel {
             else {
                 continue;
             };
-            if section.take_dirty() {
+            if !refused && section.take_dirty() {
                 changed.push((y, section.pack()));
             }
         }
         changed
+    }
+
+    // --- storage ---------------------------------------------------------------------------
+
+    /// Asks storage for a chunk's POI record; the answer comes as an
+    /// [`IoCompletion::PoiLoaded`](plank_ports::IoCompletion::PoiLoaded) handled by
+    /// [`PoiLevel::on_poi_loaded`]. Call it before [`PoiLevel::on_chunk_ready`], so stored
+    /// sections are in the index when the blocks are reconciled.
+    pub(crate) fn request_poi(storage: &dyn WorldStorage, key: ChunkKey) {
+        storage.load_poi(key);
+    }
+
+    /// Takes a chunk's POI load: the stored sections enter the index with their validity flag
+    /// and known records (unknown types stay on disk). A refused or unreadable record marks the
+    /// chunk so nothing is ever written back to it.
+    pub(crate) fn on_poi_loaded(&mut self, key: ChunkKey, result: PoiLoadResult) {
+        match result {
+            PoiLoadResult::Loaded(sections) => {
+                self.chunks.insert(key.pos);
+                for section in sections {
+                    let data = PoiSectionData {
+                        valid: section.valid,
+                        records: section
+                            .records
+                            .iter()
+                            .filter_map(|record| {
+                                let kind = PoiKind::from_name(&record.kind)?;
+                                Some(PoiRecord::restored(record.pos, kind, record.free_tickets))
+                            })
+                            .collect(),
+                    };
+                    self.manager.insert_section(
+                        SectionPos::new(key.pos.x, section.y, key.pos.z),
+                        PoiSection::unpack(data),
+                    );
+                }
+            }
+            PoiLoadResult::Missing => {}
+            PoiLoadResult::Refused { .. } | PoiLoadResult::Corrupt { .. } => {
+                self.refused.insert(key.pos);
+            }
+        }
+    }
+
+    /// Hands a chunk's changed sections to storage (they are drained), unless its record was
+    /// refused or unreadable.
+    pub(crate) fn save_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) {
+        if self.refused.contains(&key.pos) {
+            return;
+        }
+        let sections = self.dirty_sections(key.pos);
+        if sections.is_empty() {
+            return;
+        }
+        storage.save_poi(
+            key,
+            PoiSave {
+                sections: sections
+                    .iter()
+                    .map(|(y, data)| section_save(*y, data))
+                    .collect(),
+            },
+        );
     }
 
     // --- queries ---------------------------------------------------------------------------
@@ -262,6 +329,23 @@ fn point(chunk: ChunkPos, x: usize, section_y: i32, y: usize, z: usize) -> Block
         (section_y << 4) + i32::try_from(y).unwrap_or(0),
         (chunk.z << 4) + i32::try_from(z).unwrap_or(0),
     )
+}
+
+/// One game section as stored.
+fn section_save(y: i32, data: &PoiSectionData) -> PoiSectionSave {
+    PoiSectionSave {
+        y,
+        valid: data.valid,
+        records: data
+            .records
+            .iter()
+            .map(|record| PoiRecordSave {
+                pos: record.pos(),
+                kind: record.kind().name().to_owned(),
+                free_tickets: record.free_tickets(),
+            })
+            .collect(),
+    }
 }
 
 /// The palette check of a section (`PoiTypes::hasPoi` over its states).
@@ -457,6 +541,88 @@ mod tests {
         assert_eq!(level.sections_to_village(BlockPos::new(16, 64, 0)), 1);
         assert!(level.is_close_to_village(BlockPos::new(16, 64, 0), 1));
         assert!(!level.is_close_to_village(BlockPos::new(16, 64, 0), 0));
+    }
+
+    #[test]
+    fn m11e_po_storage_round_trip() {
+        use plank_ports::testing::{CollectingSink, MemoryStorage, Request};
+        use plank_ports::{IoCompletion, PoiLoadResult, PoiRecordSave, PoiSectionSave};
+
+        let sink = CollectingSink::new();
+        let storage = MemoryStorage::new(sink.clone());
+        let key = ChunkKey::overworld(ChunkPos::new(0, 0));
+        storage.script_poi(
+            key,
+            PoiLoadResult::Loaded(vec![PoiSectionSave {
+                y: 4,
+                valid: true,
+                records: vec![PoiRecordSave {
+                    pos: BlockPos::new(1, 70, 2),
+                    kind: "minecraft:home".to_owned(),
+                    free_tickets: 1,
+                }],
+            }]),
+        );
+        let mut level = PoiLevel::new();
+        PoiLevel::request_poi(&storage, key);
+        assert_eq!(storage.requests(), [Request::LoadPoi(key)]);
+        assert!(storage.complete_next());
+        let Some(IoCompletion::PoiLoaded {
+            key: loaded,
+            result,
+        }) = sink.drain().into_iter().next()
+        else {
+            panic!("a POI load completes");
+        };
+        assert_eq!(loaded, key);
+        level.on_poi_loaded(loaded, result);
+        let bed = BlockPos::new(1, 70, 2);
+        assert_eq!(level.free_tickets(bed), Some(1));
+
+        // The chunk becomes FULL; the valid stored section is trusted and the bed is claimed.
+        let mut chunk = chunk(ChunkPos::new(0, 0));
+        chunk.set_block_state(1, 70, 2, bed_head());
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.acquire_home(bed, 8, 1).unwrap().free_tickets, 0);
+
+        // The claimed ticket is written back through the storage port.
+        level.save_poi(&storage, key);
+        assert_eq!(storage.requests().last(), Some(&Request::SavePoi(key)));
+        assert!(storage.complete_all() > 0);
+        let stored = storage.poi_sections(key);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].records[0].free_tickets, 0);
+    }
+
+    #[test]
+    fn m11e_po_refused_records_are_never_written() {
+        use plank_ports::PoiLoadResult;
+        use plank_ports::testing::{CollectingSink, MemoryStorage, Request};
+
+        let sink = CollectingSink::new();
+        let storage = MemoryStorage::new(sink.clone());
+        let key = ChunkKey::overworld(ChunkPos::new(0, 0));
+        storage.script_poi(
+            key,
+            PoiLoadResult::Refused {
+                data_version: Some(5100),
+            },
+        );
+        let mut level = PoiLevel::new();
+        PoiLevel::request_poi(&storage, key);
+        storage.complete_all();
+        level.on_poi_loaded(
+            key,
+            PoiLoadResult::Refused {
+                data_version: Some(5100),
+            },
+        );
+        let mut chunk = chunk(ChunkPos::new(0, 0));
+        chunk.set_block_state(1, 70, 2, bed_head());
+        level.on_chunk_ready(&chunk);
+        level.save_poi(&storage, key);
+        assert!(!storage.requests().contains(&Request::SavePoi(key)));
+        assert!(level.on_chunk_unload(key.pos).is_empty());
     }
 
     #[test]

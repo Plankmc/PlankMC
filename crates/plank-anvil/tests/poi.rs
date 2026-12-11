@@ -582,6 +582,126 @@ fn m11e_po_invalid_section_rebuilds_from_blocks() {
 }
 
 #[test]
+fn m11e_po_sections_save_and_load_through_the_engine() {
+    use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+
+    let origin = ChunkPos::new(0, 0);
+    let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &mixed_root()));
+    let key = ChunkKey::overworld(origin);
+    engine.storage.save_poi(
+        key,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: 4,
+                valid: true,
+                records: vec![
+                    PoiRecordSave {
+                        pos: BlockPos::new(1, 70, 2),
+                        kind: "minecraft:home".to_owned(),
+                        free_tickets: 0,
+                    },
+                    PoiRecordSave {
+                        pos: BlockPos::new(8, 70, 8),
+                        kind: "minecraft:meeting".to_owned(),
+                        free_tickets: 31,
+                    },
+                ],
+            }],
+        },
+    );
+    engine.flush(1);
+
+    let root = inspect::read_chunk_nbt(&engine.poi_dir(), origin)
+        .unwrap()
+        .unwrap();
+    assert_eq!(root.int("DataVersion"), Some(5023));
+    assert_eq!(root.int("Paper.Marker"), Some(7), "unknown root key kept");
+    let written = root.compound("Sections").unwrap().compound("4").unwrap();
+    assert_eq!(written.get("Valid"), Some(&Tag::Byte(1)));
+    assert_eq!(written.string("Paper.Section"), Some("kept"));
+    let kinds: Vec<&str> = written
+        .list("Records")
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_compound().and_then(|c| c.string("type")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "minecraft:home",
+            "minecraft:meeting",
+            "minecraft:future_poi"
+        ],
+        "the old bell is dropped, the unknown type is kept"
+    );
+    assert_eq!(
+        root.compound("Sections").unwrap().compound("-1"),
+        mixed_root().compound("Sections").unwrap().compound("-1"),
+        "unlisted sections are untouched"
+    );
+
+    engine.storage.load_poi(key);
+    let completion = engine.sink.wait(
+        "a POI load",
+        |c| matches!(c, IoCompletion::PoiLoaded { key: k, .. } if *k == key),
+    );
+    let IoCompletion::PoiLoaded { result, .. } = completion else {
+        unreachable!("waited for a POI load")
+    };
+    let PoiLoadResult::Loaded(sections) = result else {
+        panic!("the record is readable: {result:?}");
+    };
+    assert_eq!(sections.len(), 2, "sections -1 and 4");
+    assert!(!sections[0].valid);
+    assert_eq!(sections[0].records[0].kind, "minecraft:armorer");
+    assert!(sections[1].valid);
+    let loaded: Vec<(&str, i32)> = sections[1]
+        .records
+        .iter()
+        .map(|r| (r.kind.as_str(), r.free_tickets))
+        .collect();
+    assert_eq!(loaded, [("minecraft:home", 0), ("minecraft:meeting", 31)]);
+}
+
+#[test]
+fn m11e_po_saves_of_unreadable_records_fail_and_write_nothing() {
+    use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
+
+    let origin = ChunkPos::new(0, 0);
+    let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &poi_root(3000)));
+    let before = inspect::read_chunk_bytes(&engine.poi_dir(), origin)
+        .unwrap()
+        .unwrap();
+    engine.storage.save_poi(
+        ChunkKey::overworld(origin),
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: 4,
+                valid: true,
+                records: vec![PoiRecordSave {
+                    pos: BlockPos::new(1, 70, 2),
+                    kind: "minecraft:home".to_owned(),
+                    free_tickets: 1,
+                }],
+            }],
+        },
+    );
+    engine.storage.flush(1);
+    let _ = engine.sink.wait("a flush", |c| {
+        matches!(c, IoCompletion::Flushed { token: 1 })
+    });
+    let failures = engine.sink.failures();
+    assert_eq!(failures.len(), 1);
+    assert!(matches!(failures[0], IoCompletion::PoiSaveFailed { .. }));
+    assert_eq!(
+        inspect::read_chunk_bytes(&engine.poi_dir(), origin)
+            .unwrap()
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
 fn m11e_po_invalid_section_without_poi_blocks_is_cleared() {
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
