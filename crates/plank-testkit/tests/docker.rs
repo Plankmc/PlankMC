@@ -17,6 +17,7 @@
 // The regular suites.
 mod carryover_e2e;
 mod differential;
+mod differential_animals;
 mod differential_block_entities;
 mod differential_blocks;
 mod differential_bosses;
@@ -32,8 +33,10 @@ mod differential_interop;
 mod differential_inventory;
 mod differential_living;
 mod differential_mobs;
+mod differential_mounts;
 mod differential_multiplayer;
 mod differential_online;
+mod differential_pets;
 mod differential_projectiles;
 mod differential_proxy;
 mod differential_rails;
@@ -45,6 +48,7 @@ mod differential_signed_chat;
 mod differential_spawning;
 mod differential_swim;
 mod differential_ticks;
+mod differential_vehicles;
 mod differential_weather;
 mod differential_worlds;
 mod paper_smoke;
