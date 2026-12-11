@@ -700,3 +700,105 @@ fn m11d_mc_minecart_digest_replay() {
         assert_eq!(&got, want, "{key} (first tick line: {})", lines[1]);
     }
 }
+
+/// The numbers of a `[1.0d, 2.0d, 3.0d]` list.
+fn list_numbers(text: &str) -> Vec<f64> {
+    text.trim_matches(['[', ']'])
+        .split(',')
+        .map(|n| n.trim().trim_end_matches('d').parse().expect("a number"))
+        .collect()
+}
+
+/// Three carts on the rail loop of the `rails` world lab (a rideable cart, a rideable cart with
+/// a pig and a hopper cart, all running the same way) match a per-tick trace of a Paper server
+/// (the position and the motion of each cart after every tick, ticks 0..400): the carts push
+/// each other along the straights and the curves.
+#[test]
+fn loop_trace_matches_the_reference() {
+    let mut world = MemoryWorld::new();
+    world.context().rules.random_tick_speed = 0;
+    let rails = |world: &mut MemoryWorld, x: i32, z: i32, block: &str, props: &[(&str, &str)]| {
+        world.put(BlockPos::new(x, -60, z), rail_state(block, props));
+    };
+    let block = plank_data::blocks::default_state("minecraft:redstone_block").expect("block");
+    for x in (-8..=8).step_by(4) {
+        world.put(BlockPos::new(x, -61, -5), block);
+        world.put(BlockPos::new(x, -61, 5), block);
+    }
+    world.put(BlockPos::new(-10, -61, 0), block);
+    world.put(BlockPos::new(10, -61, 0), block);
+    for x in -9..=9 {
+        for z in [-5, 5] {
+            rails(&mut world, x, z, "rail", &[("shape", "east_west")]);
+        }
+    }
+    for z in -4..=4 {
+        for x in [-10, 10] {
+            rails(&mut world, x, z, "rail", &[("shape", "north_south")]);
+        }
+    }
+    rails(&mut world, -10, -5, "rail", &[("shape", "south_east")]);
+    rails(&mut world, 10, -5, "rail", &[("shape", "south_west")]);
+    rails(&mut world, 10, 5, "rail", &[("shape", "north_west")]);
+    rails(&mut world, -10, 5, "rail", &[("shape", "north_east")]);
+    let powered = |shape| [("shape", shape), ("powered", "true")];
+    for x in (-8..=8).step_by(4) {
+        for z in [-5, 5] {
+            rails(&mut world, x, z, "powered_rail", &powered("east_west"));
+        }
+    }
+    rails(&mut world, -10, 0, "powered_rail", &powered("north_south"));
+    rails(&mut world, 10, 0, "powered_rail", &powered("north_south"));
+    rails(&mut world, 5, -5, "detector_rail", &[("shape", "east_west")]);
+    let ca = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(4.5, -60.0, -4.5),
+        Vec3::new(0.5, 0.0, 0.0),
+    )
+    .expect("a cart");
+    let cb = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(-3.5, -60.0, 5.5),
+        Vec3::new(-0.5, 0.0, 0.0),
+    )
+    .expect("a cart");
+    let pig = world.add_mob("minecraft:pig", Vec3::new(-3.5, -60.0, 5.5));
+    assert!(crate::entity::mount::mount(&mut world, pig, cb));
+    let ch = spawn(
+        &mut world,
+        MinecartKind::Hopper,
+        Vec3::new(-7.5, -60.0, -4.5),
+        Vec3::new(0.5, 0.0, 0.0),
+    )
+    .expect("a cart");
+    let carts = [("ca", ca), ("cb", cb), ("ch", ch)];
+    let reference = include_str!("testdata/paper_loop.txt");
+    let mut lines = reference.lines();
+    let mut problems = Vec::new();
+    for tick in 0..400 {
+        world.step(1);
+        for (label, id) in carts {
+            let line = lines.next().expect("a reference line");
+            let parts: Vec<&str> = line.split(" pos ").collect();
+            let (pos, motion) = parts[1].split_once(" motion ").expect("a motion");
+            assert!(parts[0].starts_with(&format!("t{tick} {label}")), "{line}");
+            let want = (list_numbers(pos), list_numbers(motion));
+            let base = &world.context_ref().entities.get(id).expect("a cart").base;
+            let got = (
+                vec![base.pos.x, base.pos.y, base.pos.z],
+                vec![base.motion.x, base.motion.y, base.motion.z],
+            );
+            if want != got {
+                problems.push(format!("t{tick} {label}: want {want:?} got {got:?}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} differences; first: {:#?}",
+        problems.len(),
+        &problems[..problems.len().min(8)]
+    );
+}
