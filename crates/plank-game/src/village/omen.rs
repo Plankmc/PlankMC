@@ -506,7 +506,7 @@ mod tests {
                 Occupancy::IsOccupied,
             )
             .into_iter()
-            .map(|record| record.pos())
+            .map(crate::village::poi::PoiRecord::pos)
             .collect()
     }
 
@@ -566,6 +566,10 @@ mod tests {
 
     /// A level the omen rules run on: the oracle's village POIs, a raids store, and the
     /// difficulty and game rule of the case.
+    #[allow(
+        clippy::struct_excessive_bools,
+        reason = "the level's independent switches"
+    )]
     struct FakeOmenWorld {
         difficulty: i32,
         raids_enabled: bool,
@@ -591,7 +595,7 @@ mod tests {
             }
         }
 
-        fn view(&self, data: &RaidData) -> OmenRaid {
+        fn view(data: &RaidData) -> OmenRaid {
             OmenRaid {
                 id: data.id,
                 omen_level: data.raid_omen_level,
@@ -625,7 +629,7 @@ mod tests {
 
         fn raid_at(&self, pos: BlockPos) -> Option<OmenRaid> {
             let id = self.raids.get_nearby_raid(pos, VALID_RAID_RADIUS_SQR)?;
-            self.raids.get(id).map(|data| self.view(data))
+            self.raids.get(id).map(Self::view)
         }
 
         fn get_or_create_raid(&mut self, center: BlockPos, difficulty: i32) -> OmenRaid {
@@ -654,7 +658,7 @@ mod tests {
         }
 
         fn absorb_raid_omen(&mut self, raid: i32, amplifier: Option<i32>) -> i32 {
-            let level = if let Some(data) = self.pending.as_mut().filter(|data| data.id == raid) {
+            if let Some(data) = self.pending.as_mut().filter(|data| data.id == raid) {
                 data.raid_omen_level = absorb_raid_omen(data.raid_omen_level, amplifier);
                 data.raid_omen_level
             } else if let Some(data) = self.raids.get_mut(raid) {
@@ -662,8 +666,7 @@ mod tests {
                 data.raid_omen_level
             } else {
                 panic!("no raid {raid}");
-            };
-            level
+            }
         }
 
         fn mark_raids_dirty(&mut self) {

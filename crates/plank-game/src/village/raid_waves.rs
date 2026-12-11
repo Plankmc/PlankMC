@@ -154,13 +154,7 @@ pub fn potential_bonus_spawns(
             }
             1
         }
-        RaiderKind::Ravager => {
-            if !easy && bonus {
-                1
-            } else {
-                0
-            }
-        }
+        RaiderKind::Ravager => i32::from(!easy && bonus),
     };
     if bound > 0 {
         random.next_int_bounded(bound + 1)

@@ -411,7 +411,7 @@ fn index_of(entity: i32) -> usize {
 }
 
 /// A host over the neutral world and checks and a fake factory.
-fn wave_host<'a>(checks: &'a FakeChecks, factory: FakeFactory) -> RaidWaveHost<'a, FakeFactory> {
+fn wave_host(checks: &FakeChecks, factory: FakeFactory) -> RaidWaveHost<'_, FakeFactory> {
     RaidWaveHost::new(checks, factory)
 }
 
