@@ -80,6 +80,11 @@ impl ChunkManager {
                 chunk.mark_saved_at(ctx.game_time);
                 saved += 1;
             }
+            // M11e BR: the chunk's dirty POI sections (a bed ticket may be the only change).
+            self.poi.save_poi(
+                ctx.storage,
+                plank_ports::ChunkKey::new(key_level, entry.pos),
+            );
             // M7 D27: the chunk's entities when they may have changed (not counted).
             save_holder_entities_with(
                 holder,

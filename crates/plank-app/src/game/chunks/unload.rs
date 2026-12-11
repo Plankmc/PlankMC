@@ -90,5 +90,7 @@ impl ChunkManager {
             stats.saved_on_unload += 1;
             self.save_moved(pos, holder.state, ctx);
         }
+        // M11e BR: the chunk's POI sections leave the index; changed ones are saved.
+        self.poi.unload_poi(ctx.storage, key);
     }
 }
