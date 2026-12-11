@@ -157,6 +157,10 @@ impl super::d1::Hooks for Hooks {
         register_goals(ai, type_id);
     }
 
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        mate_allowed(cx, partner)
+    }
+
     fn constructor_draws(&self, ai: &mut MobAi, _e: &mut crate::util::java_random::JavaRandom) {
         // `Wolf`'s constructor: powder snow is impassable (no draw).
         ai.navigation
@@ -767,6 +771,24 @@ fn wolf_data_of(mob: &Mob) -> Option<&WolfData> {
         Species::Wolf(data) => Some(data),
         _ => None,
     }
+}
+
+/// `Wolf.canMate(partner)`'s kind part: only a tamed wolf mates, and never with a sitting
+/// partner (`wolf.isInSittingPose() ? false : ...`).
+pub fn mate_allowed(cx: &MobCtx<'_>, partner: i32) -> bool {
+    let Some(wolf) = wolf_data(cx) else {
+        return false;
+    };
+    if !wolf.tame.tame {
+        return false;
+    }
+    let Some(partner) = cx.world.context_ref().entities.get(partner) else {
+        return false;
+    };
+    let crate::entity::EntityKind::Mob(partner) = &partner.kind else {
+        return false;
+    };
+    wolf_data_of(partner).is_some_and(|partner| !partner.tame.sitting)
 }
 
 /// Stores the wolf fields of the mob in `cx` and writes its synched values.

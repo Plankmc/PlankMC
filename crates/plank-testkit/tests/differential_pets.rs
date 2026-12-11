@@ -387,7 +387,7 @@ fn chunks() -> Vec<plank_types::ChunkPos> {
 // =============================================================================================
 
 #[test]
-#[ignore = "known difference: a tamed wolf stays in its sitting pose on Paper (so Wolf.canMate refuses) while Plank breeds; see the SD research note"]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn breeding_wolf() {
     differential("pets_breeding_wolf", |lab| Box::pin(breeding_body(lab)));
 }
@@ -421,7 +421,14 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
     // Two tamed wolves (taming sets them sitting, so they are stood up again) can breed.
     tame(lab, &a, "bone", 30).await?;
     tame(lab, &b, "bone", 30).await?;
-    lab.cmd("clear Alpha").await?;
+    // Both wolves on one spot, Alpha beside them: the sitting toggle needs the owner in
+    // reach (a wandering wolf could be too far).
+    lab.cmds(&[
+        "tp @e[type=minecraft:wolf] 2.5 -60 2.5",
+        "tp Alpha 2.5 -60 3.5",
+        "clear Alpha",
+    ])
+    .await?;
     lab.interact("stand a", &a).await?;
     lab.interact("stand b", &b).await?;
     lab.steps("settle", 2).await?;
@@ -429,9 +436,7 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&["clear Alpha", "give Alpha minecraft:cooked_beef 2"])
         .await?;
     let from = lab.s.records().len();
-    lab.cmd("tp Alpha 2.5 -60 1.5").await?;
     lab.interact("feed a", &a).await?;
-    lab.cmd("tp Alpha 2.5 -60 2.5").await?;
     lab.interact("feed b", &b).await?;
     // Away from the pair, so the player does not block their path.
     lab.cmd("tp Alpha 0.5 -60 6.5").await?;
