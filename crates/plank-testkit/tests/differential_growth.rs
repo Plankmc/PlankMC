@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use plank_nbt::Tag;
 use plank_testkit::blocks_cases::pos_text;
-use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
+use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     Kind, TickScript, TickServer, TickSetup, chunks_of, histogram_text, saved_states,
     saved_tick_entries,
