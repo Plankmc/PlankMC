@@ -395,7 +395,7 @@ distributions. It runs `--runs` times (the scenario's `runs`, ten) on a throwawa
 Plank in-process, interleaved, each time on a fresh server, at real time with scripted clients
 standing in the area (mobs only act in chunks a player keeps ticking). Every `snapshot`
 seconds the run saves (`save-all flush`) and reads the entity chunks back, so the same
-snapshot of the tagged mobs (position, saved string keys) and a census of the untagged
+snapshot of the tagged mobs (position, saved scalar keys, carried items) and a census of the untagged
 entities (newborns, items by id, orbs) exists for both servers. The format and every metric
 are described in the module documentation of `src/mobs.rs`. The comparison prints every
 number as a note; a run exits with 1 when a test fails:
@@ -418,6 +418,9 @@ Shipped scenarios (`scenarios/mobs/`), each ten runs per server, with their floo
 | `dragon_fight` (180 s) | the end arena staged in the flat world: end stone, the won fight's exit portal, egg and gateway, four end crystals healing an ender dragon, three immune stands; the crystals are destroyed at 90 s and player hits kill the dragon | crystals and dragon `alive_time` and `destroyed`, survivors at marks, dragon displacement and travel, portal/egg/gateway watchers, player damage |
 | `deep_dark` (180 s) | a roofed deepslate chamber with a sculk field, a catalyst, a sensor wired to TNT, a shrieker the bot steps on (four warnings summon a warden) and cows dying with player credit | `census.minecraft:warden.max`, the sculk block count, the TNT watcher, survivors at marks |
 | `wither_build` (180 s) | a nether stage with the wither's build pattern and a summoned wither, a tough stand and a survival victim; hits every 15 s | wither `alive_time` and `destroyed`, nether star in the census, skull census, victim hurt events and damage, pattern watchers |
+| `farm` (300 s) | a 40 x 40 fenced farm with breeding pairs of cows, sheep, pigs, horses, llamas, rabbits, chickens (staggered egg timers), foxes in their own pen, turtles by a pond and bees by a nest in a flower field, a creative player | births per minute per species, child ages and variants, egg units, the nest's honey level per state, deaths and lifetime of groups, displacement and travel |
+| `pets` (240 s) | tamed sitting and standing wolves, cats and a parrot (owner set by NBT), a tough player teleported along a path every 20 s, wild skeletons, phantoms and creepers, at night | pet-to-owner distance, teleports per minute, sitting counts, survivors at marks, phantom and creeper lifetime, drops |
+| `rails` (240 s) | a powered rail loop with a detector rail, two minecarts, a pig-carrying minecart, a hopper minecart draining a chest, two boats on a pond | lap time, position bins, hopper cart item units, collision pairs, displacement and travel |
 
 Floors and limits (defaults; every scenario file may override them with the keys of the same
 name): `count_floor` 2 mobs or items, `disp_floor` 2 blocks, `travel_floor` 8 blocks,
