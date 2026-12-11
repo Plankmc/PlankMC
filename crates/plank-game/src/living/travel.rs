@@ -150,6 +150,8 @@ pub struct TravelInput {
     pub air_drag_modifier: f64,
     /// `minecraft:water_movement_efficiency`.
     pub water_movement_efficiency: f64,
+    /// `getWaterSlowDown` (0.8 by default, the skeleton horse's 0.96); 0 falls back to 0.8.
+    pub water_slow_down: f32,
     /// The fluids the entity is in.
     pub fluids: FluidHeights,
     /// `getFluidJumpThreshold` (0.4, or 0 for eyes lower than 0.4).
@@ -225,6 +227,7 @@ impl TravelInput {
         input.friction_modifier = attributes.value("minecraft:friction_modifier");
         input.air_drag_modifier = attributes.value("minecraft:air_drag_modifier");
         input.water_movement_efficiency = attributes.value("minecraft:water_movement_efficiency");
+        input.water_slow_down = crate::entity::mob::kinds::water_slow_down(mob);
         input.fall_flying = mob.living.fall_flying;
         let feet = mob
             .mob
@@ -578,7 +581,7 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         return;
     }
     let result = if input.fluids.in_water {
-        let mut slow_down = if input.sprinting { 0.9_f32 } else { 0.8 };
+        let mut slow_down = water_slow_down(input);
         let mut speed = 0.02_f32;
         #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
         let mut efficiency = input.water_movement_efficiency as f32;
@@ -631,6 +634,18 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         if no_collision(world, &probe, &body.context()) && !contains_any_liquid(world, &probe) {
             state.motion.y = f64::from(0.3_f32);
         }
+    }
+}
+
+/// `travelInWater`'s slow-down: 0.9 while sprinting, else `getWaterSlowDown` (0.8, the
+/// skeleton horse's 0.96; an input that never set it keeps 0.8).
+fn water_slow_down(input: &TravelInput) -> f32 {
+    if input.sprinting {
+        0.9
+    } else if input.water_slow_down > 0.0 {
+        input.water_slow_down
+    } else {
+        0.8
     }
 }
 

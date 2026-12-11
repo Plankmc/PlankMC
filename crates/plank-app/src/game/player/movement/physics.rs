@@ -716,6 +716,7 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         friction_modifier: input.friction_modifier,
         air_drag_modifier: input.air_drag_modifier,
         water_movement_efficiency: input.water_movement_efficiency,
+        water_slow_down: 0.0,
         fluids: input.fluids,
         fluid_jump_threshold: travel::FLUID_JUMP_THRESHOLD,
         fall_flying: input.fall_flying,

@@ -88,6 +88,7 @@ planned.
 | `TurtleStartDiggingEvent` | `entity.turtle_start_digging` | yes: the dig does not start | none | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
 | `TurtleLayEggEvent` | `entity.turtle_lay_egg` | yes: no egg placed (the laying still ends and love starts) | egg count | none | Wired | TT, `kinds/turtle/goals.rs` `LayEgg::tick` |
 | `EntityFertilizeEggEvent` | `entity.fertilize_egg` | yes: no egg flag (the breed bookkeeping already ran) | none (the experience is a gap) | none | Wired | TT, `kinds/turtle.rs` `on_bred` |
+| `SkeletonHorseTrapEvent` | `entity.skeleton_horse_trap` | yes: the horse stays trapped and spawns nothing | none | none | Wired | HC, `kinds/skeleton_horse/trap.rs` `tick` |
 
 ## M11b WPS: witch, pig and sheep
 

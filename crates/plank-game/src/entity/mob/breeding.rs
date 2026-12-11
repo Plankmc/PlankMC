@@ -68,14 +68,18 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
     mob.mob.ageable.is_some_and(|ageable| ageable.in_love <= 0)
 }
 
-/// `canAgeUp`: a baby whose age is not locked.
+/// `canAgeUp`: a baby whose age is not locked and whose species may age (the skeleton horse
+/// and the zombie horse never do).
 pub fn can_age_up(mob: &Mob) -> bool {
     mob.mob
         .ageable
         .is_some_and(|ageable| ageable.age < 0 && !ageable.age_locked)
+        && super::kinds::can_age_up(mob)
 }
 
-/// `canMate(partner)`: another animal of the exact same type, both in love.
+/// `canMate(partner)`: another animal of the same breed class (the exact same type, except
+/// the horse family: a horse and a donkey accept each other, a mule or an undead horse never
+/// mates), both in love.
 pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
     if partner == cx.id {
         return false;
@@ -86,7 +90,9 @@ pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
     let EntityKind::Mob(other_mob) = &other.kind else {
         return false;
     };
-    other.base.type_id == cx.type_id() && is_in_love(cx.mob()) && is_in_love(other_mob)
+    super::kinds::breed_class_matches(&cx.mob().species, &other_mob.species)
+        && is_in_love(cx.mob())
+        && is_in_love(other_mob)
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes

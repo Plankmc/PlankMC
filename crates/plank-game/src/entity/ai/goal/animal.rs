@@ -212,10 +212,14 @@ impl BreedGoal {
     /// conditions without line of sight) that can mate and are not panicking; the nearest
     /// wins, a tie keeps the earlier one.
     fn free_partner(cx: &mut AiCx<'_, '_>) -> Option<i32> {
-        let type_id = cx.mob.type_id();
+        let own = cx.mob.mob().species.clone();
         let area = inflate(cx.mob.base().bounding_box(), 8.0, 8.0, 8.0);
         let candidates = cx.mob.living_in(&area, &mut |facts| {
-            !facts.is_player && facts.type_id == type_id
+            !facts.is_player
+                && crate::entity::mob::kinds::breed_class_matches(
+                    &own,
+                    &crate::entity::mob::species::Species::for_type(facts.type_id),
+                )
         });
         let conditions = TargetingConditions::non_combat()
             .range(8.0)

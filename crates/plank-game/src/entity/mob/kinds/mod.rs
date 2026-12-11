@@ -681,6 +681,36 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
     }
 }
 
+/// `LivingEntity.getWaterSlowDown`'s species part: the skeleton horse swims with 0.96, every
+/// other mob with vanilla's 0.8.
+pub fn water_slow_down(mob: &Mob) -> f32 {
+    if matches!(mob.species, Species::SkeletonHorse(_)) {
+        0.96
+    } else {
+        0.8
+    }
+}
+
+/// `AgeableMob.canAgeUp`'s species part: the skeleton horse and the zombie horse never age up.
+pub fn can_age_up(mob: &Mob) -> bool {
+    !matches!(
+        mob.species,
+        Species::SkeletonHorse(_) | Species::ZombieHorse(_)
+    )
+}
+
+/// `canMate`'s breed class: the exact same species by default; the horse family accepts a
+/// horse and a donkey pair (both ways), while a mule or an undead horse never mates.
+pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
+    match own {
+        Species::Horse(_) | Species::Donkey(_) => {
+            matches!(other, Species::Horse(_) | Species::Donkey(_))
+        }
+        Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
+        own => std::mem::discriminant(own) == std::mem::discriminant(other),
+    }
+}
+
 /// `canFallInLove`: animals through the breeding core.
 pub fn can_fall_in_love(mob: &Mob) -> bool {
     Which::of(&mob.species).is_animal()
