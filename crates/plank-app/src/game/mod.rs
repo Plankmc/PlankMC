@@ -784,6 +784,11 @@ impl ServerState {
                     world.chunks.on_save_failed(key.pos, &error);
                 }
             }
+            IoCompletion::PoiLoaded { key, result } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_loaded(key.pos, result);
+                }
+            }
             IoCompletion::PlayerLoaded {
                 uuid,
                 result,
