@@ -1,7 +1,56 @@
-//! The merchant menu on the application side (M11e SK-W): the open session per player and the
-//! two packet routes. ME fills it.
+//! The merchant menu on the application side (M11e ME): the open session per player, the
+//! offers packet, the trade selection, the result trades and the Paper trade events.
+//!
+//! A session is one player trading with one villager or wandering trader. Opening it
+//! ([`open_merchant_screen`], after the entity interaction started the trade) lazily generates
+//! the merchant's offers, applies the villager's special prices (gossip reputation and hero of
+//! the village), opens the menu and sends `open_screen`, the menu content and the
+//! `merchant_offers` packet. [`select_trade`] handles the serverbound selection (Paper's
+//! `TradeSelectEvent`, then the hint and the payment slots). Taking the result records a
+//! pending trade in the menu; [`process_pending_trade`] fires Paper's `PlayerTradeEvent` and
+//! then completes it (payment, uses, experience, level-up, new offers) or cancels it.
+//! [`menu_removed`], [`menu_closed`], [`tick`] and [`player_left`] keep the session and the
+//! merchant's trading player in step with the menu.
+//!
+//! Known differences: the merchant stats and criteria trigger are not modelled (no stats
+//! system); the `ignoreDiscounts` offer field is not saved, so discounts always apply; the
+//! effect event of the level-up regeneration is not hooked.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use plank_game::entity::EntityKind;
+use plank_game::entity::events::EntityEvent;
+use plank_game::entity::mob::kinds::villager::VillagerState;
+use plank_game::entity::mob::kinds::wandering_trader::TraderState;
+use plank_game::entity::mob::sounds::sound_id;
+use plank_game::entity::mob::species::Species;
+use plank_game::entity::orb;
+use plank_game::hooks::{PlayerRef, PlayerTrade, TradeChange, TradeSelect};
+use plank_game::interaction::rules::{STANDING_EYE_HEIGHT, distance_to_box_squared};
+use plank_game::living::effects::{MobEffectInstance, effect_id};
+use plank_game::menu::MenuOutput;
+use plank_game::menu::merchant::{
+    self as merchant_menu, CompletedTrade, MerchantData, PendingTrade,
+};
+use plank_game::village::offers::{ItemCost, MerchantOffers, Offer};
+use plank_game::village::trade_tables::{MerchantInfo, add_offers_from_trade_set, trade_data};
+use plank_game::world::events::SoundSource;
+use plank_items::ItemStack;
+use plank_items::wire::{Wire, Writer};
+use plank_ports::ConnectionId;
+use plank_protocol::packets::play::{
+    MerchantOffer, MerchantOffers as MerchantOffersPacket, OpenScreen,
+};
+use plank_protocol::types::{EncodedItemCost, VarInt};
+use plank_types::{TextComponent, Vec3};
+
+use super::super::ServerState;
+use super::super::containers::{close_previous_menu, with_menus};
+use super::super::inventory::{
+    InventoryState, deliver_now, deliver_to, encode_stack, player_state,
+};
+use super::super::player::Player;
 
 /// The clientbound offers packet id (`minecraft:merchant_offers`).
 pub(crate) const MERCHANT_OFFERS_PACKET: i32 =
@@ -9,22 +58,967 @@ pub(crate) const MERCHANT_OFFERS_PACKET: i32 =
 /// The serverbound trade selection packet id (`minecraft:select_trade`).
 pub(crate) const SELECT_TRADE_PACKET: i32 = plank_protocol::ids::play::serverbound::SELECT_TRADE;
 
-/// One open merchant menu: the merchant entity the session trades with.
+/// `AbstractVillager` interaction padding: `isWithinEntityInteractionRange(this, 4.0)`.
+const MERCHANT_INTERACTION_PADDING: f64 = 4.0;
+/// The villager type registry the trade predicates read.
+const VILLAGER_TYPE: &str = "minecraft:villager_type";
+/// The villager profession registry.
+const VILLAGER_PROFESSION: &str = "minecraft:villager_profession";
+
+/// One open merchant menu: the merchant entity and the menu's window id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MerchantSession {
     /// The merchant entity id.
     pub(crate) merchant: i32,
+    /// The menu's window id.
+    pub(crate) container_id: i32,
 }
 
-/// The open merchant menus by player entity id. Neutral until ME opens them.
+/// The open merchant menus by player connection.
 #[derive(Debug, Default)]
 pub(crate) struct MerchantSessions {
-    open: BTreeMap<i32, MerchantSession>,
+    open: BTreeMap<ConnectionId, MerchantSession>,
 }
 
 impl MerchantSessions {
     /// The session of `player`, if any.
-    pub(crate) fn get(&self, player: i32) -> Option<&MerchantSession> {
+    pub(crate) fn get(&self, player: ConnectionId) -> Option<&MerchantSession> {
         self.open.get(&player)
     }
+
+    /// The session of `player`, removed.
+    fn remove(&mut self, player: ConnectionId) -> Option<MerchantSession> {
+        self.open.remove(&player)
+    }
+
+    /// Opens a session.
+    fn insert(&mut self, player: ConnectionId, session: MerchantSession) {
+        self.open.insert(player, session);
+    }
+
+    /// Every player with a merchant menu open.
+    fn connections(&self) -> Vec<ConnectionId> {
+        self.open.keys().copied().collect()
+    }
 }
+
+/// The merchant registry name of a villager profession id.
+fn profession_name(id: u32) -> &'static str {
+    plank_data::registry::static_registry(VILLAGER_PROFESSION)
+        .and_then(|registry| registry.entry(id))
+        .unwrap_or("minecraft:none")
+}
+
+/// The registry name of a villager type id.
+fn type_name(id: u32) -> &'static str {
+    plank_data::registry::static_registry(VILLAGER_TYPE)
+        .and_then(|registry| registry.entry(id))
+        .unwrap_or("minecraft:plains")
+}
+
+/// The villager state of the stored entity `id`.
+fn villager_state(state: &mut ServerState, id: i32) -> Option<&mut VillagerState> {
+    match state
+        .block_changes
+        .context
+        .entities
+        .get_mut(id)
+        .map(|entity| &mut entity.kind)
+    {
+        Some(EntityKind::Mob(mob)) => match &mut mob.species {
+            Species::Villager(villager) => Some(villager),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The trader state of the stored entity `id`.
+fn trader_state(state: &mut ServerState, id: i32) -> Option<&mut TraderState> {
+    match state
+        .block_changes
+        .context
+        .entities
+        .get_mut(id)
+        .map(|entity| &mut entity.kind)
+    {
+        Some(EntityKind::Mob(mob)) => match &mut mob.species {
+            Species::WanderingTrader(trader) => Some(trader),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `merchant` is an entity whose trading player is `player`: the interaction just
+/// started a trade.
+pub(crate) fn trading_started(state: &ServerState, merchant: i32, player: i32) -> bool {
+    let Some(EntityKind::Mob(mob)) = state
+        .block_changes
+        .context
+        .entities
+        .get(merchant)
+        .map(|entity| &entity.kind)
+    else {
+        return false;
+    };
+    match &mob.species {
+        Species::Villager(villager) => villager.trading_player == Some(player),
+        Species::WanderingTrader(trader) => trader.trading_player == Some(player),
+        _ => false,
+    }
+}
+
+/// The title of a villager's merchant screen: `entity.minecraft.villager.<profession>`.
+fn villager_title(profession: u32) -> TextComponent {
+    let path = profession_name(profession)
+        .strip_prefix("minecraft:")
+        .unwrap_or("none");
+    TextComponent::translatable(format!("entity.minecraft.villager.{path}"), Vec::new())
+}
+
+/// Whether the stored entity is a villager (as opposed to a wandering trader).
+fn is_villager(state: &ServerState, merchant: i32) -> bool {
+    matches!(
+        state
+            .block_changes
+            .context
+            .entities
+            .get(merchant)
+            .map(|entity| &entity.kind),
+        Some(EntityKind::Mob(mob)) if matches!(&mob.species, Species::Villager(_))
+    )
+}
+
+/// The offers of an entity, generating the missing list first (`getOffers`'s lazy
+/// `updateTrades`).
+pub(crate) fn ensure_offers(state: &mut ServerState, merchant: i32) {
+    if is_villager(state, merchant) {
+        let missing =
+            villager_state(state, merchant).is_some_and(|villager| villager.offers.is_none());
+        if missing {
+            if let Some(villager) = villager_state(state, merchant) {
+                villager.offers = Some(MerchantOffers::new());
+            }
+            update_villager_trades(state, merchant);
+        }
+    } else {
+        let missing = trader_state(state, merchant).is_some_and(|trader| trader.offers.is_none());
+        if !missing {
+            return;
+        }
+        if let Some(trader) = trader_state(state, merchant) {
+            trader.offers = Some(MerchantOffers::new());
+        }
+        for set in [
+            "minecraft:wandering_trader/buying",
+            "minecraft:wandering_trader/uncommon",
+            "minecraft:wandering_trader/common",
+        ] {
+            add_trade_set(state, merchant, set);
+        }
+    }
+}
+
+/// `Villager.updateTrades` for the current level: appends the profession's trade set.
+fn update_villager_trades(state: &mut ServerState, merchant: i32) {
+    let Some((profession, level, villager_type)) =
+        villager_state(state, merchant).map(|villager| {
+            (
+                villager.data.profession,
+                villager.data.level,
+                villager.data.villager_type,
+            )
+        })
+    else {
+        return;
+    };
+    let name = profession_name(profession);
+    let Some(set) = trade_data().profession_trade_set(name, level) else {
+        return;
+    };
+    let set = set.to_owned();
+    add_trade_set_with(
+        state,
+        merchant,
+        &set,
+        profession,
+        level,
+        type_name(villager_type),
+    );
+}
+
+/// `addOffersFromTradeSet` for one wandering-trader set.
+fn add_trade_set(state: &mut ServerState, merchant: i32, set: &str) {
+    add_trade_set_with(state, merchant, set, 0, 1, "minecraft:plains");
+}
+
+/// `AbstractVillager.addOffersFromTradeSet`: generates from the set's own random sequence and
+/// appends the offers.
+fn add_trade_set_with(
+    state: &mut ServerState,
+    merchant: i32,
+    set: &str,
+    profession: u32,
+    level: i32,
+    villager_type: &'static str,
+) {
+    let info = MerchantInfo {
+        entity: merchant,
+        profession: i32::try_from(profession).unwrap_or(i32::MAX),
+        level,
+        villager_type,
+    };
+    let hooks = Arc::clone(&state.block_changes.context.hooks);
+    let scope = state.hook_scope();
+    // `LootContext.Builder.create(tradeSet.randomSequence())`: the set's own sequence, or the
+    // level random when the set names none.
+    let sequence = trade_data()
+        .trade_set(set)
+        .and_then(|trade_set| trade_set.random_sequence.clone());
+    let offers = if let Some(sequence) = sequence {
+        let random = state.block_changes.context.loot_sequences.get(&sequence);
+        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
+    } else {
+        let random = &mut state.block_changes.context.random;
+        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
+    };
+    if offers.is_empty() {
+        return;
+    }
+    let list = if is_villager(state, merchant) {
+        villager_state(state, merchant).and_then(|villager| villager.offers.as_mut())
+    } else {
+        trader_state(state, merchant).and_then(|trader| trader.offers.as_mut())
+    };
+    if let Some(list) = list {
+        for offer in offers {
+            list.push(offer);
+        }
+    }
+}
+
+/// `Villager.updateSpecialPrices(player)`: resets every offer's special price, then applies
+/// the player's gossip reputation and hero of the village. The call sites are the merchant
+/// screen opening (here) and, in vanilla, gossip changes, restocks and hurts of the trading
+/// player.
+pub(crate) fn update_special_prices(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    merchant: i32,
+) {
+    let Some((uuid, hero_amplifier)) = state.players.get(&connection).map(|player| {
+        (
+            player.uuid().as_u128(),
+            player
+                .living()
+                .effects
+                .amplifier(effect_id("minecraft:hero_of_the_village")),
+        )
+    }) else {
+        return;
+    };
+    let reputation =
+        villager_state(state, merchant).map_or(0, |villager| villager.player_reputation(uuid));
+    let hero_modifier = hero_amplifier.map_or(0.0_f32, |amplifier| {
+        #[allow(clippy::cast_precision_loss, reason = "the amplifier is a small int")]
+        {
+            0.3_f32 + 0.0625_f32 * amplifier as f32
+        }
+    });
+    if let Some(villager) = villager_state(state, merchant)
+        && let Some(offers) = &mut villager.offers
+    {
+        for offer in offers.offers_mut() {
+            offer.special_price_diff = 0;
+            if reputation != 0 {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "Java's int-to-float multiply and (int) floor"
+                )]
+                {
+                    offer.special_price_diff -=
+                        (reputation as f32 * offer.price_multiplier).floor() as i32;
+                }
+            }
+            if hero_modifier > 0.0 {
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "Java's int-to-float multiply and (int) floor"
+                )]
+                {
+                    let reduction = (hero_modifier * offer.base_cost_a.count as f32).floor() as i32;
+                    offer.special_price_diff -= reduction.max(1);
+                }
+            }
+        }
+    }
+}
+
+/// Before a mob interaction: an adult, living, non-trading villager or trader that is not
+/// being offered a spawn egg gets its offers generated, as vanilla's `mobInteract` calls
+/// `getOffers()` before deciding to open the screen.
+pub(crate) fn prepare_interaction(
+    state: &mut ServerState,
+    merchant: i32,
+    item: plank_items::ItemId,
+) {
+    let (alive, trading, baby) = {
+        let Some(entity) = state.block_changes.context.entities.get(merchant) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let trading = match &mob.species {
+            Species::Villager(villager) => villager.is_trading(),
+            Species::WanderingTrader(trader) => trader.is_trading(),
+            _ => return,
+        };
+        (entity.base.is_alive(), trading, mob.is_baby())
+    };
+    if !alive || trading || baby || item.name() == "minecraft:villager_spawn_egg" {
+        return;
+    }
+    ensure_offers(state, merchant);
+}
+
+/// The merchant facts the menu shows and the offers packet carries.
+fn merchant_data(state: &ServerState, merchant: i32) -> Option<(MerchantData, TextComponent)> {
+    let EntityKind::Mob(mob) = &state.block_changes.context.entities.get(merchant)?.kind else {
+        return None;
+    };
+    match &mob.species {
+        Species::Villager(villager) => Some((
+            MerchantData {
+                offers: villager.offers.clone().unwrap_or_default(),
+                level: villager.data.level,
+                xp: villager.xp,
+                can_restock: true,
+                show_progress: true,
+            },
+            villager_title(villager.data.profession),
+        )),
+        Species::WanderingTrader(trader) => Some((
+            MerchantData {
+                offers: trader.offers.clone().unwrap_or_default(),
+                level: 1,
+                xp: 0,
+                can_restock: false,
+                show_progress: false,
+            },
+            TextComponent::translatable("entity.minecraft.wandering_trader", Vec::new()),
+        )),
+        _ => None,
+    }
+}
+
+/// Opens the merchant screen of `merchant` for the player on `connection`
+/// (`openTradingScreen`).
+pub(crate) fn open_merchant_screen(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    merchant: i32,
+) {
+    if state.containers.merchants.get(connection).is_some() {
+        return;
+    }
+    let Some(player_id) = state.players.get(&connection).map(Player::entity_id) else {
+        return;
+    };
+    if !trading_started(state, merchant, player_id) {
+        return;
+    }
+    ensure_offers(state, merchant);
+    update_special_prices(state, connection, merchant);
+    let Some((data, title)) = merchant_data(state, merchant) else {
+        return;
+    };
+    if data.offers.is_empty() {
+        return;
+    }
+    let container_id = match state.players.get_mut(&connection) {
+        Some(player) => player.inventory_mut().menus.next_container_id(),
+        None => return,
+    };
+    let menu = merchant_menu::new_menu(container_id, data);
+    let mut out = MenuOutput::default();
+    close_previous_menu(state, connection, &mut out);
+    state.containers.merchants.insert(
+        connection,
+        MerchantSession {
+            merchant,
+            container_id,
+        },
+    );
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let menu_state = player_state(player);
+    let inv = player.inventory_mut();
+    inv.menus
+        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    deliver_now(state, connection, out);
+    let menu_type = merchant_menu::menu_type_id().unwrap_or_default();
+    if let Some(player) = state.players.get_mut(&connection) {
+        player.send(&OpenScreen {
+            container_id: VarInt(container_id),
+            menu_type: VarInt(menu_type),
+            title,
+        });
+    }
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.send_all_data(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+    send_offers(state, connection);
+}
+
+/// Encodes one `ItemCost` for the offers packet: item, count and the exact component
+/// predicate as typed components.
+fn encode_item_cost(cost: &ItemCost) -> EncodedItemCost {
+    let item = i32::from(cost.item.raw());
+    let mut bytes = Vec::new();
+    {
+        let mut writer = Writer::new(&mut bytes);
+        writer.var_int(item);
+        writer.var_int(cost.count);
+        let added: Vec<_> = cost.components.added().collect();
+        if writer.length(added.len()).is_err() {
+            return EncodedItemCost::bare(item, cost.count);
+        }
+        for (component_type, value) in added {
+            if component_type.write(&mut writer).is_err()
+                || value.write_wire(component_type, &mut writer).is_err()
+            {
+                return EncodedItemCost::bare(item, cost.count);
+            }
+        }
+    }
+    EncodedItemCost::from_wire(bytes)
+}
+
+/// Encodes an offer list for the packet.
+fn encode_offers(offers: &MerchantOffers) -> Vec<MerchantOffer> {
+    offers
+        .offers()
+        .map(|offer| MerchantOffer {
+            buy_a: encode_item_cost(&offer.base_cost_a),
+            sell: encode_stack(&offer.result),
+            buy_b: offer.cost_b.as_ref().map(encode_item_cost),
+            out_of_stock: offer.is_out_of_stock(),
+            uses: offer.uses,
+            max_uses: offer.max_uses,
+            xp: offer.xp,
+            special_price_diff: offer.special_price_diff,
+            price_multiplier: offer.price_multiplier,
+            demand: offer.demand,
+        })
+        .collect()
+}
+
+/// Sends `ClientboundMerchantOffersPacket` with the merchant's current list and level state.
+fn send_offers(state: &mut ServerState, connection: ConnectionId) {
+    let Some(session) = state.containers.merchants.get(connection).copied() else {
+        return;
+    };
+    let Some((data, _)) = merchant_data(state, session.merchant) else {
+        return;
+    };
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    player.send(&MerchantOffersPacket {
+        container_id: VarInt(session.container_id),
+        offers: encode_offers(&data.offers),
+        villager_level: VarInt(data.level),
+        villager_xp: VarInt(data.xp),
+        show_progress: data.show_progress,
+        can_restock: data.can_restock,
+    });
+}
+
+/// `handleSelectTrade`: Paper's `TradeSelectEvent`, then the selection hint and the payment
+/// move.
+pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, selection: i32) {
+    let Some(session) = state.containers.merchants.get(connection).copied() else {
+        return;
+    };
+    if !still_valid(state, connection) {
+        return;
+    }
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    let event = TradeSelect {
+        player: PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        },
+        merchant: session.merchant,
+        index: selection,
+    };
+    let scope = state.hook_scope();
+    let cancelled = state
+        .block_changes
+        .context
+        .hooks
+        .ask(|hooks| hooks.trade_select(scope, &event))
+        .is_cancelled();
+    if cancelled {
+        resend_menu(state, connection);
+        return;
+    }
+    let mut out = MenuOutput::default();
+    {
+        let Some(player) = state.players.get_mut(&connection) else {
+            return;
+        };
+        let inv = player.inventory_mut();
+        let InventoryState { items, menus, .. } = inv;
+        let Some(menu) = menus.open_menu_mut() else {
+            return;
+        };
+        if menu.container_id() != session.container_id {
+            return;
+        }
+        let mut access = plank_game::menu::Access {
+            inventory: items,
+            local: &mut menu.local,
+            external: None,
+            local_changed: false,
+        };
+        let Some(merchant) = menu.logic.as_merchant() else {
+            return;
+        };
+        merchant.set_selection_hint(&mut access, selection);
+        merchant.try_move_items(&menu.core, &mut access, &mut out, selection);
+    }
+    deliver_now(state, connection, out);
+}
+
+/// Paper's cancel of a trade or selection: the whole menu again.
+fn resend_menu(state: &mut ServerState, connection: ConnectionId) {
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.send_all_data(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+}
+
+/// `MerchantContainer.stillValid`: the merchant's trading player is this player, it is alive
+/// and within `entity_interaction_range + 4`. True without a merchant session.
+pub(crate) fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
+    let Some(session) = state.containers.merchants.get(connection) else {
+        return true;
+    };
+    let Some(player) = state.players.get(&connection) else {
+        return false;
+    };
+    let Some(entity) = state.block_changes.context.entities.get(session.merchant) else {
+        return false;
+    };
+    if !entity.base.is_alive() || entity.base.removal.is_some() {
+        return false;
+    }
+    let trading = match &entity.kind {
+        EntityKind::Mob(mob) => match &mob.species {
+            Species::Villager(villager) => villager.trading_player,
+            Species::WanderingTrader(trader) => trader.trading_player,
+            _ => None,
+        },
+        _ => None,
+    };
+    if trading != Some(player.entity_id()) {
+        return false;
+    }
+    let range = player
+        .living()
+        .attributes
+        .value(plank_game::attribute::definitions::names::ENTITY_INTERACTION_RANGE)
+        + MERCHANT_INTERACTION_PADDING;
+    let feet = player.pos();
+    let eyes = Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z);
+    distance_to_box_squared(&entity.base.bounding_box(), eyes) < range * range
+}
+
+/// Clears the merchant's trading player of a session being dropped.
+fn clear_trading_player(state: &mut ServerState, merchant: i32, player_id: i32) {
+    let Some(EntityKind::Mob(mob)) = state
+        .block_changes
+        .context
+        .entities
+        .get_mut(merchant)
+        .map(|entity| &mut entity.kind)
+    else {
+        return;
+    };
+    match &mut mob.species {
+        Species::Villager(villager) if villager.trading_player == Some(player_id) => {
+            villager.stop_trading();
+        }
+        Species::WanderingTrader(trader) if trader.trading_player == Some(player_id) => {
+            trader.trading_player = None;
+        }
+        _ => {}
+    }
+}
+
+/// After a merchant menu's `removed` ran (another menu opened, or the client closed it): the
+/// session ends and the merchant stops trading.
+pub(crate) fn menu_removed(state: &mut ServerState, connection: ConnectionId) {
+    let Some(session) = state.containers.merchants.remove(connection) else {
+        return;
+    };
+    if let Some(player_id) = state.players.get(&connection).map(Player::entity_id) {
+        clear_trading_player(state, session.merchant, player_id);
+    }
+}
+
+/// `menu_closed` for a merchant menu: the client closed the screen.
+pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
+    menu_removed(state, connection);
+}
+
+/// Before the quit save: closes the merchant menu with the player gone (payment inputs are
+/// dropped) and stops the trade. The player was already taken out of the map.
+pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
+    let Some(session) = state.containers.merchants.remove(connection) else {
+        return;
+    };
+    let player_id = player.entity_id();
+    if player
+        .inventory()
+        .menus
+        .open_menu()
+        .is_some_and(|menu| menu.container_id() == session.container_id)
+    {
+        let mut menu_state = player_state(player);
+        menu_state.present = false;
+        let mut out = MenuOutput::default();
+        let inv = player.inventory_mut();
+        inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
+        // The connection is gone: only the drops matter.
+        out.packets.clear();
+        deliver_to(player, &mut state.block_changes.context.events, out);
+    }
+    clear_trading_player(state, session.merchant, player_id);
+}
+
+/// D7 step 6b for merchant menus: forgets sessions whose menu was replaced and closes those
+/// that are no longer valid (`stillValid`), like a container's.
+pub(crate) fn tick(state: &mut ServerState) {
+    let connections = state.containers.merchants.connections();
+    for connection in connections {
+        let Some(session) = state.containers.merchants.get(connection).copied() else {
+            continue;
+        };
+        let open = state.players.get(&connection).and_then(|player| {
+            player
+                .inventory()
+                .menus
+                .open_menu()
+                .map(plank_game::menu::Menu::container_id)
+        });
+        if open != Some(session.container_id) {
+            // The menu was replaced: the session ends with it.
+            menu_removed(state, connection);
+            continue;
+        }
+        if still_valid(state, connection) {
+            continue;
+        }
+        let Some(player) = state.players.get(&connection) else {
+            continue;
+        };
+        let menu_state = player_state(player);
+        let mut out = MenuOutput::default();
+        with_menus(state, connection, |menus, items, external, _| {
+            menus.close_open(items, external, &menu_state, &mut out);
+        });
+        deliver_now(state, connection, out);
+        menu_removed(state, connection);
+    }
+}
+
+/// The facts of a pending result take: the pending record, the active offer and the player.
+fn pending_facts(
+    state: &mut ServerState,
+    connection: ConnectionId,
+) -> Option<(PendingTrade, Offer, PlayerRef)> {
+    let player = state.players.get_mut(&connection)?;
+    let who = PlayerRef {
+        entity_id: player.entity_id(),
+        uuid: player.uuid().as_u128(),
+    };
+    let inv = player.inventory_mut();
+    let menu = inv.menus.open_menu_mut()?;
+    let merchant = menu.logic.as_merchant()?;
+    let pending = merchant.pending().cloned()?;
+    let offer = merchant.active().cloned()?;
+    Some((pending, offer, who))
+}
+
+/// Applies a completed trade to the merchant entity: uses were counted by the menu; the
+/// experience, level and new offers belong here. Returns whether the villager leveled up.
+fn apply_trade(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    merchant: i32,
+    completed: &CompletedTrade,
+) -> bool {
+    let player_id = state.players.get(&connection).map(Player::entity_id);
+    if !is_villager(state, merchant) {
+        // The wandering trader only rewards orbs, drawing the entity random inside the check.
+        if completed.reward_exp && completed.orb {
+            let pop_xp = 3 + state.block_changes.context.entity_random.next_int(4);
+            spawn_trade_orb(state, merchant, pop_xp);
+        }
+        return false;
+    }
+    let mut level_up = false;
+    let mut orb_xp = 0;
+    if completed.reward_exp {
+        let mut pop_xp = 3 + state.block_changes.context.entity_random.next_int(4);
+        if let Some(villager) = villager_state(state, merchant) {
+            villager.xp = villager.xp.wrapping_add(completed.xp);
+            villager.last_traded_player = player_id;
+            if villager.should_increase_level() {
+                villager.increase_level();
+                level_up = true;
+                pop_xp += 5;
+            }
+        }
+        if level_up {
+            update_villager_trades(state, merchant);
+            // `updateTrades` refreshes the special prices of the trading player.
+            update_special_prices(state, connection, merchant);
+            add_regeneration(state, merchant);
+        }
+        if completed.orb {
+            orb_xp = pop_xp;
+        }
+    }
+    if orb_xp > 0 {
+        spawn_trade_orb(state, merchant, orb_xp);
+    }
+    level_up
+}
+
+/// `addEffect(new MobEffectInstance(REGENERATION, 200, 0))`: a direct effect-map add (the
+/// effect event is not hooked).
+fn add_regeneration(state: &mut ServerState, merchant: i32) {
+    let Some(EntityKind::Mob(mob)) = state
+        .block_changes
+        .context
+        .entities
+        .get_mut(merchant)
+        .map(|entity| &mut entity.kind)
+    else {
+        return;
+    };
+    let regeneration = effect_id("minecraft:regeneration");
+    mob.living
+        .effects
+        .add(MobEffectInstance::new(regeneration, 200, 0));
+}
+
+/// `level.addFreshEntity(new ExperienceOrb(...))`: one orb with the whole value at the
+/// merchant's position (half a block above its feet).
+fn spawn_trade_orb(state: &mut ServerState, merchant: i32, value: i32) {
+    if value <= 0 {
+        return;
+    }
+    let Some(pos) = state
+        .block_changes
+        .context
+        .entities
+        .get(merchant)
+        .map(|entity| entity.base.pos)
+    else {
+        return;
+    };
+    let at = Vec3::new(pos.x, pos.y + 0.5, pos.z);
+    let mut world = state.level_blocks();
+    orb::add_one(&mut world, at, value);
+    drop(world);
+    state.drain_entity_events();
+}
+
+/// Plays `sound` at the merchant for everyone nearby.
+fn play_merchant_sound(state: &mut ServerState, merchant: i32, sound: &str) {
+    let Some(sound) = sound_id(sound) else {
+        return;
+    };
+    let Some(pos) = state
+        .block_changes
+        .context
+        .entities
+        .get(merchant)
+        .map(|entity| entity.base.pos)
+    else {
+        return;
+    };
+    state
+        .block_changes
+        .context
+        .events
+        .entities
+        .push(EntityEvent::Sound {
+            sound,
+            source: SoundSource::Neutral,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
+    state.drain_entity_events();
+}
+
+/// Finishes a pending result take: the trade event, then the trade or Paper's cancel.
+pub(crate) fn process_pending_trade(state: &mut ServerState, connection: ConnectionId) {
+    let Some(session) = state.containers.merchants.get(connection).copied() else {
+        return;
+    };
+    let Some((pending, offer, who)) = pending_facts(state, connection) else {
+        return;
+    };
+    let event = PlayerTrade {
+        player: who,
+        merchant: session.merchant,
+        offer: offer.clone(),
+        increase_trade_uses: true,
+        reward_exp: true,
+    };
+    let scope = state.hook_scope();
+    let decision = state
+        .block_changes
+        .context
+        .hooks
+        .ask(|hooks| hooks.player_trade(scope, &event));
+    let change = match decision {
+        plank_game::hooks::Decision::Cancel => {
+            cancel_pending(state, connection);
+            return;
+        }
+        plank_game::hooks::Decision::Allow => TradeChange {
+            offer: None,
+            increase_trade_uses: true,
+            reward_exp: true,
+        },
+        plank_game::hooks::Decision::Modify(change) => change,
+    };
+    let outcome = with_menus(state, connection, |menus, items, _external, _| {
+        let menu = menus.open_menu_mut()?;
+        let mut out = MenuOutput::default();
+        let completed = {
+            let mut access = plank_game::menu::Access {
+                inventory: &mut *items,
+                local: &mut menu.local,
+                external: None,
+                local_changed: false,
+            };
+            let merchant = menu.logic.as_merchant()?;
+            merchant.complete_trade(
+                &menu.core,
+                &mut access,
+                change.offer.as_ref(),
+                change.increase_trade_uses,
+                change.reward_exp,
+            )
+        };
+        if completed.is_some() {
+            menus.broadcast_changes(items, None, &mut out);
+        }
+        Some((completed, out))
+    });
+    let Some(Some((Some(completed), out))) = outcome else {
+        cancel_pending(state, connection);
+        return;
+    };
+    deliver_now(state, connection, out);
+    // The merchant's own copy of the list gets the counted uses back.
+    sync_offers_back(state, connection, session.merchant);
+    let level_up = apply_trade(state, connection, session.merchant, &completed);
+    if pending.quick_move {
+        play_merchant_sound(state, session.merchant, "minecraft:entity.villager.yes");
+    }
+    if level_up {
+        refresh_menu_data(state, connection, session.merchant);
+        send_offers(state, connection);
+    }
+    // The next result is assembled from what is left of the payment.
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.broadcast_changes(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+    // `MerchantContainer.updateSellItem`'s trade-updated yes/no sound, once per operation.
+    let updated = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .and_then(merchant_menu::MerchantMenu::take_trade_updated);
+    if let Some(valid) = updated {
+        let sound = if valid {
+            "minecraft:entity.villager.yes"
+        } else {
+            "minecraft:entity.villager.no"
+        };
+        play_merchant_sound(state, session.merchant, sound);
+    }
+}
+
+/// Copies the entity's offers, level and experience into the open menu (after a level-up).
+fn refresh_menu_data(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
+    let Some((data, _)) = merchant_data(state, merchant) else {
+        return;
+    };
+    if let Some(player) = state.players.get_mut(&connection)
+        && let Some(menu) = player.inventory_mut().menus.open_menu_mut()
+        && let Some(merchant_menu) = menu.logic.as_merchant()
+    {
+        merchant_menu.set_data(data);
+    }
+}
+
+/// Paper's cancelled trade: the cursor loses the taken result, the menu and the offers are
+/// sent again.
+fn cancel_pending(state: &mut ServerState, connection: ConnectionId) {
+    if let Some(player) = state.players.get_mut(&connection)
+        && let Some(menu) = player.inventory_mut().menus.open_menu_mut()
+    {
+        menu.core.carried = ItemStack::EMPTY;
+        if let Some(merchant_menu) = menu.logic.as_merchant() {
+            merchant_menu.take_pending();
+        }
+    }
+    resend_menu(state, connection);
+    send_offers(state, connection);
+}
+
+/// Copies the menu's offer list (with the counted uses and special prices) back to the
+/// merchant entity.
+fn sync_offers_back(state: &mut ServerState, connection: ConnectionId, merchant: i32) {
+    let Some(data) = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .and_then(|menu| menu.logic.as_merchant())
+        .map(|menu| menu.data().clone())
+    else {
+        return;
+    };
+    if let Some(villager) = villager_state(state, merchant) {
+        villager.offers = Some(data.offers);
+    } else if let Some(trader) = trader_state(state, merchant) {
+        trader.offers = Some(data.offers);
+    }
+}
+
+#[cfg(test)]
+mod tests;
