@@ -175,12 +175,13 @@ fn assert_randoms_untouched(world: &mut MemoryWorld, entity_seed: i64, level_see
 }
 
 #[test]
-fn m11e_seam_cat_spawner_draws_nothing() {
+fn m11e_seam_cat_spawner_without_a_player_draws_nothing() {
     let mut world = MemoryWorld::new();
     world.seed_randoms(1, 2, 3);
     let mut next_tick = 0;
     assert_eq!(cat_spawner_tick(&mut world, &mut next_tick), 0);
-    assert_eq!(next_tick, 0, "the timer is not touched");
+    assert_eq!(next_tick, super::cat_spawn::TICK_DELAY, "the timer reset");
+    // No player: getRandomPlayer draws nothing.
     assert_randoms_untouched(&mut world, 1, 2);
 }
 
