@@ -183,6 +183,7 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
     let mut phases = std::mem::take(&mut data.phases);
     let fight = data.fight;
     let origin = data.fight_origin;
+    let in_wall = data.in_wall;
     let mut nodes = std::mem::take(&mut data.nodes);
     let history = std::mem::take(&mut data.history);
     {
@@ -205,7 +206,7 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
             // ("Don't move when hovering"); vanilla would drift it around its target.
             && phases.current != super::phases::DragonPhase::Hovering
         {
-            steer(&mut cx, &phases, target);
+            steer(&mut cx, &phases, target, in_wall);
         }
     }
     data.nodes = nodes;
@@ -334,7 +335,7 @@ fn check_crystals(
     clippy::suboptimal_flops,
     reason = "vanilla rounds each float operation separately, no fused multiply-add"
 )]
-fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3) {
+fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3, in_wall: bool) {
     let body = &mut *cx.body;
     let xdd = target.x - body.pos.x;
     let ydd = target.y - body.pos.y;
@@ -373,12 +374,20 @@ fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3
     move_relative(cx, speed, Vec3::new(0.0, 0.0, -1.0));
     // `move(MoverType.SELF, delta)` with `noPhysics`: the position moves by the motion and the
     // collision flags clear.
+    // A dragon whose head, neck or body is inside a wall moves at 0.8 of its motion
+    // (`scale(0.8F)`).
     let body = &mut *cx.body;
-    body.pos = Vec3::new(
-        body.pos.x + body.motion.x,
-        body.pos.y + body.motion.y,
-        body.pos.z + body.motion.z,
-    );
+    let delta = if in_wall {
+        let scale = f64::from(0.8_f32);
+        Vec3::new(
+            body.motion.x * scale,
+            body.motion.y * scale,
+            body.motion.z * scale,
+        )
+    } else {
+        body.motion
+    };
+    body.pos = Vec3::new(body.pos.x + delta.x, body.pos.y + delta.y, body.pos.z + delta.z);
     let actual = normalize(body.motion);
     let slide = 0.8 + 0.15 * (actual.x * dir.x + actual.y * dir.y + actual.z * dir.z + 1.0) / 2.0;
     body.motion = Vec3::new(
