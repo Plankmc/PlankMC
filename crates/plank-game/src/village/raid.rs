@@ -973,8 +973,9 @@ pub trait RaidHost: RaiderHooks + RaidRewardHooks {
         SpawnedGroup::default()
     }
 
-    /// Plays the raid horn at `pos` (`Raid.playSound`).
-    fn play_sound(&mut self, _raid: i32, _pos: BlockPos) {}
+    /// Plays the raid horn at `pos` (`Raid.playSound`), drawing the sound seed from the raid's
+    /// private random.
+    fn play_sound(&mut self, _raid: i32, _pos: BlockPos, _random: &mut dyn RandomSource) {}
 
     /// The raiders that must leave (`Raid.updateRaiders`): dead, removed, in another level, too
     /// far, or outside a raid for too long.
@@ -1368,7 +1369,8 @@ impl Raid<'_> {
                 self.data.started = true;
                 self.spawn_group(tick, pos);
                 if !sound_played {
-                    tick.host.play_sound(self.data.id, pos);
+                    let raid = self.data.id;
+                    tick.host.play_sound(raid, pos, &mut self.runtime.random);
                     sound_played = true;
                 }
             } else {

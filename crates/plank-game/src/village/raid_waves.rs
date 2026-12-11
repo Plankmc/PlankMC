@@ -348,7 +348,6 @@ pub struct RaidHorn {
 pub struct RaidWaveHost<'a, F: RaiderFactory> {
     checks: &'a dyn SpawnChecks,
     factory: F,
-    horn_seed: Option<i64>,
     horns: Vec<RaidHorn>,
 }
 
@@ -358,7 +357,6 @@ impl<'a, F: RaiderFactory> RaidWaveHost<'a, F> {
         Self {
             checks,
             factory,
-            horn_seed: None,
             horns: Vec::new(),
         }
     }
@@ -470,17 +468,12 @@ impl<F: RaiderFactory> RaidHost for RaidWaveHost<'_, F> {
         bonus: bool,
         random: &mut dyn RandomSource,
     ) -> SpawnedGroup {
-        let group = self.build_group(world.difficulty(), wave, pos, bonus, &mut *random);
-        // `Raid.playSound` draws the horn's seed right after a group spawned; keeping the draw
-        // here preserves the raid random's stream (the trait's sound call has no random).
-        self.horn_seed = Some(random.next_long());
-        group
+        self.build_group(world.difficulty(), wave, pos, bonus, &mut *random)
     }
 
-    fn play_sound(&mut self, raid: i32, pos: BlockPos) {
-        if let Some(seed) = self.horn_seed.take() {
-            self.horns.push(RaidHorn { raid, pos, seed });
-        }
+    fn play_sound(&mut self, raid: i32, pos: BlockPos, random: &mut dyn RandomSource) {
+        let seed = random.next_long();
+        self.horns.push(RaidHorn { raid, pos, seed });
     }
 }
 

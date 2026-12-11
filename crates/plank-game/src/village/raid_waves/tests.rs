@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::loot::random::LegacyRandom;
-use crate::village::raid::{RaidWorld, num_groups};
+use crate::village::raid::{RaidData, RaidWorld};
 
 // --- the table ------------------------------------------------------------------------------
 
@@ -197,11 +197,13 @@ fn m11e_ra_only_the_illagers_that_are_not_witches_or_ravagers_can_lead() {
 
 // --- the spawn position search --------------------------------------------------------------
 
-/// The level as the search sees it: a village predicate, a ticking flag and a height.
+/// The level as the search sees it: a village predicate, a ticking flag, a height and the
+/// difficulty the wave composition reads.
 struct FakeRaidWorld {
     village_all: bool,
     ticking: bool,
     surface: i32,
+    difficulty: i32,
 }
 
 impl Default for FakeRaidWorld {
@@ -210,6 +212,7 @@ impl Default for FakeRaidWorld {
             village_all: false,
             ticking: true,
             surface: 64,
+            difficulty: 2,
         }
     }
 }
@@ -225,6 +228,10 @@ impl RaidWorld for FakeRaidWorld {
 
     fn surface_height(&self, _x: i32, _z: i32) -> i32 {
         self.surface
+    }
+
+    fn difficulty(&self) -> i32 {
+        self.difficulty
     }
 }
 
@@ -492,19 +499,19 @@ fn m11e_ra_spawn_group_spawns_the_table_counts() {
 }
 
 #[test]
-fn m11e_ra_wave_host_keeps_the_horn_seed_draw() {
+fn m11e_ra_wave_host_draws_the_horn_seed_when_the_horn_plays() {
     let checks = FakeChecks::default();
     let world = FakeRaidWorld::default();
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(3);
     let _ = host.spawn_group(&world, 1, 1, CENTER, false, &mut random);
     assert!(host.horns().is_empty(), "the group alone plays nothing");
-    host.play_sound(1, CENTER);
+    host.play_sound(1, CENTER, &mut random);
     let horns = host.horns();
     assert_eq!(horns.len(), 1);
     assert_eq!((horns[0].raid, horns[0].pos), (1, CENTER));
 
-    // The seed is the nextLong that follows the group's bonus draws on the same stream.
+    // The seed is the nextLong at the horn's place: after the group's bonus draws only.
     let mut replay = LegacyRandom::new(3);
     for kind in RaiderKind::ALL {
         let _ = potential_bonus_spawns(kind, &mut replay, 1, 2, false);
@@ -566,20 +573,151 @@ fn hex_float(value: f32) -> String {
     format!("{:x}", value.to_bits())
 }
 
+/// One spawned raider as `RaidGolden.raiderSummary` prints it.
+struct RaiderRow {
+    kind: RaiderKind,
+    wave: i32,
+    leader: bool,
+    health: f32,
+    passengers: i32,
+}
+
+/// `RaidGolden.raiderSummary`, in entity-id (creation) order.
+fn raider_summary(rows: &[RaiderRow]) -> String {
+    use std::fmt::Write as _;
+    if rows.is_empty() {
+        return "-".to_owned();
+    }
+    let mut out = String::new();
+    for row in rows {
+        let name = row.kind.name().trim_start_matches("minecraft:");
+        let _ = write!(
+            out,
+            "{name}:wave={}:leader={}:raid=true:hp={}:pass={};",
+            row.wave,
+            row.leader,
+            hex_float(row.health),
+            row.passengers
+        );
+    }
+    out
+}
+
+/// `RaidGolden.raidState` for a raid whose raiders are the replayed ones.
+fn wave_state(raid: &RaidData, alive: i32, health: f32) -> String {
+    format!(
+        "status=ONGOING started={} active={} omen={} groups={}/{} ticks={} cooldown={} post={} alive={alive} hp={} total={} heroes=[]",
+        raid.started,
+        raid.active,
+        raid.raid_omen_level,
+        raid.groups_spawned,
+        raid.group_count,
+        raid.ticks_active,
+        raid.cooldown_ticks,
+        raid.post_raid_ticks,
+        hex_float(health),
+        hex_float(raid.total_health)
+    )
+}
+
+/// The summed health of the replayed raiders (exact: every value is a multiple of two).
+fn health_sum(rows: &[RaiderRow]) -> f32 {
+    rows.iter().fold(0.0_f32, |sum, row| sum + row.health)
+}
+
+/// Appends the raiders of `group` to `rows`, as the factory created them.
+fn push_group(
+    rows: &mut Vec<RaiderRow>,
+    factory: &FakeFactory,
+    group: &SpawnedGroup,
+    wave: i32,
+) -> f32 {
+    let mut total = 0.0_f32;
+    for raider in &group.raiders {
+        let kind = factory.created[index_of(raider.entity)];
+        let passengers = i32::from(
+            factory
+                .rides
+                .iter()
+                .any(|&(_, mount)| mount == raider.entity),
+        );
+        rows.push(RaiderRow {
+            kind,
+            wave,
+            leader: raider.leader,
+            health: raider.health,
+            passengers,
+        });
+        total += raider.health;
+    }
+    total
+}
+
+/// The digest key of a wave line: its first three tokens (`W waves g=1`, `W waves diff=EASY`,
+/// `W waves cleared`).
+fn wave_key(line: &str) -> String {
+    line.split(' ').take(3).collect::<Vec<_>>().join(" ")
+}
+
+/// The `W` lines of the digest, replayed from the host: the per-group lines print each
+/// raider's summary and the raid random's next fingerprint, so a horn draw inside
+/// `spawnGroup` (instead of at `playSound`) would shift every `rand=` and fail here.
 #[test]
-fn m11e_ra_wave_digest_headers_and_cleared_lines() {
+fn m11e_ra_wave_digest_replays_the_group_lines() {
     for (difficulty, name, omen) in [
         (1, "EASY", 1),
         (2, "NORMAL", 1),
         (3, "HARD", 1),
         (3, "HARD", 4),
     ] {
-        let line = format!(
+        let checks = FakeChecks::default();
+        let mut host = wave_host(&checks, FakeFactory::default());
+        let world = FakeRaidWorld {
+            difficulty,
+            ..FakeRaidWorld::default()
+        };
+        let mut raid = RaidData::create(1, CENTER, difficulty);
+        raid.raid_omen_level = omen;
+        // `RaidGolden.raid` reseeds the raid's private random after construction, so the
+        // boss bar UUID draws are not on this stream.
+        let mut random = LegacyRandom::new(0);
+        let mut rows: Vec<RaiderRow> = Vec::new();
+        let mut lines = vec![format!(
             "W waves diff={name} omen={omen} groups={} enchantOdds={}",
-            num_groups(difficulty),
+            raid.group_count,
             hex_float(enchant_odds(omen))
-        );
-        assert_digest(&format!("W waves diff={name}"), &line);
+        )];
+        for wave in 1..=raid.group_count {
+            let group = host.spawn_group(&world, raid.id, wave, CENTER, false, &mut random);
+            raid.total_health = push_group(&mut rows, host.factory(), &group, wave);
+            raid.groups_spawned += 1;
+            let alive = i32::try_from(rows.len()).unwrap();
+            let health = health_sum(&rows);
+            let print = random.next_long();
+            lines.push(format!(
+                "W waves g={wave} bonus=0 {} raiders={} rand={:x}",
+                wave_state(&raid, alive, health),
+                raider_summary(&rows),
+                print.cast_unsigned()
+            ));
+        }
+        rows.clear();
+        lines.push("W waves cleared alive=0".to_owned());
+        if omen > 1 {
+            let wave = raid.group_count + 1;
+            let group = host.spawn_group(&world, raid.id, wave, CENTER, true, &mut random);
+            raid.total_health = push_group(&mut rows, host.factory(), &group, wave);
+            raid.groups_spawned += 1;
+            let alive = i32::try_from(rows.len()).unwrap();
+            lines.push(format!(
+                "W waves g={wave} bonus=1 {} raiders={}",
+                wave_state(&raid, alive, health_sum(&rows)),
+                raider_summary(&rows)
+            ));
+        }
+        for line in lines {
+            let key = wave_key(&line);
+            assert_digest(&key, &line);
+        }
     }
-    assert_digest("W waves cleared", "W waves cleared alive=0");
 }
