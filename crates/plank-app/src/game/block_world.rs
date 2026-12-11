@@ -166,6 +166,8 @@ pub(crate) struct LevelBlocks<'a> {
     viewers: Vec<ContainerViewer>,
     /// The players in the level (M9b D4).
     players: Vec<PlayerFacts>,
+    /// The level's raids (M11e RV), when the view was built with them.
+    raids: Option<&'a mut super::village::RaidsLevel>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -187,6 +189,7 @@ impl<'a> LevelBlocks<'a> {
             obstacles,
             viewers: Vec::new(),
             players: Vec::new(),
+            raids: None,
             behaviour: blocks::vanilla(),
         }
     }
@@ -202,6 +205,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_players(mut self, players: Vec<PlayerFacts>) -> Self {
         self.players = players;
+        self
+    }
+
+    /// The same view with the level's raids (M11e RV).
+    #[must_use]
+    pub fn with_raids(mut self, raids: &'a mut super::village::RaidsLevel) -> Self {
+        self.raids = Some(raids);
         self
     }
 
@@ -346,6 +356,13 @@ impl BlockWorld for LevelBlocks<'_> {
     /// M11e BR: the level's POI index, the one the villager packages claim beds from.
     fn poi_manager(&mut self) -> Option<&mut plank_game::village::poi::PoiManager> {
         Some(self.chunks.poi.manager_mut())
+    }
+
+    /// M11e RV: the level's raids, for the raider goals.
+    fn raid_level(&mut self) -> Option<&mut dyn plank_game::village::raid_store::RaidLevel> {
+        self.raids
+            .as_deref_mut()
+            .map(|raids| raids as &mut dyn plank_game::village::raid_store::RaidLevel)
     }
 
     /// M11e BA: the villager daily queries over the same live index.
@@ -510,6 +527,7 @@ impl ServerState {
         )
         .with_viewers(inputs.viewers)
         .with_players(inputs.players)
+        .with_raids(&mut self.world.raids)
     }
 
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
@@ -648,6 +666,48 @@ mod tests {
     fn sound_seeds_differ() {
         let mut changes = BlockChanges::default();
         assert_ne!(changes.next_seed(), changes.next_seed());
+    }
+
+    /// M11e RV: the view answers the level's raid saved data through `BlockWorld::raid_level`.
+    #[test]
+    fn m11e_rv_raid_level_is_the_levels() {
+        use plank_ports::{SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::state_with;
+
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                ..Default::default()
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, _storage, _channel) = state_with(2, |_| {}, info);
+        {
+            let mut store = plank_game::village::raid_store::RaidsStore::new();
+            store.put(plank_game::village::raid::RaidData::create(
+                2,
+                BlockPos::new(10, 64, 10),
+                2,
+            ));
+            state.world.raids.set_store(store);
+        }
+        let mut world = state.level_blocks();
+        let level = world
+            .raid_level()
+            .expect("the view carries the level's raids");
+        let raid = level
+            .raids()
+            .and_then(|store| store.get(2))
+            .expect("raid 2");
+        assert_eq!(raid.id, 2);
+        assert_eq!(raid.center, BlockPos::new(10, 64, 10));
     }
 
     /// D13: every view refreshes the rules' snapshot of the game rules (a `/gamerule` between
