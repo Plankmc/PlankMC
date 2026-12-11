@@ -47,14 +47,14 @@ pub enum VillagerBehavior {
     ResetProfession,
     /// `WorkAtPoi` (timed).
     WorkAtPoi,
-    /// `WorkAtComposter` (timed).
-    WorkAtComposter,
+    /// `WorkAtComposter` (timed), with its instance fields.
+    WorkAtComposter(super::villager_farm::WorkAtComposterState),
     /// `StrollToPoiList`.
     StrollToPoiList,
-    /// `HarvestFarmland` (timed).
-    HarvestFarmland,
-    /// `UseBonemeal` (timed).
-    UseBonemeal,
+    /// `HarvestFarmland` (timed), with its instance fields.
+    HarvestFarmland(super::villager_farm::HarvestFarmlandState),
+    /// `UseBonemeal` (timed), with its instance fields.
+    UseBonemeal(super::villager_farm::UseBonemealState),
     /// `ShowTradesToPlayer` (timed).
     ShowTradesToPlayer,
     /// `SetWalkTargetFromBlockMemory` (reads `present(memory)`).
@@ -116,10 +116,10 @@ impl VillagerBehavior {
         Self::AssignProfessionFromJobSite,
         Self::ResetProfession,
         Self::WorkAtPoi,
-        Self::WorkAtComposter,
+        Self::WorkAtComposter(super::villager_farm::WorkAtComposterState::INITIAL),
         Self::StrollToPoiList,
-        Self::HarvestFarmland,
-        Self::UseBonemeal,
+        Self::HarvestFarmland(super::villager_farm::HarvestFarmlandState::INITIAL),
+        Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL),
         Self::ShowTradesToPlayer,
         Self::SetWalkTargetFromBlockMemory(MemoryId::JobSite),
         Self::GiveGiftToHero,
@@ -143,6 +143,16 @@ impl VillagerBehavior {
         Self::SetHiddenState,
     ];
 
+    /// The initial `WorkAtComposter` identity (the brain spec, the tests and `ALL`).
+    pub const WORK_AT_COMPOSTER: Self =
+        Self::WorkAtComposter(super::villager_farm::WorkAtComposterState::INITIAL);
+    /// The initial `HarvestFarmland` identity.
+    pub const HARVEST_FARMLAND: Self =
+        Self::HarvestFarmland(super::villager_farm::HarvestFarmlandState::INITIAL);
+    /// The initial `UseBonemeal` identity.
+    pub const USE_BONEMEAL: Self =
+        Self::UseBonemeal(super::villager_farm::UseBonemealState::INITIAL);
+
     /// The source behavior name.
     pub const fn name(self) -> &'static str {
         match self {
@@ -159,10 +169,10 @@ impl VillagerBehavior {
             Self::AssignProfessionFromJobSite => "AssignProfessionFromJobSite",
             Self::ResetProfession => "ResetProfession",
             Self::WorkAtPoi => "WorkAtPoi",
-            Self::WorkAtComposter => "WorkAtComposter",
+            Self::WorkAtComposter(_) => "WorkAtComposter",
             Self::StrollToPoiList => "StrollToPoiList",
-            Self::HarvestFarmland => "HarvestFarmland",
-            Self::UseBonemeal => "UseBonemeal",
+            Self::HarvestFarmland(_) => "HarvestFarmland",
+            Self::UseBonemeal(_) => "UseBonemeal",
             Self::ShowTradesToPlayer => "ShowTradesToPlayer",
             Self::SetWalkTargetFromBlockMemory(_) => "SetWalkTargetFromBlockMemory",
             Self::GiveGiftToHero => "GiveGiftToHero",
@@ -196,9 +206,9 @@ impl VillagerBehavior {
                 | Self::LookAndFollowTradingPlayerSink
                 | Self::GoToPotentialJobSite
                 | Self::WorkAtPoi
-                | Self::WorkAtComposter
-                | Self::HarvestFarmland
-                | Self::UseBonemeal
+                | Self::WorkAtComposter(_)
+                | Self::HarvestFarmland(_)
+                | Self::UseBonemeal(_)
                 | Self::ShowTradesToPlayer
                 | Self::GiveGiftToHero
                 | Self::JumpOnBed
@@ -245,16 +255,16 @@ impl VillagerBehavior {
             Self::GoToPotentialJobSite => {
                 &[(MemoryId::PotentialJobSite, MemoryStatus::ValuePresent)]
             }
-            Self::WorkAtPoi | Self::WorkAtComposter => &[
+            Self::WorkAtPoi | Self::WorkAtComposter(_) => &[
                 (MemoryId::JobSite, MemoryStatus::ValuePresent),
                 (MemoryId::LookTarget, MemoryStatus::Registered),
             ],
-            Self::HarvestFarmland => &[
+            Self::HarvestFarmland(_) => &[
                 (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
                 (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
                 (MemoryId::SecondaryJobSite, MemoryStatus::ValuePresent),
             ],
-            Self::UseBonemeal => &[
+            Self::UseBonemeal(_) => &[
                 (MemoryId::LookTarget, MemoryStatus::ValueAbsent),
                 (MemoryId::WalkTarget, MemoryStatus::ValueAbsent),
             ],
@@ -373,8 +383,9 @@ impl VillagerBehavior {
     /// Dispatches a one-shot to the owning package's neutral implementation. Timed
     /// behaviors answer false (they run through [`Self::check_extra`] and the other leaf
     /// methods instead).
-    pub fn trigger(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
-        match self {
+    pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
+        let kind = *self;
+        match kind {
             Self::WakeUp
             | Self::LookAndFollowTradingPlayerSink
             | Self::SetWalkTargetFromBlockMemory(_)
@@ -385,7 +396,7 @@ impl VillagerBehavior {
             | Self::SetClosestHomeAsWalkTarget
             | Self::InsideBrownianWalk
             | Self::GoToClosestVillage
-            | Self::SleepInBed => super::villager_daily::trigger(self, cx, memories, time),
+            | Self::SleepInBed => super::villager_daily::trigger(kind, cx, memories, time),
             Self::ValidateNearbyPoi(_)
             | Self::PoiCompetitorScan
             | Self::AcquirePoi(_)
@@ -394,15 +405,15 @@ impl VillagerBehavior {
             | Self::AssignProfessionFromJobSite
             | Self::ResetProfession
             | Self::WorkAtPoi
-            | Self::StrollToPoiList => super::villager_job::trigger(self, cx, memories, time),
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            | Self::StrollToPoiList => super::villager_job::trigger(kind, cx, memories, time),
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::trigger(self, cx, memories, time)
             }
             Self::ShowTradesToPlayer
             | Self::GiveGiftToHero
             | Self::SocializeAtBell
-            | Self::TradeWithVillager => super::villager_social::trigger(self, cx, memories, time),
-            Self::VillagerMakeLove => super::villager_breed::trigger(self, cx, memories, time),
+            | Self::TradeWithVillager => super::villager_social::trigger(kind, cx, memories, time),
+            Self::VillagerMakeLove => super::villager_breed::trigger(kind, cx, memories, time),
             Self::VillagerPanicTrigger
             | Self::ReactToBell
             | Self::SetRaidStatus
@@ -412,122 +423,132 @@ impl VillagerBehavior {
             | Self::CelebrateVillagersSurvivedRaid
             | Self::LocateHidingPlace
             | Self::ResetRaidStatus
-            | Self::SetHiddenState => super::villager_raid::trigger(self, cx, memories, time),
+            | Self::SetHiddenState => super::villager_raid::trigger(kind, cx, memories, time),
         }
     }
 
     /// The timed `checkExtraStartConditions`: neutral until the owning package implements it.
-    pub fn check_extra(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
-        match self {
+    pub fn check_extra(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
+        let kind = *self;
+        match kind {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::check_extra(self, cx, memories)
+                super::villager_daily::check_extra(kind, cx, memories)
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::check_extra(self, cx, memories)
+                super::villager_job::check_extra(kind, cx, memories)
             }
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::check_extra(self, cx, memories)
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::check_extra(self, cx, memories)
+                super::villager_social::check_extra(kind, cx, memories)
             }
-            Self::VillagerMakeLove => super::villager_breed::check_extra(self, cx, memories),
+            Self::VillagerMakeLove => super::villager_breed::check_extra(kind, cx, memories),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::check_extra(self, cx, memories)
+                super::villager_raid::check_extra(kind, cx, memories)
             }
             _ => false,
         }
     }
 
     /// The timed `start`: neutral until the owning package implements it.
-    pub fn start(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        match self {
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        let kind = *self;
+        match kind {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::start(self, cx, memories, time);
+                super::villager_daily::start(kind, cx, memories, time);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::start(self, cx, memories, time);
+                super::villager_job::start(kind, cx, memories, time);
             }
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::start(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::start(self, cx, memories, time);
+                super::villager_social::start(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::start(self, cx, memories, time),
+            Self::VillagerMakeLove => super::villager_breed::start(kind, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::start(self, cx, memories, time);
+                super::villager_raid::start(kind, cx, memories, time);
             }
             _ => {}
         }
     }
 
     /// The timed `canStillUse`: neutral until the owning package implements it.
-    pub fn can_still_use(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
-        match self {
+    pub fn can_still_use(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+    ) -> bool {
+        let kind = *self;
+        match kind {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::can_still_use(self, cx, memories, time)
+                super::villager_daily::can_still_use(kind, cx, memories, time)
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::can_still_use(self, cx, memories, time)
+                super::villager_job::can_still_use(kind, cx, memories, time)
             }
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::can_still_use(self, cx, memories, time)
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::can_still_use(self, cx, memories, time)
+                super::villager_social::can_still_use(kind, cx, memories, time)
             }
             Self::VillagerMakeLove => {
-                super::villager_breed::can_still_use(self, cx, memories, time)
+                super::villager_breed::can_still_use(kind, cx, memories, time)
             }
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::can_still_use(self, cx, memories, time)
+                super::villager_raid::can_still_use(kind, cx, memories, time)
             }
             _ => false,
         }
     }
 
     /// The timed `tick`: neutral until the owning package implements it.
-    pub fn tick(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        match self {
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        let kind = *self;
+        match kind {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::tick(self, cx, memories, time);
+                super::villager_daily::tick(kind, cx, memories, time);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::tick(self, cx, memories, time);
+                super::villager_job::tick(kind, cx, memories, time);
             }
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::tick(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::tick(self, cx, memories, time);
+                super::villager_social::tick(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::tick(self, cx, memories, time),
+            Self::VillagerMakeLove => super::villager_breed::tick(kind, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::tick(self, cx, memories, time);
+                super::villager_raid::tick(kind, cx, memories, time);
             }
             _ => {}
         }
     }
 
     /// The timed `stop`: neutral until the owning package implements it.
-    pub fn stop(self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        match self {
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        let kind = *self;
+        match kind {
             Self::LookAndFollowTradingPlayerSink | Self::JumpOnBed | Self::SleepInBed => {
-                super::villager_daily::stop(self, cx, memories, time);
+                super::villager_daily::stop(kind, cx, memories, time);
             }
             Self::GoToPotentialJobSite | Self::WorkAtPoi => {
-                super::villager_job::stop(self, cx, memories, time);
+                super::villager_job::stop(kind, cx, memories, time);
             }
-            Self::WorkAtComposter | Self::HarvestFarmland | Self::UseBonemeal => {
+            Self::WorkAtComposter(_) | Self::HarvestFarmland(_) | Self::UseBonemeal(_) => {
                 super::villager_farm::stop(self, cx, memories, time);
             }
             Self::ShowTradesToPlayer | Self::GiveGiftToHero | Self::TradeWithVillager => {
-                super::villager_social::stop(self, cx, memories, time);
+                super::villager_social::stop(kind, cx, memories, time);
             }
-            Self::VillagerMakeLove => super::villager_breed::stop(self, cx, memories, time),
+            Self::VillagerMakeLove => super::villager_breed::stop(kind, cx, memories, time),
             Self::VillagerPanicTrigger | Self::CelebrateVillagersSurvivedRaid => {
-                super::villager_raid::stop(self, cx, memories, time);
+                super::villager_raid::stop(kind, cx, memories, time);
             }
             _ => {}
         }
