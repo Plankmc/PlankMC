@@ -1340,8 +1340,8 @@ fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
             world.put(BlockPos::new(x, 63, z), stone);
         }
     }
-    let id = world.add_mob("minecraft:iron_golem", AT);
-    let golem = world.context_ref().entities.get(id).unwrap().clone();
+    // The golem is built but not added, as a summon checks it.
+    let golem = crate::entity::mob::spawn::create(&mut world, iron_type(), AT);
     assert!(check_spawn_obstruction(&world, &golem), "an open floor");
     // A block at head height is not a valid empty spawn block.
     world.put(BlockPos::new(8, 66, 8), stone);
