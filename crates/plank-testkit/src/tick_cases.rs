@@ -550,11 +550,12 @@ impl TickServer {
         self.records_in(OVERWORLD_ENTITIES, chunks)
     }
 
-    /// A saved data document of the overworld, `data/minecraft/<id>.dat` (run `save-all flush`
+    /// A saved data document of the overworld, `dimensions/minecraft/overworld/data/minecraft/<id>.dat` (run `save-all flush`
     /// first), as its raw (still compressed) bytes: Plank's file is read in place, Paper's is
     /// copied out of the container. `None` when the server has not written it.
     pub fn saved_data(&self, id: &str) -> Result<Option<Vec<u8>>> {
-        let relative = format!("data/minecraft/{id}.dat");
+        // The overworld's saved data lives in its dimension folder.
+        let relative = format!("dimensions/minecraft/overworld/data/minecraft/{id}.dat");
         match &self.backend {
             Backend::Plank(plank) => {
                 let path = plank.world_path().join(&relative);

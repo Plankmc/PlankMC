@@ -1803,7 +1803,9 @@ fn read_raids(server: &TickServer) -> Result<Vec<RaidRecord>> {
         .read_to_end(&mut raw)
         .context("uncompressing the raids saved data")?;
     let (_, root) = plank_nbt::from_file_bytes(&raw).context("decoding the raids saved data")?;
-    Ok(root.list("raids").map_or_else(Vec::new, |list| {
+    // The saved data file wraps its document in `data` next to the `DataVersion`.
+    let document = root.compound("data").unwrap_or(&root);
+    Ok(document.list("raids").map_or_else(Vec::new, |list| {
         list.iter()
             .filter_map(Tag::as_compound)
             .map(|raid| RaidRecord {
