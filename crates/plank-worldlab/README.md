@@ -447,6 +447,21 @@ a server without all of runs `1..=N`) and runs the ordinary comparison, so `metr
 verdict equal those of an unsharded run over the same runs. A shard's build identity is `WORLDLAB_BUILD` or the
 git tree id of its checkout.
 
+#### Sprint pace and cached Paper runs
+
+`--pace sprint` (on `mobs` and `spawning`) advances game time with `/tick sprint` instead of waiting 50 ms per
+tick: after the setup the game is frozen (`/tick freeze`), and between snapshots it sprints to the next game tick
+of the grid `g0 + k * interval` (the snapshots sit on that grid in both paces) and stops frozen again, so a snapshot
+sees one exact tick and a 240 s scenario takes as long as the servers need to tick 4800 times. Every metric is on
+game ticks; `perf.tps` (ticks per wall-clock second) is not derived, so the tick-rate test is skipped, and a
+sprinted run is not a speed measurement. A scenario with a wall-clock driver (`trade` lines in `mobs`, `walk` in
+`spawning`) cannot sprint and runs in real time (a line says so). The shard header records `pace: sprint` and a
+merge refuses to mix paces.
+
+`merge --paper-cached` accepts Paper's shards from another build of Plank than Plank's own (they must still agree
+on scenario, game seconds, view distance and pace, and the builds must agree within each server), so Paper's runs
+can be taken from an earlier lab and only Plank re-run.
+
 ### `spawning`: natural spawning, despawn, slime chunks and spawners (M11b)
 
 ```sh
