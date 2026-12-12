@@ -409,20 +409,42 @@ fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
     };
     data.set_has_nectar(true);
     add_occupant(&mut world, pos, id);
-    let hive = hive(&mut world, pos);
-    assert_eq!(hive.stored.len(), 1);
+    let stored_hive = hive(&mut world, pos);
+    assert_eq!(stored_hive.stored.len(), 1);
     assert!(
-        hive.stored[0].has_nectar(),
+        stored_hive.stored[0].has_nectar(),
         "the stored data keeps HasNectar"
     );
     assert_eq!(
-        hive.stored[0].min_ticks_in_hive,
+        stored_hive.stored[0].min_ticks_in_hive,
         MIN_OCCUPATION_TICKS_NECTAR
     );
     assert!(
         world.context_ref().entities.get(id).is_none(),
         "the bee is discarded"
     );
+    // The stay ends after 2401 ticks: it leaves once (never twice) and the honey grows.
+    for _ in 0..2402 {
+        ticker(&mut world, pos);
+    }
+    let bees = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                matches!(mob.species, crate::entity::mob::species::Species::Bee(_))
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(bees, 1, "exactly one bee is released");
+    assert_eq!(
+        crate::blocks::families::state::get_int(world.state(pos), "honey_level"),
+        Some(1),
+        "the release grows the honey"
+    );
+    assert!(hive(&mut world, pos).stored.is_empty());
 }
 
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its

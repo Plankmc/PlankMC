@@ -680,6 +680,7 @@ impl GoToHiveGoal {
             data.go_to_hive_ticks_stuck = 0;
         });
         cx.nav.stop();
+        cx.nav.reset_visited_nodes_multiplier();
     }
 
     /// `tick`: travel counting with a 2400-tick cap (the hive dropped and blacklisted), then
@@ -786,6 +787,7 @@ fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
         target_vec,
         max_radians,
     ) {
+        cx.nav.set_visited_nodes_multiplier(0.5);
         cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.0);
     }
 }
@@ -794,6 +796,7 @@ fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
 fn pathfind_directly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
     // `int closeEnough = this.closerThan(targetPos, 3) ? 1 : 2`.
     let reach = if closer_than(cx, target, 3) { 1 } else { 2 };
+    cx.nav.set_visited_nodes_multiplier(10.0);
     let path = cx.nav.create_path_to_pos(cx.mob, target, reach);
     cx.nav.move_to_path(cx.mob, path, 1.0);
     cx.nav.path().is_some_and(|path| path.reached)
@@ -846,6 +849,7 @@ impl GoToKnownFlowerGoal {
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         set(cx, |data| data.go_to_flower_travelling_ticks = 0);
         cx.nav.stop();
+        cx.nav.reset_visited_nodes_multiplier();
     }
 
     /// `tick`: travel counting (2400-tick cap drops the flower), then random pathing while

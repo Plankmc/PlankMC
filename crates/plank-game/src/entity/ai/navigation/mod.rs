@@ -1295,6 +1295,14 @@ impl Navigator for PathNavigation {
     fn set_malus(&mut self, path_type: PathType, malus: f32) {
         self.malus.set(path_type, malus);
     }
+
+    fn set_visited_nodes_multiplier(&mut self, multiplier: f32) {
+        PathNavigation::set_max_visited_nodes_multiplier(self, multiplier);
+    }
+
+    fn reset_visited_nodes_multiplier(&mut self) {
+        PathNavigation::reset_max_visited_nodes_multiplier(self);
+    }
 }
 
 /// Whether the collision shapes `old` and `state` at `pos` differ
