@@ -272,16 +272,30 @@ fn two_fresh_servers_same_seed() {
             "A vs control (another seed): {}",
             ac.as_deref().unwrap_or("IDENTICAL (the comparison is vacuous!)")
         ));
-        // Reported, not asserted: the frozen loop counter.
-        match run("stepped", SEED, Pace::Stepped, &dir) {
-            Ok(text) => {
-                let stepped = parse(&text);
-                say(format!(
-                    "A vs stepped (same seed, frozen + one tick step): {}",
-                    first_divergence(&a, &stepped).as_deref().unwrap_or("IDENTICAL")
-                ));
+        // Reported, not asserted: the frozen loop counter. Two stepped runs also say whether
+        // stepping is deterministic by itself.
+        let mut stepped_dumps = Vec::new();
+        for name in ["stepped1", "stepped2"] {
+            match run(name, SEED, Pace::Stepped, &dir) {
+                Ok(text) => {
+                    let d = parse(&text);
+                    for h in &d.header {
+                        say(format!("{name} header: {h}"));
+                    }
+                    say(format!(
+                        "A vs {name} (same seed, frozen + one tick step): {}",
+                        first_divergence(&a, &d).as_deref().unwrap_or("IDENTICAL")
+                    ));
+                    stepped_dumps.push(d);
+                }
+                Err(e) => say(format!("{name} run failed: {e:#}")),
             }
-            Err(e) => say(format!("stepped run failed: {e:#}")),
+        }
+        if let [s1, s2] = &stepped_dumps[..] {
+            say(format!(
+                "stepped1 vs stepped2: {}",
+                first_divergence(s1, s2).as_deref().unwrap_or("IDENTICAL")
+            ));
         }
         ensure!(moving_records(&a) > 100, "the pen's animals hardly moved");
         ensure!(ac.is_some(), "another seed gave the same dump");
