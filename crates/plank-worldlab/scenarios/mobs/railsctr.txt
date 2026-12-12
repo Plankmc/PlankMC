@@ -13,7 +13,7 @@
 #  * the item units the hopper cart carries (`mob_items`);
 #  * the collision pairs of the cart groups (`collide`), displacement and travel.
 
-name    railsnopig
+name    railsctr
 runs    10
 seconds 240
 snapshot 2
@@ -67,9 +67,9 @@ set     -8 -59 -5 minecraft:chest{Items:[{Slot:0b,id:"minecraft:cobblestone",cou
 # A pond for the boat.
 fill    14 -60 8 20 -60 14 minecraft:water
 
-mob     carts   minecraft:minecart        1   4 -60 -5 0 0 {Motion:[0.5d,0.0d,0.0d]}
-mob     carts2  minecraft:minecart        1  -4 -60  5 0 0 {Motion:[-0.5d,0.0d,0.0d]}
-mob     hopper  minecraft:hopper_minecart 1  -8 -60 -5 0 0 {Motion:[0.5d,0.0d,0.0d]}
+mob     carts   minecraft:minecart        1   4.5 -60 -4.5 0 0 {Motion:[0.5d,0.0d,0.0d]}
+mob     carts2  minecraft:minecart        1  -3.5 -60  5.5 0 0 {Motion:[-0.5d,0.0d,0.0d],Passengers:[{id:"minecraft:pig",NoAI:1b}]}
+mob     hopper  minecraft:hopper_minecart 1  -7.5 -60 -4.5 0 0 {Motion:[0.5d,0.0d,0.0d]}
 mob     boats   minecraft:oak_boat        1  17 -60 11 0 0 {Motion:[0.5d,0.0d,0.0d]}
 
 # A point on each straight, the cart group passing it once per lap.
