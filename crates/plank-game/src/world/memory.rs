@@ -306,6 +306,16 @@ impl MemoryWorld {
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
     }
 
+    /// The lockstep test mode's seeding (ADR 0029): the entity random and the level random both
+    /// start at `seed`, as the reference plugin reseeds them, with Paper's `nextDouble`
+    /// precision on the entity random; the random-tick random too.
+    pub fn seed_lockstep(&mut self, seed: i64) {
+        self.context.entity_random =
+            crate::util::java_random::JavaRandom::new(seed).with_float_double();
+        self.context.random = crate::loot::random::LegacyRandom::new(seed);
+        self.context.tick_random = super::random::SimpleRandom::new(seed);
+    }
+
     /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
     pub fn add_poi(&mut self, pos: BlockPos, kind: crate::village::poi::PoiKind) {
         self.poi_mut().add(pos, kind);

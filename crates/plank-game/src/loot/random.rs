@@ -257,6 +257,11 @@ impl LegacyRandom {
         }
     }
 
+    /// The 48-bit state, for the lockstep dump.
+    pub const fn state(&self) -> u64 {
+        self.seed
+    }
+
     /// `next(bits)`: the top `bits` bits of the next 48-bit state.
     pub fn next(&mut self, bits: u32) -> i32 {
         self.seed = self.seed.wrapping_mul(LCG_MULTIPLIER).wrapping_add(11) & LCG_MASK;

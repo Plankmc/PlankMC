@@ -14,6 +14,9 @@
 //!
 //! Output: `target/fixture-staging/lockstep/<test>/` (`notes.txt`, the dumps, `paper.log`).
 //!
+//! * [`plank_matches_paper_pasture`] (phase 1): the same scenario in `plank-game`'s in-memory world
+//!   with the lockstep seeding (`MemoryWorld::seed_lockstep`) and the same dump, diffed against one
+//!   Paper run.
 //! * [`two_fresh_servers_same_seed`]: the core claim. Two fresh servers running at their normal
 //!   pace, same seed: the dumps must be identical. A third server with another seed must
 //!   differ (the comparison is not vacuous). A fourth runs the same seed frozen and stepped
@@ -37,6 +40,9 @@ use plank_testkit::fixtures::{staging_dir, target_dir};
 use plank_testkit::paper::{PaperProps, RuntimeCache, ThrowawayExtras, ThrowawayPaper};
 
 const SEED: i64 = 20_261_212;
+const PASTURE_X0: i32 = 2;
+const PASTURE_Z0: i32 = 2;
+const PASTURE_Y: i32 = -60;
 const TICKS: usize = 1200;
 
 /// Builds the plugin once per process (a JDK 25 container) and returns the jar.
@@ -231,6 +237,293 @@ fn moving_records(a: &Dump) -> usize {
                 .any(|(label, fields)| label != "#streams" && first.get(label) != Some(fields))
         })
         .count()
+}
+
+// =============================================================================================
+// Plank's side: the same scenario and dump in plank-game's in-memory world
+// =============================================================================================
+
+/// `Double.toString`.
+fn java_double(value: f64) -> String {
+    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), value)
+}
+
+/// `Float.toString`.
+fn java_float(value: f32) -> String {
+    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), f64::from(value))
+}
+
+/// Java's text of a number from Rust's shortest scientific form (`d.ddde-5`): plain decimal
+/// between 1e-3 and 1e7, else `d.dddE-5` with at least one digit after the point.
+fn java_shortest(nan: bool, inf: bool, negative: bool, zero: bool, sci: &str, value: f64) -> String {
+    if nan {
+        return "NaN".to_owned();
+    }
+    let sign = if negative { "-" } else { "" };
+    if inf {
+        return format!("{sign}Infinity");
+    }
+    if zero {
+        return format!("{sign}0.0");
+    }
+    let (mantissa, exp) = sci.split_once('e').expect("scientific form");
+    let exp: i32 = exp.parse().expect("exponent");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let abs = value.abs();
+    if (1e-3..1e7).contains(&abs) {
+        if exp >= 0 {
+            let int_len = exp as usize + 1;
+            let padded = if digits.len() < int_len {
+                format!("{digits}{}", "0".repeat(int_len - digits.len()))
+            } else {
+                digits.clone()
+            };
+            let (int, frac) = padded.split_at(int_len);
+            format!("{sign}{int}.{}", if frac.is_empty() { "0" } else { frac })
+        } else {
+            format!("{sign}0.{}{digits}", "0".repeat((-exp - 1) as usize))
+        }
+    } else {
+        let (first, rest) = digits.split_at(1);
+        format!("{sign}{first}.{}E{exp}", if rest.is_empty() { "0" } else { rest })
+    }
+}
+
+fn java_uuid(uuid: u128) -> String {
+    let hex = format!("{uuid:032x}");
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+fn plank_dump_world(
+    world: &plank_game::world::memory::MemoryWorld,
+    record: usize,
+    labels: &mut BTreeMap<i32, String>,
+    out: &mut String,
+) {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::species::Species;
+    use plank_game::world::BlockWorld;
+    let context = world.context_ref();
+    let mut all: Vec<_> = context.entities.iter().collect();
+    all.sort_by_key(|e| e.base.id);
+    let _ = writeln!(
+        out,
+        "t{record} #streams E={:x} L={:x} n={}",
+        context.entity_random.state() as u64,
+        context.random.state(),
+        all.len()
+    );
+    for entity in all {
+        let next = labels.len() + 1;
+        let label = labels
+            .entry(entity.base.id)
+            .or_insert_with(|| format!("E{next}"))
+            .clone();
+        let base = &entity.base;
+        let name = plank_game::entity::types::type_name(base.type_id).unwrap_or("?");
+        let _ = write!(
+            out,
+            "t{record} {label} {} uuid={} pos={},{},{} mot={},{},{} yaw={} pitch={} ground={}",
+            name.strip_prefix("minecraft:").unwrap_or(name),
+            java_uuid(base.uuid),
+            java_double(base.pos.x),
+            java_double(base.pos.y),
+            java_double(base.pos.z),
+            java_double(base.motion.x),
+            java_double(base.motion.y),
+            java_double(base.motion.z),
+            java_float(base.yaw),
+            java_float(base.pitch),
+            base.on_ground
+        );
+        if let EntityKind::Mob(mob) = &entity.kind {
+            let _ = write!(
+                out,
+                " head={} hp={}",
+                java_float(mob.mob.body.head_yaw),
+                java_float(mob.living.health)
+            );
+            if let Some(ageable) = &mob.mob.ageable {
+                let _ = write!(out, " age={} love={}", ageable.age, ageable.in_love);
+            }
+            if let Species::Chicken(data) = &mob.species {
+                let _ = write!(out, " egg={}", data.egg_time);
+            }
+        }
+        out.push('\n');
+    }
+}
+
+fn plank_spawn(
+    world: &mut plank_game::world::memory::MemoryWorld,
+    name: &str,
+    at: plank_types::Vec3,
+) -> i32 {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::spawn;
+    use plank_game::hooks::SpawnReason;
+    let type_id = plank_game::entity::types::type_id(name).unwrap();
+    let mut entity = spawn::create(world, type_id, at);
+    // `snapTo(.., yaw 0, pitch 0)` of the plugin's location, before `finalizeSpawn`.
+    entity.base.yaw = 0.0;
+    entity.base.old_yaw = 0.0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = 0.0;
+        mob.mob.body.old_head_yaw = 0.0;
+        mob.mob.body.body_yaw = 0.0;
+        mob.mob.body.old_body_yaw = 0.0;
+    }
+    spawn::finalize_spawn(
+        world,
+        &mut entity,
+        SpawnReason::Command,
+        &mut spawn::SpawnGroupData::default(),
+    );
+    spawn::add_mob(world, entity, SpawnReason::Command).expect("the spawn was cancelled")
+}
+
+/// The pasture on Plank: floor, fence ring, the 12 animals in the plugin's order, then the
+/// dump of the setup and of every tick.
+fn plank_pasture_dump(seed: i64) -> String {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::mob::species::Species;
+    use plank_game::world::BlockWorld;
+    use plank_game::world::memory::MemoryWorld;
+    use plank_types::{BlockPos, Vec3};
+    let mut world = MemoryWorld::new();
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    let fence = plank_data::blocks::default_state("minecraft:oak_fence").unwrap();
+    for x in -16..16 {
+        for z in -16..16 {
+            world.put(BlockPos::new(x, PASTURE_Y - 1, z), grass);
+        }
+    }
+    let size = 11;
+    for i in 0..size {
+        for (x, z) in [
+            (PASTURE_X0 + i, PASTURE_Z0),
+            (PASTURE_X0 + i, PASTURE_Z0 + size - 1),
+            (PASTURE_X0, PASTURE_Z0 + i),
+            (PASTURE_X0 + size - 1, PASTURE_Z0 + i),
+        ] {
+            world.put(BlockPos::new(x, PASTURE_Y, z), fence);
+        }
+    }
+    world.context().environment.difficulty = 2;
+    world.context().environment.day_time = 1000;
+    world.context().rules.random_tick_speed = 0;
+    world.seed_lockstep(seed);
+    let at = |slot: i32| {
+        Vec3::new(
+            f64::from(PASTURE_X0) + 2.5 + f64::from(2 * (slot % 4)),
+            f64::from(PASTURE_Y),
+            f64::from(PASTURE_Z0) + 2.5 + f64::from(2 * (slot / 4)),
+        )
+    };
+    let mut slot = 0;
+    for i in 0..6 {
+        let id = plank_spawn(&mut world, "minecraft:cow", at(slot));
+        slot += 1;
+        if i < 2 {
+            if let Some(entity) = world.context().entities.get_mut(id) {
+                if let EntityKind::Mob(mob) = &mut entity.kind {
+                    if let Some(ageable) = &mut mob.mob.ageable {
+                        ageable.in_love = 600;
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..4 {
+        let id = plank_spawn(&mut world, "minecraft:chicken", at(slot));
+        slot += 1;
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            if let EntityKind::Mob(mob) = &mut entity.kind {
+                if let Species::Chicken(data) = &mut mob.species {
+                    data.egg_time = 200 + 700 * i;
+                }
+            }
+        }
+    }
+    for _ in 0..2 {
+        plank_spawn(&mut world, "minecraft:sheep", at(slot));
+        slot += 1;
+    }
+    let mut out = format!("# plank lockstep pasture seed={seed} ticks={TICKS}\n");
+    let mut labels = BTreeMap::new();
+    plank_dump_world(&world, 0, &mut labels, &mut out);
+    for record in 1..=TICKS {
+        world.step(1);
+        plank_dump_world(&world, record, &mut labels, &mut out);
+    }
+    out
+}
+
+/// Up to `limit` field divergences, record by record, for a readable report.
+fn divergences(a: &Dump, b: &Dump, limit: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut bad_records = 0;
+    for (tick, left) in &a.records {
+        let Some(right) = b.records.get(tick) else {
+            found.push(format!("t{tick}: missing on the right"));
+            break;
+        };
+        let before = found.len();
+        let mut labels: Vec<&String> = left.keys().chain(right.keys()).collect();
+        labels.sort_by_key(|l| (l.len(), l.as_str()));
+        labels.dedup();
+        for label in labels {
+            match (left.get(label), right.get(label)) {
+                (Some(x), Some(y)) => {
+                    for key in x.keys().chain(y.keys()) {
+                        if x.get(key) != y.get(key) {
+                            found.push(format!(
+                                "t{tick} {label} {key}: paper {} | plank {}",
+                                x.get(key).map_or("-", String::as_str),
+                                y.get(key).map_or("-", String::as_str)
+                            ));
+                        }
+                    }
+                }
+                (Some(_), None) => found.push(format!("t{tick} {label}: only in paper")),
+                (None, Some(_)) => found.push(format!("t{tick} {label}: only in plank")),
+                (None, None) => {}
+            }
+        }
+        if found.len() > before {
+            bad_records += 1;
+        }
+        if bad_records >= 3 || found.len() >= limit {
+            break;
+        }
+    }
+    found.truncate(limit);
+    found
+}
+
+#[test]
+#[ignore = "lockstep phase 1: Docker, one throwaway Paper server against plank-game's in-memory world"]
+fn plank_matches_paper_pasture() {
+    let dir = notes_dir("plank_matches_paper_pasture");
+    let plank_text = plank_pasture_dump(SEED);
+    fs::write(dir.join("plank.txt"), &plank_text).unwrap();
+    let paper_text = run("paper", SEED, Pace::Free, &dir).unwrap();
+    let plank = parse(&plank_text);
+    let paper = parse(&paper_text);
+    println!("note: paper records {}, plank records {}", paper.records.len(), plank.records.len());
+    for (name, text) in [("paper", &paper_text), ("plank", &plank_text)] {
+        for line in text.lines().filter(|l| !l.starts_with('#')).take(5) {
+            println!("note: {name} head: {line}");
+        }
+    }
+    for line in divergences(&paper, &plank, 14) {
+        println!("note: DIVERGENCE {line}");
+    }
+    let first = first_divergence(&paper, &plank);
+    println!("note: first divergence: {}", first.as_deref().unwrap_or("NONE: identical"));
+    if let Some(first) = first {
+        panic!("plank and paper diverge: {first}");
+    }
 }
 
 fn notes_dir(name: &str) -> PathBuf {
