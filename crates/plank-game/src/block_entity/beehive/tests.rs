@@ -389,6 +389,42 @@ fn m11d_be_occupant_codec_round_trips() {
     assert!(BeehiveLive::decode(&broken).stored.is_empty());
 }
 
+/// A bee carrying nectar is stored with `HasNectar` kept and the nectar minimum, and the bee
+/// leaves the world.
+#[test]
+fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    let id = world.add_mob("minecraft:bee", Vec3::new(0.5, 64.0, 1.5));
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::Bee(data) = &mut mob.species else {
+        panic!("not a bee");
+    };
+    data.set_has_nectar(true);
+    add_occupant(&mut world, pos, id);
+    let hive = hive(&mut world, pos);
+    assert_eq!(hive.stored.len(), 1);
+    assert!(
+        hive.stored[0].has_nectar(),
+        "the stored data keeps HasNectar"
+    );
+    assert_eq!(
+        hive.stored[0].min_ticks_in_hive,
+        MIN_OCCUPATION_TICKS_NECTAR
+    );
+    assert!(
+        world.context_ref().entities.get(id).is_none(),
+        "the bee is discarded"
+    );
+}
+
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
 /// H/V/X/R lines must be the committed one.
 #[test]

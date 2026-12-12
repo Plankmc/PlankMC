@@ -541,6 +541,92 @@ fn m11d_be_spawn_placement_lines_match_the_oracle() {
     );
 }
 
+/// A bee beside a nest and a flower field fills the nest: the hive entry, the stay and the
+/// honey increment on release work end to end.
+#[test]
+fn m11d_be_a_bee_fills_its_nest() {
+    use crate::world::flags::UpdateFlags;
+    use crate::world::memory::MemoryWorld;
+
+    let mut world = MemoryWorld::new();
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    let flower = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.put(BlockPos::new(x, 63, z), grass);
+        }
+    }
+    for x in -4..=4 {
+        for z in 3..=6 {
+            world.put(BlockPos::new(x, 64, z), flower);
+        }
+    }
+    let nest_pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(nest_pos, nest, UpdateFlags::ALL);
+    world.context().environment.day_time = 6000;
+    world.seed_randoms(5, 5, 5);
+    let bee = world.add_mob("minecraft:bee", Vec3::new(0.5, 64.0, 2.5));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(bee).unwrap().kind
+        && let crate::entity::mob::species::Species::Bee(data) = &mut mob.species
+    {
+        data.hive_pos = Some(nest_pos);
+    }
+    crate::entity::mob::spawn::on_added(&mut world, bee);
+    let mut honey = 0;
+    for _ in 0..4500 {
+        world.step(1);
+        honey = crate::blocks::families::state::get_int(world.state(nest_pos), "honey_level")
+            .unwrap_or(0);
+        if honey > 0 {
+            break;
+        }
+    }
+    let stored = world.block_entity(nest_pos).map_or(0, |entity| {
+        crate::block_entity::beehive::BeehiveLive::decode(&entity.nbt)
+            .stored
+            .len()
+    });
+    let state = world
+        .context_ref()
+        .entities
+        .get(bee)
+        .and_then(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => match &mob.species {
+                crate::entity::mob::species::Species::Bee(data) => Some(data.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+    assert!(
+        honey > 0,
+        "the bee never delivered nectar (honey {honey}, stored {stored}, bee {state:?})"
+    );
+}
+
+/// The bee's flying navigation reaches a flower beside it: `findNearbyFlower` only takes a
+/// flower whose `createPath(flower, 1)` can reach.
+#[test]
+fn m11d_be_navigation_reaches_a_flower() {
+    use crate::entity::ai::Navigator;
+
+    let mut h = harness();
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    let flower = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    for x in 0..=4 {
+        h.world.put(BlockPos::new(x, 63, 0), grass);
+    }
+    h.world.put(BlockPos::new(3, 64, 0), flower);
+    let type_id = crate::entity::types::type_id("minecraft:bee").unwrap();
+    let mut nav = crate::entity::ai::navigation::PathNavigation::for_type(type_id, 16.0);
+    let path = h.mob(|cx| nav.create_path_to_pos(cx, BlockPos::new(3, 64, 0), 1));
+    let reached = path.as_ref().is_some_and(|path| path.reached);
+    assert!(reached, "the flower path must reach: {path:?}");
+}
+
 /// `Bee.getWalkTargetValue`: an air block is worth 10 whatever the light, any other block 0
 /// (it overrides the animal's grass-and-light value).
 #[test]
