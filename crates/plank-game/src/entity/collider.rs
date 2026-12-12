@@ -57,9 +57,8 @@ pub fn colliding_entities(
             let Some(entity) = entity else {
                 return;
             };
-            if !collidable(entity)
-                && !(vehicle_mover && crate::entity::vehicle::minecart::is_pushable(entity))
-            {
+            let pushable = vehicle_mover && crate::entity::vehicle::minecart::is_pushable(entity);
+            if !(collidable(entity) || pushable) {
                 return;
             }
             if mover.is_some_and(|mover| same_vehicle(world, mover, entry.id())) {
