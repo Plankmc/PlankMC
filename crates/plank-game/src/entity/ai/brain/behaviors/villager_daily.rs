@@ -228,6 +228,20 @@ impl VillageStroll {
         max_y: 7,
     };
 
+    /// The `PRE_RAID` package's call: `speedModifier * 1.5` (0.75), 10 by 7.
+    pub const PRE_RAID: Self = Self {
+        speed: 0.5 * 1.5,
+        max_xz: 10,
+        max_y: 7,
+    };
+
+    /// The `RAID` package's call: `speedModifier * 1.1`, 10 by 7.
+    pub const RAID: Self = Self {
+        speed: 0.5 * 1.1,
+        max_xz: 10,
+        max_y: 7,
+    };
+
     /// The panic package's call: speed 0.75, 2 by 2.
     pub const PANIC: Self = Self {
         speed: 0.75,
