@@ -12,7 +12,7 @@
 //! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
 //! worldlab mobs --scenario FILE [--view-distance V] [--runs N] [--seconds S] [--out DIR]
 //! worldlab spawning --scenario FILE [--runs N] [--seconds S] [--out DIR] [--plank-bin FILE]
-//! worldlab mobs|spawning ... [--server paper|plank|both] [--run-range A..B] [--emit-shards]
+//! worldlab mobs|spawning ... [--server paper|plank|both] [--run-range A..B] [--emit-shards] [--pace sprint]
 //! worldlab mobs|spawning merge --scenario FILE [--out DIR] DIR...
 //! worldlab bench world --scenario FILE --out DIR
 //! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
@@ -52,7 +52,7 @@ use plank_worldlab::settings::{
     LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
     WorldSpec,
 };
-use plank_worldlab::shard::{self, Selection, ServerSel};
+use plank_worldlab::shard::{self, Pace, Selection, ServerSel};
 use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
@@ -672,6 +672,11 @@ struct SelectArgs {
     /// Also print every run's raw metrics as a `WLSHARD-BEGIN`/`WLSHARD-END` log block.
     #[arg(long)]
     emit_shards: bool,
+    /// How game time advances: `realtime` (default) or `sprint` (`/tick sprint` between the
+    /// snapshots, the game frozen while one is taken; every measurement is on game ticks and
+    /// `perf.tps` is not measured). A scenario that cannot sprint runs in real time.
+    #[arg(long, value_enum, default_value_t = Pace::Realtime)]
+    pace: Pace,
 }
 
 impl SelectArgs {
@@ -681,6 +686,10 @@ impl SelectArgs {
             range: self.run_range.clone(),
             emit: self.emit_shards,
         }
+    }
+
+    fn pace(&self) -> Pace {
+        self.pace
     }
 }
 
@@ -700,6 +709,10 @@ struct MergeArgs {
     /// Output directory: the report and `metrics.txt` (default: target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Paper's shards may come from another build of Plank than Plank's own (a result cache of
+    /// Paper's runs); every other field must still agree.
+    #[arg(long)]
+    paper_cached: bool,
     /// Directories holding `shard-*.txt` files.
     #[arg(required = true)]
     dirs: Vec<PathBuf>,
@@ -1003,6 +1016,7 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
             &out,
             &merge.diff.options(),
             &merge.diff.known(),
+            merge.paper_cached,
         )?;
         return finish_merge(&report, &raw, &out);
     }
@@ -1016,6 +1030,7 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
         seconds: args.seconds,
         out_dir: out.clone(),
         selection: args.select.selection(),
+        pace: args.select.pace(),
     };
     let report = mobs::run_mobs(&options, &args.diff.known())?;
     finish(&report, &out)
@@ -1031,6 +1046,7 @@ fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
             &out,
             &merge.diff.options(),
             &merge.diff.known(),
+            merge.paper_cached,
         )?;
         return finish_merge(&report, &raw, &out);
     }
@@ -1045,6 +1061,7 @@ fn run_spawning(args: SpawningArgs) -> Result<ExitCode> {
         out_dir: out.clone(),
         plank_bin: args.plank_bin,
         selection: args.select.selection(),
+        pace: args.select.pace(),
     };
     let report = spawning::run_spawning(&options, &args.diff.known())?;
     finish(&report, &out)

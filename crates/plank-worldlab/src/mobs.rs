@@ -211,7 +211,7 @@ use crate::known::{KnownDifference, KnownDifferences};
 use crate::model::ChunkCoord;
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::DiffOptions;
-use crate::shard::{self, Header, Selection, Shard};
+use crate::shard::{self, Header, Pace, Selection, Shard};
 use crate::ticks::{Build, Weather, parse_game_time};
 
 /// The most runs per server.
@@ -614,6 +614,13 @@ fn stand_index(word: &str, line: usize) -> Result<usize> {
 }
 
 impl MobScenario {
+    /// Why the scenario cannot run in [`Pace::Sprint`]: its `trade` stands click through a
+    /// merchant screen in wall-clock time, which a frozen game between sprints would not serve.
+    #[must_use]
+    pub fn sprint_blocker(&self) -> Option<&'static str> {
+        (!self.traders.is_empty()).then_some("a `trade` line drives the stand in wall-clock time")
+    }
+
     /// Reads and parses a scenario file; the name defaults to the file stem.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -1381,6 +1388,9 @@ pub struct RunData {
     pub extra_metrics: BTreeMap<String, f64>,
     /// Replies that were refused (builds, summons, settings).
     pub failures: Vec<String>,
+    /// The run was sprinted (`/tick sprint`): the snapshots' wall times say nothing about the
+    /// server's speed, so `perf.tps` is not derived.
+    pub sprinted: bool,
 }
 
 impl RunData {
@@ -1414,6 +1424,9 @@ pub struct MobsOptions {
     pub out_dir: PathBuf,
     /// Which servers and runs this process executes (see [`crate::shard`]).
     pub selection: Selection,
+    /// How game time advances. [`Pace::Sprint`] is real time for a scenario that cannot sprint
+    /// ([`MobScenario::sprint_blocker`]).
+    pub pace: Pace,
 }
 
 /// `worldlab mobs` (see the module documentation).
@@ -1439,6 +1452,13 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
     let selection = &options.selection;
     let range = selection.runs(runs)?;
     let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
+    let pace = match (options.pace, scenario.sprint_blocker()) {
+        (Pace::Sprint, Some(why)) => {
+            println!("[mobs] {}: runs in real time, it cannot sprint: {why}", scenario.name);
+            Pace::Realtime
+        }
+        (pace, _) => pace,
+    };
     for run in range {
         for (slot, kind) in [Kind::Paper, Kind::Plank].into_iter().enumerate() {
             let label = side_label(kind);
@@ -1450,7 +1470,7 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
                 scenario.name
             );
             let started = Instant::now();
-            let data = run_side(kind, scenario, seconds, options.view_distance, &runtime)
+            let data = run_side(kind, scenario, seconds, options.view_distance, pace, &runtime)
                 .with_context(|| format!("run {run} on {label}"))?;
             report.stages.push(StageInfo {
                 name: format!("{label} run {run}"),
@@ -1477,6 +1497,7 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
                         seconds,
                         view_distance: u32::from(options.view_distance),
                         build: build.clone(),
+                        pace,
                         server: label.to_owned(),
                         run,
                         wall: started.elapsed().as_secs_f64(),
@@ -1523,6 +1544,7 @@ pub fn merge_mobs(
     out: &Path,
     diff: &DiffOptions,
     known: &KnownDifferences,
+    paper_cached: bool,
 ) -> Result<(RunReport, String)> {
     let fingerprint = shard::fingerprint(scenario);
     shard::merge_report(
@@ -1532,6 +1554,7 @@ pub fn merge_mobs(
             scenario: &fingerprint,
             tolerances: &scenario.tolerances,
             out,
+            paper_cached,
         },
         dirs,
         diff,
@@ -1545,10 +1568,11 @@ fn run_side(
     scenario: &MobScenario,
     seconds: u32,
     view_distance: u8,
+    pace: Pace,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<RunData> {
     let server = start_server(kind, view_distance)?;
-    let data = runtime.block_on(drive(&server, scenario, seconds, view_distance));
+    let data = runtime.block_on(drive(&server, scenario, seconds, view_distance, pace));
     server.stop().map(drop).ok();
     data
 }
@@ -1633,6 +1657,53 @@ fn saved_items(entity: &plank_nbt::Compound) -> BTreeMap<String, f64> {
 
 /// The tagged mobs, the census and the untagged samples of one snapshot.
 type SnapshotParts = (Vec<MobSample>, BTreeMap<String, f64>, Vec<CensusSample>);
+
+/// The game tick of the next snapshot: the first tick of the grid `g0 + k * interval` after the
+/// `previous` snapshot (the first snapshot is taken at `g0`).
+pub(crate) fn next_snapshot_tick(g0: i64, interval: i64, previous: Option<i64>) -> i64 {
+    match previous {
+        None => g0,
+        Some(last) => g0 + ((last - g0) / interval + 1) * interval,
+    }
+}
+
+/// Runs the frozen game to game tick `target` with `/tick sprint` and returns the game time it
+/// stopped at (a sprint ends frozen again, one tick may run after the last sprint tick). The
+/// crew keeps reading packets meanwhile so the clients stay connected.
+async fn sprint_to(
+    crew: &mut LivingCrew,
+    target: i64,
+    game: &impl Fn(String) -> Result<i64>,
+) -> Result<i64> {
+    let mut now = game(crew.rcon("time query gametime").await?)?;
+    if now >= target {
+        return Ok(now);
+    }
+    let command = format!("tick sprint {}", target - now);
+    let reply = crew.rcon(&command).await?;
+    ensure!(!refused(&reply), "`{command}` answered `{}`", reply.trim());
+    let deadline = Instant::now() + SPRINT_TIMEOUT;
+    loop {
+        crew.pump(Duration::from_millis(20)).await?;
+        now = game(crew.rcon("time query gametime").await?)?;
+        if now >= target {
+            break;
+        }
+        ensure!(Instant::now() < deadline, "`{command}` did not finish in time (game time {now})");
+    }
+    // Frozen again once the game time stops: the snapshot must see no more ticks.
+    loop {
+        crew.pump(Duration::from_millis(60)).await?;
+        let again = game(crew.rcon("time query gametime").await?)?;
+        if again == now {
+            return Ok(now);
+        }
+        now = again;
+    }
+}
+
+/// The longest a sprint to the next snapshot may take, in wall-clock time.
+const SPRINT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A snapshot from the saved entity chunks.
 fn read_snapshot(
@@ -2071,7 +2142,9 @@ async fn drive(
     scenario: &MobScenario,
     seconds: u32,
     view_distance: u8,
+    pace: Pace,
 ) -> Result<RunData> {
+    let sprint = pace == Pace::Sprint;
     let label = side_label(server.kind());
     let names: Vec<String> = (0..scenario.stands.len()).map(stand_name).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -2149,15 +2222,38 @@ async fn drive(
             )
         })
     };
+    if sprint {
+        // From here the game only runs inside a sprint, so a snapshot is of one exact tick.
+        let reply = crew.rcon("tick freeze").await?;
+        ensure!(!refused(&reply), "`tick freeze` on {label} answered `{}`", reply.trim());
+        data.sprinted = true;
+    }
     let g0 = game(crew.rcon("time query gametime").await?)?;
     let started = Instant::now();
     let mut pending: Vec<(u32, &String)> = scenario.timed.iter().map(|(t, c)| (*t, c)).collect();
     pending.sort_by_key(|(t, _)| *t);
     let mut next_timed = 0;
     let mut traders: Vec<Trader> = scenario.traders.iter().cloned().map(Trader::new).collect();
+    let interval = i64::from(scenario.snapshot) * 20;
+    let mut previous: Option<i64> = None;
     loop {
+        // Snapshots sit on a grid of game time (`g0 + k * interval`) on both servers: a flush
+        // that takes a tick longer on one of them must not give it a longer sampling period.
+        let target = next_snapshot_tick(g0, interval, previous);
+        let now = if sprint {
+            sprint_to(&mut crew, target, &game).await?
+        } else {
+            let mut now = game(crew.rcon("time query gametime").await?)?;
+            while now < target {
+                let wait = u64::try_from((target - now) * 50).unwrap_or(0);
+                crew.pump(Duration::from_millis(wait.saturating_sub(30).max(5)))
+                    .await?;
+                now = game(crew.rcon("time query gametime").await?)?;
+            }
+            now
+        };
+        previous = Some(now);
         crew.rcon("save-all flush").await?;
-        let now = game(crew.rcon("time query gametime").await?)?;
         let (mobs, census, census_samples) = read_snapshot(server, &chunks, scenario)?;
         let stands = crew.players().iter().map(LivingPlayer::position).collect();
         let t = (now - g0) as f64 / 20.0;
@@ -2225,8 +2321,6 @@ async fn drive(
                 .await
                 .context("trading")?;
         }
-        crew.pump(Duration::from_secs(u64::from(scenario.snapshot)))
-            .await?;
     }
     for (i, trader) in traders.iter().enumerate() {
         let n = i + 1;
@@ -3001,9 +3095,11 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
     if scenario.raid {
         raid_metrics(&data.snapshots, &mut m);
     }
+    // A sprinted run says nothing about the server's speed: no tick rate.
     let rates: Vec<f64> = data
         .snapshots
         .windows(2)
+        .filter(|_| !data.sprinted)
         .filter(|w| w[1].wall - w[0].wall > 0.2)
         .map(|w| (w[1].t - w[0].t) * 20.0 / (w[1].wall - w[0].wall))
         .collect();
@@ -3580,6 +3676,32 @@ pub fn compare_metrics(
 mod tests {
     use super::*;
 
+    #[test]
+    fn snapshots_sit_on_a_grid_of_game_time() {
+        // The first at the start, then every interval whatever a flush adds to a tick.
+        assert_eq!(next_snapshot_tick(100, 40, None), 100);
+        assert_eq!(next_snapshot_tick(100, 40, Some(100)), 140);
+        assert_eq!(next_snapshot_tick(100, 40, Some(141)), 180);
+        assert_eq!(next_snapshot_tick(100, 40, Some(179)), 180);
+        assert_eq!(next_snapshot_tick(100, 40, Some(230)), 260);
+    }
+
+    #[test]
+    fn a_sprinted_run_has_no_tick_rate() {
+        let s = MobScenario::parse(SCENARIO, "x").unwrap();
+        assert!(s.sprint_blocker().is_none());
+        let mut snapshots = vec![Snapshot::default(), Snapshot::default()];
+        snapshots[1].t = 10.0;
+        snapshots[1].wall = 1.0;
+        let mut data = RunData {
+            snapshots,
+            ..RunData::default()
+        };
+        assert!(derive(&s, &data).scalars.contains_key("perf.tps"));
+        data.sprinted = true;
+        assert!(!derive(&s, &data).scalars.contains_key("perf.tps"));
+    }
+
     const SCENARIO: &str = "\
 name test
 runs 3
@@ -3785,6 +3907,7 @@ ks_floor 0.2
             sounds: BTreeMap::new(),
             extra_metrics: BTreeMap::new(),
             failures: Vec::new(),
+            sprinted: false,
         };
         let m = derive(&s, &data);
         assert_eq!(m.scalars["cows.survivors"], 1.0);
@@ -4317,6 +4440,7 @@ ks_floor 0.2
                     seconds: s.seconds,
                     view_distance: 6,
                     build: "b".to_owned(),
+                    pace: Pace::Realtime,
                     server: server.to_owned(),
                     run: u32::try_from(i + 1).unwrap(),
                     wall: 1.0,
@@ -4343,7 +4467,7 @@ ks_floor 0.2
             ];
             let out =
                 std::env::temp_dir().join(format!("wl-shard-out-{}-{tag}", std::process::id()));
-            let (report, raw) = merge_mobs(&s, &dirs, &out, &options, &known).unwrap();
+            let (report, raw) = merge_mobs(&s, &dirs, &out, &options, &known, false).unwrap();
             let merged = &report.extra[0].diff;
             assert_eq!(merged.notes, direct.notes);
             assert_eq!(merged.verdict().token(), direct.verdict().token());
@@ -4373,6 +4497,7 @@ ks_floor 0.2
             &out,
             &DiffOptions::default(),
             &KnownDifferences::default(),
+            false,
         )
         .unwrap_err();
         assert!(err.to_string().contains("not of the given"), "{err}");

@@ -30,6 +30,42 @@ use crate::mobs::{RunMetrics, Tolerances, compare_metrics};
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::DiffOptions;
 
+/// How the game time of a run advances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum Pace {
+    /// At the server's own tick rate (20 ticks per wall-clock second): the default, and the only
+    /// pace in which wall-clock metrics (`perf.tps`) mean anything.
+    #[default]
+    Realtime,
+    /// `/tick sprint`: the server ticks as fast as it can between the snapshots, with the game
+    /// frozen while a snapshot is taken. Every measurement is on game ticks.
+    Sprint,
+}
+
+impl Pace {
+    /// The name in shard files and reports.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Realtime => "realtime",
+            Self::Sprint => "sprint",
+        }
+    }
+
+    /// Parses [`label`](Self::label).
+    ///
+    /// # Errors
+    ///
+    /// On any other text.
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "realtime" => Ok(Self::Realtime),
+            "sprint" => Ok(Self::Sprint),
+            other => bail!("unknown pace `{other}`"),
+        }
+    }
+}
+
 /// Which servers a process runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum ServerSel {
@@ -143,6 +179,8 @@ pub struct Header {
     pub view_distance: u32,
     /// The build that ran it.
     pub build: String,
+    /// How its game time advanced.
+    pub pace: Pace,
     /// `paper` or `plank`.
     pub server: String,
     /// The run number, 1-based.
@@ -214,6 +252,9 @@ pub fn encode(shard: &Shard) -> String {
     let _ = writeln!(out, "seconds: {}", h.seconds);
     let _ = writeln!(out, "view_distance: {}", h.view_distance);
     let _ = writeln!(out, "build: {}", one_line(&h.build));
+    if h.pace != Pace::Realtime {
+        let _ = writeln!(out, "pace: {}", h.pace.label());
+    }
     let _ = writeln!(out, "server: {}", h.server);
     let _ = writeln!(out, "run: {}", h.run);
     let _ = writeln!(out, "wall: {:?}", h.wall);
@@ -289,6 +330,7 @@ pub fn decode(text: &str) -> Result<Shard> {
         seconds: get("seconds")?.parse()?,
         view_distance: get("view_distance")?.parse()?,
         build: get("build")?,
+        pace: fields.get("pace").map_or(Ok(Pace::Realtime), |p| Pace::parse(p))?,
         server: get("server")?,
         run: get("run")?.parse()?,
         wall: get("wall")?.parse()?,
@@ -401,6 +443,19 @@ pub struct Merged {
 /// On a mix of kinds, scenarios, game seconds, view distances or builds, on a repeated run, and
 /// when Paper and Plank do not both have runs `1..=N`.
 pub fn merge(kind: &str, shards: Vec<Shard>) -> Result<Merged> {
+    merge_with(kind, shards, false)
+}
+
+/// [`merge`], optionally accepting Paper shards of another build than Plank's (`paper_cached`).
+///
+/// Paper's results do not depend on the Plank checkout, only on the scenario, the game seconds,
+/// the view distance and the pace, so a run of Paper made earlier (by another build of Plank) can
+/// be paired with fresh Plank runs. The builds must still agree within each server's side.
+///
+/// # Errors
+///
+/// As [`merge`].
+pub fn merge_with(kind: &str, shards: Vec<Shard>, paper_cached: bool) -> Result<Merged> {
     let first = shards.first().context("no shards")?.header.clone();
     ensure!(
         first.kind == kind,
@@ -432,9 +487,23 @@ pub fn merge(kind: &str, shards: Vec<Shard>) -> Result<Merged> {
             h.view_distance
         );
         ensure!(
-            h.build == first.build,
-            "mixed builds: `{}` and `{}` at {at}",
-            first.build,
+            h.pace == first.pace,
+            "mixed paces: `{}` and `{}` at {at}",
+            first.pace.label(),
+            h.pace.label()
+        );
+        let same_side = shards
+            .iter()
+            .find(|o| o.header.server == h.server)
+            .map_or(first.build.as_str(), |o| o.header.build.as_str());
+        let reference = if paper_cached {
+            same_side
+        } else {
+            first.build.as_str()
+        };
+        ensure!(
+            h.build == reference,
+            "mixed builds: `{reference}` and `{}` at {at}",
             h.build
         );
         ensure!(
@@ -499,6 +568,8 @@ pub struct MergeSpec<'a> {
     pub tolerances: &'a Tolerances,
     /// Where `metrics.txt` goes.
     pub out: &'a Path,
+    /// Paper's shards may come from another build than Plank's (a result cache).
+    pub paper_cached: bool,
 }
 
 /// Loads the shards of `dirs`, refuses a mix, writes `metrics.txt` and runs the ordinary
@@ -513,7 +584,7 @@ pub fn merge_report(
     options: &DiffOptions,
     known: &KnownDifferences,
 ) -> Result<(RunReport, String)> {
-    let merged = merge(spec.kind, load_dirs(dirs)?)?;
+    let merged = merge_with(spec.kind, load_dirs(dirs)?, spec.paper_cached)?;
     let h = &merged.header;
     ensure!(
         h.name == spec.name && h.scenario == spec.scenario,
@@ -547,7 +618,7 @@ pub fn merge_report(
     std::fs::write(spec.out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
     let metrics = |side: &[Shard]| side.iter().map(|s| s.metrics.clone()).collect::<Vec<_>>();
     let (paper, plank) = (metrics(&merged.paper), metrics(&merged.plank));
-    let diff = compare_metrics(
+    let mut diff = compare_metrics(
         spec.kind,
         spec.name,
         h.seconds,
@@ -557,6 +628,23 @@ pub fn merge_report(
         options,
         known,
     );
+    if h.pace == Pace::Sprint {
+        diff.notes.push(
+            "pace: sprint (`/tick sprint`; every measurement is on game ticks; `perf.tps` is not \
+             measured)"
+                .to_owned(),
+        );
+    }
+    if spec.paper_cached {
+        let builds: std::collections::BTreeSet<&str> = merged
+            .paper
+            .iter()
+            .map(|s| s.header.build.as_str())
+            .collect();
+        diff.notes.push(format!(
+            "Paper's runs come from a result cache (build {builds:?}), not from this run"
+        ));
+    }
     for note in &diff.notes {
         println!("[{}] {note}", spec.kind);
     }
@@ -588,6 +676,7 @@ mod tests {
                 seconds: 60,
                 view_distance: 6,
                 build: "b1".to_owned(),
+                pace: Pace::Realtime,
                 server: server.to_owned(),
                 run,
                 wall: 1.5,
@@ -659,6 +748,36 @@ mod tests {
         assert_eq!(runs, [1, 2, 3, 4]);
         let sequential = merge("mobs", full(4)).unwrap();
         assert_eq!(raw_metrics(&merged), raw_metrics(&sequential));
+    }
+
+    #[test]
+    fn pace_round_trips_and_must_not_mix() {
+        let mut s = shard("paper", 1, 1.0);
+        assert!(!encode(&s).contains("pace:"), "real time is the default");
+        s.header.pace = Pace::Sprint;
+        assert!(encode(&s).contains("pace: sprint"));
+        assert_eq!(decode(&encode(&s)).unwrap(), s);
+        let mut mixed = full(2);
+        mixed[3].header.pace = Pace::Sprint;
+        let err = merge("mobs", mixed).unwrap_err().to_string();
+        assert!(err.contains("mixed paces"), "{err}");
+    }
+
+    #[test]
+    fn cached_paper_may_come_from_another_build() {
+        let mut shards = full(2);
+        for s in &mut shards {
+            if s.header.server == "paper" {
+                s.header.build = "older".to_owned();
+            }
+        }
+        let err = merge("mobs", shards.clone()).unwrap_err().to_string();
+        assert!(err.contains("mixed builds"), "{err}");
+        assert!(merge_with("mobs", shards.clone(), true).is_ok());
+        // Within one side the builds must still agree.
+        shards[0].header.build = "older still".to_owned();
+        let err = merge_with("mobs", shards, true).unwrap_err().to_string();
+        assert!(err.contains("mixed builds"), "{err}");
     }
 
     #[test]
