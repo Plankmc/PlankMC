@@ -220,6 +220,7 @@ pub enum Species {
 impl Species {
     /// The species of `minecraft:entity_type` id `type_id`, with fresh fields (the
     /// constructor's random fields are drawn by [`super::spawn::create`]).
+    #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn for_type(type_id: i32) -> Self {
         match crate::entity::types::type_name(type_id) {
             Some("minecraft:zombie") => Self::Zombie(ZombieData::default()),
