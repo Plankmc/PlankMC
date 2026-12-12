@@ -391,10 +391,46 @@ fn cart_loop() {
             }
             let from = lab.s.records().len();
             lab.steps("run", 1800).await?;
+            // The tracker resends each cart's position several times a tick, and a resend near a
+            // step boundary lands in either neighbouring record (and the carts reach the
+            // packet stream in a different order). That is jitter of the recording, not of the
+            // servers: each cart is compared on its own, as the sequence of its motion
+            // packets (with the step they came in) and of its distinct positions.
+            let start = lab.out.len();
             lab.section("carts on the loop", from, Style::FULL, &|l| {
                 (l.starts_with("sync ") || l.starts_with("motion ")).then(|| l.to_owned())
             });
+            let lines = lab.out.split_off(start + 1);
+            lab.out.extend(per_cart_sequences(&lines));
             Ok(())
         })
     });
+}
+
+/// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets with the
+/// step they came in and its positions, each position only when it changes.
+fn per_cart_sequences(lines: &[String]) -> Vec<String> {
+    let mut step = String::new();
+    let mut carts: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for line in lines {
+        let text = line.trim_start();
+        if text.starts_with('[') {
+            text.clone_into(&mut step);
+        } else if let Some(cart) = text.split_whitespace().nth(1) {
+            let out = carts.entry(cart.to_owned()).or_default();
+            let line = if text.starts_with("motion ") {
+                format!("{step} {text}")
+            } else {
+                text.to_owned()
+            };
+            if out.last() != Some(&line) {
+                out.push(line);
+            }
+        }
+    }
+    carts
+        .into_iter()
+        .flat_map(|(cart, lines)| std::iter::once(format!("## {cart}")).chain(lines))
+        .collect()
 }

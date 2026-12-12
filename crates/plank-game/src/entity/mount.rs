@@ -709,6 +709,10 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
         mob.mob.body.body_yaw = body;
     }
+    // `positionRider` goes through `setPos`: the passenger's index entry follows, so a cart
+    // that meets a cart carrying a pig also finds the pig (its push on the cart is part of the
+    // collision).
+    world.context().entities.moved(passenger);
     // M11d BT: `AbstractBoat.positionRider` turns and clamps its passengers.
     crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
 }

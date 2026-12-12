@@ -527,7 +527,7 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
     );
     assert!(
         problems.is_empty(),
-        "{test}: {} differences (first 40)\n{}\n\n--- Paper ---\n{}\n\n--- Plank ---\n{}",
+        "{test}: {} differences (first 40)\n{}\n\n--- around the first difference ---\n{}",
         problems.len(),
         problems
             .iter()
@@ -535,9 +535,82 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n"),
-        paper.join("\n"),
-        plank.join("\n"),
+        first_difference_window(&paper, &plank),
     );
+}
+
+/// Both traces for the 12 lines before and the 24 lines after the first differing line, so the
+/// failure message stays short enough for a log tail even when a trace has thousands of lines.
+/// A second window follows for the first difference that remains when the `[label]` record
+/// boundaries are ignored: a packet that moves to the neighbouring tick only shifts every later
+/// line, and this one shows where the two servers first send different packets.
+fn first_difference_window(paper: &[String], plank: &[String]) -> String {
+    let first = (0..paper.len().max(plank.len()))
+        .find(|&i| paper.get(i) != plank.get(i))
+        .unwrap_or(0);
+    let (from, to) = (first.saturating_sub(12), first + 24);
+    let side = |name: &str, lines: &[String]| {
+        let end = to.min(lines.len());
+        let part = lines.get(from..end).unwrap_or(&[]);
+        format!("--- {name} (lines {from}..{end}) ---\n{}", part.join("\n"))
+    };
+    format!(
+        "{}\n\n{}\n\n{}",
+        flat_first_difference(paper, plank),
+        side("Paper", paper),
+        side("Plank", plank),
+    )
+}
+
+/// Per entity label (`E1`, `E2`, ...), the first line that differs between the two servers once
+/// the record boundaries, the order between entities and repeated identical lines are ignored: a packet that moves to the
+/// neighbouring tick, or one entity sent before another, shifts every later line but changes no
+/// entity's own sequence. Shows the record label each side had the line in.
+fn flat_first_difference(paper: &[String], plank: &[String]) -> String {
+    let by_entity = |lines: &[String]| -> std::collections::BTreeMap<String, Vec<(String, String)>> {
+        let mut label = String::new();
+        let mut out: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for l in lines {
+            if l.starts_with('[') {
+                label.clone_from(l);
+            } else if let Some(entity) = l.split_whitespace().nth(1) {
+                let lines = out.entry(entity.to_owned()).or_default();
+                // The same packet again (a resend of the tracker) is not a difference.
+                if lines.last().is_none_or(|(_, last)| last != l) {
+                    lines.push((label.clone(), l.clone()));
+                }
+            }
+        }
+        out
+    };
+    let (a, b) = (by_entity(paper), by_entity(plank));
+    let mut text: Vec<String> = Vec::new();
+    for (entity, left) in &a {
+        let right = b.get(entity).map_or(&[][..], Vec::as_slice);
+        let first = (0..left.len().max(right.len()))
+            .find(|&i| left.get(i).map(|x| &x.1) != right.get(i).map(|x| &x.1));
+        let Some(first) = first else {
+            text.push(format!("--- {entity}: {} lines, equal ---", left.len()));
+            continue;
+        };
+        text.push(format!(
+            "--- {entity}: Paper {} lines, Plank {} lines, first difference at {first} ---",
+            left.len(),
+            right.len()
+        ));
+        for i in first.saturating_sub(4)..first + 6 {
+            let show = |v: &[(String, String)]| {
+                v.get(i)
+                    .map_or("(none)".to_owned(), |(label, l)| format!("{label} {l}"))
+            };
+            text.push(format!("{i}: Paper {} || Plank {}", show(left), show(right)));
+        }
+    }
+    for entity in b.keys().filter(|k| !a.contains_key(*k)) {
+        text.push(format!("--- {entity}: only on Plank ---"));
+    }
+    text.join("\n")
 }
 
 /// The lines that differ, by position, with the section they are in.
