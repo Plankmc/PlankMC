@@ -1014,12 +1014,14 @@ Some text.
             let metric = METRIC_KINDS.contains(&kind) && !e.category.contains('*');
             (plain || metric) && !e.reason.is_empty()
         }));
+        // M11d removed the forest_day water_creature excuses (the dolphin and the nautilus are
+        // simulated now): those metrics are judged again.
         for (scenario, metric) in [
             ("forest_day", "spawn.water_creature.mean_dist"),
             ("forest_day", "spawn_dist.water_creature"),
         ] {
             assert!(
-                known.metric("spawning", scenario, metric).is_some(),
+                known.metric("spawning", scenario, metric).is_none(),
                 "{metric}"
             );
         }

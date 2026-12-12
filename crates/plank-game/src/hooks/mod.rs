@@ -267,6 +267,9 @@ pub enum HookId {
     TurtleLayEgg,
     /// `entity.fertilize_egg`: Paper's `EntityFertilizeEggEvent`.
     EntityFertilizeEgg,
+    // M11d HC.
+    /// `entity.skeleton_horse_trap`: Paper's `SkeletonHorseTrapEvent`.
+    SkeletonHorseTrap,
 }
 
 impl HookId {
@@ -344,6 +347,7 @@ impl HookId {
             Self::TurtleStartDigging => "entity.turtle_start_digging",
             Self::TurtleLayEgg => "entity.turtle_lay_egg",
             Self::EntityFertilizeEgg => "entity.fertilize_egg",
+            Self::SkeletonHorseTrap => "entity.skeleton_horse_trap",
         }
     }
 }
@@ -583,6 +587,16 @@ pub enum SpawnReason {
     MobSummoned,
     /// `VILLAGE_INVASION` (M11e SP: a village siege's zombie).
     VillageInvasion,
+    /// `BUILD_IRONGOLEM` (M11d IG: a pumpkin pattern's iron golem).
+    BuildIronGolem,
+    /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
+    BuildSnowman,
+    /// `BUILD_COPPER_GOLEM` (M11d CG: a pumpkin pattern's copper golem).
+    BuildCopperGolem,
+    /// `BUILD_WITHER` (M11c2: a wither skull pattern).
+    BuildWither,
+    /// `TRIGGERED` (M11c2 WD: a shrieker's warden, which emerges).
+    Triggered,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -1519,6 +1533,16 @@ pub struct EntityFertilizeEgg {
     pub father: i32,
 }
 
+/// `entity.skeleton_horse_trap`: a player came near a trapped skeleton horse (Paper's
+/// `SkeletonHorseTrapEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonHorseTrap {
+    /// The skeleton horse.
+    pub horse: i32,
+    /// The players close enough to trigger it (`getEligibleHumans`).
+    pub eligible_players: Vec<PlayerRef>,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -2292,6 +2316,15 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `player.trade` (cancellable): [`Decision::Cancel`] deletes the taken result and resends
     /// the menu and the offers; [`Decision::Modify`] replaces the offer and the two flags.
     fn player_trade(&self, scope: Scope, event: &PlayerTrade) -> Decision<TradeChange> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d HC: skeleton horses.
+
+    /// `entity.skeleton_horse_trap` (cancellable): [`Decision::Cancel`] leaves the skeleton
+    /// horse trapped and spawns nothing. [`Decision::Modify`] is ignored.
+    fn skeleton_horse_trap(&self, scope: Scope, event: &SkeletonHorseTrap) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

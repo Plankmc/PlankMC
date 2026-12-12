@@ -1,0 +1,30 @@
+# M11c2 vibration oracle (official jar): `V <fx> <idx> <tick> <pos>` keys the state and
+# saved NBT line of one sculk listener (sensor, calibrated sensor, shrieker) when either
+# changed that tick; hash = sha16 of the line. Masks: source/projectile_owner UUID int arrays.
+V c2v_field 0 0 4,0,4 dfa5c2dad3ede5e2
+V c2v_field 0 0 10,0,4 1bd6d1db5b82db7e
+V c2v_field 0 0 6,0,8 401f85e05b26d4f3
+V c2v_field 0 2 4,0,4 4291e9aefde20523
+V c2v_field 0 32 4,0,4 03425492c0745e9b
+V c2v_field 0 42 4,0,4 9181e2bd8c71018b
+V c2v_field 0 82 4,0,4 6ea397a0bcc64609
+V c2v_field 0 82 10,0,4 886b3a87ba0b1b69
+V c2v_field 0 83 4,0,4 0a0984793e845625
+V c2v_field 0 83 10,0,4 db8af0dc633f04e4
+V c2v_field 0 84 4,0,4 1d8cb51c01cfe349
+V c2v_field 0 84 10,0,4 b0d6c073f901eac7
+V c2v_field 0 85 4,0,4 c4ed0b71b8bb6789
+V c2v_field 0 86 4,0,4 b100280d346f09be
+V c2v_field 0 94 10,0,4 24afa992158d3562
+V c2v_field 0 104 10,0,4 5e7d02692bbb3c20
+V c2v_field 0 116 4,0,4 221ec983cb286eb9
+V c2v_field 0 122 10,0,4 e32603a50eb45a6e
+V c2v_field 0 123 10,0,4 bf0f8c58b7c4e14d
+V c2v_field 0 126 4,0,4 8fbbefa124f61264
+V c2v_field 0 133 10,0,4 4976da2fc2cbe527
+V c2v_field 0 143 10,0,4 69fb9adeda91633c
+V c2v_field 0 202 4,0,4 5ad355a5fa71cbb3
+V c2v_field 0 203 4,0,4 558cd3c6dac84551
+V c2v_field 0 204 4,0,4 06b54fca49470081
+V c2v_field 0 205 4,0,4 b493b9b97505c828
+V c2v_field 0 235 4,0,4 9ac10f69580d1195

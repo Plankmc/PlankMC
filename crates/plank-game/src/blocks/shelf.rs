@@ -35,6 +35,7 @@ use crate::interaction::place_context::{Hand, Hit, PlaceContext};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::redstone::signal::{has_neighbor_signal, update_neighbour_for_output_signal};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, relative, set_block};
 
 /// Slots of a shelf (`MAX_ITEMS`).
@@ -378,6 +379,16 @@ pub fn neighbor_changed(
             "minecraft:block.shelf.deactivate"
         },
     );
+    let event = if signal {
+        GameEvent::BLOCK_ACTIVATE
+    } else {
+        GameEvent::BLOCK_DEACTIVATE
+    };
+    world.post_game_event(
+        event,
+        block_center(pos),
+        &GameEventContext::of_state(new_state),
+    );
 }
 
 /// `onPlace`: a powered shelf joins its chain, an unpowered one leaves its neighbours.
@@ -439,14 +450,18 @@ fn write_slots(world: &mut dyn BlockWorld, pos: BlockPos, slots: &[ItemSlot]) {
     }
 }
 
-/// `ShelfBlockEntity.setChanged`: the comparators hear it, then the block goes to the clients
-/// (`sendBlockUpdated`: its block entity data).
-fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos) {
+/// `ShelfBlockEntity.setChanged(event)`: the comparators hear it, then the block goes to the
+/// clients (`sendBlockUpdated`: its block entity data); a `Some` event is posted with the
+/// shelf's state.
+fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos, event: Option<GameEvent>) {
     let state = world.state(pos);
     if !plank_data::blocks::is_air(state) {
         update_neighbour_for_output_signal(world, pos, block_id(state));
     }
     world.block_changed(pos);
+    if let Some(event) = event {
+        world.post_game_event(event, block_center(pos), &GameEventContext::of_state(state));
+    }
 }
 
 /// `SelectableSlotContainer.getSection`: which of `sections` equal parts of 16 pixels
@@ -515,7 +530,7 @@ pub fn swap_hotbar(world: &mut dyn BlockWorld, pos: BlockPos, hotbar: &mut [Item
             hotbar[hotbar_slot] = removed;
         }
         write_slots(world, part, &slots);
-        set_changed(world, part);
+        set_changed(world, part, Some(GameEvent::ENTITY_INTERACT));
     }
     any
 }
@@ -569,7 +584,7 @@ pub fn use_item_on(
         removed.clone()
     };
     write_slots(world, pos, &slots);
-    set_changed(world, pos);
+    set_changed(world, pos, Some(GameEvent::ITEM_INTERACT_FINISH));
     let sound = if !removed.is_empty() {
         if held.is_empty() {
             "minecraft:block.shelf.take_item"
@@ -757,6 +772,7 @@ mod tests {
         for pos in [WEST, MIDDLE, EAST] {
             world.set_block_default(pos, shelf, UpdateFlags::ALL);
         }
+        world.listen(MIDDLE, 16);
         world.context().events.drain().for_each(drop);
         world.mark_saved(MIDDLE.chunk());
         let changed = world.changed().len();
@@ -782,6 +798,11 @@ mod tests {
         );
         assert!(world.chunk(MIDDLE.chunk()).unwrap().is_unsaved());
         assert_eq!(&world.changed()[changed..], &[MIDDLE]);
+        // GX: the swap posts `item_interact_finish` with the shelf's state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::ITEM_INTERACT_FINISH);
+        assert_eq!(posts[0].origin, block_center(MIDDLE));
         // The comparator behind (north of a south-facing shelf) reads bit 1; the others 0.
         assert_eq!(
             analog_output(&world, shelf, MIDDLE, Direction::North),
@@ -879,10 +900,17 @@ mod tests {
         // Power: a redstone block behind each shelf, middle first, then west, then east.
         let redstone = plank_data::blocks::default_state("minecraft:redstone_block").unwrap();
         let behind = |pos: BlockPos| relative(pos, Direction::North);
+        world.take_game_events();
         world.set_block_default(behind(MIDDLE), redstone, UpdateFlags::ALL);
         assert!(powered(&world, MIDDLE));
         assert_eq!(part(&world, MIDDLE), Part::Unconnected);
         assert_eq!(take_sounds(&mut world), ["minecraft:block.shelf.activate"]);
+        // GX: the power posts `block_activate` with the new state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_ACTIVATE);
+        assert_eq!(posts[0].origin, block_center(MIDDLE));
+        assert_eq!(posts[0].context.affected_state, Some(world.state(MIDDLE)));
         world.set_block_default(behind(WEST), redstone, UpdateFlags::ALL);
         assert_eq!(
             (part(&world, WEST), part(&world, MIDDLE)),

@@ -42,6 +42,7 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::{SheepData, Species};
 use super::super::{Mob, MobCtx};
 use super::cow::{hand_item, item_tagged, player_ref};
+use crate::entity::EntityRef;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal, TemptGoal};
@@ -60,6 +61,7 @@ use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::loot::random::RandomSource;
 use crate::util::uuid::insecure_uuid;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// The random sequence of `shearing/sheep`.
 pub const SHEARING_SEQUENCE: &str = "minecraft:shearing/sheep";
@@ -210,6 +212,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
     }
     update(cx, |sheep| sheep.sheared = true);
+    // `this.gameEvent(GameEvent.SHEAR, player)`.
+    let position = cx.base().pos;
+    cx.world.post_game_event(
+        GameEvent::SHEAR,
+        position,
+        &GameEventContext::of(EntityRef::Player(player)),
+    );
     InteractionResult::Success(SwingSource::Server)
 }
 

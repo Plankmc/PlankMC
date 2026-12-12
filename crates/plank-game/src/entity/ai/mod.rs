@@ -13,7 +13,11 @@ pub mod navigation;
 #[cfg(test)]
 pub(crate) mod oracle_c1;
 #[cfg(test)]
+pub(crate) mod oracle_c2;
+#[cfg(test)]
 pub(crate) mod oracle_d;
+#[cfg(test)]
+pub(crate) mod oracle_or2;
 pub mod path;
 pub mod random_pos;
 pub mod sensing;
@@ -254,6 +258,18 @@ pub trait Navigator {
     fn walkable_at(&mut self, mob: &MobCtx<'_>, x: i32, y: i32, z: i32) -> bool;
     /// The mob's malus for `path_type` (`LandRandomPos`, `GoalUtils`).
     fn malus(&self, path_type: PathType) -> f32;
+    /// Sets the mob's malus for `path_type` (`Mob.setPathfindingMalus`, the goals' temporary
+    /// water cost). Does nothing by default.
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        let _ = (path_type, malus);
+    }
+    /// `setMaxVisitedNodesMultiplier` (the bee's paths scale the node cap). Does nothing by
+    /// default.
+    fn set_visited_nodes_multiplier(&mut self, multiplier: f32) {
+        let _ = multiplier;
+    }
+    /// `resetMaxVisitedNodesMultiplier`. Does nothing by default.
+    fn reset_visited_nodes_multiplier(&mut self) {}
 }
 
 /// A request a [`RecordingNavigator`] recorded.

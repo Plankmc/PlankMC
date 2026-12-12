@@ -1,0 +1,60 @@
+# M11c2 world lab: the deep dark (M11C2 plan 4.4).
+#
+# A roofed deepslate chamber with a sculk field: a sculk catalyst, a sculk sensor wired by
+# redstone dust to a TNT block, a sculk shrieker the bot steps on, and four cows that die
+# with the bot as the killer (player credit), so the catalyst turns their experience into
+# charge cursors that spread sculk.
+#
+# The bot steps on the shrieker at 10 s and stays on it: the warden warning cooldown is 200
+# ticks, so the four warnings come at 10, 20, 30 and 40 s, and the fourth shriek's 90-tick
+# tick summons a warden at about 45 s (it emerges over 134 ticks). At 55 s the bot leaves
+# the shrieker. The cows die at 70 to 73 s: the first death activates the sensor (4.5
+# blocks away, so its analog power survives the three dust blocks), whose signal primes the
+# TNT (a watched block that becomes air), and every death feeds the catalyst.
+#
+# The warden is not one of the tagged groups: `census.minecraft:warden.max` is the spawn
+# metric (the end value would miss it if it dug away later). `blocks sculk` counts the
+# sculk family at the end, so the catalyst's spread shows as a count difference.
+
+name     deep_dark
+runs     10
+seconds  180
+snapshot 5
+time     6000
+difficulty normal
+
+stand    28 -60 28 tough
+
+fill     8 -61 8 48 -61 48 minecraft:deepslate
+fill     8 -50 8 48 -50 48 minecraft:deepslate
+fill     8 -60 8 48 -49 8 minecraft:deepslate
+fill     8 -60 48 48 -49 48 minecraft:deepslate
+fill     8 -60 9 8 -49 47 minecraft:deepslate
+fill     48 -60 9 48 -49 47 minecraft:deepslate
+
+fill     10 -61 10 22 -61 16 minecraft:sculk
+set      12 -60 12 minecraft:sculk_catalyst
+set      32 -60 32 minecraft:sculk_shrieker[can_summon=true,shrieking=false,waterlogged=false]
+
+# The sensor hears the cows' deaths 4.5 blocks away; its analog power carries three dust
+# blocks to the TNT block.
+set      20 -60 20 minecraft:sculk_sensor
+fill     21 -60 20 23 -60 20 minecraft:redstone_wire
+set      24 -60 20 minecraft:tnt
+
+mob      victims minecraft:cow 4 18 -60 16 0 1 {NoAI:1b}
+
+watch    tnt 24 -60 20
+blocks   sculk sculk 8 -61 8 24 -54 24
+mark     60
+mark     120
+
+at 10 tp Mob1 32.5 -59.5 32.5
+at 55 tp Mob1 28.5 -60 28.5
+at 70 damage @e[tag=wl_0_0,limit=1] 100 minecraft:player_attack by Mob1
+at 71 damage @e[tag=wl_0_1,limit=1] 100 minecraft:player_attack by Mob1
+at 72 damage @e[tag=wl_0_2,limit=1] 100 minecraft:player_attack by Mob1
+at 73 damage @e[tag=wl_0_3,limit=1] 100 minecraft:player_attack by Mob1
+
+# The warden may dig away and the spread is random: generous count floors.
+count_floor 2

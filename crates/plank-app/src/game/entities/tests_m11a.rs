@@ -173,6 +173,29 @@ fn summon_round_trip() {
     assert!(matches!(back.kind, EntityKind::Mob(_)));
 }
 
+/// A summon with NBT loads the entity at the origin and snaps it to the command position:
+/// a turtle's `home_pos` falls back to the load-time block position (the origin), like
+/// vanilla's `readAdditionalSaveData` before `snapTo`.
+#[test]
+fn summon_with_nbt_loads_at_the_origin() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let pos = Vec3::new(at.x + 3.0, at.y, at.z);
+    let nbt = plank_nbt::Compound::new().with("InLove", 600_i32);
+    let id = state
+        .summon_entity("minecraft:turtle", pos, Some(&nbt))
+        .unwrap();
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    assert_eq!(entity.base.pos, pos, "snapped to the command position");
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    let plank_game::entity::mob::species::Species::Turtle(turtle) = &mob.species else {
+        panic!("not a turtle");
+    };
+    assert_eq!(turtle.home_pos, BlockPos::new(0, 0, 0));
+}
+
 /// A spawn egg's spawn above the ground stands the mob on it, its yaw from the level random.
 #[test]
 fn spawn_egg_spawns_on_the_ground() {

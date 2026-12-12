@@ -23,11 +23,13 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0016](0016-light-engine.md) | Light engine | Accepted |
 | [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019, 0020, 0022 and 0023 |
 | [0018](0018-fluids-redstone-and-live-block-entities.md) | Fluids, redstone and live block entities | Accepted, amended by 0019 |
-| [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
-| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 and 0023 |
+| [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted, amended by 0026 |
+| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021, 0023 and 0026 |
 | [0021](0021-projectiles-and-the-player-port.md) | Projectiles and the player port | Accepted |
-| [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted, amended by 0024 and 0025 |
-| [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted, amended by 0024 and 0025 |
+| [0022](0022-plugin-hooks-and-events.md) | Plugin hooks and events | Accepted, amended by 0024, 0025 and 0026 |
+| [0023](0023-mobs-ai-and-pathfinding.md) | Mobs, AI and pathfinding | Accepted, amended by 0024, 0025 and 0026 |
 | [0024](0024-natural-spawning-and-despawning.md) | Natural spawning and despawning | Accepted, amended by 0025 |
 | [0025](0025-hostile-mobs-and-lightning.md) | Hostile mobs and lightning | Accepted |
+| [0026](0026-bosses-the-warden-and-sculk.md) | Bosses, the warden and sculk | Accepted |
+| [0027](0027-passive-mobs-pets-mounts-and-vehicles.md) | Passive mobs, pets, mounts and vehicles | Accepted |
 | [0028](0028-villagers-trades-and-raids.md) | Villagers, trades and raids | Accepted |

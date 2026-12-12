@@ -318,7 +318,8 @@ fn displays_markers_still_unsent() {
         "minecraft:text_display",
         "minecraft:marker",
         "minecraft:interaction",
-        "minecraft:goat",
+        // A living entity that is no mob: every mob type has a species now.
+        "minecraft:mannequin",
     ] {
         let compound = stored(name);
         assert!(decode(&compound).is_none(), "{name}");

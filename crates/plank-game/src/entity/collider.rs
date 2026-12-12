@@ -11,8 +11,13 @@
 //! `getRootVehicle()` equality). A mover that is a player has no stored root vehicle, so a
 //! collider is excluded when its passenger subtree holds the player.
 //!
+//! A vehicle mover (a boat or a minecart) is the exception: `AbstractBoat.canVehicleCollide`
+//! lets it collide with every entity that `canBeCollidedWith` it *or* `isPushable` (other
+//! minecarts and boats, mobs), so a cart is stopped by the cart ahead of it.
+//!
 //! The cost guard is the index's per-chunk kind counts ([`crate::entity::index`]): a chunk
-//! with no boat or shulker is skipped before any record is read.
+//! with no boat or shulker is skipped before any record is read (a vehicle mover reads every
+//! non-player kind).
 
 use plank_data::shapes::Aabb;
 
@@ -37,14 +42,23 @@ pub fn colliding_entities(
         aabb[5] + 1.0e-7,
     ];
     let mut out = Vec::new();
+    let vehicle_mover = mover.is_some_and(|mover| match mover {
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|e| matches!(e.kind, EntityKind::Vehicle(_))),
+        EntityRef::Player(_) => false,
+    });
     world.context_ref().entities.query_each_of(
         &area,
-        |type_id, is_player| !is_player && collidable_type(type_id),
+        |type_id, is_player| !is_player && (vehicle_mover || collidable_type(type_id)),
         |entry, entity| {
             let Some(entity) = entity else {
                 return;
             };
-            if !collidable(entity) {
+            let pushable = vehicle_mover && crate::entity::vehicle::minecart::is_pushable(entity);
+            if !(collidable(entity) || pushable) {
                 return;
             }
             if mover.is_some_and(|mover| same_vehicle(world, mover, entry.id())) {

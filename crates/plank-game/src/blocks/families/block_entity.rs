@@ -129,6 +129,12 @@ pub fn default_fields(kind: u32) -> Compound {
         "minecraft:crafter" => {
             c = crate::redstone::crafter::fresh_fields(false);
         }
+        "minecraft:sculk_sensor"
+        | "minecraft:calibrated_sculk_sensor"
+        | "minecraft:sculk_shrieker"
+        | "minecraft:sculk_catalyst" => {
+            crate::block_entity::sculk::default_fields(&mut c, name);
+        }
         _ => {}
     }
     c.insert(COMPONENTS, Tag::Compound(Compound::new()));

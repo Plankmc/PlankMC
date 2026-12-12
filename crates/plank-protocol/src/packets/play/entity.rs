@@ -484,6 +484,10 @@ pub mod player_data {
     pub const ABSORPTION: u8 = 17;
     /// Score (int).
     pub const SCORE: u8 = 18;
+    /// The left shoulder parrot's variant (optional unsigned int, M11d PR).
+    pub const SHOULDER_PARROT_LEFT: u8 = 19;
+    /// The right shoulder parrot's variant (optional unsigned int, M11d PR).
+    pub const SHOULDER_PARROT_RIGHT: u8 = 20;
 }
 
 /// Synched data indices of an item entity (`ItemEntity`).

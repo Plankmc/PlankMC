@@ -17,20 +17,31 @@ use plank_nbt::Compound;
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use super::llama::{self, LlamaData};
+use super::llama::{self, LlamaData, caravan, goals};
 use crate::entity::ai::MobAi;
+use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::animal::PanicGoal;
 use crate::entity::data::SynchedData;
 
 /// `TraderLlama.DEFAULT_DESPAWN_DELAY`.
 pub const DEFAULT_DESPAWN_DELAY: i32 = 47_999;
 
 /// `TraderLlama`'s fields: the llama and the despawn delay.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TraderLlamaData {
     /// `Llama`'s fields.
     pub llama: LlamaData,
-    /// `despawnDelay`.
+    /// `despawnDelay` (its field initializer is the default).
     pub despawn_delay: i32,
+}
+
+impl Default for TraderLlamaData {
+    fn default() -> Self {
+        Self {
+            llama: LlamaData::default(),
+            despawn_delay: DEFAULT_DESPAWN_DELAY,
+        }
+    }
 }
 
 impl TraderLlamaData {
@@ -53,6 +64,10 @@ pub struct Hooks;
 impl super::d1::Hooks for Hooks {
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         llama::register_goals(ai, type_id);
+        // `TraderLlama.registerGoals`: a panic at 1 and the trader defence at target 1.
+        ai.goals.add(1, GoalKind::Panic(PanicGoal::new(2.0)));
+        ai.targets
+            .add(1, GoalKind::Llama(caravan::LlamaGoal::defend_trader()));
     }
 
     fn finalize(
@@ -83,9 +98,9 @@ impl super::d1::Hooks for Hooks {
         player: i32,
         hand: crate::interaction::place_context::Hand,
     ) -> crate::interaction::use_on::InteractionResult {
-        // `doPlayerRide` refuses while the trader leads it; with no trader yet, the llama's
-        // interact runs.
-        llama::interact(cx, player, hand)
+        // `TraderLlama.doPlayerRide` refuses while the wandering trader leads it.
+        let can_ride = !is_leashed_to_wandering_trader(&*cx.world, cx.mob());
+        llama::interact_with(cx, player, hand, can_ride)
     }
 
     fn sounds(&self, mob: &Mob, _type_id: i32) -> super::super::sounds::MobSoundSet {
@@ -121,17 +136,16 @@ pub fn sync_data(type_id: i32, data: &TraderLlamaData, synched: &mut SynchedData
     llama::sync_data(type_id, &data.llama, synched);
 }
 
-/// Whether `mob` is leashed to the wandering trader. **M11e hook**: today no trader exists,
-/// so it is always false; M11e resolves the leash holder against its trader entity.
-pub fn is_leashed_to_wandering_trader(mob: &Mob) -> bool {
-    let _ = mob.mob.leash;
-    false
+/// Whether `mob` is leashed to a wandering trader (M11e's entity): its leash holder resolves
+/// to a stored entity of that type.
+pub fn is_leashed_to_wandering_trader(world: &dyn crate::world::BlockWorld, mob: &Mob) -> bool {
+    goals::is_leashed_to_wandering_trader(world, mob)
 }
 
 /// `TraderLlama.aiStep`'s despawn: `trader_delay` is the leading trader's delay once M11e
 /// exists (today `None`, so the llama counts its own).
 pub fn tick_despawn(cx: &mut MobCtx<'_>, trader_delay: Option<i32>) {
-    let leashed_to_trader = is_leashed_to_wandering_trader(cx.mob());
+    let leashed_to_trader = is_leashed_to_wandering_trader(&*cx.world, cx.mob());
     if !can_despawn(cx, leashed_to_trader) {
         return;
     }

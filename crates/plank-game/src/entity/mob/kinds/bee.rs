@@ -1,36 +1,832 @@
-//! `minecraft:bee` (M11d SK-M seam, tranche D): the species data and its hook table.
-//! BE implements the kind here (hive, nectar, stung, anger) and flips
-//! `Species::has_runtime_codec` when it is done.
-use plank_nbt::Compound;
+//! `minecraft:bee` (M11d BE): the species data, its codec and synched flags, the goal set
+//! (with [`goals`]), the sting and the hive interplay.
+//!
+//! **Saved keys** ([`BeeData`], [`KEYS`]): `hive_pos` and `flower_pos` (int arrays, only when
+//! set), `HasNectar`, `HasStung`, `TicksSincePollination`, `CannotEnterHiveTicks`,
+//! `CropsGrownSincePollination`, then the neutral mob's persistent anger (`anger.rs`).
+//!
+//! **Synched values** ([`sync_data`]): `DATA_FLAGS_ID` (a byte: rolling 2, stung 4, nectar 8;
+//! 0 stays unset) and `DATA_ANGER_END_TIME` (a long, unset while not positive).
+//!
+//! **Behaviour** (`Hooks::custom_server_ai_step`, `Hooks::ai_step`): the underwater ticks and
+//! drowning, the sting's death countdown, the no-nectar counter, the anger update; then the
+//! stay-out and locate cooldowns and the rolling flag.
 
-use crate::entity::data::SynchedData;
+use plank_items::ItemId;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
 
-/// `Bee`'s fields. BE adds the hive/flower positions, the nectar and stung flags, the
-/// counters and the persistent anger data.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct BeeData {}
+use super::super::anger::{self, NeutralAnger};
+use super::super::sounds::MobSoundSet;
+use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::species::Species;
+use super::super::{Mob, MobCtx};
+use crate::entity::ai::Navigator as _;
+use crate::entity::data::{DataValue, SynchedData, index};
+
+pub mod goals;
+
+pub use goals::BeeGoal;
+
+/// `Bee.STING_DEATH_COUNTDOWN`.
+pub const STING_DEATH_COUNTDOWN: i32 = 1200;
+/// `Bee.TICKS_BEFORE_GOING_TO_KNOWN_FLOWER`.
+pub const TICKS_BEFORE_GOING_TO_KNOWN_FLOWER: i32 = 600;
+/// `Bee.TICKS_WITHOUT_NECTAR_BEFORE_GOING_HOME`.
+pub const TICKS_WITHOUT_NECTAR_BEFORE_GOING_HOME: i32 = 3600;
+/// `Bee.MIN_ATTACK_DIST`.
+pub const MIN_ATTACK_DIST: i32 = 4;
+/// `Bee.MAX_CROPS_GROWABLE`.
+pub const MAX_CROPS_GROWABLE: i32 = 10;
+/// `Bee.POISON_SECONDS_NORMAL`.
+pub const POISON_SECONDS_NORMAL: i32 = 10;
+/// `Bee.POISON_SECONDS_HARD`.
+pub const POISON_SECONDS_HARD: i32 = 18;
+/// `Bee.TOO_FAR_DISTANCE`.
+pub const TOO_FAR_DISTANCE: i32 = 48;
+/// `Bee.HIVE_CLOSE_ENOUGH_DISTANCE`.
+pub const HIVE_CLOSE_ENOUGH_DISTANCE: i32 = 2;
+/// `Bee.RESTRICTED_WANDER_DISTANCE_REDUCTION`.
+pub const RESTRICTED_WANDER_DISTANCE_REDUCTION: i32 = 24;
+/// `Bee.DEFAULT_WANDER_DISTANCE_REDUCTION`.
+pub const DEFAULT_WANDER_DISTANCE_REDUCTION: i32 = 16;
+/// `Bee.PATHFIND_TO_HIVE_WHEN_CLOSER_THAN`.
+pub const PATHFIND_TO_HIVE_WHEN_CLOSER_THAN: i32 = 16;
+/// `Bee.HIVE_SEARCH_DISTANCE`.
+pub const HIVE_SEARCH_DISTANCE: i32 = 20;
+/// `Bee.COOLDOWN_BEFORE_LOCATING_NEW_HIVE`.
+pub const COOLDOWN_BEFORE_LOCATING_NEW_HIVE: i32 = 200;
+/// `Bee.COOLDOWN_BEFORE_LOCATING_NEW_FLOWER`.
+pub const COOLDOWN_BEFORE_LOCATING_NEW_FLOWER: i32 = 200;
+/// `Bee.MIN_FIND_FLOWER_RETRY_COOLDOWN`.
+pub const MIN_FIND_FLOWER_RETRY_COOLDOWN: i32 = 20;
+/// `Bee.MAX_FIND_FLOWER_RETRY_COOLDOWN`.
+pub const MAX_FIND_FLOWER_RETRY_COOLDOWN: i32 = 60;
+
+/// `Bee.FLAG_ROLL`.
+pub const FLAG_ROLL: i8 = 2;
+/// `Bee.FLAG_HAS_STUNG`.
+pub const FLAG_HAS_STUNG: i8 = 4;
+/// `Bee.FLAG_HAS_NECTAR`.
+pub const FLAG_HAS_NECTAR: i8 = 8;
+
+/// `Bee`'s fields: the saved state, the neutral anger and the runtime counters.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent vanilla flags")]
+pub struct BeeData {
+    /// `hive_pos` (saved): the hive the bee knows.
+    pub hive_pos: Option<BlockPos>,
+    /// `flower_pos` (saved): the flower the bee knows.
+    pub flower_pos: Option<BlockPos>,
+    /// `HasNectar` (synched flag 8).
+    pub has_nectar: bool,
+    /// `HasStung` (synched flag 4).
+    pub has_stung: bool,
+    /// `TicksSincePollination` (saved): the no-nectar counter.
+    pub ticks_without_nectar_since_exiting_hive: i32,
+    /// `CannotEnterHiveTicks` (saved): the stay-out countdown.
+    pub stay_out_of_hive_countdown: i32,
+    /// `CropsGrownSincePollination` (saved).
+    pub crops_grown_since_pollination: i32,
+    /// `NeutralMob`'s persistent anger.
+    pub anger: NeutralAnger,
+    /// `timeSinceSting` (not saved).
+    pub time_since_sting: i32,
+    /// `underWaterTicks` (not saved).
+    pub under_water_ticks: i32,
+    /// `remainingCooldownBeforeLocatingNewHive` (not saved).
+    pub remaining_cooldown_before_locating_new_hive: i32,
+    /// `remainingCooldownBeforeLocatingNewFlower` (not saved).
+    pub remaining_cooldown_before_locating_new_flower: i32,
+    /// The rolling flag (synched flag 2): `rollAmount`/`rollAmountO` smooth it for clients.
+    pub rolling: bool,
+    /// `rollAmount`.
+    pub roll_amount: f32,
+    /// `rollAmountO`.
+    pub roll_amount_o: f32,
+    /// `BeeGoToHiveGoal`'s travelling ticks.
+    pub go_to_hive_travelling_ticks: i32,
+    /// `BeeGoToHiveGoal`'s blacklisted hives (at most three, oldest dropped).
+    pub blacklisted_hives: Vec<BlockPos>,
+    /// `BeeGoToHiveGoal`'s stuck ticks.
+    pub go_to_hive_ticks_stuck: i32,
+    /// `BeeGoToHiveGoal`'s last path, as its target and done flag (a cheap identity).
+    pub go_to_hive_last_path: Option<(BlockPos, bool)>,
+    /// `BeeGoToKnownFlowerGoal`'s travelling ticks.
+    pub go_to_flower_travelling_ticks: i32,
+    /// `BeePollinateGoal`'s `pollinating`.
+    pub pollinating: bool,
+    /// `BeePollinateGoal`'s `successfulPollinatingTicks`.
+    pub successful_pollinating_ticks: i32,
+    /// `BeePollinateGoal`'s `pollinatingTicks`.
+    pub pollinating_ticks: i32,
+    /// `BeePollinateGoal`'s `lastSoundPlayedTick`.
+    pub last_sound_played_tick: i32,
+    /// `BeePollinateGoal`'s `hoverPos`.
+    pub hover_pos: Option<Vec3>,
+    /// `ValidateHiveGoal`'s `lastValidateTick`.
+    pub validate_hive_last_tick: i64,
+    /// `ValidateHiveGoal`'s cooldown.
+    pub validate_hive_cooldown: i32,
+    /// `ValidateFlowerGoal`'s `lastValidateTick`.
+    pub validate_flower_last_tick: i64,
+    /// `ValidateFlowerGoal`'s cooldown.
+    pub validate_flower_cooldown: i32,
+}
+
+impl Default for BeeData {
+    fn default() -> Self {
+        Self {
+            hive_pos: None,
+            flower_pos: None,
+            has_nectar: false,
+            has_stung: false,
+            ticks_without_nectar_since_exiting_hive: 0,
+            stay_out_of_hive_countdown: 0,
+            crops_grown_since_pollination: 0,
+            // A fresh mob is not angry: the synched anger end time's default is -1.
+            anger: NeutralAnger {
+                end_time: -1,
+                ..NeutralAnger::default()
+            },
+            time_since_sting: 0,
+            under_water_ticks: 0,
+            remaining_cooldown_before_locating_new_hive: 0,
+            remaining_cooldown_before_locating_new_flower: 0,
+            rolling: false,
+            roll_amount: 0.0,
+            roll_amount_o: 0.0,
+            go_to_hive_travelling_ticks: 0,
+            blacklisted_hives: Vec::new(),
+            go_to_hive_ticks_stuck: 0,
+            go_to_hive_last_path: None,
+            go_to_flower_travelling_ticks: 0,
+            pollinating: false,
+            successful_pollinating_ticks: 0,
+            pollinating_ticks: 0,
+            last_sound_played_tick: 0,
+            hover_pos: None,
+            validate_hive_last_tick: -1,
+            validate_hive_cooldown: 0,
+            validate_flower_last_tick: -1,
+            validate_flower_cooldown: 0,
+        }
+    }
+}
+
+/// A block position stored as an int array of three.
+fn save_pos(out: &mut Compound, key: &str, pos: Option<BlockPos>) {
+    if let Some(pos) = pos {
+        out.insert(key, Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+    }
+}
+
+/// A block position read from an int array of three.
+fn read_pos(nbt: &Compound, key: &str) -> Option<BlockPos> {
+    match nbt.int_array(key)? {
+        [x, y, z] => Some(BlockPos::new(*x, *y, *z)),
+        _ => None,
+    }
+}
 
 impl BeeData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part, in source order: the nectar flag (which
+    /// resets the no-nectar counter), the stung flag, the counters, the positions, then the
+    /// persistent anger.
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.set_has_nectar(nbt.boolean("HasNectar").unwrap_or(false));
+        self.has_stung = nbt.boolean("HasStung").unwrap_or(false);
+        self.ticks_without_nectar_since_exiting_hive =
+            nbt.int("TicksSincePollination").unwrap_or(0);
+        self.stay_out_of_hive_countdown = nbt.int("CannotEnterHiveTicks").unwrap_or(0);
+        self.crops_grown_since_pollination = nbt.int("CropsGrownSincePollination").unwrap_or(0);
+        self.hive_pos = read_pos(nbt, "hive_pos");
+        self.flower_pos = read_pos(nbt, "flower_pos");
+        self.anger.load(nbt);
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part, in source order.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        save_pos(out, "hive_pos", self.hive_pos);
+        save_pos(out, "flower_pos", self.flower_pos);
+        out.insert("HasNectar", self.has_nectar);
+        out.insert("HasStung", self.has_stung);
+        out.insert(
+            "TicksSincePollination",
+            self.ticks_without_nectar_since_exiting_hive,
+        );
+        out.insert("CannotEnterHiveTicks", self.stay_out_of_hive_countdown);
+        out.insert(
+            "CropsGrownSincePollination",
+            self.crops_grown_since_pollination,
+        );
+        self.anger.save(out);
     }
+
+    /// `setHasNectar`: carrying nectar resets the no-nectar counter.
+    pub fn set_has_nectar(&mut self, has_nectar: bool) {
+        if has_nectar {
+            self.ticks_without_nectar_since_exiting_hive = 0;
+        }
+        self.has_nectar = has_nectar;
+    }
+
+    /// `dropOffNectar`.
+    pub fn drop_off_nectar(&mut self) {
+        self.set_has_nectar(false);
+        self.crops_grown_since_pollination = 0;
+    }
+
+    /// `isTiredOfLookingForNectar`.
+    pub fn is_tired_of_looking_for_nectar(&self) -> bool {
+        self.ticks_without_nectar_since_exiting_hive > TICKS_WITHOUT_NECTAR_BEFORE_GOING_HOME
+    }
+
+    /// `wantsToEnterHive`'s data part: the stay-out countdown, the pollination, the sting and
+    /// the nectar (or tiredness or the stay-in-hive attribute). The caller checks the target.
+    pub fn wants_to_enter_hive(&self, stay: bool) -> bool {
+        self.stay_out_of_hive_countdown <= 0
+            && !self.pollinating
+            && !self.has_stung
+            && (self.has_nectar || self.is_tired_of_looking_for_nectar() || stay)
+    }
+}
+
+/// `FlyingMoveControl`'s max turn of the bee.
+pub const MOVE_MAX_TURN: i32 = 20;
+
+/// `FlyingMoveControl.tick` for the bee (`maxTurn` 20, hovering in place): a wanted
+/// position turns the bee toward it, sets its speed (flying or walking on the ground) and
+/// its vertical input; the operation is consumed (`WAIT`), and while hovering the gravity
+/// stays on.
+pub fn move_control_tick(
+    cx: &mut MobCtx<'_>,
+    moves: &mut crate::entity::ai::control::MoveControl,
+    _jump: &mut crate::entity::ai::control::JumpControl,
+    _nav_done: bool,
+) -> bool {
+    use crate::entity::ai::control::{MoveOperation, rotlerp};
+    if !matches!(cx.mob().species, Species::Bee(_)) {
+        return false;
+    }
+    if moves.operation != MoveOperation::MoveTo {
+        let body = &mut cx.mob_mut().mob.body;
+        body.yya = 0.0;
+        body.zza = 0.0;
+        return true;
+    }
+    moves.operation = MoveOperation::Wait;
+    cx.base_mut().no_gravity = true;
+    let pos = cx.base().pos;
+    let (xd, yd, zd) = (
+        moves.wanted.x - pos.x,
+        moves.wanted.y - pos.y,
+        moves.wanted.z - pos.z,
+    );
+    let dd = xd * xd + yd * yd + zd * zd;
+    // `MoveControl.MIN_SPEED_SQR`.
+    if dd < f64::from(2.500_000_3e-7_f32) {
+        let body = &mut cx.mob_mut().mob.body;
+        body.yya = 0.0;
+        body.zza = 0.0;
+        return true;
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let yaw_d =
+        (crate::util::mth::atan2(zd, xd) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
+    let yaw = rotlerp(cx.base().yaw, yaw_d, 90.0);
+    cx.base_mut().yaw = yaw;
+    let on_ground = cx.base().on_ground;
+    let attribute = if on_ground {
+        cx.attribute(crate::attribute::definitions::names::MOVEMENT_SPEED)
+    } else {
+        cx.attribute("minecraft:flying_speed")
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    let speed = (moves.speed_modifier * attribute) as f32;
+    // `Mob.setSpeed`: the speed and the forward impulse.
+    cx.mob_mut().mob.body.speed = speed;
+    cx.mob_mut().mob.body.zza = speed;
+    let sd = (xd * xd + zd * zd).sqrt();
+    if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+        let pitch_d =
+            (-(crate::util::mth::atan2(yd, sd) * 180.0 / f64::from(std::f32::consts::PI))) as f32;
+        #[allow(clippy::cast_precision_loss, reason = "a small constant")]
+        let pitch = rotlerp(cx.base().pitch, pitch_d, MOVE_MAX_TURN as f32);
+        cx.base_mut().pitch = pitch;
+        let yya = if yd > 0.0 { speed } else { -speed };
+        cx.mob_mut().mob.body.yya = yya;
+    }
+    true
 }
 
 /// `Bee`'s hooks: BE overrides only the hooks it implements.
 pub struct Hooks;
 
-impl super::d1::Hooks for Hooks {}
+impl super::d1::Hooks for Hooks {
+    fn move_control_tick(
+        &self,
+        cx: &mut MobCtx<'_>,
+        moves: &mut crate::entity::ai::control::MoveControl,
+        jump: &mut crate::entity::ai::control::JumpControl,
+        nav_done: bool,
+    ) -> bool {
+        move_control_tick(cx, moves, jump, nav_done)
+    }
 
-/// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+    fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
+        register_goals(ai, type_id);
+    }
 
-/// The synched values the record decides.
-pub fn sync_data(type_id: i32, data: &BeeData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+    fn constructor_draws(
+        &self,
+        ai: &mut crate::entity::ai::MobAi,
+        e: &mut crate::util::java_random::JavaRandom,
+    ) {
+        constructor_draws(ai, e);
+    }
+
+    fn finalize(
+        &self,
+        fin: &mut Finalize<'_, '_>,
+        group: &mut SpawnGroupData,
+        _pos: Vec3,
+        _yaw: f32,
+    ) {
+        fin.generic(group);
+    }
+
+    fn check_spawn_rules(
+        &self,
+        world: &dyn crate::world::BlockWorld,
+        _type_id: i32,
+        reason: crate::hooks::SpawnReason,
+        pos: BlockPos,
+        _l: &mut dyn crate::loot::random::RandomSource,
+    ) -> bool {
+        check_spawn_rules(world, reason, pos)
+    }
+
+    fn custom_server_ai_step(
+        &self,
+        cx: &mut crate::entity::ai::AiCx<'_, '_>,
+        _brain: Option<&mut crate::entity::ai::brain::Brain>,
+    ) {
+        custom_server_ai_step(cx);
+    }
+
+    fn ai_step(&self, cx: &mut MobCtx<'_>) {
+        ai_step(cx);
+    }
+
+    fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
+        sounds(mob)
+    }
+
+    fn is_food(&self, item: ItemId) -> bool {
+        is_food(item)
+    }
+
+    fn experience_reward(&self, cx: &mut MobCtx<'_>) -> i32 {
+        super::super::drops::base_experience_reward(cx)
+    }
+
+    fn get_breed_offspring(
+        &self,
+        cx: &mut MobCtx<'_>,
+        _partner: i32,
+    ) -> super::super::breeding::BreedOffspring {
+        let type_id = cx.type_id();
+        let pos = cx.base().pos;
+        let child = super::super::spawn::create(cx.world, type_id, pos);
+        super::super::breeding::BreedOffspring::Child(Box::new(child))
+    }
+}
+
+/// The NBT keys the kind's codec owns.
+pub const KEYS: &[&str] = &[
+    "hive_pos",
+    "flower_pos",
+    "HasNectar",
+    "HasStung",
+    "TicksSincePollination",
+    "CannotEnterHiveTicks",
+    "CropsGrownSincePollination",
+    "anger_end_time",
+    "angry_at",
+    "AngerTime",
+];
+
+/// The synched values the record decides: the flags byte (0 unset) and the anger end time
+/// (unset while not positive).
+pub fn sync_data(type_id: i32, bee: &BeeData, synched: &mut SynchedData) {
+    if let Some(slot) = index(type_id, "DATA_FLAGS_ID") {
+        let flags = (i8::from(bee.rolling) * FLAG_ROLL)
+            | (i8::from(bee.has_stung) * FLAG_HAS_STUNG)
+            | (i8::from(bee.has_nectar) * FLAG_HAS_NECTAR);
+        if flags == 0 {
+            synched.reset(slot);
+        } else {
+            synched.set(slot, DataValue::Byte(flags.cast_unsigned()));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_ANGER_END_TIME") {
+        if bee.anger.end_time <= 0 {
+            synched.reset(slot);
+        } else {
+            synched.set(
+                slot,
+                DataValue::Encoded(bee.anger.end_time.to_be_bytes().to_vec()),
+            );
+        }
+    }
+}
+
+/// The bee's sound events: no ambient sound, the bee hurt and death sounds, no step sound.
+pub fn sounds(mob: &Mob) -> MobSoundSet {
+    let _ = mob;
+    MobSoundSet {
+        ambient: None,
+        hurt: super::super::sounds::sound_id("minecraft:entity.bee.hurt"),
+        death: super::super::sounds::sound_id("minecraft:entity.bee.death"),
+        step: None,
+    }
+}
+
+/// `Animal.checkAnimalSpawnRules`: the block below is in `#minecraft:animals_spawnable_on`
+/// and the position is bright enough (a spawner ignores the ground, a trial spawner the
+/// light).
+pub fn check_spawn_rules(
+    world: &dyn crate::world::BlockWorld,
+    reason: crate::hooks::SpawnReason,
+    pos: BlockPos,
+) -> bool {
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let spawner = matches!(
+        reason,
+        crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
+    );
+    let ground = crate::blocks::families::state::in_tag(
+        world.state(below),
+        "minecraft:animals_spawnable_on",
+    );
+    let light = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
+        || crate::world::light::raw_brightness(world, pos, 0) > 8;
+    (spawner || ground) && light
+}
+
+/// `isFood`: `#minecraft:bee_food`.
+pub fn is_food(item: ItemId) -> bool {
+    plank_data::tags::static_tag("minecraft:item", "minecraft:bee_food")
+        .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// The bee fields of the mob in `cx`.
+pub fn bee_data(cx: &MobCtx<'_>) -> Option<BeeData> {
+    match &cx.mob().species {
+        Species::Bee(data) => Some(data.clone()),
+        _ => None,
+    }
+}
+
+/// Changes the bee fields of the mob in `cx`.
+pub fn set_bee_fields(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut BeeData)) {
+    if let Species::Bee(data) = &mut cx.mob_mut().species {
+        f(data);
+    }
+}
+
+/// Whether the species is the bee.
+pub fn is_bee(species: &Species) -> bool {
+    matches!(species, Species::Bee(_))
+}
+
+/// `isTooFarAway`: farther than 48 blocks from the bee's block position.
+pub fn is_too_far_away(pos: Vec3, target: BlockPos) -> bool {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Mth.floor of a coordinate in the world's range"
+    )]
+    let bee = BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
+    let (dx, dy, dz) = (
+        i64::from(target.x - bee.x),
+        i64::from(target.y - bee.y),
+        i64::from(target.z - bee.z),
+    );
+    dx * dx + dy * dy + dz * dz >= i64::from(TOO_FAR_DISTANCE) * i64::from(TOO_FAR_DISTANCE)
+}
+
+/// `dropHive`: forget the hive and wait before locating another.
+pub fn drop_hive(cx: &mut MobCtx<'_>) {
+    set_bee_fields(cx, |data| {
+        data.hive_pos = None;
+        data.remaining_cooldown_before_locating_new_hive = COOLDOWN_BEFORE_LOCATING_NEW_HIVE;
+    });
+}
+
+/// `dropFlower`: forget the flower; the retry cooldown is drawn from the entity random.
+pub fn drop_flower(cx: &mut MobCtx<'_>) {
+    let retry = MIN_FIND_FLOWER_RETRY_COOLDOWN
+        + cx.e()
+            .next_int(MAX_FIND_FLOWER_RETRY_COOLDOWN - MIN_FIND_FLOWER_RETRY_COOLDOWN + 1);
+    set_bee_fields(cx, |data| {
+        data.flower_pos = None;
+        data.remaining_cooldown_before_locating_new_flower = retry;
+    });
+}
+
+/// `isHiveValid`: a hive position close enough on a `#minecraft:beehives` block with a live
+/// beehive block entity.
+pub fn is_hive_valid(
+    world: &mut dyn crate::world::BlockWorld,
+    pos: Vec3,
+    hive: Option<BlockPos>,
+) -> bool {
+    let Some(hive) = hive else {
+        return false;
+    };
+    !is_too_far_away(pos, hive)
+        && crate::blocks::families::state::in_tag(world.state(hive), "minecraft:beehives")
+        && crate::block_entity::ensure(world, hive).is_some()
+}
+
+/// `doesHiveHaveSpace`: a live hive that is not full.
+pub fn hive_has_space(world: &mut dyn crate::world::BlockWorld, hive: BlockPos) -> bool {
+    if crate::block_entity::ensure(world, hive).is_none() {
+        return false;
+    }
+    world
+        .context_ref()
+        .block_entities
+        .get(hive)
+        .is_some_and(|live| match &live.state {
+            crate::block_entity::LiveState::Beehive(hive) => !hive.is_full(),
+            _ => false,
+        })
+}
+
+/// `registerGoals` in insertion order: the shared goals plus the bee's own (the class names
+/// and priorities the trace oracle pins).
+pub fn register_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
+    use crate::entity::ai::goal::GoalKind;
+    use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, TemptGoal};
+    use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
+    use crate::entity::ai::goal::movement::FloatGoal;
+    use crate::entity::ai::goal::target::{
+        EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal,
+    };
+    use goals::{
+        BeeGoal, EnterHiveGoal, GoToHiveGoal, GoToKnownFlowerGoal, GrowCropGoal, LocateHiveGoal,
+        PollinateGoal, ValidateFlowerGoal, ValidateHiveGoal, WanderGoal,
+    };
+    let _ = type_id;
+    // The `Bee` constructor's flying navigation: no doors, no floating, and its maluses.
+    ai.navigation.set_can_open_doors(false);
+    ai.navigation.set_can_float(false);
+    for (path_type, malus) in [
+        (crate::entity::ai::path::types::PathType::Fire, -1.0),
+        (crate::entity::ai::path::types::PathType::Water, -1.0),
+        (crate::entity::ai::path::types::PathType::WaterBorder, 16.0),
+        (crate::entity::ai::path::types::PathType::Cocoa, -1.0),
+        (crate::entity::ai::path::types::PathType::Fence, -1.0),
+    ] {
+        ai.navigation.set_malus(path_type, malus);
+    }
+    let float = FloatGoal::new(&mut ai.navigation);
+    let goals = &mut ai.goals;
+    goals.add(
+        0,
+        GoalKind::Bee(BeeGoal::Attack(MeleeAttackGoal::new(
+            MeleeKind::Plain,
+            1.4,
+            true,
+        ))),
+    );
+    goals.add(1, GoalKind::Bee(BeeGoal::EnterHive(EnterHiveGoal)));
+    goals.add(2, GoalKind::Breed(BreedGoal::new(1.0)));
+    goals.add(
+        3,
+        GoalKind::Tempt(TemptGoal::for_tag(1.25, "minecraft:bee_food", false)),
+    );
+    goals.add(
+        3,
+        GoalKind::Bee(BeeGoal::ValidateHive(ValidateHiveGoal::default())),
+    );
+    goals.add(
+        3,
+        GoalKind::Bee(BeeGoal::ValidateFlower(ValidateFlowerGoal::default())),
+    );
+    goals.add(
+        4,
+        GoalKind::Bee(BeeGoal::Pollinate(PollinateGoal::default())),
+    );
+    goals.add(5, GoalKind::FollowParent(FollowParentGoal::new(1.25)));
+    goals.add(5, GoalKind::Bee(BeeGoal::LocateHive(LocateHiveGoal)));
+    goals.add(5, GoalKind::Bee(BeeGoal::GoToHive(GoToHiveGoal)));
+    goals.add(
+        6,
+        GoalKind::Bee(BeeGoal::GoToKnownFlower(GoToKnownFlowerGoal)),
+    );
+    goals.add(7, GoalKind::Bee(BeeGoal::GrowCrop(GrowCropGoal)));
+    goals.add(8, GoalKind::Bee(BeeGoal::Wander(WanderGoal)));
+    goals.add(9, GoalKind::Float(float));
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::Bee(BeeGoal::HurtByOther(
+            HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new()),
+        )),
+    );
+    targets.add(
+        2,
+        GoalKind::Bee(BeeGoal::BecomeAngryTarget(
+            NearestAttackableTargetGoal::simple(EntityClass::Player, true),
+        )),
+    );
+    targets.add(
+        3,
+        GoalKind::ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal::new(
+            true,
+        )),
+    );
+}
+
+/// The registerGoals draws of the validate goals and the flower cooldown, in vanilla's order.
+pub fn constructor_draws(
+    ai: &mut crate::entity::ai::MobAi,
+    e: &mut crate::util::java_random::JavaRandom,
+) {
+    let hive_cooldown = 20 + e.next_int(21);
+    let flower_cooldown = 20 + e.next_int(21);
+    let flower_retry = 20 + e.next_int(41);
+    for wrapped in &mut ai.goals.goals {
+        if let crate::entity::ai::goal::GoalKind::Bee(goal) = &mut wrapped.goal {
+            match goal {
+                BeeGoal::ValidateHive(goal) => goal.cooldown = hive_cooldown,
+                BeeGoal::ValidateFlower(goal) => goal.cooldown = flower_cooldown,
+                BeeGoal::Pollinate(goal) => {
+                    goal.remaining_cooldown_before_locating_new_flower = flower_retry;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `customServerAiStep`: the underwater ticks and drowning, the sting's death countdown, the
+/// no-nectar counter and the persistent anger update.
+pub fn custom_server_ai_step(cx: &mut crate::entity::ai::AiCx<'_, '_>) {
+    let Some(data) = bee_data(cx.mob) else {
+        return;
+    };
+    let in_water = cx.mob.base().physics.in_water;
+    set_bee_fields(cx.mob, |data| {
+        if in_water {
+            data.under_water_ticks += 1;
+        } else {
+            data.under_water_ticks = 0;
+        }
+    });
+    let under_water = if in_water {
+        data.under_water_ticks + 1
+    } else {
+        0
+    };
+    if under_water > 20 {
+        let me = crate::entity::EntityRef::Stored(cx.mob.id);
+        let source = crate::living::damage::DamageSource::of("minecraft:drown");
+        let _ = cx.mob.hurt(me, &source, 1.0);
+    }
+    if data.has_stung {
+        let since = data.time_since_sting + 1;
+        set_bee_fields(cx.mob, |data| data.time_since_sting = since);
+        if since % 5 == 0 {
+            let bound = (STING_DEATH_COUNTDOWN - since).clamp(1, STING_DEATH_COUNTDOWN);
+            if cx.mob.e().next_int(bound) == 0 {
+                let health = cx.mob.mob().living.health;
+                let me = crate::entity::EntityRef::Stored(cx.mob.id);
+                let source = crate::living::damage::DamageSource::of("minecraft:generic");
+                let _ = cx.mob.hurt(me, &source, health);
+            }
+        }
+    }
+    if !data.has_nectar {
+        set_bee_fields(cx.mob, |data| {
+            data.ticks_without_nectar_since_exiting_hive += 1;
+        });
+    }
+    anger::update_persistent_anger(cx.mob, false);
+}
+
+/// `aiStep`'s server tail: the stay-out and locate cooldowns, the rolling flag and the hive
+/// validation every 20 ticks.
+pub fn ai_step(cx: &mut MobCtx<'_>) {
+    let Some(data) = bee_data(cx) else {
+        return;
+    };
+    set_bee_fields(cx, |data| {
+        data.stay_out_of_hive_countdown = (data.stay_out_of_hive_countdown - 1).max(0);
+        data.remaining_cooldown_before_locating_new_hive =
+            (data.remaining_cooldown_before_locating_new_hive - 1).max(0);
+        data.remaining_cooldown_before_locating_new_flower =
+            (data.remaining_cooldown_before_locating_new_flower - 1).max(0);
+    });
+    let angry = anger::is_angry(cx);
+    let target_close = cx.target().is_some_and(|target| {
+        cx.living(target)
+            .is_some_and(|facts| dist_sqr(cx.base().pos, facts.pos) < 4.0)
+    });
+    let rolling = angry && !data.has_stung && target_close;
+    set_bee_fields(cx, |data| data.rolling = rolling);
+    let tick_count = cx.base().tick_count;
+    if tick_count % 20 == 0 {
+        let pos = cx.base().pos;
+        let valid = is_hive_valid(cx.world.as_dyn_mut(), pos, data.hive_pos);
+        if !valid {
+            set_bee_fields(cx, |data| data.hive_pos = None);
+        }
+    }
+}
+
+/// `Bee.getWalkTargetValue(pos)`: an air block is worth 10, everything else 0 (the bee
+/// overrides the animal's grass-and-light value). `None` for another mob.
+pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> Option<f32> {
+    if !is_bee(&cx.mob().species) {
+        return None;
+    }
+    Some(if plank_data::blocks::is_air(cx.world.state(pos)) {
+        10.0
+    } else {
+        0.0
+    })
+}
+
+/// The squared distance between two positions.
+fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The sting's part of `doHurtTarget`, called after the hurt landed: the poison by
+/// difficulty (10 s normal, 18 s hard, none otherwise), the stung flag, the anger dropped and
+/// the sting sound.
+pub fn after_hurt_target(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
+    if !matches!(cx.mob().species, Species::Bee(_)) {
+        return;
+    }
+    let difficulty = cx.world.context_ref().environment.difficulty;
+    let poison_seconds = match difficulty {
+        2 => POISON_SECONDS_NORMAL,
+        3 => POISON_SECONDS_HARD,
+        _ => 0,
+    };
+    if poison_seconds > 0
+        && let Some(effect) = plank_data::effects::mob_effect_id("minecraft:poison")
+    {
+        let instance = crate::living::effects::MobEffectInstance::new(
+            u32::from(effect),
+            poison_seconds * 20,
+            0,
+        );
+        match target {
+            crate::entity::EntityRef::Player(player) => {
+                let source = Some(crate::entity::EntityRef::Stored(cx.id));
+                cx.players.apply(
+                    &mut *cx.world,
+                    player,
+                    crate::entity::players::PlayerChange::AddEffect {
+                        effect: instance,
+                        source,
+                    },
+                );
+            }
+            crate::entity::EntityRef::Stored(id) => {
+                let living = matches!(
+                    cx.world.context_ref().entities.get(id).map(|e| &e.kind),
+                    Some(crate::entity::EntityKind::Mob(_))
+                );
+                if living {
+                    super::super::living::with_living(&mut *cx.world, id, |state, ctx| {
+                        crate::living::effects::add_effect(state, ctx, instance);
+                    });
+                }
+            }
+        }
+    }
+    set_bee_fields(cx, |data| {
+        data.has_stung = true;
+        data.time_since_sting = 0;
+    });
+    anger::stop_being_angry(cx);
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.bee.sting") {
+        cx.sound(sound, 1.0, 1.0);
+    }
 }

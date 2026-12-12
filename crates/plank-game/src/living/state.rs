@@ -102,6 +102,8 @@ pub struct LivingState {
     /// `ServerPlayer.raidOmenPosition` (M11e): where the bad omen became a raid omen, saved as
     /// `raid_omen_position` while set.
     pub raid_omen_position: Option<BlockPos>,
+    /// A sculk catalyst took the experience: the death awards none (M11c2 SC; transient).
+    pub skip_drop_experience: bool,
 }
 
 /// The saved key of [`LivingState::raid_omen_position`].
@@ -152,6 +154,7 @@ impl LivingState {
             fall_flying: false,
             fall_fly_ticks: 0,
             raid_omen_position: None,
+            skip_drop_experience: false,
         }
     }
 

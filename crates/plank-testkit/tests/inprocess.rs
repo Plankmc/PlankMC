@@ -9,6 +9,7 @@
 
 mod block_entities_e2e;
 mod blocks_e2e;
+mod bosses_e2e;
 mod chat_e2e;
 mod commands_e2e;
 mod entities_e2e;
@@ -24,6 +25,7 @@ mod movement_e2e;
 mod multiplayer_e2e;
 mod online_e2e;
 mod persistence_e2e;
+mod pets_e2e;
 mod plank_e2e;
 mod projectiles_e2e;
 mod proxy_e2e;
@@ -31,4 +33,5 @@ mod redstone_e2e;
 mod spawning_e2e;
 mod ticks_e2e;
 mod villages_e2e;
+mod vehicles_e2e;
 mod world_e2e;

@@ -241,6 +241,12 @@ pub trait PlayerPort {
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         let _ = (player, pos);
     }
+    /// `ServerPlayer.startRiding`'s `connection.teleport(position, ZERO, 0, 0)` with the
+    /// rotation relative: the rider's current position goes to its client (M11d). Does
+    /// nothing by default.
+    fn teleport_rider(&mut self, player: i32) {
+        let _ = player;
+    }
     /// `AbstractBoat.positionRider`'s turn of the player rider `player` on a boat (M11d BT):
     /// the yaw turns with the boat's `delta_rotation`, then the body yaw clamps it to 105
     /// degrees ([`super::vehicle::boat::turn_rider_yaw`]). Returns the clamp's correction
@@ -259,6 +265,16 @@ pub trait PlayerPort {
     fn set_shoulders(&mut self, player: i32, shoulders: super::mob::shoulder::ShoulderData) {
         let _ = (player, shoulders);
     }
+    /// The game time the last shoulder entity sat on `player` (M11d PR: the 20-tick
+    /// release cooldown). 0 by default.
+    fn shoulder_time(&self, player: i32) -> i64 {
+        let _ = player;
+        0
+    }
+    /// Stores the game time of the last shoulder landing. Does nothing by default.
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        let _ = (player, time);
+    }
     /// The bed `player` sleeps in, `None` when awake (M11d CT: the cat's relax-on-owner
     /// goal). `None` by default: a port without sleeping.
     fn sleeping(&self, player: i32) -> Option<SleepInfo> {
@@ -271,6 +287,21 @@ pub trait PlayerPort {
     fn take_wake_up(&mut self, player: i32) -> Option<SleepInfo> {
         let _ = player;
         None
+    }
+    /// The warden spawn tracker of the player (M11c2 SC), `None` when the level has no such
+    /// player.
+    fn warden_tracker(&self, player: i32) -> Option<crate::blocks::sculk::warden::WardenTracker> {
+        let _ = player;
+        None
+    }
+    /// Sets the player's warden spawn tracker now (M11c2 SC).
+    fn set_warden_tracker(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        tracker: crate::blocks::sculk::warden::WardenTracker,
+    ) {
+        let _ = (world, player, tracker);
     }
 }
 

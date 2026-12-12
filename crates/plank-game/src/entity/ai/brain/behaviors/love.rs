@@ -32,6 +32,8 @@ pub struct AnimalMakeLove {
     pub close_enough: i32,
     /// `spawnChildAtTime`.
     pub spawn_child_at: i64,
+    /// The sniffer's `start` override: reset its sniffing first.
+    pub reset_sniffing: bool,
 }
 
 const LOVE_ENTRY: &[(MemoryId, MemoryStatus)] = &[
@@ -53,7 +55,15 @@ impl AnimalMakeLove {
             speed,
             close_enough,
             spawn_child_at: 0,
+            reset_sniffing: false,
         }
+    }
+
+    /// The sniffer's make-love: `start` also resets its sniffing.
+    #[must_use]
+    pub const fn with_reset_sniffing(mut self) -> Self {
+        self.reset_sniffing = true;
+        self
     }
 
     /// The node: a leaf lasting 110 ticks (the armadillo: its own type, 1.0, 1).
@@ -80,8 +90,11 @@ impl AnimalMakeLove {
     }
 
     /// `start`: both breed targets, both gazes and walks locked on each other, then the
-    /// child time `now + 60 + E.nextInt(50)`.
+    /// child time `now + 60 + E.nextInt(50)` (the sniffer resets its sniffing first).
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if self.reset_sniffing {
+            crate::entity::mob::kinds::sniffer::reset_sniffing(cx, memories);
+        }
         let Some(partner) = self.find_partner(cx, memories) else {
             return;
         };

@@ -262,6 +262,11 @@ impl ContactBody {
             // in lava is never set on fire).
             fire_immune: match &entity.kind {
                 EntityKind::Item(item) => crate::entity::item::fire_immune(base, item),
+                // M11c2 CK: a heart-bound creaking is fire immune.
+                EntityKind::Mob(mob) => {
+                    facts.is_some_and(|t| t.fire_immune)
+                        || crate::entity::mob::kinds::creaking::is_heart_bound(mob)
+                }
                 _ => facts.is_some_and(|t| t.fire_immune),
             },
             // `canFreeze` of a mob (M11a): its type, its worn items and the skeleton.
@@ -271,9 +276,14 @@ impl ContactBody {
             },
             silent: base.silent,
             tick_count: base.tick_count,
-            // `isPushedByFluid`: water creatures (the fish, the squids) are not (M11b).
-            pushed_by_fluid: !matches!(&entity.kind,
-                EntityKind::Mob(mob) if mob.species.is_water_creature()),
+            // `isPushedByFluid`: water creatures (the fish, the squids) are not (M11b), nor
+            // is the nautilus family (M11d NT).
+            pushed_by_fluid: match &entity.kind {
+                EntityKind::Mob(mob) => {
+                    mob.species.is_pushed_by_fluid() && !mob.species.is_water_creature()
+                }
+                _ => true,
+            },
             ..Self::default()
         })
     }

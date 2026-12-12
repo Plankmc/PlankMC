@@ -205,11 +205,22 @@ pub enum Species {
     Villager(VillagerState),
     /// `minecraft:wandering_trader` (M11e SK-K).
     WanderingTrader(TraderState),
+    /// `minecraft:ender_dragon` (M11c2 MP seam).
+    EnderDragon(EnderDragonData),
+    /// `minecraft:breeze` (M11c2).
+    Breeze(BreezeData),
+    /// `minecraft:wither` (M11c2 WS).
+    Wither(WitherData),
+    /// `minecraft:creaking` (M11c2 CK).
+    Creaking(CreakingData),
+    /// `minecraft:warden` (M11c2 WD).
+    Warden(WardenData),
 }
 
 impl Species {
     /// The species of `minecraft:entity_type` id `type_id`, with fresh fields (the
     /// constructor's random fields are drawn by [`super::spawn::create`]).
+    #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn for_type(type_id: i32) -> Self {
         match crate::entity::types::type_name(type_id) {
             Some("minecraft:zombie") => Self::Zombie(ZombieData::default()),
@@ -305,6 +316,11 @@ impl Species {
             Some("minecraft:copper_golem") => Self::CopperGolem(CopperGolemData::default()),
             Some("minecraft:villager") => Self::Villager(VillagerState::default()),
             Some("minecraft:wandering_trader") => Self::WanderingTrader(TraderState::default()),
+            Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData::default()),
+            Some("minecraft:breeze") => Self::Breeze(BreezeData::default()),
+            Some("minecraft:wither") => Self::Wither(WitherData::default()),
+            Some("minecraft:creaking") => Self::Creaking(CreakingData::default()),
+            Some("minecraft:warden") => Self::Warden(WardenData::default()),
             _ => Self::Generic,
         }
     }
@@ -351,6 +367,8 @@ impl Species {
                 | Self::Giant(_)
                 // M11c1 MR.
                 | Self::CamelHusk(_)
+                // M11d NT: the zombie nautilus.
+                | Self::ZombieNautilus(_)
                 // M11c1 PG.
                 | Self::Piglin(_)
                 | Self::PiglinBrute(_)
@@ -393,11 +411,53 @@ impl Species {
                 | Self::Rabbit(_)
                 // M11d HA.
                 | Self::Horse(_)
-                // M11e WT.
-                | Self::WanderingTrader(_)
+                // M11d PR.
+                | Self::Parrot(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
                 // M11d LL.
                 | Self::Llama(_)
                 | Self::TraderLlama(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
+                // M11d PN.
+                | Self::Panda(_)
+                // M11d AX.
+                | Self::Axolotl(_)
+                // M11d BE.
+                | Self::Bee(_)
+                // M11d AL.
+                | Self::Allay(_)
+                // M11d SN.
+                | Self::Sniffer(_)
+                // M11d GT.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
+                // M11c2 BR.
+                | Self::Breeze(_)
+                // M11c2 WS.
+                | Self::Wither(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
+                // M11c2 DE.
+                | Self::EnderDragon(_)
+                // M11c2 WD.
+                | Self::Warden(_)
+                // M11d NT.
+                | Self::Nautilus(_)
+                // M11d HG.
+                | Self::HappyGhast(_)
+                // M11d DM.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
+                // M11d CG.
+                | Self::CopperGolem(_)
+                // M11e WT.
+                | Self::WanderingTrader(_)
                 // M11e VC.
                 | Self::Villager(_)
         )
@@ -408,15 +468,19 @@ impl Species {
     pub const fn can_be_a_baby(&self) -> bool {
         !matches!(
             self,
-            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_)
+            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_) | Self::Parrot(_)
         )
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
     /// [`super::state::AgeableState`] that is not an `Animal`.
     pub const fn is_ageable_water_creature(&self) -> bool {
-        // M11d FR: the tadpole is a `WaterAnimal` with an age.
-        matches!(self, Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_))
+        // M11d FR: the tadpole is a `WaterAnimal` with an age; M11d DM: the dolphin is an
+        // `AgeableWaterCreature`.
+        matches!(
+            self,
+            Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_) | Self::Dolphin(_)
+        )
     }
 
     /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
@@ -430,9 +494,27 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
-                // M11d FR: the tadpole is a `WaterAnimal`.
+                // M11d FR: the tadpole is a `WaterAnimal`; M11d DM: the dolphin an
+                // `AgeableWaterCreature`.
                 | Self::Tadpole(_)
+                | Self::Dolphin(_)
         )
+    }
+
+    /// Whether fluids push it (`Entity.isPushedByFluid`): false for the nautilus family
+    /// (M11d NT) and the turtle (M11d TT), true otherwise (the water animals are handled by
+    /// their own rule).
+    pub const fn is_pushed_by_fluid(&self) -> bool {
+        !matches!(
+            self,
+            Self::Nautilus(_) | Self::ZombieNautilus(_) | Self::Turtle(_)
+        )
+    }
+
+    /// Whether the species overrides `omnidirectionalAirMover` (the parrot and the bee fly:
+    /// their vertical air friction is the 0.91 horizontal one).
+    pub const fn is_omnidirectional_air_mover(&self) -> bool {
+        matches!(self, Self::Parrot(_) | Self::Bee(_))
     }
 
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
@@ -463,10 +545,38 @@ impl Species {
                 | Self::Fox(_)
                 // M11d HA: the horse is an `Animal` (the abstract horse family base).
                 | Self::Horse(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
+                // M11d LL: the llama and trader llama are `Animal`s.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
                 // M11d RD: the camel is an `Animal` with `AgeableState`.
                 | Self::Camel(_)
                 // M11d RB: the rabbit is an `Animal`.
                 | Self::Rabbit(_)
+                // M11d PN: the panda is an `Animal`.
+                | Self::Panda(_)
+                // M11d PR: the parrot is an `Animal` (never a baby).
+                | Self::Parrot(_)
+                // M11d AX: the axolotl is an `Animal`.
+                | Self::Axolotl(_)
+                // M11d BE: the bee is an `Animal`.
+                | Self::Bee(_)
+                // M11d SN: the sniffer is an `Animal`.
+                | Self::Sniffer(_)
+                // M11d GT: the goat and the polar bear are `Animal`s.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
+                // M11d NT: the nautilus is an `Animal`.
+                | Self::Nautilus(_)
+                // M11d HG: the happy ghast is an `Animal`.
+                | Self::HappyGhast(_)
+                // M11d DM: the mooshroom is an `Animal`; the dolphin is an `AgeableMob`.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
         )
     }
 
@@ -516,6 +626,14 @@ impl Species {
                 | Self::Evoker(_)
                 | Self::Vex(_)
                 | Self::Illusioner(_)
+                // M11c2 BR.
+                | Self::Breeze(_)
+                // M11c2 WS.
+                | Self::Wither(_)
+                // M11c2 CK.
+                | Self::Creaking(_)
+                // M11c2 WD.
+                | Self::Warden(_)
         )
     }
 
@@ -564,12 +682,35 @@ impl Species {
                 | Self::Vex(_)
                 | Self::Illusioner(_)
                 | Self::Phantom(_)
+                // M11c2 WS.
+                | Self::Wither(_)
         )
     }
 
     /// Whether the species is one of the M11e SK-K kinds (villager, wandering trader).
     pub const fn is_e1(&self) -> bool {
         matches!(self, Self::Villager(_) | Self::WanderingTrader(_))
+    }
+
+    /// Whether the species is one of the M11c2 kinds (their hooks live in their kind files).
+    pub const fn is_c2(&self) -> bool {
+        matches!(self, Self::Breeze(_) | Self::Creaking(_) | Self::Warden(_))
+    }
+
+    /// The creaking's fields.
+    pub const fn creaking(&self) -> Option<&CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The creaking's fields, mutable.
+    pub const fn creaking_mut(&mut self) -> Option<&mut CreakingData> {
+        match self {
+            Self::Creaking(data) => Some(data),
+            _ => None,
+        }
     }
 
     /// A fish's `FromBucket`, `None` for any other species.
@@ -720,6 +861,26 @@ impl Species {
         }
     }
 
+    /// The `AbstractNautilus` fields of the living or zombie nautilus.
+    pub const fn nautilus_base(&self) -> Option<&super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&data.base),
+            Self::ZombieNautilus(data) => Some(&data.base),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractNautilus` fields, mutable.
+    pub fn nautilus_base_mut(
+        &mut self,
+    ) -> Option<&mut super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&mut data.base),
+            Self::ZombieNautilus(data) => Some(&mut data.base),
+            _ => None,
+        }
+    }
+
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
     #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn load(&mut self, nbt: &Compound) {
@@ -760,6 +921,11 @@ impl Species {
             Self::Vex(data) => data.load(nbt),
             Self::Illusioner(data) => data.load(nbt),
             Self::Phantom(data) => data.load(nbt),
+            Self::EnderDragon(data) => data.load(nbt),
+            Self::Breeze(data) => data.load(nbt),
+            Self::Wither(data) => data.load(nbt),
+            Self::Creaking(data) => data.load(nbt),
+            Self::Warden(data) => data.load(nbt),
             Self::Bat(data) => {
                 data.flags = nbt.byte("BatFlags").map_or(0, |b| b.to_ne_bytes()[0]);
             }
@@ -924,6 +1090,11 @@ impl Species {
             Self::Vex(data) => data.save(out),
             Self::Illusioner(data) => data.save(out),
             Self::Phantom(data) => data.save(out),
+            Self::EnderDragon(data) => data.save(out),
+            Self::Breeze(data) => data.save(out),
+            Self::Wither(data) => data.save(out),
+            Self::Creaking(data) => data.save(out),
+            Self::Warden(data) => data.save(out),
             Self::Bat(data) => {
                 out.insert("BatFlags", i8::from_ne_bytes([data.flags]));
             }
@@ -1067,13 +1238,19 @@ pub const SPECIES_KEYS: &[&str] = &[
     "CanJoinRaid",
     "Sheared",
     "Color",
+    // M11c2 WD: the warden (its anger table and its vibration listener state).
+    "anger",
+    "listener",
 ];
 
 pub use super::kinds::blaze::BlazeData;
 pub use super::kinds::bogged::BoggedData;
+pub use super::kinds::breeze::BreezeData;
 pub use super::kinds::camel_husk::CamelHuskData;
+pub use super::kinds::creaking::CreakingData;
 pub use super::kinds::drowned::DrownedData;
 pub use super::kinds::elder_guardian::ElderGuardianData;
+pub use super::kinds::ender_dragon::EnderDragonData;
 pub use super::kinds::enderman::EndermanData;
 pub use super::kinds::endermite::EndermiteData;
 pub use super::kinds::evoker::EvokerData;
@@ -1097,6 +1274,8 @@ pub use super::kinds::strider::StriderData;
 pub use super::kinds::sulfur_cube::SulfurCubeData;
 pub use super::kinds::vex::VexData;
 pub use super::kinds::vindicator::VindicatorData;
+pub use super::kinds::warden::WardenData;
+pub use super::kinds::wither::WitherData;
 pub use super::kinds::wither_skeleton::WitherSkeletonData;
 pub use super::kinds::zoglin::ZoglinData;
 pub use super::kinds::zombie_nautilus::ZombieNautilusData;

@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use plank_game::blocks::beehive::is_hive;
 use plank_game::blocks::lightning_rod::is_rod;
 use plank_game::fire::is_portal;
 use plank_types::{BlockPos, ChunkPos};
@@ -121,6 +122,10 @@ pub(crate) enum PoiKind {
     NetherPortal,
     /// `minecraft:lightning_rod`: every state of the eight copper rods.
     LightningRod,
+    /// `minecraft:beehive` (M11d BE).
+    Beehive,
+    /// `minecraft:bee_nest` (M11d BE).
+    BeeNest,
 }
 
 impl PoiKind {
@@ -130,6 +135,12 @@ impl PoiKind {
             Some(Self::NetherPortal)
         } else if is_rod(state) {
             Some(Self::LightningRod)
+        } else if is_hive(state) {
+            if plank_game::blocks::families::state::name(state) == "minecraft:bee_nest" {
+                Some(Self::BeeNest)
+            } else {
+                Some(Self::Beehive)
+            }
         } else {
             None
         }
@@ -141,6 +152,9 @@ impl PoiKind {
 struct PoiSection {
     portals: PoiSet,
     rods: PoiSet,
+    /// M11d BE: the beehives and the bee nests.
+    hives: PoiSet,
+    nests: PoiSet,
 }
 
 impl PoiSection {
@@ -148,6 +162,8 @@ impl PoiSection {
         match kind {
             PoiKind::NetherPortal => &mut self.portals,
             PoiKind::LightningRod => &mut self.rods,
+            PoiKind::Beehive => &mut self.hives,
+            PoiKind::BeeNest => &mut self.nests,
         }
     }
 
@@ -155,6 +171,8 @@ impl PoiSection {
         match kind {
             PoiKind::NetherPortal => &self.portals,
             PoiKind::LightningRod => &self.rods,
+            PoiKind::Beehive => &self.hives,
+            PoiKind::BeeNest => &self.nests,
         }
     }
 }
@@ -379,5 +397,28 @@ mod tests {
         set.remove(BlockPos::new(4, 0, 0));
         assert_eq!(set.size, 12);
         assert_eq!(set.table.len(), 32);
+    }
+    /// M11d BE: beehives and bee nests are points of interest, kept apart like the rods.
+    #[test]
+    fn holds_beehives_and_nests() {
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let hive = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        let nest = plank_data::blocks::default_state("minecraft:bee_nest").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 0);
+        chunk.set_block_state(2, 70, 2, hive);
+        chunk.set_block_state(3, 70, 2, nest);
+        let mut index = PortalIndex::default();
+        index.scan(&chunk);
+        let center = BlockPos::new(0, 64, 0);
+        assert_eq!(
+            index.in_square_of(PoiKind::Beehive, center, 128),
+            vec![BlockPos::new(2, 70, 2)]
+        );
+        assert_eq!(
+            index.in_square_of(PoiKind::BeeNest, center, 128),
+            vec![BlockPos::new(3, 70, 2)]
+        );
+        index.on_write(BlockPos::new(2, 70, 2), hive, 0);
+        assert!(index.in_square_of(PoiKind::Beehive, center, 128).is_empty());
     }
 }

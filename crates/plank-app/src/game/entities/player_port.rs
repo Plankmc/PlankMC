@@ -34,6 +34,7 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::players::{
@@ -209,6 +210,24 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn teleport_rider(&mut self, player: i32) {
+        use plank_protocol::packets::play::relative;
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            let pos = p.pos();
+            p.teleport_to_destination(
+                pos,
+                Vec3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                relative::Y_ROT | relative::X_ROT,
+            );
+        }
+    }
+
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
         let Some(p) = self
             .players
@@ -231,6 +250,49 @@ impl PlayerPort for GamePlayers<'_> {
             .and_then(Player::sleeping)
     }
 
+    fn shoulders(&self, player: i32) -> plank_game::entity::mob::shoulder::ShoulderData {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(
+                plank_game::entity::mob::shoulder::ShoulderData::default,
+                |p| p.shoulders().clone(),
+            )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        let Some((&connection, p)) = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        p.set_shoulders(shoulders.clone());
+        self.tracking.sync_shoulder_parrots(connection, &shoulders);
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, Player::shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_shoulder_time(time);
+        }
+    }
+
     fn take_wake_up(&mut self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
         self.players
             .values_mut()
@@ -249,6 +311,24 @@ impl PlayerPort for GamePlayers<'_> {
             won_game: p.won_game(),
             seen_credits: p.seen_credits(),
         })
+    }
+
+    fn warden_tracker(&self, player: i32) -> Option<WardenTracker> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player)
+            .map(Player::warden_tracker)
+    }
+
+    fn set_warden_tracker(
+        &mut self,
+        _world: &mut dyn BlockWorld,
+        player: i32,
+        tracker: WardenTracker,
+    ) {
+        if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
+            p.set_warden_tracker(tracker);
+        }
     }
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
@@ -411,9 +491,20 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        self.run_living(world, connection, knockback, |state, ctx| {
+        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })
+        })?;
+        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
+        // `hurtServer`); the level tick respawns them.
+        if outcome.hurt
+            && let Some(shoulders) =
+                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.push_pending_shoulder(shoulders.left);
+            player.push_pending_shoulder(shoulders.right);
+        }
+        Some(outcome)
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance
@@ -725,8 +816,18 @@ impl GamePlayers<'_> {
                 else {
                     return;
                 };
+                // The `add_entity` data of a projectile: its owner's id, any stored entity.
+                let owner_of = |uuid: u128| {
+                    world
+                        .context_ref()
+                        .entities
+                        .iter()
+                        .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                        .map(plank_game::entity::Entity::id)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking.add_entity_with(&view, &extras, self.players);
+                    self.tracking
+                        .add_entity_with(&view, &extras, self.players, &owner_of);
                 }
             }
             EntityEvent::Removed { id, .. } => {
@@ -883,6 +984,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
+            | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::CommandBlock { .. } => {}
         }
@@ -920,6 +1022,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
+        | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
         // The main drain runs the command (it needs the dispatcher).
         | EntityEvent::CommandBlock { .. } => false,

@@ -459,6 +459,10 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
+    // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).
+    if !crate::entity::mob::kinds::wither::can_be_affected(ctx.entity_type()) {
+        return false;
+    }
     // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
     if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
         return false;
@@ -468,6 +472,14 @@ pub fn add_effect(
         ctx.entity_type(),
         effect_name(instance.effect),
     ) {
+        return false;
+    }
+    // M11d NT: `AbstractNautilus.canBeAffected`: poison never affects the nautilus family.
+    if matches!(
+        ctx.entity_type(),
+        "minecraft:nautilus" | "minecraft:zombie_nautilus"
+    ) && effect_name(instance.effect) == behaviour::names_of::POISON
+    {
         return false;
     }
     let changed = state.effects.add(instance);

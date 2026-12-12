@@ -472,7 +472,7 @@ fn summon_with_nbt_motion() {
     );
     // M11a: the simulated mobs decode into mob records; other mobs are still refused.
     assert_eq!(
-        state.summon_entity("minecraft:goat", at, None),
+        state.summon_entity("minecraft:mannequin", at, None),
         Err(SummonError::Failed)
     );
     assert_eq!(

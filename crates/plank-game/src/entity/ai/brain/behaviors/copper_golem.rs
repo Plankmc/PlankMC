@@ -1,0 +1,725 @@
+//! `TransportItemsBetweenContainers` (M11d CG): the copper golem sorts items between a
+//! source container and a destination container.
+//!
+//! **Targets.** The source is any block of `#minecraft:copper_chests` (a copper chest of any
+//! oxidation stage); the destination is a plain or trapped chest. A golem with an empty main
+//! hand looks for a source, one holding an item for a destination. The closest chest block
+//! entity inside the search box (32 horizontally, 8 vertically; 1 and 1 while riding) wins,
+//! skipping positions already visited or known unreachable, and locked containers (a `lock`
+//! key).
+//!
+//! **Trip.** While travelling the golem walks to the target; within interaction range (1.0
+//! when its path is done, else 0.5, the mob's box inflated by it against the chest's box) it
+//! starts interacting: it opens the chest and chooses the interaction state (pickup item,
+//! pickup no item, place item, place no item). Every tick it looks at the chest and stops in
+//! place; at tick 1 the chest opens and the golem's synched state is set; at tick 9 the
+//! matching sound plays; at tick 60 the chest closes, the transfer happens, and a new trip
+//! starts. Picking up takes the first non-empty stack, at most 16, into the main hand (a
+//! guaranteed drop); placing puts the hand stack into the first empty slot or merges it into a
+//! same-item slot below its max size.
+//!
+//! **Visited positions** live in this behavior (with their tick stamps, 6000 ticks) instead
+//! of the `visited_block_positions` / `unreachable_transport_block_positions` brain
+//! memories: Plank's memory model has no position-set value and drops those memories on
+//! save. When more than 10 positions are visited or 50 unreachable, the transport cooldown
+//! (140 ticks) is set instead.
+//!
+//! Known differences: another mob's open chest does not make the golem queue (the opener
+//! counter tracks no entity); the below-surface path flag and the chest's blocked test are
+//! the shared navigation's; the source's `getContainer` for a double chest reads the half at
+//! the target position (the whole double chest is not combined).
+
+use plank_items::{ItemSlot, ItemStack};
+use plank_types::{BlockPos, Vec3};
+
+use crate::block_entity;
+use crate::container::openers;
+use crate::entity::ai::AiCx;
+use crate::entity::ai::brain::memory::{
+    Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
+};
+use crate::entity::mob::kinds::copper_golem::{self, CopperGolemState};
+use crate::menu::Storage;
+use crate::world::BlockWorld;
+
+/// `TransportItemsBetweenContainers.TARGET_INTERACTION_TIME`.
+pub const TARGET_INTERACTION_TIME: i32 = 60;
+/// `VISITED_POSITIONS_MEMORY_TIME`.
+pub const VISITED_POSITIONS_MEMORY_TIME: i64 = 6000;
+/// `TRANSPORTED_ITEM_MAX_STACK_SIZE`.
+pub const TRANSPORTED_ITEM_MAX_STACK_SIZE: i32 = 16;
+/// `MAX_VISITED_POSITIONS`.
+pub const MAX_VISITED_POSITIONS: usize = 10;
+/// `MAX_UNREACHABLE_POSITIONS`.
+pub const MAX_UNREACHABLE_POSITIONS: usize = 50;
+/// `IDLE_COOLDOWN`.
+pub const IDLE_COOLDOWN: i32 = 140;
+/// The interaction range of a container user (`getContainerInteractionRange`).
+pub const CONTAINER_INTERACTION_RANGE: f64 = 3.0;
+/// `CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE`.
+pub const CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE: f64 = 1.0;
+/// `CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE`.
+pub const CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE: f64 = 0.5;
+/// `CLOSE_ENOUGH_TO_CONTINUE_INTERACTING_WITH_TARGET`.
+pub const CLOSE_ENOUGH_TO_CONTINUE_INTERACTING_WITH_TARGET: f64 = 2.0;
+
+/// `ContainerInteractionState`: which interaction the reached target runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerInteractionState {
+    /// There is an item to take.
+    PickupItem,
+    /// The source is empty.
+    PickupNoItem,
+    /// The hand item fits.
+    PlaceItem,
+    /// The destination is full or holds another item.
+    PlaceNoItem,
+}
+
+/// `TransportItemState`: the trip's phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransportItemState {
+    /// Walking to the target.
+    #[default]
+    Travelling,
+    /// Waiting for another mob to finish with the target.
+    Queuing,
+    /// Standing at the target, interacting.
+    Interacting,
+}
+
+/// A transport target: the chest's block position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportTarget {
+    /// The chest.
+    pub pos: BlockPos,
+}
+
+/// A visited position with the tick it was set at (the memory's time to live).
+type Stamped = (BlockPos, i64);
+
+/// `TransportItemsBetweenContainers`: the golem's sorting behavior and its trip state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransportItemsBetweenContainers {
+    /// The walk speed modifier.
+    pub speed_modifier: f32,
+    /// The horizontal search distance.
+    pub horizontal_search_distance: i32,
+    /// The vertical search distance.
+    pub vertical_search_distance: i32,
+    /// The trip's phase.
+    pub state: TransportItemState,
+    /// The current target.
+    pub target: Option<TransportTarget>,
+    /// The interaction state at the target.
+    pub interaction_state: Option<ContainerInteractionState>,
+    /// `ticksSinceReachingTarget`.
+    pub ticks_since_reaching_target: i32,
+    /// `visited_block_positions`, with their tick stamps.
+    pub visited: Vec<Stamped>,
+    /// `unreachable_transport_block_positions`, with their tick stamps.
+    pub unreachable: Vec<Stamped>,
+}
+
+impl Default for TransportItemsBetweenContainers {
+    fn default() -> Self {
+        Self {
+            speed_modifier: 1.0,
+            horizontal_search_distance: 32,
+            vertical_search_distance: 8,
+            state: TransportItemState::Travelling,
+            target: None,
+            interaction_state: None,
+            ticks_since_reaching_target: 0,
+            visited: Vec::new(),
+            unreachable: Vec::new(),
+        }
+    }
+}
+
+impl TransportItemsBetweenContainers {
+    /// `new TransportItemsBetweenContainers(1.0, source, destination, 32, 8, ...)` for the
+    /// copper golem.
+    pub fn copper_golem() -> Self {
+        Self::default()
+    }
+
+    /// The node: a leaf lasting the default 60 ticks (its `timedOut` is always false, so it
+    /// ends only when it stops; the start draws one `L` value like any leaf).
+    pub fn node() -> crate::entity::ai::brain::behavior::BehaviorNode {
+        crate::entity::ai::brain::behavior::BehaviorNode::leaf(
+            crate::entity::ai::brain::behavior::BehaviorKind::CopperGolemTransport(
+                Self::copper_golem(),
+            ),
+            crate::entity::ai::brain::behavior::DEFAULT_DURATION,
+            crate::entity::ai::brain::behavior::DEFAULT_DURATION,
+        )
+    }
+
+    /// `entryCondition`.
+    pub fn entry_condition(&self) -> &'static [(MemoryId, MemoryStatus)] {
+        &[
+            (MemoryId::VisitedBlockPositions, MemoryStatus::Registered),
+            (
+                MemoryId::UnreachableTransportBlockPositions,
+                MemoryStatus::Registered,
+            ),
+            (
+                MemoryId::TransportItemsCooldownTicks,
+                MemoryStatus::ValueAbsent,
+            ),
+            (MemoryId::IsPanicking, MemoryStatus::ValueAbsent),
+        ]
+    }
+
+    /// `checkExtraStartConditions`: not leashed.
+    pub fn check_extra_start_conditions(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        _memories: &mut Memories,
+    ) -> bool {
+        cx.mob.mob().mob.leash.is_none()
+    }
+
+    /// `start`: nothing (the below-surface path flag is not modelled).
+    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>, _memories: &mut Memories, _time: i64) {}
+
+    /// `canStillUse`: no cooldown, not panicking, not leashed.
+    pub fn can_still_use(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        _time: i64,
+    ) -> bool {
+        !memories.has(MemoryId::TransportItemsCooldownTicks)
+            && !memories.has(MemoryId::IsPanicking)
+            && cx.mob.mob().mob.leash.is_none()
+    }
+
+    /// `tick`: retarget when the target is gone or invalid, else run the phase.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        if !self.has_valid_target(cx) {
+            self.stop_targeting_current_target(cx, memories);
+            match self.find_target(cx) {
+                Some(pos) => {
+                    self.target = Some(TransportTarget { pos });
+                    self.set_visited(cx, pos, time);
+                    self.on_start_travelling(cx);
+                    self.state = TransportItemState::Travelling;
+                }
+                None => self.enter_cooldown(cx, memories, time),
+            }
+            return;
+        }
+        match self.state {
+            TransportItemState::Travelling => self.travel(cx, memories, time),
+            TransportItemState::Queuing => {
+                // No other mob can be seen opening a chest: resume at once.
+                self.resume_travelling(cx, memories);
+            }
+            TransportItemState::Interacting => self.interact_step(cx, memories, time),
+        }
+    }
+
+    /// `stop`: back to travelling.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, _memories: &mut Memories, _time: i64) {
+        self.on_start_travelling(cx);
+    }
+
+    // ---- targets ----
+
+    /// The main hand's stack is empty: the golem picks up.
+    fn is_picking_up(cx: &AiCx<'_, '_>) -> bool {
+        copper_golem::main_hand(cx.mob.mob()).is_empty()
+    }
+
+    /// The target is still a wanted block with its block entity.
+    fn has_valid_target(&self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        let state = cx.mob.world.state(target.pos);
+        let wanted = if Self::is_picking_up(cx) {
+            is_source(state)
+        } else {
+            is_destination(state)
+        };
+        wanted && cx.mob.world.block_entity(target.pos).is_some()
+    }
+
+    /// `getTransportTarget`: the closest wanted chest in the search box, skipping visited,
+    /// unreachable and locked ones.
+    fn find_target(&mut self, cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
+        let center = cx.mob.base().block_pos();
+        let picking = Self::is_picking_up(cx);
+        let (h, v) = (
+            self.horizontal_search_distance,
+            self.vertical_search_distance,
+        );
+        let min = BlockPos::new(center.x - h, center.y - v, center.z - h);
+        let max = BlockPos::new(center.x + h, center.y + v, center.z + h);
+        let mut candidates: Vec<BlockPos> = Vec::new();
+        cx.mob.world.for_each_state(min, max, &mut |pos, state| {
+            let wanted = if picking {
+                is_source(state)
+            } else {
+                is_destination(state)
+            };
+            if wanted {
+                candidates.push(pos);
+            }
+        });
+        let pos = cx.mob.base().pos;
+        let mut best: Option<(f64, BlockPos)> = None;
+        for candidate in candidates {
+            if self.is_position_visited(candidate) {
+                continue;
+            }
+            if !Self::is_position_reachable(cx, candidate) {
+                continue;
+            }
+            if is_locked(&*cx.mob.world, candidate) {
+                continue;
+            }
+            let dx = f64::from(candidate.x) + 0.5 - pos.x;
+            let dy = f64::from(candidate.y) + 0.5 - pos.y;
+            let dz = f64::from(candidate.z) + 0.5 - pos.z;
+            let dist = dx * dx + dy * dy + dz * dz;
+            if best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, candidate));
+            }
+        }
+        best.map(|(_, pos)| pos)
+    }
+
+    /// Whether the target can be reached: a path exists or the golem is close enough, and
+    /// the golem sees a side of it. Plank keeps the chest's box and the golem's sight test
+    /// to the navigation's path, so a path that exists is enough here.
+    fn is_position_reachable(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
+        let range = Self::interaction_range(cx);
+        let from = cx.mob.base().pos;
+        let can_reach = Self::is_within_target_distance(range, pos, from, cx);
+        if can_reach {
+            return true;
+        }
+        cx.nav.create_path_to_pos(cx.mob, pos, 0).is_some()
+    }
+
+    /// Whether the container at `pos` is locked (a `lock` key).
+    fn is_position_visited(&self, pos: BlockPos) -> bool {
+        self.visited.iter().any(|(p, _)| *p == pos)
+            || self.unreachable.iter().any(|(p, _)| *p == pos)
+    }
+
+    /// `setVisitedBlockPos`: adds the position (stamped) and enters the cooldown when the
+    /// list overflows.
+    fn set_visited(&mut self, cx: &mut AiCx<'_, '_>, pos: BlockPos, time: i64) {
+        self.forget_stale(time);
+        self.visited.push((pos, time));
+        if self.visited.len() > MAX_VISITED_POSITIONS {
+            self.enter_cooldown_without_memories(cx);
+        }
+    }
+
+    /// Drops the entries older than the memory time.
+    fn forget_stale(&mut self, time: i64) {
+        self.visited
+            .retain(|(_, at)| time - at < VISITED_POSITIONS_MEMORY_TIME);
+        self.unreachable
+            .retain(|(_, at)| time - at < VISITED_POSITIONS_MEMORY_TIME);
+    }
+
+    // ---- travelling ----
+
+    /// `onTravelToTarget`.
+    fn travel(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _time: i64) {
+        let Some(target) = self.target else {
+            return;
+        };
+        let pos = cx.mob.base().pos;
+        let range = Self::interaction_range(cx);
+        let close = Self::is_within_target_distance(range, target.pos, pos, cx);
+        if close {
+            self.start_on_reached_target_interaction(cx, memories);
+        } else {
+            self.walk_towards_target(cx, memories);
+        }
+    }
+
+    /// `walkTowardsTarget`: a walk target at the chest.
+    fn walk_towards_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+        let Some(target) = self.target else {
+            return;
+        };
+        memories.set(
+            MemoryId::WalkTarget,
+            MemoryValue::WalkTarget(WalkTarget {
+                target: PositionTracker::Block(target.pos),
+                speed: self.speed_modifier,
+                close_enough: 0,
+            }),
+        );
+        let _ = cx;
+    }
+
+    /// `resumeTravelling`.
+    fn resume_travelling(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+        self.state = TransportItemState::Travelling;
+        self.walk_towards_target(cx, memories);
+    }
+
+    /// `getInteractionRange`: 1.0 when the path is done, else 0.5.
+    fn interaction_range(cx: &mut AiCx<'_, '_>) -> f64 {
+        let done = match cx.nav.path() {
+            None => true,
+            Some(path) => path.is_done(),
+        };
+        if done {
+            CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE
+        } else {
+            CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE
+        }
+    }
+
+    /// `isWithinTargetDistance`: the chest's box inflated by the distance against the
+    /// golem's box moved to `from`.
+    fn is_within_target_distance(
+        distance: f64,
+        pos: BlockPos,
+        from: Vec3,
+        cx: &AiCx<'_, '_>,
+    ) -> bool {
+        let box_of = cx.mob.base().bounding_box();
+        let width = box_of[3] - box_of[0];
+        let height = box_of[4] - box_of[1];
+        let depth = box_of[5] - box_of[2];
+        let moved = [
+            from.x - width / 2.0,
+            from.y,
+            from.z - depth / 2.0,
+            from.x + width / 2.0,
+            from.y + height,
+            from.z + depth / 2.0,
+        ];
+        // The chest's full cube, inflated by (distance, 0.5, distance).
+        let target = [
+            f64::from(pos.x) - distance,
+            f64::from(pos.y) - 0.5,
+            f64::from(pos.z) - distance,
+            f64::from(pos.x) + 1.0 + distance,
+            f64::from(pos.y) + 1.0 + 0.5,
+            f64::from(pos.z) + 1.0 + distance,
+        ];
+        (0..3).all(|axis| target[axis] < moved[axis + 3] && target[axis + 3] > moved[axis])
+    }
+
+    // ---- interacting ----
+
+    /// `startOnReachedTargetInteraction`: choose the interaction state and begin.
+    fn start_on_reached_target_interaction(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+    ) {
+        let Some(target) = self.target else {
+            return;
+        };
+        let picking = Self::is_picking_up(cx);
+        let hand = copper_golem::main_hand(cx.mob.mob());
+        let (has_item, fits) = block_entity::with_live(cx.mob.world, target.pos, |_world, live| {
+            let Some(storage) = live.storage() else {
+                return (false, false);
+            };
+            let has_item = (0..storage.size()).any(|slot| !storage.get(slot).is_empty());
+            let fits = container_accepts(&storage, &hand);
+            (has_item, fits)
+        })
+        .unwrap_or((false, false));
+        self.interaction_state = Some(if picking {
+            if has_item {
+                ContainerInteractionState::PickupItem
+            } else {
+                ContainerInteractionState::PickupNoItem
+            }
+        } else if fits {
+            ContainerInteractionState::PlaceItem
+        } else {
+            ContainerInteractionState::PlaceNoItem
+        });
+        self.state = TransportItemState::Interacting;
+        self.ticks_since_reaching_target = 0;
+        let _ = memories;
+    }
+
+    /// `onReachedTarget`.
+    fn interact_step(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        let Some(target) = self.target else {
+            return;
+        };
+        if !Self::is_within_target_distance(
+            CLOSE_ENOUGH_TO_CONTINUE_INTERACTING_WITH_TARGET,
+            target.pos,
+            cx.mob.base().pos,
+            cx,
+        ) {
+            self.on_start_travelling(cx);
+            return;
+        }
+        self.ticks_since_reaching_target += 1;
+        // Look at the chest and stop in place.
+        memories.set(
+            MemoryId::LookTarget,
+            MemoryValue::Look(PositionTracker::Block(target.pos)),
+        );
+        Self::stop_in_place(cx);
+        let ticks = self.ticks_since_reaching_target;
+        if let Some(interaction) = self.interaction_state {
+            Self::on_target_interaction(cx, target, interaction, ticks);
+        }
+        if ticks >= TARGET_INTERACTION_TIME {
+            self.do_reached_target_interaction(cx, memories, target.pos);
+            self.on_start_travelling(cx);
+            let _ = time;
+        }
+    }
+
+    /// The per-tick interaction of the reached chest: open and set the state at tick 1, the
+    /// sound at 9, the close at 60.
+    fn on_target_interaction(
+        cx: &mut AiCx<'_, '_>,
+        target: TransportTarget,
+        interaction: ContainerInteractionState,
+        ticks: i32,
+    ) {
+        let (golem_state, sound) = match interaction {
+            ContainerInteractionState::PickupItem => (
+                CopperGolemState::GettingItem,
+                Some("minecraft:entity.copper_golem.item_get"),
+            ),
+            ContainerInteractionState::PickupNoItem => (
+                CopperGolemState::GettingNoItem,
+                Some("minecraft:entity.copper_golem.no_item_get"),
+            ),
+            ContainerInteractionState::PlaceItem => (
+                CopperGolemState::DroppingItem,
+                Some("minecraft:entity.copper_golem.item_drop"),
+            ),
+            ContainerInteractionState::PlaceNoItem => (
+                CopperGolemState::DroppingNoItem,
+                Some("minecraft:entity.copper_golem.no_item_no_drop"),
+            ),
+        };
+        if ticks == 1 {
+            openers::start_open(cx.mob.world, target.pos, CONTAINER_INTERACTION_RANGE);
+            copper_golem::set_opened_chest_pos(cx.mob, target.pos);
+            copper_golem::set_state(cx.mob, golem_state);
+        }
+        if ticks == 9
+            && let Some(sound) = sound.and_then(crate::entity::mob::sounds::sound_id)
+        {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
+        if ticks == TARGET_INTERACTION_TIME {
+            openers::stop_open(cx.mob.world, target.pos);
+            copper_golem::clear_opened_chest_pos(cx.mob);
+        }
+    }
+
+    /// `doReachedTargetInteraction`: the transfer, then the trip bookkeeping.
+    fn do_reached_target_interaction(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        pos: BlockPos,
+    ) {
+        if Self::is_picking_up(cx) {
+            let picked = block_entity::with_live(cx.mob.world, pos, |_world, live| {
+                let Some(mut storage) = live.storage() else {
+                    return ItemStack::EMPTY;
+                };
+                if !(0..storage.size()).any(|slot| !storage.get(slot).is_empty()) {
+                    return ItemStack::EMPTY;
+                }
+                pickup_item_from_container(&mut storage)
+            })
+            .unwrap_or(ItemStack::EMPTY);
+            if picked.is_empty() {
+                self.stop_targeting_current_target(cx, memories);
+            } else {
+                copper_golem::set_main_hand(cx.mob, picked);
+                cx.mob.mob_mut().mob.drop_chances.set(
+                    plank_items::components::equippable::EquipmentSlot::Mainhand,
+                    2.0,
+                );
+                self.clear_memories_after_matching_target_found(cx, memories);
+            }
+        } else {
+            let hand = copper_golem::main_hand(cx.mob.mob());
+            let leftover = block_entity::with_live(cx.mob.world, pos, |_world, live| {
+                let Some(mut storage) = live.storage() else {
+                    return hand.clone();
+                };
+                add_items_to_container(&mut storage, hand.clone())
+            })
+            .unwrap_or(hand);
+            copper_golem::set_main_hand(cx.mob, leftover);
+            if copper_golem::main_hand(cx.mob.mob()).is_empty() {
+                self.clear_memories_after_matching_target_found(cx, memories);
+            } else {
+                self.stop_targeting_current_target(cx, memories);
+            }
+        }
+    }
+
+    /// `onStartTravelling`: the golem's chest and state back to idle.
+    fn on_start_travelling(&mut self, cx: &mut AiCx<'_, '_>) {
+        copper_golem::clear_opened_chest_pos(cx.mob);
+        copper_golem::set_state(cx.mob, CopperGolemState::Idle);
+        self.state = TransportItemState::Travelling;
+        self.interaction_state = None;
+        self.ticks_since_reaching_target = 0;
+    }
+
+    /// `stopTargetingCurrentTarget`.
+    fn stop_targeting_current_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+        self.ticks_since_reaching_target = 0;
+        self.target = None;
+        cx.nav.stop();
+        memories.erase(MemoryId::WalkTarget);
+    }
+
+    /// `clearMemoriesAfterMatchingTargetFound`.
+    fn clear_memories_after_matching_target_found(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+    ) {
+        self.stop_targeting_current_target(cx, memories);
+        self.visited.clear();
+        self.unreachable.clear();
+    }
+
+    /// `enterCooldownAfterNoMatchingTargetFound`: the 140-tick cooldown.
+    fn enter_cooldown(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _time: i64) {
+        self.stop_targeting_current_target(cx, memories);
+        memories.set(
+            MemoryId::TransportItemsCooldownTicks,
+            MemoryValue::Int(IDLE_COOLDOWN),
+        );
+        self.visited.clear();
+        self.unreachable.clear();
+    }
+
+    /// The cooldown after a list overflow.
+    fn enter_cooldown_without_memories(&mut self, cx: &mut AiCx<'_, '_>) {
+        if let Some(ai) = cx.mob.mob_mut().ai.as_deref_mut()
+            && let Some(brain) = ai.brain.as_deref_mut()
+        {
+            brain.memories.set(
+                MemoryId::TransportItemsCooldownTicks,
+                MemoryValue::Int(IDLE_COOLDOWN),
+            );
+        }
+        self.visited.clear();
+        self.unreachable.clear();
+    }
+
+    /// `stopInPlace`: no navigation, no input, no speed, no horizontal motion.
+    fn stop_in_place(cx: &mut AiCx<'_, '_>) {
+        cx.nav.stop();
+        let y = cx.mob.base().motion.y;
+        let mob = cx.mob.mob_mut();
+        mob.mob.body.xxa = 0.0;
+        mob.mob.body.yya = 0.0;
+        mob.mob.body.zza = 0.0;
+        mob.mob.body.speed = 0.0;
+        cx.mob.base_mut().motion = Vec3::new(0.0, y, 0.0);
+    }
+}
+
+/// `TRANSPORT_ITEM_SOURCE_BLOCK`: any `#minecraft:copper_chests` block.
+pub fn is_source(state: u16) -> bool {
+    crate::blocks::families::state::in_tag(state, "minecraft:copper_chests")
+}
+
+/// `TRANSPORT_ITEM_DESTINATION_BLOCK`: a plain or trapped chest.
+pub fn is_destination(state: u16) -> bool {
+    matches!(
+        plank_data::blocks::block_of_state(state).map(|block| block.name),
+        Some("minecraft:chest" | "minecraft:trapped_chest")
+    )
+}
+
+/// Whether the container at `pos` is locked (a `lock` key; vanilla refuses it whatever the
+/// key matches).
+fn is_locked(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    world
+        .block_entity(pos)
+        .is_some_and(|entity| entity.nbt.contains_key("lock"))
+}
+
+/// `pickupItemFromContainer`: the first non-empty stack, at most 16, removed.
+pub fn pickup_item_from_container(storage: &mut impl Storage) -> ItemStack {
+    for slot in 0..storage.size() {
+        let Some(stack) = storage.get(slot).stack().cloned() else {
+            continue;
+        };
+        let count = stack.count().min(TRANSPORTED_ITEM_MAX_STACK_SIZE);
+        let taken = stack.copy_with_count(count);
+        let mut rest = stack;
+        rest.shrink(count);
+        storage.remove_item(slot, ItemSlot::from_stack(rest));
+        return taken;
+    }
+    ItemStack::EMPTY
+}
+
+/// Whether `storage` is empty or already holds `hand`'s item type.
+pub fn container_accepts(storage: &impl Storage, hand: &ItemStack) -> bool {
+    if hand.is_empty() {
+        return false;
+    }
+    let mut empty = true;
+    for slot in 0..storage.size() {
+        let item = storage.get(slot);
+        if item.is_empty() {
+            continue;
+        }
+        empty = false;
+        if item.stack().is_some_and(|stack| stack.is_same_item(hand)) {
+            return true;
+        }
+    }
+    empty
+}
+
+/// `addItemsToContainer`: the leftover of `stack` after filling the first empty slot or
+/// merging into same-item slots.
+pub fn add_items_to_container(storage: &mut impl Storage, mut stack: ItemStack) -> ItemStack {
+    for slot in 0..storage.size() {
+        if stack.is_empty() {
+            return ItemStack::EMPTY;
+        }
+        let current = storage.get(slot).clone();
+        if current.is_empty() {
+            storage.set(slot, ItemSlot::from_stack(stack.clone()));
+            return ItemStack::EMPTY;
+        }
+        let Some(existing) = current.stack() else {
+            continue;
+        };
+        if !existing.is_same_item_same_components(&stack) {
+            continue;
+        }
+        let max = existing.max_stack_size();
+        if existing.count() >= max {
+            continue;
+        }
+        let add = (max - existing.count()).min(stack.count());
+        let mut merged = existing.clone();
+        merged.grow(add);
+        storage.set(slot, ItemSlot::from_stack(merged));
+        stack.shrink(add);
+    }
+    stack
+}

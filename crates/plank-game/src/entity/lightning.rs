@@ -59,6 +59,7 @@ use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, can_spread_fire_around};
 
 /// `LightningBolt.START_LIFE`.
@@ -150,6 +151,11 @@ pub fn strike(
     player: Option<i32>,
     cause: LightningCause,
 ) -> Option<i32> {
+    // The weather's trap roll already made its bolt visual only: the skeleton horse trap
+    // spawns its horse before the bolt (decision L7, `ServerLevel.tickThunder`).
+    if visual_only && cause == LightningCause::Weather {
+        crate::entity::mob::kinds::skeleton_horse::trap::spawn_trap_horse(world, pos);
+    }
     let mut entity = create(world, pos);
     if let EntityKind::Lightning(bolt) = &mut entity.kind {
         bolt.visual_only = visual_only;
@@ -230,6 +236,11 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             lightning_rod::on_lightning_strike(world, below, strike_pos);
         }
         clear_copper(world, strike_pos, id);
+        world.post_game_event(
+            GameEvent::LIGHTNING_STRIKE,
+            pos,
+            &GameEventContext::of(EntityRef::Stored(id)),
+        );
     }
     let Some(record) = bolt_mut(world, id) else {
         return;

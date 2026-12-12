@@ -21,20 +21,25 @@
 
 pub mod amethyst;
 pub mod bed_spawn;
+pub mod beehive;
 pub mod cake;
 pub mod cauldron;
 pub mod composter;
 pub mod contact;
 pub mod coral;
+pub mod creaking_heart;
 pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;
 pub mod families;
+pub mod golem_pattern;
+pub mod golem_statue;
 pub mod infested;
 pub mod lightning_rod;
 pub mod projectile_hit;
 pub mod reactor;
 pub mod respawn_anchor;
+pub mod sculk;
 pub mod shape_update;
 pub mod shelf;
 pub mod sign;
@@ -42,6 +47,7 @@ pub mod support;
 pub mod tnt;
 pub mod weathering;
 pub mod wind_trigger;
+pub mod wither_build;
 
 use std::borrow::Cow;
 

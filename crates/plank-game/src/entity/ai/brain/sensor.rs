@@ -31,6 +31,8 @@ pub enum SensorKind {
     FoodTemptations,
     /// `AdultSensor`.
     NearestAdult,
+    /// `AdultSensorAnyType` (M11d HG): the nearest visible adult of any type.
+    NearestAdultAnyType,
     /// A mob's own `MobSensor`.
     Mob(MobSensorKind),
     /// `PlayerSensor` (M11c1, HG).
@@ -47,6 +49,8 @@ pub enum SensorKind {
     FrogAttackables,
     /// `TemptingSensor` with the frog's food (M11d FR).
     FrogTemptations,
+    /// `TemptingSensor` with the nautilus's food (M11d NT).
+    NautilusTemptations,
     /// `IsInWaterSensor` (M11d FR).
     IsInWater,
     /// Village bed search (M11e seam).
@@ -59,6 +63,12 @@ pub enum SensorKind {
     SecondaryPois,
     /// Village golem detection (M11e seam).
     GolemDetected,
+    /// `AxolotlAttackablesSensor` (M11d AX).
+    AxolotlAttackables,
+    /// `BreezeAttackEntitySensor` (M11c2, BR).
+    BreezeAttackEntity,
+    /// `WardenEntitySensor` (M11c2, WD).
+    WardenEntity,
 }
 
 impl SensorKind {
@@ -69,6 +79,7 @@ impl SensorKind {
             Self::HurtBy => "hurt_by",
             Self::FoodTemptations => "food_temptations",
             Self::NearestAdult => "nearest_adult",
+            Self::NearestAdultAnyType => "nearest_adult_any_type",
             Self::Mob(MobSensorKind::ArmadilloScareDetected) => "armadillo_scare_detected",
             Self::NearestPlayers => "nearest_players",
             Self::NearestItems => "nearest_items",
@@ -77,12 +88,16 @@ impl SensorKind {
             Self::PiglinBruteSpecific => "piglin_brute_specific_sensor",
             Self::FrogAttackables => "frog_attackables",
             Self::FrogTemptations => "frog_temptations",
+            Self::NautilusTemptations => "nautilus_temptations",
             Self::IsInWater => "is_in_water",
             Self::NearestBed => "nearest_bed",
             Self::VillagerHostiles => "villager_hostiles",
             Self::VillagerBabies => "villager_babies",
             Self::SecondaryPois => "secondary_pois",
             Self::GolemDetected => "golem_detected",
+            Self::AxolotlAttackables => "axolotl_attackables",
+            Self::BreezeAttackEntity => "breeze_attack_entity_sensor",
+            Self::WardenEntity => "warden_entity_sensor",
         }
     }
 
@@ -105,8 +120,10 @@ impl SensorKind {
                 MemoryId::NearestVisibleLivingEntities,
             ],
             Self::HurtBy => &[MemoryId::HurtBy, MemoryId::HurtByEntity],
-            Self::FoodTemptations | Self::FrogTemptations => &[MemoryId::TemptingPlayer],
-            Self::NearestAdult => &[
+            Self::FoodTemptations | Self::FrogTemptations | Self::NautilusTemptations => {
+                &[MemoryId::TemptingPlayer]
+            }
+            Self::NearestAdult | Self::NearestAdultAnyType => &[
                 MemoryId::NearestVisibleAdult,
                 MemoryId::NearestVisibleLivingEntities,
             ],
@@ -129,6 +146,11 @@ impl SensorKind {
                 MemoryId::NearestLivingEntities,
                 MemoryId::GolemDetectedRecently,
             ],
+            Self::AxolotlAttackables => {
+                crate::entity::mob::kinds::axolotl::ai::ATTACKABLES_REQUIRES
+            }
+            Self::BreezeAttackEntity => super::sensors::breeze::REQUIRES,
+            Self::WardenEntity => crate::entity::mob::kinds::warden_sensors::REQUIRES,
         }
     }
 }
@@ -272,6 +294,7 @@ pub fn scan_with(
         SensorKind::HurtBy => hurt_by(cx, memories),
         SensorKind::FoodTemptations => temptations(cx, memories, TemptationKind::Animal),
         SensorKind::NearestAdult => nearest_adult(cx, memories),
+        SensorKind::NearestAdultAnyType => nearest_adult_any_type(cx, memories),
         SensorKind::Mob(kind) => mob_sensor(kind, cx, memories),
         SensorKind::NearestPlayers => super::sensors::players::scan(cx, memories),
         SensorKind::NearestItems => super::sensors::items::scan(cx, memories),
@@ -289,6 +312,8 @@ pub fn scan_with(
         // `TemptingSensor(FrogAi.getTemptations())`: the `#minecraft:frog_food` item tag (the
         // frog's and the tadpole's temptation).
         SensorKind::FrogTemptations => temptations(cx, memories, TemptationKind::Frog),
+        // `TemptingSensor(NautilusAi.getTemptations())`: the `#minecraft:nautilus_food` tag.
+        SensorKind::NautilusTemptations => temptations(cx, memories, TemptationKind::Nautilus),
         SensorKind::IsInWater => {
             memories.set_optional(
                 MemoryId::IsInWater,
@@ -299,12 +324,19 @@ pub fn scan_with(
                     .then_some(MemoryValue::Bool(true)),
             );
         }
+        SensorKind::AxolotlAttackables => {
+            crate::entity::mob::kinds::axolotl::ai::scan_attackables(cx, memories);
+        }
+        SensorKind::BreezeAttackEntity => super::sensors::breeze::scan(cx, memories),
+        SensorKind::WardenEntity => {
+            crate::entity::mob::kinds::warden_sensors::scan(cx, memories);
+        }
     }
 }
 
 /// `NearestLivingEntitySensor`: the alive living entities other than the mob in its box
 /// inflated by the follow range, stable-sorted by squared distance.
-fn nearest_living(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+pub(crate) fn nearest_living(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     let range = cx.mob.attribute(FOLLOW_RANGE);
     let base = cx.mob.base();
     let pos = base.pos;
@@ -367,6 +399,8 @@ enum TemptationKind {
     Animal,
     /// `FrogAi.getTemptations()`: the frog food item tag.
     Frog,
+    /// `NautilusAi.getTemptations()`: the nautilus food item tag.
+    Nautilus,
 }
 
 /// `TemptingSensor`: the nearest non-spectator player within the tempt range (no line of
@@ -400,6 +434,7 @@ fn temptations(cx: &mut AiCx<'_, '_>, memories: &mut Memories, kind: TemptationK
             && facts.hands.iter().any(|&item| match kind {
                 TemptationKind::Animal => kinds::is_food(type_id, item),
                 TemptationKind::Frog => kinds::frog::is_food(item),
+                TemptationKind::Nautilus => kinds::abstract_nautilus::is_food(item),
             })
     });
     players.retain(|facts| conditions.test(cx.mob, None, facts));
@@ -419,6 +454,19 @@ fn nearest_adult(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     }
     let type_id = cx.mob.type_id();
     let adult = memories.find_visible(cx, &mut |facts| facts.type_id == type_id && !facts.baby);
+    memories.set_optional(
+        MemoryId::NearestVisibleAdult,
+        adult.map(|facts| MemoryValue::Entity(facts.entity)),
+    );
+}
+
+/// `AdultSensorAnyType` (M11d HG): the nearest visible adult, whatever its type (a player
+/// included).
+fn nearest_adult_any_type(cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    if !memories.has(MemoryId::NearestVisibleLivingEntities) {
+        return;
+    }
+    let adult = memories.find_visible(cx, &mut |facts| !facts.baby);
     memories.set_optional(
         MemoryId::NearestVisibleAdult,
         adult.map(|facts| MemoryValue::Entity(facts.entity)),

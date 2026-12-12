@@ -530,6 +530,22 @@ impl PathNavigation {
         self.max_visited_nodes_multiplier = multiplier;
     }
 
+    /// The baby happy ghast's `BabyFlyingPathNavigation` (M11d HG): a flying navigation
+    /// (no doors opened, doors passed, floating allowed) with a required path length of 48,
+    /// and the node cap recomputed for it.
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    pub fn set_flying_baby(&mut self, type_id: i32) {
+        self.kind = NavKind::Fly;
+        self.evaluator = Evaluator::Fly(FlyNodeEvaluator::new());
+        let flags = self.evaluator.flags_mut();
+        flags.can_open_doors = false;
+        flags.can_pass_doors = true;
+        flags.can_float = true;
+        self.required_path_length = 48.0;
+        let max = (base_follow_range(type_id) as f32).max(self.required_path_length);
+        self.finder.max_visited_nodes = floor(f64::from(max * 16.0));
+    }
+
     /// `resetMaxVisitedNodesMultiplier`.
     pub fn reset_max_visited_nodes_multiplier(&mut self) {
         self.max_visited_nodes_multiplier = 1.0;
@@ -872,6 +888,13 @@ impl PathNavigation {
     /// `tick`.
     pub fn tick(&mut self, mob: &mut MobCtx<'_>, moves: &mut MoveControl) {
         self.ensure_for(mob);
+        // M11d BE: `Bee.createNavigation`'s anonymous navigation does not tick while the bee
+        // pollinates (the pollinate goal drives the move control then).
+        if let crate::entity::mob::species::Species::Bee(data) = &mob.mob().species
+            && data.pollinating
+        {
+            return;
+        }
         if matches!(self.kind, NavKind::WallClimber { .. }) && Navigator::is_done(self) {
             wall_climber::tick_pending(self, mob, moves);
             return;
@@ -1245,6 +1268,10 @@ impl Navigator for PathNavigation {
         match self.kind {
             NavKind::Ground { .. } | NavKind::WallClimber { .. } => solid_render_at(world, below),
             NavKind::Water => !solid_render_at(world, pos),
+            // M11d BE: `Bee`'s flying navigation only needs a non-air block below.
+            NavKind::Fly if crate::entity::mob::kinds::bee::is_bee(&mob.mob().species) => {
+                !plank_data::blocks::is_air(world.state(below))
+            }
             NavKind::Fly => crate::blocks::support::is_face_sturdy(
                 world.state(pos),
                 plank_data::shapes::Face::Up,
@@ -1273,6 +1300,18 @@ impl Navigator for PathNavigation {
 
     fn malus(&self, path_type: PathType) -> f32 {
         self.malus.get(path_type)
+    }
+
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        self.malus.set(path_type, malus);
+    }
+
+    fn set_visited_nodes_multiplier(&mut self, multiplier: f32) {
+        PathNavigation::set_max_visited_nodes_multiplier(self, multiplier);
+    }
+
+    fn reset_visited_nodes_multiplier(&mut self) {
+        PathNavigation::reset_max_visited_nodes_multiplier(self);
     }
 }
 

@@ -66,9 +66,9 @@ pub use storage::{
     SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, WorldStorage,
 };
 pub use world_data::{
-    BorderSettings, ClockSnapshot, DifficultySetting, EndFightState, FlatLayerSpec, FlatSettings,
-    GameRuleSetting, LevelData, LevelSave, SpawnPoint, StoredBiomeSource, StoredGenerator,
-    StoredPortalTicket, WeatherSnapshot, WorldInfo,
+    BorderSettings, ClockSnapshot, DifficultySetting, DragonRespawnStage, EndFightState,
+    FlatLayerSpec, FlatSettings, GameRuleSetting, LevelData, LevelSave, SpawnPoint,
+    StoredBiomeSource, StoredGenerator, StoredPortalTicket, WeatherSnapshot, WorldInfo,
 };
 
 use std::net::SocketAddr;

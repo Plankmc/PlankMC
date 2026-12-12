@@ -246,7 +246,12 @@ pub fn ring_bell(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
         && crate::blocks::families::state::name(cx.mob.world.state(pos)) == "minecraft:bell"
     {
         let entity = cx.mob.id;
-        let _ = crate::redstone::bell::attempt_to_ring_by(cx.mob.world, pos, None, Some(entity));
+        let _ = crate::redstone::bell::attempt_to_ring(
+            cx.mob.world,
+            pos,
+            None,
+            Some(crate::entity::EntityRef::Stored(entity)),
+        );
     }
     true
 }

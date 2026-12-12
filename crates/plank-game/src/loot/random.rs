@@ -40,6 +40,12 @@ pub trait RandomSource {
     /// `nextDouble`: uniform in `[0, 1)`.
     fn next_double(&mut self) -> f64;
 
+    /// `nextBoolean`: one bit. The default reads `nextInt(2)`; the random sources with a
+    /// bit draw (the LCG, Xoroshiro) override it with `next(1) != 0`.
+    fn next_boolean(&mut self) -> bool {
+        self.next_int_bounded(2) == 0
+    }
+
     /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, `min` when `min >= max`.
     fn next_int_between(&mut self, min: i32, max: i32) -> i32 {
         if min >= max {
@@ -227,6 +233,11 @@ impl RandomSource for Xoroshiro {
         let bits = self.next_bits(53) as f64;
         bits * double_unit()
     }
+
+    /// `BitRandomSource.nextBoolean`: `next(1) != 0`.
+    fn next_boolean(&mut self) -> bool {
+        self.next_bits(1) != 0
+    }
 }
 
 /// `LegacyRandomSource`: `java.util.Random`'s 48-bit linear congruential generator.
@@ -300,6 +311,11 @@ impl RandomSource for LegacyRandom {
         #[allow(clippy::cast_precision_loss)]
         let combined = ((upper << 27) + lower) as f64;
         combined * double_unit()
+    }
+
+    /// `BitRandomSource.nextBoolean`: `next(1) != 0`.
+    fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
     }
 }
 

@@ -507,6 +507,18 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
 }
 
 #[test]
+fn a_projectiles_owner_resolves_stored_entities_too() {
+    // No players online: the owner of a breeze's wind charge is a stored entity.
+    let players = rustc_hash::FxHashMap::default();
+    let stored = |uuid: u128| (uuid == 42).then_some(7);
+    assert_eq!(
+        super::generic::owner_entity_id(&players, &stored, 42),
+        Some(7)
+    );
+    assert_eq!(super::generic::owner_entity_id(&players, &stored, 43), None);
+}
+
+#[test]
 fn nobody_is_paired_before_the_chunk_was_sent() {
     let mut game = game(2);
     let alpha = game.join(1, "Alpha", None, 10);
@@ -857,6 +869,19 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
             pig
         ));
     }
+    // Mounting teleported the rider's client; its confirmation lets the vehicle moves in.
+    let seat = game.player(2).pos();
+    game.send(
+        2,
+        Serverbound::AcceptTeleportation(plank_protocol::packets::play::AcceptTeleportation {
+            teleport_id: VarInt(2),
+            x: seat.x,
+            y: seat.y,
+            z: seat.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
     let mark = packets(&bravo).len();
     let packet = |x: f64, y: f64| {
         Serverbound::MoveVehicle(plank_protocol::packets::play::MoveVehicle {

@@ -288,6 +288,7 @@ fn rules(rules: &GameRules) -> Rules {
         spawn_patrols: rules.get_bool("spawn_patrols"),
         spawn_wandering_traders: rules.get_bool("spawn_wandering_traders"),
         raids: rules.get_bool("raids"),
+        spawn_wardens: rules.get_bool("spawn_wardens"),
     }
 }
 
@@ -312,6 +313,20 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunks
             .portals
             .in_square_of(crate::game::portal::PoiKind::LightningRod, center, radius)
+    }
+
+    /// M11d BE: the hives and nests of the level's point-of-interest index, hives first.
+    fn bee_hives_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let mut hives =
+            self.chunks
+                .portals
+                .in_square_of(crate::game::portal::PoiKind::Beehive, center, radius);
+        hives.extend(self.chunks.portals.in_square_of(
+            crate::game::portal::PoiKind::BeeNest,
+            center,
+            radius,
+        ));
+        hives
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
@@ -470,6 +485,10 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         self.changes.context.block_entities.invalidate(pos);
+        self.changes
+            .context
+            .game_events
+            .unregister_block_entities_at(pos);
         self.changes.context.tickers.remove(pos);
         let chunk = self.chunk_mut(pos)?;
         // Only unshare (and dirty) the block entities when there is one to remove.
@@ -663,6 +682,7 @@ fn player_snapshot(
                 ],
                 uuid: player.uuid().as_u128(),
                 time_since_rest: player.time_since_rest(),
+                warden_tracker: player.warden_tracker(),
             }
         })
         .collect()

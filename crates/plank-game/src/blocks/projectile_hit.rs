@@ -168,7 +168,12 @@ pub fn on_projectile_hit(
             // towards the hit face (the owner only feeds a statistic).
             let hit_y = hit.location.y - f64::from(hit.pos.y);
             if bell_proper_hit(state, hit.face, hit_y) {
-                crate::redstone::bell::attempt_to_ring(world, hit.pos, Some(hit.face));
+                crate::redstone::bell::attempt_to_ring(
+                    world,
+                    hit.pos,
+                    Some(hit.face),
+                    projectile.owner.filter(|owner| owner.is_player()),
+                );
             }
         }
         Reaction::Amethyst => {

@@ -179,7 +179,7 @@ memory_ids! {
     SonicBoomSoundCooldown = "sonic_boom_sound_cooldown", Unit;
     SonicBoomSoundDelay = "sonic_boom_sound_delay", Unit;
     LikedPlayer = "liked_player", Uuid;
-    LikedNoteblockPosition = "liked_noteblock", Other;
+    LikedNoteblockPosition = "liked_noteblock", GlobalPos;
     LikedNoteblockCooldownTicks = "liked_noteblock_cooldown_ticks", Int;
     ItemPickupCooldownTicks = "item_pickup_cooldown_ticks", Int;
     SnifferExploredPositions = "sniffer_explored_positions", Other;
@@ -281,6 +281,8 @@ pub enum MemoryValue {
     Uuid(u128),
     /// A block position (M11c1 HG: `nearest_repellent`, `celebrate_location`).
     Pos(BlockPos),
+    /// A position vector (M11d GT: `ram_target`).
+    Vec(Vec3),
     /// A position in a dimension (M11c1: `home`).
     GlobalPos {
         /// The dimension key, e.g. `minecraft:overworld`.
@@ -291,6 +293,9 @@ pub enum MemoryValue {
     /// Positions in dimensions (M11e BJ: `secondary_job_site`, vanilla's
     /// `List<GlobalPos>`), each as its dimension key and block.
     GlobalPosList(Vec<(String, BlockPos)>),
+    /// Positions in a dimension, newest first (M11d SN: the sniffer's explored positions;
+    /// the codec is a list of global positions and is not saved).
+    GlobalPositions(Vec<(String, BlockPos)>),
 }
 
 impl MemoryValue {

@@ -21,6 +21,7 @@ use plank_types::Vec3;
 
 use crate::blocks::families::state::{get_int, name, with_int};
 use crate::blocks::sign::play_block_sound;
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{
     InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -29,6 +30,7 @@ use crate::living::damage::DamageSource;
 use crate::living::respawn::respawn_anchor_works;
 use crate::world::explosion::{self, ExplosionParams};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, remove_block};
 
 /// `RespawnAnchorBlock.MAX_CHARGES`.
@@ -57,6 +59,14 @@ pub fn use_item_on(
         UpdateFlags::ALL,
     );
     play_block_sound(world, hit.pos, "minecraft:block.respawn_anchor.charge");
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(hit.pos),
+        &GameEventContext::of_entity_and_state(
+            EntityRef::Player(context.placer.entity_id),
+            with_int(state, "charges", charges + 1),
+        ),
+    );
     if !context.placer.infinite_materials() {
         stack.shrink(1);
     }
@@ -206,6 +216,7 @@ mod tests {
     fn anchor_charges_with_glowstone() {
         let mut world = MemoryWorld::new();
         world.put(P, anchor(3));
+        world.listen(P, 16);
         let mut stack = glowstone(2);
         let outcome = click(&mut world, GameMode::Survival, Some(&mut stack)).unwrap();
         assert_eq!(
@@ -214,6 +225,13 @@ mod tests {
         );
         assert_eq!(get_int(world.state(P), "charges"), Some(4));
         assert_eq!(stack.count(), 1);
+        // GX: the charge posts `block_change` with the player and the new state.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(P));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(1)));
+        assert_eq!(posts[0].context.affected_state, Some(anchor(4)));
         let charge = sound_id("minecraft:block.respawn_anchor.charge").unwrap();
         assert!(
             world

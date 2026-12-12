@@ -378,8 +378,17 @@ impl MeleeAttack {
             MemoryId::LookTarget,
             MemoryValue::Look(PositionTracker::Entity(target, true)),
         );
-        // M11c1 HG: the hoglin's and the zoglin's own `doHurtTarget` read the brain.
-        kinds::hoglin::brain_hurt_target(cx, memories, target);
+        // M11c1 HG: the hoglin's and the zoglin's own `doHurtTarget` read the brain;
+        // M11c2 WD: the warden's own hit.
+        let warden = matches!(
+            cx.mob.mob().species,
+            crate::entity::mob::species::Species::Warden(_)
+        );
+        if warden {
+            crate::entity::mob::kinds::warden::brain_hurt_target(cx, memories, target);
+        } else {
+            kinds::hoglin::brain_hurt_target(cx, memories, target);
+        }
         memories.set_with_expiry(
             MemoryId::AttackCoolingDown,
             MemoryValue::Bool(true),
