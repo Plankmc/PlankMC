@@ -86,9 +86,13 @@ public final class PlankSeed extends JavaPlugin {
         if (shared instanceof Counting counting) {
             counting.setSeed(seed);
         } else {
-            Field locked = shared.getClass().getDeclaredField("locked");
-            locked.setAccessible(true);
-            locked.setBoolean(shared, false);
+            try {
+                Field locked = shared.getClass().getDeclaredField("locked");
+                locked.setAccessible(true);
+                locked.setBoolean(shared, false);
+            } catch (NoSuchFieldException e) {
+                // a replacement source (the lockstep plugin's recording one) has no lock
+            }
             shared.setSeed(seed);
         }
         if (level) {

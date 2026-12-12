@@ -517,7 +517,10 @@ fn plank_matches_paper_pasture() {
     let plank_text = plank_pasture_dump(SEED);
     fs::write(dir.join("plank.txt"), &plank_text).unwrap();
     let paper_text = run_with("paper", SEED, Pace::Free, &dir, true).unwrap();
-    for line in paper_text.lines().filter(|l| l.starts_with("# L draws")) {
+    for line in paper_text
+        .lines()
+        .filter(|l| l.starts_with("# L draws") || is_early_draw_line(l))
+    {
         println!("note: paper {line}");
     }
     let plank = parse(&plank_text);
@@ -528,6 +531,8 @@ fn plank_matches_paper_pasture() {
             println!("note: {name} head: {line}");
         }
     }
+    println!("note: E draws per record, paper: {:?}", draws_per_record(&paper, 14));
+    println!("note: E draws per record, plank: {:?}", draws_per_record(&plank, 14));
     for line in divergences(&paper, &plank, 14) {
         println!("note: DIVERGENCE {line}");
     }
@@ -536,6 +541,39 @@ fn plank_matches_paper_pasture() {
     if let Some(first) = first {
         panic!("plank and paper diverge: {first}");
     }
+}
+
+/// A `# t<n> E draws:` line of the first ticks (n <= 12), for the report.
+fn is_early_draw_line(line: &str) -> bool {
+    line.strip_prefix("# t")
+        .and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(n, rest)| rest.starts_with("E draws") && n.parse::<usize>().is_ok_and(|n| n <= 12))
+}
+
+/// Entity-random draws made in each record, from the `#streams` states (LCG steps between two
+/// states, searched up to 500), for the first `limit` records.
+fn draws_per_record(dump: &Dump, limit: usize) -> Vec<Option<u32>> {
+    const MULT: u64 = 0x5_DEEC_E66D;
+    const MASK: u64 = (1 << 48) - 1;
+    let state = |t: usize| {
+        dump.records
+            .get(&t)
+            .and_then(|r| r.get("#streams"))
+            .and_then(|f| f.get("E"))
+            .and_then(|v| u64::from_str_radix(v, 16).ok())
+    };
+    (1..=limit)
+        .map(|t| {
+            let (mut s, to) = (state(t - 1)?, state(t)?);
+            (0..=500_u32).find(|_| {
+                if s == to {
+                    return true;
+                }
+                s = (s.wrapping_mul(MULT).wrapping_add(11)) & MASK;
+                false
+            })
+        })
+        .collect()
 }
 
 fn notes_dir(name: &str) -> PathBuf {

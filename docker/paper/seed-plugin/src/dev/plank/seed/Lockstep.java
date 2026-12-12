@@ -146,10 +146,12 @@ final class Lockstep implements Listener {
     }
 
     private Recording recording;
+    private ERecording entityRecording;
 
     private void begin(long seed, int ticks, String runName, String scenario, boolean count) throws IOException, ReflectiveOperationException {
         world = Bukkit.getWorlds().get(0);
         recording = null;
+        entityRecording = null;
         if (count) {
             // Replaces the level random (a private final field) by an equivalent source that
             // records its draws by caller, to find what the reference draws that Plank does not.
@@ -157,6 +159,10 @@ final class Lockstep implements Listener {
             Field f = find(level.getClass(), "random");
             recording = new Recording(0L);
             f.set(level, recording);
+            // The shared entity random too: entities made from now on take this one. Same
+            // algorithm (Paper's is a ThreadUnsafeRandom subclass with the default nextDouble).
+            entityRecording = new ERecording(0L);
+            Entity.SHARED_RANDOM = entityRecording;
         }
         name = runName;
         total = ticks;
@@ -192,6 +198,64 @@ final class Lockstep implements Listener {
         dump();
         if (recording != null) {
             recording.on = true;
+            entityRecording.on = true;
+        }
+    }
+
+    /** The entity random with the draws of each tick by caller (counting mode, first ticks only). */
+    static final class ERecording extends ThreadUnsafeRandom {
+        volatile boolean on;
+        private final Map<String, Long> tick = new TreeMap<>();
+
+        ERecording(long seed) {
+            super(seed);
+        }
+
+        private synchronized void record() {
+            StringBuilder where = new StringBuilder();
+            int taken = 0;
+            for (StackWalker.StackFrame fr : StackWalker.getInstance().walk(st -> st.toList())) {
+                String cls = fr.getClassName();
+                if (cls.startsWith("java.") || cls.startsWith("jdk.") || cls.startsWith("dev.plank.seed")
+                        || cls.endsWith("ThreadUnsafeRandom") || cls.endsWith("BitRandomSource")
+                        || cls.endsWith("util.RandomSource") || cls.endsWith("ERecording")) {
+                    continue;
+                }
+                if (taken++ > 0) {
+                    where.append(" < ");
+                }
+                where.append(cls.substring(cls.lastIndexOf('.') + 1)).append('.').append(fr.getMethodName());
+                if (taken == 3) {
+                    break;
+                }
+            }
+            tick.merge(where.toString(), 1L, Long::sum);
+        }
+
+        synchronized String flush(int record) {
+            if (tick.isEmpty()) {
+                return "";
+            }
+            StringBuilder sb = new StringBuilder("# t").append(record).append(" E draws:");
+            tick.forEach((k, v) -> sb.append(" | ").append(v).append(" x ").append(k));
+            tick.clear();
+            return sb.append('\n').toString();
+        }
+
+        @Override
+        public int next(int bits) {
+            if (on) {
+                record();
+            }
+            return super.next(bits);
+        }
+
+        @Override
+        public int nextInt() {
+            if (on) {
+                record();
+            }
+            return super.nextInt();
         }
     }
 
@@ -300,6 +364,9 @@ final class Lockstep implements Listener {
         }
         lastTime = now;
         recorded++;
+        if (entityRecording != null && recorded <= 40) {
+            out.write(entityRecording.flush(recorded));
+        }
         dump();
         if (recorded >= total) {
             if (recording != null) {
