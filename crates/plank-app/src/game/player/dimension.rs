@@ -201,6 +201,8 @@ impl ServerState {
             self.queue_level_work(QueuedLevelWork::Change(connection, transition));
             return LevelChange::Queued;
         }
+        // M11d SK-R3: a player changing level leaves its vehicle first.
+        super::super::riding::dismount_now(self, connection);
         let Some(old_level) = self.player_level(connection) else {
             return LevelChange::Refused;
         };

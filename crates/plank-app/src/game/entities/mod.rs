@@ -60,6 +60,7 @@ mod projectile_view;
 mod pufferfish;
 mod static_view;
 mod summon;
+mod vehicle_view;
 
 use std::collections::BTreeSet;
 
@@ -79,7 +80,8 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    EntityDataItem, EntityDataValue, LevelEvent, Sound, SoundEventRef, TakeItemEntity,
+    EntityDataItem, EntityDataValue, LevelEvent, SetEntityLink, Sound, SoundEventRef,
+    TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
@@ -94,6 +96,7 @@ pub(crate) use summon::{SummonError, spawn_egg_type};
 
 use super::ServerState;
 use super::commands::arguments::PlayerView;
+use super::commands::{Anchor, CommandSource, PermissionSet, Sender};
 use super::player::Player;
 use super::tracking::{EntityExtras, EntityView, Pairing};
 
@@ -591,6 +594,7 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
             view
         }),
         EntityKind::Static(_) => static_view::view(entity),
+        EntityKind::Vehicle(_) => vehicle_view::view(entity),
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
         // M11a: TK's mob view; the generic view until it lands.
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
@@ -931,7 +935,7 @@ impl ServerState {
     /// Adds `record` unpaired (riding `vehicle`, when given), then its simulated passengers
     /// (`loadEntityRecursive`: their constructor draws after the vehicle's), recursively; the
     /// ids join `added` in that order. Returns the record's id.
-    fn add_with_passengers(
+    pub(crate) fn add_with_passengers(
         &mut self,
         mut record: Entity,
         vehicle: Option<i32>,
@@ -1025,7 +1029,7 @@ impl ServerState {
     }
 
     /// Pairs the store's entity `id` with its viewers at once (a spawn, D8).
-    fn pair_store_entity(&mut self, id: i32) {
+    pub(crate) fn pair_store_entity(&mut self, id: i32) {
         let store = &self.block_changes.context.entities;
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;
@@ -1072,10 +1076,44 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
+                EntityEvent::CommandBlock { id, command } => {
+                    self.run_command_block(id, &command);
+                }
                 other => self.apply_entity_event(&other),
             }
         }
         self.refresh_store_records();
+    }
+
+    /// Runs a command block entity's command (M11d MH): a command block minecart queued it
+    /// from its activator rail. The source is at the cart, with gamemaster permissions and a
+    /// null sender (the cart's `LastOutput` is not captured yet, a known difference); the
+    /// `command_blocks_work` rule gates it. The source level is the spawn level (the tick does
+    /// not carry the level id).
+    fn run_command_block(&mut self, id: i32, command: &str) {
+        if !self.game_rule_bool("command_blocks_work") {
+            return;
+        }
+        let Some(entity) = self.block_changes.context.entities.get(id) else {
+            return;
+        };
+        let pos = entity.base.pos;
+        let rot = (entity.base.pitch, entity.base.yaw);
+        let source = CommandSource {
+            sender: Sender::Null,
+            pos,
+            rot,
+            level: self.spawn_level(),
+            permissions: PermissionSet::level_based(2),
+            display_name: TextComponent::text("@"),
+            text_name: "@".to_owned(),
+            entity: None,
+            store_entity: Some(id),
+            silent: false,
+            anchor: Anchor::Feet,
+            signed_command: false,
+        };
+        self.dispatch_command(source, command, None);
     }
 
     /// The server-side motion of the player with entity id `id`.
@@ -1244,11 +1282,21 @@ impl ServerState {
             EntityEvent::BossBar(update) => self.send_boss_bar_update(update),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
             // player requests and explosions are handled by the drain itself.
+            // M11d LD: the leash link to the viewers of the leashed entity.
+            EntityEvent::LeashLink { id, holder } => {
+                if let Some(packet) = encode(&SetEntityLink {
+                    source: *id,
+                    dest: *holder,
+                }) {
+                    self.send_to_viewers_and_self(*id, &packet);
+                }
+            }
             EntityEvent::DataDirty { .. }
             | EntityEvent::PlayerHurt { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
             | EntityEvent::PlayerDied { .. }
+            | EntityEvent::CommandBlock { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

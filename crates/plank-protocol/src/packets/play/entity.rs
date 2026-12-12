@@ -81,6 +81,16 @@ pub struct SetPassengers {
     pub passengers: Vec<VarInt>,
 }
 
+/// `minecraft:set_entity_link`: the leash holder of an entity (`dest` 0 unleashes it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_ENTITY_LINK)]
+pub struct SetEntityLink {
+    /// The leashed entity's id.
+    pub source: i32,
+    /// The holder's entity id, 0 for none.
+    pub dest: i32,
+}
+
 // =============================================================================================
 // Movement
 // =============================================================================================
@@ -474,6 +484,10 @@ pub mod player_data {
     pub const ABSORPTION: u8 = 17;
     /// Score (int).
     pub const SCORE: u8 = 18;
+    /// The left shoulder parrot's variant (optional unsigned int, M11d PR).
+    pub const SHOULDER_PARROT_LEFT: u8 = 19;
+    /// The right shoulder parrot's variant (optional unsigned int, M11d PR).
+    pub const SHOULDER_PARROT_RIGHT: u8 = 20;
 }
 
 /// Synched data indices of an item entity (`ItemEntity`).
@@ -1195,6 +1209,23 @@ pub struct TeleportEntity {
     pub on_ground: bool,
 }
 
+/// `minecraft:move_vehicle`: the server puts a client-moved vehicle back where it was
+/// (`ClientboundMoveVehiclePacket`: its position and rotation).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::MOVE_VEHICLE)]
+pub struct MoveVehicle {
+    /// X.
+    pub x: f64,
+    /// Y.
+    pub y: f64,
+    /// Z.
+    pub z: f64,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+}
+
 /// `minecraft:set_camera`: the client watches through an entity (its own id to return to its
 /// player) (`ClientboundSetCameraPacket`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
@@ -1430,6 +1461,23 @@ mod m10_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn m11d_move_vehicle_round_trips() {
+        let packet = super::MoveVehicle {
+            x: 1.5,
+            y: 64.0,
+            z: -2.5,
+            yaw: 90.0,
+            pitch: -10.0,
+        };
+        let bytes = crate::encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], u8::try_from(super::cb::MOVE_VEHICLE).unwrap());
+        assert_eq!(
+            crate::decode_exact::<super::MoveVehicle>(&bytes[1..]).unwrap(),
+            packet
+        );
+    }
+
     use super::*;
     use crate::decode_exact;
     use proptest::prelude::*;

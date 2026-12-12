@@ -108,6 +108,17 @@ impl Default for NavKind {
 }
 
 impl NavKind {
+    /// The Java simple name of the navigation class (the oracle's `N` line).
+    pub const fn java_name(&self) -> &'static str {
+        match self {
+            Self::Ground { .. } => "GroundPathNavigation",
+            Self::Water => "WaterBoundPathNavigation",
+            Self::Fly => "FlyingPathNavigation",
+            Self::Amphibious => "AmphibiousPathNavigation",
+            Self::WallClimber { .. } => "WallClimberNavigation",
+        }
+    }
+
     /// `canNavigateGround`: ground, wall climber and amphibious navigations.
     pub const fn can_navigate_ground(&self) -> bool {
         matches!(
@@ -360,7 +371,10 @@ impl PathNavigation {
                 EvalKind::Walk => Evaluator::Walk(WalkNodeEvaluator::new(false)),
                 EvalKind::Swim => Evaluator::Swim(SwimNodeEvaluator::new(self.allow_breaching)),
                 EvalKind::Fly => Evaluator::Fly(FlyNodeEvaluator::new()),
-                EvalKind::Amphibious => Evaluator::Amphibious(AmphibiousNodeEvaluator::new(false)),
+                // The frog's own evaluator prefers shallow swimming.
+                EvalKind::Amphibious => {
+                    Evaluator::Amphibious(AmphibiousNodeEvaluator::new(name == "minecraft:frog"))
+                }
             };
             *self.evaluator.flags_mut() = EvalFlags {
                 can_pass_doors: profile.can_pass_doors,
@@ -437,6 +451,26 @@ impl PathNavigation {
         &self.malus
     }
 
+    /// The node evaluator's Java simple name (the oracle's `N` line).
+    pub fn evaluator_name(&self) -> &'static str {
+        match self.evaluator {
+            Evaluator::Walk(_) => "WalkNodeEvaluator",
+            Evaluator::Swim(_) => "SwimNodeEvaluator",
+            Evaluator::Fly(_) => "FlyNodeEvaluator",
+            Evaluator::Amphibious(_) => "AmphibiousNodeEvaluator",
+        }
+    }
+
+    /// `NodeEvaluator.canOpenDoors`.
+    pub fn can_open_doors(&self) -> bool {
+        self.evaluator.flags().can_open_doors
+    }
+
+    /// `NodeEvaluator.canPassDoors`.
+    pub fn can_pass_doors(&self) -> bool {
+        self.evaluator.flags().can_pass_doors
+    }
+
     /// Sets the mob's malus for `t` (`setPathfindingMalus`).
     pub fn set_malus(&mut self, t: PathType, malus: f32) {
         self.malus.set(t, malus);
@@ -494,6 +528,22 @@ impl PathNavigation {
     /// `setMaxVisitedNodesMultiplier`.
     pub fn set_max_visited_nodes_multiplier(&mut self, multiplier: f32) {
         self.max_visited_nodes_multiplier = multiplier;
+    }
+
+    /// The baby happy ghast's `BabyFlyingPathNavigation` (M11d HG): a flying navigation
+    /// (no doors opened, doors passed, floating allowed) with a required path length of 48,
+    /// and the node cap recomputed for it.
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+    pub fn set_flying_baby(&mut self, type_id: i32) {
+        self.kind = NavKind::Fly;
+        self.evaluator = Evaluator::Fly(FlyNodeEvaluator::new());
+        let flags = self.evaluator.flags_mut();
+        flags.can_open_doors = false;
+        flags.can_pass_doors = true;
+        flags.can_float = true;
+        self.required_path_length = 48.0;
+        let max = (base_follow_range(type_id) as f32).max(self.required_path_length);
+        self.finder.max_visited_nodes = floor(f64::from(max * 16.0));
     }
 
     /// `resetMaxVisitedNodesMultiplier`.
@@ -838,6 +888,13 @@ impl PathNavigation {
     /// `tick`.
     pub fn tick(&mut self, mob: &mut MobCtx<'_>, moves: &mut MoveControl) {
         self.ensure_for(mob);
+        // M11d BE: `Bee.createNavigation`'s anonymous navigation does not tick while the bee
+        // pollinates (the pollinate goal drives the move control then).
+        if let crate::entity::mob::species::Species::Bee(data) = &mob.mob().species
+            && data.pollinating
+        {
+            return;
+        }
         if matches!(self.kind, NavKind::WallClimber { .. }) && Navigator::is_done(self) {
             wall_climber::tick_pending(self, mob, moves);
             return;
@@ -1201,12 +1258,21 @@ impl Navigator for PathNavigation {
         match self.kind {
             NavKind::Ground { .. } | NavKind::WallClimber { .. } => solid_render_at(world, below),
             NavKind::Water => !solid_render_at(world, pos),
+            // M11d BE: `Bee`'s flying navigation only needs a non-air block below.
+            NavKind::Fly if crate::entity::mob::kinds::bee::is_bee(&mob.mob().species) => {
+                !plank_data::blocks::is_air(world.state(below))
+            }
             NavKind::Fly => crate::blocks::support::is_face_sturdy(
                 world.state(pos),
                 plank_data::shapes::Face::Up,
                 plank_data::physics::SupportType::Full,
             ),
-            NavKind::Amphibious => !plank_data::blocks::is_air(world.state(below)),
+            NavKind::Amphibious => {
+                match crate::entity::mob::kinds::turtle::stable_destination(mob, pos) {
+                    Some(stable) => stable,
+                    None => !plank_data::blocks::is_air(world.state(below)),
+                }
+            }
         }
     }
 
@@ -1224,6 +1290,18 @@ impl Navigator for PathNavigation {
 
     fn malus(&self, path_type: PathType) -> f32 {
         self.malus.get(path_type)
+    }
+
+    fn set_malus(&mut self, path_type: PathType, malus: f32) {
+        self.malus.set(path_type, malus);
+    }
+
+    fn set_visited_nodes_multiplier(&mut self, multiplier: f32) {
+        PathNavigation::set_max_visited_nodes_multiplier(self, multiplier);
+    }
+
+    fn reset_visited_nodes_multiplier(&mut self) {
+        PathNavigation::reset_max_visited_nodes_multiplier(self);
     }
 }
 

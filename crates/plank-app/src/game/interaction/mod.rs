@@ -99,6 +99,8 @@ pub(in crate::game) struct HandOnMob<'a> {
     pub age_lock_toggled: bool,
     /// The filled bucket of a caught fish (M11b FI).
     pub caught: Option<ItemStack>,
+    /// The held saddle equipped into an unsaddled mob (M11d RD).
+    pub saddle_equipped: bool,
     /// The mob's answer.
     pub result: plank_game::interaction::use_on::InteractionResult,
 }
@@ -266,6 +268,10 @@ impl ServerState {
     ///   (`caught`).
     ///
     /// The changed stack reaches the player with the next menu broadcast.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one branch per hand-on-mob rule, in vanilla order"
+    )]
     pub(in crate::game) fn use_hand_on_mob(
         &mut self,
         connection: ConnectionId,
@@ -278,6 +284,7 @@ impl ServerState {
             before,
             age_lock_toggled,
             caught,
+            saddle_equipped,
             result,
         } = used;
         let item = before.item();
@@ -289,14 +296,33 @@ impl ServerState {
             || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")
         {
             caught
+        } else if type_name == "minecraft:axolotl" && name == "minecraft:tropical_fish_bucket" {
+            // AX: `Axolotl.usePlayerItem` gives a water bucket for the tropical fish bucket.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
+        } else if matches!(
+            type_name,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && plank_game::entity::mob::kinds::abstract_nautilus::is_bucket_food(item)
+        {
+            // NT: `AbstractNautilus.usePlayerItem` gives a water bucket for a bucket food.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
         } else {
             None
         };
-        if matches!(type_name, "minecraft:sheep" | "minecraft:bogged") && name == "minecraft:shears"
+        if matches!(
+            type_name,
+            "minecraft:sheep" | "minecraft:bogged" | "minecraft:snow_golem"
+        ) && name == "minecraft:shears"
         {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:iron_golem"
+            && name == "minecraft:iron_ingot"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11d IG: one ingot repairs the golem.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:sulfur_cube"
             && matches!(name, "minecraft:shears" | "minecraft:flint_and_steel")
         {
@@ -313,6 +339,30 @@ impl ServerState {
             && result == InteractionResult::Success(SwingSource::Client)
         {
             self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && name == "minecraft:bone"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11d WF: the taming bone is used whether the roll tamed the wolf or not.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: one dye recolours the collar.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && before.item().name() == "minecraft:wolf_armor"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: the wolf armour goes onto the body slot.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:wolf"
+            && name == "minecraft:shears"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d WF: shears take the armour off and take one damage.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if let Some(filled) = filled {
             let infinite_materials = self
                 .players
@@ -353,6 +403,18 @@ impl ServerState {
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
+        } else if type_name == "minecraft:happy_ghast"
+            && plank_game::entity::mob::kinds::happy_ghast::can_equip_harness(item)
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d HG: the harness went into the body slot.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:happy_ghast" && name == "minecraft:shears" {
+            // M11d HG: the shears took the harness off.
+            self.damage_hand_item(connection, hand, before, 1);
+        } else if saddle_equipped {
+            // M11d RD: the saddle went into the mob's saddle slot.
+            self.consume_hand_item(connection, hand);
         } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
             || (age_lock_toggled && name == "minecraft:golden_dandelion")
         {
@@ -379,7 +441,7 @@ impl ServerState {
 
     /// `hurtAndBreak(amount, player, hand)` of the `before` stack in `hand` (a creative player's
     /// is spared): the stack stored back, the hand's break event when it broke.
-    fn damage_hand_item(
+    pub(in crate::game) fn damage_hand_item(
         &mut self,
         connection: ConnectionId,
         hand: Hand,

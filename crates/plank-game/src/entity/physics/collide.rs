@@ -420,6 +420,25 @@ pub fn collect_colliders(
     colliders
 }
 
+/// [`collect_colliders`] plus the entity colliders of the area (M11d SK-V): boats and live
+/// shulkers that `context`'s mover may collide with (never its own riders), as their boxes.
+fn collect_colliders_with_entities(
+    world: &dyn BlockWorld,
+    context: &CollisionContext,
+    area: &Aabb,
+    position: Option<Vec3>,
+) -> Colliders {
+    let mut colliders = collect_colliders(world, context, area, position);
+    colliders
+        .boxes
+        .extend(crate::entity::collider::collider_boxes(
+            world,
+            area,
+            context.entity,
+        ));
+    colliders
+}
+
 /// `Entity.collide(movement)` for a box (Moonrise's form): the part of `movement` the box can
 /// travel, stepping up by at most `max_up_step` when it collides sideways on the ground
 /// (`on_ground`: the entity was on the ground before the move).
@@ -459,8 +478,9 @@ pub fn collide_entity(
     } else {
         expand_towards(aabb, movement)
     };
-    // No entity collides with another in M10 (static boats and minecarts do not, §5).
-    let colliders = collect_colliders(world, context, &initial, Some(position));
+    // No entity collides with another in M10 (static boats and minecarts do not, §5); M11d
+    // SK-V adds the entity colliders (boats and live shulkers, never the mover's riders).
+    let colliders = collect_colliders_with_entities(world, context, &initial, Some(position));
     let collided = perform_collisions(movement, aabb, &colliders);
 
     let collided_x = collided.x != movement.x;
@@ -480,7 +500,8 @@ pub fn collide_entity(
     if !collided_down {
         retrieval = expand_towards(&retrieval, Vec3::new(0.0, f64::from(-1.0e-5_f32), 0.0));
     }
-    let step_colliders = collect_colliders(world, context, &retrieval, Some(position));
+    let step_colliders =
+        collect_colliders_with_entities(world, context, &retrieval, Some(position));
     #[allow(
         clippy::cast_possible_truncation,
         reason = "vanilla compares the step heights as floats"

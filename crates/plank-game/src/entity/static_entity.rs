@@ -1,7 +1,7 @@
 //! Static entities (M10 design D41): item frames, glow item frames, paintings, armor stands,
-//! minecarts, boats and chest boats, end crystals and leash knots in loaded chunks, decoded
-//! from their stored NBT, tracked and paired with their data, never ticked, saved byte for
-//! byte.
+//! end crystals and leash knots in loaded chunks, decoded from their stored NBT, tracked and
+//! paired with their data, never ticked, saved byte for byte. Boats and minecarts left this
+//! path for the live vehicle record in M11d (SK-V).
 //!
 //! A record keeps the stored compound unchanged ([`StaticEntity::raw`], written back as it was
 //! read, D9); everything the trackers show is derived from it on demand:
@@ -15,12 +15,9 @@
 //!   holder); an armor stand's client flags (`Small` 0x01, `ShowArms` 0x04, `NoBasePlate`
 //!   0x08, `Marker` 0x10), poses (`Pose.{Head, Body, LeftArm, RightArm, LeftLeg, RightLeg}`),
 //!   health (`Health` clamped to the maximum, the maximum when missing), `Invisible` and
-//!   `FallFlying`; a minecart's display block (`DisplayState`, a block state string; Paper
-//!   ignores a compound) and offset (`DisplayOffset`), a command block minecart's command and
-//!   last output (a furnace minecart's fuel flag comes from its tick: never shown); an end
-//!   crystal's beam target (`beam_target`, or the older `BeamTarget` compound) and bottom
-//!   (`ShowBottom`, true when missing). Boats and leash knots only have the common keys (a boat's bubble time and
-//!   damage stay at their defaults).
+//!   `FallFlying`; an end crystal's beam target (`beam_target`, or the older `BeamTarget`
+//!   compound) and bottom (`ShowBottom`, true when missing). A leash knot only has the common
+//!   keys.
 //! * [`StaticEntity::equipment`]: an armor stand's equipment (`equipment.{mainhand, offhand,
 //!   feet, legs, chest, head, body, saddle}`, or the older `HandItems`/`ArmorItems` lists) in
 //!   slot order, empty slots left out (the pairing's `set_equipment`).
@@ -56,7 +53,7 @@ pub struct StaticEntity {
     pub raw: Compound,
 }
 
-/// The static kinds of D41.
+/// The static kinds of D41. Boats and minecarts are live vehicle records (M11d SK-V).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaticKind {
     /// `minecraft:item_frame`.
@@ -67,10 +64,6 @@ pub enum StaticKind {
     Painting,
     /// `minecraft:armor_stand`.
     ArmorStand,
-    /// Every minecart.
-    Minecart,
-    /// Every boat, chest boat and raft.
-    Boat,
     /// `minecraft:end_crystal`.
     EndCrystal,
     /// `minecraft:leash_knot`.
@@ -89,8 +82,6 @@ impl StaticKind {
             "decoration.ArmorStand" => Self::ArmorStand,
             "decoration.LeashFenceKnotEntity" => Self::LeashKnot,
             "boss.enderdragon.EndCrystal" => Self::EndCrystal,
-            _ if class.starts_with("vehicle.minecart.") => Self::Minecart,
-            _ if class.starts_with("vehicle.boat.") => Self::Boat,
             _ => return None,
         })
     }
@@ -271,14 +262,14 @@ fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
 }
 
 /// A stored text component, if the tag is one (a string, a compound or a list).
-fn component(tag: &Tag) -> Option<Tag> {
+pub(crate) fn component(tag: &Tag) -> Option<Tag> {
     matches!(tag, Tag::String(_) | Tag::Compound(_) | Tag::List(_)).then(|| tag.clone())
 }
 
 /// A stored block state, read by `BlockState.CODEC` (a name string or an `{id, properties}`
 /// compound; Paper ignores a `{Name, Properties}` compound, M10 W4 capture, as for falling
 /// blocks).
-fn block_state(tag: &Tag) -> Option<u16> {
+pub(crate) fn block_state(tag: &Tag) -> Option<u16> {
     nbt::read_state_tag(tag)
 }
 
@@ -475,41 +466,7 @@ impl StaticEntity {
             return Vec::new();
         };
         let raw = &self.raw;
-        let mut out: Vec<(&'static str, StaticValue)> = Vec::new();
-        // `Entity.load`.
-        let mut shared = 0_u8;
-        if self.flag("HasVisualFire") {
-            shared |= 0x01;
-        }
-        if kind.reads_invisible() && self.flag("Invisible") {
-            shared |= 0x20;
-        }
-        if self.flag("Glowing") {
-            shared |= 0x40;
-        }
-        if kind == StaticKind::ArmorStand && self.flag("FallFlying") {
-            shared |= 0x80;
-        }
-        out.push(("DATA_SHARED_FLAGS_ID", StaticValue::Byte(shared)));
-        if let Some(air) = raw.short("Air") {
-            out.push(("DATA_AIR_SUPPLY_ID", StaticValue::Int(i32::from(air))));
-        }
-        if let Some(name) = raw.get("CustomName").and_then(component) {
-            out.push(("DATA_CUSTOM_NAME", StaticValue::OptionalComponent(name)));
-        }
-        out.push((
-            "DATA_CUSTOM_NAME_VISIBLE",
-            StaticValue::Boolean(self.flag("CustomNameVisible")),
-        ));
-        out.push(("DATA_SILENT", StaticValue::Boolean(self.flag("Silent"))));
-        out.push((
-            "DATA_NO_GRAVITY",
-            StaticValue::Boolean(self.flag("NoGravity")),
-        ));
-        out.push((
-            "DATA_TICKS_FROZEN",
-            StaticValue::Int(raw.int("TicksFrozen").unwrap_or(0)),
-        ));
+        let mut out = common_values(raw, kind.reads_invisible(), kind == StaticKind::ArmorStand);
         if let Some(direction) = self.direction() {
             out.push(("DATA_DIRECTION", StaticValue::Direction(direction)));
         }
@@ -531,7 +488,6 @@ impl StaticEntity {
                 }
             }
             StaticKind::ArmorStand => self.armor_stand_values(type_id, &mut out),
-            StaticKind::Minecart => self.minecart_values(&mut out),
             StaticKind::EndCrystal => {
                 let target = raw
                     .get("beam_target")
@@ -543,7 +499,7 @@ impl StaticEntity {
                     StaticValue::Boolean(raw.boolean("ShowBottom").unwrap_or(true)),
                 ));
             }
-            StaticKind::Boat | StaticKind::LeashKnot => {}
+            StaticKind::LeashKnot => {}
         }
         out
     }
@@ -589,42 +545,11 @@ impl StaticEntity {
         }
     }
 
-    fn minecart_values(&self, out: &mut Vec<(&'static str, StaticValue)>) {
-        let raw = &self.raw;
-        let display = raw.get("DisplayState").and_then(block_state);
-        out.push((
-            "DATA_ID_CUSTOM_DISPLAY_BLOCK",
-            StaticValue::OptionalBlockState(display.filter(|state| *state != 0)),
-        ));
-        if let Some(offset) = raw.int("DisplayOffset") {
-            out.push(("DATA_ID_DISPLAY_OFFSET", StaticValue::Int(offset)));
-        }
-        if let Some(command) = raw.string("Command") {
-            out.push((
-                "DATA_ID_COMMAND_NAME",
-                StaticValue::String(command.to_owned()),
-            ));
-        }
-        if let Some(output) = raw.get("LastOutput").and_then(component) {
-            out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
-        }
-    }
-
     /// The synched values of the record of type `type_id` that differ from the class's
     /// defaults, in index order (the pairing's `set_entity_data`, `getNonDefaultValues`).
     /// Values whose accessor the type's layout lacks are left out.
     pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
-        let mut out: Vec<(u8, StaticValue)> = self
-            .named_values(type_id)
-            .into_iter()
-            .filter_map(|(name, value)| {
-                let index = data::index(type_id, name)?;
-                let slot = data::slot(type_id, index)?;
-                (!is_default(&value, &slot.default)).then_some((index, value))
-            })
-            .collect();
-        out.sort_by_key(|(index, _)| *index);
-        out
+        filter_defaults(self.named_values(type_id), type_id)
     }
 
     /// Where a teleport to `target` puts the record whose position is `current`: the target
@@ -658,15 +583,95 @@ impl StaticEntity {
         );
         raw.insert("OnGround", Tag::Byte(i8::from(base.on_ground)));
         if let Some(block) = block {
-            if raw.contains_key("TileX") && !raw.contains_key("block_pos") {
-                raw.insert("TileX", Tag::Int(block.x));
-                raw.insert("TileY", Tag::Int(block.y));
-                raw.insert("TileZ", Tag::Int(block.z));
-            } else {
-                raw.insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
-            }
+            self.set_block_pos(block);
         }
     }
+
+    /// The stored position becomes `pos` and, for a hanging record with a `block`, the block
+    /// follows it (`BlockAttachedEntity.setPos` recalculates the bounding box): what a summon
+    /// needs after loading at the origin and snapping to the command position.
+    pub fn snap_to(&mut self, pos: Vec3, block: Option<BlockPos>) {
+        self.raw.insert("Pos", doubles(pos));
+        if let Some(block) = block {
+            self.set_block_pos(block);
+        }
+    }
+
+    /// The hanging block, in the form the record stores it (`block_pos`, or the older
+    /// `TileX`/`TileY`/`TileZ`).
+    fn set_block_pos(&mut self, block: BlockPos) {
+        if self.raw.contains_key("TileX") && !self.raw.contains_key("block_pos") {
+            self.raw.insert("TileX", Tag::Int(block.x));
+            self.raw.insert("TileY", Tag::Int(block.y));
+            self.raw.insert("TileZ", Tag::Int(block.z));
+        } else {
+            self.raw
+                .insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
+        }
+    }
+}
+
+/// The synched values every entity derives from `Entity.load`'s common keys, by accessor name
+/// (defaults included): `reads_invisible` when the kind's `Invisible` key sets the shared
+/// flag, `fall_flying` when it reads `FallFlying` (an armor stand).
+pub(crate) fn common_values(
+    raw: &Compound,
+    reads_invisible: bool,
+    fall_flying: bool,
+) -> Vec<(&'static str, StaticValue)> {
+    let flag = |key: &str| raw.boolean(key).unwrap_or(false);
+    let mut out: Vec<(&'static str, StaticValue)> = Vec::new();
+    // `Entity.load`.
+    let mut shared = 0_u8;
+    if flag("HasVisualFire") {
+        shared |= 0x01;
+    }
+    if reads_invisible && flag("Invisible") {
+        shared |= 0x20;
+    }
+    if flag("Glowing") {
+        shared |= 0x40;
+    }
+    if fall_flying && flag("FallFlying") {
+        shared |= 0x80;
+    }
+    out.push(("DATA_SHARED_FLAGS_ID", StaticValue::Byte(shared)));
+    if let Some(air) = raw.short("Air") {
+        out.push(("DATA_AIR_SUPPLY_ID", StaticValue::Int(i32::from(air))));
+    }
+    if let Some(name) = raw.get("CustomName").and_then(component) {
+        out.push(("DATA_CUSTOM_NAME", StaticValue::OptionalComponent(name)));
+    }
+    out.push((
+        "DATA_CUSTOM_NAME_VISIBLE",
+        StaticValue::Boolean(flag("CustomNameVisible")),
+    ));
+    out.push(("DATA_SILENT", StaticValue::Boolean(flag("Silent"))));
+    out.push(("DATA_NO_GRAVITY", StaticValue::Boolean(flag("NoGravity"))));
+    out.push((
+        "DATA_TICKS_FROZEN",
+        StaticValue::Int(raw.int("TicksFrozen").unwrap_or(0)),
+    ));
+    out
+}
+
+/// The values of type `type_id` that differ from its slots' defaults, in index order (the
+/// pairing's `set_entity_data`, `getNonDefaultValues`): values whose accessor the type's
+/// layout lacks are left out.
+pub(crate) fn filter_defaults(
+    values: Vec<(&'static str, StaticValue)>,
+    type_id: i32,
+) -> Vec<(u8, StaticValue)> {
+    let mut out: Vec<(u8, StaticValue)> = values
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let index = data::index(type_id, name)?;
+            let slot = data::slot(type_id, index)?;
+            (!is_default(&value, &slot.default)).then_some((index, value))
+        })
+        .collect();
+    out.sort_by_key(|(index, _)| *index);
+    out
 }
 
 #[cfg(test)]

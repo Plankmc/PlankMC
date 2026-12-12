@@ -15,8 +15,8 @@
 //! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
 //! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
 //! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
-//! `4 × (1 + width × 20)` doubles on the entity random (rounded up as the loop runs), and
-//! game event `splash` (not modelled, M11).
+//! `1 + width * 20` rounds of 3 doubles (the bubble loop) then 2 (the splash loop) on
+//! the entity random (rounded up as each loop runs), and
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
@@ -250,7 +250,15 @@ fn splash(world: &mut dyn BlockWorld, body: &ContactBody) {
     play_entity_sound(world, body, sound, volume, pitch);
     let rounds = particle_rounds(body.width);
     let random = &mut world.context().entity_random;
-    for _ in 0..rounds * 4 {
+    // The bubble loop: xo, zo and the motion's y drop.
+    for _ in 0..rounds {
+        random.next_double();
+        random.next_double();
+        random.next_double();
+    }
+    // The splash loop: xo and zo.
+    for _ in 0..rounds {
+        random.next_double();
         random.next_double();
     }
 }
@@ -489,7 +497,8 @@ mod tests {
         );
         let mut expected = JavaRandom::new(42);
         let pitch = 1.0 + (expected.next_float() - expected.next_float()) * 0.4;
-        for _ in 0..24 {
+        // Both particle loops of `doWaterSplashEffect`: 3 doubles then 2 per round.
+        for _ in 0..6 * 3 + 6 * 2 {
             expected.next_double();
         }
         let heights = update_fluid_state(&mut world, EntityRef::Stored(id));

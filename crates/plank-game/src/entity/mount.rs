@@ -1,14 +1,22 @@
-//! Narrow mob-on-mob mount seam for M11b jockeys (design D11).
+//! Mount seam: stored mob/vehicle links (M11b jockeys, design D11) and the player rider
+//! link (M11d SK-R).
 //!
 //! A record's vehicle and passengers live in [`super::EntityBase::vehicle`] and
 //! [`super::EntityBase::passenger_ids`] (entity ids, both sides kept in step). Only stored
-//! records link; a player never rides here, and there is no rider control, saddle, vehicle
-//! physics or leash (M11d).
+//! records link through [`mount`]. A player is not in the entity store: its side of the
+//! link lives in the [`PlayerPort`] (`vehicle`) and is linked by [`mount_player`] and
+//! cleared by [`dismount_player`]. Rider control, saddle, vehicle physics and leash are
+//! later M11d slices.
 //!
 //! * [`mount`] is `startRiding(vehicle, force = false, events = false)`: not the same vehicle
 //!   again, no loop, the vehicle takes one passenger (`canAddPassenger`: none yet); a rider
 //!   leaves its old vehicle first. [`link`] joins two records before they are added (a jockey
 //!   from `finalizeSpawn`, a loaded vehicle's `Passengers`).
+//! * [`mount_player`] is the same rule for a player rider: the player's link in the port and
+//!   the vehicle's passenger list both change, with the vehicle's capacity and vanilla's
+//!   `addPassenger` order (a player goes first unless the first passenger is one). The
+//!   `canRide` gate, events and packets are later slices. [`dismount_player`] clears both
+//!   sides and never moves the player (the safe-position search is later).
 //! * [`dismount`] is `stopRiding` of a living passenger (`LivingEntity.dismountVehicle`): a
 //!   removed passenger stays put; next to a vehicle still in the level it moves to the
 //!   vehicle's position at the top of its box; otherwise (the vehicle was removed) it stays at
@@ -31,10 +39,11 @@
 //!   control), and the vehicle's own move, jump and look goals are disabled
 //!   (`updateControlFlags`). Players never control a vehicle here (M11d).
 
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
-use super::players::PlayerPort;
+use super::players::{PlayerChange, PlayerLiving, PlayerPort};
 use super::{Entity, EntityKind, EntityRef};
+use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
@@ -59,7 +68,11 @@ pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
         }
         up = store.get(id).and_then(|e| e.base.vehicle);
     }
-    if !can_add_passenger(ridden) {
+    if !can_add_passenger(world.as_dyn(), ridden) {
+        return false;
+    }
+    // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
+    if !mount_allowed(world.as_dyn(), passenger, vehicle) {
         return false;
     }
     let vehicle_pos = ridden.base.pos;
@@ -90,28 +103,414 @@ pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
     }
 }
 
+/// Mounts the player `player` on the stored `vehicle` (M11d SK-R). Whether it now rides.
+///
+/// The player is not in the entity store, so its side of the link lives in the
+/// [`PlayerPort`] ([`PlayerPort::vehicle`]): both sides are set together. The kept vanilla
+/// rules are: not the same id, a living stored vehicle and player, no loop through the
+/// vehicle's own vehicle chain, the vehicle's capacity (`can_add_passenger`), and the
+/// player leaving its old vehicle first (the old vehicle-side entry is dropped only after
+/// the new link is written). Vanilla's `addPassenger` order is kept too: a player goes
+/// first unless the first passenger is already a player. The `canRide` gate (sneaking,
+/// boarding cooldown), the mount events and every packet are later slices.
+///
+/// A port that cannot persist the player side (the default no-op, or a failed write) makes
+/// this return `false`: the new vehicle-side entry is rolled back and the previous link is
+/// restored when the write dropped it, so nothing is lost.
+pub fn mount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) -> bool {
+    if player == vehicle {
+        return false;
+    }
+    let Some(living) = players.living(player) else {
+        return false;
+    };
+    if !living.alive {
+        return false;
+    }
+    let Some(ridden) = world.context_ref().entities.get(vehicle) else {
+        return false;
+    };
+    if !ridden.base.is_alive()
+        || players.vehicle(player) == Some(vehicle)
+        || ridden.base.passenger_ids.contains(&player)
+    {
+        return false;
+    }
+    // No loop: the vehicle may not carry the player, directly or not.
+    let mut up = ridden.base.vehicle;
+    while let Some(id) = up {
+        if id == player {
+            return false;
+        }
+        up = world
+            .context_ref()
+            .entities
+            .get(id)
+            .and_then(|e| e.base.vehicle);
+    }
+    if !can_add_passenger(world.as_dyn(), ridden) {
+        return false;
+    }
+    // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
+    if !mount_allowed(world.as_dyn(), player, vehicle) {
+        return false;
+    }
+    let first_is_player = ridden
+        .base
+        .passenger_ids
+        .first()
+        .is_some_and(|id| players.living(*id).is_some());
+    let previous = players.vehicle(player);
+    let Some(ridden) = world.context().entities.get_mut(vehicle) else {
+        return false;
+    };
+    if ridden.base.passenger_ids.is_empty() || first_is_player {
+        ridden.base.passenger_ids.push(player);
+    } else {
+        ridden.base.passenger_ids.insert(0, player);
+    }
+    players.set_vehicle(player, Some(vehicle));
+    if players.vehicle(player) != Some(vehicle) {
+        // The port did not keep the link (an unwired default or a failed write): undo the
+        // vehicle side and restore the previous link if the write dropped it.
+        drop_passenger(world, vehicle, player);
+        if previous.is_some() && players.vehicle(player) != previous {
+            players.set_vehicle(player, previous);
+        }
+        return false;
+    }
+    if let Some(previous) = previous
+        && previous != vehicle
+    {
+        drop_passenger(world, previous, player);
+    }
+    // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
+    // its client is teleported there (rotation relative).
+    position_player_rider(world, players, vehicle, player);
+    players.teleport_rider(player);
+    true
+}
+
 /// `stopRiding` of the stored `passenger` (see the module documentation). Whether it rode.
 pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
     dismount_with(world, passenger, false)
 }
 
+/// Stops the player `player` riding (M11d SK-R): fires Paper's exit events, clears both
+/// sides, the vehicle's passenger list (when the vehicle is still in the level) and the
+/// player's [`PlayerPort`] link, then places the player at the vehicle's dismount location.
+/// A link to a vehicle that is already gone still counts and is cleared, so a stale one is
+/// cleaned safely. A port that cannot clear the link keeps both sides and the result is
+/// `false`; a cancelled event changes nothing.
+pub fn dismount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+) -> bool {
+    dismount_player_with(world, players, player, true)
+}
+
+/// [`dismount_player`] with Paper's forced dismount (a teleport): the exit events still fire
+/// but their cancellation is ignored.
+pub fn force_dismount_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+) -> bool {
+    dismount_player_with(world, players, player, false)
+}
+
+fn dismount_player_with(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    cancellable: bool,
+) -> bool {
+    let Some(vehicle) = players.vehicle(player) else {
+        return false;
+    };
+    if !dismount_allowed(world.as_dyn(), player, vehicle, cancellable) {
+        return false;
+    }
+    if !unlink_player(world, players, vehicle, player) {
+        return false;
+    }
+    place_after_dismount(world, players, player, vehicle);
+    true
+}
+
+/// Paper's `VehicleExitEvent` then `EntityDismountEvent`: whether the dismount may run. A
+/// cancel counts only when `cancellable` (a teleport forces the dismount).
+fn dismount_allowed(
+    world: &dyn BlockWorld,
+    passenger: i32,
+    vehicle: i32,
+    cancellable: bool,
+) -> bool {
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    let hooks = &context.hooks;
+    let exit = hooks.ask(|hooks| {
+        hooks.vehicle_exit(
+            scope,
+            &VehicleExit {
+                vehicle,
+                passenger,
+                cancellable,
+            },
+        )
+    });
+    if cancellable && exit.is_cancelled() {
+        return false;
+    }
+    let dismount = hooks.ask(|hooks| {
+        hooks.entity_dismount(
+            scope,
+            &EntityDismount {
+                passenger,
+                vehicle,
+                cancellable,
+            },
+        )
+    });
+    !(cancellable && dismount.is_cancelled())
+}
+
+/// Paper's `VehicleEnterEvent` then `EntityMountEvent`: whether the mount may run.
+fn mount_allowed(world: &dyn BlockWorld, rider: i32, vehicle: i32) -> bool {
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    let hooks = &context.hooks;
+    let enter = hooks.ask(|hooks| {
+        hooks.vehicle_enter(
+            scope,
+            &VehicleEnter {
+                vehicle,
+                passenger: rider,
+            },
+        )
+    });
+    if enter.is_cancelled() {
+        return false;
+    }
+    !hooks
+        .ask(|hooks| hooks.entity_mount(scope, &EntityMount { rider, vehicle }))
+        .is_cancelled()
+}
+
+/// `LivingEntity.dismountVehicle`'s placement: the vehicle's dismount location, moved to
+/// through the port.
+fn place_after_dismount(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    player: i32,
+    vehicle: i32,
+) {
+    let Some(living) = players.living(player) else {
+        return;
+    };
+    let target = dismount_location(world.as_dyn(), vehicle, &living);
+    players.apply(
+        world,
+        player,
+        PlayerChange::Teleport {
+            pos: target,
+            keep_rotation: true,
+        },
+    );
+}
+
+/// `getDismountLocationForPassenger` of the stored `vehicle` for the player `passenger`: an
+/// ageable animal's safe offsets in vanilla's order (its facing, the poses standing then
+/// crouching then swimming), else the base rule (the vehicle's position at the top of its
+/// box). A removed vehicle keeps the player where it is.
+fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiving) -> Vec3 {
+    let Some(entity) = world.context_ref().entities.get(vehicle) else {
+        return passenger.feet;
+    };
+    let pos = entity.base.pos;
+    let top = entity.base.bounding_box()[4];
+    let portal =
+        crate::blocks::families::state::in_tag(world.state(block_of(pos)), "minecraft:portals");
+    if !entity.base.is_alive() || portal {
+        return fallback_dismount(world, passenger, pos);
+    }
+    // M11d HG: a happy ghast puts its riders on top of it.
+    if let EntityKind::Mob(mob) = &entity.kind
+        && super::mob::kinds::happy_ghast::is_happy_ghast(&mob.species)
+    {
+        return super::mob::kinds::happy_ghast::dismount_location(pos, top);
+    }
+    let animal = matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.ageable.is_some());
+    if animal && let Some(found) = animal_dismount(world, entity, pos) {
+        return found;
+    }
+    Vec3::new(pos.x, top, pos.z)
+}
+
+/// The dismount of a removed vehicle (or one in a portal): the rider's position at the
+/// higher y, then for a small rider `CollisionGetter.findFreePosition` around it (vanilla's
+/// exact search), else the position itself.
+fn fallback_dismount(world: &dyn BlockWorld, passenger: &PlayerLiving, vehicle: Vec3) -> Vec3 {
+    let target = Vec3::new(
+        passenger.feet.x,
+        passenger.feet.y.max(vehicle.y),
+        passenger.feet.z,
+    );
+    // A player's standing box.
+    let (width, height) = (0.6, 1.8);
+    if width > 4.0 || height > 4.0 {
+        return target;
+    }
+    let half = height / 2.0;
+    let center = Vec3::new(target.x, target.y + half, target.z);
+    let allowed = [
+        center.x - width / 2.0,
+        center.y - half,
+        center.z - width / 2.0,
+        center.x + width / 2.0,
+        center.y + half,
+        center.z + width / 2.0,
+    ];
+    crate::entity::physics::collide::find_free_position(
+        world,
+        &crate::entity::physics::shapes::CollisionContext::empty(),
+        &allowed,
+        center,
+        [width, height, width],
+    )
+    .map_or(target, |found| Vec3::new(found.x, found.y - half, found.z))
+}
+
+/// `Animal.getDismountLocationForPassenger`: the vehicle's facing offsets, for each of the
+/// player's poses, the first safe spot. The block floor and the free box are checked as
+/// `DismountHelper` does.
+fn animal_dismount(world: &dyn BlockWorld, vehicle: &Entity, pos: Vec3) -> Option<Vec3> {
+    let forward = facing_step(vehicle.base.yaw);
+    let base = block_of(pos);
+    for (width, height) in [(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)] {
+        for [x, z] in offsets_for_direction(forward) {
+            let target = BlockPos::new(base.x + x, base.y, base.z + z);
+            let here = world.state(target);
+            let below = world.state(BlockPos::new(target.x, target.y - 1, target.z));
+            let Some(floor) = crate::living::respawn::floor_height(here, below) else {
+                continue;
+            };
+            let location = Vec3::new(
+                f64::from(target.x) + 0.5,
+                f64::from(target.y) + floor,
+                f64::from(target.z) + 0.5,
+            );
+            if crate::living::respawn::can_dismount_to(world, location, width, height) {
+                return Some(location);
+            }
+        }
+    }
+    None
+}
+
+/// `BlockPos.containing`.
+fn block_of(pos: Vec3) -> BlockPos {
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// `Direction.fromYRot`'s horizontal step: south at yaw 0, then west, north, east.
+fn facing_step(yaw: f32) -> [i32; 2] {
+    #[allow(clippy::cast_possible_truncation, reason = "a quarter turn index")]
+    let quarter = ((yaw / 90.0 + 0.5).floor() as i32) & 3;
+    match quarter {
+        0 => [0, 1],
+        1 => [-1, 0],
+        2 => [0, -1],
+        _ => [1, 0],
+    }
+}
+
+/// `DismountHelper.offsetsForDirection`: right, left, back-right, back-left, forward-right,
+/// forward-left, back, forward.
+fn offsets_for_direction([fx, fz]: [i32; 2]) -> [[i32; 2]; 8] {
+    let right = [-fz, fx];
+    let left = [fz, -fx];
+    let back = [-fx, -fz];
+    [
+        right,
+        left,
+        [back[0] + right[0], back[1] + right[1]],
+        [back[0] + left[0], back[1] + left[1]],
+        [fx + right[0], fz + right[1]],
+        [fx + left[0], fz + left[1]],
+        back,
+        [fx, fz],
+    ]
+}
+
+/// Removes `player` from `vehicle`'s passenger list only.
+fn drop_passenger(world: &mut dyn BlockWorld, vehicle: i32, player: i32) {
+    if let Some(ridden) = world.context().entities.get_mut(vehicle) {
+        ridden.base.passenger_ids.retain(|id| *id != player);
+    }
+}
+
+/// Unlinks `player` from `vehicle`: the port link is cleared first when it names `vehicle`,
+/// and only then the vehicle-side entry goes, so a failed write leaves both sides still
+/// agreeing. A stale vehicle-side entry (the port names another vehicle or nothing) is
+/// dropped alone and never clears the valid other link. Whether the port link was cleared.
+fn unlink_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    player: i32,
+) -> bool {
+    if players.vehicle(player) != Some(vehicle) {
+        drop_passenger(world, vehicle, player);
+        return false;
+    }
+    players.set_vehicle(player, None);
+    if players.vehicle(player) == Some(vehicle) {
+        return false;
+    }
+    drop_passenger(world, vehicle, player);
+    true
+}
+
 /// [`dismount`]; `vehicle_removed` when the vehicle is leaving the level (its removal reason
 /// is already set in vanilla).
 fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bool) -> bool {
+    let (vehicle, rider_removed, rider_pos, living, ridden) = {
+        let store = &world.context_ref().entities;
+        let Some(rider) = store.get(passenger) else {
+            return false;
+        };
+        let Some(vehicle) = rider.base.vehicle else {
+            return false;
+        };
+        let ridden = store.get(vehicle).map(|v| {
+            let aabb = v.base.bounding_box();
+            (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
+        });
+        (
+            vehicle,
+            !rider.base.is_alive(),
+            rider.base.pos,
+            matches!(rider.kind, EntityKind::Mob(_)),
+            ridden,
+        )
+    };
+    // Paper's exit events: a cancel keeps the passenger riding.
+    if !dismount_allowed(world.as_dyn(), passenger, vehicle, !vehicle_removed) {
+        return false;
+    }
     let store = &mut world.context().entities;
-    let Some(rider) = store.get(passenger) else {
-        return false;
-    };
-    let Some(vehicle) = rider.base.vehicle else {
-        return false;
-    };
-    let rider_removed = !rider.base.is_alive();
-    let rider_pos = rider.base.pos;
-    let living = matches!(rider.kind, EntityKind::Mob(_));
-    let ridden = store.get(vehicle).map(|v| {
-        let aabb = v.base.bounding_box();
-        (v.base.is_alive() && !vehicle_removed, v.base.pos, aabb[4])
-    });
     if let Some(ridden) = store.get_mut(vehicle) {
         ridden.base.passenger_ids.retain(|id| *id != passenger);
     }
@@ -163,6 +562,28 @@ pub fn carries(world: &dyn BlockWorld, vehicle: i32, passenger: i32) -> bool {
         .is_some_and(|v| v.base.is_alive() && v.base.passenger_ids.contains(&passenger))
 }
 
+/// The root of `id`'s vehicle chain (a stored entity or a player), bounded against a stored
+/// loop (`getRootVehicle`).
+pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let next = if players.living(root).is_some() {
+            players.vehicle(root)
+        } else {
+            world
+                .context_ref()
+                .entities
+                .get(root)
+                .and_then(|e| e.base.vehicle)
+        };
+        match next {
+            Some(vehicle) => root = vehicle,
+            None => return root,
+        }
+    }
+    root
+}
+
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the
 /// vehicle's own tick ran in full).
 pub fn tick_passengers(
@@ -189,6 +610,21 @@ fn tick_passenger(
     rider: i32,
     active: bool,
 ) {
+    // A player rider is ticked by the application, not by the entity phase. The vehicle
+    // side is still reconciled: a mismatched entry is stale, and only it is dropped (the
+    // player's valid link to another vehicle is untouched).
+    if players.living(rider).is_some() {
+        if players.vehicle(rider) != Some(vehicle) {
+            drop_passenger(world, vehicle, rider);
+        } else if players.ride_input(rider).sneak {
+            // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
+            dismount_player(world, players, rider);
+        } else if carries(world.as_dyn(), vehicle, rider) {
+            // `rideTick`'s `positionRider` for a player (no packet: the client predicts it).
+            position_player_rider(world, players, vehicle, rider);
+        }
+        return;
+    }
     let present = world
         .context_ref()
         .entities
@@ -248,9 +684,13 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     let game_time = world.game_time();
     let point =
         super::mob::kinds::camel::passenger_attachment(ridden, index, count, animal, game_time)
-            .unwrap_or_else(|| passenger_attachment(ridden, index));
+            .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
+            .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, animal))
+            .unwrap_or_else(|| {
+                passenger_attachment(ridden, index, super::types::type_name(rider.base.type_id))
+            });
     let attach = rotate_y(point, ridden.base.yaw);
-    let offset = vehicle_attachment(rider);
+    let offset = vehicle_attachment(rider, ridden);
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x - offset.x,
         ridden.base.pos.y + attach.y - offset.y,
@@ -269,6 +709,53 @@ pub fn position_rider(world: &mut dyn BlockWorld, vehicle: i32, passenger: i32) 
     if let (Some(body), EntityKind::Mob(mob)) = (chicken_body, &mut rider.kind) {
         mob.mob.body.body_yaw = body;
     }
+    // `positionRider` goes through `setPos`: the passenger's index entry follows, so a cart
+    // that meets a cart carrying a pig also finds the pig (its push on the cart is part of the
+    // collision).
+    world.context().entities.moved(passenger);
+    // M11d BT: `AbstractBoat.positionRider` turns and clamps its passengers.
+    crate::entity::vehicle::boat::after_position_rider(world, vehicle, passenger);
+}
+
+/// A player's `VEHICLE` attachment point height (`Avatar.DEFAULT_VEHICLE_ATTACHMENT`).
+fn player_vehicle_height() -> f64 {
+    super::attachments::AVATAR_VEHICLE_HEIGHT
+}
+
+/// `positionRider` of a player rider: the vehicle's passenger attachment point (rotated by
+/// its yaw) minus the player's own vehicle attachment point (0.6 up) is the player's feet. Moved
+/// silently through the port, like `Entity.setPos`.
+pub fn position_player_rider(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    vehicle: i32,
+    rider: i32,
+) {
+    let Some(ridden) = world.context_ref().entities.get(vehicle) else {
+        return;
+    };
+    let index = ridden
+        .base
+        .passenger_ids
+        .iter()
+        .position(|id| *id == rider)
+        .unwrap_or(0);
+    let count = ridden.base.passenger_ids.len();
+    let game_time = world.game_time();
+    let point =
+        super::mob::kinds::camel::passenger_attachment(ridden, index, count, false, game_time)
+            .or_else(|| super::mob::kinds::happy_ghast::passenger_attachment(ridden, index))
+            .or_else(|| super::vehicle::boat::passenger_attachment(ridden, index, count, false))
+            .unwrap_or_else(|| passenger_attachment(ridden, index, None));
+    let attach = rotate_y(point, ridden.base.yaw);
+    let pos = Vec3::new(
+        ridden.base.pos.x + attach.x,
+        ridden.base.pos.y + attach.y - player_vehicle_height(),
+        ridden.base.pos.z + attach.z,
+    );
+    players.move_rider(rider, pos);
+    // M11d BT: the boat's turn and clamp of its player passenger.
+    crate::entity::vehicle::boat::after_position_player_rider(world, players, vehicle, rider);
 }
 
 /// Positions the passengers of `vehicle` (and theirs) after it moved (`teleportPassengers`).
@@ -289,38 +776,66 @@ fn is_baby(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Mob(mob) if mob.is_baby())
 }
 
-/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR).
-fn can_add_passenger(vehicle: &Entity) -> bool {
+/// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR), a boat two (a chest
+/// boat one) while its eye is not in water (M11d BT). `couldAcceptPassenger`
+/// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
+/// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
+/// that becomes one needs that check here.
+fn can_add_passenger(world: &dyn BlockWorld, vehicle: &Entity) -> bool {
+    if let Some(answer) = super::vehicle::boat::can_add_passenger(world, vehicle) {
+        return answer;
+    }
     let camel = matches!(&vehicle.kind, EntityKind::Mob(mob)
         if super::mob::kinds::camel::state(mob).is_some());
+    let happy_ghast = matches!(&vehicle.kind, EntityKind::Mob(mob)
+        if super::mob::kinds::happy_ghast::is_happy_ghast(&mob.species));
     if camel {
         vehicle.base.passenger_ids.len() <= super::mob::kinds::camel::MAX_PASSENGERS_BEFORE_ADD
+    } else if happy_ghast {
+        // M11d HG: up to four riders.
+        super::mob::kinds::happy_ghast::can_add_passenger(vehicle.base.passenger_ids.len())
     } else {
         vehicle.base.passenger_ids.is_empty()
     }
 }
 
-/// The vehicle's `PASSENGER` attachment point `index` (clamped: one point each here), before
-/// the yaw rotation.
-fn passenger_attachment(vehicle: &Entity, _index: usize) -> Vec3 {
-    match super::types::type_name(vehicle.base.type_id) {
-        Some("minecraft:chicken") if is_baby(vehicle) => Vec3::new(0.0, 0.375, 0.0),
-        Some("minecraft:chicken") => Vec3::new(0.0, f64::from(0.7_f32), f64::from(-0.1_f32)),
-        Some("minecraft:spider") => Vec3::new(0.0, f64::from(0.765_f32), 0.0),
-        // M11c1 PG: piglin babies ride hoglins and each other.
-        Some("minecraft:hoglin") if is_baby(vehicle) => Vec3::new(0.0, f64::from(0.875_f32), 0.0),
-        Some("minecraft:hoglin") => Vec3::new(0.0, f64::from(1.49375_f32), 0.0),
-        Some("minecraft:piglin" | "minecraft:piglin_brute") if !is_baby(vehicle) => {
-            Vec3::new(0.0, f64::from(2.0125_f32), 0.0)
+/// The vehicle's `PASSENGER` attachment point `index` for `passenger` (a type name when the
+/// rider is a stored entity), before the yaw rotation: the baby shapes, a cart's lowered point
+/// for a villager, then the entity types' table ([`super::attachments`]), and the top of the
+/// box for a type without an entry.
+fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>) -> Vec3 {
+    let name = super::types::type_name(vehicle.base.type_id);
+    let baby = is_baby(vehicle);
+    match name {
+        Some("minecraft:chicken") if baby => return Vec3::new(0.0, 0.375, 0.0),
+        // M11d NT: the nautilus's passenger attachment (a baby's 0.5).
+        Some("minecraft:nautilus" | "minecraft:zombie_nautilus") if baby => {
+            return Vec3::new(0.0, 0.5, 0.0);
         }
-        _ => Vec3::new(0.0, f64::from(vehicle.base.height), 0.0),
+        // M11c1 PG: piglin babies ride hoglins and each other.
+        Some("minecraft:hoglin") if baby => return Vec3::new(0.0, f64::from(0.875_f32), 0.0),
+        Some("minecraft:piglin" | "minecraft:piglin_brute") if baby => {
+            return Vec3::new(0.0, f64::from(vehicle.base.height), 0.0);
+        }
+        // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
+        Some(cart) if cart.ends_with("minecart")
+            && matches!(passenger, Some("minecraft:villager" | "minecraft:wandering_trader")) =>
+        {
+            return Vec3::default();
+        }
+        _ => {}
     }
+    name.and_then(|name| super::attachments::passenger_point(name, index))
+        .unwrap_or_else(|| Vec3::new(0.0, f64::from(vehicle.base.height), 0.0))
 }
 
 /// The passenger's `VEHICLE` attachment point (`getVehicleAttachmentPoint`; no yaw matters for
-/// a vertical point).
-fn vehicle_attachment(passenger: &Entity) -> Vec3 {
-    match super::types::type_name(passenger.base.type_id) {
+/// a vertical point). A spider (or cave spider) sitting on something no wider than itself
+/// takes its own lower point.
+fn vehicle_attachment(passenger: &Entity, vehicle: &Entity) -> Vec3 {
+    let name = super::types::type_name(passenger.base.type_id);
+    let baby = is_baby(passenger);
+    match name {
         Some(
             "minecraft:zombie"
             | "minecraft:husk"
@@ -328,35 +843,26 @@ fn vehicle_attachment(passenger: &Entity) -> Vec3 {
             | "minecraft:zombified_piglin"
             // M11c1 PG: the piglin's baby dimensions.
             | "minecraft:piglin",
-        ) if is_baby(passenger) => Vec3::new(0.0, 0.1875, 0.0),
-        // ZF: the zombie villager's baby, the zombie kinds and the giant.
-        Some("minecraft:zombie_villager") if is_baby(passenger) => Vec3::new(0.0, 0.125, 0.0),
-        Some(
-            "minecraft:zombie"
-            | "minecraft:husk"
-            | "minecraft:skeleton"
-            | "minecraft:parched"
-            | "minecraft:drowned"
-            | "minecraft:zombie_villager"
-            | "minecraft:zombified_piglin"
-            // M11c1 PG: the piglins' riding offset.
-            | "minecraft:piglin"
-            | "minecraft:piglin_brute",
-        ) => Vec3::new(0.0, f64::from(0.7_f32), 0.0),
-        Some("minecraft:giant") => Vec3::new(0.0, f64::from(3.75_f32), 0.0),
-        _ => Vec3::default(),
+        ) if baby => return Vec3::new(0.0, 0.1875, 0.0),
+        // ZF: the zombie villager's baby.
+        Some("minecraft:zombie_villager") if baby => return Vec3::new(0.0, 0.125, 0.0),
+        Some("minecraft:spider") if vehicle.base.width <= passenger.base.width => {
+            return Vec3::new(0.0, f64::from(0.3125_f32), 0.0);
+        }
+        Some("minecraft:cave_spider") if vehicle.base.width <= passenger.base.width => {
+            return Vec3::new(0.0, f64::from(0.21875_f32), 0.0);
+        }
+        _ => {}
     }
+    name.and_then(super::attachments::vehicle_height)
+        .map_or_else(Vec3::default, |y| Vec3::new(0.0, y, 0.0))
 }
 
 /// `EntityAttachments.transformPoint`: `point.yRot(−yaw × π / 180)` with `Mth`'s table.
 fn rotate_y(point: Vec3, yaw: f32) -> Vec3 {
     let radians = -yaw * (std::f32::consts::PI / 180.0);
-    let cos = f64::from(crate::interaction::place_context::mth_cos(f64::from(
-        radians,
-    )));
-    let sin = f64::from(crate::interaction::place_context::mth_sin(f64::from(
-        radians,
-    )));
+    let cos = f64::from(crate::util::mth::cos(radians));
+    let sin = f64::from(crate::util::mth::sin(radians));
     Vec3::new(
         point.x * cos + point.z * sin,
         point.y,
@@ -414,6 +920,32 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
     for rider in riders {
         dismount_with(world, rider, true);
     }
+}
+
+/// [`on_removing`] for a level that has players (M11d SK-R): its player riders are unlinked
+/// from the [`PlayerPort`] side first, and the stored riders are then [`on_removing`]'s.
+/// A stale vehicle-side entry only loses that entry: the player's link to another vehicle
+/// is never cleared. `destroy` keeps `on_removing`'s meaning (whether `id` itself detaches
+/// from its own vehicle); its riders are unlinked either way, as `on_removing` does for
+/// stored ones. The call site is a later slice: `remove_entity` has no player port, so this
+/// is wired when the app removes vehicles.
+pub fn on_removing_with_players(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    destroy: bool,
+) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+    for rider in riders {
+        if players.living(rider).is_some() {
+            unlink_player(world, players, id, rider);
+        }
+    }
+    on_removing(world, id, destroy);
 }
 
 #[cfg(test)]

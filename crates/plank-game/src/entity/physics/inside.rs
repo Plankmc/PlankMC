@@ -276,9 +276,14 @@ impl ContactBody {
             },
             silent: base.silent,
             tick_count: base.tick_count,
-            // `isPushedByFluid`: water creatures (the fish, the squids) are not (M11b).
-            pushed_by_fluid: !matches!(&entity.kind,
-                EntityKind::Mob(mob) if mob.species.is_water_creature()),
+            // `isPushedByFluid`: water creatures (the fish, the squids) are not (M11b), nor
+            // is the nautilus family (M11d NT).
+            pushed_by_fluid: match &entity.kind {
+                EntityKind::Mob(mob) => {
+                    mob.species.is_pushed_by_fluid() && !mob.species.is_water_creature()
+                }
+                _ => true,
+            },
             ..Self::default()
         })
     }
@@ -575,7 +580,8 @@ const FIRE_DAMAGE: [&str; 5] = [
 /// `hurtServer` of a non-living stored entity: items and orbs lose `amount` health
 /// (truncated), are marked hurt and are discarded at 0; removed, invulnerable (outside
 /// `out_of_world` and `generic_kill`) and fire-immune (fire sources) entities refuse; falling
-/// blocks, TNT and static entities never take damage.
+/// blocks, TNT and static entities never take damage. A boat or minecart takes the vehicle
+/// damage rules (M11d SK-V).
 ///
 /// IT (D13) owns the item's full rules (`damage_resistant`, mob sources without
 /// `mob_griefing`, spilling containers); this is the part the contact pass needs. A mob takes
@@ -587,6 +593,14 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> bool {
+    // M11d SK-V: a boat or minecart takes the vehicle damage rules (the explosion, contact
+    // and fire call sites all arrive here).
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Vehicle(_))
+    ) {
+        return crate::entity::vehicle::tick::hurt(world, id, source, amount, false);
+    }
     // Items have their own damage rules (IT: damage_resistant tags, spilling containers).
     if matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),

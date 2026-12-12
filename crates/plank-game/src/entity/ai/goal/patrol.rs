@@ -23,8 +23,8 @@ use crate::entity::EntityKind;
 use crate::entity::ai::AiCx;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::RaiderData;
-use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::util::java_random::JavaRandom;
+use crate::util::mth::{cos, sin};
 use crate::world::{BlockWorld, WORLD_BORDER_LIMIT};
 
 /// The followers' speed modifier (`speedModifier`).
@@ -243,10 +243,7 @@ pub fn step_towards(world: &dyn BlockWorld, pos: Vec3, target: BlockPos) -> Bloc
     );
     let offset = Vec3::new(pos.x - goal.x, pos.y - goal.y, pos.z - goal.z);
     // `Vec3.yRot(90.0F)`: the angle is radians.
-    let (cos, sin) = (
-        f64::from(mth_cos(f64::from(90.0_f32))),
-        f64::from(mth_sin(f64::from(90.0_f32))),
-    );
+    let (cos, sin) = (f64::from(cos(90.0_f32)), f64::from(sin(90.0_f32)));
     let turned = Vec3::new(
         offset.x * cos + offset.z * sin,
         offset.y,

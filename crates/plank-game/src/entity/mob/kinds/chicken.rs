@@ -129,8 +129,19 @@ pub(super) fn play_with_pitch(cx: &mut MobCtx<'_>, name: &str) {
 /// the item of each stack (the chicken's egg by variant). Whether the table gave anything
 /// (also when the hook refused a drop).
 pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) -> bool {
+    let stacks = gift_stacks(cx, table, item);
+    let any = !stacks.is_empty();
+    for stack in stacks {
+        spawn_at_location(cx, stack);
+    }
+    any
+}
+
+/// The stacks the gift table `table` rolls at the mob (the caller drops them, at the mob or
+/// elsewhere); `item` replaces each stack's item. Draws from the table's random.
+pub(super) fn gift_stacks(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) -> Vec<ItemStack> {
     let Some(this) = facts_from_world(cx.world.as_dyn(), EntityRef::Stored(cx.id)) else {
-        return false;
+        return Vec::new();
     };
     let origin = block_containing(cx.base().pos);
     let params = EntityRoll {
@@ -146,11 +157,7 @@ pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) ->
             *stack = ItemStack::new(id, stack.count(), plank_items::ComponentPatch::EMPTY);
         }
     }
-    let any = !stacks.is_empty();
-    for stack in stacks {
-        spawn_at_location(cx, stack);
-    }
-    any
+    stacks
 }
 
 /// `spawnAtLocation(stack)` with Paper's `entity.drop_item` hook: a new item entity at the
@@ -158,10 +165,16 @@ pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str, item: Option<&str>) ->
 /// default motion; the default pickup delay); a cancel leaves it out of the level, its draws
 /// made. Its id once added, with the `ItemDroppedByEntity` post-event.
 pub(super) fn spawn_at_location(cx: &mut MobCtx<'_>, stack: ItemStack) -> Option<i32> {
+    let pos = cx.base().pos;
+    spawn_at(cx, stack, pos)
+}
+
+/// [`spawn_at_location`] at `pos` instead of the mob's feet (the cat's morning gift drops in
+/// front of its body).
+pub(super) fn spawn_at(cx: &mut MobCtx<'_>, stack: ItemStack, pos: Vec3) -> Option<i32> {
     if stack.is_empty() {
         return None;
     }
-    let pos = cx.base().pos;
     let context = cx.world.context();
     let item_id = context.entity_ids.next();
     let random = &mut context.entity_random;

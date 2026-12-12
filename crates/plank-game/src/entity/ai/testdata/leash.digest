@@ -1,0 +1,19 @@
+# M11d leash oracle (official jar 26.3): elastic leash physics on the fixed fixture of
+# fixtures-leash/leash.fx; one entry per case, key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the L lines of ticks
+# 0..200 and the R fingerprint, joined with one LF and no trailing LF, encoded as UTF-8.
+# No masking: positions, motion, rotation, distance, angular momentum and friction-derived
+# state are raw IEEE-754 hex bits. The mob and level randoms are seeded per case; R records
+# their next long after the trace. The holder is teleported by one step per tick (or, with
+# motion=1, given that velocity), so the spring force and torque are captured; the holder is
+# NoAI in the teleport cases, so vanilla's relative-velocity term is zero there and is
+# exercised by the motion case. The leashed mob keeps its AI but has every goal removed.
+# Provenance: official server jar 26.3 SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+# runtime OpenJDK 25.0.5.1; fixture leash.fx SHA-256 645d25b56b9c40d4ac689c62894406b9e8a1138a2bba2032c696050a570efe96;
+# two independent runs matched byte for byte.
+dm_leash:pull_slow beea974c758feb21
+dm_leash:pull_fast b3cec8bbabe9bd0a
+dm_leash:pull_wide 97875334a6e805c9
+dm_leash:knot_pull 7ef507837e01742c
+dm_leash:holder_motion 889b0c27b2770b76
+dm_leash:snap 2dda0b4f0e3fe2a1

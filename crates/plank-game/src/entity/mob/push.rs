@@ -68,6 +68,21 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     (alive && !climbing()).then_some(entity.base.pos)
 }
 
+/// A minecart is pushable (`AbstractMinecart.isPushable`): a mob overlapping one pushes it by
+/// the cart's own rule (`AbstractMinecart.push`), as a pig riding a cart pushes the cart it
+/// meets. Returns its position when `record` is a live minecart.
+fn cart_pushable(record: &crate::entity::Entity) -> Option<Vec3> {
+    let EntityKind::Vehicle(vehicle) = &record.kind else {
+        return None;
+    };
+    (record.base.is_alive()
+        && matches!(
+            vehicle.kind,
+            crate::entity::vehicle::record::VehicleKind::Minecart(_)
+        ))
+    .then_some(record.base.pos)
+}
+
 /// `level.getPushableEntities(mob, box)`: the pushable entities other than the mob whose box
 /// meets the mob's, in index order.
 fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
@@ -82,10 +97,12 @@ fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
         .query_each(&aabb, |entry, record| {
             let found = match (entry, record) {
                 (IndexEntry::Entity(other), Some(record)) if other != id => {
-                    record_pushable(world, record).map(|pos| Pushable {
-                        entity: EntityRef::Stored(other),
-                        pos,
-                    })
+                    cart_pushable(record)
+                        .or_else(|| record_pushable(world, record))
+                        .map(|pos| Pushable {
+                            entity: EntityRef::Stored(other),
+                            pos,
+                        })
                 }
                 (IndexEntry::Player(player), _) => world
                     .players()
@@ -129,7 +146,11 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     if max_cramming <= 0 && MAX_ENTITY_COLLISIONS <= 0 {
         return;
     }
-    let others = pushable_entities(cx.world.as_dyn(), id);
+    // Vanilla never pushes an entity that shares the mob's vehicle stack (its rider).
+    let others: Vec<Pushable> = pushable_entities(cx.world.as_dyn(), id)
+        .into_iter()
+        .filter(|other| !rides(other.entity, cx, id))
+        .collect();
     if others.is_empty() {
         return;
     }
@@ -163,6 +184,19 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     }
 }
 
+/// `Entity.isPassengerOfSameVehicle(this)`: whether `other` directly rides the mob `id`.
+fn rides(other: EntityRef, cx: &MobCtx<'_>, id: i32) -> bool {
+    match other {
+        EntityRef::Player(player) => cx.players.vehicle(player) == Some(id),
+        EntityRef::Stored(stored) => cx
+            .world
+            .context_ref()
+            .entities
+            .get(stored)
+            .is_some_and(|entity| entity.base.vehicle == Some(id)),
+    }
+}
+
 /// `doPush(other)` = `other.push(mob)`: the mob moves away from `other` (when it is still
 /// pushable), and a stored `other` away from the mob.
 fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
@@ -170,6 +204,12 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     let Some(pos) = cx.entity().map(|entity| entity.base.pos) else {
         return;
     };
+    // A minecart's own rule moves it and the mob (`AbstractMinecart.push`).
+    if let EntityRef::Stored(other_id) = other.entity
+        && crate::entity::vehicle::minecart::pushed_by_mob(cx.world, other_id, id)
+    {
+        return;
+    }
     let Some(share) = push_share(other.pos, pos) else {
         return;
     };

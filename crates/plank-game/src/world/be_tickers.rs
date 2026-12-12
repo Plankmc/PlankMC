@@ -108,6 +108,8 @@ pub enum TickingKind {
     Spawner,
     /// `minecraft:trial_spawner`.
     TrialSpawner,
+    /// `minecraft:beehive` (M11d BE).
+    Beehive,
     /// `minecraft:creaking_heart` (M11c2 CK), only while not uprooted.
     CreakingHeart,
     /// `minecraft:sculk_sensor` and `minecraft:calibrated_sculk_sensor` (M11c2 SC).
@@ -140,6 +142,7 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:shulker_box", T::ShulkerBox),
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
+                ("minecraft:beehive", T::Beehive),
                 ("minecraft:creaking_heart", T::CreakingHeart),
                 ("minecraft:sculk_sensor", T::SculkSensor),
                 ("minecraft:calibrated_sculk_sensor", T::SculkSensor),
@@ -436,6 +439,7 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
         Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
         Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
+        Some(TickingKind::Beehive) => crate::block_entity::beehive::ticker(world, pos),
         Some(TickingKind::CreakingHeart) => {
             crate::block_entity::creaking_heart::ticker(world, pos);
         }

@@ -142,8 +142,11 @@ fn m11c1_seam_every_new_type_maps_to_its_species_and_stays_opaque() {
 #[test]
 fn m11c1_seam_neutral_hook_outcomes() {
     for name in C1_TYPES {
-        // MR: the camel husk has its own hook tests (head yaw, despawn).
-        if IMPLEMENTED.contains(&name) || name == "camel_husk" || name == "phantom" {
+        // MR: the camel husk has its own hook tests (head yaw, despawn). NT: the zombie
+        // nautilus is implemented now (the shared nautilus hooks).
+        if IMPLEMENTED.contains(&name)
+            || matches!(name, "camel_husk" | "phantom" | "zombie_nautilus")
+        {
             continue;
         }
         let mut world = MemoryWorld::new();
@@ -160,7 +163,7 @@ fn m11c1_seam_neutral_hook_outcomes() {
         assert!(shulker || !kinds::overrides_travel(mob), "{name}");
         assert!(!kinds::can_stand_on_fluid(mob, 0), "{name}");
         if name != "hoglin" && !shulker {
-            assert_eq!(kinds::remove_when_far_away(&mob.species, false), None);
+            assert_eq!(kinds::remove_when_far_away(&mob.species, false, 0), None);
         }
         assert!(!kinds::is_food(
             type_of(name),
@@ -349,7 +352,7 @@ fn m11c1_seam_new_behaviors_and_sensors_report_their_vanilla_names() {
         spear::SpearApproach::node(1.0, 10.0),
         spear::SpearAttack::node(1.0, 1.0, 2.0),
         spear::SpearRetreat::node(1.0),
-        charge::ChargeAttack::node(),
+        charge::ChargeAttack::default().node(),
         piglin_ai::StartAdmiringItemIfSeen::node(119),
         piglin_ai::StopAdmiringIfItemTooFarAway::node(9),
         piglin_ai::StopAdmiringIfTiredOfTryingToReachItem::node(200, 200),

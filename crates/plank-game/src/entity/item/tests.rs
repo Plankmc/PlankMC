@@ -157,8 +157,8 @@ fn java_random_matches_java_util_random() {
 fn mth_tables_match_the_unit_circle() {
     for i in 0..64_u8 {
         let a = f32::from(i) * 0.1;
-        assert!((mth_sin(a) - a.sin()).abs() < 1e-3);
-        assert!((mth_cos(a) - a.cos()).abs() < 1e-3);
+        assert!((crate::util::mth::sin(a) - a.sin()).abs() < 1e-3);
+        assert!((crate::util::mth::cos(a) - a.cos()).abs() < 1e-3);
     }
 }
 

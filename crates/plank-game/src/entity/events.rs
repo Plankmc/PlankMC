@@ -45,6 +45,14 @@ pub enum EntityEvent {
         /// The entity id.
         id: i32,
     },
+    /// M11d LD: the leash link of an entity changed (`set_entity_link` to its viewers); the
+    /// holder is 0 when it was unleashed.
+    LeashLink {
+        /// The leashed entity id.
+        id: i32,
+        /// The holder's entity id, 0 for none.
+        holder: i32,
+    },
     /// `hurtMarked`: the motion goes to viewers (and to the player itself for a player).
     MotionSync {
         /// The entity id.
@@ -232,6 +240,14 @@ pub enum EntityEvent {
         source: DamageSource,
         /// Paper's `silentDeath` (no death sound).
         silent: bool,
+    },
+    /// M11d MH: a command block entity (a minecart) runs `command`. The dispatcher lives in
+    /// the application, so the domain queues the request and the drain parses and runs it.
+    CommandBlock {
+        /// The entity id.
+        id: i32,
+        /// The command, without its leading slash.
+        command: String,
     },
 }
 

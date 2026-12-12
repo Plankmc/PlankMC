@@ -220,11 +220,9 @@ const SWEEP: [(i64, f32, Powers, Powers, Powers); 52] = [
     (23500, 274.511, [4, 3, 4, 4], [3, 6, 3, 7], [3, 7, 3, 8]),
 ];
 
-/// The table cosine (`Mth.cos`, 65536 entries) the daylight detector reads.
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+/// The table cosine (`Mth.cos`) the daylight detector reads.
 fn table_cos(x: f32) -> f32 {
-    let index = ((f64::from(x) * 10_430.378_350_470_453 + 16384.0) as i64) & 65535;
-    (index as f64 * std::f64::consts::TAU / 65536.0).sin() as f32
+    crate::util::mth::cos(x)
 }
 
 /// A daylight detector's power under sky light `sky` (D31's formula, as S9 checked it): the

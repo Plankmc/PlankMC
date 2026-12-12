@@ -1,0 +1,32 @@
+# M11d boat oracle (official jar 26.3): boat physics on the fixed fixture of
+# fixtures-boat/boat.fx (water pool, ice lane, land lane); one entry per case,
+# key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the B lines of ticks
+# 0..200 and the R fingerprint, joined with one LF and no trailing LF, encoded as UTF-8.
+# No masking: positions, motion, rotation and friction are raw IEEE-754 hex bits, statuses
+# are the full enum names. The boat and level randoms are seeded per case; R records their
+# next long after the trace.
+# Direct simulation: cases without a rider. Harness injection: with a rider, the scripted
+# input booleans are set through AbstractBoat.setInput and the client-only controlBoat() is
+# invoked once per tick before level.tick() (the client runs floatBoat, controlBoat, move;
+# the server normally moves a boat from ServerboundMoveVehiclePacket). rider= attaches with
+# force=true, try= with force=false and logs the real canAddPassenger result. Riders are
+# mobs, not added to the level. A connected player rider is not capturable in this harness
+# (ServerPlayer.startRiding needs a live connection) and is a reported gap, not silently
+# substituted.
+# Provenance: official server jar 26.3 SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+# runtime OpenJDK 25.0.5.1; fixture boat.fx SHA-256 0708645c34d7b392e8a64c53e82ff33366b33e42af68865b5fcf53525e4efcff;
+# two independent runs matched byte for byte.
+dm_boat:water_float 7c1972132fbd768f
+dm_boat:water_submerged 60100c44e089ce3f
+dm_boat:water_motion 2c697008c7138f4a
+dm_boat:water_drop 5f28b2249842a2bc
+dm_boat:water_forward_zombie 4dc9305c884dc0bf
+dm_boat:water_turn_zombie 6e68b2db434261b9
+dm_boat:water_two_passengers 8e2abe2ce82337a0
+dm_boat:water_chest_second_refused 4a99b77aadf99b3d
+dm_boat:water_try_submerged 4d2495095fe96a21
+dm_boat:ice_glide 6b471ff64f71f962
+dm_boat:ice_forward_zombie 5efb8bd57a76bfa5
+dm_boat:land_glide 141c446fe2b5ac5c
+dm_boat:land_forward_zombie cee73682289e6725

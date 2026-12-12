@@ -808,6 +808,125 @@ fn sneaking_sets_the_flag_then_the_pose() {
 }
 
 #[test]
+fn player_input_is_stored_for_the_rider() {
+    // M11d SK-R: the player-input packet's keys are kept on the player, forwarded to
+    // `PlayerPort::set_ride_input` (the ridden mob reads them back in its travel).
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let flags = input_flags::FORWARD | input_flags::LEFT | input_flags::JUMP | input_flags::SHIFT;
+    game.send(2, Serverbound::PlayerInput(PlayerInput { flags }));
+    let input = game.player(2).ride_input();
+    assert!(input.forward && input.left && input.jump && input.sneak);
+    assert!(!input.backward && !input.right && !input.sprint);
+    // The next packet replaces the stored keys.
+    game.send(
+        2,
+        Serverbound::PlayerInput(PlayerInput {
+            flags: input_flags::SPRINT,
+        }),
+    );
+    let input = game.player(2).ride_input();
+    assert!(input.sprint && !input.forward && !input.sneak);
+}
+
+#[test]
+fn riding_jump_command_stores_and_clears_the_charge() {
+    // M11d SK-R: `START_RIDING_JUMP` keeps the charge (0 to 100) on the player,
+    // `STOP_RIDING_JUMP` clears it.
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let entity_id = game.entity_id(2);
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(entity_id),
+            action: VarInt(player_command_action::START_RIDING_JUMP),
+            data: VarInt(100),
+        }),
+    );
+    assert_eq!(game.player(2).jump_power(), 100.0);
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(entity_id),
+            action: VarInt(player_command_action::STOP_RIDING_JUMP),
+            data: VarInt(0),
+        }),
+    );
+    assert_eq!(game.player(2).jump_power(), 0.0);
+}
+
+#[test]
+fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
+    let (mut game, _alpha, bravo) = settled_pair();
+    let at = game.player(2).pos();
+    let pig = game.state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = game.player(2).entity_id();
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    // Mounting teleported the rider's client; its confirmation lets the vehicle moves in.
+    let seat = game.player(2).pos();
+    game.send(
+        2,
+        Serverbound::AcceptTeleportation(plank_protocol::packets::play::AcceptTeleportation {
+            teleport_id: VarInt(2),
+            x: seat.x,
+            y: seat.y,
+            z: seat.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
+    let mark = packets(&bravo).len();
+    let packet = |x: f64, y: f64| {
+        Serverbound::MoveVehicle(plank_protocol::packets::play::MoveVehicle {
+            x,
+            y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        })
+    };
+    // An accepted move: the vehicle goes where the client put it.
+    game.send(2, packet(at.x, at.y + 1.0));
+    let moved = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
+    assert!((moved.y - (at.y + 1.0)).abs() < 1.0e-6, "{moved:?}");
+    // A move too fast for the vehicle's motion is refused and corrected.
+    game.send(2, packet(at.x + 50.0, at.y + 1.0));
+    let kept = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
+    assert_eq!(kept, moved);
+    assert!(
+        packets(&bravo)
+            .iter()
+            .skip(mark)
+            .any(|(kind, _)| *kind == cb::MOVE_VEHICLE),
+        "the correction packet"
+    );
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();

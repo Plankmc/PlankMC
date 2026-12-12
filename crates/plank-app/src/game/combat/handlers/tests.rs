@@ -361,6 +361,125 @@ fn invalid_entity_kick() {
     ));
 }
 
+/// M11d MC/BT: a right-click on an empty minecart or boat mounts the player through the
+/// normal interact packet (a sneaking click does not), and the tracker sends the vehicle's
+/// passenger list.
+#[test]
+fn interact_mounts_an_empty_vehicle() {
+    let mut scene = Scene::new(2.5);
+    let cart = scene
+        .state
+        .summon_entity("minecraft:minecart", Vec3::new(2.0, -60.0, 0.5), None)
+        .unwrap();
+    let boat = scene
+        .state
+        .summon_entity("minecraft:oak_boat", Vec3::new(1.5, -60.0, 0.5), None)
+        .unwrap();
+    // A sneaking click does not mount.
+    scene.interact(1, cart, true);
+    assert_eq!(scene.state.players[&1].vehicle(), None);
+    // A normal click mounts the cart.
+    scene.interact(1, cart, false);
+    let player_id = scene.id(1);
+    assert_eq!(scene.state.players[&1].vehicle(), Some(cart));
+    assert!(
+        scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(cart)
+            .unwrap()
+            .base
+            .passenger_ids
+            .contains(&player_id)
+    );
+    scene.ticks(2);
+    assert_eq!(
+        scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(cart)
+            .unwrap()
+            .base
+            .passenger_ids,
+        vec![player_id],
+        "the mount survives the tick"
+    );
+    let sent: Vec<play::SetPassengers> = decoded(&scene.alpha);
+    assert!(
+        sent.iter().any(|packet| packet.vehicle.0.eq(&cart)
+            && packet.passengers.iter().map(|v| v.0).eq([player_id])),
+        "{sent:?}"
+    );
+    // The boat takes the player too (the shared path), moving it off the cart.
+    scene.interact(1, boat, false);
+    assert_eq!(scene.state.players[&1].vehicle(), Some(boat));
+    // A chest minecart is a container, not a seat: no mount.
+    let chest = scene
+        .state
+        .summon_entity("minecraft:chest_minecart", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    scene.interact(2, chest, false);
+    assert_eq!(scene.state.players[&2].vehicle(), None);
+    // A furnace minecart takes coal: the hand item is consumed and the fuel set.
+    let furnace = scene
+        .state
+        .summon_entity(
+            "minecraft:furnace_minecart",
+            Vec3::new(2.0, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    scene.hold(1, stack("minecraft:coal"));
+    scene.interact(1, furnace, false);
+    assert_eq!(scene.state.players[&1].main_hand_stack().count(), 0);
+    let blocks = scene.state.level_blocks();
+    assert_eq!(
+        plank_game::entity::vehicle::furnace_minecart::fuel(&blocks, furnace),
+        plank_game::entity::vehicle::furnace_minecart::FUEL_TICKS_PER_ITEM
+    );
+}
+
+/// M11d MH: right-clicking a chest or hopper minecart opens its container menu (a sneaking
+/// click too: `interactWithContainerVehicle` has no secondary-use check), and the cart is
+/// not a seat.
+#[test]
+fn interact_opens_container_minecart_menus() {
+    let mut scene = Scene::new(2.5);
+    let chest = scene
+        .state
+        .summon_entity("minecraft:chest_minecart", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    scene.interact(1, chest, false);
+    assert_eq!(scene.state.players[&1].vehicle(), None);
+    let menu = scene.state.players[&1]
+        .inventory()
+        .menus
+        .open_menu()
+        .expect("the chest menu");
+    // The generic 9x3 chest menu: 27 container slots plus the player's 36.
+    assert_eq!(menu.core.slots.len(), 63);
+    let hopper = scene
+        .state
+        .summon_entity(
+            "minecraft:hopper_minecart",
+            Vec3::new(1.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    scene.interact(2, hopper, true);
+    let menu = scene.state.players[&2]
+        .inventory()
+        .menus
+        .open_menu()
+        .expect("the hopper menu");
+    // The hopper menu: 5 container slots plus the player's 36.
+    assert_eq!(menu.core.slots.len(), 41);
+}
+
 #[test]
 fn piercing_weapon_ignores_attack() {
     let mut scene = Scene::new(2.5);

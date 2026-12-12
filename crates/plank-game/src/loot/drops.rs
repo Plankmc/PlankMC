@@ -353,6 +353,15 @@ pub fn pre_remove_side_effects(
             let stack = slot.stack().cloned().unwrap_or(ItemStack::EMPTY);
             scatter(random, &mut events, pos, stack);
         }
+    } else if name == "minecraft:beehive" {
+        // M11d BE: BeehiveBlock.playerDestroy releases the bees as an emergency.
+        crate::block_entity::beehive::empty_all_living(
+            world,
+            pos,
+            old_state,
+            None,
+            crate::block_entity::beehive::BeeReleaseStatus::Emergency,
+        );
     } else if name == "minecraft:jukebox" {
         // `popOutTheItem`: the song stops and the disc drops, in order with its events.
         crate::block_entity::jukebox::pop_on_removal(world, random, pos, old_state, nbt);

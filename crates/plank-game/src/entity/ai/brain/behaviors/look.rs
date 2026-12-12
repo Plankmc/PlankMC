@@ -13,8 +13,8 @@ use crate::entity::ai::brain::memory::{
     Access, Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker,
 };
 use crate::entity::ai::control::wrap_degrees;
-use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::loot::random::RandomSource;
+use crate::util::mth::{cos, sin};
 
 /// `LookAtTargetSink(min, max)`: while the look target stays visible, keeps the look control
 /// on it; forgets the look target when it stops.
@@ -164,10 +164,10 @@ pub fn direction_from_rotation(pitch: f32, yaw: f32) -> Vec3 {
     const RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
     let y = -yaw * RADIANS - std::f32::consts::PI;
     let x = -pitch * RADIANS;
-    let y_cos = mth_cos(f64::from(y));
-    let y_sin = mth_sin(f64::from(y));
-    let x_cos = -mth_cos(f64::from(x));
-    let x_sin = mth_sin(f64::from(x));
+    let y_cos = cos(y);
+    let y_sin = sin(y);
+    let x_cos = -cos(x);
+    let x_sin = sin(x);
     Vec3::new(
         f64::from(y_sin * x_cos),
         f64::from(x_sin),

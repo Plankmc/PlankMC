@@ -109,7 +109,8 @@ fn families_cover_every_probe_class() {
     assert_eq!(family(s("sticky_piston")), Family::Piston);
     assert_eq!(family(s("water")), Family::Liquid);
     assert_eq!(family(s("rail")), Family::Rail);
-    assert_eq!(family(s("detector_rail")), Family::Deferred);
+    // M11d MC: detector rails now belong to the rail family.
+    assert_eq!(family(s("detector_rail")), Family::Rail);
     // M10 (design D46): big dripleaf has its family.
     assert_eq!(family(s("big_dripleaf")), Family::BigDripleaf);
     assert_eq!(family(s("big_dripleaf_stem")), Family::BigDripleaf);
@@ -703,12 +704,10 @@ mod m9b {
             assert!(matches!(*milestone, "M10" | "M11"), "{class}: {milestone}");
         }
         let classes: Vec<&str> = DEFERRED.iter().map(|(class, _)| *class).collect();
-        // M10 (design D46) mapped big dripleaf; detector rails wait for vehicles (M11).
+        // M10 (design D46) mapped big dripleaf; M11d MC mapped detector rails.
         // M11c2 SC mapped the sculk sensors and shrieker.
-        assert_eq!(classes, ["DetectorRailBlock", "PotentSulfurBlock"]);
-        for block in ["detector_rail", "potent_sulfur"] {
-            assert_eq!(family(s(block)), Family::Deferred, "{block}");
-        }
+        assert_eq!(classes, ["PotentSulfurBlock"]);
+        assert_eq!(family(s("potent_sulfur")), Family::Deferred);
         // M11c2 SC: the sensors and the shrieker place waterlogged (the calibrated one with
         // its facing).
         assert_eq!(family(s("sculk_sensor")), Family::Waterlogged);

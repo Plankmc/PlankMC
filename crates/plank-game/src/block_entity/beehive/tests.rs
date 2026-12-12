@@ -1,0 +1,583 @@
+//! BE's hive tests: the occupant codec and the `hive.digest` oracle replay.
+
+#![allow(clippy::unwrap_used, reason = "test data")]
+
+use std::fmt::Write as _;
+
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::block_entity::{LiveState, ensure, with_live};
+use crate::entity::{EntityKind, RemovalReason};
+use crate::loot::random::LegacyRandom;
+use crate::world::BlockWorld;
+use crate::world::flags::UpdateFlags;
+use crate::world::memory::MemoryWorld;
+
+/// The oracle's fixture origin.
+const ORIGIN: BlockPos = BlockPos::new(64, 64, 64);
+/// The level random seed of every case (`seed ^ 0xC0FFEE`).
+const LSEED: i64 = 12_648_430;
+/// The oracle's block flags (`MobSupport.FLAGS`): clients, known shape, no drops, no block
+/// entity side effects, no `onPlace`.
+const ORACLE_FLAGS: UpdateFlags = UpdateFlags(818);
+/// The hive's z in the fixture.
+const HIVE_Z: i32 = 8;
+
+/// One scripted event of a case.
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    /// `time set`.
+    Time(i64),
+    /// `setWeatherParameters` raining or clear.
+    Weather(bool),
+    /// A stone block in front, or air.
+    Block(bool),
+    /// A fire in front, or air.
+    Fire(bool),
+    /// `hive.setChanged()`.
+    SetChanged,
+    /// `hive.storeBee(new Occupant(entity data, ticks, min))`.
+    Store { ticks: i32, min: i32, nectar: bool },
+    /// A real bee created above the hive, given a saved flower position or not, then
+    /// `addOccupant`.
+    AddBee(bool),
+}
+
+/// One case: its label, the fixture x and the case index.
+struct Case {
+    label: &'static str,
+    x: i32,
+    index: i32,
+}
+
+/// The four cases of `hive.fx`, in order.
+const CASES: [Case; 4] = [
+    Case {
+        label: "day_mixed",
+        x: 2,
+        index: 0,
+    },
+    Case {
+        label: "night_day",
+        x: 6,
+        index: 1,
+    },
+    Case {
+        label: "rain_clear",
+        x: 10,
+        index: 2,
+    },
+    Case {
+        label: "emergency_fire",
+        x: 14,
+        index: 3,
+    },
+];
+
+/// The scripted events at tick `t` of the case `label` (`HiveGolden.events`).
+#[allow(
+    clippy::match_same_arms,
+    clippy::too_many_lines,
+    reason = "the oracle's scripted case table"
+)]
+fn script(label: &str, t: i32) -> Vec<Event> {
+    let mut events = Vec::new();
+    match label {
+        "day_mixed" => match t {
+            0 => {
+                events.push(Event::Time(1000));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 600,
+                    nectar: false,
+                });
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 1000,
+                    nectar: true,
+                });
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 2400,
+                    nectar: true,
+                });
+            }
+            700 => events.push(Event::AddBee(true)),
+            710 => events.push(Event::AddBee(false)),
+            1100 => events.push(Event::AddBee(false)),
+            1110 => events.push(Event::AddBee(true)),
+            _ => {}
+        },
+        "night_day" => match t {
+            0 => {
+                events.push(Event::Time(18000));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: false,
+                });
+            }
+            100 => events.push(Event::Time(1000)),
+            200 => {
+                events.push(Event::Time(18000));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: false,
+                });
+            }
+            300 => events.push(Event::Time(1000)),
+            400 => {
+                events.push(Event::Block(true));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: false,
+                });
+            }
+            500 => events.push(Event::Block(false)),
+            600 => events.push(Event::Store {
+                ticks: 0,
+                min: 0,
+                nectar: true,
+            }),
+            700 => events.push(Event::AddBee(true)),
+            _ => {}
+        },
+        "rain_clear" => match t {
+            0 => events.push(Event::Time(1000)),
+            10 => events.push(Event::Weather(true)),
+            30 => events.push(Event::Store {
+                ticks: 0,
+                min: 0,
+                nectar: false,
+            }),
+            300 => events.push(Event::Weather(false)),
+            400 => events.push(Event::Store {
+                ticks: 0,
+                min: 0,
+                nectar: true,
+            }),
+            500 => events.push(Event::Weather(true)),
+            520 => events.push(Event::Store {
+                ticks: 0,
+                min: 0,
+                nectar: false,
+            }),
+            700 => events.push(Event::Weather(false)),
+            _ => {}
+        },
+        "emergency_fire" => match t {
+            0 => {
+                events.push(Event::Time(18000));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: false,
+                });
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: true,
+                });
+            }
+            50 => {
+                events.push(Event::Fire(true));
+                events.push(Event::SetChanged);
+            }
+            60 => events.push(Event::Fire(false)),
+            100 => events.push(Event::Store {
+                ticks: 0,
+                min: 0,
+                nectar: false,
+            }),
+            150 => {
+                events.push(Event::Fire(true));
+                events.push(Event::SetChanged);
+            }
+            160 => events.push(Event::Fire(false)),
+            200 => {
+                events.push(Event::Time(1000));
+                events.push(Event::Store {
+                    ticks: 0,
+                    min: 0,
+                    nectar: false,
+                });
+            }
+            300 => events.push(Event::AddBee(true)),
+            _ => {}
+        },
+        _ => panic!("unknown case {label}"),
+    }
+    events
+}
+
+/// The first eight bytes of the SHA-256 of `text`, hex.
+fn hash(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest[..8].iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// `Long.toHexString(Double.doubleToRawLongBits(v))`.
+fn hex_double(v: f64) -> String {
+    format!("{:x}", v.to_bits())
+}
+
+/// `MobSupport.stateName`: the block name, then the sorted property values in brackets.
+fn state_name(state: u16) -> String {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return "minecraft:air".to_owned();
+    };
+    let mut values: Vec<String> = block
+        .property_values(state)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    values.sort();
+    if values.is_empty() {
+        block.name.to_owned()
+    } else {
+        format!("{}[{}]", block.name, values.join(","))
+    }
+}
+
+/// The hive's live entry, decoded if needed.
+fn hive(world: &mut MemoryWorld, pos: BlockPos) -> BeehiveLive {
+    ensure(world, pos);
+    match world
+        .context_ref()
+        .block_entities
+        .get(pos)
+        .map(|live| &live.state)
+    {
+        Some(LiveState::Beehive(hive)) => hive.clone(),
+        other => panic!("not a beehive: {other:?}"),
+    }
+}
+
+/// The `V` line of tick `t`.
+fn v_line(
+    world: &mut MemoryWorld,
+    pos: BlockPos,
+    label: &str,
+    index: i32,
+    t: i32,
+    day_time: i64,
+    rain_level: f32,
+) -> String {
+    let hive = hive(world, pos);
+    let occ: Vec<String> = hive
+        .stored
+        .iter()
+        .map(|occupant| {
+            format!(
+                "{}/{}/{}",
+                occupant.ticks_in_hive,
+                occupant.min_ticks_in_hive,
+                i32::from(occupant.has_nectar())
+            )
+        })
+        .collect();
+    let honey =
+        crate::blocks::families::state::get_int(world.state(pos), "honey_level").unwrap_or(0);
+    let flower = hive.saved_flower_pos.map_or_else(
+        || "-".to_owned(),
+        |flower| format!("{},{},{}", flower.x, flower.y, flower.z),
+    );
+    let _ = (day_time, rain_level);
+    let stay = crate::block_entity::beehive::bees_stay_in_hive(world.as_dyn(), pos);
+    let front = BlockPos::new(pos.x, pos.y, pos.z - 1);
+    format!(
+        "V dm_hive {label} {index} {t} n={} occ={} honey={honey} flower={flower} stay={} front={}",
+        hive.stored.len(),
+        if occ.is_empty() {
+            "-".to_owned()
+        } else {
+            occ.join(",")
+        },
+        i32::from(stay),
+        state_name(world.state(front))
+    )
+}
+
+/// The `X` lines of the bees released by the tick that just ran, which are then discarded.
+fn x_lines_of(world: &mut MemoryWorld, label: &str, index: i32) -> Vec<String> {
+    let mut bees: Vec<(i32, Vec3, bool, i32)> = Vec::new();
+    for entity in world.context_ref().entities.iter() {
+        let EntityKind::Mob(mob) = &entity.kind else {
+            continue;
+        };
+        let crate::entity::mob::species::Species::Bee(data) = &mob.species else {
+            continue;
+        };
+        bees.push((
+            entity.base.id,
+            entity.base.pos,
+            data.has_nectar,
+            mob.mob.ageable.as_ref().map_or(0, |ageable| ageable.age),
+        ));
+    }
+    if bees.is_empty() {
+        return Vec::new();
+    }
+    bees.sort_by_key(|bee| bee.0);
+    let text: Vec<String> = bees
+        .iter()
+        .map(|(_, pos, nectar, age)| {
+            format!(
+                "{},{},{} n={} age={age}",
+                hex_double(pos.x),
+                hex_double(pos.y),
+                hex_double(pos.z),
+                i32::from(*nectar)
+            )
+        })
+        .collect();
+    let ids: Vec<i32> = bees.iter().map(|bee| bee.0).collect();
+    for id in ids {
+        crate::entity::remove_entity(world, id, RemovalReason::Discarded);
+    }
+    vec![format!(
+        "X dm_hive {label} {index} released={} [{}]",
+        bees.len(),
+        text.join(";")
+    )]
+}
+
+/// The occupant codec: the list round trips, a malformed entry empties the list, and the
+/// flower position is written only when set.
+#[test]
+fn m11d_be_occupant_codec_round_trips() {
+    let data = Compound::new()
+        .with("id", "minecraft:bee")
+        .with("HasNectar", true);
+    let live = BeehiveLive {
+        stored: vec![Occupant {
+            entity_data: data,
+            ticks_in_hive: 12,
+            min_ticks_in_hive: 2400,
+        }],
+        saved_flower_pos: Some(BlockPos::new(3, 4, 5)),
+    };
+    let mut out = Compound::new();
+    live.encode(&mut out);
+    assert_eq!(BeehiveLive::decode(&out), live);
+    assert_eq!(
+        out.int_array(FLOWER_POS),
+        Some(&[3, 4, 5][..]),
+        "flower_pos as an int array"
+    );
+    // An empty hive still writes the list, no flower key.
+    let mut empty = Compound::new();
+    BeehiveLive::default().encode(&mut empty);
+    assert_eq!(empty.list(BEES).map(<[_]>::len), Some(0));
+    assert_eq!(empty.get(FLOWER_POS), None);
+    // A malformed entry empties the whole list.
+    let broken = Compound::new().with(
+        BEES,
+        Tag::List(vec![Tag::Compound(
+            Compound::new().with("ticks_in_hive", 3),
+        )]),
+    );
+    assert!(BeehiveLive::decode(&broken).stored.is_empty());
+}
+
+/// A bee carrying nectar is stored with `HasNectar` kept and the nectar minimum, and the bee
+/// leaves the world.
+#[test]
+fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    let id = world.add_mob("minecraft:bee", Vec3::new(0.5, 64.0, 1.5));
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::Bee(data) = &mut mob.species else {
+        panic!("not a bee");
+    };
+    data.set_has_nectar(true);
+    add_occupant(&mut world, pos, id);
+    let stored_hive = hive(&mut world, pos);
+    assert_eq!(stored_hive.stored.len(), 1);
+    assert!(
+        stored_hive.stored[0].has_nectar(),
+        "the stored data keeps HasNectar"
+    );
+    assert_eq!(
+        stored_hive.stored[0].min_ticks_in_hive,
+        MIN_OCCUPATION_TICKS_NECTAR
+    );
+    assert!(
+        world.context_ref().entities.get(id).is_none(),
+        "the bee is discarded"
+    );
+    // The stay ends after 2401 ticks: it leaves once (never twice) and the honey grows.
+    for _ in 0..2402 {
+        ticker(&mut world, pos);
+    }
+    let bees = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                matches!(mob.species, crate::entity::mob::species::Species::Bee(_))
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(bees, 1, "exactly one bee is released");
+    assert_eq!(
+        crate::blocks::families::state::get_int(world.state(pos), "honey_level"),
+        Some(1),
+        "the release grows the honey"
+    );
+    assert!(hive(&mut world, pos).stored.is_empty());
+}
+
+/// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
+/// H/V/X/R lines must be the committed one.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the case replay and the event script"
+)]
+fn m11d_be_hive_digest_matches_the_oracle() {
+    let expected = crate::entity::ai::oracle_d::hive_digest();
+    let mut day_time = 18000_i64;
+    let mut rain_level = 0.0_f32;
+    let mut raining = false;
+    for case in &CASES {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(ORIGIN.x + case.x, ORIGIN.y, ORIGIN.z + HIVE_Z);
+        let state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        world.set_block_default(pos, state, ORACLE_FLAGS);
+        world.context().random = LegacyRandom::new(LSEED);
+        world.context().environment.day_time = day_time;
+        let mut v_lines = vec![format!(
+            "H dm_hive {} {} pos={},0,{} facing=north ticks=2400 seed=0 lseed={LSEED}",
+            case.label, case.index, case.x, HIVE_Z
+        )];
+        let mut x_lines = Vec::new();
+        for t in 0..=2400 {
+            world.context().environment.day_time = day_time;
+            world.context().environment.rain_level = rain_level;
+            world.context().environment.raining = raining;
+            v_lines.push(v_line(
+                &mut world, pos, case.label, case.index, t, day_time, rain_level,
+            ));
+            if t == 2400 {
+                break;
+            }
+            for event in script(case.label, t) {
+                match event {
+                    Event::Time(time) => day_time = time,
+                    Event::Weather(value) => raining = value,
+                    Event::Block(solid) => {
+                        let front = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                        let state = if solid {
+                            plank_data::blocks::default_state("minecraft:stone").unwrap()
+                        } else {
+                            plank_data::blocks::default_state("minecraft:air").unwrap_or(0)
+                        };
+                        world.set_block_default(front, state, ORACLE_FLAGS);
+                    }
+                    Event::Fire(lit) => {
+                        let front = BlockPos::new(pos.x, pos.y, pos.z - 1);
+                        let state = if lit {
+                            plank_data::blocks::default_state("minecraft:fire").unwrap()
+                        } else {
+                            plank_data::blocks::default_state("minecraft:air").unwrap_or(0)
+                        };
+                        world.set_block_default(front, state, ORACLE_FLAGS);
+                    }
+                    Event::SetChanged => crate::block_entity::beehive::set_changed(&mut world, pos),
+                    Event::Store { ticks, min, nectar } => {
+                        with_live(&mut world, pos, |_, live| {
+                            let LiveState::Beehive(hive) = &mut live.state else {
+                                return;
+                            };
+                            let mut data = Compound::new();
+                            data.insert("HasNectar", nectar);
+                            data.insert("NoAI", true);
+                            data.insert("id", "minecraft:bee");
+                            hive.stored.push(Occupant {
+                                entity_data: data,
+                                ticks_in_hive: ticks,
+                                min_ticks_in_hive: min,
+                            });
+                        });
+                    }
+                    Event::AddBee(flower) => {
+                        let at = Vec3::new(
+                            f64::from(pos.x) + 0.5,
+                            f64::from(pos.y) + 1.0,
+                            f64::from(pos.z) + 0.5,
+                        );
+                        let bee_type = crate::entity::types::type_id("minecraft:bee").unwrap();
+                        let mut entity =
+                            crate::entity::mob::spawn::create(&mut world, bee_type, at);
+                        if let EntityKind::Mob(mob) = &mut entity.kind {
+                            mob.mob.no_ai = true;
+                            if flower
+                                && let crate::entity::mob::species::Species::Bee(bee) =
+                                    &mut mob.species
+                            {
+                                bee.flower_pos =
+                                    Some(BlockPos::new(pos.x + 3, pos.y + 1, pos.z + 3));
+                            }
+                        }
+                        let id = crate::entity::add_fresh_entity(&mut world, entity);
+                        crate::block_entity::beehive::add_occupant(&mut world, pos, id);
+                        // The oracle's bee was never in the level: a full hive leaves it
+                        // unadded, so drop whatever the hive did not take.
+                        if world.context_ref().entities.get(id).is_some() {
+                            crate::entity::remove_entity(&mut world, id, RemovalReason::Discarded);
+                        }
+                    }
+                }
+            }
+            // The weather cycle's rain level step (the weather flags are scripted; the
+            // advance-weather rule is off in the oracle, so the level random is untouched).
+            if raining {
+                rain_level = (rain_level + 0.01_f32).min(1.0);
+            } else {
+                rain_level = (rain_level - 0.01_f32).max(0.0);
+            }
+            // The events changed the level; the tick that follows sees them.
+            world.context().environment.day_time = day_time;
+            world.context().environment.rain_level = rain_level;
+            world.context().environment.raining = raining;
+            world.step(1);
+            x_lines.extend(x_lines_of(&mut world, case.label, case.index));
+        }
+        let fingerprint = format!(
+            "R dm_hive {} {} lr={:x}",
+            case.label,
+            case.index,
+            world.context().random.next_long()
+        );
+        // The digest script joins the H line, every V line, every X line, then R.
+        let mut lines = v_lines;
+        lines.extend(x_lines);
+        lines.push(fingerprint);
+        let text = lines.join("\n");
+        let want = expected
+            .get(&format!("dm_hive:{}", case.label))
+            .unwrap_or_else(|| panic!("no digest for {}", case.label));
+        let got = hash(&text);
+        assert_eq!(&got, want, "{}", case.label);
+    }
+}

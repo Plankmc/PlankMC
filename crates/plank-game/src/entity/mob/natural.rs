@@ -438,6 +438,7 @@ fn valid_position_for_mob(
             crate::entity::EntityKind::Mob(mob) => super::despawn::remove_when_far_away(
                 &mob.species,
                 entity.base.custom_name.is_some(),
+                entity.base.tick_count,
             ),
             _ => true,
         };

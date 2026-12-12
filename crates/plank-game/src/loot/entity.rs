@@ -20,8 +20,18 @@ use super::table::{LootTable, decode_entity_table};
 use crate::world::BlockWorld;
 
 /// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
-/// are `minecraft:gift` tables of one pool and one item each).
-const GIFT_TABLES: [(&str, &str); 4] = [
+/// are `minecraft:gift` tables of one pool each).
+const GIFT_TABLES: [(&str, &str); 7] = [
+    // M11d SN: the sniffer's digging gift (torchflower seeds or a pitcher pod).
+    (
+        "minecraft:gameplay/sniffer_digging",
+        r#""#,
+    ),
+    // M11d CT: the cat's morning gift, dropped when its sleeping owner wakes up.
+    (
+        "minecraft:gameplay/cat_morning_gift",
+        r#""#,
+    ),
     (
         "minecraft:gameplay/chicken_lay",
         r#""#,
@@ -32,6 +42,11 @@ const GIFT_TABLES: [(&str, &str); 4] = [
     ),
     (
         "minecraft:brush/armadillo",
+        r#""#,
+    ),
+    // M11d PN: the panda's sneeze gift.
+    (
+        "minecraft:gameplay/panda_sneeze",
         r#""#,
     ),
     // M11c1 PG: the piglin's bartering.

@@ -470,12 +470,16 @@ fn m11b_spawner_pre_hook_cancel_and_abort() {
 
 #[test]
 fn m11b_spawner_unsupported_type_stays_saved_and_resets() {
+    // An entity type with no species implementation (the wandering trader is not an
+    // M11d kind): its SpawnData is kept and the delay reset.
     let unsupported = Compound::new().with(
         "entity",
-        Compound::new().with("id", "minecraft:wolf").with(
-            "Pos",
-            Tag::List(vec![Tag::Double(2.5), Tag::Double(64.0), Tag::Double(0.5)]),
-        ),
+        Compound::new()
+            .with("id", "minecraft:wandering_trader")
+            .with(
+                "Pos",
+                Tag::List(vec![Tag::Double(2.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            ),
     );
     let mut world = world_with(
         Compound::new()

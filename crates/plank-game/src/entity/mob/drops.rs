@@ -252,8 +252,12 @@ pub fn capture(
     super::kinds::enderman::capture_carried_drops(world, id, &mut out.items);
     // M11c1 PG: `Piglin.dropCustomDeathLoot`'s inventory, after the equipment.
     super::kinds::piglin::capture_inventory_drops(world, id, &mut out.items);
+    // M11d HA: `AbstractHorse.dropEquipment`'s chest inventory.
+    super::kinds::abstract_horse::capture_inventory_drops(world, id, &mut out.items);
     // M11c2 WS: `WitherBoss.dropCustomDeathLoot`'s nether star.
     super::kinds::wither::capture_custom_drops(world.as_dyn(), id, &mut out.items);
+    // M11d AL: `Allay.dropEquipment`'s inventory, then its guaranteed main hand.
+    super::kinds::allay::capture_drops(world, id, &mut out.items, &mut out.cleared);
     out
 }
 

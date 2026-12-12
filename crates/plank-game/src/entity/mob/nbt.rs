@@ -97,6 +97,13 @@ pub fn decode(
     entity.base = base;
     if let EntityKind::Mob(mob) = &mut entity.kind {
         load(mob, stored, type_id, e);
+        // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
+        // when the egg's home is missing (the species codec has no position).
+        if let Species::Turtle(turtle) = &mut mob.species
+            && !stored.contains_key("home_pos")
+        {
+            turtle.home_pos = crate::entity::ai::goal::target::block_of(entity.base.pos);
+        }
     }
     super::spawn::sync_data(&mut entity);
     let EntityKind::Mob(mob) = &entity.kind else {
@@ -159,7 +166,7 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     state.can_pick_up_loot = stored.boolean("CanPickUpLoot").unwrap_or(false);
     state.persistence_required = stored.boolean("PersistenceRequired").unwrap_or(false);
     state.drop_chances = DropChances::from_nbt(stored);
-    state.leash = stored.get("leash").cloned();
+    state.leash = crate::entity::leash::LeashData::from_nbt(stored);
     let radius = stored.int("home_radius").unwrap_or(-1);
     state.home = (radius >= 0).then(|| {
         let pos = match stored.int_array("home_pos") {
@@ -181,7 +188,11 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     let can_be_a_baby = mob.species.can_be_a_baby();
     if let Some(ageable) = &mut state.ageable {
         if can_be_a_baby {
-            ageable.age = stored.int("Age").unwrap_or(0);
+            // M11d FR: the tadpole's own `Age` shadows `AgeableMob`'s (its species codec
+            // reads it); the shared age stays 0.
+            if !matches!(mob.species, Species::Tadpole(_)) {
+                ageable.age = stored.int("Age").unwrap_or(0);
+            }
             ageable.forced_age = stored.int("ForcedAge").unwrap_or(0);
             ageable.age_locked = stored.boolean("AgeLocked").unwrap_or(false);
         }
@@ -189,12 +200,20 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
         ageable.love_cause = read_uuid(stored, "LoveCause");
     }
     mob.species.load(stored);
+    // M11d HA: the legacy `SaddleItem`/`ArmorItem` horse keys.
+    super::kinds::horse::convert_legacy_equipment(mob, stored);
+    // M11d LL: the legacy `DecorItem` llama carpet.
+    super::kinds::llama::convert_legacy_equipment(mob, stored);
+    // M11d FO: `Fox.readAdditionalSaveData` ends with `setTargetGoals` (the variant's prey).
+    super::kinds::fox::after_load(mob);
     // M11c1 IP: `Pillager.readAdditionalSaveData` ends with `setCanPickUpLoot(true)`.
     if matches!(mob.species, Species::Pillager(_)) {
         mob.mob.can_pick_up_loot = true;
     }
     // M11c1 PG: the piglins' `CanPickUpLoot` default and the baby's speed bonus.
     super::kinds::piglin::after_load(mob, stored);
+    // M11d RB: `setVariant`'s killer bunny side effects after a load.
+    super::kinds::rabbit::after_load(mob);
     // M11c1 PH: `Phantom.readAdditionalSaveData`'s `setPhantomSize`.
     super::kinds::phantom::after_load(mob, stored);
     // `Zombie.readAdditionalSaveData` calls `setBaby(IsBaby)`, which looks the movement speed
@@ -243,7 +262,7 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     out.insert("PersistenceRequired", state.persistence_required);
     state.drop_chances.write_nbt(out);
     if let Some(leash) = &state.leash {
-        out.insert("leash", leash.clone());
+        leash.write_nbt(out);
     }
     if let Some((pos, radius)) = state.home {
         out.insert("home_radius", radius);
@@ -262,8 +281,11 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     out.insert("Bukkit.Aware", state.aware);
     if let Some(ageable) = &state.ageable {
         if mob.species.can_be_a_baby() {
-            out.insert("Age", ageable.age);
-            out.insert("ForcedAge", ageable.forced_age);
+            // M11d FR: the tadpole's species codec writes its own `Age`.
+            if !matches!(mob.species, Species::Tadpole(_)) {
+                out.insert("Age", ageable.age);
+                out.insert("ForcedAge", ageable.forced_age);
+            }
             out.insert("AgeLocked", ageable.age_locked);
         }
 

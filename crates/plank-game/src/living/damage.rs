@@ -737,17 +737,19 @@ fn actually_hurt(
     let mut damage = damage;
     let armor = !source.is_tagged(tags::BYPASSES_ARMOR);
     if armor {
-        hurt_equipment(
-            ctx,
-            source,
-            damage,
+        // The horse's `hurtArmor` hurts only its body armour; every other mob keeps the
+        // player-like list (the wolf's body armour is damaged by its own absorption).
+        let slots: &[EquipmentSlot] = if ctx.entity_type() == "minecraft:horse" {
+            &crate::entity::mob::kinds::horse::HURT_ARMOR_SLOTS
+        } else {
             &[
                 EquipmentSlot::Feet,
                 EquipmentSlot::Legs,
                 EquipmentSlot::Chest,
                 EquipmentSlot::Head,
-            ],
-        );
+            ]
+        };
+        hurt_equipment(ctx, source, damage, slots);
     }
     let broke = block.blocked > 0.0
         && shield::blocking_item_effects(
@@ -765,6 +767,14 @@ fn actually_hurt(
     // The species' override of `getDamageAfterMagicAbsorb` (the witch's resistance, M11b).
     damage = crate::entity::mob::kinds::damage_after_magic(&*ctx, source, damage);
     let reduced = damage;
+    // M11d WF: `Wolf.actuallyHurt`: the wolf armor takes the hit instead of the wolf.
+    let victim = ctx.entity_id();
+    let player = ctx.is_player();
+    if !player
+        && crate::entity::mob::kinds::wolf::absorbs_hurt(ctx.world(), victim, source, reduced)
+    {
+        return (0.0, broke);
+    }
     let left = (damage - state.absorption).max(0.0);
     state.set_absorption(state.absorption - (reduced - left));
     if left != 0.0 {

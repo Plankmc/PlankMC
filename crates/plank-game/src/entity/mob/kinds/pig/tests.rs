@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
 
-use plank_items::ItemId;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
@@ -13,10 +14,12 @@ use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
 use crate::entity::events::EntityEvent;
 use crate::entity::nbt::{Decoded, decode_with, encode};
+use crate::entity::players::PlayerPort;
 use crate::entity::{EntityKind, ai::goal::GoalKind};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, PlayerFacts};
 
 const PLAYER: i32 = 900;
@@ -77,6 +80,7 @@ fn codec_round_trip() {
     *pig(&mut h) = PigData {
         variant: "minecraft:warm",
         sound_variant: "minecraft:big",
+        ..PigData::default()
     };
     let entity = h.world.context_ref().entities.get(h.id).unwrap().clone();
     let mut stored = encode(&entity).unwrap();
@@ -89,6 +93,7 @@ fn codec_round_trip() {
         matches!(&loaded.kind, EntityKind::Mob(m) if m.species == Species::Pig(PigData {
             variant: "minecraft:warm",
             sound_variant: "minecraft:big",
+            ..PigData::default()
         }))
     );
     stored.insert("variant", Tag::String("minecraft:spotted".to_owned()));
@@ -100,6 +105,7 @@ fn codec_round_trip() {
         matches!(&loaded.kind, EntityKind::Mob(m) if m.species == Species::Pig(PigData {
             variant: "minecraft:temperate",
             sound_variant: "minecraft:mini",
+            ..PigData::default()
         }))
     );
     let bare = Compound::new().with("id", "minecraft:pig").with(
@@ -156,6 +162,7 @@ fn synched_variants() {
     let other = PigData {
         variant: "minecraft:cold",
         sound_variant: "minecraft:mini",
+        ..PigData::default()
     };
     sync_variants(type_id, &other, &mut data);
     assert_eq!(data.get(variant), Some(&DataValue::Encoded(vec![0])));
@@ -190,5 +197,77 @@ fn piglet_dimensions() {
     assert_eq!(
         crate::entity::mob::dimensions(type_id, &species, true),
         (0.45, 0.45, 0.406_25)
+    );
+}
+
+/// M11d RD: a held saddle equips into the saddle slot of an adult pig.
+#[test]
+fn m11d_rd_saddle_equips_by_use() {
+    let mut h = harness();
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = ItemId::from_name("minecraft:saddle").unwrap();
+    h.world.set_players(vec![facts]);
+    let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, PLAYER, Hand::Main));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert!(crate::entity::mob::saddle::is_saddled(mob(&mut h)));
+    let saddle = ItemId::from_name("minecraft:saddle").unwrap();
+    assert_eq!(
+        mob(&mut h).mob.equipment.get(EquipmentSlot::Saddle).item(),
+        saddle
+    );
+}
+
+/// M11d RD: a saddled pig mounts its player; the saddle alone is not a controller: the
+/// carrot on a stick is.
+#[test]
+fn m11d_rd_saddled_pig_mounts_its_player() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5)));
+    let pig = world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, 0.5));
+    if let EntityKind::Mob(record) = &mut world.context().entities.get_mut(pig).unwrap().kind {
+        record.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
+        );
+    }
+    let mut players = world.memory_players().clone();
+    {
+        let mut cx = crate::entity::mob::MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: pig,
+        };
+        assert_eq!(
+            crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Success(SwingSource::Server)
+        );
+    }
+    *world.memory_players_mut() = players;
+    assert_eq!(world.memory_players().vehicle(PLAYER), Some(pig));
+    assert_eq!(
+        world
+            .context_ref()
+            .entities
+            .get(pig)
+            .unwrap()
+            .base
+            .passenger_ids,
+        vec![PLAYER]
+    );
+    // Without the stick in hand, the player is no controller; with it, it is.
+    let ride_input = crate::entity::riding::RideInput::default();
+    world
+        .memory_players_mut()
+        .set_ride_input(PLAYER, ride_input);
+    assert_eq!(
+        crate::entity::riding::controlling_player(&world, world.memory_players(), pig),
+        None
+    );
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = ItemId::from_name("minecraft:carrot_on_a_stick").unwrap();
+    world.set_players(vec![facts]);
+    assert_eq!(
+        crate::entity::riding::controlling_player(&world, world.memory_players(), pig),
+        Some(PLAYER)
     );
 }

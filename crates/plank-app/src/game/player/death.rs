@@ -110,6 +110,8 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let show_messages = rules.get_bool("show_death_messages");
         let game_time = self.world.level_state.game_time();
+        // M11d SK-R3: a dying player leaves its vehicle first.
+        crate::game::riding::dismount_now(self, connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

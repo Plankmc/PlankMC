@@ -13,7 +13,7 @@
 //! is a level without players.
 
 use plank_data::shapes::Aabb;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::EntityRef;
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -66,6 +66,10 @@ pub struct PlayerLiving {
     /// The active effects as `(id, amplifier, duration)` (M11c1 GS: the elder guardian's
     /// curse reads the amplifier and the ticks left).
     pub effect_levels: Vec<(u32, i32, i32)>,
+    /// `lastHurtByMob` and its timestamp (M11d WF: the owner-hurt-by target goal).
+    pub last_hurt_by: Option<(EntityRef, i32)>,
+    /// `lastHurtMob` and its timestamp (M11d WF: the owner-hurt target goal).
+    pub last_hurt: Option<(EntityRef, i32)>,
 }
 
 /// The knockback of a hurt asked through the port (B16).
@@ -163,6 +167,15 @@ pub enum PlayerChange {
     SetPortalCooldown,
 }
 
+/// A player sleeping in a bed (M11d CT): the bed's block position and the sleep timer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SleepInfo {
+    /// The bed block the player lies in.
+    pub pos: BlockPos,
+    /// `sleepTimer` (ticks spent sleeping).
+    pub timer: i32,
+}
+
 /// A connected player the level does not hold (M12 Q3): in another level, or out of every
 /// level (watching the end credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +202,90 @@ pub trait PlayerPort {
     /// `findOwnerIncludingDeadPlayer`). `None` by default.
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
         let _ = uuid;
+        None
+    }
+    /// The entity id `player` rides, if any (M11d SK-R: the player side of a rider link).
+    /// `None` by default: a port that does not track riding yet.
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        let _ = player;
+        None
+    }
+    /// Sets the entity id `player` rides, or clears it with `None` (M11d SK-R). Does nothing
+    /// by default; a port through which players mount must override both methods.
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        let _ = (player, vehicle);
+    }
+    /// The movement keys `player` last sent (M11d SK-R: the rider's input of a ridden mob).
+    /// Empty by default: a port that does not track the player-input packet.
+    fn ride_input(&self, player: i32) -> super::riding::RideInput {
+        let _ = player;
+        super::riding::RideInput::default()
+    }
+    /// Stores the player-input packet's keys for `player` (M11d SK-R). Does nothing by
+    /// default; a port through which players ride must override both methods.
+    fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
+        let _ = (player, input);
+    }
+    /// The jump charge (0 to 100) the last riding-jump command gave for `player` (M11d
+    /// SK-R's jump bar). 0 by default.
+    fn jump_power(&self, player: i32) -> f32 {
+        let _ = player;
+        0.0
+    }
+    /// Stores the jump charge for `player` (0 clears it). Does nothing by default.
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        let _ = (player, power);
+    }
+    /// `Entity.setPos` of a player rider (M11d SK-R): follows the vehicle's attachment
+    /// point with no packet (the client predicts it). Does nothing by default.
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        let _ = (player, pos);
+    }
+    /// `ServerPlayer.startRiding`'s `connection.teleport(position, ZERO, 0, 0)` with the
+    /// rotation relative: the rider's current position goes to its client (M11d). Does
+    /// nothing by default.
+    fn teleport_rider(&mut self, player: i32) {
+        let _ = player;
+    }
+    /// `AbstractBoat.positionRider`'s turn of the player rider `player` on a boat (M11d BT):
+    /// the yaw turns with the boat's `delta_rotation`, then the body yaw clamps it to 105
+    /// degrees ([`super::vehicle::boat::turn_rider_yaw`]). Returns the clamp's correction
+    /// (`onPassengerTurned` adds it to `yRotO`). Does nothing by default.
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let _ = (player, delta_rotation, body_yaw);
+        0.0
+    }
+    /// The shoulder entities of `player` (`ShoulderEntityLeft`/`ShoulderEntityRight`), empty
+    /// by default (M11d SK-M: round trip only until PR makes them live).
+    fn shoulders(&self, player: i32) -> super::mob::shoulder::ShoulderData {
+        let _ = player;
+        super::mob::shoulder::ShoulderData::default()
+    }
+    /// Stores the shoulder entities of `player`. Does nothing by default.
+    fn set_shoulders(&mut self, player: i32, shoulders: super::mob::shoulder::ShoulderData) {
+        let _ = (player, shoulders);
+    }
+    /// The game time the last shoulder entity sat on `player` (M11d PR: the 20-tick
+    /// release cooldown). 0 by default.
+    fn shoulder_time(&self, player: i32) -> i64 {
+        let _ = player;
+        0
+    }
+    /// Stores the game time of the last shoulder landing. Does nothing by default.
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        let _ = (player, time);
+    }
+    /// The bed `player` sleeps in, `None` when awake (M11d CT: the cat's relax-on-owner
+    /// goal). `None` by default: a port without sleeping.
+    fn sleeping(&self, player: i32) -> Option<SleepInfo> {
+        let _ = player;
+        None
+    }
+    /// Takes the sleep `player` woke from since the last call (M11d CT: the wake-up
+    /// notification the cat's morning gift reads), `None` when nothing woke. `None` by
+    /// default.
+    fn take_wake_up(&mut self, player: i32) -> Option<SleepInfo> {
+        let _ = player;
         None
     }
     /// The warden spawn tracker of the player (M11c2 SC), `None` when the level has no such

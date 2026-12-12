@@ -65,14 +65,19 @@ pub(crate) struct GeneratedSpawn {
 /// The generation random of `chunk`: a legacy source with the decoration seed of the world
 /// seed `seed` at the chunk's corner (`WorldgenRandom.setDecorationSeed`).
 pub(crate) fn decoration_random(seed: i64, chunk: ChunkPos) -> LegacyRandom {
+    LegacyRandom::new(decoration_seed(seed, chunk))
+}
+
+/// The decoration seed of `chunk` in a world with `seed` (`WorldgenRandom.setDecorationSeed`):
+/// a positional value, the same for every run and different for every chunk.
+pub(crate) fn decoration_seed(seed: i64, chunk: ChunkPos) -> i64 {
     let mut random = LegacyRandom::new(seed);
     let x_scale = random.next_long() | 1;
     let z_scale = random.next_long() | 1;
-    let decoration = i64::from(chunk.min_block_x())
+    i64::from(chunk.min_block_x())
         .wrapping_mul(x_scale)
         .wrapping_add(i64::from(chunk.min_block_z()).wrapping_mul(z_scale))
-        ^ seed;
-    LegacyRandom::new(decoration)
+        ^ seed
 }
 
 /// Runs the creature pass of the newly generated `chunk` of a world with seed `seed`, with
@@ -199,8 +204,9 @@ fn attempt(
     let species = Species::for_type(kind);
     let simulated = species.has_runtime_codec();
     let rule_pos = BlockPos::new(floor(fx), top.y, floor(fz));
-    // A typed species has its spawn rule even before its codec; other kinds take it as passed.
-    if !matches!(species, Species::Generic)
+    // A typed species has its spawn rule even before its codec; an unimplemented M11d kind
+    // keeps the pre-seam generic path (see placement::has_type_rule).
+    if placement::has_type_rule(&species)
         && !placement::check_type_rule(world, kind, SpawnReason::ChunkGen, rule_pos, level)
     {
         return Attempt::Stay;

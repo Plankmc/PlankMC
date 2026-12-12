@@ -345,7 +345,9 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         .with("Entities", Tag::List(Vec::new()))
         .with("Paper.Extra", 1_i8);
     let stored = vec![
-        opaque("minecraft:goat", 1.0),
+        // An entity type without a species implementation stays opaque
+        // (the sniffer is an M11d kind now).
+        opaque("minecraft:wandering_trader", 1.0),
         stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
         opaque("minecraft:marker", 3.0),
     ];
@@ -775,4 +777,54 @@ mod hooks {
         state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
         assert_eq!(state.item_count(), 1);
     }
+}
+
+/// M11d MH: a command block minecart's queued command runs in the entity drain with
+/// gamemaster permissions, and the `command_blocks_work` rule gates it.
+#[test]
+fn a_command_minecart_runs_its_queued_command() {
+    use plank_game::entity::events::EntityEvent;
+    use plank_game::world::BlockWorld;
+
+    use crate::game::world_state::game_rules::RuleValue;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let run = |state: &mut ServerState, command: &str| {
+        state
+            .block_changes
+            .context
+            .events
+            .entities
+            .push(EntityEvent::CommandBlock {
+                id: cart,
+                command: command.to_owned(),
+            });
+        state.drain_entity_events();
+    };
+    let target = BlockPos::new(2, -60, 2);
+    run(
+        &mut state,
+        &format!("setblock {} {} {} stone", target.x, target.y, target.z),
+    );
+    assert_eq!(
+        state.level_blocks().state(target),
+        plank_data::blocks::default_state("minecraft:stone").unwrap()
+    );
+    // The rule off: nothing runs.
+    state
+        .set_game_rule("command_blocks_work", RuleValue::Bool(false))
+        .unwrap();
+    let other = BlockPos::new(3, -60, 3);
+    run(
+        &mut state,
+        &format!("setblock {} {} {} stone", other.x, other.y, other.z),
+    );
+    assert_eq!(state.level_blocks().state(other), 0);
 }

@@ -462,7 +462,7 @@ fn is_spawner(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 }
 
 /// `hasNearbyAlivePlayerThatAffectsSpawning` at the centre of `pos`.
-fn near_player(world: &dyn BlockWorld, pos: BlockPos, range: i32) -> bool {
+pub(crate) fn near_player(world: &dyn BlockWorld, pos: BlockPos, range: i32) -> bool {
     let (cx, cy, cz) = (
         f64::from(pos.x) + 0.5,
         f64::from(pos.y) + 0.5,
@@ -500,7 +500,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     }
     let mut spawner = Spawner::decode(nbt);
     let before = spawner.clone();
-    let mut resend = server_tick(world, pos, &mut spawner);
+    let mut resend = server_tick(world, pos, &mut spawner, None);
     if spawner != before {
         if let Some(entity) = world.block_entity_quiet_mut(pos) {
             spawner.encode(&mut entity.nbt);
@@ -514,11 +514,17 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
 }
 
 /// One `serverTick` past the player and rule checks. True when the spawn data was set
-/// (`setNextSpawnData`: the block is sent again).
-fn server_tick(world: &mut dyn BlockWorld, pos: BlockPos, spawner: &mut Spawner) -> bool {
+/// (`setNextSpawnData`: the block is sent again). `entity` is the spawner entity's id for a
+/// minecart spawner (its delay-reset event is an entity event), `None` for a block.
+pub(crate) fn server_tick(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    spawner: &mut Spawner,
+    entity: Option<i32>,
+) -> bool {
     let mut resend = false;
     if spawner.delay < -TICK_RATE {
-        resend |= reset_delay(world, pos, spawner);
+        resend |= reset_delay(world, pos, spawner, entity);
     }
     if spawner.delay > 0 {
         spawner.delay -= TICK_RATE;
@@ -531,7 +537,7 @@ fn server_tick(world: &mut dyn BlockWorld, pos: BlockPos, spawner: &mut Spawner)
         return resend;
     };
     match run_batch(world, pos, spawner, &data) {
-        Batch::Reset => resend |= reset_delay(world, pos, spawner),
+        Batch::Reset => resend |= reset_delay(world, pos, spawner, entity),
         Batch::Keep => {}
     }
     resend
@@ -690,8 +696,14 @@ fn nearby_count(world: &dyn BlockWorld, pos: BlockPos, range: i32, kind: i32, ca
 }
 
 /// `delay(level, pos)`: the new delay from `L`, a potential drawn from `L` as the spawn data,
-/// and block event (1, 0). True when the spawn data was set.
-fn reset_delay(world: &mut dyn BlockWorld, pos: BlockPos, spawner: &mut Spawner) -> bool {
+/// and the delayed broadcast (a block event at `pos` for a block, an entity event on the
+/// cart for a minecart spawner). True when the spawn data was set.
+fn reset_delay(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    spawner: &mut Spawner,
+    entity: Option<i32>,
+) -> bool {
     let mut l: LegacyRandom = world.context_ref().random.clone();
     if spawner.max_delay <= spawner.min_delay {
         spawner.delay = spawner.min_delay;
@@ -711,8 +723,16 @@ fn reset_delay(world: &mut dyn BlockWorld, pos: BlockPos, spawner: &mut Spawner)
     if let Some(data) = selected {
         spawner.spawn_data = Some(data);
     }
-    let state = world.state(pos);
-    crate::world::block_events::block_event(world, pos, state, EVENT_SPAWN, 0);
+    if let Some(id) = entity {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the event id is a small constant"
+        )]
+        entity_event(world, id, EVENT_SPAWN as i8);
+    } else {
+        let state = world.state(pos);
+        crate::world::block_events::block_event(world, pos, state, EVENT_SPAWN, 0);
+    }
     resend
 }
 

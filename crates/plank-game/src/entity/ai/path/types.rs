@@ -684,6 +684,12 @@ pub fn profile(type_id: i32) -> Option<MobPathProfile> {
 fn profile_row(name: &str) -> Option<ProfileRow> {
     Some(match name {
         "minecraft:allay" => (Nav::Fly, EvalKind::Fly, false, true, true, 48.0, &[]),
+        // M11d BE: `Bee.createNavigation` is a `FlyingPathNavigation` (doors closed, no
+        // floating, required path length 48) with the bee's maluses.
+        "minecraft:bee" => (Nav::Fly, EvalKind::Fly, false, true, false, 48.0,
+            &[(PathType::Fire, -1.0), (PathType::Water, -1.0),
+              (PathType::WaterBorder, 16.0), (PathType::Cocoa, -1.0),
+              (PathType::Fence, -1.0)]),
         "minecraft:armadillo" | "minecraft:camel" | "minecraft:camel_husk" | "minecraft:cat"
         | "minecraft:cow" | "minecraft:donkey" | "minecraft:happy_ghast" | "minecraft:horse"
         | "minecraft:mooshroom" | "minecraft:mule" | "minecraft:ocelot" | "minecraft:panda"
@@ -692,6 +698,13 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
             (Nav::Ground, EvalKind::Walk, false, true, true, 16.0, ANIMAL),
         "minecraft:axolotl" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
             &[(PathType::Water, 0.0), (PathType::FireInNeighbor, 16.0), (PathType::Fire, -1.0)]),
+        // M11d FR: `Frog.FrogPathNavigation` is amphibious, preferring shallow swimming, with
+        // the water malus 4 and the trapdoor malus -1 of the frog constructor.
+        "minecraft:frog" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
+            &[(PathType::Water, 4.0), (PathType::Trapdoor, -1.0)]),
+        "minecraft:turtle" => (Nav::Amphibious, EvalKind::Amphibious, false, true, false, 16.0,
+            &[(PathType::Water, 0.0), (PathType::DoorIronClosed, -1.0),
+              (PathType::DoorWoodClosed, -1.0), (PathType::DoorOpen, -1.0)]),
         "minecraft:bat" | "minecraft:bogged" | "minecraft:ender_dragon" | "minecraft:ghast"
         | "minecraft:giant" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
         | "minecraft:phantom" | "minecraft:shulker" | "minecraft:skeleton"

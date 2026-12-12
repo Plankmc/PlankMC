@@ -21,6 +21,7 @@
 
 pub mod amethyst;
 pub mod bed_spawn;
+pub mod beehive;
 pub mod cake;
 pub mod cauldron;
 pub mod composter;
@@ -31,6 +32,8 @@ pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;
 pub mod families;
+pub mod golem_pattern;
+pub mod golem_statue;
 pub mod infested;
 pub mod lightning_rod;
 pub mod projectile_hit;

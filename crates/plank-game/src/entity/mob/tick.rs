@@ -99,7 +99,7 @@ fn has_effect(living: &crate::living::LivingState, name: &str) -> bool {
 }
 
 /// The amplifier of the effect `name`, if active.
-fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
+pub(crate) fn effect_amplifier(living: &crate::living::LivingState, name: &str) -> Option<i32> {
     if living.effects.is_empty() {
         return None;
     }
@@ -329,6 +329,8 @@ fn run(
     let Some(fluids) = base_tick(world, id) else {
         return;
     };
+    // `Entity.baseTick`'s leash tick (M11d LD), before `aiStep` moves the mob.
+    super::leash::tick(world, players, id, ai.as_deref_mut());
     // `LivingEntity.tick`: `updatingUsingItem` (a skeleton's bow draw counts down; another
     // item in the hand stops the use).
     super::living::with_living(world, id, |state, ctx| {
@@ -342,6 +344,7 @@ fn run(
         return;
     }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
+    let game_time = world.game_time();
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -362,6 +365,7 @@ fn run(
         } else if !super::kinds::armadillo::body_rotation_frozen(mob)
             && !super::kinds::shulker::is_shulker(&mob.species)
             && !super::kinds::creaking::body_rotation_frozen(mob)
+            && !super::kinds::camel::body_rotation_frozen(mob, game_time)
         {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }
@@ -526,6 +530,12 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
         || has_effect(&mob.living, "minecraft:water_breathing")
         || has_effect(&mob.living, "minecraft:conduit_power");
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
+    // AX: the axolotl's maximum is 6000, not the shared 300.
+    let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
+        super::kinds::axolotl::MAX_AIR
+    } else {
+        MAX_AIR
+    };
     let mut drowned = false;
     if under_water && !breathes {
         let spared = oxygen_bonus > 0.0
@@ -537,8 +547,8 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             air = 0;
             drowned = true;
         }
-    } else if air < MAX_AIR {
-        air = (air + 4).min(MAX_AIR);
+    } else if air < max_air {
+        air = (air + 4).min(max_air);
     }
     if let Some((base, _)) = mob_mut(world, id) {
         base.air = air;
@@ -639,9 +649,9 @@ fn ai_step(
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }
-    jump(world, id, fluids, can_float);
+    jump(world, id, fluids, can_float, ai.as_deref_mut());
     if !no_ai {
-        travel_mob(world, id, fluids, can_float);
+        travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
@@ -741,21 +751,30 @@ pub fn server_ai_step(
     );
     if shulker {
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
-    } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
+    } else if !super::kinds::happy_ghast::look_tick(&mut mob_cx, parts.look, nav_done)
+        && !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
         && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
         && !super::kinds::creaking::look_frozen(mob_cx.mob())
     {
         parts.look.tick(&mut mob_cx, nav_done);
     }
 
-    parts.jump.tick(&mut mob_cx);
+    if !super::kinds::jump_control_tick(&mut mob_cx, &mut *parts.jump) {
+        parts.jump.tick(&mut mob_cx);
+    }
 }
 
 /// The jump part of `aiStep` (vanilla's branch order): a jumping mob in deep water or lava
 /// swims up (`jumpInLiquid`), else jumps from the ground once its delay is over (with
 /// Paper's `entity.jump` hook: a cancel clears `jumping`); a mob that does not jump has no
 /// delay.
-fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+fn jump(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fluids: FluidHeights,
+    can_float: bool,
+    ai: Option<&mut MobAi>,
+) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -807,7 +826,7 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
         }
         return;
     }
-    jump_from_ground(world, id);
+    jump_from_ground(world, id, ai);
     if let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.body.no_jump_delay = 10;
     }
@@ -815,9 +834,13 @@ fn jump(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bo
 
 /// `jumpFromGround`: Y becomes at least the jump power (`jump_strength` × the block jump
 /// factor + jump boost), a sprint adds 0.2 forward; the motion needs a sync.
-pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn jump_from_ground(world: &mut dyn BlockWorld, id: i32, ai: Option<&mut MobAi>) {
     // ES: the slime's own `jumpFromGround`.
     if super::kinds::slime::jump_from_ground(world, id) {
+        return;
+    }
+    // M11d: a kind's own jump (the rabbit's hop power).
+    if super::kinds::jump_from_ground(world, id, ai) {
         return;
     }
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
@@ -877,9 +900,26 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     }
 }
 
+/// A riding hook's `f64` input component as the `f32` drive field (the value is 0 or ±1).
+#[allow(clippy::cast_possible_truncation, reason = "the ride input is 0 or ±1")]
+fn narrow(value: f64) -> f32 {
+    value as f32
+}
+
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
-/// distance, then TR's travel with the mob's drive; a landing with a fall hurts.
-fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_float: bool) {
+/// distance, then TR's travel with the mob's drive (from a player controller's input through
+/// the riding hooks when one controls it); a landing with a fall hurts.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the travel's whole pipeline in vanilla order"
+)]
+fn travel_mob(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    fluids: FluidHeights,
+    can_float: bool,
+) {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
     // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
     // motion and input are kept.
@@ -890,6 +930,36 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     if refuse && let Some((base, _)) = mob_mut(world, id) {
         base.motion = Vec3::new(0.0, base.motion.y, 0.0);
     }
+    // M11d SK-R: a player-controlled mob travels from its rider's input through the kind
+    // hooks (`LivingEntity.travelRidden`: the kind's tick-ridden, then its speed and input).
+    let ridden = crate::entity::riding::ridden_drive(world.as_dyn(), &*players, id);
+    let ridden = if let Some(mut ridden) = ridden {
+        {
+            let mut cx = MobCtx {
+                world: &mut *world,
+                players: &mut *players,
+                id,
+            };
+            super::kinds::tick_ridden(&mut cx, ridden.rider, ridden.input);
+        }
+        // `travelRidden` computes the speed after `tickRidden` (the boost has ticked).
+        if let Some(speed) = crate::entity::riding::ridden_speed_of(world.as_dyn(), &*players, id) {
+            ridden.speed = speed;
+        }
+        // `setSpeed(getRiddenSpeed(controller))`: the mob keeps the ridden speed after the
+        // tick (the oracle records it).
+        if let Some(EntityKind::Mob(mob)) = world
+            .context()
+            .entities
+            .get_mut(id)
+            .map(|entity| &mut entity.kind)
+        {
+            mob.mob.body.speed = ridden.speed;
+        }
+        Some(ridden)
+    } else {
+        None
+    };
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
@@ -900,18 +970,30 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     let own_travel = super::kinds::overrides_travel(mob);
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
-    let drive = Drive {
-        xxa: if refuse { 0.0 } else { body.xxa },
-        yya: body.yya,
-        zza: if refuse { 0.0 } else { body.zza },
-        speed: body.speed,
-        jumping: body.jumping,
-        can_float,
+    let drive = match ridden {
+        Some(ridden) => Drive {
+            xxa: narrow(ridden.input.x),
+            yya: narrow(ridden.input.y),
+            zza: narrow(ridden.input.z),
+            speed: ridden.speed,
+            jumping: ridden.jumping,
+            can_float,
+            player_ridden: true,
+        },
+        None => Drive {
+            xxa: if refuse { 0.0 } else { body.xxa },
+            yya: body.yya,
+            zza: if refuse { 0.0 } else { body.zza },
+            speed: body.speed,
+            jumping: body.jumping,
+            can_float,
+            player_ridden: false,
+        },
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;
-    // FI: a fish's own `travelInWater`.
-    if super::kinds::fish::is_fish(&mob.species) {
+    // FI: a fish's own `travelInWater`; the tadpole inherits it (`AbstractFish`).
+    if super::kinds::fish::travels_like_fish(&mob.species) {
         input.fish_swim = Some(mob.mob.target.is_some());
     }
     // ZF: the drowned's own `travelInWater` under water while it wants to swim (the fish's
@@ -923,6 +1005,25 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
     }
     // M11c1 GS: a guardian's own `travelInWater`.
     input.guardian_swim = super::kinds::guardian::travel_swim(world.as_dyn(), id, mob);
+    // M11d TT: a turtle's own `travelInWater`.
+    if matches!(mob.species, super::species::Species::Turtle(_)) {
+        input.turtle_swim = Some(super::kinds::turtle::sinks_while_swimming(
+            mob,
+            entity.base.pos,
+        ));
+    }
+    // M11d PX: a frog's own `travelInWater`.
+    if matches!(mob.species, super::species::Species::Frog(_)) {
+        input.frog_swim = true;
+    }
+    // M11d NT: a nautilus's own `travelInWater`.
+    if mob.species.nautilus_base().is_some() {
+        input.nautilus_swim = true;
+    }
+    // M11d DM: a dolphin's own `travelInWater` (it sinks without a target).
+    if matches!(mob.species, super::species::Species::Dolphin(_)) {
+        input.dolphin_swim = Some(mob.mob.target.is_some());
+    }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
         input.fluids.in_lava = false;
@@ -941,7 +1042,11 @@ fn travel_mob(world: &mut dyn BlockWorld, id: i32, fluids: FluidHeights, can_flo
         outcome.landing
     };
     // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
-    let landing = landing.filter(|_| !super::kinds::strider::voids_landing(world, id));
+    // M11d PR: the parrot's `checkFallDamage` is a no-op.
+    let landing = landing.filter(|_| {
+        !super::kinds::strider::voids_landing(world, id)
+            && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
+    });
     if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
         super::kinds::on_fall(

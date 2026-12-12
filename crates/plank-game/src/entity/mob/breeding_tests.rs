@@ -207,6 +207,104 @@ fn mating_makes_a_baby_parents_age_6000_and_an_orb() {
 }
 
 #[test]
+fn a_kind_child_replaces_the_generic_one() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "cow", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    seed_e(&mut h, 12);
+    let chicken = crate::entity::types::type_id("minecraft:chicken").unwrap();
+    let child = h
+        .mob(|mob| {
+            spawn_child_with(mob, partner, |cx, _| {
+                let child =
+                    crate::entity::mob::spawn::create(cx.world, chicken, Vec3::new(0.5, 64.0, 0.5));
+                BreedOffspring::Child(Box::new(child))
+            })
+        })
+        .expect("child");
+    // The kind's child is kept (a chicken, not a cow) and is a baby at the parent.
+    let child_entity = h.world.context_ref().entities.get(child).expect("child");
+    let EntityKind::Mob(child_mob) = &child_entity.kind else {
+        panic!("a mob child");
+    };
+    assert!(matches!(
+        child_mob.species,
+        crate::entity::mob::species::Species::Chicken(_)
+    ));
+    assert!(mob(&h, child).is_baby());
+    // The draws: the kind child's UUID and yaw, the chicken's egg timer, then the
+    // experience (no variant boolean).
+    let mut reference = JavaRandom::new(12);
+    crate::util::uuid::insecure_uuid(&mut reference);
+    reference.next_float();
+    reference.next_int(6000);
+    let expected_experience = reference.next_int(7) + 1;
+    let orb = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value),
+            _ => None,
+        })
+        .expect("an orb");
+    assert_eq!(orb, expected_experience);
+}
+
+#[test]
+fn a_kind_without_a_child_still_ages_the_parents_and_draws_the_experience() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let partner = add_mob(&mut h, "cow", Vec3::new(1.5, 64.0, 0.5));
+    edit(&mut h, me, |a| a.in_love = 600);
+    edit(&mut h, partner, |a| a.in_love = 600);
+    seed_e(&mut h, 12);
+    let mobs = |h: &Harness| {
+        h.world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Mob(_)))
+            .count()
+    };
+    let before = mobs(&h);
+    assert_eq!(
+        h.mob(|mob| spawn_child_with(mob, partner, |_, _| BreedOffspring::None)),
+        None
+    );
+    assert_eq!(mobs(&h), before, "no child was added");
+    for parent in [me, partner] {
+        assert_eq!(ageable(&h, parent).age, PARENT_AGE);
+    }
+    let orb = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            crate::entity::EntityKind::ExperienceOrb(orb) => Some(orb.value),
+            _ => None,
+        })
+        .expect("an orb");
+    // One draw: the experience (the orb's own constructor random follows it).
+    assert_eq!(orb, JavaRandom::new(12).next_int(7) + 1);
+}
+
+#[test]
+fn the_d1_default_offspring_is_generic() {
+    // The iron golem does not breed: its hook stays the D1 default.
+    let mut h = harness("iron_golem", Vec3::new(0.5, 64.0, 0.5));
+    let partner = add_mob(&mut h, "iron_golem", Vec3::new(1.5, 64.0, 0.5));
+    assert!(matches!(
+        h.mob(|mob| crate::entity::mob::kinds::get_breed_offspring(mob, partner)),
+        BreedOffspring::Generic
+    ));
+}
+
+#[test]
 fn a_cancelled_breed_resets_love_and_adds_nothing() {
     let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
     let me = h.id;

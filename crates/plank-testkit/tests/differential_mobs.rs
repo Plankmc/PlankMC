@@ -51,7 +51,8 @@ use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Tag;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    Attack, Interact, InteractionHand, Punch, RotateHead, UpdateAttributes,
+    Attack, Interact, InteractionHand, PlayerInput, Punch, RotateHead, SetEntityLink,
+    SetPassengers, UpdateAttributes,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -223,6 +224,23 @@ pub(crate) fn packet_line(
                 parts.join("; ")
             )
         }),
+        cb::SET_PASSENGERS => decode::<SetPassengers>(body).map(|set| {
+            let passengers: Vec<String> =
+                set.passengers.iter().map(|p| labels.label(p.0)).collect();
+            format!(
+                "passengers {} [{}]",
+                labels.label(set.vehicle.0),
+                passengers.join(", ")
+            )
+        }),
+        cb::SET_ENTITY_LINK => decode::<SetEntityLink>(body).map(|link| {
+            let dest = if link.dest == 0 {
+                "none".to_owned()
+            } else {
+                labels.label(link.dest)
+            };
+            format!("leash {} -> {dest}", labels.label(link.source))
+        }),
         _ => None,
     };
     if own.is_some() {
@@ -350,6 +368,48 @@ impl<'a> Lab<'a> {
         Ok(())
     }
 
+    /// Alpha sends its movement keys (the server keeps them for the ridden mob's travel).
+    pub(crate) async fn input(&mut self, flags: u8) -> Result<()> {
+        self.s.session(ALPHA)?.send(&PlayerInput { flags }).await?;
+        Ok(())
+    }
+
+    /// Alpha uses its main hand on `target` with the packet's secondary-action (sneak) flag,
+    /// recorded as an action.
+    pub(crate) async fn interact_sneak(&mut self, label: &str, target: &str) -> Result<()> {
+        let id = self.entity_id(target)?;
+        let marks = self.s.begin();
+        self.s
+            .session(ALPHA)?
+            .send(&Interact {
+                entity_id: VarInt(id),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+                using_secondary_action: true,
+            })
+            .await?;
+        self.s.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// Alpha sends a player command (a jump-bar start or stop, an inventory open).
+    pub(crate) async fn command_action(&mut self, action: i32, data: i32) -> Result<()> {
+        let id = self
+            .s
+            .labels()
+            .id_of("@Alpha")
+            .context("no entity id for @Alpha")?;
+        self.s
+            .session(ALPHA)?
+            .send(&plank_protocol::packets::play::PlayerCommand {
+                entity_id: VarInt(id),
+                action: VarInt(action),
+                data: VarInt(data),
+            })
+            .await?;
+        Ok(())
+    }
+
     /// The lines of record `index` for Alpha in `style`.
     pub(crate) fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
         let record = &self.s.records()[index];
@@ -467,7 +527,7 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
     );
     assert!(
         problems.is_empty(),
-        "{test}: {} differences (first 40)\n{}\n\n--- Paper ---\n{}\n\n--- Plank ---\n{}",
+        "{test}: {} differences (first 40)\n{}\n\n--- around the first difference ---\n{}",
         problems.len(),
         problems
             .iter()
@@ -475,9 +535,82 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n"),
-        paper.join("\n"),
-        plank.join("\n"),
+        first_difference_window(&paper, &plank),
     );
+}
+
+/// Both traces for the 12 lines before and the 24 lines after the first differing line, so the
+/// failure message stays short enough for a log tail even when a trace has thousands of lines.
+/// A second window follows for the first difference that remains when the `[label]` record
+/// boundaries are ignored: a packet that moves to the neighbouring tick only shifts every later
+/// line, and this one shows where the two servers first send different packets.
+fn first_difference_window(paper: &[String], plank: &[String]) -> String {
+    let first = (0..paper.len().max(plank.len()))
+        .find(|&i| paper.get(i) != plank.get(i))
+        .unwrap_or(0);
+    let (from, to) = (first.saturating_sub(12), first + 24);
+    let side = |name: &str, lines: &[String]| {
+        let end = to.min(lines.len());
+        let part = lines.get(from..end).unwrap_or(&[]);
+        format!("--- {name} (lines {from}..{end}) ---\n{}", part.join("\n"))
+    };
+    format!(
+        "{}\n\n{}\n\n{}",
+        flat_first_difference(paper, plank),
+        side("Paper", paper),
+        side("Plank", plank),
+    )
+}
+
+/// Per entity label (`E1`, `E2`, ...), the first line that differs between the two servers once
+/// the record boundaries, the order between entities and repeated identical lines are ignored: a packet that moves to the
+/// neighbouring tick, or one entity sent before another, shifts every later line but changes no
+/// entity's own sequence. Shows the record label each side had the line in.
+fn flat_first_difference(paper: &[String], plank: &[String]) -> String {
+    let by_entity = |lines: &[String]| -> std::collections::BTreeMap<String, Vec<(String, String)>> {
+        let mut label = String::new();
+        let mut out: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for l in lines {
+            if l.starts_with('[') {
+                label.clone_from(l);
+            } else if let Some(entity) = l.split_whitespace().nth(1) {
+                let lines = out.entry(entity.to_owned()).or_default();
+                // The same packet again (a resend of the tracker) is not a difference.
+                if lines.last().is_none_or(|(_, last)| last != l) {
+                    lines.push((label.clone(), l.clone()));
+                }
+            }
+        }
+        out
+    };
+    let (a, b) = (by_entity(paper), by_entity(plank));
+    let mut text: Vec<String> = Vec::new();
+    for (entity, left) in &a {
+        let right = b.get(entity).map_or(&[][..], Vec::as_slice);
+        let first = (0..left.len().max(right.len()))
+            .find(|&i| left.get(i).map(|x| &x.1) != right.get(i).map(|x| &x.1));
+        let Some(first) = first else {
+            text.push(format!("--- {entity}: {} lines, equal ---", left.len()));
+            continue;
+        };
+        text.push(format!(
+            "--- {entity}: Paper {} lines, Plank {} lines, first difference at {first} ---",
+            left.len(),
+            right.len()
+        ));
+        for i in first.saturating_sub(4)..first + 6 {
+            let show = |v: &[(String, String)]| {
+                v.get(i)
+                    .map_or("(none)".to_owned(), |(label, l)| format!("{label} {l}"))
+            };
+            text.push(format!("{i}: Paper {} || Plank {}", show(left), show(right)));
+        }
+    }
+    for entity in b.keys().filter(|k| !a.contains_key(*k)) {
+        text.push(format!("--- {entity}: only on Plank ---"));
+    }
+    text.join("\n")
 }
 
 /// The lines that differ, by position, with the section they are in.
@@ -556,6 +689,58 @@ pub(crate) fn mask(l: &str, from: &str, to: &str) -> String {
                 None => l.to_owned(),
             }
         }
+        None => l.to_owned(),
+    }
+}
+
+/// The four big-endian int words of `uuid` as an NBT int-array (`[I;a, b, c, d]`, vanilla's
+/// `UUIDUtil.CODEC` form).
+pub(crate) fn uuid_ints(uuid: uuid::Uuid) -> String {
+    let words: Vec<i32> = uuid
+        .as_bytes()
+        .chunks(4)
+        .map(|word| i32::from_be_bytes(word.try_into().unwrap()))
+        .collect();
+    format!("[I;{}, {}, {}, {}]", words[0], words[1], words[2], words[3])
+}
+
+/// An `entity_data` line without the entry `index` (`19=...`): the index and its value (up to
+/// the next entry or the closing bracket) are removed. A value may hold a `, ` of its own
+/// (`Variant { serializer: 26, id: 3 }`), so entries end only outside braces. Other lines are
+/// returned unchanged.
+pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
+    let key = format!("{index}=");
+    let Some(i) = l.find(&key) else {
+        return l.to_owned();
+    };
+    let rest = &l[i + key.len()..];
+    let mut depth = 0_i32;
+    let mut end = None;
+    let mut separator = 0;
+    for (j, c) in rest.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ')' | ']' if depth > 0 => depth -= 1,
+            ']' => {
+                end = Some(i + key.len() + j);
+                break;
+            }
+            ',' if depth == 0 && rest[j + 1..].starts_with(' ') => {
+                end = Some(i + key.len() + j);
+                separator = 2;
+                break;
+            }
+            _ => {}
+        }
+    }
+    match end {
+        // The last entry: the separator before it goes too, so both servers print the list
+        // alike whichever of them sent the removed entry.
+        Some(end) if separator == 0 => {
+            let head = &l[..i];
+            format!("{}{}", head.strip_suffix(", ").unwrap_or(head), &l[end..])
+        }
+        Some(end) => format!("{}{}", &l[..i], &l[end + separator..]),
         None => l.to_owned(),
     }
 }

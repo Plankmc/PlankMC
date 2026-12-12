@@ -215,3 +215,58 @@ fn m11b_chunk_gen_decoration_seed() {
         LegacyRandom::new(expected).next_long()
     );
 }
+
+/// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so it keeps the pre-seam
+/// generic path: no type-rule call, the yaw draw and a static `GeneratedSpawn`. HA's horse,
+/// packages land one by one, so the first D1 kind still without a codec covers the fallback
+/// (none left ends the check).
+#[test]
+fn m11d_chunk_gen_pre_codec_d1_keeps_the_generic_fallback() {
+    let Some(polar_bear) = [
+        "panda",
+        "sniffer",
+        "allay",
+        "happy_ghast",
+        "nautilus",
+        "dolphin",
+        "mooshroom",
+        "copper_golem",
+    ]
+    .into_iter()
+    .filter_map(|name| plank_game::entity::types::type_id(&format!("minecraft:{name}")))
+    .find(|&id| !plank_game::entity::mob::species::Species::for_type(id).has_runtime_codec()) else {
+        return;
+    };
+    let entry = SpawnEntry {
+        type_id: polar_bear,
+        weight: 1,
+        min_count: 1,
+        max_count: 1,
+    };
+    let mut world = fixture_world("chunkgen_plain");
+    let mut generation = LegacyRandom::new(7);
+    let mut expected = LegacyRandom::new(7);
+    let mut level = LegacyRandom::new(11);
+    let mut group = spawn::SpawnGroupData::default();
+    let attempt = attempt(
+        &mut world,
+        CHUNK,
+        entry,
+        (64, 64),
+        &mut generation,
+        &mut level,
+        &mut group,
+    );
+    let Attempt::Placed(spawned) = attempt else {
+        panic!("a pre-codec D1 kind keeps the static spawn fallback");
+    };
+    assert_eq!(spawned.type_id, polar_bear);
+    assert!(!spawned.added);
+    let yaw = expected.next_float() * 360.0;
+    assert_eq!(spawned.yaw.to_bits(), yaw.to_bits());
+    assert_eq!(
+        generation.next_long(),
+        expected.next_long(),
+        "only the yaw draw was consumed"
+    );
+}

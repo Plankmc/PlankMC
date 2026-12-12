@@ -9,6 +9,7 @@ use crate::entity::mob::spawn_data::{
     PotentialCalculator, SpawnCost, biome_spawn_cost, biome_spawns, creature_spawn_probability,
     structure_override,
 };
+use crate::entity::mob::species::Species;
 use crate::entity::types::type_id;
 use crate::loot::random::LegacyRandom;
 use crate::util::java_random::JavaRandom;
@@ -299,4 +300,46 @@ fn m11b_spawn_potential_handles_zero_infinity_two_charges_and_equality() {
             ..cost
         }
     ));
+}
+
+/// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so the standard spawner
+/// must refuse it as the pre-seam generic type did. HA's horse, HC's four horse-family kinds
+/// and LL's llamas have all landed since (their codecs and type rules exist), so a
+/// still-opaque kind of the family (the polar bear) covers the refusal.
+///
+/// The old "opaque C1 kind keeps its old answer" example was the zombie nautilus; M11d NT
+/// gave it its codec, and every C1 kind is coded now, so that assertion was dropped.
+#[test]
+fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
+    // Whichever D1 kinds still have no codec (packages land one by one; none left ends the check).
+    let opaque_d1: Vec<&str> = [
+        "panda",
+        "sniffer",
+        "allay",
+        "happy_ghast",
+        "nautilus",
+        "dolphin",
+        "mooshroom",
+        "copper_golem",
+    ]
+    .into_iter()
+    .filter(|name| !Species::for_type(ty(name)).has_runtime_codec())
+    .collect();
+    let world = floor_world();
+    for name in opaque_d1 {
+        let mut e = JavaRandom::new(1000);
+        let entity = spawn::construct(1, ty(name), Vec3::new(8.5, 0.0, 8.5), &mut e);
+        let mut random = LegacyRandom::new(1000);
+        assert!(
+            !check_mob_rule(&world, &entity, SpawnReason::Spawner, &mut random),
+            "{name}: a standard spawner refuses an opaque D1 kind"
+        );
+    }
+    // The gate classifier: the pre-codec D1 skips it, a coded species keeps it.
+    // HA's horse and LL's llamas have landed: they now have a type rule.
+    assert!(has_type_rule(&Species::for_type(ty("horse"))));
+    assert!(has_type_rule(&Species::for_type(ty("llama"))));
+    assert!(has_type_rule(&Species::for_type(ty("trader_llama"))));
+    assert!(has_type_rule(&Species::for_type(ty("zombie_nautilus"))));
+    assert!(has_type_rule(&Species::for_type(ty("cow"))));
 }

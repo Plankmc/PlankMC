@@ -165,6 +165,7 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             }
             ProjectileKind::WindCharge(_)
             | ProjectileKind::ShulkerBullet(_)
+            | ProjectileKind::LlamaSpit
             | ProjectileKind::WitherSkull(_) => Vec::new(),
             ProjectileKind::FireworkRocket(firework) => {
                 let attached = firework.attached_to.and_then(|id| u32::try_from(id).ok());

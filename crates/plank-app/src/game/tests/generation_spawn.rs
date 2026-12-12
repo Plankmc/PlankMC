@@ -311,6 +311,74 @@ fn m11b_pregenerated_chunks_hold_the_runtime_creature_pass() {
     }
 }
 
+/// The UUID of a disk mob (its four ints).
+fn disk_uuid(nbt: &plank_nbt::Compound) -> [i32; 4] {
+    match nbt.get("UUID") {
+        Some(plank_nbt::Tag::IntArray(parts)) => <[i32; 4]>::try_from(parts.as_slice())
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{}: UUID of {} ints",
+                    nbt.string("id").unwrap_or_default(),
+                    parts.len()
+                )
+            }),
+        other => panic!(
+            "{}: no UUID: {other:?}",
+            nbt.string("id").unwrap_or_default()
+        ),
+    }
+}
+
+/// M11d FX: Paper refuses a second entity whose UUID already exists when it loads a world, so
+/// no two pregenerated mobs may share one. Pregeneration runs every chunk's pass on its own
+/// (and in parallel), so each chunk needs its own entity random: a fixed one repeats the first
+/// mob's UUID in every chunk that spawns.
+#[test]
+fn m11d_pregenerated_entity_uuids_are_unique_across_chunks() {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    let inbox = GameInbox::new();
+    let storage = MemoryStorage::new(inbox.io_sink());
+    storage.set_backlog(plank_ports::StorageBacklog::default());
+    let radius: i32 = 6;
+    let request = crate::pregen::PregenRequest {
+        level: LevelId::OVERWORLD,
+        dimension,
+        center: ChunkPos::new(0, 0),
+        radius: u32::try_from(radius).unwrap(),
+        threads: 1,
+        max_pending_writes: 10_000,
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        creatures: crate::pregen::PregenLevel::of(&info(), &PastureGenerator),
+    };
+    crate::pregen::pregenerate(&request, &PastureGenerator, &storage);
+    storage.complete_all();
+    let mut uuids = std::collections::BTreeSet::new();
+    let mut chunks_with_mobs = 0_usize;
+    for x in -radius..=radius {
+        for z in -radius..=radius {
+            let chunk = storage
+                .chunk(ChunkKey::new(LevelId::OVERWORLD, ChunkPos::new(x, z)))
+                .expect("pregenerated");
+            let mobs = chunk.generated_entities();
+            if mobs.is_empty() {
+                continue;
+            }
+            chunks_with_mobs += 1;
+            for nbt in mobs {
+                let uuid = disk_uuid(nbt);
+                assert!(
+                    uuids.insert(uuid),
+                    "duplicate entity UUID {uuid:?} in chunk ({x}, {z})"
+                );
+            }
+        }
+    }
+    assert!(
+        chunks_with_mobs > 1,
+        "mobs in {chunks_with_mobs} chunk(s): too few to test UUID uniqueness"
+    );
+}
+
 /// The creature mobs a server added over `ticks` ticks, each as first seen (type and feet).
 fn first_seen_creatures(
     state: &mut ServerState,

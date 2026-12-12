@@ -12,6 +12,7 @@ use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, StringReader,
     Suggestions, SuggestionsBuilder,
 };
+use plank_game::util::mth;
 use plank_types::{BlockPos, Vec3};
 
 use super::command_error;
@@ -122,28 +123,6 @@ impl WorldCoordinate {
     }
 }
 
-/// Vanilla's `Mth.sin` (a 65536-entry table).
-fn mth_sin(value: f64) -> f32 {
-    sin_table(value * SIN_SCALE)
-}
-
-/// Vanilla's `Mth.cos`.
-fn mth_cos(value: f64) -> f32 {
-    sin_table(value * SIN_SCALE + 16384.0)
-}
-
-const SIN_SCALE: f64 = 10_430.378_350_470_453;
-
-fn sin_table(index: f64) -> f32 {
-    // `(int)((long) index & 65535)`; the saturating cast matches Java's.
-    #[allow(clippy::cast_possible_truncation)]
-    let index = (index as i64) & 0xFFFF;
-    // Index below 65536, exact in f64; the table holds floats.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    let value = ((index as f64) / SIN_SCALE).sin() as f32;
-    value
-}
-
 /// Local coordinates `^left ^up ^forwards`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalCoordinates {
@@ -160,13 +139,15 @@ impl LocalCoordinates {
     /// `LocalCoordinates.apply`.
     pub fn apply(&self, source: Vec3, rotation: (f32, f32)) -> Vec3 {
         let (pitch, yaw) = rotation;
-        let to_radians = std::f32::consts::PI / 180.0;
-        let y_cos = mth_cos(f64::from((yaw + 90.0) * to_radians));
-        let y_sin = mth_sin(f64::from((yaw + 90.0) * to_radians));
-        let x_cos = mth_cos(f64::from(-pitch * to_radians));
-        let x_sin = mth_sin(f64::from(-pitch * to_radians));
-        let x_cos_up = mth_cos(f64::from((-pitch + 90.0) * to_radians));
-        let x_sin_up = mth_sin(f64::from((-pitch + 90.0) * to_radians));
+        // `(float)(Math.PI / 180.0)`, as vanilla computes the radians.
+        #[allow(clippy::cast_possible_truncation, reason = "Java's float cast")]
+        let to_radians = (std::f64::consts::PI / 180.0) as f32;
+        let y_cos = mth::cos((yaw + 90.0) * to_radians);
+        let y_sin = mth::sin((yaw + 90.0) * to_radians);
+        let x_cos = mth::cos(-pitch * to_radians);
+        let x_sin = mth::sin(-pitch * to_radians);
+        let x_cos_up = mth::cos((-pitch + 90.0) * to_radians);
+        let x_sin_up = mth::sin((-pitch + 90.0) * to_radians);
         let forwards = Vec3::new(
             f64::from(y_cos * x_cos),
             f64::from(x_sin),

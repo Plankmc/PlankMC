@@ -1,0 +1,17 @@
+# M11d minecart oracle (official jar 26.3): classic (old) minecart behavior on the fixed
+# multi-lane track of fixtures-minecart/minecart.fx; one entry per case, key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the M lines of ticks
+# 0..200 and the R fingerprint, joined with one LF and no trailing LF, encoded as UTF-8.
+# No masking: positions and motion are raw IEEE-754 hex bits, rail states are full block
+# states. The entity and level randoms are seeded per case; R records their next long after
+# the trace. rider=zombie is a NoAI zombie passenger (not added to the level). A connected
+# player rider is not capturable in this harness (ServerPlayer.startRiding needs a live
+# connection) and is a reported gap, not silently substituted.
+dm_track:straight 9ad90d85125695b6
+dm_track:slope 68949fa2c9bda12c
+dm_track:curve 845cce01b1379c2d
+dm_track:activator f6d33a0014a3c241
+dm_track:bump 26d83c04e90d2e37
+dm_track:derail e235d14257c7711f
+dm_track:rider_zombie_weight dbf714b12dd0dd40
+dm_track:rider_zombie_activator f09bd9e9f09c95a1

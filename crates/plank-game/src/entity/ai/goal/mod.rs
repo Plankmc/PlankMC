@@ -9,12 +9,15 @@ pub mod combat;
 pub mod crossbow;
 pub mod door;
 pub mod eat_block;
+pub mod feline;
+pub mod flying;
 pub mod look;
 pub mod movement;
 pub mod patrol;
 pub mod raider;
 pub mod ranged;
 pub mod selector;
+pub mod tame;
 pub mod target;
 
 use super::{AiCx, LivingFacts};
@@ -108,6 +111,8 @@ pub enum GoalKind {
     Blaze(crate::entity::mob::kinds::blaze::BlazeGoal),
     /// M11c1: The ghast's goals (NF).
     Ghast(crate::entity::mob::kinds::ghast::GhastGoal),
+    /// M11d HG: the happy ghast's own goals (`HappyGhastFloatGoal`, `ForNonPathfinders`).
+    HappyGhast(crate::entity::mob::kinds::happy_ghast::goals::HappyGhastGoal),
     /// M11c1: The strider's goals (NF).
     Strider(crate::entity::mob::kinds::strider::StriderGoal),
     /// M11c1: The phantom's goals (PH).
@@ -126,6 +131,45 @@ pub enum GoalKind {
     Patrol(patrol::PatrolGoal),
     /// M11c1: `RangedCrossbowAttackGoal` (IP).
     CrossbowAttack(crossbow::CrossbowAttackGoal),
+    /// M11d CT: the cat's and ocelot's own goals.
+    Feline(feline::FelineGoal),
+    /// M11d PR: the flying goals (`ParrotWanderGoal`, `LandOnOwnersShoulderGoal`,
+    /// `FollowMobGoal`, the tamable panic).
+    Flying(flying::FlyingGoal),
+    /// M11d HA: the horse's own goals (`RunAroundLikeCrazy`, `RandomStand`, `MountPanic`).
+    Horse(crate::entity::mob::kinds::horse::goals::HorseGoal),
+    /// M11d LL: the llama's own goals (`LlamaFollowCaravan`).
+    Llama(crate::entity::mob::kinds::llama::caravan::LlamaGoal),
+    /// M11d FO: the fox's own goals.
+    Fox(crate::entity::mob::kinds::fox::goals::FoxGoal),
+    /// M11d IG: the iron golem's own goals.
+    Golem(crate::entity::mob::kinds::iron_golem::GolemGoal),
+    /// M11d GT: the polar bear's own goals.
+    PolarBear(crate::entity::mob::kinds::polar_bear::PolarBearGoal),
+    /// M11d WF: `FollowOwnerGoal`.
+    FollowOwner(tame::FollowOwnerGoal),
+    /// M11d WF: `SitWhenOrderedToGoal`.
+    SitWhenOrderedTo(tame::SitWhenOrderedToGoal),
+    /// M11d WF: `BegGoal`.
+    Beg(tame::BegGoal),
+    /// M11d WF: `OwnerHurtByTargetGoal`.
+    OwnerHurtBy(tame::OwnerHurtByTargetGoal),
+    /// M11d WF: `OwnerHurtTargetGoal`.
+    OwnerHurt(tame::OwnerHurtTargetGoal),
+    /// M11d WF: `NonTameRandomTargetGoal`.
+    NonTameRandomTarget(tame::NonTameRandomTargetGoal),
+    /// M11d WF: `ResetUniversalAngerTargetGoal`.
+    ResetUniversalAnger(crate::entity::mob::anger::ResetUniversalAngerGoal),
+    /// M11d TT: the turtle's own goals.
+    Turtle(crate::entity::mob::kinds::turtle::goals::TurtleGoal),
+    /// M11d RB: the rabbit's own goals.
+    Rabbit(crate::entity::mob::kinds::rabbit::goals::RabbitGoal),
+    /// M11d PN: the panda's own goals.
+    Panda(crate::entity::mob::kinds::panda::goals::PandaGoal),
+    /// M11d BE: the bee's own goals.
+    Bee(crate::entity::mob::kinds::bee::goals::BeeGoal),
+    /// M11d DM: the dolphin's own goals.
+    Dolphin(crate::entity::mob::kinds::dolphin::DolphinGoal),
     /// A scripted goal for the selector's tests.
     #[cfg(test)]
     Scripted(ScriptedGoal),
@@ -160,6 +204,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.flags(),
             Self::Fish(goal) => goal.flags(),
             Self::Squid(goal) => goal.flags(),
+            Self::Dolphin(goal) => goal.flags(),
             Self::RangedAttack(goal) => goal.flags(),
             Self::EatBlock(goal) => goal.flags(),
             Self::HealableRaiderTarget(goal) => goal.flags(),
@@ -171,6 +216,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.flags(),
             Self::Blaze(goal) => goal.flags(),
             Self::Ghast(goal) => goal.flags(),
+            Self::HappyGhast(goal) => goal.flags(),
             Self::Strider(goal) => goal.flags(),
             Self::Phantom(goal) => goal.flags(),
             Self::Wither(goal) => goal.flags(),
@@ -180,6 +226,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.flags(),
             Self::Patrol(goal) => goal.flags(),
             Self::CrossbowAttack(goal) => goal.flags(),
+            Self::Fox(goal) => goal.flags(),
+            Self::Feline(goal) => goal.flags(),
+            Self::Flying(goal) => goal.flags(),
+            Self::Horse(goal) => goal.flags(),
+            Self::Llama(goal) => goal.flags(),
+            Self::Golem(goal) => goal.flags(),
+            Self::PolarBear(goal) => goal.flags(),
+            Self::FollowOwner(goal) => goal.flags(),
+            Self::SitWhenOrderedTo(goal) => goal.flags(),
+            Self::Beg(goal) => goal.flags(),
+            Self::OwnerHurtBy(goal) => goal.flags(),
+            Self::OwnerHurt(goal) => goal.flags(),
+            Self::NonTameRandomTarget(goal) => goal.flags(),
+            Self::ResetUniversalAnger(goal) => goal.flags(),
+            Self::Turtle(goal) => goal.flags(),
+            Self::Rabbit(goal) => goal.flags(),
+            Self::Panda(goal) => goal.flags(),
+            Self::Bee(goal) => goal.flags(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.flags(),
         }
@@ -213,6 +277,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.java_name(),
             Self::Fish(goal) => goal.java_name(),
             Self::Squid(goal) => goal.java_name(),
+            Self::Dolphin(goal) => goal.java_name(),
             Self::RangedAttack(goal) => goal.java_name(),
             Self::EatBlock(goal) => goal.java_name(),
             Self::HealableRaiderTarget(goal) => goal.java_name(),
@@ -224,6 +289,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.java_name(),
             Self::Blaze(goal) => goal.java_name(),
             Self::Ghast(goal) => goal.java_name(),
+            Self::HappyGhast(goal) => goal.java_name(),
             Self::Strider(goal) => goal.java_name(),
             Self::Phantom(goal) => goal.java_name(),
             Self::Wither(goal) => goal.java_name(),
@@ -233,6 +299,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.java_name(),
             Self::Patrol(goal) => goal.java_name(),
             Self::CrossbowAttack(goal) => goal.java_name(),
+            Self::Fox(goal) => goal.java_name(),
+            Self::Feline(goal) => goal.java_name(),
+            Self::Flying(goal) => goal.java_name(),
+            Self::Horse(goal) => goal.java_name(),
+            Self::Llama(goal) => goal.java_name(),
+            Self::Golem(goal) => goal.java_name(),
+            Self::PolarBear(goal) => goal.java_name(),
+            Self::FollowOwner(goal) => goal.java_name(),
+            Self::SitWhenOrderedTo(goal) => goal.java_name(),
+            Self::Beg(goal) => goal.java_name(),
+            Self::OwnerHurtBy(goal) => goal.java_name(),
+            Self::OwnerHurt(goal) => goal.java_name(),
+            Self::NonTameRandomTarget(goal) => goal.java_name(),
+            Self::ResetUniversalAnger(goal) => goal.java_name(),
+            Self::Turtle(goal) => goal.java_name(),
+            Self::Rabbit(goal) => goal.java_name(),
+            Self::Panda(goal) => goal.java_name(),
+            Self::Bee(goal) => goal.java_name(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.java_name(),
         }
@@ -266,6 +350,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.can_use(cx),
             Self::Fish(goal) => goal.can_use(cx),
             Self::Squid(goal) => goal.can_use(cx),
+            Self::Dolphin(goal) => goal.can_use(cx),
             Self::RangedAttack(goal) => goal.can_use(cx),
             Self::EatBlock(goal) => goal.can_use(cx),
             Self::HealableRaiderTarget(goal) => goal.can_use(cx),
@@ -277,6 +362,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.can_use(cx),
             Self::Blaze(goal) => goal.can_use(cx),
             Self::Ghast(goal) => goal.can_use(cx),
+            Self::HappyGhast(goal) => goal.can_use(cx),
             Self::Strider(goal) => goal.can_use(cx),
             Self::Phantom(goal) => goal.can_use(cx),
             Self::Wither(goal) => goal.can_use(cx),
@@ -286,6 +372,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_use(cx),
             Self::Patrol(goal) => goal.can_use(cx),
             Self::CrossbowAttack(goal) => goal.can_use(cx),
+            Self::Fox(goal) => goal.can_use(cx),
+            Self::Feline(goal) => goal.can_use(cx),
+            Self::Flying(goal) => goal.can_use(cx),
+            Self::Horse(goal) => goal.can_use(cx),
+            Self::Llama(goal) => goal.can_use(cx),
+            Self::Golem(goal) => goal.can_use(cx),
+            Self::PolarBear(goal) => goal.can_use(cx),
+            Self::FollowOwner(goal) => goal.can_use(cx),
+            Self::SitWhenOrderedTo(goal) => goal.can_use(cx),
+            Self::Beg(goal) => goal.can_use(cx),
+            Self::OwnerHurtBy(goal) => goal.can_use(cx),
+            Self::OwnerHurt(goal) => goal.can_use(cx),
+            Self::NonTameRandomTarget(goal) => goal.can_use(cx),
+            Self::ResetUniversalAnger(goal) => goal.can_use(cx),
+            Self::Turtle(goal) => goal.can_use(cx),
+            Self::Rabbit(goal) => goal.can_use(cx),
+            Self::Panda(goal) => goal.can_use(cx),
+            Self::Bee(goal) => goal.can_use(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_use(cx),
         }
@@ -319,6 +423,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.can_continue(cx),
             Self::Fish(goal) => goal.can_continue(cx),
             Self::Squid(goal) => goal.can_continue(cx),
+            Self::Dolphin(goal) => goal.can_continue(cx),
             Self::RangedAttack(goal) => goal.can_continue(cx),
             Self::EatBlock(goal) => goal.can_continue(cx),
             Self::HealableRaiderTarget(goal) => goal.can_continue(cx),
@@ -330,6 +435,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.can_continue(cx),
             Self::Blaze(goal) => goal.can_continue(cx),
             Self::Ghast(goal) => goal.can_continue(cx),
+            Self::HappyGhast(goal) => goal.can_continue(cx),
             Self::Strider(goal) => goal.can_continue(cx),
             Self::Phantom(goal) => goal.can_continue(cx),
             Self::Wither(goal) => goal.can_continue(cx),
@@ -339,6 +445,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.can_continue(cx),
             Self::Patrol(goal) => goal.can_continue(cx),
             Self::CrossbowAttack(goal) => goal.can_continue(cx),
+            Self::Fox(goal) => goal.can_continue(cx),
+            Self::Feline(goal) => goal.can_continue(cx),
+            Self::Flying(goal) => goal.can_continue(cx),
+            Self::Horse(goal) => goal.can_continue(cx),
+            Self::Llama(goal) => goal.can_continue(cx),
+            Self::Golem(goal) => goal.can_continue(cx),
+            Self::PolarBear(goal) => goal.can_continue(cx),
+            Self::FollowOwner(goal) => goal.can_continue(cx),
+            Self::SitWhenOrderedTo(goal) => goal.can_continue(cx),
+            Self::Beg(goal) => goal.can_continue(cx),
+            Self::OwnerHurtBy(goal) => goal.can_continue(cx),
+            Self::OwnerHurt(goal) => goal.can_continue(cx),
+            Self::NonTameRandomTarget(goal) => goal.can_continue(cx),
+            Self::ResetUniversalAnger(goal) => goal.can_continue(cx),
+            Self::Turtle(goal) => goal.can_continue(cx),
+            Self::Rabbit(goal) => goal.can_continue(cx),
+            Self::Panda(goal) => goal.can_continue(cx),
+            Self::Bee(goal) => goal.can_continue(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.can_continue(cx),
         }
@@ -372,6 +496,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.is_interruptable(),
             Self::Fish(goal) => goal.is_interruptable(),
             Self::Squid(goal) => goal.is_interruptable(),
+            Self::Dolphin(goal) => goal.is_interruptable(),
             Self::RangedAttack(goal) => goal.is_interruptable(),
             Self::EatBlock(goal) => goal.is_interruptable(),
             Self::HealableRaiderTarget(goal) => goal.is_interruptable(),
@@ -383,6 +508,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.is_interruptable(),
             Self::Blaze(goal) => goal.is_interruptable(),
             Self::Ghast(goal) => goal.is_interruptable(),
+            Self::HappyGhast(goal) => goal.is_interruptable(),
             Self::Strider(goal) => goal.is_interruptable(),
             Self::Phantom(goal) => goal.is_interruptable(),
             Self::Wither(goal) => goal.is_interruptable(),
@@ -392,6 +518,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.is_interruptable(),
             Self::Patrol(goal) => goal.is_interruptable(),
             Self::CrossbowAttack(goal) => goal.is_interruptable(),
+            Self::Fox(goal) => goal.is_interruptable(),
+            Self::Feline(goal) => goal.is_interruptable(),
+            Self::Flying(goal) => goal.is_interruptable(),
+            Self::Horse(goal) => goal.is_interruptable(),
+            Self::Llama(goal) => goal.is_interruptable(),
+            Self::Golem(goal) => goal.is_interruptable(),
+            Self::PolarBear(goal) => goal.is_interruptable(),
+            Self::FollowOwner(goal) => goal.is_interruptable(),
+            Self::SitWhenOrderedTo(goal) => goal.is_interruptable(),
+            Self::Beg(goal) => goal.is_interruptable(),
+            Self::OwnerHurtBy(goal) => goal.is_interruptable(),
+            Self::OwnerHurt(goal) => goal.is_interruptable(),
+            Self::NonTameRandomTarget(goal) => goal.is_interruptable(),
+            Self::ResetUniversalAnger(goal) => goal.is_interruptable(),
+            Self::Turtle(goal) => goal.is_interruptable(),
+            Self::Rabbit(goal) => goal.is_interruptable(),
+            Self::Panda(goal) => goal.is_interruptable(),
+            Self::Bee(goal) => goal.is_interruptable(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.is_interruptable(),
         }
@@ -425,6 +569,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.start(cx),
             Self::Fish(goal) => goal.start(cx),
             Self::Squid(goal) => goal.start(cx),
+            Self::Dolphin(goal) => goal.start(cx),
             Self::RangedAttack(goal) => goal.start(cx),
             Self::EatBlock(goal) => goal.start(cx),
             Self::HealableRaiderTarget(goal) => goal.start(cx),
@@ -436,6 +581,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.start(cx),
             Self::Blaze(goal) => goal.start(cx),
             Self::Ghast(goal) => goal.start(cx),
+            Self::HappyGhast(goal) => goal.start(cx),
             Self::Strider(goal) => goal.start(cx),
             Self::Phantom(goal) => goal.start(cx),
             Self::Wither(goal) => goal.start(cx),
@@ -445,6 +591,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.start(cx),
             Self::Patrol(goal) => goal.start(cx),
             Self::CrossbowAttack(goal) => goal.start(cx),
+            Self::Fox(goal) => goal.start(cx),
+            Self::Feline(goal) => goal.start(cx),
+            Self::Flying(goal) => goal.start(cx),
+            Self::Horse(goal) => goal.start(cx),
+            Self::Llama(goal) => goal.start(cx),
+            Self::Golem(goal) => goal.start(cx),
+            Self::PolarBear(goal) => goal.start(cx),
+            Self::FollowOwner(goal) => goal.start(cx),
+            Self::SitWhenOrderedTo(goal) => goal.start(cx),
+            Self::Beg(goal) => goal.start(cx),
+            Self::OwnerHurtBy(goal) => goal.start(cx),
+            Self::OwnerHurt(goal) => goal.start(cx),
+            Self::NonTameRandomTarget(goal) => goal.start(cx),
+            Self::ResetUniversalAnger(goal) => goal.start(cx),
+            Self::Turtle(goal) => goal.start(cx),
+            Self::Rabbit(goal) => goal.start(cx),
+            Self::Panda(goal) => goal.start(cx),
+            Self::Bee(goal) => goal.start(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.start(cx),
         }
@@ -478,6 +642,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.stop(cx),
             Self::Fish(goal) => goal.stop(cx),
             Self::Squid(goal) => goal.stop(cx),
+            Self::Dolphin(goal) => goal.stop(cx),
             Self::RangedAttack(goal) => goal.stop(cx),
             Self::EatBlock(goal) => goal.stop(cx),
             Self::HealableRaiderTarget(goal) => goal.stop(cx),
@@ -489,6 +654,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.stop(cx),
             Self::Blaze(goal) => goal.stop(cx),
             Self::Ghast(goal) => goal.stop(cx),
+            Self::HappyGhast(goal) => goal.stop(cx),
             Self::Strider(goal) => goal.stop(cx),
             Self::Phantom(goal) => goal.stop(cx),
             Self::Wither(goal) => goal.stop(cx),
@@ -498,6 +664,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.stop(cx),
             Self::Patrol(goal) => goal.stop(cx),
             Self::CrossbowAttack(goal) => goal.stop(cx),
+            Self::Fox(goal) => goal.stop(cx),
+            Self::Feline(goal) => goal.stop(cx),
+            Self::Flying(goal) => goal.stop(cx),
+            Self::Horse(goal) => goal.stop(cx),
+            Self::Llama(goal) => goal.stop(cx),
+            Self::Golem(goal) => goal.stop(cx),
+            Self::PolarBear(goal) => goal.stop(cx),
+            Self::FollowOwner(goal) => goal.stop(cx),
+            Self::SitWhenOrderedTo(goal) => goal.stop(cx),
+            Self::Beg(goal) => goal.stop(cx),
+            Self::OwnerHurtBy(goal) => goal.stop(cx),
+            Self::OwnerHurt(goal) => goal.stop(cx),
+            Self::NonTameRandomTarget(goal) => goal.stop(cx),
+            Self::ResetUniversalAnger(goal) => goal.stop(cx),
+            Self::Turtle(goal) => goal.stop(cx),
+            Self::Rabbit(goal) => goal.stop(cx),
+            Self::Panda(goal) => goal.stop(cx),
+            Self::Bee(goal) => goal.stop(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.stop(cx),
         }
@@ -531,6 +715,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.tick(cx),
             Self::Fish(goal) => goal.tick(cx),
             Self::Squid(goal) => goal.tick(cx),
+            Self::Dolphin(goal) => goal.tick(cx),
             Self::RangedAttack(goal) => goal.tick(cx),
             Self::EatBlock(goal) => goal.tick(cx),
             Self::HealableRaiderTarget(goal) => goal.tick(cx),
@@ -542,6 +727,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.tick(cx),
             Self::Blaze(goal) => goal.tick(cx),
             Self::Ghast(goal) => goal.tick(cx),
+            Self::HappyGhast(goal) => goal.tick(cx),
             Self::Strider(goal) => goal.tick(cx),
             Self::Phantom(goal) => goal.tick(cx),
             Self::Wither(goal) => goal.tick(cx),
@@ -551,6 +737,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.tick(cx),
             Self::Patrol(goal) => goal.tick(cx),
             Self::CrossbowAttack(goal) => goal.tick(cx),
+            Self::Fox(goal) => goal.tick(cx),
+            Self::Feline(goal) => goal.tick(cx),
+            Self::Flying(goal) => goal.tick(cx),
+            Self::Horse(goal) => goal.tick(cx),
+            Self::Llama(goal) => goal.tick(cx),
+            Self::Golem(goal) => goal.tick(cx),
+            Self::PolarBear(goal) => goal.tick(cx),
+            Self::FollowOwner(goal) => goal.tick(cx),
+            Self::SitWhenOrderedTo(goal) => goal.tick(cx),
+            Self::Beg(goal) => goal.tick(cx),
+            Self::OwnerHurtBy(goal) => goal.tick(cx),
+            Self::OwnerHurt(goal) => goal.tick(cx),
+            Self::NonTameRandomTarget(goal) => goal.tick(cx),
+            Self::ResetUniversalAnger(goal) => goal.tick(cx),
+            Self::Turtle(goal) => goal.tick(cx),
+            Self::Rabbit(goal) => goal.tick(cx),
+            Self::Panda(goal) => goal.tick(cx),
+            Self::Bee(goal) => goal.tick(cx),
             #[cfg(test)]
             Self::Scripted(goal) => goal.tick(cx),
         }
@@ -584,6 +788,7 @@ impl GoalKind {
             Self::Swell(goal) => goal.requires_update_every_tick(),
             Self::Fish(goal) => goal.requires_update_every_tick(),
             Self::Squid(goal) => goal.requires_update_every_tick(),
+            Self::Dolphin(goal) => goal.requires_update_every_tick(),
             Self::RangedAttack(goal) => goal.requires_update_every_tick(),
             Self::EatBlock(goal) => goal.requires_update_every_tick(),
             Self::HealableRaiderTarget(goal) => goal.requires_update_every_tick(),
@@ -595,6 +800,7 @@ impl GoalKind {
             Self::Shulker(goal) => goal.requires_update_every_tick(),
             Self::Blaze(goal) => goal.requires_update_every_tick(),
             Self::Ghast(goal) => goal.requires_update_every_tick(),
+            Self::HappyGhast(goal) => goal.requires_update_every_tick(),
             Self::Strider(goal) => goal.requires_update_every_tick(),
             Self::Phantom(goal) => goal.requires_update_every_tick(),
             Self::Wither(goal) => goal.requires_update_every_tick(),
@@ -604,6 +810,24 @@ impl GoalKind {
             Self::Raider(goal) => goal.requires_update_every_tick(),
             Self::Patrol(goal) => goal.requires_update_every_tick(),
             Self::CrossbowAttack(goal) => goal.requires_update_every_tick(),
+            Self::Fox(goal) => goal.requires_update_every_tick(),
+            Self::Feline(goal) => goal.requires_update_every_tick(),
+            Self::Flying(goal) => goal.requires_update_every_tick(),
+            Self::Horse(goal) => goal.requires_update_every_tick(),
+            Self::Llama(goal) => goal.requires_update_every_tick(),
+            Self::Golem(goal) => goal.requires_update_every_tick(),
+            Self::PolarBear(goal) => goal.requires_update_every_tick(),
+            Self::FollowOwner(goal) => goal.requires_update_every_tick(),
+            Self::SitWhenOrderedTo(goal) => goal.requires_update_every_tick(),
+            Self::Beg(goal) => goal.requires_update_every_tick(),
+            Self::OwnerHurtBy(goal) => goal.requires_update_every_tick(),
+            Self::OwnerHurt(goal) => goal.requires_update_every_tick(),
+            Self::NonTameRandomTarget(goal) => goal.requires_update_every_tick(),
+            Self::ResetUniversalAnger(goal) => goal.requires_update_every_tick(),
+            Self::Turtle(goal) => goal.requires_update_every_tick(),
+            Self::Rabbit(goal) => goal.requires_update_every_tick(),
+            Self::Panda(goal) => goal.requires_update_every_tick(),
+            Self::Bee(goal) => goal.requires_update_every_tick(),
             #[cfg(test)]
             Self::Scripted(goal) => goal.requires_update_every_tick(),
         }
@@ -760,6 +984,13 @@ pub struct ScriptedGoal {
     pub uninterruptable: bool,
     /// `requiresUpdateEveryTick`.
     pub every_tick: bool,
+    /// Removes its own mob from the store during `tick` (a parrot landing on a shoulder).
+    pub removes_mob: bool,
+    /// Removes its own mob from the store during `start` (a bee entering its hive).
+    pub removes_mob_on_start: bool,
+    /// Reads the mob (`cx.mob()`) during `tick`: after a removal this panics without the
+    /// selector's guard.
+    pub reads_mob: bool,
     /// Where the calls go.
     pub log: Option<ScriptLog>,
 }
@@ -790,8 +1021,11 @@ impl ScriptedGoal {
         "ScriptedGoal"
     }
 
-    fn can_use(&mut self, _cx: &mut AiCx<'_, '_>) -> bool {
+    fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.note("can_use");
+        if self.reads_mob {
+            let _ = cx.mob.mob().mob.body;
+        }
         self.can_use
     }
 
@@ -804,16 +1038,33 @@ impl ScriptedGoal {
         !self.uninterruptable
     }
 
-    fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+    fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         self.note("start");
+        if self.removes_mob_on_start {
+            crate::entity::mob::remove_mob(
+                cx.mob.world,
+                cx.mob.id,
+                crate::entity::RemovalReason::Discarded,
+            );
+        }
     }
 
     fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
         self.note("stop");
     }
 
-    fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+    fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         self.note("tick");
+        if self.removes_mob {
+            crate::entity::mob::remove_mob(
+                cx.mob.world,
+                cx.mob.id,
+                crate::entity::RemovalReason::Discarded,
+            );
+        }
+        if self.reads_mob {
+            let _ = cx.mob.mob().mob.body;
+        }
     }
 
     fn requires_update_every_tick(&self) -> bool {

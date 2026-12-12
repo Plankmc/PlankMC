@@ -217,6 +217,35 @@ pub enum HookId {
     WitchConsumePotion,
     /// `entity.witch_throw_potion`: `WitchThrowPotionEvent`.
     WitchThrowPotion,
+    // M11d SK-R.
+    /// `entity.vehicle_enter`: `VehicleEnterEvent`.
+    VehicleEnter,
+    /// `entity.mount`: `EntityMountEvent`.
+    EntityMount,
+    /// `entity.dismount`: `EntityDismountEvent`.
+    EntityDismount,
+    /// `entity.vehicle_exit`: `VehicleExitEvent`.
+    VehicleExit,
+    // M11d LD.
+    /// `entity.leash`: `PlayerLeashEntityEvent`.
+    Leash,
+    /// `entity.unleash`: `EntityUnleashEvent`.
+    Unleash,
+    // M11d BT.
+    /// `inventory.open`: `InventoryOpenEvent`.
+    InventoryOpen,
+    // M11d TT.
+    /// `entity.turtle_go_home`: Paper's `TurtleGoHomeEvent`.
+    TurtleGoHome,
+    /// `entity.turtle_start_digging`: Paper's `TurtleStartDiggingEvent`.
+    TurtleStartDigging,
+    /// `entity.turtle_lay_egg`: Paper's `TurtleLayEggEvent`.
+    TurtleLayEgg,
+    /// `entity.fertilize_egg`: Paper's `EntityFertilizeEggEvent`.
+    EntityFertilizeEgg,
+    // M11d HC.
+    /// `entity.skeleton_horse_trap`: Paper's `SkeletonHorseTrapEvent`.
+    SkeletonHorseTrap,
 }
 
 impl HookId {
@@ -272,6 +301,18 @@ impl HookId {
             Self::WitchReadyPotion => "entity.witch_ready_potion",
             Self::WitchConsumePotion => "entity.witch_consume_potion",
             Self::WitchThrowPotion => "entity.witch_throw_potion",
+            Self::VehicleEnter => "entity.vehicle_enter",
+            Self::EntityMount => "entity.mount",
+            Self::EntityDismount => "entity.dismount",
+            Self::VehicleExit => "entity.vehicle_exit",
+            Self::Leash => "entity.leash",
+            Self::Unleash => "entity.unleash",
+            Self::InventoryOpen => "inventory.open",
+            Self::TurtleGoHome => "entity.turtle_go_home",
+            Self::TurtleStartDigging => "entity.turtle_start_digging",
+            Self::TurtleLayEgg => "entity.turtle_lay_egg",
+            Self::EntityFertilizeEgg => "entity.fertilize_egg",
+            Self::SkeletonHorseTrap => "entity.skeleton_horse_trap",
         }
     }
 }
@@ -503,6 +544,12 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `BUILD_IRONGOLEM` (M11d IG: a pumpkin pattern's iron golem).
+    BuildIronGolem,
+    /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
+    BuildSnowman,
+    /// `BUILD_COPPER_GOLEM` (M11d CG: a pumpkin pattern's copper golem).
+    BuildCopperGolem,
     /// `BUILD_WITHER` (M11c2: a wither skull pattern).
     BuildWither,
     /// `TRIGGERED` (M11c2 WD: a shrieker's warden, which emerges).
@@ -1178,6 +1225,145 @@ pub struct WitchThrowPotion {
     pub potion: &'static str,
 }
 
+/// `entity.vehicle_enter`: a living entity is about to enter a vehicle
+/// (`VehicleEnterEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleEnter {
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// The entering entity (a player id or a stored entity id).
+    pub passenger: i32,
+}
+
+/// `entity.mount`: a rider is about to mount a vehicle (`EntityMountEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityMount {
+    /// The rider (a player id or a stored entity id).
+    pub rider: i32,
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+}
+
+/// `entity.dismount`: a passenger is about to leave a vehicle (`EntityDismountEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityDismount {
+    /// The passenger (a player id or a stored entity id).
+    pub passenger: i32,
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// Whether a cancel is honoured: false when Paper forces the dismount (teleport).
+    pub cancellable: bool,
+}
+
+/// `entity.vehicle_exit`: a passenger is about to leave a vehicle (`VehicleExitEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleExit {
+    /// The vehicle's entity id.
+    pub vehicle: i32,
+    /// The leaving entity (a player id or a stored entity id).
+    pub passenger: i32,
+    /// Whether a cancel is honoured: false when Paper forces the dismount (teleport).
+    pub cancellable: bool,
+}
+
+/// `inventory.open`: a player is about to open a container's menu (`InventoryOpenEvent`,
+/// cancellable). The holder is an entity for now (a chest boat); block menus are not wired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InventoryOpen {
+    /// The player opening it.
+    pub player: PlayerRef,
+    /// The entity whose container opens.
+    pub entity: i32,
+}
+
+/// `entity.leash`: a player is about to leash `entity` to `holder` (`PlayerLeashEntityEvent`,
+/// cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leash {
+    /// The player doing it.
+    pub player: PlayerRef,
+    /// The entity being leashed.
+    pub entity: EntityRef,
+    /// The holder (the player, another entity or a knot).
+    pub holder: EntityRef,
+    /// The hand used.
+    pub main_hand: bool,
+}
+
+/// Why an `entity.unleash` happens (Paper's `EntityUnleashEvent.UnleashReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnleashReason {
+    /// The holder died or left for good.
+    HolderGone,
+    /// The leashed entity itself died or left.
+    LeashedGone,
+    /// A player cut it.
+    PlayerUnleash,
+    /// The entity was over the snap distance.
+    Distance,
+    /// Anything else (a mob that starts riding, a knot removed).
+    Unknown,
+}
+
+/// `entity.unleash`: a leash is about to be cut (`EntityUnleashEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unleash {
+    /// The leashed entity.
+    pub entity: EntityRef,
+    /// Why.
+    pub reason: UnleashReason,
+    /// Whether a lead item drops.
+    pub drop: bool,
+}
+
+/// `entity.turtle_go_home`: a turtle is about to go home (Paper's `TurtleGoHomeEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleGoHome {
+    /// The turtle.
+    pub entity: i32,
+}
+
+/// `entity.turtle_start_digging`: a turtle on its egg spot is about to start digging
+/// (Paper's `TurtleStartDiggingEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleStartDigging {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+}
+
+/// `entity.turtle_lay_egg`: a turtle finished digging (Paper's `TurtleLayEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurtleLayEgg {
+    /// The turtle.
+    pub entity: i32,
+    /// The egg's block.
+    pub pos: BlockPos,
+    /// How many eggs (1 to 4).
+    pub egg_count: i32,
+}
+
+/// `entity.fertilize_egg`: two turtles bred, the mother about to carry its egg (Paper's
+/// `EntityFertilizeEggEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityFertilizeEgg {
+    /// The mother (the animal that ran the breed goal).
+    pub mother: i32,
+    /// The father.
+    pub father: i32,
+}
+
+/// `entity.skeleton_horse_trap`: a player came near a trapped skeleton horse (Paper's
+/// `SkeletonHorseTrapEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletonHorseTrap {
+    /// The skeleton horse.
+    pub horse: i32,
+    /// The players close enough to trigger it (`getEligibleHumans`).
+    pub eligible_players: Vec<PlayerRef>,
+}
+
 /// What a `player.egg_throw` hook may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HatchChange {
@@ -1776,6 +1962,103 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `entity.spell_cast` (cancellable): [`Decision::Cancel`] casts nothing.
     /// [`Decision::Modify`] is ignored.
     fn spell_cast(&self, scope: Scope, event: &SpellCast) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d SK-R: mounting.
+
+    /// `entity.vehicle_enter` (cancellable): [`Decision::Cancel`] refuses the mount with
+    /// nothing changed. [`Decision::Modify`] is ignored.
+    fn vehicle_enter(&self, scope: Scope, event: &VehicleEnter) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.mount` (cancellable), after `entity.vehicle_enter`: [`Decision::Cancel`]
+    /// refuses the mount with nothing changed. [`Decision::Modify`] is ignored.
+    fn entity_mount(&self, scope: Scope, event: &EntityMount) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.dismount` (cancellable when [`EntityDismount::cancellable`]): [`Decision::Cancel`]
+    /// keeps the passenger riding. [`Decision::Modify`] is ignored.
+    fn entity_dismount(&self, scope: Scope, event: &EntityDismount) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.vehicle_exit` (cancellable when [`VehicleExit::cancellable`]), before
+    /// `entity.dismount`: [`Decision::Cancel`] keeps the passenger riding.
+    /// [`Decision::Modify`] is ignored.
+    fn vehicle_exit(&self, scope: Scope, event: &VehicleExit) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d LD: leashing.
+
+    /// `entity.leash` (cancellable): [`Decision::Cancel`] does not attach (the lead is kept).
+    /// [`Decision::Modify`] is ignored.
+    fn leash(&self, scope: Scope, event: &Leash) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.unleash`: [`Decision::Cancel`] keeps the leash, except when the holder or the
+    /// leashed entity is gone (Paper ignores it then); [`Decision::Modify`] sets whether a
+    /// lead item drops.
+    fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d BT: containers.
+
+    /// `inventory.open` (cancellable): [`Decision::Cancel`] does not open the menu (the
+    /// window id is still spent, as Paper's `openMenu` does). [`Decision::Modify`] is
+    /// ignored.
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d TT: turtles.
+
+    /// `entity.turtle_go_home` (cancellable): [`Decision::Cancel`] keeps the go-home goal from
+    /// starting.
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_start_digging` (cancellable): [`Decision::Cancel`] does not start the
+    /// dig and leaves the egg flag alone.
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.turtle_lay_egg` (cancellable): [`Decision::Cancel`] places no egg (the turtle
+    /// still ends its laying and enters love); [`Decision::Modify`] sets the egg count.
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `entity.fertilize_egg` (cancellable): [`Decision::Cancel`] leaves the mother without an
+    /// egg (the breed bookkeeping already ran, a known difference from Paper's early return).
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    // M11d HC: skeleton horses.
+
+    /// `entity.skeleton_horse_trap` (cancellable): [`Decision::Cancel`] leaves the skeleton
+    /// horse trapped and spawns nothing. [`Decision::Modify`] is ignored.
+    fn skeleton_horse_trap(&self, scope: Scope, event: &SkeletonHorseTrap) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

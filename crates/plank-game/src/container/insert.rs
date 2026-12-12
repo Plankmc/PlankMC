@@ -13,9 +13,10 @@
 //! blast furnaces and brewing stands, each only with its block entity, and the composter
 //! (always: its block makes a container for its level, [`super::faces`]), and jukeboxes with
 //! their block entity (one slot, see below). Ender chests hold no container. Chiseled
-//! bookshelves, decorated pots, lecterns and shelves count as no container, and so do
-//! container entities (minecarts with chests or hoppers, chest boats: M10). Both are known
-//! differences.
+//! bookshelves, decorated pots, lecterns and shelves count as no container; container
+//! entities (a chest or hopper minecart, M11d MH) are found when the position holds no block
+//! container (`getContainerAt` searches the entities), but a chest boat is not modelled yet
+//! (a known difference).
 //!
 //! # The insertion
 //!
@@ -157,6 +158,12 @@ pub enum Receiver {
         /// The `left` half.
         second: BlockPos,
     },
+    /// A container entity (M11d MH: a chest or hopper minecart, a chest boat): its id. Its
+    /// slots live in the vehicle record, it has no faces and its `setChanged` is empty.
+    Entity {
+        /// The stored entity id.
+        id: i32,
+    },
 }
 
 impl Receiver {
@@ -199,7 +206,8 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
             Reactor::Jukebox => single(ReceiverKind::Jukebox),
             // The block's own container: no block entity to decode.
             Reactor::Composter => return Some(single(ReceiverKind::Composter)),
-            _ => return None,
+            // No block container: a container entity at the position (M11d MH).
+            _ => return container_entity_at(world, pos),
         },
     };
     let decoded = match receiver {
@@ -207,6 +215,11 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
         Receiver::Double { first, second } => {
             block_entity::ensure(world, first).is_some()
                 && block_entity::ensure(world, second).is_some()
+        }
+        // The cart has its container decoded from the record (a pending loot table still is a
+        // container; it is unpacked when opened).
+        Receiver::Entity { id } => {
+            crate::entity::vehicle::minecart_container::container_size(world.as_dyn(), id).is_some()
         }
     };
     decoded.then_some(receiver)
@@ -217,6 +230,28 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
 /// [`faces::slots_for_face`] and [`faces::can_take_through_face`].
 pub fn source_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver> {
     receiver_at(world, pos)
+}
+
+/// The first container entity whose box touches the block at `pos` (`getContainerAt`'s
+/// `getEntitiesOfClass(Container.class, new AABB(pos))`): a chest or hopper minecart, a chest
+/// boat.
+fn container_entity_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver> {
+    let area = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let ids = world.context_ref().entities.entities_in(&area, |entity| {
+        entity.base.is_alive() && matches!(entity.kind, crate::entity::EntityKind::Vehicle(_))
+    });
+    ids.into_iter()
+        .find(|&id| {
+            crate::entity::vehicle::minecart_container::container_size(world.as_dyn(), id).is_some()
+        })
+        .map(|id| Receiver::Entity { id })
 }
 
 /// Inserts `stack` into the container at `pos` through its `face`; returns what did not fit
@@ -312,6 +347,7 @@ pub fn insert_from(
                     | LiveState::Campfire(_)
                     | LiveState::Jukebox(_)
                     | LiveState::Lectern(_)
+                    | LiveState::Beehive(_)
                     | LiveState::CreakingHeart(_)
                     | LiveState::Sculk(_) => {}
                 }
@@ -339,6 +375,18 @@ pub fn insert_from(
             store.put(second, b);
             block_entity::commit(world, first);
             block_entity::commit(world, second);
+        }
+        // A container entity: its saved slots are written back whole.
+        Receiver::Entity { id } => {
+            if let Some((_, mut contents)) =
+                crate::entity::vehicle::minecart_container::contents(world.as_dyn(), id)
+            {
+                {
+                    let mut slots = Slots::One(&mut contents);
+                    add_item(&mut slots, &mut stack, |_, _, _| true);
+                }
+                crate::entity::vehicle::minecart_container::store_contents(world, id, &contents);
+            }
         }
     }
     stack
@@ -415,7 +463,9 @@ pub fn set_changed(world: &mut dyn BlockWorld, receiver: Receiver) {
         Receiver::Single {
             kind: ReceiverKind::Composter,
             ..
-        } => {}
+        }
+        // `AbstractMinecartContainer.setChanged` is empty.
+        | Receiver::Entity { .. } => {}
         Receiver::Single { pos, .. } => mark(world, pos),
         Receiver::Double { first, second } => {
             mark(world, first);
@@ -442,6 +492,8 @@ pub fn exposed_slots(world: &dyn BlockWorld, receiver: Receiver, face: Direction
     let state = match receiver {
         Receiver::Single { pos, .. } => world.state(pos),
         Receiver::Double { first, .. } => world.state(first),
+        // No faces: every slot.
+        Receiver::Entity { .. } => return (0..size(world, receiver)).collect(),
     };
     faces::slots_for_face(state, face)
         .map_or_else(|| (0..size(world, receiver)).collect(), <[usize]>::to_vec)
@@ -468,6 +520,9 @@ fn size(world: &dyn BlockWorld, receiver: Receiver) -> usize {
         } => 1,
         Receiver::Single { pos, .. } => size_at(pos),
         Receiver::Double { first, second } => size_at(first) + size_at(second),
+        Receiver::Entity { id } => {
+            crate::entity::vehicle::minecart_container::container_size(world, id).unwrap_or(0)
+        }
     }
 }
 
@@ -493,6 +548,10 @@ pub fn slot(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> ItemSlo
             _ => ItemSlot::Empty,
         };
     }
+    if let Receiver::Entity { id } = receiver {
+        return crate::entity::vehicle::minecart_container::contents(world, id)
+            .map_or(ItemSlot::Empty, |(_, contents)| contents.get(index).clone());
+    }
     half(world, receiver, index)
         .and_then(|(pos, index)| {
             let contents = world.context_ref().block_entities.get(pos)?.contents()?;
@@ -508,7 +567,8 @@ fn half(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> Option<(Blo
         Receiver::Single {
             kind: ReceiverKind::Composter,
             ..
-        } => None,
+        }
+        | Receiver::Entity { .. } => None,
         Receiver::Single { pos, .. } => Some((pos, index)),
         Receiver::Double { first, second } => {
             let split = size(
@@ -549,6 +609,8 @@ pub fn can_take(
     let state = match receiver {
         Receiver::Single { pos, .. } => world.state(pos),
         Receiver::Double { first, .. } => world.state(first),
+        // A container entity is no `WorldlyContainer`: every slot is exposed on every face.
+        Receiver::Entity { .. } => return true,
     };
     faces::can_take_through_face(state, index, stack, face)
 }
@@ -579,6 +641,18 @@ pub fn take(world: &mut dyn BlockWorld, receiver: Receiver, index: usize, count:
         };
         jukebox::set_the_item_quietly(world, pos, rest);
         set_changed(world, receiver);
+        return;
+    }
+    // A container entity: the slot shrinks in place and the cart's `setChanged` is empty.
+    if let Receiver::Entity { id } = receiver {
+        if let Some((_, mut contents)) =
+            crate::entity::vehicle::minecart_container::contents(world.as_dyn(), id)
+            && let ItemSlot::Stack(current) = contents.get(index).clone()
+        {
+            let rest = current.copy_with_count(current.count() - count);
+            set_quietly(&mut contents, index, ItemSlot::from_stack(rest));
+            crate::entity::vehicle::minecart_container::store_contents(world, id, &contents);
+        }
         return;
     }
     let Some((holder, local)) = half(world, receiver, index) else {
@@ -1400,5 +1474,51 @@ mod tests {
         let counts: Vec<i32> = summary(&mut world, P).iter().map(|s| s.2).collect();
         assert_eq!(counts, vec![2, 2, 2, 1, 1, 1, 1]);
         assert!(receiver_at(&mut world, P).unwrap().is_crafter());
+    }
+
+    /// M11d MH: a container minecart is found at its block position when no block container
+    /// is there, and takes and gives items through the shared rules.
+    #[test]
+    fn container_entities_take_and_give_items() {
+        use crate::entity::vehicle::minecart;
+        use crate::entity::vehicle::record::MinecartKind;
+
+        let mut world = MemoryWorld::new();
+        let cart = minecart::spawn(
+            &mut world,
+            MinecartKind::Hopper,
+            plank_types::Vec3::new(0.5, 64.0, 0.5),
+            plank_types::Vec3::ZERO,
+        )
+        .expect("a hopper cart");
+        assert_eq!(
+            receiver_at(&mut world, P),
+            Some(Receiver::Entity { id: cart })
+        );
+        let rest = insert(&mut world, P, Direction::Down, stack("stone", 3));
+        assert!(rest.is_empty());
+        assert_eq!(
+            slot(&world, Receiver::Entity { id: cart }, 0)
+                .stack()
+                .map(ItemStack::count),
+            Some(3)
+        );
+        assert!(can_take(
+            &world,
+            Receiver::Entity { id: cart },
+            Receiver::Entity { id: cart },
+            0,
+            &stack("stone", 3),
+            Direction::Down
+        ));
+        take(&mut world, Receiver::Entity { id: cart }, 0, 2);
+        assert_eq!(
+            slot(&world, Receiver::Entity { id: cart }, 0)
+                .stack()
+                .map(ItemStack::count),
+            Some(1)
+        );
+        // The contents live in the cart record, not in the block store.
+        assert!(world.context_ref().block_entities.get(P).is_none());
     }
 }

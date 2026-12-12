@@ -35,6 +35,10 @@ pub enum SlotKind {
     /// An armor slot of the inventory menu (`ArmorSlot`): one item, only stacks a player can
     /// wear in that slot, binding-cursed items stay unless the player is in creative mode.
     Armor(EquipmentSlot),
+    /// A horse-family mount's equipment slot (`ArmorSlot` of the horse menu): one item, only
+    /// stacks the mount can wear there (the player's slot restrictions do not apply: a horse
+    /// has a saddle and a body slot).
+    MountArmor(EquipmentSlot),
     /// The off-hand slot of the inventory menu: a plain slot whose changes are equipment
     /// changes.
     Offhand,
@@ -86,7 +90,7 @@ impl Slot {
     /// `getMaxStackSize()`: 1 for armor and brewing bottle slots, 99 otherwise.
     pub const fn max_stack_size(&self) -> i32 {
         match self.kind {
-            SlotKind::Armor(_) | SlotKind::BrewingBottle => 1,
+            SlotKind::Armor(_) | SlotKind::MountArmor(_) | SlotKind::BrewingBottle => 1,
             _ => CONTAINER_MAX_STACK,
         }
     }
@@ -105,6 +109,7 @@ impl Slot {
         match self.kind {
             SlotKind::Plain | SlotKind::Offhand => true,
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
+            SlotKind::MountArmor(slot) => is_equippable_in_mount(stack, slot),
             SlotKind::Result | SlotKind::NonInteractive | SlotKind::FurnaceResult => false,
             SlotKind::Shulker => fits_inside_container_items(stack),
             SlotKind::FurnaceFuel => is_cooking_fuel(stack) || is_bucket(stack),
@@ -118,7 +123,7 @@ impl Slot {
     /// creative mode; a non-interactive slot always refuses.
     pub fn may_pickup(&self, item: &ItemStack, player: &PlayerState) -> bool {
         match self.kind {
-            SlotKind::Armor(_) => {
+            SlotKind::Armor(_) | SlotKind::MountArmor(_) => {
                 item.is_empty() || player.creative || !prevents_armor_change(item)
             }
             SlotKind::NonInteractive => false,
@@ -178,6 +183,33 @@ pub fn is_equippable_in(stack: &ItemStack, slot: EquipmentSlot) -> bool {
     }
 }
 
+/// `LivingEntity.isEquippableInSlot` for a horse-family mount: the item's slot matches and
+/// the item may be worn by one of the family's types (a horse's saddle and body armour, a
+/// llama's carpet).
+pub fn is_equippable_in_mount(stack: &ItemStack, slot: EquipmentSlot) -> bool {
+    match equippable(stack) {
+        None => slot == EquipmentSlot::Mainhand,
+        Some(equippable) => {
+            equippable.slot == slot
+                && equippable
+                    .allowed_entities
+                    .as_ref()
+                    .is_none_or(allows_mount)
+        }
+    }
+}
+
+/// The horse-family entity type names a mount equipment slot may accept.
+const MOUNT_TYPES: [&str; 7] = [
+    "minecraft:horse",
+    "minecraft:donkey",
+    "minecraft:mule",
+    "minecraft:skeleton_horse",
+    "minecraft:zombie_horse",
+    "minecraft:llama",
+    "minecraft:trader_llama",
+];
+
 /// `Player.canUseSlot`: players have no body armor or saddle slot.
 const fn can_player_use_slot(slot: EquipmentSlot) -> bool {
     !matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle)
@@ -185,21 +217,26 @@ const fn can_player_use_slot(slot: EquipmentSlot) -> bool {
 
 /// `Equippable.canBeEquippedBy(EntityType.PLAYER)`.
 fn allows_player(set: &HolderSet<EntityTypes>) -> bool {
-    let Some(player) = player_entity_type() else {
+    entity_type_in(set, "minecraft:player")
+}
+
+/// `Equippable.canBeEquippedBy` for one of the horse family.
+fn allows_mount(set: &HolderSet<EntityTypes>) -> bool {
+    MOUNT_TYPES.iter().any(|name| entity_type_in(set, name))
+}
+
+/// Whether `set` allows the entity type `name`.
+fn entity_type_in(set: &HolderSet<EntityTypes>, name: &str) -> bool {
+    let Some(id) = Ref::<EntityTypes>::from_name(name).map(Ref::id) else {
         return false;
     };
     match set {
-        HolderSet::Direct(_) => set.contains_direct(player),
+        HolderSet::Direct(_) => set.contains_direct(id),
         HolderSet::Tag(tag) => {
             plank_data::tags::registry_tag("minecraft:entity_type", tag.as_str())
-                .is_some_and(|tag| tag.contains(player))
+                .is_some_and(|tag| tag.contains(id))
         }
     }
-}
-
-fn player_entity_type() -> Option<u32> {
-    static ID: OnceLock<Option<u32>> = OnceLock::new();
-    *ID.get_or_init(|| Ref::<EntityTypes>::from_name("minecraft:player").map(Ref::id))
 }
 
 /// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`: only the curse of binding has that

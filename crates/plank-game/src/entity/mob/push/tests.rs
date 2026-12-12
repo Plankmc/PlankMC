@@ -134,3 +134,26 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     pushed_by_player(&mut world, feet, &player_box);
     assert_eq!(motion(&world, far), Vec3::new(0.0, 0.0, 0.0));
 }
+
+/// `AbstractMinecart.push(mob)`: a mob's `pushEntities` pushes a cart it overlaps by the
+/// cart's rule (away from the mob, a twentieth of a block per tick at most), and the mob gets
+/// a quarter of the cart's share; a pig riding the cart is left alone by it.
+#[test]
+fn a_mob_pushes_the_minecart_it_overlaps() {
+    use crate::entity::vehicle::minecart;
+    use crate::entity::vehicle::record::MinecartKind;
+    let mut world = MemoryWorld::new();
+    let cow = cow_at(&mut world, 0.5);
+    let cart = minecart::spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.9, 64.0, 0.5),
+        Vec3::default(),
+    )
+    .unwrap();
+    push(&mut world, cow);
+    let (mc, mk) = (motion(&world, cow), motion(&world, cart));
+    assert!(mk.x > 0.0 && mc.x < 0.0, "cart {mk:?} cow {mc:?}");
+    assert_eq!(mk.x, f64::from(0.1_f32) * 0.5);
+    assert_eq!(mc.x, -mk.x / 4.0);
+}

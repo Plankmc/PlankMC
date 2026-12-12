@@ -51,8 +51,8 @@ use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::{
     Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
-    PlayerCombatEnter, RemoveMobEffect, SetHealth, Sound, SoundEventRef, TakeItemEntity,
-    UpdateMobEffect, relative,
+    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, Sound, SoundEventRef,
+    TakeItemEntity, UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::{GameMode, Identifier, Vec3};
@@ -135,7 +135,169 @@ impl PlayerPort for GamePlayers<'_> {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
+            // M11d WF: the last attacker from the last damage source and its stamp.
+            last_hurt_by: living.last_damage.as_ref().and_then(|(source, stamp)| {
+                source
+                    .causing
+                    .or(source.direct)
+                    .map(|entity| (entity, i32::try_from(*stamp).unwrap_or(i32::MAX)))
+            }),
+            // The last mob the player attacked is not tracked by the application yet.
+            last_hurt: None,
         })
+    }
+
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(super::super::player::Player::vehicle)
+    }
+
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_vehicle(vehicle);
+        }
+    }
+
+    fn ride_input(&self, player: i32) -> plank_game::entity::riding::RideInput {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(plank_game::entity::riding::RideInput::default, |p| {
+                p.ride_input()
+            })
+    }
+
+    fn set_ride_input(&mut self, player: i32, input: plank_game::entity::riding::RideInput) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_ride_input(input);
+        }
+    }
+
+    fn jump_power(&self, player: i32) -> f32 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0.0, super::super::player::Player::jump_power)
+    }
+
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_jump_power(power);
+        }
+    }
+
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_rider_pos(pos);
+        }
+    }
+
+    fn teleport_rider(&mut self, player: i32) {
+        use plank_protocol::packets::play::relative;
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            let pos = p.pos();
+            p.teleport_to_destination(
+                pos,
+                Vec3::new(0.0, 0.0, 0.0),
+                0.0,
+                0.0,
+                relative::Y_ROT | relative::X_ROT,
+            );
+        }
+    }
+
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return 0.0;
+        };
+        let (yaw, correction) =
+            plank_game::entity::vehicle::boat::turn_rider_yaw(p.yaw(), delta_rotation, body_yaw);
+        let pitch = p.pitch();
+        p.snap_rotation(yaw, pitch);
+        correction
+    }
+
+    fn sleeping(&self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(Player::sleeping)
+    }
+
+    fn shoulders(&self, player: i32) -> plank_game::entity::mob::shoulder::ShoulderData {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or_else(
+                plank_game::entity::mob::shoulder::ShoulderData::default,
+                |p| p.shoulders().clone(),
+            )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        let Some((&connection, p)) = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        p.set_shoulders(shoulders.clone());
+        self.tracking.sync_shoulder_parrots(connection, &shoulders);
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, Player::shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_shoulder_time(time);
+        }
+    }
+
+    fn take_wake_up(&mut self, player: i32) -> Option<plank_game::entity::players::SleepInfo> {
+        self.players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .and_then(Player::take_wake_up)
     }
 
     fn player_elsewhere(&self, uuid: u128) -> Option<PlayerElsewhere> {
@@ -212,6 +374,15 @@ impl PlayerPort for GamePlayers<'_> {
                 self.knockback(world, connection, strength, x, z);
             }
             PlayerChange::Teleport { pos, keep_rotation } => {
+                // Paper: a teleporting player is dismounted first, with the exit events
+                // forced (a cancel is ignored).
+                let id = self
+                    .players
+                    .get(&connection)
+                    .map_or(0, super::super::player::Player::entity_id);
+                if id != 0 && self.vehicle(id).is_some() {
+                    plank_game::entity::mount::force_dismount_player(world, &mut *self, id);
+                }
                 self.teleport(world, connection, pos, keep_rotation);
             }
             PlayerChange::AddArrow => {
@@ -320,9 +491,20 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        self.run_living(world, connection, knockback, |state, ctx| {
+        let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
-        })
+        })?;
+        // M11d PR: a hurt player drops the shoulder entities (`removeEntitiesOnShoulder` in
+        // `hurtServer`); the level tick respawns them.
+        if outcome.hurt
+            && let Some(shoulders) =
+                plank_game::entity::mob::shoulder::remove_entities_on_shoulder(self, world, target)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.push_pending_shoulder(shoulders.left);
+            player.push_pending_shoulder(shoulders.right);
+        }
+        Some(outcome)
     }
 
     /// `LivingEntity.knockback(strength, x, z)` of the player now (the knockback resistance
@@ -776,6 +958,24 @@ impl GamePlayers<'_> {
                     tick::ignite_for_ticks(p.living_mut(), ticks);
                 }
             }
+            // M11d LD: the leash link to the viewers of the leashed entity.
+            EntityEvent::LeashLink { id, holder } => {
+                if let Some(packet) = encode(&SetEntityLink {
+                    source: id,
+                    dest: holder,
+                }) {
+                    match self.connection_of(id) {
+                        Some(connection) => self.tracking.send_to_player_viewers_and_self(
+                            connection,
+                            &packet,
+                            self.players,
+                        ),
+                        None => self
+                            .tracking
+                            .send_to_entity_viewers(id, &packet, self.players),
+                    }
+                }
+            }
             EntityEvent::DataDirty { .. }
             | EntityEvent::AddTransientBlock { .. }
             | EntityEvent::Explode(_)
@@ -785,7 +985,8 @@ impl GamePlayers<'_> {
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
             | EntityEvent::BossBar(_)
-            | EntityEvent::PlayerDied { .. } => {}
+            | EntityEvent::PlayerDied { .. }
+            | EntityEvent::CommandBlock { .. } => {}
         }
     }
 }
@@ -800,6 +1001,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
             .is_some_and(Visibility::is_loaded),
         EntityEvent::Removed { .. }
         | EntityEvent::GameEventTo { .. }
+        | EntityEvent::LeashLink { .. }
         | EntityEvent::DataDirty { .. }
         | EntityEvent::MotionSync { .. }
         | EntityEvent::PositionSync { .. }
@@ -821,7 +1023,9 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }
         | EntityEvent::BossBar(_)
-        | EntityEvent::PlayerDied { .. } => false,
+        | EntityEvent::PlayerDied { .. }
+        // The main drain runs the command (it needs the dispatcher).
+        | EntityEvent::CommandBlock { .. } => false,
     }
 }
 

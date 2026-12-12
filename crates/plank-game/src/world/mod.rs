@@ -798,6 +798,16 @@ pub trait BlockWorld {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
     }
 
+    /// The beehives and bee nests (the `beehive` and `bee_nest` points of interest) whose X
+    /// and Z lie within `radius` of `center`'s, in the sections from `(center.y - radius) >>
+    /// 4` to `(center.y + radius) >> 4` (M11d BE: the bee's hive locator, Paper's
+    /// point-of-interest walk). The default knows none; the server's level answers from its
+    /// point-of-interest index.
+    fn bee_hives_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let _ = (center, radius);
+        Vec::new()
+    }
+
     /// Posts a game event at `origin` (M11c2 GE): the listeners of the level hear it.
     ///
     /// A no-op when no listener is registered, so emitters can call it everywhere.

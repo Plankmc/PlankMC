@@ -12,9 +12,10 @@
 //! below the sea level), counts 5 ticks (`adjustedTickDelay(10)` halves, as the goal does not update every tick), then swoops: the anchor is moved again, the phase
 //! becomes swoop for `reducedTickDelay((8 + E.nextInt(4)) × 20)` ticks and the swoop sound plays. The sweep
 //! goal flies at the target's middle and hits it on contact (box inflated by 0.2), then
-//! returns to circling (also after a collision or a recent hurt). The circle goal orbits the
-//! anchor at a distance of 5 to 15 and a height of −4 to 5 around it, redrawing them with
-//! chances 1/175, 1/125 and 1/225 a tick (`adjustedTickDelay` halves them). Cats are not simulated yet, so none scares it.
+//! returns to circling (also after a collision or a recent hurt). Every 20 ticks the sweep
+//! searches for cats (alive, box inflated by 16): each hisses and any cat scares it off. The
+//! circle goal orbits the anchor at a distance of 5 to 15 and a height of −4 to 5 around it,
+//! redrawing them with chances 1/175, 1/125 and 1/225 a tick (`adjustedTickDelay` halves them).
 //!
 //! **Controls**: the move control ([`move_control_tick`]) turns at most 4° a tick towards the
 //! move target and eases its speed (0.1 to 1.8 while it faces the target, towards 0.2
@@ -39,7 +40,7 @@ use crate::entity::ai::goal::{Flags, GoalKind, MOVE, reduced_tick_delay};
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::item::{mth_cos, mth_sin, uuid_tag};
+use crate::entity::item::uuid_tag;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::{self, Landing, MoveFacts, MoverType};
 use crate::entity::{Entity, EntityKind, EntityRef};
@@ -48,6 +49,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
+use crate::util::mth::{cos, sin};
 use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
 
@@ -443,13 +445,14 @@ pub fn move_control_tick(
             speed = approach(speed, 0.2, 0.025);
         }
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`).
+        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`): the
+        // committed oracle trace matches this form, not a double multiply then divide.
         let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
         pitch = Some(x_rot_d);
         let move_angle = yaw + 90.0;
-        let txd = f64::from(speed * mth_cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
-        let tzd = f64::from(speed * mth_sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
-        let tyd = f64::from(speed * mth_sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
+        let txd = f64::from(speed * cos(move_angle * DEG_TO_RAD)) * (tdx / sd2).abs();
+        let tzd = f64::from(speed * sin(move_angle * DEG_TO_RAD)) * (tdz / sd2).abs();
+        let tyd = f64::from(speed * sin(x_rot_d * DEG_TO_RAD)) * (tdy / sd2).abs();
         new_motion = Some(Vec3::new(
             motion.x + (txd - motion.x) * 0.2,
             motion.y + (tyd - motion.y) * 0.2,
@@ -671,10 +674,27 @@ fn select_next(cx: &mut AiCx<'_, '_>, angle: &mut f32, distance: f32, height: f3
     let anchor = *fields.anchor.get_or_insert(here);
     *angle += clockwise * 15.0 * DEG_TO_RAD;
     fields.move_target = Vec3::new(
-        f64::from(anchor.x) + f64::from(distance * mth_cos(*angle)),
+        f64::from(anchor.x) + f64::from(distance * cos(*angle)),
         f64::from(anchor.y) + f64::from(-4.0_f32 + height),
-        f64::from(anchor.z) + f64::from(distance * mth_sin(*angle)),
+        f64::from(anchor.z) + f64::from(distance * sin(*angle)),
     );
+}
+
+/// Paper's `EntitySelector.IS_INSOMNIAC`: the player's time since rest, at least 1, reaches
+/// `player-insomnia-start-ticks`.
+fn is_insomniac(cx: &AiCx<'_, '_>, facts: &LivingFacts) -> bool {
+    let EntityRef::Player(id) = facts.entity else {
+        return false;
+    };
+    cx.mob
+        .world
+        .players()
+        .iter()
+        .find(|player| player.entity_id == id)
+        .is_some_and(|player| {
+            player.time_since_rest.max(1)
+                >= crate::world::paper_defaults::PHANTOM_INSOMNIA_START_TICKS
+        })
 }
 
 impl PhantomGoal {
@@ -757,6 +777,11 @@ impl PhantomGoal {
         players.sort_by(|a, b| b.pos.y.total_cmp(&a.pos.y));
         for facts in players {
             if TargetingConditions::combat().test(&mut *cx.mob, Some(&mut *cx.sensing), &facts) {
+                // Paper (`phantoms-only-attack-insomniacs`, on by default): only a player
+                // whose time since rest reaches the insomnia start becomes the target.
+                if !is_insomniac(cx, &facts) {
+                    continue;
+                }
                 cx.mob
                     .set_target(Some(facts.entity), TargetReason::ClosestPlayer);
                 return true;
@@ -790,7 +815,25 @@ impl PhantomGoal {
                 if !swooping {
                     return false;
                 }
-                let _ = cat_search_tick;
+                // Every 20 ticks: the cats around it hiss; one scares it off.
+                let tick = cx.mob.base().tick_count;
+                if tick > *cat_search_tick {
+                    *cat_search_tick = tick + 20;
+                    let area = inflate(cx.mob.base().bounding_box(), 16.0, 16.0, 16.0);
+                    let cat_type =
+                        crate::entity::types::type_id("minecraft:cat").unwrap_or(i32::MIN);
+                    let cats = cx.mob.living_in_of(
+                        &area,
+                        &|type_id, _| type_id == cat_type,
+                        &mut |facts| facts.alive,
+                    );
+                    for cat in &cats {
+                        if let EntityRef::Stored(id) = cat.entity {
+                            super::cat::hiss_entity(&mut *cx.mob.world, id);
+                        }
+                    }
+                    *is_scared_of_cat = !cats.is_empty();
+                }
                 !*is_scared_of_cat
             }
             Self::CircleAroundAnchor { .. } => {

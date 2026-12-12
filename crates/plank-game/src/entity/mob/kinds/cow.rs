@@ -63,7 +63,7 @@ pub(super) fn farm_animal_goals(ai: &mut MobAi, type_id: i32, panic: f64, tempt:
 }
 
 /// The item in `hand` of the player `player`, `None` when the level does not hold it.
-pub(super) fn hand_item(cx: &MobCtx<'_>, player: i32, hand: Hand) -> Option<ItemId> {
+pub(crate) fn hand_item(cx: &MobCtx<'_>, player: i32, hand: Hand) -> Option<ItemId> {
     cx.world
         .players()
         .iter()
@@ -77,7 +77,7 @@ pub(super) fn hand_item(cx: &MobCtx<'_>, player: i32, hand: Hand) -> Option<Item
 }
 
 /// The player `player` as hooks see it (its UUID through the port, 0 when unknown).
-pub(super) fn player_ref(cx: &MobCtx<'_>, player: i32) -> PlayerRef {
+pub(crate) fn player_ref(cx: &MobCtx<'_>, player: i32) -> PlayerRef {
     PlayerRef {
         entity_id: player,
         uuid: cx.players.living(player).map_or(0, |living| living.uuid),

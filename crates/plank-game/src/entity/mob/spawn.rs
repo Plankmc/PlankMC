@@ -60,8 +60,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::species::{
-    CHICKEN_SOUND_VARIANTS, CHICKEN_VARIANTS, COW_SOUND_VARIANTS, COW_VARIANTS, GlowSquidData,
-    PIG_SOUND_VARIANTS, PIG_VARIANTS, Species,
+    CHICKEN_SOUND_VARIANTS, COW_SOUND_VARIANTS, GlowSquidData, PIG_SOUND_VARIANTS, Species,
 };
 use super::state::{AgeableState, MobState};
 use super::{Mob, MobCtx, dimensions};
@@ -124,6 +123,14 @@ pub struct SchoolGroup {
     pub variant: Option<i32>,
 }
 
+/// `Horse.HorseGroupData`: the herd's shared coat colour (an `AgeableMobGroupData` with
+/// `shouldSpawnBaby` true and the 0.05 baby chance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HorseGroup {
+    /// The shared colour id (`Variant`); each horse draws its own markings.
+    pub variant: i32,
+}
+
 /// `SpawnGroupData`: what one group of a spawn shares. The default is vanilla's `null` (each
 /// species makes its own).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -136,6 +143,13 @@ pub struct SpawnGroupData {
     pub spider: Option<Option<&'static str>>,
     /// A schooling fish's group (FI).
     pub school: Option<SchoolGroup>,
+    /// A horse's group (HA).
+    pub horse: Option<HorseGroup>,
+    /// A fox's group (`FoxGroupData`): the type every member of the pack shares (FO).
+    pub fox: Option<super::kinds::fox::FoxType>,
+    /// An axolotl's group (`AxolotlGroupData`): the two common variants its members pick
+    /// from (AX).
+    pub axolotl: Option<[plank_items::components::scalar::AxolotlVariant; 2]>,
 }
 
 impl SpawnGroupData {
@@ -145,6 +159,9 @@ impl SpawnGroupData {
             && self.zombie.is_none()
             && self.spider.is_none()
             && self.school.is_none()
+            && self.horse.is_none()
+            && self.fox.is_none()
+            && self.axolotl.is_none()
     }
 }
 
@@ -203,14 +220,40 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     if matches!(record.species, Species::Piglin(_) | Species::PiglinBrute(_)) {
         record.mob.can_pick_up_loot = true;
     }
+    // M11d FO: `Fox`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Fox(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11d PN: `Panda`'s constructor lets an adult pick up loot (it is never a baby yet).
+    if matches!(record.species, Species::Panda(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11d DM: `Dolphin`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Dolphin(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
     // M11c1 GS: `ElderGuardian`'s constructor sets the persistence.
     if matches!(record.species, Species::ElderGuardian(_)) {
+        record.mob.persistence_required = true;
+    }
+    // M11d CG: `CopperGolem`'s constructor sets the persistence too.
+    if matches!(record.species, Species::CopperGolem(_)) {
         record.mob.persistence_required = true;
     }
     let mut entity = Entity {
         base,
         kind: EntityKind::Mob(Box::new(record)),
     };
+    // AX: `Axolotl.getMaxAirSupply` is 6000, the constructor's air.
+    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Axolotl(_)))
+    {
+        entity.base.air = super::kinds::axolotl::MAX_AIR;
+    }
+    // M11d DM: `Dolphin.getMaxAirSupply` is 4800 (its finalize sets the maximum too).
+    if matches!(entity.kind, EntityKind::Mob(ref mob) if matches!(mob.species, Species::Dolphin(_)))
+    {
+        entity.base.air = super::kinds::dolphin::MAX_AIR;
+    }
     sync_data(&mut entity);
     entity
 }
@@ -275,8 +318,9 @@ pub fn sync_data(entity: &mut Entity) {
         Species::Witch(witch) => super::kinds::witch::sync_drinking(type_id, witch, data),
         Species::Pig(pig) => super::kinds::pig::sync_variants(type_id, pig, data),
         Species::Sheep(sheep) => super::kinds::sheep::sync_wool(type_id, *sheep, data),
-        // M11c1 SK, M11c2: each new kind's synched values in its kind file.
-        species if super::kinds::is_c1(species) || super::kinds::is_c2(species) => {
+        // M11c1/SK-M: each C1 or D1 kind's synched values in its kind file;
+        // M11c2 adds its C2 kinds.
+        species if super::kinds::has_species_sync_data(species) || super::kinds::is_c2(species) => {
             super::kinds::sync_data(type_id, species, data);
         }
         // FI: the fish's bucket flag, the salmon's size, the pufferfish's puff, the variant.
@@ -594,13 +638,25 @@ impl Finalize<'_, '_> {
 
     /// The cow's, chicken's or pig's variant and sound variant.
     pub(crate) fn variants(&mut self, block: BlockPos) {
-        let (warm, cold) = self.farm_climate(block);
-        let (variants, sounds): (&[&'static str], &[&'static str]) = match &self.mob.species {
-            Species::Cow(_) => (COW_VARIANTS, COW_SOUND_VARIANTS),
-            Species::Pig(_) => (PIG_VARIANTS, PIG_SOUND_VARIANTS),
-            _ => (CHICKEN_VARIANTS, CHICKEN_SOUND_VARIANTS),
+        // The moon brightness is the level's; a structure context is not tracked at spawn
+        // yet, so structure-gated variants fall back to their lower priorities.
+        let moon_brightness = self.world.context_ref().environment.moon_brightness;
+        let biome_id = crate::environment::biome_zoom::biome_at(&*self.world, block);
+        let biome = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|registry| registry.entry(biome_id))
+            .unwrap_or("minecraft:plains");
+        let context = super::variant::VariantContext {
+            biome,
+            structure: None,
+            moon_brightness,
         };
-        let variant = pick_variant(variants, warm, cold, self.l());
+        let (registry, sounds): (&str, &[&'static str]) = match &self.mob.species {
+            Species::Cow(_) => ("minecraft:cow_variant", COW_SOUND_VARIANTS),
+            Species::Pig(_) => ("minecraft:pig_variant", PIG_SOUND_VARIANTS),
+            _ => ("minecraft:chicken_variant", CHICKEN_SOUND_VARIANTS),
+        };
+        let variant =
+            super::variant::pick(registry, &context, self.l()).unwrap_or(super::species::TEMPERATE);
         let bound = i32::try_from(sounds.len()).unwrap_or(1);
         let sound = sounds[usize::try_from(self.l().next_int_bounded(bound)).unwrap_or(0)];
         match &mut self.mob.species {
@@ -1157,37 +1213,6 @@ const ARMOUR: [(&str, &str, &str); 24] = [
     ("diamond", "boots", "minecraft:diamond_boots"),
 ];
 
-/// `VariantUtils.selectVariantToSpawn` over a farm animal's variants (registry order): cold
-/// and warm have priority 1 with their biome condition, temperate priority 0 with none; the
-/// entries of the highest priority that holds stay, and one is drawn with `nextInt`.
-fn pick_variant(
-    variants: &[&'static str],
-    warm: bool,
-    cold: bool,
-    random: &mut dyn RandomSource,
-) -> &'static str {
-    let high: Vec<&'static str> = variants
-        .iter()
-        .copied()
-        .filter(|v| (*v == "minecraft:warm" && warm) || (*v == "minecraft:cold" && cold))
-        .collect();
-    let selected: Vec<&'static str> = if high.is_empty() {
-        variants
-            .iter()
-            .copied()
-            .filter(|v| *v == super::species::TEMPERATE)
-            .collect()
-    } else {
-        high
-    };
-    let bound = i32::try_from(selected.len()).unwrap_or(1);
-    let index = usize::try_from(random.next_int_bounded(bound)).unwrap_or(0);
-    selected
-        .get(index)
-        .copied()
-        .unwrap_or(super::species::TEMPERATE)
-}
-
 /// `EntityType.spawn(level, pos, reason)`: creates a mob of type `type_id` at the centre of
 /// `pos`, picks its yaw from the level random (`nextFloat × 360`, wrapped, copied to the head
 /// and body), finalizes it, adds it (the `entity.spawn` hook), then plays its ambient sound
@@ -1247,15 +1272,43 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     }
     // A resting bat's `getAmbientSound` draws first (M11b BJ).
     let resting_bat = super::kinds::bat::mob_resting(mob);
-    let Some(sound) = super::living::species_sound(mob, type_id, SoundKind::Ambient) else {
-        return;
+    // M11d WF: `Wolf.getAmbientSound` (the anger branch, else one nextInt(3) draw).
+    let wolf = super::kinds::wolf::ambient_facts(mob, world.game_time());
+    // M11d FO: `Fox.getAmbientSound` (sleep, the night screech draw, ambient).
+    let fox = super::kinds::fox::ambient_facts(mob, entity.base.bounding_box(), &*world);
+    // M11d TT: `Turtle.getAmbientSound` (the land ambient on land, on ground and adult).
+    let turtle = matches!(mob.species, super::species::Species::Turtle(_)).then(|| {
+        super::kinds::turtle::ambient_override(
+            entity.base.physics.in_water,
+            entity.base.on_ground,
+            mob.is_baby(),
+        )
+    });
+    let species_sound = if wolf.is_none() && fox.is_none() {
+        let base = super::living::species_sound(mob, type_id, SoundKind::Ambient);
+        match turtle {
+            Some(land) => land.or(base),
+            None => base,
+        }
+    } else {
+        None
     };
     let volume = super::living::sound_volume(type_id);
     let baby = mob.is_baby();
     let random = &mut world.context().entity_random;
-    if resting_bat && random.next_int(4) != 0 {
+    let sound = if let Some(wolf) = wolf {
+        super::kinds::wolf::ambient_sound(wolf, random)
+    } else if let Some(fox) = fox {
+        super::kinds::fox::ambient_sound(fox, random)
+    } else {
+        if resting_bat && random.next_int(4) != 0 {
+            return;
+        }
+        species_sound
+    };
+    let Some(sound) = sound else {
         return;
-    }
+    };
     let pitch = super::living::voice_pitch(random, baby) * super::living::pitch_factor(type_id);
     let mut players = NoPlayers;
     let mut cx = MobCtx {

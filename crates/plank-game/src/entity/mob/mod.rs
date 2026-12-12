@@ -18,6 +18,7 @@
 pub mod anger;
 pub mod attack;
 pub mod breeding;
+pub mod bucket;
 #[cfg(test)]
 mod c1_seam_tests;
 pub mod convert;
@@ -26,23 +27,30 @@ pub mod death;
 pub mod despawn;
 pub mod drops;
 pub mod equipment;
+pub mod inventory;
 pub mod kinds;
+pub mod leash;
 pub mod living;
 pub mod natural;
 pub mod nbt;
 pub mod pickup;
 pub mod placement;
 pub mod push;
+pub mod saddle;
+pub mod shoulder;
 pub mod sounds;
 pub mod spawn;
 pub mod spawn_data;
 pub mod species;
 pub mod state;
+pub mod steer;
+pub mod tame;
 #[cfg(test)]
 mod tests;
 pub mod tick;
 #[cfg(test)]
 pub(crate) mod trace;
+pub mod variant;
 
 use std::sync::Arc;
 
@@ -98,7 +106,13 @@ impl Mob {
     }
 
     /// `getSoundSource`: hostile for every `Enemy`, neutral for every other mob.
-    pub const fn sound_source(&self) -> SoundSource {
+    pub fn sound_source(&self) -> SoundSource {
+        // M11d RB: the killer bunny is hostile (`Rabbit.getSoundSource`).
+        if let Species::Rabbit(data) = &self.species
+            && data.variant == crate::entity::mob::kinds::rabbit::RabbitVariant::Evil
+        {
+            return SoundSource::Hostile;
+        }
         // `Mob.getSoundSource`: every `Enemy` is hostile, the ones that are not `Monster`s
         // too (the hoglin, the cubes, the ghast, the phantom and the shulker).
         if self.species.is_monster()
@@ -126,7 +140,7 @@ impl Mob {
 /// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
 /// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
 /// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5, pig 0.45 × 0.45, sheep
-/// 0.45 × 0.65; other ageable types the adult's × 0.5).
+/// 0.45 × 0.65, turtle the adult's × 0.3; other ageable types the adult's × 0.5).
 pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
     let (width, height, eye) = crate::entity::types::info(type_id)
         .map_or((0.0, 0.0, 0.0), |info| {
@@ -152,6 +166,10 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(digging) = kinds::warden::pose_dimensions(species, (width, height, eye)) {
         return digging;
     }
+    // M11d SN: a digging sniffer's shorter box (`DIGGING_DIMENSIONS`, scaled by age).
+    if let Species::Sniffer(data) = species {
+        return kinds::sniffer::dimensions(data.state, baby, (width, height, eye));
+    }
 
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
@@ -167,7 +185,14 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Husk(_) => (0.49, 0.98, 0.825),
         Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
         Species::ZombifiedPiglin(_) | Species::Piglin(_) => (0.49, 0.98, 0.78),
-        Species::Cow(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `MushroomCow.BABY_DIMENSIONS`, the same box as the cow's.
+        Species::Cow(_) | Species::Mooshroom(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `Dolphin.BABY_DIMENSIONS` (the type's box scaled 0.65, eye 0.09375).
+        Species::Dolphin(_) => (
+            width * kinds::dolphin::BABY_SCALE,
+            height * kinds::dolphin::BABY_SCALE,
+            kinds::dolphin::BABY_EYE_HEIGHT,
+        ),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
         Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
@@ -176,6 +201,31 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Hoglin(_) | Species::Zoglin(_) => (0.75, 0.85, 0.625),
         // M11c1 NF: `Strider.BABY_DIMENSIONS`.
         Species::Strider(_) => (0.45, 0.85, 0.4375),
+        // M11d CT: `Cat.BABY_DIMENSIONS` and `Ocelot.BABY_DIMENSIONS`.
+        Species::Cat(_) | Species::Ocelot(_) => (0.3, 0.35, 0.343_75),
+        // M11d FR: a tadpole is always a baby but has its own small box, not a frog's half.
+        Species::Tadpole(_) => (width, height, eye),
+        // M11d FO: `Fox.BABY_DIMENSIONS` (the type's box scaled 0.6, eye 0.34375).
+        Species::Fox(_) => (width * 0.6, height * 0.6, 0.343_75),
+        // M11d TT: `Turtle.BABY_DIMENSIONS` (the type's box and eye scaled 0.3).
+        Species::Turtle(_) => (
+            width * kinds::turtle::BABY_SCALE,
+            height * kinds::turtle::BABY_SCALE,
+            eye * kinds::turtle::BABY_SCALE,
+        ),
+        // M11d RB: `Rabbit.BABY_DIMENSIONS`.
+        Species::Rabbit(_) => (0.24, 0.4, 0.39),
+        // M11d PN: `Panda.BABY_DIMENSIONS` (the type's box scaled 0.5, eye 0.28125).
+        Species::Panda(_) => (width * 0.5, height * 0.5, 0.281_25),
+        // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
+        Species::Goat(_) => (0.45, 0.65, 0.593_75),
+        Species::PolarBear(_) => (0.7, 0.7, 0.343_75),
+        // M11d HG: `HappyGhast.BABY_DIMENSIONS` (the type's box scaled 0.2375, eye 0.46875).
+        Species::HappyGhast(_) => (
+            width * kinds::happy_ghast::BABY_SCALE,
+            height * kinds::happy_ghast::BABY_SCALE,
+            kinds::happy_ghast::BABY_EYE_HEIGHT,
+        ),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }
@@ -212,6 +262,13 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
     // CU: `LivingEntity.remove`: a killed mob's oozing effect lets its slimes out.
     if reason == RemovalReason::Killed {
         oozing_on_removed(world, id);
+    }
+    // M11d LD: a destroyed holder unleashes what it held (the HOLDER_GONE path); an unload
+    // keeps the saved identity for the relink. The mob's own leash goes without a drop
+    // (`removeLeash`), its knot notified.
+    leash::leashed_removed(world, id);
+    if reason.should_destroy() {
+        leash::holder_removed(world, id);
     }
     let removed = remove_entity(world, id, reason)?;
     world

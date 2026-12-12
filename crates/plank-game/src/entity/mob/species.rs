@@ -138,6 +138,68 @@ pub enum Species {
     Illusioner(IllusionerData),
     /// `minecraft:phantom` (M11c1).
     Phantom(PhantomData),
+    /// `minecraft:horse` (M11d SK-M).
+    Horse(HorseData),
+    /// `minecraft:donkey` (M11d SK-M).
+    Donkey(DonkeyData),
+    /// `minecraft:mule` (M11d SK-M).
+    Mule(MuleData),
+    /// `minecraft:skeleton_horse` (M11d SK-M).
+    SkeletonHorse(SkeletonHorseData),
+    /// `minecraft:zombie_horse` (M11d SK-M).
+    ZombieHorse(ZombieHorseData),
+    /// `minecraft:llama` (M11d SK-M).
+    Llama(LlamaData),
+    /// `minecraft:trader_llama` (M11d SK-M).
+    TraderLlama(TraderLlamaData),
+    /// `minecraft:wolf` (M11d SK-M tranche B).
+    Wolf(WolfData),
+    /// `minecraft:cat` (M11d SK-M tranche B).
+    Cat(CatData),
+    /// `minecraft:ocelot` (M11d SK-M tranche B).
+    Ocelot(OcelotData),
+    /// `minecraft:camel` (M11d SK-M tranche B).
+    Camel(CamelData),
+    /// `minecraft:fox` (M11d SK-M tranche C).
+    Fox(FoxData),
+    /// `minecraft:rabbit` (M11d SK-M tranche C).
+    Rabbit(RabbitData),
+    /// `minecraft:turtle` (M11d SK-M tranche C).
+    Turtle(TurtleData),
+    /// `minecraft:frog` (M11d SK-M tranche C).
+    Frog(FrogData),
+    /// `minecraft:tadpole` (M11d SK-M tranche C).
+    Tadpole(TadpoleData),
+    /// `minecraft:parrot` (M11d SK-M tranche C).
+    Parrot(ParrotData),
+    /// `minecraft:axolotl` (M11d SK-M tranche D).
+    Axolotl(AxolotlData),
+    /// `minecraft:goat` (M11d SK-M tranche D).
+    Goat(GoatData),
+    /// `minecraft:polar_bear` (M11d SK-M tranche D).
+    PolarBear(PolarBearData),
+    /// `minecraft:bee` (M11d SK-M tranche D).
+    Bee(BeeData),
+    /// `minecraft:panda` (M11d SK-M tranche D).
+    Panda(PandaData),
+    /// `minecraft:iron_golem` (M11d SK-M tranche D).
+    IronGolem(IronGolemData),
+    /// `minecraft:snow_golem` (M11d SK-M tranche D).
+    SnowGolem(SnowGolemData),
+    /// `minecraft:sniffer` (M11d SK-M tranche E).
+    Sniffer(SnifferData),
+    /// `minecraft:allay` (M11d SK-M tranche E).
+    Allay(AllayData),
+    /// `minecraft:happy_ghast` (M11d SK-M tranche E).
+    HappyGhast(HappyGhastData),
+    /// `minecraft:nautilus` (M11d SK-M tranche E).
+    Nautilus(NautilusData),
+    /// `minecraft:dolphin` (M11d SK-M tranche E).
+    Dolphin(DolphinData),
+    /// `minecraft:mooshroom` (M11d SK-M tranche E).
+    Mooshroom(MooshroomData),
+    /// `minecraft:copper_golem` (M11d SK-M tranche E).
+    CopperGolem(CopperGolemData),
     /// `minecraft:ender_dragon` (M11c2 MP seam).
     EnderDragon(EnderDragonData),
     /// `minecraft:breeze` (M11c2).
@@ -215,6 +277,37 @@ impl Species {
             Some("minecraft:vex") => Self::Vex(VexData::default()),
             Some("minecraft:illusioner") => Self::Illusioner(IllusionerData::default()),
             Some("minecraft:phantom") => Self::Phantom(PhantomData::default()),
+            Some("minecraft:horse") => Self::Horse(HorseData::default()),
+            Some("minecraft:donkey") => Self::Donkey(DonkeyData::default()),
+            Some("minecraft:mule") => Self::Mule(MuleData::default()),
+            Some("minecraft:skeleton_horse") => Self::SkeletonHorse(SkeletonHorseData::default()),
+            Some("minecraft:zombie_horse") => Self::ZombieHorse(ZombieHorseData::default()),
+            Some("minecraft:llama") => Self::Llama(LlamaData::default()),
+            Some("minecraft:trader_llama") => Self::TraderLlama(TraderLlamaData::default()),
+            Some("minecraft:wolf") => Self::Wolf(WolfData::default()),
+            Some("minecraft:cat") => Self::Cat(CatData::default()),
+            Some("minecraft:ocelot") => Self::Ocelot(OcelotData::default()),
+            Some("minecraft:camel") => Self::Camel(CamelData::default()),
+            Some("minecraft:fox") => Self::Fox(FoxData::default()),
+            Some("minecraft:rabbit") => Self::Rabbit(RabbitData::default()),
+            Some("minecraft:turtle") => Self::Turtle(TurtleData::default()),
+            Some("minecraft:frog") => Self::Frog(FrogData::default()),
+            Some("minecraft:tadpole") => Self::Tadpole(TadpoleData::default()),
+            Some("minecraft:parrot") => Self::Parrot(ParrotData::default()),
+            Some("minecraft:axolotl") => Self::Axolotl(AxolotlData::default()),
+            Some("minecraft:goat") => Self::Goat(GoatData::default()),
+            Some("minecraft:polar_bear") => Self::PolarBear(PolarBearData::default()),
+            Some("minecraft:bee") => Self::Bee(BeeData::default()),
+            Some("minecraft:panda") => Self::Panda(PandaData::default()),
+            Some("minecraft:iron_golem") => Self::IronGolem(IronGolemData::default()),
+            Some("minecraft:snow_golem") => Self::SnowGolem(SnowGolemData::default()),
+            Some("minecraft:sniffer") => Self::Sniffer(SnifferData::default()),
+            Some("minecraft:allay") => Self::Allay(AllayData::default()),
+            Some("minecraft:happy_ghast") => Self::HappyGhast(HappyGhastData::default()),
+            Some("minecraft:nautilus") => Self::Nautilus(NautilusData::default()),
+            Some("minecraft:dolphin") => Self::Dolphin(DolphinData::default()),
+            Some("minecraft:mooshroom") => Self::Mooshroom(MooshroomData::default()),
+            Some("minecraft:copper_golem") => Self::CopperGolem(CopperGolemData::default()),
             Some("minecraft:ender_dragon") => Self::EnderDragon(EnderDragonData::default()),
             Some("minecraft:breeze") => Self::Breeze(BreezeData::default()),
             Some("minecraft:wither") => Self::Wither(WitherData::default()),
@@ -266,6 +359,8 @@ impl Species {
                 | Self::Giant(_)
                 // M11c1 MR.
                 | Self::CamelHusk(_)
+                // M11d NT: the zombie nautilus.
+                | Self::ZombieNautilus(_)
                 // M11c1 PG.
                 | Self::Piglin(_)
                 | Self::PiglinBrute(_)
@@ -290,6 +385,50 @@ impl Species {
                 | Self::Blaze(_)
                 | Self::Ghast(_)
                 | Self::Strider(_)
+                // M11d WF.
+                | Self::Wolf(_)
+                // M11d CT.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
+                // M11d FR.
+                | Self::Frog(_)
+                | Self::Tadpole(_)
+                // M11d TT.
+                | Self::Turtle(_)
+                // M11d RD.
+                | Self::Camel(_)
+                // M11d FO.
+                | Self::Fox(_)
+                // M11d RB.
+                | Self::Rabbit(_)
+                // M11d HA.
+                | Self::Horse(_)
+                // M11d PR.
+                | Self::Parrot(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
+                // M11d LL.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
+                // M11d IG.
+                | Self::IronGolem(_)
+                | Self::SnowGolem(_)
+                // M11d PN.
+                | Self::Panda(_)
+                // M11d AX.
+                | Self::Axolotl(_)
+                // M11d BE.
+                | Self::Bee(_)
+                // M11d AL.
+                | Self::Allay(_)
+                // M11d SN.
+                | Self::Sniffer(_)
+                // M11d GT.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
                 // M11c2 BR.
                 | Self::Breeze(_)
                 // M11c2 WS.
@@ -300,19 +439,36 @@ impl Species {
                 | Self::EnderDragon(_)
                 // M11c2 WD.
                 | Self::Warden(_)
+                // M11d NT.
+                | Self::Nautilus(_)
+                // M11d HG.
+                | Self::HappyGhast(_)
+                // M11d DM.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
+                // M11d CG.
+                | Self::CopperGolem(_)
         )
     }
 
-    /// `AgeableMob.canBeABaby`: false for the camel husk and the zombie nautilus (no `Age`
-    /// keys, never a baby).
+    /// `AgeableMob.canBeABaby`: false for the camel husk, the zombie nautilus and the frog
+    /// (no `Age` keys, never a baby).
     pub const fn can_be_a_baby(&self) -> bool {
-        !matches!(self, Self::CamelHusk(_) | Self::ZombieNautilus(_))
+        !matches!(
+            self,
+            Self::CamelHusk(_) | Self::ZombieNautilus(_) | Self::Frog(_) | Self::Parrot(_)
+        )
     }
 
     /// Whether the species is an `AgeableWaterCreature` (the squids): an `AgeableMob` with
     /// [`super::state::AgeableState`] that is not an `Animal`.
     pub const fn is_ageable_water_creature(&self) -> bool {
-        matches!(self, Self::Squid(_) | Self::GlowSquid(_))
+        // M11d FR: the tadpole is a `WaterAnimal` with an age; M11d DM: the dolphin is an
+        // `AgeableWaterCreature`.
+        matches!(
+            self,
+            Self::Squid(_) | Self::GlowSquid(_) | Self::Tadpole(_) | Self::Dolphin(_)
+        )
     }
 
     /// Whether the species is a `WaterAnimal` or an `AgeableWaterCreature`: fluids do not
@@ -326,7 +482,27 @@ impl Species {
                 | Self::Salmon(_)
                 | Self::Pufferfish(_)
                 | Self::TropicalFish(_)
+                // M11d FR: the tadpole is a `WaterAnimal`; M11d DM: the dolphin an
+                // `AgeableWaterCreature`.
+                | Self::Tadpole(_)
+                | Self::Dolphin(_)
         )
+    }
+
+    /// Whether fluids push it (`Entity.isPushedByFluid`): false for the nautilus family
+    /// (M11d NT) and the turtle (M11d TT), true otherwise (the water animals are handled by
+    /// their own rule).
+    pub const fn is_pushed_by_fluid(&self) -> bool {
+        !matches!(
+            self,
+            Self::Nautilus(_) | Self::ZombieNautilus(_) | Self::Turtle(_)
+        )
+    }
+
+    /// Whether the species overrides `omnidirectionalAirMover` (the parrot and the bee fly:
+    /// their vertical air friction is the 0.91 horizontal one).
+    pub const fn is_omnidirectional_air_mover(&self) -> bool {
+        matches!(self, Self::Parrot(_) | Self::Bee(_))
     }
 
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).
@@ -344,6 +520,51 @@ impl Species {
                 | Self::Strider(_)
                 | Self::CamelHusk(_)
                 | Self::ZombieNautilus(_)
+                // M11d WF: the wolf is an Animal.
+                | Self::Wolf(_)
+                // M11d CT: the cat and the ocelot are `Animal`s with `AgeableState`.
+                | Self::Cat(_)
+                | Self::Ocelot(_)
+                // M11d FR: the frog is an `Animal`.
+                | Self::Frog(_)
+                // M11d TT: the turtle is an `Animal`.
+                | Self::Turtle(_)
+                // M11d FO: the fox is an `Animal`.
+                | Self::Fox(_)
+                // M11d HA: the horse is an `Animal` (the abstract horse family base).
+                | Self::Horse(_)
+                // M11d HC: the chested and undead horses are `Animal`s.
+                | Self::Donkey(_)
+                | Self::Mule(_)
+                | Self::SkeletonHorse(_)
+                | Self::ZombieHorse(_)
+                // M11d LL: the llama and trader llama are `Animal`s.
+                | Self::Llama(_)
+                | Self::TraderLlama(_)
+                // M11d RD: the camel is an `Animal` with `AgeableState`.
+                | Self::Camel(_)
+                // M11d RB: the rabbit is an `Animal`.
+                | Self::Rabbit(_)
+                // M11d PN: the panda is an `Animal`.
+                | Self::Panda(_)
+                // M11d PR: the parrot is an `Animal` (never a baby).
+                | Self::Parrot(_)
+                // M11d AX: the axolotl is an `Animal`.
+                | Self::Axolotl(_)
+                // M11d BE: the bee is an `Animal`.
+                | Self::Bee(_)
+                // M11d SN: the sniffer is an `Animal`.
+                | Self::Sniffer(_)
+                // M11d GT: the goat and the polar bear are `Animal`s.
+                | Self::Goat(_)
+                | Self::PolarBear(_)
+                // M11d NT: the nautilus is an `Animal`.
+                | Self::Nautilus(_)
+                // M11d HG: the happy ghast is an `Animal`.
+                | Self::HappyGhast(_)
+                // M11d DM: the mooshroom is an `Animal`; the dolphin is an `AgeableMob`.
+                | Self::Mooshroom(_)
+                | Self::Dolphin(_)
         )
     }
 
@@ -612,6 +833,26 @@ impl Species {
         }
     }
 
+    /// The `AbstractNautilus` fields of the living or zombie nautilus.
+    pub const fn nautilus_base(&self) -> Option<&super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&data.base),
+            Self::ZombieNautilus(data) => Some(&data.base),
+            _ => None,
+        }
+    }
+
+    /// The `AbstractNautilus` fields, mutable.
+    pub fn nautilus_base_mut(
+        &mut self,
+    ) -> Option<&mut super::kinds::abstract_nautilus::NautilusBase> {
+        match self {
+            Self::Nautilus(data) => Some(&mut data.base),
+            Self::ZombieNautilus(data) => Some(&mut data.base),
+            _ => None,
+        }
+    }
+
     /// Reads the species keys of `nbt` into this species (`readAdditionalSaveData`).
     #[allow(clippy::too_many_lines, reason = "one arm per species")]
     pub fn load(&mut self, nbt: &Compound) {
@@ -744,6 +985,37 @@ impl Species {
                     data.scute_time = time;
                 }
             }
+            Self::Horse(data) => data.load_horse(nbt),
+            Self::Donkey(data) => data.load(nbt),
+            Self::Mule(data) => data.load(nbt),
+            Self::SkeletonHorse(data) => data.load(nbt),
+            Self::ZombieHorse(data) => data.load(nbt),
+            Self::Llama(data) => data.load(nbt),
+            Self::TraderLlama(data) => data.load(nbt),
+            Self::Wolf(data) => data.load(nbt),
+            Self::Cat(data) => data.load(nbt),
+            Self::Ocelot(data) => data.load(nbt),
+            Self::Camel(data) => data.load(nbt),
+            Self::Fox(data) => data.load(nbt),
+            Self::Rabbit(data) => data.load(nbt),
+            Self::Turtle(data) => data.load(nbt),
+            Self::Frog(data) => data.load(nbt),
+            Self::Tadpole(data) => data.load(nbt),
+            Self::Parrot(data) => data.load(nbt),
+            Self::Axolotl(data) => data.load(nbt),
+            Self::Goat(data) => data.load(nbt),
+            Self::PolarBear(data) => data.load(nbt),
+            Self::Bee(data) => data.load(nbt),
+            Self::Panda(data) => data.load(nbt),
+            Self::IronGolem(data) => data.load(nbt),
+            Self::SnowGolem(data) => data.load(nbt),
+            Self::Sniffer(data) => data.load(nbt),
+            Self::Allay(data) => data.load(nbt),
+            Self::HappyGhast(data) => data.load(nbt),
+            Self::Nautilus(data) => data.load(nbt),
+            Self::Dolphin(data) => data.load(nbt),
+            Self::Mooshroom(data) => data.load(nbt),
+            Self::CopperGolem(data) => data.load(nbt),
         }
     }
 
@@ -853,6 +1125,37 @@ impl Species {
                 out.insert("ExplosionRadius", data.explosion_radius);
                 out.insert("ignited", data.ignited);
             }
+            Self::Horse(data) => data.save_horse(out),
+            Self::Donkey(data) => data.save(out),
+            Self::Mule(data) => data.save(out),
+            Self::SkeletonHorse(data) => data.save(out),
+            Self::ZombieHorse(data) => data.save(out),
+            Self::Llama(data) => data.save(out),
+            Self::TraderLlama(data) => data.save(out),
+            Self::Wolf(data) => data.save(out),
+            Self::Cat(data) => data.save(out),
+            Self::Ocelot(data) => data.save(out),
+            Self::Camel(data) => data.save(out),
+            Self::Fox(data) => data.save(out),
+            Self::Rabbit(data) => data.save(out),
+            Self::Turtle(data) => data.save(out),
+            Self::Frog(data) => data.save(out),
+            Self::Tadpole(data) => data.save(out),
+            Self::Parrot(data) => data.save(out),
+            Self::Axolotl(data) => data.save(out),
+            Self::Goat(data) => data.save(out),
+            Self::PolarBear(data) => data.save(out),
+            Self::Bee(data) => data.save(out),
+            Self::Panda(data) => data.save(out),
+            Self::IronGolem(data) => data.save(out),
+            Self::SnowGolem(data) => data.save(out),
+            Self::Sniffer(data) => data.save(out),
+            Self::Allay(data) => data.save(out),
+            Self::HappyGhast(data) => data.save(out),
+            Self::Nautilus(data) => data.save(out),
+            Self::Dolphin(data) => data.save(out),
+            Self::Mooshroom(data) => data.save(out),
+            Self::CopperGolem(data) => data.save(out),
         }
     }
 }
@@ -946,6 +1249,44 @@ pub use super::kinds::zoglin::ZoglinData;
 pub use super::kinds::zombie_nautilus::ZombieNautilusData;
 pub use super::kinds::zombie_villager::ZombieVillagerData;
 pub use super::kinds::zombified_piglin::ZombifiedPiglinData;
+// M11d SK-M: the horse family and the llamas.
+pub use super::kinds::abstract_chested_horse::ChestData;
+pub use super::kinds::abstract_horse::HorseData;
+pub use super::kinds::donkey::DonkeyData;
+pub use super::kinds::llama::LlamaData;
+pub use super::kinds::mule::MuleData;
+pub use super::kinds::skeleton_horse::SkeletonHorseData;
+pub use super::kinds::trader_llama::TraderLlamaData;
+pub use super::kinds::zombie_horse::ZombieHorseData;
+// M11d SK-M tranche B: the wolf, cat, ocelot and camel species.
+pub use super::kinds::camel_species::CamelData;
+pub use super::kinds::cat::CatData;
+pub use super::kinds::ocelot::OcelotData;
+pub use super::kinds::wolf::WolfData;
+// M11d SK-M tranche C: the fox, rabbit, turtle, frog, tadpole and parrot.
+pub use super::kinds::fox::FoxData;
+pub use super::kinds::frog::FrogData;
+pub use super::kinds::parrot::ParrotData;
+pub use super::kinds::rabbit::RabbitData;
+pub use super::kinds::tadpole::TadpoleData;
+pub use super::kinds::turtle::TurtleData;
+// M11d SK-M tranche D: the axolotl, goat, polar bear, bee, panda and the two golems.
+pub use super::kinds::axolotl::AxolotlData;
+pub use super::kinds::bee::BeeData;
+pub use super::kinds::goat::GoatData;
+pub use super::kinds::iron_golem::IronGolemData;
+pub use super::kinds::panda::PandaData;
+pub use super::kinds::polar_bear::PolarBearData;
+pub use super::kinds::snow_golem::SnowGolemData;
+// M11d SK-M tranche E: the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and
+// copper golem.
+pub use super::kinds::allay::AllayData;
+pub use super::kinds::copper_golem::CopperGolemData;
+pub use super::kinds::dolphin::DolphinData;
+pub use super::kinds::happy_ghast::HappyGhastData;
+pub use super::kinds::mooshroom::MooshroomData;
+pub use super::kinds::nautilus::NautilusData;
+pub use super::kinds::sniffer::SnifferData;
 
 /// `Creeper.DEFAULT_MAX_SWELL`: the fuse in ticks.
 pub const DEFAULT_MAX_SWELL: i16 = 30;
@@ -1073,11 +1414,37 @@ pub const CHICKEN_SOUND_VARIANTS: &[&str] = &["minecraft:classic", "minecraft:pi
 pub const PIG_VARIANTS: &[&str] = &["minecraft:cold", "minecraft:temperate", "minecraft:warm"];
 /// `minecraft:pig_sound_variant` in registry order.
 pub const PIG_SOUND_VARIANTS: &[&str] = &["minecraft:big", "minecraft:classic", "minecraft:mini"];
+/// `minecraft:wolf_variant` in registry order.
+pub const WOLF_VARIANTS: &[&str] = &[
+    "minecraft:ashen",
+    "minecraft:black",
+    "minecraft:chestnut",
+    "minecraft:pale",
+    "minecraft:rusty",
+    "minecraft:snowy",
+    "minecraft:spotted",
+    "minecraft:striped",
+    "minecraft:woods",
+];
+/// `minecraft:wolf_sound_variant` in registry order.
+pub const WOLF_SOUND_VARIANTS: &[&str] = &[
+    "minecraft:angry",
+    "minecraft:big",
+    "minecraft:classic",
+    "minecraft:cute",
+    "minecraft:grumpy",
+    "minecraft:puglin",
+    "minecraft:sad",
+];
 
 /// The default farm animal variant (`TEMPERATE`).
 pub const TEMPERATE: &str = "minecraft:temperate";
 /// The default sound variant (`CLASSIC`).
 pub const CLASSIC: &str = "minecraft:classic";
+/// The fallback wolf variant (`WolfVariants.DEFAULT`, pale).
+pub const PALE: &str = "minecraft:pale";
+/// The default wolf collar colour: red, dye id 14 (`DyeColor.RED`).
+pub const DEFAULT_COLLAR: u8 = 14;
 
 /// Reads a variant key: a name of `known` replaces `current`, anything else keeps it.
 fn read_variant(nbt: &Compound, key: &str, known: &[&'static str], current: &mut &'static str) {
@@ -1508,13 +1875,15 @@ pub struct WitchData {
     pub can_attack: bool,
 }
 
-/// `Pig`'s fields (the saddle is the `saddle` equipment slot; riding and the boost are M11d).
+/// `Pig`'s fields (the saddle is the `saddle` equipment slot; the on-a-stick boost, M11d RD).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PigData {
     /// The `minecraft:pig_variant` entry.
     pub variant: &'static str,
     /// The `minecraft:pig_sound_variant` entry.
     pub sound_variant: &'static str,
+    /// The on-a-stick boost (`ItemBasedSteering`).
+    pub boost: crate::entity::mob::steer::BoostState,
 }
 
 impl Default for PigData {
@@ -1522,6 +1891,7 @@ impl Default for PigData {
         Self {
             variant: TEMPERATE,
             sound_variant: CLASSIC,
+            boost: crate::entity::mob::steer::BoostState::default(),
         }
     }
 }

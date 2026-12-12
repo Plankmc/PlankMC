@@ -141,6 +141,32 @@ pub enum BehaviorKind {
     CamelPanic(camel::CamelPanic),
     /// `CamelAi.RandomSitting` (M11c1 MR).
     CamelRandomSitting(camel::RandomSitting),
+    /// `Croak` (M11d FR).
+    Croak(behaviors::frog::Croak),
+    /// `LongJumpMidJump` (M11d FR).
+    LongJumpMidJump(behaviors::frog::LongJumpMidJump),
+    /// `LongJumpToPreferredBlock` (M11d FR).
+    LongJumpToPreferredBlock(behaviors::frog::LongJumpToPreferredBlock),
+    /// `ShootTongue` (M11d FR).
+    ShootTongue(behaviors::frog::ShootTongue),
+    /// `PlayDead` (M11d AX).
+    AxolotlPlayDead(crate::entity::mob::kinds::axolotl::ai::PlayDead),
+    /// `SnifferAi.Searching` (M11d SN).
+    SnifferSearching(behaviors::sniffer::Searching),
+    /// `SnifferAi.Digging` (M11d SN).
+    SnifferDigging(behaviors::sniffer::Digging),
+    /// `SnifferAi.FinishedDigging` (M11d SN).
+    SnifferFinishedDigging(behaviors::sniffer::FinishedDigging),
+    /// `SnifferAi.FeelingHappy` (M11d SN).
+    SnifferFeelingHappy(behaviors::sniffer::FeelingHappy),
+    /// `SnifferAi.Scenting` (M11d SN).
+    SnifferScenting(behaviors::sniffer::Scenting),
+    /// `SnifferAi.Sniffing` (M11d SN).
+    SnifferSniffing(behaviors::sniffer::Sniffing),
+    /// `PrepareRamNearestTarget` (M11d GT).
+    PrepareRamNearestTarget(behaviors::goat::PrepareRamNearestTarget),
+    /// `RamTarget` (M11d GT).
+    RamTarget(behaviors::goat::RamTarget),
     /// `BreezeAi.SlideToTargetSink` (M11c2 BR).
     BreezeSlideToTargetSink(breeze_ai::SlideToTargetSink),
     /// `Shoot` (M11c2 BR).
@@ -151,6 +177,10 @@ pub enum BehaviorKind {
     BreezeSlide(breeze_ai::Slide),
     /// A warden behavior (M11c2 WD).
     Warden(warden_ai::WardenBehavior),
+    /// `GoAndGiveItemsToTarget` (M11d AL).
+    GoAndGiveItemsToTarget(behaviors::allay::GoAndGiveItemsToTarget),
+    /// `TransportItemsBetweenContainers` (M11d CG).
+    CopperGolemTransport(behaviors::copper_golem::TransportItemsBetweenContainers),
 }
 
 /// The one-shots (BH's generic ones, then CC's).
@@ -238,10 +268,22 @@ pub enum OneShotKind {
     TriggerOneShuffled(Vec<(OneShotKind, i32)>),
     /// `BehaviorBuilder.triggerIf(body -> true)` (M11c1 PG): always runs.
     Always,
+    /// `TryFindLand` (M11d FR).
+    TryFindLand(behaviors::frog::TryFindLand),
+    /// `TryFindLandNearLiquid` (M11d FR).
+    TryFindLandNearLiquid(behaviors::frog::TryFindLandNearLiquid),
+    /// `TryLaySpawnOnFluidNearLand` (M11d FR).
+    TryLaySpawnOnFluidNearLand(behaviors::frog::TryLaySpawnOnFluidNearLand),
+    /// `ValidatePlayDead` (M11d AX).
+    AxolotlValidatePlayDead(crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead),
+    /// `TryFindWater` (M11d AX).
+    AxolotlTryFindWater(crate::entity::mob::kinds::axolotl::ai::TryFindWater),
     /// `ShootWhenStuck` (M11c2 BR).
     BreezeShootWhenStuck(breeze_ai::ShootWhenStuck),
     /// A warden one-shot (M11c2 WD).
     Warden(warden_ai::WardenOneShot),
+    /// `StayCloseToTarget` (M11d AL).
+    StayCloseToTarget(behaviors::allay::StayCloseToTarget),
 }
 
 impl BehaviorKind {
@@ -260,6 +302,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(_) => "ArmadilloBallUp",
             Self::CamelPanic(_) => "CamelPanic",
             Self::CamelRandomSitting(_) => "RandomSitting",
+            Self::Croak(_) => "Croak",
+            Self::LongJumpMidJump(_) => "LongJumpMidJump",
+            Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
+            Self::ShootTongue(_) => "ShootTongue",
+            Self::AxolotlPlayDead(_) => "PlayDead",
+            Self::SnifferSearching(_) => "Searching",
+            Self::SnifferDigging(_) => "Digging",
+            Self::SnifferFinishedDigging(_) => "FinishedDigging",
+            Self::SnifferFeelingHappy(_) => "FeelingHappy",
+            Self::SnifferScenting(_) => "Scenting",
+            Self::SnifferSniffing(_) => "Sniffing",
+            Self::PrepareRamNearestTarget(_) => "PrepareRamNearestTarget",
+            Self::RamTarget(_) => "RamTarget",
+            Self::GoAndGiveItemsToTarget(_) => "GoAndGiveItemsToTarget",
+            Self::CopperGolemTransport(_) => "TransportItemsBetweenContainers",
             Self::CrossbowAttack(_) => "CrossbowAttack",
             Self::SpearApproach(_) => "SpearApproach",
             Self::SpearAttack(_) => "SpearAttack",
@@ -288,6 +345,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.entry_condition(),
             Self::CamelPanic(b) => b.entry_condition(),
             Self::CamelRandomSitting(b) => b.entry_condition(),
+            Self::Croak(b) => b.entry_condition(),
+            Self::LongJumpMidJump(b) => b.entry_condition(),
+            Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
+            Self::ShootTongue(b) => b.entry_condition(),
+            Self::AxolotlPlayDead(b) => b.entry_condition(),
+            Self::SnifferSearching(b) => b.entry_condition(),
+            Self::SnifferDigging(b) => b.entry_condition(),
+            Self::SnifferFinishedDigging(b) => b.entry_condition(),
+            Self::SnifferFeelingHappy(b) => b.entry_condition(),
+            Self::SnifferScenting(b) => b.entry_condition(),
+            Self::SnifferSniffing(b) => b.entry_condition(),
+            Self::PrepareRamNearestTarget(b) => b.entry_condition(),
+            Self::RamTarget(b) => b.entry_condition(),
+            Self::GoAndGiveItemsToTarget(b) => b.entry_condition(),
+            Self::CopperGolemTransport(b) => b.entry_condition(),
             Self::CrossbowAttack(b) => b.entry_condition(),
             Self::SpearApproach(b) => b.entry_condition(),
             Self::SpearAttack(b) => b.entry_condition(),
@@ -320,6 +392,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.check_extra_start_conditions(cx, memories),
             Self::CamelPanic(b) => b.check_extra_start_conditions(cx, memories),
             Self::CamelRandomSitting(b) => b.check_extra_start_conditions(cx, memories),
+            Self::Croak(b) => b.check_extra_start_conditions(cx, memories),
+            Self::LongJumpMidJump(b) => b.check_extra_start_conditions(cx, memories),
+            Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
+            Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
+            Self::AxolotlPlayDead(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferSearching(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferDigging(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferFinishedDigging(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferFeelingHappy(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferScenting(b) => b.check_extra_start_conditions(cx, memories),
+            Self::SnifferSniffing(b) => b.check_extra_start_conditions(cx, memories),
+            Self::PrepareRamNearestTarget(b) => b.check_extra_start_conditions(cx, memories),
+            Self::RamTarget(b) => b.check_extra_start_conditions(cx, memories),
+            Self::GoAndGiveItemsToTarget(b) => b.check_extra_start_conditions(cx, memories),
+            Self::CopperGolemTransport(b) => b.check_extra_start_conditions(cx, memories),
             Self::CrossbowAttack(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearApproach(b) => b.check_extra_start_conditions(cx, memories),
             Self::SpearAttack(b) => b.check_extra_start_conditions(cx, memories),
@@ -348,6 +435,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.start(cx, memories, time),
             Self::CamelPanic(b) => b.start(cx, memories, time),
             Self::CamelRandomSitting(b) => b.start(cx, memories, time),
+            Self::Croak(b) => b.start(cx, memories, time),
+            Self::LongJumpMidJump(b) => b.start(cx, memories, time),
+            Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
+            Self::ShootTongue(b) => b.start(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.start(cx, memories, time),
+            Self::SnifferSearching(b) => b.start(cx, memories, time),
+            Self::SnifferDigging(b) => b.start(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.start(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.start(cx, memories, time),
+            Self::SnifferScenting(b) => b.start(cx, memories, time),
+            Self::SnifferSniffing(b) => b.start(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.start(cx, memories, time),
+            Self::RamTarget(b) => b.start(cx, memories, time),
+            Self::GoAndGiveItemsToTarget(b) => b.start(cx, memories, time),
+            Self::CopperGolemTransport(b) => b.start(cx, memories, time),
             Self::CrossbowAttack(b) => b.start(cx, memories, time),
             Self::SpearApproach(b) => b.start(cx, memories, time),
             Self::SpearAttack(b) => b.start(cx, memories, time),
@@ -381,6 +483,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.can_still_use(cx, memories, time),
             Self::CamelPanic(b) => b.can_still_use(cx, memories, time),
             Self::CamelRandomSitting(b) => b.can_still_use(cx, memories, time),
+            Self::Croak(b) => b.can_still_use(cx, memories, time),
+            Self::LongJumpMidJump(b) => b.can_still_use(cx, memories, time),
+            Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
+            Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferSearching(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferDigging(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferScenting(b) => b.can_still_use(cx, memories, time),
+            Self::SnifferSniffing(b) => b.can_still_use(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.can_still_use(cx, memories, time),
+            Self::RamTarget(b) => b.can_still_use(cx, memories, time),
+            Self::GoAndGiveItemsToTarget(b) => b.can_still_use(cx, memories, time),
+            Self::CopperGolemTransport(b) => b.can_still_use(cx, memories, time),
             Self::CrossbowAttack(b) => b.can_still_use(cx, memories, time),
             Self::SpearApproach(b) => b.can_still_use(cx, memories, time),
             Self::SpearAttack(b) => b.can_still_use(cx, memories, time),
@@ -409,6 +526,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.tick(cx, memories, time),
             Self::CamelPanic(b) => b.tick(cx, memories, time),
             Self::CamelRandomSitting(b) => b.tick(cx, memories, time),
+            Self::Croak(b) => b.tick(cx, memories, time),
+            Self::LongJumpMidJump(b) => b.tick(cx, memories, time),
+            Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
+            Self::ShootTongue(b) => b.tick(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.tick(cx, memories, time),
+            Self::SnifferSearching(b) => b.tick(cx, memories, time),
+            Self::SnifferDigging(b) => b.tick(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.tick(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.tick(cx, memories, time),
+            Self::SnifferScenting(b) => b.tick(cx, memories, time),
+            Self::SnifferSniffing(b) => b.tick(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.tick(cx, memories, time),
+            Self::RamTarget(b) => b.tick(cx, memories, time),
+            Self::GoAndGiveItemsToTarget(b) => b.tick(cx, memories, time),
+            Self::CopperGolemTransport(b) => b.tick(cx, memories, time),
             Self::CrossbowAttack(b) => b.tick(cx, memories, time),
             Self::SpearApproach(b) => b.tick(cx, memories, time),
             Self::SpearAttack(b) => b.tick(cx, memories, time),
@@ -437,6 +569,21 @@ impl BehaviorKind {
             Self::ArmadilloBallUp(b) => b.stop(cx, memories, time),
             Self::CamelPanic(b) => b.stop(cx, memories, time),
             Self::CamelRandomSitting(b) => b.stop(cx, memories, time),
+            Self::Croak(b) => b.stop(cx, memories, time),
+            Self::LongJumpMidJump(b) => b.stop(cx, memories, time),
+            Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
+            Self::ShootTongue(b) => b.stop(cx, memories, time),
+            Self::AxolotlPlayDead(b) => b.stop(cx, memories, time),
+            Self::SnifferSearching(b) => b.stop(cx, memories, time),
+            Self::SnifferDigging(b) => b.stop(cx, memories, time),
+            Self::SnifferFinishedDigging(b) => b.stop(cx, memories, time),
+            Self::SnifferFeelingHappy(b) => b.stop(cx, memories, time),
+            Self::SnifferScenting(b) => b.stop(cx, memories, time),
+            Self::SnifferSniffing(b) => b.stop(cx, memories, time),
+            Self::PrepareRamNearestTarget(b) => b.stop(cx, memories, time),
+            Self::RamTarget(b) => b.stop(cx, memories, time),
+            Self::GoAndGiveItemsToTarget(b) => b.stop(cx, memories, time),
+            Self::CopperGolemTransport(b) => b.stop(cx, memories, time),
             Self::CrossbowAttack(b) => b.stop(cx, memories, time),
             Self::SpearApproach(b) => b.stop(cx, memories, time),
             Self::SpearAttack(b) => b.stop(cx, memories, time),
@@ -494,8 +641,14 @@ impl OneShotKind {
             Self::StrollAroundPoi(_) => "StrollAroundPoi",
             Self::TriggerOneShuffled(_) => "TriggerGate",
             Self::Always => "BehaviorBuilder",
+            Self::TryFindLand(_) => "TryFindLand",
+            Self::TryFindLandNearLiquid(_) => "TryFindLandNearLiquid",
+            Self::TryLaySpawnOnFluidNearLand(_) => "TryLaySpawnOnFluidNearLand",
+            Self::AxolotlValidatePlayDead(_) => "ValidatePlayDead",
+            Self::AxolotlTryFindWater(_) => "TryFindWater",
             Self::BreezeShootWhenStuck(_) => "ShootWhenStuck",
             Self::Warden(b) => b.java_name(),
+            Self::StayCloseToTarget(_) => "StayCloseToTarget",
         }
     }
 
@@ -549,8 +702,14 @@ impl OneShotKind {
                 true
             }
             Self::Always => true,
+            Self::TryFindLand(b) => b.trigger(cx, memories, time),
+            Self::TryFindLandNearLiquid(b) => b.trigger(cx, memories, time),
+            Self::TryLaySpawnOnFluidNearLand(b) => b.trigger(cx, memories, time),
+            Self::AxolotlValidatePlayDead(b) => b.trigger(cx, memories, time),
+            Self::AxolotlTryFindWater(b) => b.trigger(cx, memories, time),
             Self::BreezeShootWhenStuck(b) => b.trigger(cx, memories, time),
             Self::Warden(b) => b.trigger(cx, memories, time),
+            Self::StayCloseToTarget(b) => b.trigger(cx, memories, time),
         }
     }
 }
@@ -569,6 +728,21 @@ impl OneShotKind {
             Self::TriggerOneShuffled(entries) => {
                 for (entry, _) in entries {
                     entry.required_memories(register);
+                }
+            }
+            Self::TryFindLand(_) => {
+                for &memory in behaviors::frog::TryFindLand::REQUIRED {
+                    register(memory);
+                }
+            }
+            Self::TryFindLandNearLiquid(_) => {
+                for &memory in behaviors::frog::TryFindLandNearLiquid::REQUIRED {
+                    register(memory);
+                }
+            }
+            Self::TryLaySpawnOnFluidNearLand(_) => {
+                for &memory in behaviors::frog::TryLaySpawnOnFluidNearLand::REQUIRED {
+                    register(memory);
                 }
             }
             Self::Warden(b) => b.required_memories(register),
@@ -625,7 +799,13 @@ impl OneShotKind {
             Self::GoToTargetLocation(_) => crate::entity::mob::kinds::piglin_ai::GoToTargetLocation::REQUIRED,
             Self::StrollToPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollToPoi::REQUIRED,
             Self::StrollAroundPoi(_) => crate::entity::mob::kinds::piglin_brute_ai::StrollAroundPoi::REQUIRED,
+            Self::TryFindLand(_) => behaviors::frog::TryFindLand::REQUIRED,
+            Self::TryFindLandNearLiquid(_) => behaviors::frog::TryFindLandNearLiquid::REQUIRED,
+            Self::TryLaySpawnOnFluidNearLand(_) => behaviors::frog::TryLaySpawnOnFluidNearLand::REQUIRED,
+            Self::AxolotlValidatePlayDead(_) => crate::entity::mob::kinds::axolotl::ai::ValidatePlayDead::REQUIRED,
+            Self::AxolotlTryFindWater(_) => crate::entity::mob::kinds::axolotl::ai::TryFindWater::REQUIRED,
             Self::BreezeShootWhenStuck(_) => breeze_ai::ShootWhenStuck::REQUIRED,
+            Self::StayCloseToTarget(_) => &[MemoryId::LookTarget, MemoryId::WalkTarget],
         }
     }
 }
@@ -650,6 +830,18 @@ pub trait LeafBehavior {
     fn leaf_tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64);
     /// `stop`.
     fn leaf_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64);
+    /// `stop` with whether the duration ran out (`Behavior.timedOut`), for the leaves whose
+    /// stop depends on it (M11d SN). Defaults to [`Self::leaf_stop`].
+    fn leaf_stop_timed(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+        timed_out: bool,
+    ) {
+        let _ = timed_out;
+        self.leaf_stop(cx, memories, time);
+    }
 }
 
 impl LeafBehavior for BehaviorKind {
@@ -679,6 +871,22 @@ impl LeafBehavior for BehaviorKind {
     }
 
     fn leaf_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
+        self.stop(cx, memories, time);
+    }
+
+    fn leaf_stop_timed(
+        &mut self,
+        cx: &mut AiCx<'_, '_>,
+        memories: &mut Memories,
+        time: i64,
+        timed_out: bool,
+    ) {
+        match self {
+            Self::SnifferDigging(b) => return b.stop_with(cx, memories, timed_out),
+            Self::SnifferFinishedDigging(b) => return b.stop_with(cx, memories, timed_out),
+            Self::SnifferSniffing(b) => return b.stop_with(cx, memories, timed_out),
+            _ => {}
+        }
         self.stop(cx, memories, time);
     }
 }
@@ -731,7 +939,8 @@ impl<T: LeafBehavior> Timed<T> {
     /// `doStop`: STOPPED, then `stop`.
     pub fn do_stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         self.status = BehaviorStatus::Stopped;
-        self.behavior.leaf_stop(cx, memories, time);
+        let timed_out = time > self.end_timestamp;
+        self.behavior.leaf_stop_timed(cx, memories, time, timed_out);
     }
 }
 

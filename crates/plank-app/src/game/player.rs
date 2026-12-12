@@ -92,6 +92,34 @@ pub(crate) struct Player {
     portal_cooldown: i32,
     /// The portal the player is in (`portalProcess`, M12 Q2; not saved).
     portal: Option<plank_game::fire::portal::process::PortalProcess>,
+    /// The entity id this player rides (M11d SK-R link state), `None` when standing. Not
+    /// saved here: clearing on unload and the `RootVehicle` lifecycle are later slices.
+    vehicle: Option<i32>,
+    /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
+    /// ridden mob reads). Not saved.
+    ride_input: plank_game::entity::riding::RideInput,
+    /// The `RootVehicle` compound read from the player data at join and written back at
+    /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
+    /// Taken by the join restore.
+    root_vehicle: Option<Compound>,
+    /// The entities riding the shoulders (`ShoulderEntityLeft`/`ShoulderEntityRight`, M11d
+    /// PR), read from the stored data at join and written back at save. Each side is a saved
+    /// entity compound (empty: none).
+    shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    /// The game time the last shoulder entity landed (M11d PR). Not saved: the 20-tick
+    /// release grace restarts at every join.
+    shoulder_time: i64,
+    /// Entities dropped from the shoulders by damage, waiting for the level's tick to
+    /// respawn them (M11d PR). Not saved.
+    pending_shoulders: Vec<Compound>,
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
+    /// Not saved.
+    jump_power: f32,
+    /// The bed the player sleeps in (M11d CT), `None` when awake. No bed code starts a sleep
+    /// yet; the port exposes it for the cat's goals.
+    sleeping: Option<plank_game::entity::players::SleepInfo>,
+    /// The sleep the player woke from since the cat last read it (M11d CT).
+    woke_up: Option<plank_game::entity::players::SleepInfo>,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -150,6 +178,10 @@ pub(crate) struct Player {
 impl Player {
     /// A player placed where `spawn` says (the result of
     /// [`resolve_spawn`](super::player_data::resolve_spawn) on their stored data).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one field per line in the player's constructor"
+    )]
     pub fn new(request: JoinRequest, entity_id: i32, spawn: PlayerSpawn, now: Instant) -> Self {
         let pos = spawn.pos;
         let client_view_distance = request
@@ -211,6 +243,20 @@ impl Player {
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
             portal: None,
+            vehicle: None,
+            ride_input: plank_game::entity::riding::RideInput::default(),
+            // Read before `raw` moves into its field below.
+            root_vehicle: spawn
+                .raw
+                .as_deref()
+                .and_then(|raw| raw.compound("RootVehicle"))
+                .cloned(),
+            shoulders: shoulder_data(spawn.raw.as_deref()),
+            shoulder_time: 0,
+            pending_shoulders: Vec::new(),
+            jump_power: 0.0,
+            sleeping: None,
+            woke_up: None,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -292,6 +338,116 @@ impl Player {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    /// The entity id this player rides (M11d SK-R), if any.
+    pub(crate) fn vehicle(&self) -> Option<i32> {
+        self.vehicle
+    }
+
+    /// Sets the entity id this player rides (M11d SK-R). Only the link state changes: no
+    /// packet, tracking or world effect.
+    pub(crate) fn set_vehicle(&mut self, vehicle: Option<i32>) {
+        self.vehicle = vehicle;
+    }
+
+    /// The movement keys of the last player-input packet (M11d SK-R).
+    pub(crate) fn ride_input(&self) -> plank_game::entity::riding::RideInput {
+        self.ride_input
+    }
+
+    /// Stores the movement keys of a player-input packet (M11d SK-R). State only: the
+    /// ridden mob reads them on its next travel.
+    pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
+        self.ride_input = input;
+    }
+
+    /// Takes the saved `RootVehicle` compound: the join restore reads it once.
+    pub(crate) fn take_root_vehicle(&mut self) -> Option<Compound> {
+        self.root_vehicle.take()
+    }
+
+    /// Stores the `RootVehicle` compound to write at the next save (M11d SK-R3).
+    pub(crate) fn set_root_vehicle(&mut self, root_vehicle: Option<Compound>) {
+        self.root_vehicle = root_vehicle;
+    }
+
+    /// The entities on the shoulders (M11d PR), left and right.
+    pub(crate) fn shoulders(&self) -> &plank_game::entity::mob::shoulder::ShoulderData {
+        &self.shoulders
+    }
+
+    /// Replaces the shoulder entities (M11d PR); the save writes them back.
+    pub(crate) fn set_shoulders(
+        &mut self,
+        shoulders: plank_game::entity::mob::shoulder::ShoulderData,
+    ) {
+        self.shoulders = shoulders;
+    }
+
+    /// The game time of the last shoulder landing (M11d PR).
+    pub(crate) fn shoulder_time(&self) -> i64 {
+        self.shoulder_time
+    }
+
+    /// Stamps the last shoulder landing (M11d PR).
+    pub(crate) fn set_shoulder_time(&mut self, time: i64) {
+        self.shoulder_time = time;
+    }
+
+    /// Queues an entity compound dropped from a shoulder, for the level tick to respawn
+    /// (M11d PR).
+    pub(crate) fn push_pending_shoulder(&mut self, tag: Compound) {
+        if !tag.is_empty() {
+            self.pending_shoulders.push(tag);
+        }
+    }
+
+    /// Takes the shoulder entities waiting to respawn (M11d PR).
+    pub(crate) fn take_pending_shoulders(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.pending_shoulders)
+    }
+
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
+    pub(crate) fn jump_power(&self) -> f32 {
+        self.jump_power
+    }
+
+    /// Stores the jump charge (0 clears it).
+    pub(crate) fn set_jump_power(&mut self, power: f32) {
+        self.jump_power = power;
+    }
+
+    /// The bed the player sleeps in (M11d CT), `None` when awake.
+    pub(crate) fn sleeping(&self) -> Option<plank_game::entity::players::SleepInfo> {
+        self.sleeping
+    }
+
+    /// Puts the player to sleep in `sleep`, or wakes it with `None` (M11d CT: no bed code
+    /// calls it yet).
+    #[allow(
+        dead_code,
+        reason = "the bed sleeping code that calls it lands after M11d"
+    )]
+    pub(crate) fn set_sleeping(&mut self, sleep: Option<plank_game::entity::players::SleepInfo>) {
+        self.sleeping = sleep;
+    }
+
+    /// Wakes the player up: its sleep becomes the wake-up notification the cat reads
+    /// (M11d CT).
+    #[allow(
+        dead_code,
+        reason = "the bed sleeping code that calls it lands after M11d"
+    )]
+    pub(crate) fn wake_up(&mut self) {
+        if let Some(sleep) = self.sleeping.take() {
+            self.woke_up = Some(sleep);
+        }
+    }
+
+    /// Takes the wake-up notification (M11d CT).
+    pub(crate) fn take_wake_up(&mut self) -> Option<plank_game::entity::players::SleepInfo> {
+        self.woke_up.take()
     }
 
     /// The level the player is in.
@@ -408,6 +564,33 @@ impl Player {
             let mut doc = Arc::unwrap_or_clone(raw);
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
+            // M11d SK-R3: the vehicle stack travels with the player data; without one the
+            // stale key goes (vanilla rebuilds the document, so it never keeps an old stack).
+            match &self.root_vehicle {
+                Some(vehicle) => {
+                    doc.insert("RootVehicle", vehicle.clone());
+                }
+                None => {
+                    doc.remove("RootVehicle");
+                }
+            }
+            // M11d PR: the shoulder entities, each key only when non-empty.
+            for (key, side) in [
+                (
+                    plank_game::entity::mob::shoulder::LEFT_KEY,
+                    &self.shoulders.left,
+                ),
+                (
+                    plank_game::entity::mob::shoulder::RIGHT_KEY,
+                    &self.shoulders.right,
+                ),
+            ] {
+                if side.is_empty() {
+                    doc.remove(key);
+                } else {
+                    doc.insert(key, side.clone());
+                }
+            }
             Arc::new(doc)
         });
         Some(PlayerSave {
@@ -896,7 +1079,10 @@ impl Player {
                     self.profile.name
                 );
             }
-            ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
+            ignored @ (S::PlayerCommand(_)
+            | S::PlayerInput(_)
+            | S::MoveVehicle(_)
+            | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
@@ -1034,6 +1220,15 @@ fn chunk_of(pos: Vec3) -> ChunkPos {
 
 fn id(text: &str) -> Identifier {
     Identifier::parse(text).unwrap_or_else(|e| panic!("static identifier {text}: {e}"))
+}
+
+/// The shoulder entities of a stored player document (M11d PR).
+fn shoulder_data(raw: Option<&Compound>) -> plank_game::entity::mob::shoulder::ShoulderData {
+    let mut shoulders = plank_game::entity::mob::shoulder::ShoulderData::default();
+    if let Some(raw) = raw {
+        shoulders.load(raw);
+    }
+    shoulders
 }
 
 #[cfg(test)]

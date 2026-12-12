@@ -65,8 +65,11 @@ fn harness() -> Harness {
     h
 }
 
+/// An insomniac player: Paper only lets phantoms target those.
 fn add_player(world: &mut MemoryWorld, id: i32, feet: Vec3) {
-    world.add_player(PlayerFacts::standing(id, feet));
+    let mut player = PlayerFacts::standing(id, feet);
+    player.time_since_rest = 72_000;
+    world.add_player(player);
 }
 
 // =============================================================================================
@@ -335,6 +338,29 @@ fn the_scan_picks_the_highest_player_after_its_delay() {
         unreachable!()
     };
     assert_eq!(next_scan_tick, 30);
+}
+
+#[test]
+fn the_scan_skips_players_that_are_not_insomniacs() {
+    let mut h = harness();
+    // Paper's `phantoms-only-attack-insomniacs`: 71 999 ticks since rest is not enough.
+    let mut rested = PlayerFacts::standing(1, Vec3::new(0.5, 64.0, 0.5));
+    rested.time_since_rest = 71_999;
+    h.world.add_player(rested);
+    let mut goal = PhantomGoal::AttackPlayerTarget { next_scan_tick: 0 };
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(mob(&mut h.world, h.id).mob.target, None);
+    // The highest player is rested, the lower one an insomniac: the lower one is picked.
+    let mut high = PlayerFacts::standing(2, Vec3::new(2.5, 80.0, 0.5));
+    high.time_since_rest = 0;
+    h.world.add_player(high);
+    add_player(&mut h.world, 3, Vec3::new(0.5, 70.0, 0.5));
+    let mut goal = PhantomGoal::AttackPlayerTarget { next_scan_tick: 0 };
+    assert!(h.run(|cx| goal.can_use(cx)));
+    assert_eq!(
+        mob(&mut h.world, h.id).mob.target,
+        Some(EntityRef::Player(3))
+    );
 }
 
 #[test]

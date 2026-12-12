@@ -1,0 +1,20 @@
+# M11d hive oracle (official jar 26.3): beehive occupants on the fixed fixture of
+# fixtures-hive/hive.fx; one entry per case, key <fixture>:<label>.
+# hash = first 8 bytes of SHA-256 (hex) of the case text: the H line, the V and X lines of
+# ticks 0..2400 and the R fingerprint, joined with one LF and no trailing LF, UTF-8.
+# Each case ticks 2400 times; V lines carry the occupant count, each occupant's
+# ticks_in_hive/min_ticks_in_hive/nectar, the honey level, saved flower position, the
+# BEES_STAY_IN_HIVE attribute, the front block and nothing else; X lines carry the bees
+# released by the hive in that tick (position, nectar, age) which are then discarded so
+# they cannot re-enter by their own AI. Re-entry is scripted through addOccupant. Events
+# of tick t run after its V line and before the tick that produces t+1: fixed day/night
+# changes, rain and clear weather, a front block, a fire with setChanged (emergency
+# release) and scripted occupant stores. The level random is seeded per case and R records
+# its next long after the trace; the hive has no random of its own.
+# Provenance: official server jar 26.3 SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c;
+# runtime OpenJDK 25.0.5.1; fixture hive.fx SHA-256 d14cd51fdaa303d9baaa753a526289d9b6205868faac8549618a7306df21dd2c;
+# two independent runs matched byte for byte.
+dm_hive:day_mixed 3e942d884d0cb86f
+dm_hive:night_day 293149f07df89d0e
+dm_hive:rain_clear 05a024f1b2e3e1b4
+dm_hive:emergency_fire 0d5b1ca8bd6a51ab

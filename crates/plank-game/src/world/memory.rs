@@ -542,6 +542,24 @@ pub struct MemoryPlayer {
     pub pitch: f32,
     /// Gliding.
     pub fall_flying: bool,
+    /// The entity id this player rides (M11d SK-R link state).
+    pub vehicle: Option<i32>,
+    /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
+    pub ride_input: crate::entity::riding::RideInput,
+    /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
+    pub jump_power: f32,
+    /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
+    pub shoulders: crate::entity::mob::shoulder::ShoulderData,
+    /// The game time a shoulder entity last landed (M11d PR: the release cooldown).
+    pub shoulder_time: i64,
+    /// The bed it sleeps in (M11d CT), `None` when awake.
+    pub sleeping: Option<crate::entity::players::SleepInfo>,
+    /// The sleep it woke from since the last read (M11d CT: the wake-up notification).
+    pub woke_up: Option<crate::entity::players::SleepInfo>,
+    /// `lastHurtByMob` and its timestamp (M11d WF).
+    pub last_hurt_by: Option<(EntityRef, i32)>,
+    /// `lastHurtMob` and its timestamp (M11d WF).
+    pub last_hurt: Option<(EntityRef, i32)>,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -573,8 +591,34 @@ impl MemoryPlayers {
                 yaw: 0.0,
                 pitch: 0.0,
                 fall_flying: false,
+                vehicle: None,
+                ride_input: crate::entity::riding::RideInput::default(),
+                jump_power: 0.0,
+                shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
+                shoulder_time: 0,
+                sleeping: None,
+                woke_up: None,
+                last_hurt_by: None,
+                last_hurt: None,
             },
         );
+    }
+
+    /// Puts player `id` to sleep in `sleep` (or wakes it with `None`): the tests' bed
+    /// state of the cat's relax-on-owner goal.
+    pub fn set_sleeping(&mut self, id: i32, sleep: Option<crate::entity::players::SleepInfo>) {
+        if let Some(player) = self.players.get_mut(&id) {
+            player.sleeping = sleep;
+        }
+    }
+
+    /// Wakes player `id` up: its sleep moves to the wake-up notification.
+    pub fn wake_up(&mut self, id: i32) {
+        if let Some(player) = self.players.get_mut(&id)
+            && let Some(sleep) = player.sleeping.take()
+        {
+            player.woke_up = Some(sleep);
+        }
     }
 
     /// The player with entity id `id`.
@@ -604,6 +648,12 @@ impl MemoryPlayers {
         let Some(player) = self.players.get_mut(&target) else {
             return HurtOutcome::default();
         };
+        // `LivingEntity.setLastHurtByMob`: the attacker and the game time, for the owner-hurt
+        // goals (M11d WF).
+        if let Some(attacker) = source.causing.or(source.direct) {
+            let stamp = i32::try_from(world.game_time()).unwrap_or(i32::MAX);
+            player.last_hurt_by = Some((attacker, stamp));
+        }
         let mut ctx = MemoryLivingCtx {
             world,
             id: target,
@@ -649,7 +699,17 @@ impl PlayerPort for MemoryPlayers {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
+            last_hurt_by: player.last_hurt_by,
+            last_hurt: player.last_hurt,
         })
+    }
+
+    fn sleeping(&self, player: i32) -> Option<crate::entity::players::SleepInfo> {
+        self.players.get(&player).and_then(|p| p.sleeping)
+    }
+
+    fn take_wake_up(&mut self, player: i32) -> Option<crate::entity::players::SleepInfo> {
+        self.players.get_mut(&player).and_then(|p| p.woke_up.take())
     }
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
@@ -730,25 +790,7 @@ impl PlayerPort for MemoryPlayers {
                     &mut world.context().entity_random,
                 );
             }
-            PlayerChange::Teleport { pos, .. } => {
-                let facts = &mut target.facts;
-                let (dx, dy, dz) = (
-                    pos.x - facts.feet.x,
-                    pos.y - facts.feet.y,
-                    pos.z - facts.feet.z,
-                );
-                let b = facts.bounding_box;
-                facts.bounding_box = [
-                    b[0] + dx,
-                    b[1] + dy,
-                    b[2] + dz,
-                    b[3] + dx,
-                    b[4] + dy,
-                    b[5] + dz,
-                ];
-                facts.eyes = Vec3::new(facts.eyes.x + dx, facts.eyes.y + dy, facts.eyes.z + dz);
-                facts.feet = pos;
-            }
+            PlayerChange::Teleport { pos, .. } => move_facts(&mut target.facts, pos),
             PlayerChange::Extinguish => target.state.fire_ticks = 0,
             PlayerChange::SetImpulse { impact } => target
                 .state
@@ -758,6 +800,107 @@ impl PlayerPort for MemoryPlayers {
             PlayerChange::SetPortalCooldown => {}
         }
     }
+
+    fn vehicle(&self, player: i32) -> Option<i32> {
+        self.players.get(&player).and_then(|player| player.vehicle)
+    }
+
+    fn set_vehicle(&mut self, player: i32, vehicle: Option<i32>) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.vehicle = vehicle;
+        }
+    }
+
+    fn ride_input(&self, player: i32) -> crate::entity::riding::RideInput {
+        self.players
+            .get(&player)
+            .map_or_else(crate::entity::riding::RideInput::default, |player| {
+                player.ride_input
+            })
+    }
+
+    fn set_ride_input(&mut self, player: i32, input: crate::entity::riding::RideInput) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.ride_input = input;
+        }
+    }
+
+    fn jump_power(&self, player: i32) -> f32 {
+        self.players
+            .get(&player)
+            .map_or(0.0, |player| player.jump_power)
+    }
+
+    fn set_jump_power(&mut self, player: i32, power: f32) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.jump_power = power;
+        }
+    }
+
+    fn move_rider(&mut self, player: i32, pos: Vec3) {
+        if let Some(target) = self.players.get_mut(&player) {
+            move_facts(&mut target.facts, pos);
+        }
+    }
+
+    fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
+        let Some(target) = self.players.get_mut(&player) else {
+            return 0.0;
+        };
+        let (yaw, correction) =
+            crate::entity::vehicle::boat::turn_rider_yaw(target.yaw, delta_rotation, body_yaw);
+        target.yaw = yaw;
+        correction
+    }
+
+    fn shoulders(&self, player: i32) -> crate::entity::mob::shoulder::ShoulderData {
+        self.players.get(&player).map_or_else(
+            crate::entity::mob::shoulder::ShoulderData::default,
+            |player| player.shoulders.clone(),
+        )
+    }
+
+    fn set_shoulders(
+        &mut self,
+        player: i32,
+        shoulders: crate::entity::mob::shoulder::ShoulderData,
+    ) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulders = shoulders;
+        }
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulder_time = time;
+        }
+    }
+}
+
+/// Moves a player's facts to the feet position `pos` (the box and eyes follow).
+fn move_facts(facts: &mut PlayerFacts, pos: Vec3) {
+    let (dx, dy, dz) = (
+        pos.x - facts.feet.x,
+        pos.y - facts.feet.y,
+        pos.z - facts.feet.z,
+    );
+    let b = facts.bounding_box;
+    facts.bounding_box = [
+        b[0] + dx,
+        b[1] + dy,
+        b[2] + dz,
+        b[3] + dx,
+        b[4] + dy,
+        b[5] + dz,
+    ];
+    facts.eyes = Vec3::new(facts.eyes.x + dx, facts.eyes.y + dy, facts.eyes.z + dz);
+    facts.feet = pos;
 }
 
 /// The [`LivingCtx`] of a [`MemoryWorld`] player: empty equipment, no abilities; the facts,

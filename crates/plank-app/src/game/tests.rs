@@ -605,6 +605,205 @@ fn quitting_saves_and_a_rejoin_is_processed_after_the_save() {
 }
 
 #[test]
+fn a_riding_player_saves_root_vehicle_and_reattaches_on_rejoin() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    let pig_uuid = state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .uuid;
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    // The stack left the level with the player data.
+    assert!(state.block_changes.context.entities.get(pig).is_none());
+    pump(&mut state, &storage, &rx);
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    let root = saved
+        .raw
+        .as_ref()
+        .and_then(|raw| raw.compound("RootVehicle"))
+        .expect("the RootVehicle compound");
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the low 32 bits of the shifted UUID"
+    )]
+    let words: Vec<i32> = [96, 64, 32, 0]
+        .iter()
+        .map(|shift| ((pig_uuid >> shift) as u32).cast_signed())
+        .collect();
+    assert_eq!(root.get("Attach"), Some(&plank_nbt::Tag::IntArray(words)));
+    assert_eq!(
+        root.compound("Entity").unwrap().string("id"),
+        Some("minecraft:pig")
+    );
+
+    // Rejoin: one stack, reattached to the direct vehicle.
+    request_join(&mut state, 2, "Alex");
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    let pigs: Vec<i32> = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == pig_type)
+        .map(|e| e.base.id)
+        .collect();
+    assert_eq!(pigs.len(), 1, "one stack, no duplicate");
+    assert_eq!(state.players[&2].vehicle(), Some(pigs[0]));
+    assert_eq!(
+        state
+            .block_changes
+            .context
+            .entities
+            .get(pigs[0])
+            .unwrap()
+            .base
+            .passenger_ids,
+        vec![state.players[&2].entity_id()]
+    );
+}
+
+#[test]
+fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    let pos = state.block_changes.context.entities.get(pig).unwrap().base.pos;
+    #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
+    let pig_block = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    let pig_chunk = pig_block.chunk();
+    let pigs_in = |state: &mut ServerState| {
+        let store = &state.block_changes.context.entities;
+        state
+            .world
+            .chunks
+            .items
+            .encode_chunk(pig_chunk, Some(store))
+            .iter()
+            .filter(|record| record.string("id") == Some("minecraft:pig"))
+            .count()
+    };
+    // A save built the records while the pig was ridden in the level.
+    state.refresh_store_records();
+    assert_eq!(pigs_in(&mut state), 1);
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    assert_eq!(pigs_in(&mut state), 0, "the pig is saved in RootVehicle only");
+}
+
+/// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
+/// pig's UUID: `Attach` is written unless `attach` is false (the oracle's `boat_missing`).
+fn paper_root_vehicle(attach: bool) -> (plank_nbt::Compound, u128) {
+    use plank_game::world::BlockWorld as _;
+    let mut source = plank_game::world::memory::MemoryWorld::new();
+    let pig = source.add_mob("minecraft:pig", plank_types::Vec3::new(100.5, 70.0, -30.5));
+    let record = source.context().entities.get(pig).unwrap();
+    let pig_uuid = record.base.uuid;
+    let entity = plank_game::entity::nbt::encode(record).unwrap();
+    let mut root = plank_nbt::Compound::new();
+    if attach {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the low 32 bits of the shifted UUID"
+        )]
+        let words: Vec<i32> = [96, 64, 32, 0]
+            .iter()
+            .map(|shift| ((pig_uuid >> shift) as u32).cast_signed())
+            .collect();
+        root.insert("Attach", plank_nbt::Tag::IntArray(words));
+    }
+    root.insert("Entity", plank_nbt::Tag::Compound(entity));
+    let mut raw = plank_nbt::Compound::new();
+    raw.insert("RootVehicle", root);
+    (raw, pig_uuid)
+}
+
+/// The pigs of the level as ids.
+fn pig_ids(state: &ServerState) -> Vec<i32> {
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == pig_type)
+        .map(|e| e.base.id)
+        .collect()
+}
+
+#[test]
+fn a_paper_root_vehicle_document_reattaches_on_join() {
+    // A document written elsewhere (Paper's shape: Attach ints, Entity NBT) loads and the
+    // player reattaches to the directly ridden entity.
+    let (raw, _pig_uuid) = paper_root_vehicle(true);
+    let (mut state, storage, rx) = state(2);
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: stored_player(),
+            raw: std::sync::Arc::new(raw),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let pigs = pig_ids(&state);
+    assert_eq!(pigs.len(), 1, "the saved stack joined once");
+    assert_eq!(state.players[&1].vehicle(), Some(pigs[0]));
+}
+
+#[test]
+fn a_root_vehicle_without_its_attach_target_joins_standing() {
+    // The oracle's `boat_missing`: no Attach, so the player stands and the unreachable root
+    // is discarded.
+    let (raw, _pig_uuid) = paper_root_vehicle(false);
+    let (mut state, storage, rx) = state(2);
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: stored_player(),
+            raw: std::sync::Arc::new(raw),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.players[&1].vehicle(), None);
+    assert!(pig_ids(&state).is_empty(), "the unreachable root is gone");
+}
+
+#[test]
 fn the_save_hands_back_the_stored_document_and_owned_values() {
     let mut world = info();
     world.world_uuid = Some(Uuid::from_u128(77));

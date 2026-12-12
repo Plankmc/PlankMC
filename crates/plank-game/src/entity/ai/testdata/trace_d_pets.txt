@@ -1,0 +1,324 @@
+H dt_flat wolf 0 trace start=4,0,8 seed=202 lseed=12648228 yaw=0
+T dt_flat wolf 0 0 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,0,0 rot=0,0,0,0 gnd=0 age=0 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 1 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=0 age=1 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 2 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=2 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 3 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=3 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 4 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=4 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 5 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=5 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 6 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=6 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 7 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=7 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 8 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=8 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 9 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=9 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 10 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=10 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 11 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=11 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 12 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=12 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 13 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=13 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 14 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=14 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 15 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=15 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 16 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=16 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 17 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=17 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 18 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=18 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 19 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=19 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 20 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=20 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 21 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=21 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 22 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=22 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 23 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=23 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 24 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=24 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 25 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=25 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 26 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=26 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 27 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=27 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 28 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=28 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 29 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=29 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 30 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=30 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 31 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=31 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 32 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=32 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 33 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=33 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 34 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=34 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 35 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=35 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 36 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=36 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 37 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=37 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 38 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=38 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 39 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=39 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 40 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=40 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 41 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=41 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 42 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=42 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 43 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=43 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 44 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=44 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 45 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=45 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 46 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=46 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 47 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=47 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 48 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=48 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 49 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=49 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 50 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=50 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 51 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=51 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 52 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=52 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 53 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=53 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 54 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=54 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 55 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=55 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 56 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=56 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 57 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=57 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 58 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=58 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 59 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=59 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 60 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=60 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 61 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=61 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 62 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=62 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 63 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=63 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 64 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=64 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 65 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=65 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 66 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=66 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 67 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=67 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 68 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=68 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 69 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=69 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 70 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=70 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 71 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=71 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 72 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=72 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 73 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=73 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 74 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=74 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 75 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=75 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 76 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=76 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 77 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=77 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 78 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=78 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 79 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=79 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat wolf 0 80 pos=4051200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=80 hp=41000000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+H dt_flat cat 1 trace start=8,0,4 seed=204 lseed=12648226 yaw=0
+T dt_flat cat 1 0 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,0,0 rot=0,0,0,0 gnd=0 age=0 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 1 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=0 age=1 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 2 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=2 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 3 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=3 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 4 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=4 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 5 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=5 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 6 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=6 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 7 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=7 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 8 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=8 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 9 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=9 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 10 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=10 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 11 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=11 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 12 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=12 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 13 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=13 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 14 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=14 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 15 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=15 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 16 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=16 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 17 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=17 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 18 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=18 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 19 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=19 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 20 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=20 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 21 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=21 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 22 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=22 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 23 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=23 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 24 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=24 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 25 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=25 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 26 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=26 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 27 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=27 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 28 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=28 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 29 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=29 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 30 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=30 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 31 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=31 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 32 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=32 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 33 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=33 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 34 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=34 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 35 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=35 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 36 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=36 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 37 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=37 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 38 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=38 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 39 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=39 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 40 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=40 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 41 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=41 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 42 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=42 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 43 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=43 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 44 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=44 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 45 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=45 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 46 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=46 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 47 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=47 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 48 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=48 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 49 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=49 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 50 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=50 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 51 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=51 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 52 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=52 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 53 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=53 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 54 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=54 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 55 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=55 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 56 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=56 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 57 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=57 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 58 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=58 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 59 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=59 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 60 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=60 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 61 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=61 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 62 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=62 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 63 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=63 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 64 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=64 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 65 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=65 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 66 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=66 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 67 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=67 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 68 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=68 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 69 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=69 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 70 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=70 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 71 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=71 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 72 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=72 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 73 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=73 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 74 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=74 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 75 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=75 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 76 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=76 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 77 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=77 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 78 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=78 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 79 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=79 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 80 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=80 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 81 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=81 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 82 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=82 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 83 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=83 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 84 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=84 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 85 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=85 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 86 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=86 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 87 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=87 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 88 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=88 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 89 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=89 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 90 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=90 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 91 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=91 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 92 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=92 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 93 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=93 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 94 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=94 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 95 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=95 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 96 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=96 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 97 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=97 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 98 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=98 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 99 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=99 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat cat 1 100 pos=4052200000000000,4050000000000000,4051200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=100 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+H dt_flat ocelot 2 trace start=8,0,8 seed=205 lseed=12648227 yaw=0
+T dt_flat ocelot 2 0 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,0,0 rot=0,0,0,0 gnd=0 age=0 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 1 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=0 age=1 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 2 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=2 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 3 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=3 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 4 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=4 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 5 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=5 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 6 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=6 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 7 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=7 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 8 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=8 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 9 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=9 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 10 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=10 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 11 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=11 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 12 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=12 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 13 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=13 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 14 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=14 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 15 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=15 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 16 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=16 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 17 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=17 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 18 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=18 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 19 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=19 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 20 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=20 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 21 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=21 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 22 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=22 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 23 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=23 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 24 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=24 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 25 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=25 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 26 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=26 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 27 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=27 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 28 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=28 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 29 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=29 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 30 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=30 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 31 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=31 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 32 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=32 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 33 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=33 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 34 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=34 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 35 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=35 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 36 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=36 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 37 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=37 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 38 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=38 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 39 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=39 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 40 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=40 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 41 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=41 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 42 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=42 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 43 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=43 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 44 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=44 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 45 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=45 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 46 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=46 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 47 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=47 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 48 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=48 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 49 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=49 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 50 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=50 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 51 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=51 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 52 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=52 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 53 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=53 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 54 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=54 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 55 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=55 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 56 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=56 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 57 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=57 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 58 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=58 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 59 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=59 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 60 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=60 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 61 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=61 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 62 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=62 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 63 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=63 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 64 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=64 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 65 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=65 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 66 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=66 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 67 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=67 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 68 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=68 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 69 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=69 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 70 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=70 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 71 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=71 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 72 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=72 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 73 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=73 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 74 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=74 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 75 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=75 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 76 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=76 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 77 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=77 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 78 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=78 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 79 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=79 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 80 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=80 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 81 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=81 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 82 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=82 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 83 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=83 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 84 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=84 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 85 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=85 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 86 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=86 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 87 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=87 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 88 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=88 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 89 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=89 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 90 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=90 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 91 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=91 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 92 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=92 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 93 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=93 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 94 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=94 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 95 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=95 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 96 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=96 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 97 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=97 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 98 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=98 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 99 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=99 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+T dt_flat ocelot 2 100 pos=4052200000000000,4050000000000000,4052200000000000 mot=0,bfb41205c28f5c29,0 rot=0,0,0,0 gnd=1 age=100 hp=41200000 tgt=- goals=- tgoals=- nav=- act=core,idle mem=-
+H dt_flat wolf 13 canuse start=4,0,8 seed=301 lseed=12648131 yaw=0 dummy=sheep@16,0,8
+U dt_flat wolf 13 goal p=1 FloatGoal flags=[JUMP] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=1 TamableAnimalPanicGoal flags=[MOVE] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=2 SitWhenOrderedToGoal flags=[MOVE, JUMP] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=3 WolfAvoidEntityGoal flags=[MOVE] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=4 LeapAtTargetGoal flags=[MOVE, JUMP] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=5 MeleeAttackGoal flags=[MOVE, LOOK] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=6 FollowOwnerGoal flags=[MOVE, LOOK] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=7 BreedGoal flags=[MOVE, LOOK] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=8 WaterAvoidingRandomStrollGoal flags=[MOVE] canUse=false next=10cdfc61
+U dt_flat wolf 13 goal p=9 BegGoal flags=[LOOK] canUse=false next=bff771a1
+U dt_flat wolf 13 goal p=10 LookAtPlayerGoal flags=[LOOK] canUse=false next=10cdfc61
+U dt_flat wolf 13 goal p=10 RandomLookAroundGoal flags=[MOVE, LOOK] canUse=false next=10cdfc61
+U dt_flat wolf 13 target p=1 OwnerHurtByTargetGoal flags=[TARGET] canUse=false next=bff771a1
+U dt_flat wolf 13 target p=2 OwnerHurtTargetGoal flags=[TARGET] canUse=false next=bff771a1
+U dt_flat wolf 13 target p=3 HurtByTargetGoal flags=[TARGET] canUse=false next=bff771a1
+U dt_flat wolf 13 target p=4 NearestAttackableTargetGoal flags=[TARGET] canUse=false next=10cdfc61
+U dt_flat wolf 13 target p=5 NonTameRandomTargetGoal flags=[TARGET] canUse=false next=10cdfc61
+U dt_flat wolf 13 target p=6 NonTameRandomTargetGoal flags=[TARGET] canUse=false next=10cdfc61
+U dt_flat wolf 13 target p=7 NearestAttackableTargetGoal flags=[TARGET] canUse=false next=10cdfc61
+U dt_flat wolf 13 target p=8 ResetUniversalAngerTargetGoal flags=[] canUse=false next=bff771a1
+H dt_flat cat 14 canuse start=8,0,4 seed=302 lseed=12648128 yaw=0
+U dt_flat cat 14 goal p=1 FloatGoal flags=[JUMP] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=1 TamableAnimalPanicGoal flags=[MOVE] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=2 SitWhenOrderedToGoal flags=[MOVE, JUMP] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=3 CatRelaxOnOwnerGoal flags=[] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=4 CatTemptGoal flags=[MOVE, LOOK] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=5 CatLieOnBlockGoal flags=[MOVE, JUMP] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=6 FollowOwnerGoal flags=[MOVE, LOOK] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=7 CatSitOnBlockGoal flags=[MOVE, JUMP] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=8 LeapAtTargetGoal flags=[MOVE, JUMP] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=9 OcelotAttackGoal flags=[MOVE, LOOK] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=10 BreedGoal flags=[MOVE, LOOK] canUse=false next=c0090e68
+U dt_flat cat 14 goal p=11 WaterAvoidingRandomStrollGoal flags=[MOVE] canUse=false next=42301981
+U dt_flat cat 14 goal p=12 LookAtPlayerGoal flags=[LOOK] canUse=false next=42301981
+U dt_flat cat 14 goal p=4 CatAvoidEntityGoal flags=[MOVE] canUse=false next=c0090e68
+U dt_flat cat 14 target p=1 NonTameRandomTargetGoal flags=[TARGET] canUse=false next=42301981
+U dt_flat cat 14 target p=1 NonTameRandomTargetGoal flags=[TARGET] canUse=false next=42301981

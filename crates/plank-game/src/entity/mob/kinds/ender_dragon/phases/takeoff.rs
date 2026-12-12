@@ -8,7 +8,9 @@
 
 use crate::entity::mob::kinds::ender_dragon::flight::DragonPath;
 use crate::entity::mob::kinds::ender_dragon::movement::head_look_vector;
-use crate::entity::mob::kinds::ender_dragon::phases::{DragonPhase, PhaseCx, PhaseOutcome};
+use crate::entity::mob::kinds::ender_dragon::phases::{
+    DragonPhase, PhaseCx, PhaseOutcome, center_dist_sqr,
+};
 use plank_types::Vec3;
 
 /// The takeoff's fields.
@@ -47,7 +49,15 @@ impl TakeoffPhase {
     /// `findNewTarget`.
     fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) {
         let current = cx.find_closest_node();
-        let look = head_look_vector(cx.body);
+        // `getHeadLookVector` in the takeoff: the view vector with the pitch pushed up the
+        // closer the dragon is to the podium (`-6 / dist * 1.5 * 5`), the pitch put back after.
+        let egg = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let dist = (((center_dist_sqr(egg, cx.body.pos).sqrt()) as f32) / 4.0).max(1.0);
+        let y_offset = 6.0_f32 / dist;
+        let mut tilted = *cx.body;
+        tilted.pitch = -y_offset * 1.5 * 5.0;
+        let look = head_look_vector(&tilted);
         let mut target = cx.find_closest_node_at(-look.x * 40.0, 105.0, -look.z * 40.0);
         if cx.fight.is_some_and(|fight| fight.alive_crystals > 0) {
             target %= 12;

@@ -19,6 +19,7 @@ use plank_data::dimension::DimensionType;
 use plank_data::shapes::Aabb;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::environment::biome_zoom::hashed_seed;
+use plank_game::util::java_random::JavaRandom;
 use plank_game::world::{BlockWorld, ContainerViewer, PlayerFacts, WorldContext};
 use plank_nbt::Compound;
 use plank_ports::{ChunkGenerator, GameRuleSetting, RegionRandomSeed, WorldInfo};
@@ -62,7 +63,14 @@ pub(crate) fn pregenerated_creatures<S: BuildHasher>(
     level: PregenLevel,
     region: RegionRandomSeed,
 ) -> Vec<Compound> {
-    let mut context = WorldContext::default();
+    // M11d FX: each chunk's pass gets its own entity random, from its decoration seed. A live
+    // level shares one across chunks, but pregeneration runs chunks independently (and in
+    // parallel), so a fixed seed would give the first mob of every chunk the same UUID and
+    // Paper drops the duplicates when it loads the world.
+    let mut context = WorldContext {
+        entity_random: JavaRandom::new(super::decoration_seed(level.seed, pos)),
+        ..WorldContext::default()
+    };
     context.rules.spawn_mobs = level.spawn_mobs;
     let environment = &mut context.environment;
     environment.dimension = dimension.name;

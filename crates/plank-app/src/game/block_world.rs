@@ -303,6 +303,20 @@ impl BlockWorld for LevelBlocks<'_> {
             .in_square_of(crate::game::portal::PoiKind::LightningRod, center, radius)
     }
 
+    /// M11d BE: the hives and nests of the level's point-of-interest index, hives first.
+    fn bee_hives_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let mut hives =
+            self.chunks
+                .portals
+                .in_square_of(crate::game::portal::PoiKind::Beehive, center, radius);
+        hives.extend(self.chunks.portals.in_square_of(
+            crate::game::portal::PoiKind::BeeNest,
+            center,
+            radius,
+        ));
+        hives
+    }
+
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
     }

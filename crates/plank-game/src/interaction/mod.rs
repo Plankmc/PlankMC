@@ -1,6 +1,7 @@
 //! Player interaction with blocks: digging and placement rules, buckets and the ray trace of
 //! item uses.
 
+pub mod boat;
 pub mod bone_meal;
 pub mod bucket;
 pub mod clip;
@@ -8,6 +9,7 @@ pub mod consume;
 pub mod destroy_speed;
 pub mod dig;
 pub mod item_use;
+pub mod lead;
 pub mod place;
 pub mod place_context;
 pub mod rules;

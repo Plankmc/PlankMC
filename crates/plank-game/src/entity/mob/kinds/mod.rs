@@ -8,6 +8,9 @@
 //! M11c1 SK adds the 31 new kinds as one `Which` arm, `Which::C1`, whose hooks all go
 //! through the `c1!` dispatch to their kind files (neutral stubs until each package fills
 //! them in), the shared [`illager`] base and the spellcasters' [`spellcaster`] base.
+//!
+//! M11d SK-M tranche A adds the horse family and the llamas as `Which::D1`, dispatched by
+//! `d1!` to their kind files; [`abstract_horse`] holds their shared data.
 
 pub mod armadillo;
 pub mod bat;
@@ -72,6 +75,55 @@ pub mod zombie_nautilus;
 pub mod zombie_villager;
 pub mod zombified_piglin;
 
+// M11d SK-M: the horse family and the llamas (tranche A).
+pub mod abstract_chested_horse;
+pub mod abstract_horse;
+mod d1;
+pub mod donkey;
+pub mod horse;
+pub mod llama;
+pub mod mule;
+pub mod skeleton_horse;
+pub mod trader_llama;
+pub mod zombie_horse;
+
+// M11d SK-M tranche B: the wolf, cat, ocelot and camel species.
+pub mod camel_species;
+pub mod cat;
+pub mod ocelot;
+pub mod wolf;
+
+// M11d SK-M tranche C: the fox, rabbit, turtle, frog, tadpole and parrot species.
+pub mod fox;
+pub mod frog;
+pub mod parrot;
+pub mod rabbit;
+pub mod tadpole;
+pub mod turtle;
+
+// M11d SK-M tranche D: the axolotl, goat, polar bear, bee, panda and the two golems.
+pub mod axolotl;
+pub mod bee;
+pub mod goat;
+pub mod iron_golem;
+pub mod panda;
+pub mod polar_bear;
+pub mod snow_golem;
+
+// M11d SK-M tranche E: the sniffer, allay, happy ghast, nautilus, dolphin, mooshroom and
+// copper golem.
+pub mod abstract_nautilus;
+pub mod allay;
+pub mod copper_golem;
+pub mod dolphin;
+pub mod happy_ghast;
+pub mod mooshroom;
+pub mod nautilus;
+pub mod sniffer;
+
+// M11d SK-M: the seam's focused tests.
+#[cfg(test)]
+mod m11d_seam_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
@@ -93,7 +145,7 @@ use super::{Mob, MobCtx};
 use crate::entity::EntityRef;
 use crate::entity::ai::LivingFacts;
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::control::MoveControl;
+use crate::entity::ai::control::{MoveControl, SmoothSwimming};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::SynchedData;
 use crate::entity::lightning::ThunderOutcome;
@@ -136,6 +188,8 @@ enum Which {
     Bat,
     /// An M11c1 kind.
     C1(C1),
+    /// An M11d kind.
+    D1(D1),
     /// An M11c2 kind.
     C2(C2),
 }
@@ -237,6 +291,68 @@ macro_rules! c1 {
     };
 }
 
+/// The M11d kinds of this round and their hook tables, from one list: the enum and its
+/// dispatch cannot drift apart.
+macro_rules! d1_kinds {
+    ($($variant:ident => $module:ident),* $(,)?) => {
+        /// The M11d kinds of the SK-M family, without their fields.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum D1 {
+            $($variant),*
+        }
+
+        impl D1 {
+            /// The kind's hook table.
+            fn hooks(self) -> &'static dyn d1::Hooks {
+                match self {
+                    $(D1::$variant => &$module::Hooks),*
+                }
+            }
+        }
+    };
+}
+
+d1_kinds! {
+    Horse => horse,
+    Donkey => donkey,
+    Mule => mule,
+    SkeletonHorse => skeleton_horse,
+    ZombieHorse => zombie_horse,
+    Llama => llama,
+    TraderLlama => trader_llama,
+    Wolf => wolf,
+    Cat => cat,
+    Ocelot => ocelot,
+    Camel => camel_species,
+    Fox => fox,
+    Rabbit => rabbit,
+    Turtle => turtle,
+    Frog => frog,
+    Tadpole => tadpole,
+    Parrot => parrot,
+    Axolotl => axolotl,
+    Goat => goat,
+    PolarBear => polar_bear,
+    Bee => bee,
+    Panda => panda,
+    IronGolem => iron_golem,
+    SnowGolem => snow_golem,
+    Sniffer => sniffer,
+    Allay => allay,
+    HappyGhast => happy_ghast,
+    Nautilus => nautilus,
+    Dolphin => dolphin,
+    Mooshroom => mooshroom,
+    CopperGolem => copper_golem,
+}
+
+/// Calls the hook table method `$hook` of an M11d kind.
+macro_rules! d1 {
+    ($kind:expr, $hook:ident($($arg:expr),* $(,)?)) => {
+        $kind.hooks().$hook($($arg),*)
+    };
+}
+
 impl Which {
     const fn of(species: &Species) -> Self {
         match species {
@@ -294,6 +410,37 @@ impl Which {
             Species::Vex(_) => Self::C1(C1::Vex),
             Species::Illusioner(_) => Self::C1(C1::Illusioner),
             Species::Phantom(_) => Self::C1(C1::Phantom),
+            Species::Horse(_) => Self::D1(D1::Horse),
+            Species::Donkey(_) => Self::D1(D1::Donkey),
+            Species::Mule(_) => Self::D1(D1::Mule),
+            Species::SkeletonHorse(_) => Self::D1(D1::SkeletonHorse),
+            Species::ZombieHorse(_) => Self::D1(D1::ZombieHorse),
+            Species::Llama(_) => Self::D1(D1::Llama),
+            Species::TraderLlama(_) => Self::D1(D1::TraderLlama),
+            Species::Wolf(_) => Self::D1(D1::Wolf),
+            Species::Cat(_) => Self::D1(D1::Cat),
+            Species::Ocelot(_) => Self::D1(D1::Ocelot),
+            Species::Camel(_) => Self::D1(D1::Camel),
+            Species::Fox(_) => Self::D1(D1::Fox),
+            Species::Rabbit(_) => Self::D1(D1::Rabbit),
+            Species::Turtle(_) => Self::D1(D1::Turtle),
+            Species::Frog(_) => Self::D1(D1::Frog),
+            Species::Tadpole(_) => Self::D1(D1::Tadpole),
+            Species::Parrot(_) => Self::D1(D1::Parrot),
+            Species::Axolotl(_) => Self::D1(D1::Axolotl),
+            Species::Goat(_) => Self::D1(D1::Goat),
+            Species::PolarBear(_) => Self::D1(D1::PolarBear),
+            Species::Bee(_) => Self::D1(D1::Bee),
+            Species::Panda(_) => Self::D1(D1::Panda),
+            Species::IronGolem(_) => Self::D1(D1::IronGolem),
+            Species::SnowGolem(_) => Self::D1(D1::SnowGolem),
+            Species::Sniffer(_) => Self::D1(D1::Sniffer),
+            Species::Allay(_) => Self::D1(D1::Allay),
+            Species::HappyGhast(_) => Self::D1(D1::HappyGhast),
+            Species::Nautilus(_) => Self::D1(D1::Nautilus),
+            Species::Dolphin(_) => Self::D1(D1::Dolphin),
+            Species::Mooshroom(_) => Self::D1(D1::Mooshroom),
+            Species::CopperGolem(_) => Self::D1(D1::CopperGolem),
             Species::Breeze(_) => Self::C2(C2::Breeze),
             Species::Warden(_) => Self::C2(C2::Warden),
             Species::Wither(_) => Self::C1(C1::Wither),
@@ -310,6 +457,18 @@ impl Which {
                 | Self::Armadillo
                 | Self::Pig
                 | Self::Sheep
+                // M11d WF/FO/SN/GT/PN/NT/DM: the wolf, fox, sniffer, goat, polar bear, panda,
+                // nautilus and mooshroom are Animals.
+                | Self::D1(
+                    D1::Wolf
+                        | D1::Fox
+                        | D1::Sniffer
+                        | D1::Goat
+                        | D1::PolarBear
+                        | D1::Panda
+                        | D1::Nautilus
+                        | D1::Mooshroom,
+                )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
     }
@@ -338,6 +497,7 @@ pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
         Which::Pig => pig::register_goals(ai, type_id),
         Which::Sheep => sheep::register_goals(ai, type_id),
         Which::C1(kind) => c1!(kind, register_goals(ai, type_id)),
+        Which::D1(kind) => d1!(kind, register_goals(ai, type_id)),
         Which::C2(kind) => c2!(kind, register_goals(ai, type_id)),
         Which::Generic | Which::Bat => {}
     }
@@ -352,6 +512,7 @@ pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>, brain: Option<&mut Brain>) {
         Which::Enderman => enderman::custom_server_ai_step(cx),
         Which::Bat => bat::custom_server_ai_step(cx),
         Which::C1(kind) => c1!(kind, custom_server_ai_step(cx, brain)),
+        Which::D1(kind) => d1!(kind, custom_server_ai_step(cx, brain)),
         Which::C2(kind) => c2!(kind, custom_server_ai_step(cx, brain)),
         _ => {}
     }
@@ -373,6 +534,12 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
         pig::play_eating_sound(cx);
     } else if matches!(cx.mob().species, Species::Strider(_)) {
         strider::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Sniffer(_)) {
+        // M11d SN: `Sniffer.playEatingSound` (the eat sound, pitch from the level random).
+        sniffer::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Goat(_)) {
+        // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
+        goat::play_eating_sound(cx);
     }
 }
 
@@ -417,6 +584,7 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         | Which::TropicalFish
         | Which::Bat => {}
         Which::C1(kind) => c1!(kind, ai_step(cx)),
+        Which::D1(kind) => d1!(kind, ai_step(cx)),
         Which::C2(kind) => c2!(kind, ai_step(cx)),
     }
 }
@@ -438,6 +606,9 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     if let Which::C1(kind) = which {
         c1!(kind, on_hurt(cx, source, outcome));
     }
+    if let Which::D1(kind) = which {
+        d1!(kind, on_hurt(cx, source, outcome));
+    }
     if let Which::C2(kind) = which {
         c2!(kind, on_hurt(cx, source, outcome));
     }
@@ -454,6 +625,7 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
         Which::Squid => squid::after_hurt(cx, source, outcome),
         Which::GlowSquid => glow_squid::after_hurt(cx, source, outcome),
         Which::C1(kind) => c1!(kind, after_hurt(cx, source, outcome)),
+        Which::D1(kind) => d1!(kind, after_hurt(cx, source, outcome)),
         Which::C2(kind) => c2!(kind, after_hurt(cx, source, outcome)),
         _ => {}
     }
@@ -498,6 +670,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         | Which::GlowSquid
         | Which::Bat => InteractionResult::Pass,
         Which::C1(kind) => c1!(kind, interact(cx, player, hand)),
+        Which::D1(kind) => d1!(kind, interact(cx, player, hand)),
         Which::C2(kind) => c2!(kind, interact(cx, player, hand)),
     };
     if result == InteractionResult::Pass && which.is_animal() {
@@ -538,6 +711,7 @@ pub fn sounds(mob: &Mob, type_id: i32) -> MobSoundSet {
         Which::Sheep => sheep::sounds(mob, type_id),
         Which::Generic | Which::Squid | Which::GlowSquid => MobSoundSet::default(),
         Which::C1(kind) => c1!(kind, sounds(mob, type_id)),
+        Which::D1(kind) => d1!(kind, sounds(mob, type_id)),
         Which::C2(kind) => c2!(kind, sounds(mob, type_id)),
     }
 }
@@ -552,6 +726,7 @@ pub fn is_food(type_id: i32, item: ItemId) -> bool {
         Some("minecraft:sheep") => sheep::is_food(item),
         _ => match Which::of(&Species::for_type(type_id)) {
             Which::C1(kind) => c1!(kind, is_food(item)),
+            Which::D1(kind) => d1!(kind, is_food(item)),
             Which::C2(kind) => c2!(kind, is_food(item)),
             _ => false,
         },
@@ -580,7 +755,48 @@ pub fn experience_reward(cx: &mut MobCtx<'_>) -> i32 {
         Which::Sheep => sheep::experience_reward(cx),
         Which::Generic | Which::Bat => 0,
         Which::C1(kind) => c1!(kind, experience_reward(cx)),
+        Which::D1(kind) => d1!(kind, experience_reward(cx)),
         Which::C2(kind) => c2!(kind, experience_reward(cx)),
+    }
+}
+
+/// `LivingEntity.getWaterSlowDown`'s species part: the skeleton horse swims with 0.96, every
+/// other mob with vanilla's 0.8.
+pub fn water_slow_down(mob: &Mob) -> f32 {
+    if matches!(mob.species, Species::SkeletonHorse(_)) {
+        0.96
+    } else {
+        0.8
+    }
+}
+
+/// `AgeableMob.canAgeUp`'s species part: the skeleton horse and the zombie horse never age up.
+pub fn can_age_up(mob: &Mob) -> bool {
+    !matches!(
+        mob.species,
+        Species::SkeletonHorse(_) | Species::ZombieHorse(_)
+    )
+}
+
+/// `canMate`'s breed class: the exact same species by default; the horse family accepts a
+/// horse and a donkey pair (both ways), while a mule or an undead horse never mates.
+pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
+    match own {
+        Species::Horse(_) | Species::Donkey(_) => {
+            matches!(other, Species::Horse(_) | Species::Donkey(_))
+        }
+        Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
+        own => std::mem::discriminant(own) == std::mem::discriminant(other),
+    }
+}
+
+/// `canMate(partner)`'s kind part after the shared checks (the sniffer's states). Neutral
+/// for the other kinds.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    match Which::of(&cx.mob().species) {
+        // A kind-specific hook: dispatched directly, not through the shared hook macro.
+        Which::D1(kind) => kind.hooks().can_mate(cx, partner),
+        _ => true,
     }
 }
 
@@ -591,6 +807,8 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
         && hoglin::allows_love(mob)
         // M11c1 MR: the camel husk never falls in love.
         && !matches!(mob.species, Species::CamelHusk(_))
+        // M11d TT: a turtle carrying an egg cannot fall in love.
+        && turtle::allows_love(mob)
 }
 
 /// `getMaxHeadYRot`: 75, the armadillo's own.
@@ -598,6 +816,7 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
     match Which::of(&mob.species) {
         Which::Armadillo => armadillo::max_head_yaw(mob),
         Which::C1(kind) => c1!(kind, max_head_yaw(mob)),
+        Which::D1(kind) => d1!(kind, max_head_yaw(mob)),
         Which::C2(kind) => c2!(kind, max_head_yaw(mob)),
         _ => DEFAULT_MAX_HEAD_YAW,
     }
@@ -607,6 +826,9 @@ pub fn max_head_yaw(mob: &Mob) -> f32 {
 pub fn max_head_pitch(mob: &Mob) -> f32 {
     if guardian::is_guardian(&mob.species) || shulker::is_shulker(&mob.species) {
         guardian::MAX_HEAD_X_ROT
+    } else if matches!(mob.species, Species::Dolphin(_)) {
+        // M11d DM: `Dolphin.getMaxHeadXRot`.
+        dolphin::MAX_HEAD_ROT
     } else {
         crate::entity::ai::control::DEFAULT_MAX_HEAD_X_ROT
     }
@@ -621,6 +843,7 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
             let _ = witch::perform_ranged_attack(cx, target, power);
         }
         Which::C1(kind) => c1!(kind, perform_ranged_attack(cx, target, power)),
+        Which::D1(kind) => d1!(kind, perform_ranged_attack(cx, target, power)),
         Which::C2(kind) => c2!(kind, perform_ranged_attack(cx, target, power)),
         _ => {}
     }
@@ -653,6 +876,7 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
             false
         }
         Some(Which::C1(kind)) => c1!(kind, pre_tick(cx)),
+        Some(Which::D1(kind)) => d1!(kind, pre_tick(cx)),
         Some(Which::C2(kind)) => c2!(kind, pre_tick(cx)),
         _ => false,
     }
@@ -670,6 +894,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             fish::post_tick(cx.world, cx.id);
         }
         Some(Which::C1(kind)) => c1!(kind, post_tick(cx)),
+        Some(Which::D1(kind)) => d1!(kind, post_tick(cx)),
         Some(Which::C2(kind)) => c2!(kind, post_tick(cx)),
         _ => {}
     }
@@ -679,17 +904,23 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 /// tick and `in_water` its `wasTouchingWater`: the fish's `WaterAnimal.handleAirSupply`, the
 /// squids' `AgeableWaterCreature` one.
 pub fn after_base_tick(world: &mut dyn BlockWorld, id: i32, pre_tick_air: i32, in_water: bool) {
-    let (fish, squid) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+    let (fish, squid, nautilus) = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(crate::entity::EntityKind::Mob(mob)) => (
             fish::is_fish(&mob.species),
-            mob.species.is_ageable_water_creature(),
+            // M11d DM: the dolphin overrides `handleAirSupply` to do nothing (its air never
+            // drops; the moistness does).
+            mob.species.is_ageable_water_creature() && !matches!(mob.species, Species::Dolphin(_)),
+            mob.species.nautilus_base().is_some(),
         ),
-        _ => (false, false),
+        _ => (false, false, false),
     };
     if fish {
         fish::handle_air_supply(world, id, pre_tick_air);
     } else if squid {
         squid::handle_air_supply(world, id, pre_tick_air, in_water);
+    } else if nautilus {
+        // M11d NT: the nautilus's own air supply.
+        abstract_nautilus::handle_air_supply(world, id, pre_tick_air, in_water);
     }
 }
 
@@ -707,6 +938,7 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
         Which::Enderman => enderman::before_ai_step(cx),
         Which::Witch => witch::ai_step_pre(cx),
         Which::C1(kind) => c1!(kind, pre_ai_step(cx)),
+        Which::D1(kind) => d1!(kind, pre_ai_step(cx)),
         Which::C2(kind) => c2!(kind, pre_ai_step(cx)),
         _ if fish::is_fish(&cx.mob().species) => fish::flop(cx),
         _ => {}
@@ -739,21 +971,30 @@ pub fn hurt_by_water(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::Enderman => enderman::hurt_by_water(cx),
         Which::C1(kind) => c1!(kind, hurt_by_water(cx)),
+        Which::D1(kind) => d1!(kind, hurt_by_water(cx)),
         Which::C2(kind) => c2!(kind, hurt_by_water(cx)),
         _ => {}
     }
 }
 
-/// The species' own move control (the slime's `CubeMobMoveControl`, the fish's), with the
-/// navigation's `isDone` before it: whether it ran instead of the default one.
+/// The species' own move control (the slime's `CubeMobMoveControl`, the fish's, the smooth
+/// swimming one), with the navigation's `isDone` before it: whether it ran instead of the
+/// default one.
 pub fn move_control_tick(
     cx: &mut MobCtx<'_>,
     moves: &mut MoveControl,
     jump: &mut crate::entity::ai::control::JumpControl,
     nav_done: bool,
 ) -> bool {
+    if let Some(smooth) = smooth_swimming(&cx.mob().species) {
+        smooth.tick(moves, cx, nav_done);
+        return true;
+    }
     if let Which::C1(kind) = Which::of(&cx.mob().species) {
         return c1!(kind, move_control_tick(cx, moves, jump, nav_done));
+    }
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        return d1!(kind, move_control_tick(cx, moves, jump, nav_done));
     }
     if let Which::C2(kind) = Which::of(&cx.mob().species) {
         return c2!(kind, move_control_tick(cx, moves, jump, nav_done));
@@ -768,6 +1009,58 @@ pub fn move_control_tick(
         return true;
     }
     false
+}
+
+/// The species' `JumpControl.tick`: whether it ran instead of the default one. A kind-specific
+/// control override, dispatched directly like the guardian's move control.
+pub fn jump_control_tick(
+    cx: &mut MobCtx<'_>,
+    jump: &mut crate::entity::ai::control::JumpControl,
+) -> bool {
+    if let Which::D1(D1::Rabbit) = Which::of(&cx.mob().species) {
+        rabbit::jump_control_tick(cx, jump);
+        return true;
+    }
+    false
+}
+
+/// The species' `jumpFromGround`: whether it replaced the living jump. Dispatched directly
+/// like [`jump_control_tick`].
+pub fn jump_from_ground(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+    ai: Option<&mut MobAi>,
+) -> bool {
+    let is_rabbit = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return false;
+        };
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            return false;
+        };
+        matches!(Which::of(&mob.species), Which::D1(D1::Rabbit))
+    };
+    if is_rabbit {
+        return rabbit::jump_from_ground(world, id, ai);
+    }
+    false
+}
+
+/// The smooth swimming move control of a species that has one, with vanilla's constructor
+/// arguments: the frog, tadpole and dolphin share 85/10/0.02/0.1 with gravity; the nautilus
+/// family 85/10/0.011/0.0 with gravity; the axolotl 85/10/0.1/0.5 without it (its own control
+/// also does nothing while it plays dead, a state AX owns).
+fn smooth_swimming(species: &Species) -> Option<SmoothSwimming> {
+    match species {
+        Species::Frog(_) | Species::Tadpole(_) | Species::Dolphin(_) => {
+            Some(SmoothSwimming::new(85.0, 10.0, 0.02, 0.1, true))
+        }
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => {
+            Some(SmoothSwimming::new(85.0, 10.0, 0.011, 0.0, true))
+        }
+        Species::Axolotl(_) => Some(SmoothSwimming::new(85.0, 10.0, 0.1, 0.5, false)),
+        _ => None,
+    }
 }
 
 /// The species' `hurtServer` part before the living one (the enderman's projectile and potion
@@ -788,6 +1081,7 @@ pub fn before_hurt(
         }
         crate::entity::EntityKind::Mob(mob) => match Which::of(&mob.species) {
             Which::C1(kind) => c1!(kind, before_hurt(world, id, source, amount)),
+            Which::D1(kind) => d1!(kind, before_hurt(world, id, source, amount)),
             Which::C2(kind) => c2!(kind, before_hurt(world, id, source, amount)),
             _ => None,
         },
@@ -816,6 +1110,9 @@ pub fn before_remove(world: &mut dyn crate::world::BlockWorld, id: i32) {
     if let Which::C2(kind) = which {
         c2!(kind, before_remove(world, id));
     }
+    if let Which::D1(kind) = which {
+        d1!(kind, before_remove(world, id));
+    }
 }
 
 /// The species' part of `setTarget` once the target changed (the enderman's).
@@ -826,6 +1123,7 @@ pub fn on_target_set(cx: &mut MobCtx<'_>) {
     match Which::of(&cx.mob().species) {
         Which::Enderman => enderman::on_target_set(cx),
         Which::C1(kind) => c1!(kind, on_target_set(cx)),
+        Which::D1(kind) => d1!(kind, on_target_set(cx)),
         Which::C2(kind) => c2!(kind, on_target_set(cx)),
         _ => {}
     }
@@ -841,6 +1139,20 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     }
 }
 
+/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing (the
+/// parrot).
+pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
+    let species = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => Some(&mob.species),
+            _ => None,
+        });
+    matches!(species, Some(Species::Parrot(_)))
+}
+
 /// The constructor's species draws from `E` after the goals (a schooling fish's flock follow
 /// delay).
 pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) {
@@ -854,6 +1166,9 @@ pub fn constructor_draws(species: &Species, ai: &mut MobAi, e: &mut JavaRandom) 
     }
     if let Which::C2(kind) = Which::of(species) {
         c2!(kind, constructor_draws(ai, e));
+    }
+    if let Which::D1(kind) = Which::of(species) {
+        d1!(kind, constructor_draws(ai, e));
     }
 }
 
@@ -880,6 +1195,7 @@ pub fn overrides_travel(mob: &Mob) -> bool {
     match Which::of(&mob.species) {
         Which::Squid | Which::GlowSquid => true,
         Which::C1(kind) => c1!(kind, overrides_travel(mob)),
+        Which::D1(kind) => d1!(kind, overrides_travel(mob)),
         Which::C2(kind) => c2!(kind, overrides_travel(mob)),
         _ => false,
     }
@@ -904,8 +1220,137 @@ pub fn travel(
     };
     match which {
         Which::C1(kind) => c1!(kind, travel(world, id)),
+        Which::D1(kind) => d1!(kind, travel(world, id)),
         Which::C2(kind) => c2!(kind, travel(world, id)),
         _ => squid::travel(world, id),
+    }
+}
+
+// =============================================================================================
+// M11d SK-R: the riding hooks (one dispatch each)
+// =============================================================================================
+
+/// `getRiddenInput(controller, selfInput)` of a player-controlled mob: the kind's steering
+/// vector. The pig and the strider steer forward only, a camel through its hook; every other
+/// species gets the neutral default (the rider's strafe and forward).
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::ridden_input(mob, input),
+        Which::C1(C1::Strider) => strider::ridden_input(mob, input),
+        Which::C1(C1::CamelHusk) => camel_husk::ridden_input(mob, input, game_time),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_input(mob, input, game_time),
+        Which::D1(kind) => kind.hooks().ridden_input(mob, input, game_time),
+        _ => Vec3::new(f64::from(input.xxa()), 0.0, f64::from(input.zza())),
+    }
+}
+
+/// `getRiddenSpeed(controller)` of a player-controlled mob: the kind's speed. The neutral
+/// default is the mob's current speed. `rider_sprinting` is the controller's sprint key.
+pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::ridden_speed(mob),
+        Which::C1(C1::Strider) => strider::ridden_speed(mob),
+        Which::C1(C1::CamelHusk) => camel_husk::ridden_speed(mob, rider_sprinting),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::ridden_speed(mob, rider_sprinting),
+        Which::D1(kind) => kind.hooks().ridden_speed(mob, rider_sprinting),
+        _ => mob.mob.body.speed,
+    }
+}
+
+/// `tickRidden(controller, riddenInput)`: the kind's ridden step of the controlled mob.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+    match Which::of(&cx.mob().species) {
+        Which::Pig => pig::tick_ridden(cx, rider, input),
+        Which::C1(C1::Strider) => strider::tick_ridden(cx, rider, input),
+        Which::C1(C1::CamelHusk) => camel_husk::tick_ridden(cx, rider, input),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::tick_ridden(cx, rider, input),
+        Which::D1(kind) => kind.hooks().tick_ridden(cx, rider, input),
+        _ => {}
+    }
+}
+
+/// `Saddleable.isSaddleable()`: whether the mob's kind can wear a saddle.
+pub fn can_use_saddle(mob: &Mob) -> bool {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::can_use_saddle(mob),
+        Which::C1(C1::Strider) => strider::can_use_saddle(mob),
+        Which::C1(C1::CamelHusk) => camel_husk::can_use_saddle(mob),
+        Which::C1(C1::ZombieNautilus) => abstract_nautilus::can_use_saddle(mob),
+        Which::D1(kind) => kind.hooks().can_use_saddle(mob),
+        _ => false,
+    }
+}
+
+/// `getControllingPassenger() instanceof Player`'s kind gate: the pig and the strider need a
+/// saddle and their steering item in hand, the camel family a saddle, every other kind keeps
+/// the M11c1 answer (true).
+pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
+    match Which::of(&mob.species) {
+        Which::Pig => pig::player_controls(mob, hands),
+        Which::C1(C1::Strider) => strider::player_controls(mob, hands),
+        Which::C1(C1::CamelHusk) => camel_husk::player_controls(mob),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
+        Which::D1(kind) => kind.hooks().player_controls(mob, hands),
+        _ => true,
+    }
+}
+
+/// `PlayerRideableJumping.canJump()`.
+pub fn can_jump(mob: &Mob) -> bool {
+    match Which::of(&mob.species) {
+        Which::C1(C1::CamelHusk) => camel_husk::can_jump(mob),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::can_jump(mob),
+        Which::D1(kind) => kind.hooks().can_jump(mob),
+        _ => false,
+    }
+}
+
+/// `PlayerRideableJumping.onPlayerJump(jumpAmount)`.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::on_player_jump(cx, power),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::on_player_jump(cx, power),
+        Which::D1(kind) => kind.hooks().on_player_jump(cx, power),
+        _ => {}
+    }
+}
+
+/// `PlayerRideableJumping.handleStartJump(jumpScale)`.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::handle_start_jump(cx, scale),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_start_jump(cx, scale),
+        Which::D1(kind) => kind.hooks().handle_start_jump(cx, scale),
+        _ => {}
+    }
+}
+
+/// `PlayerRideableJumping.handleStopJump()`.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    match Which::of(&cx.mob().species) {
+        Which::C1(C1::CamelHusk) => camel_husk::handle_stop_jump(cx),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::handle_stop_jump(cx),
+        Which::D1(kind) => kind.hooks().handle_stop_jump(cx),
+        _ => {}
+    }
+}
+
+/// `getBreedOffspring(level, partner)`: the kind's child, the core's generic one, or none
+/// (an egg layer). Only the D1 family dispatches it for now; every other species gets the
+/// generic child until its breeding package adds an arm.
+pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> breeding::BreedOffspring {
+    match Which::of(&cx.mob().species) {
+        Which::D1(kind) => kind.hooks().get_breed_offspring(cx, partner),
+        // M11d NT: `ZombieNautilus.getBreedOffspring` is null.
+        Which::C1(C1::ZombieNautilus) => breeding::BreedOffspring::None,
+        _ => breeding::BreedOffspring::Generic,
+    }
+}
+
+/// The kind's own spawn after a breeding (an egg, tadpoles), after the parents' bookkeeping.
+pub fn on_bred(cx: &mut MobCtx<'_>, partner: i32, child: Option<i32>) {
+    if let Which::D1(kind) = Which::of(&cx.mob().species) {
+        kind.hooks().on_bred(cx, partner, child);
     }
 }
 
@@ -916,6 +1361,17 @@ pub fn travel(
 /// Whether `species` is an M11c1 kind (its hooks live in its kind file).
 pub const fn is_c1(species: &Species) -> bool {
     species.is_c1()
+}
+
+/// Whether `species` is an M11d kind of the SK-M family (its hooks live in its kind file).
+pub const fn is_d1(species: &Species) -> bool {
+    matches!(Which::of(species), Which::D1(_))
+}
+
+/// Whether [`super::spawn::sync_data`] writes the species' own synched values (the C1 and D1
+/// families; every other species goes to the fish arm or writes none).
+pub const fn has_species_sync_data(species: &Species) -> bool {
+    is_c1(species) || is_d1(species)
 }
 
 /// Whether `species` is an M11c2 kind (its hooks live in its kind file).
@@ -932,6 +1388,7 @@ pub(crate) fn finalize(
 ) {
     match Which::of(&fin.mob.species) {
         Which::C1(kind) => c1!(kind, finalize(fin, group, pos, yaw)),
+        Which::D1(kind) => d1!(kind, finalize(fin, group, pos, yaw)),
         Which::C2(kind) => c2!(kind, finalize(fin, group, pos, yaw)),
         _ => fin.generic(group),
     }
@@ -972,6 +1429,37 @@ pub fn sync_data(type_id: i32, species: &Species, data: &mut SynchedData) {
         Species::Vex(inner) => vex::sync_data(type_id, inner, data),
         Species::Illusioner(inner) => illusioner::sync_data(type_id, inner, data),
         Species::Phantom(inner) => phantom::sync_data(type_id, inner, data),
+        Species::Horse(inner) => horse::sync_data(type_id, inner, data),
+        Species::Donkey(inner) => donkey::sync_data(type_id, inner, data),
+        Species::Mule(inner) => mule::sync_data(type_id, inner, data),
+        Species::SkeletonHorse(inner) => skeleton_horse::sync_data(type_id, inner, data),
+        Species::ZombieHorse(inner) => zombie_horse::sync_data(type_id, inner, data),
+        Species::Llama(inner) => llama::sync_data(type_id, inner, data),
+        Species::TraderLlama(inner) => trader_llama::sync_data(type_id, inner, data),
+        Species::Wolf(inner) => wolf::sync_data(type_id, inner, data),
+        Species::Cat(inner) => cat::sync_data(type_id, inner, data),
+        Species::Ocelot(inner) => ocelot::sync_data(type_id, inner, data),
+        Species::Camel(inner) => camel_species::sync_data(type_id, inner, data),
+        Species::Fox(inner) => fox::sync_data(type_id, inner, data),
+        Species::Rabbit(inner) => rabbit::sync_data(type_id, inner, data),
+        Species::Turtle(inner) => turtle::sync_data(type_id, inner, data),
+        Species::Frog(inner) => frog::sync_data(type_id, inner, data),
+        Species::Tadpole(inner) => tadpole::sync_data(type_id, inner, data),
+        Species::Parrot(inner) => parrot::sync_data(type_id, inner, data),
+        Species::Axolotl(inner) => axolotl::sync_data(type_id, inner, data),
+        Species::Goat(inner) => goat::sync_data(type_id, inner, data),
+        Species::PolarBear(inner) => polar_bear::sync_data(type_id, inner, data),
+        Species::Bee(inner) => bee::sync_data(type_id, inner, data),
+        Species::Panda(inner) => panda::sync_data(type_id, inner, data),
+        Species::IronGolem(inner) => iron_golem::sync_data(type_id, inner, data),
+        Species::SnowGolem(inner) => snow_golem::sync_data(type_id, inner, data),
+        Species::Sniffer(inner) => sniffer::sync_data(type_id, inner, data),
+        Species::Allay(inner) => allay::sync_data(type_id, inner, data),
+        Species::HappyGhast(inner) => happy_ghast::sync_data(type_id, inner, data),
+        Species::Nautilus(inner) => nautilus::sync_data(type_id, inner, data),
+        Species::Dolphin(inner) => dolphin::sync_data(type_id, inner, data),
+        Species::Mooshroom(inner) => mooshroom::sync_data(type_id, inner, data),
+        Species::CopperGolem(inner) => copper_golem::sync_data(type_id, inner, data),
         Species::Wither(inner) => wither::sync_data(type_id, inner, data),
         Species::Creaking(inner) => creaking::sync_data(type_id, inner, data),
         Species::Warden(inner) => warden::sync_data(type_id, inner, data),
@@ -1026,6 +1514,39 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
             C2::Creaking => creaking::KEYS,
             C2::Warden => warden::KEYS,
         },
+        Which::D1(kind) => match kind {
+            D1::Horse => horse::KEYS,
+            D1::Donkey => donkey::KEYS,
+            D1::Mule => mule::KEYS,
+            D1::SkeletonHorse => skeleton_horse::KEYS,
+            D1::ZombieHorse => zombie_horse::KEYS,
+            D1::Llama => llama::KEYS,
+            D1::TraderLlama => trader_llama::KEYS,
+            D1::Wolf => wolf::KEYS,
+            D1::Cat => cat::KEYS,
+            D1::Ocelot => ocelot::KEYS,
+            D1::Camel => camel_species::KEYS,
+            D1::Fox => fox::KEYS,
+            D1::Rabbit => rabbit::KEYS,
+            D1::Turtle => turtle::KEYS,
+            D1::Frog => frog::KEYS,
+            D1::Tadpole => tadpole::KEYS,
+            D1::Parrot => parrot::KEYS,
+            D1::Axolotl => axolotl::KEYS,
+            D1::Goat => goat::KEYS,
+            D1::PolarBear => polar_bear::KEYS,
+            D1::Bee => bee::KEYS,
+            D1::Panda => panda::KEYS,
+            D1::IronGolem => iron_golem::KEYS,
+            D1::SnowGolem => snow_golem::KEYS,
+            D1::Sniffer => sniffer::KEYS,
+            D1::Allay => allay::KEYS,
+            D1::HappyGhast => happy_ghast::KEYS,
+            D1::Nautilus => nautilus::KEYS,
+            D1::Dolphin => dolphin::KEYS,
+            D1::Mooshroom => mooshroom::KEYS,
+            D1::CopperGolem => copper_golem::KEYS,
+        },
         _ => &[],
     }
 }
@@ -1035,6 +1556,7 @@ pub fn species_keys(species: &Species) -> &'static [&'static str] {
 pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
     match Which::of(&cx.mob().species) {
         Which::C1(kind) => c1!(kind, can_attack(cx, target)),
+        Which::D1(kind) => d1!(kind, can_attack(cx, target)),
         Which::C2(kind) => c2!(kind, can_attack(cx, target)),
         _ => crate::entity::ai::targeting::can_attack(cx, target),
     }
@@ -1046,6 +1568,7 @@ pub fn can_use_non_melee_weapon(mob: &Mob, stack: &ItemStack) -> bool {
     match Which::of(&mob.species) {
         Which::Skeleton => skeleton::can_use_non_melee_weapon(stack),
         Which::C1(kind) => c1!(kind, can_use_non_melee_weapon(stack)),
+        Which::D1(kind) => d1!(kind, can_use_non_melee_weapon(stack)),
         Which::C2(kind) => c2!(kind, can_use_non_melee_weapon(stack)),
         _ => false,
     }
@@ -1059,6 +1582,7 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
         Some(Which::Creeper) => creeper::thunder_hit(cx, bolt),
         Some(Which::Pig) => pig::thunder_hit(cx, bolt),
         Some(Which::C1(kind)) => c1!(kind, thunder_hit(cx, bolt)),
+        Some(Which::D1(kind)) => d1!(kind, thunder_hit(cx, bolt)),
         Some(Which::C2(kind)) => c2!(kind, thunder_hit(cx, bolt)),
         _ => ThunderOutcome::Base,
     }
@@ -1082,6 +1606,7 @@ pub fn killed_entity(
     match stored_which(&cx) {
         Some(Which::Creeper) => creeper::killed_entity(&mut cx, victim, source),
         Some(Which::C1(kind)) => c1!(kind, killed_entity(&mut cx, victim, source)),
+        Some(Which::D1(kind)) => d1!(kind, killed_entity(&mut cx, victim, source)),
         Some(Which::C2(kind)) => c2!(kind, killed_entity(&mut cx, victim, source)),
         _ => true,
     }
@@ -1091,19 +1616,23 @@ pub fn killed_entity(
 pub fn can_stand_on_fluid(mob: &Mob, fluid_state: u16) -> bool {
     match Which::of(&mob.species) {
         Which::C1(kind) => c1!(kind, can_stand_on_fluid(mob, fluid_state)),
+        Which::D1(kind) => d1!(kind, can_stand_on_fluid(mob, fluid_state)),
         Which::C2(kind) => c2!(kind, can_stand_on_fluid(mob, fluid_state)),
         _ => false,
     }
 }
 
-/// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule.
-pub fn remove_when_far_away(species: &Species, named: bool) -> Option<bool> {
+/// `removeWhenFarAway` of an M11c1 kind: `None` keeps the shared rule. `tick_count` is the
+/// mob's `tickCount` (M11d CT: the cat and ocelot stay until 2400 ticks, and their D1 hook
+/// reads it; the C1 hooks do not).
+pub fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> Option<bool> {
     if matches!(species, Species::EnderDragon(_)) {
         return ender_dragon::remove_when_far_away(species, named);
     }
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, remove_when_far_away(species, named)),
         Which::C2(kind) => c2!(kind, remove_when_far_away(species, named)),
+        Which::D1(kind) => d1!(kind, remove_when_far_away(species, named, tick_count)),
         _ => None,
     }
 }
@@ -1120,6 +1649,7 @@ pub fn check_spawn_rules(
 ) -> bool {
     match Which::of(species) {
         Which::C1(kind) => c1!(kind, check_spawn_rules(world, type_id, reason, pos, l)),
+        Which::D1(kind) => d1!(kind, check_spawn_rules(world, type_id, reason, pos, l)),
         Which::C2(kind) => c2!(kind, check_spawn_rules(world, type_id, reason, pos, l)),
         _ => false,
     }

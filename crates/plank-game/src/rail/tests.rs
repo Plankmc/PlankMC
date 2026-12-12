@@ -475,6 +475,11 @@ fn placement_shape_from_facing_and_water() {
     place_on(&mut world, &player(0.0), "powered_rail", p(0, -61, 8));
     assert_eq!(name(world.state(water)), "minecraft:powered_rail");
     assert!(get_bool(world.state(water), "waterlogged"));
+    // M11d MC: detector rails join the rail family (their shape follows the placer too).
+    place_on(&mut world, &player(90.0), "detector_rail", p(8, -61, 5));
+    let detector = world.state(p(8, -60, 5));
+    assert_eq!(name(detector), "minecraft:detector_rail");
+    assert_eq!(shape(detector), RailShape::EastWest);
     // No rigid top below (a glass pane's post): refused.
     world.put(p(4, -60, 8), st("glass_pane"));
     let mut stack = ItemStack::of(ItemId::from_name("minecraft:rail").unwrap(), 1);

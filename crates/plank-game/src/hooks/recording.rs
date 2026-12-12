@@ -12,13 +12,13 @@ use super::{
     EntityBreakDoor, EntityBreed, EntityCombust, EntityDeath, EntityDeathChange, EntityDropItem,
     EntityInteract, EntityJump, EntityPathfind, EntityPickupItem, EntityShootBow, EntitySpawn,
     EntityTarget, EntityTransform, ExplosionPrime, GameHooks, HatchChange, HookId, Interact,
-    InteractEntity, Join, Observed, PickupItem, PreLogin, ProjectileLaunch, PufferFishStateChange,
-    Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock, WitchPotion,
-    WitchThrowPotion,
+    InteractEntity, InventoryOpen, Join, Leash, Observed, PickupItem, PreLogin, ProjectileLaunch,
+    PufferFishStateChange, Quit, Scope, ShearEntity, SheepDyeWool, SheepRegrowWool, ToggleAgeLock,
+    Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
-    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityTeleport, SlimePathfind,
-    SlimeSplit,
+    EndermanAttackPlayer, EndermanEscape, EntityChangeBlock, EntityFertilizeEgg, EntityTeleport,
+    SkeletonHorseTrap, SlimePathfind, SlimeSplit, TurtleGoHome, TurtleLayEgg, TurtleStartDigging,
 };
 use crate::entity::EntityRef;
 
@@ -126,6 +126,26 @@ pub enum Call {
     WitchConsumePotion(Scope, WitchPotion),
     /// `entity.witch_throw_potion`.
     WitchThrowPotion(Scope, WitchThrowPotion),
+    // M11d LD.
+    /// `entity.leash`.
+    Leash(Scope, Leash),
+    /// `entity.unleash`.
+    Unleash(Scope, Unleash),
+    // M11d BT.
+    /// `inventory.open`.
+    InventoryOpen(Scope, InventoryOpen),
+    // M11d TT.
+    /// `entity.turtle_go_home`.
+    TurtleGoHome(Scope, TurtleGoHome),
+    /// `entity.turtle_start_digging`.
+    TurtleStartDigging(Scope, TurtleStartDigging),
+    /// `entity.turtle_lay_egg`.
+    TurtleLayEgg(Scope, TurtleLayEgg),
+    /// `entity.fertilize_egg`.
+    EntityFertilizeEgg(Scope, EntityFertilizeEgg),
+    // M11d HC.
+    /// `entity.skeleton_horse_trap`.
+    SkeletonHorseTrap(Scope, SkeletonHorseTrap),
 }
 
 impl Call {
@@ -180,6 +200,14 @@ impl Call {
             Self::WitchReadyPotion(..) => HookId::WitchReadyPotion,
             Self::WitchConsumePotion(..) => HookId::WitchConsumePotion,
             Self::WitchThrowPotion(..) => HookId::WitchThrowPotion,
+            Self::Leash(..) => HookId::Leash,
+            Self::Unleash(..) => HookId::Unleash,
+            Self::InventoryOpen(..) => HookId::InventoryOpen,
+            Self::TurtleGoHome(..) => HookId::TurtleGoHome,
+            Self::TurtleStartDigging(..) => HookId::TurtleStartDigging,
+            Self::TurtleLayEgg(..) => HookId::TurtleLayEgg,
+            Self::EntityFertilizeEgg(..) => HookId::EntityFertilizeEgg,
+            Self::SkeletonHorseTrap(..) => HookId::SkeletonHorseTrap,
         }
     }
 }
@@ -564,6 +592,44 @@ impl GameHooks for RecordingHooks {
 
     fn witch_throw_potion(&self, scope: Scope, event: &WitchThrowPotion) -> Decision {
         self.record(Call::WitchThrowPotion(scope, *event), |_| None)
+    }
+
+    fn leash(&self, scope: Scope, event: &Leash) -> Decision {
+        self.record(Call::Leash(scope, *event), |_| None)
+    }
+
+    fn unleash(&self, scope: Scope, event: &Unleash) -> Decision<bool> {
+        self.record(Call::Unleash(scope, *event), |answer| match answer {
+            Answer::Bool(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        self.record(Call::InventoryOpen(scope, *event), |_| None)
+    }
+
+    fn turtle_go_home(&self, scope: Scope, event: &TurtleGoHome) -> Decision {
+        self.record(Call::TurtleGoHome(scope, *event), |_| None)
+    }
+
+    fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        self.record(Call::TurtleStartDigging(scope, *event), |_| None)
+    }
+
+    fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
+        self.record(Call::TurtleLayEgg(scope, *event), |answer| match answer {
+            Answer::Int(count) => Some(count),
+            _ => None,
+        })
+    }
+
+    fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        self.record(Call::EntityFertilizeEgg(scope, *event), |_| None)
+    }
+
+    fn skeleton_horse_trap(&self, scope: Scope, event: &SkeletonHorseTrap) -> Decision {
+        self.record(Call::SkeletonHorseTrap(scope, event.clone()), |_| None)
     }
 }
 

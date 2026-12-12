@@ -40,6 +40,19 @@ pub const AGE_LOCK_COOLDOWN: i32 = 40;
 /// Entity event 18 (`IN_LOVE_HEARTS`).
 const IN_LOVE_HEARTS: i8 = 18;
 
+/// What a kind's `getBreedOffspring` makes.
+#[derive(Debug)]
+pub enum BreedOffspring {
+    /// The core's generic child: the parent's type, the generic variant copy.
+    Generic,
+    /// A child the kind created and set up (another species for a mule, a horse's
+    /// genetics), boxed to keep the enum small.
+    Child(Box<Entity>),
+    /// No child: the kind's `on_bred` spawns what the breeding makes instead (an egg,
+    /// tadpoles).
+    None,
+}
+
 /// `getAge()`: 0 for a mob without an age.
 pub fn age(mob: &Mob) -> i32 {
     mob.mob.ageable.map_or(0, |ageable| ageable.age)
@@ -55,14 +68,18 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
     mob.mob.ageable.is_some_and(|ageable| ageable.in_love <= 0)
 }
 
-/// `canAgeUp`: a baby whose age is not locked.
+/// `canAgeUp`: a baby whose age is not locked and whose species may age (the skeleton horse
+/// and the zombie horse never do).
 pub fn can_age_up(mob: &Mob) -> bool {
     mob.mob
         .ageable
         .is_some_and(|ageable| ageable.age < 0 && !ageable.age_locked)
+        && super::kinds::can_age_up(mob)
 }
 
-/// `canMate(partner)`: another animal of the exact same type, both in love.
+/// `canMate(partner)`: another animal of the same breed class (the exact same type, except
+/// the horse family: a horse and a donkey accept each other, a mule or an undead horse never
+/// mates), both in love.
 pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
     if partner == cx.id {
         return false;
@@ -73,7 +90,11 @@ pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
     let EntityKind::Mob(other_mob) = &other.kind else {
         return false;
     };
-    other.base.type_id == cx.type_id() && is_in_love(cx.mob()) && is_in_love(other_mob)
+    super::kinds::breed_class_matches(&cx.mob().species, &other_mob.species)
+        && is_in_love(cx.mob())
+        && is_in_love(other_mob)
+        // The kind's own conditions after the shared ones (the sniffer's states).
+        && super::kinds::can_mate(cx, partner)
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes
@@ -94,6 +115,8 @@ pub fn set_age_of(entity: &mut Entity, age: i32) {
         entity.base.height = height;
         // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
         super::kinds::hoglin::age_boundary_reached(mob);
+        // M11d GT: the goat's `ageBoundaryReached` (its attack damage).
+        super::kinds::goat::age_boundary_reached(mob);
         // M11c1 CU: the sulfur cube grows to size 2 when it comes of age.
         let grew = super::kinds::sulfur_cube::age_boundary_reached(entity, age);
         if grew {
@@ -417,19 +440,38 @@ pub fn set_in_love(cx: &mut MobCtx<'_>, player: Option<i32>) {
 /// experience is positive, and the child added (`BREEDING`, the `entity.spawn` hook) with the
 /// `Bred` post-event. The child's id, `None` when nothing was added.
 pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
+    spawn_child_with(cx, partner, super::kinds::get_breed_offspring)
+}
+
+/// [`spawn_child`] with the offspring source given: the kind hook in the game, a test's
+/// own `BreedOffspring` in the breeding tests.
+pub fn spawn_child_with(
+    cx: &mut MobCtx<'_>,
+    partner: i32,
+    offspring: impl FnOnce(&mut MobCtx<'_>, i32) -> BreedOffspring,
+) -> Option<i32> {
     let type_id = cx.type_id();
     let pos = cx.base().pos;
-    let mut child = super::spawn::create(cx.world, type_id, pos);
-    copy_variant(cx, partner, &mut child);
-    set_age_of(&mut child, BABY_START_AGE);
-    super::kinds::hoglin::breed_offspring(&mut child);
-    child.base.pos = pos;
-    child.base.old_pos = pos;
-    child.base.yaw = 0.0;
-    child.base.pitch = 0.0;
-    child.base.old_yaw = 0.0;
-    child.base.old_pitch = 0.0;
-    let child_id = child.base.id;
+    let mut child = match offspring(cx, partner) {
+        BreedOffspring::Generic => {
+            let mut child = super::spawn::create(cx.world, type_id, pos);
+            copy_variant(cx, partner, &mut child);
+            Some(child)
+        }
+        BreedOffspring::Child(child) => Some(*child),
+        BreedOffspring::None => None,
+    };
+    if let Some(child) = &mut child {
+        set_age_of(child, BABY_START_AGE);
+        super::kinds::hoglin::breed_offspring(child);
+        child.base.pos = pos;
+        child.base.old_pos = pos;
+        child.base.yaw = 0.0;
+        child.base.pitch = 0.0;
+        child.base.old_yaw = 0.0;
+        child.base.old_pitch = 0.0;
+    }
+    let child_id = child.as_ref().map(|child| child.base.id);
     let partner_cause = match cx
         .world
         .context_ref()
@@ -449,23 +491,28 @@ pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
     let event = EntityBreed {
         mother: cx.id,
         father: partner,
-        child: child_id,
+        child: child_id.unwrap_or(0),
         breeder,
         experience,
     };
     let hooks = cx.hooks();
     let scope = cx.world.context_ref().hook_scope();
-    let experience = match hooks.ask(|hooks| hooks.entity_breed(scope, &event)) {
-        Decision::Allow => experience,
-        Decision::Cancel => {
-            for id in [cx.id, partner] {
-                if let Some(ageable) = ageable_mut(cx.world, id) {
-                    ageable.in_love = 0;
+    let experience = if child_id.is_some() {
+        match hooks.ask(|hooks| hooks.entity_breed(scope, &event)) {
+            Decision::Allow => experience,
+            Decision::Cancel => {
+                for id in [cx.id, partner] {
+                    if let Some(ageable) = ageable_mut(cx.world, id) {
+                        ageable.in_love = 0;
+                    }
                 }
+                return None;
             }
-            return None;
+            Decision::Modify(experience) => experience,
         }
-        Decision::Modify(experience) => experience,
+    } else {
+        // The event names a child; a kind with no child (an egg) fires no event here.
+        experience
     };
     for id in [cx.id, partner] {
         set_age(cx.world, id, PARENT_AGE);
@@ -478,13 +525,19 @@ pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
         spawn_orb(cx.world, pos, experience);
     }
     let mother = cx.id;
-    let id = super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?;
+    let id = if let Some(child) = child {
+        super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?
+    } else {
+        super::kinds::on_bred(cx, partner, None);
+        return None;
+    };
     cx.world.context().observe(|| Observed::Bred {
         mother,
         father: partner,
         child: id,
         breeder,
     });
+    super::kinds::on_bred(cx, partner, Some(id));
     Some(id)
 }
 

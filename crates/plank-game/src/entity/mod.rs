@@ -34,14 +34,17 @@
 
 pub mod activation;
 pub mod ai;
+pub mod attachments;
 pub mod boss_bar;
 pub mod cloud;
+pub mod collider;
 pub mod data;
 pub mod events;
 pub mod falling_block;
 pub mod fangs;
 pub mod index;
 pub mod item;
+pub mod leash;
 pub mod lightning;
 pub mod mob;
 pub mod mount;
@@ -52,10 +55,12 @@ pub mod physics;
 pub mod players;
 pub mod projectile;
 pub mod push_up;
+pub mod riding;
 pub mod static_entity;
 pub mod store;
 pub mod tnt;
 pub mod types;
+pub mod vehicle;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -245,7 +250,8 @@ pub struct EntityBase {
     pub requires_precise_position: bool,
     /// The synched data values and their dirty bits (D12).
     pub data: data::SynchedData,
-    /// The `Passengers` list, kept opaque (D9): the passengers no codec reads.
+    /// The `Passengers` list, kept opaque (D9): the authoritative opaque passengers,
+    /// written once by the root save next to the stored passenger ids.
     pub passengers: Vec<Compound>,
     /// M11b (design D11): the stored vehicle this entity rides ([`mount`]).
     pub vehicle: Option<i32>,
@@ -359,6 +365,8 @@ pub enum EntityKind {
     PrimedTnt(tnt::PrimedTnt),
     /// A stored, unsimulated entity shown to clients (D41).
     Static(static_entity::StaticEntity),
+    /// A boat or minecart (M11d SK-V).
+    Vehicle(vehicle::Vehicle),
     /// One of the 13 projectile kinds (M10b B8).
     Projectile(Box<projectile::Projectile>),
     /// `minecraft:area_effect_cloud` (M10b B8, B25).
@@ -459,6 +467,7 @@ enum Kind {
     Falling,
     Tnt,
     Static,
+    Vehicle,
     Projectile,
     Cloud,
     Mob,
@@ -503,6 +512,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
         EntityKind::Static(_) => Kind::Static,
+        EntityKind::Vehicle(_) => Kind::Vehicle,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
         EntityKind::Mob(_) => Kind::Mob,
@@ -513,7 +523,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     // throttled; static entities never tick).
     let active = match kind {
         Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
-        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs => {
+        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs | Kind::Vehicle => {
             activation::is_active(world, id)
         }
     };
@@ -533,9 +543,12 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // M11c1: the bolt (LT) and the fangs (IS).
         Kind::Lightning => lightning::tick(world, players, id),
         Kind::Fangs if active => fangs::tick(world, players, id),
-        // Static entities never tick; an inactive orb, cloud or fangs does nothing
+        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
+        // `active` is always true; the arm stays the rule).
+        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
+        // Static entities never tick; an inactive orb, cloud, vehicle or fangs does nothing
         // (`Entity.inactiveTick`, S4).
-        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs => {}
+        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::Vehicle => {}
     }
     // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
     // simulated and keep their stored portal state.
@@ -547,8 +560,8 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     if matches!(kind, Kind::Mob) {
         sync_parts(world, id);
     }
-    // M11b (design D11): `tickPassenger` for each passenger.
-    if matches!(kind, Kind::Mob) {
+    // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
+    if matches!(kind, Kind::Mob | Kind::Vehicle) {
         mount::tick_passengers(world, players, id, active);
     }
 }
@@ -644,6 +657,11 @@ pub fn add_fresh_entity(world: &mut dyn BlockWorld, entity: Entity) -> i32 {
 /// `Entity.remove(reason)`: takes the entity `id` out of the store and, when it was visible,
 /// queues [`events::EntityEvent::Removed`]. Returns the removed record.
 pub fn remove_entity(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    // The family's removal hook before the riding part: a chest boat (or container minecart)
+    // drops its contents when destroyed (`AbstractChestBoat.remove`).
+    if reason.should_destroy() {
+        vehicle::tick::remove_kind(world, id);
+    }
     // M11b (design D11): `setRemoved`'s riding part (the unload paths keep the relation, which
     // the vehicle's save carries).
     if !matches!(

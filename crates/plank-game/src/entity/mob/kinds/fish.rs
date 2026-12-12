@@ -93,6 +93,13 @@ pub const fn is_fish(species: &Species) -> bool {
     )
 }
 
+/// Whether the species' `travelInWater` is the fish's (`AbstractFish`): the four fish and
+/// the tadpole, which extends `AbstractFish` and keeps its travel (its move control is the
+/// smooth swimming one instead of `FishMoveControl`).
+pub const fn travels_like_fish(species: &Species) -> bool {
+    matches!(species, Species::Tadpole(_)) || is_fish(species)
+}
+
 /// The species' scale of its type's box: the salmon's size, the pufferfish's puff (0.5, 0.7,
 /// else 1); 1 for anything else.
 pub fn dimension_scale(species: &Species) -> f32 {
@@ -880,25 +887,7 @@ pub fn bucket_stack(entity: &Entity) -> Option<ItemStack> {
 /// `saveDefaultDataToBucketTag`'s compound.
 fn bucket_data(entity: &Entity, mob: &Mob) -> Compound {
     let mut tag = Compound::new();
-    if mob.mob.no_ai {
-        tag.insert("NoAI", true);
-    }
-    if entity.base.silent {
-        tag.insert("Silent", true);
-    }
-    if entity.base.no_gravity {
-        tag.insert("NoGravity", true);
-    }
-    if entity.base.glowing {
-        tag.insert("Glowing", true);
-    }
-    if entity.base.invulnerable {
-        tag.insert("Invulnerable", true);
-    }
-    if mob.mob.persistence_required {
-        tag.insert("PersistenceRequired", true);
-    }
-    tag.insert("Health", mob.living.health);
+    super::super::bucket::save_default_data(&entity.base, mob, &mut tag);
     tag
 }
 
@@ -932,29 +921,7 @@ pub fn load_from_bucket(entity: &mut Entity, stack: &ItemStack) {
         _ => return,
     }
     if let Some(ComponentValue::Nbt(data)) = stack.get(ComponentType::BUCKET_ENTITY_DATA) {
-        let tag = &data.0;
-        if let Some(value) = tag.boolean("NoAI") {
-            mob.mob.no_ai = value;
-        }
-        if let Some(value) = tag.boolean("Silent") {
-            entity.base.silent = value;
-        }
-        if let Some(value) = tag.boolean("NoGravity") {
-            entity.base.no_gravity = value;
-        }
-        if let Some(value) = tag.boolean("Glowing") {
-            entity.base.glowing = value;
-        }
-        if let Some(value) = tag.boolean("Invulnerable") {
-            entity.base.invulnerable = value;
-        }
-        if tag.boolean("PersistenceRequired") == Some(true) {
-            mob.mob.persistence_required = true;
-        }
-        if let Some(health) = tag.float("Health") {
-            let max = mob.living.max_health();
-            mob.living.health = health.clamp(0.0, max);
-        }
+        super::super::bucket::load_default_data(&mut entity.base, mob, &data.0);
     }
 }
 

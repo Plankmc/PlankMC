@@ -58,6 +58,9 @@ const INVALID_MOVEMENT: &str = "multiplayer.disconnect.invalid_player_movement";
 /// The translation key of the flying kick ("Flying is not enabled on this server"; Paper's
 /// default `messages.kick.flying-player`).
 const FLYING: &str = "multiplayer.disconnect.flying";
+/// The translation key of a NaN or infinite move-vehicle packet
+/// (`multiplayer.disconnect.invalid_vehicle_movement`).
+const INVALID_VEHICLE_MOVEMENT: &str = "multiplayer.disconnect.invalid_vehicle_movement";
 /// Ticks the client has to send `player_loaded` before it counts as loaded anyway
 /// (`restartClientLoadTimerAfterRespawn`).
 const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
@@ -160,6 +163,22 @@ pub(super) struct Movement {
     next_step: f32,
     /// The step sounds the server-side travel and the accepted moves played, not sent yet.
     step_sounds: Vec<StepSound>,
+    /// The move-vehicle correction state (M11d SK-R): the vanilla `lastVehicle`,
+    /// `vehicleFirstGood*`, `vehicleLastGood*` and `vehiclePositionLastResetAt`.
+    vehicle: VehicleMove,
+}
+
+/// The move-vehicle correction state of one connection (M11d SK-R).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct VehicleMove {
+    /// The last root vehicle the player controlled.
+    last: Option<i32>,
+    /// The vehicle position at the start of the current server tick.
+    first_good: Vec3,
+    /// The vehicle position after the last accepted vehicle move.
+    last_good: Vec3,
+    /// The tick of the last correction reset.
+    reset_at: i32,
 }
 
 /// A step sound of the server-side travel (`playStepSound`), heard by the other players.
@@ -213,6 +232,7 @@ impl Movement {
             move_dist: 0.0,
             next_step: 1.0,
             step_sounds: Vec::new(),
+            vehicle: VehicleMove::default(),
         }
     }
 
@@ -1347,6 +1367,13 @@ impl Player {
         self.movement.last_good = self.pos;
     }
 
+    /// `Entity.setPos` of a rider (M11d SK-R): the position follows the vehicle with no
+    /// packet (the client predicts it), and the movement checks restart from it.
+    pub(crate) fn set_rider_pos(&mut self, pos: Vec3) {
+        self.set_pos(pos);
+        self.reset_position();
+    }
+
     // -----------------------------------------------------------------------------------------
     // Movement: helpers
     // -----------------------------------------------------------------------------------------
@@ -1386,6 +1413,183 @@ impl Player {
             self.apply_view(view);
         }
     }
+
+    /// `handleMoveVehicle` (M11d SK-R): the client moved the vehicle it controls, with
+    /// Paper's correction rules. The root vehicle is the top of the player's vehicle chain;
+    /// only its controlling (first) passenger may move it. A move too fast for the vehicle's
+    /// own motion, or one the server cannot reproduce, snaps it back and sends the correction
+    /// packet; a player that does not control it gets a correction after 20 ticks or a block.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one vanilla method, kept in its order"
+    )]
+    pub(in crate::game) fn handle_move_vehicle(
+        &mut self,
+        packet: &play::MoveVehicle,
+        world: &mut dyn BlockWorld,
+    ) {
+        if !packet.x.is_finite()
+            || !packet.y.is_finite()
+            || !packet.z.is_finite()
+            || !packet.yaw.is_finite()
+            || !packet.pitch.is_finite()
+        {
+            self.kick(TextComponent::translatable(
+                INVALID_VEHICLE_MOVEMENT,
+                vec![],
+            ));
+            return;
+        }
+        if self.movement.awaiting.is_some() || !self.client_loaded() {
+            return;
+        }
+        let Some(ridden) = self.vehicle else {
+            return;
+        };
+        let player_id = self.entity_id();
+        let mut root = ridden;
+        while let Some(up) = world
+            .context_ref()
+            .entities
+            .get(root)
+            .and_then(|e| e.base.vehicle)
+        {
+            root = up;
+        }
+        let Some(entity) = world.context_ref().entities.get(root) else {
+            return;
+        };
+        let old = entity.base.pos;
+        let motion = entity.base.motion;
+        let old_box = entity.base.bounding_box();
+        let controls = entity.base.passenger_ids.first() == Some(&player_id);
+        let target = clamp_horizontal(Vec3::new(
+            packet.x,
+            packet.y.clamp(-MOVE_Y, MOVE_Y),
+            packet.z,
+        ));
+        let target_yaw = wrap_degrees(packet.yaw);
+        let target_pitch = wrap_degrees(packet.pitch);
+        let tick = self.movement.tick_count;
+        // Vanilla keeps these from the mount or the last reset; the first packet of a
+        // vehicle starts them at its position.
+        if self.movement.vehicle.last != Some(root) {
+            self.movement.vehicle = VehicleMove {
+                last: Some(root),
+                first_good: old,
+                last_good: old,
+                reset_at: tick,
+            };
+        }
+        if controls {
+            let first_good = self.movement.vehicle.first_good;
+            let moved = target.distance_squared(first_good);
+            let expected = motion.distance_squared(Vec3::ZERO);
+            if moved - expected > 100.0 {
+                warn!(
+                    "{} (vehicle {root}) moved too quickly! {},{},{}",
+                    self.profile.name,
+                    target.x - first_good.x,
+                    target.y - first_good.y,
+                    target.z - first_good.z
+                );
+                self.send_vehicle_correction(root, world);
+                return;
+            }
+            let last_good = self.movement.vehicle.last_good;
+            let delta = Vec3::new(
+                target.x - last_good.x,
+                target.y - last_good.y,
+                target.z - last_good.z,
+            );
+            plank_game::entity::physics::movement::move_entity(
+                world,
+                root,
+                plank_game::entity::physics::movement::MoverType::Player,
+                delta,
+            );
+            let after = world
+                .context_ref()
+                .entities
+                .get(root)
+                .map_or(target, |e| e.base.pos);
+            let mut residual =
+                Vec3::new(target.x - after.x, target.y - after.y, target.z - after.z);
+            if residual.y > -0.5 || residual.y < 0.5 {
+                residual.y = 0.0;
+            }
+            let fail = residual.distance_squared(Vec3::ZERO) > MOVED_WRONGLY_THRESHOLD;
+            let old_free = plank_game::entity::physics::collide::no_collision(
+                world.as_dyn(),
+                &old_box,
+                &CollisionContext::empty(),
+            );
+            let new_box = world
+                .context_ref()
+                .entities
+                .get(root)
+                .map_or(old_box, |e| e.base.bounding_box());
+            let new_blocked = !plank_game::entity::physics::collide::no_collision(
+                world.as_dyn(),
+                &new_box,
+                &CollisionContext::empty(),
+            );
+            if (fail && old_free) || new_blocked {
+                warn!(
+                    "{} (vehicle {root}) moved wrongly! {}",
+                    self.profile.name,
+                    residual.distance_squared(Vec3::ZERO).sqrt()
+                );
+                snap_vehicle(world, root, old, target_yaw, target_pitch);
+                self.send_vehicle_correction(root, world);
+                return;
+            }
+            snap_vehicle(world, root, target, target_yaw, target_pitch);
+            if let Some(entity) = world.context().entities.get_mut(root) {
+                entity.base.on_ground = packet.on_ground;
+            }
+            self.movement.vehicle.last_good = target;
+        } else if tick.wrapping_sub(self.movement.vehicle.reset_at) > 20
+            || old.distance_squared(target) > 1.0
+        {
+            warn!(
+                "{} was expected to be controlling vehicle {root} but was not. Resetting vehicle position.",
+                self.profile.name
+            );
+            self.send_vehicle_correction(root, world);
+            self.movement.vehicle.reset_at = tick;
+        }
+    }
+
+    /// Sends the client the vehicle's real position (`ClientboundMoveVehiclePacket`).
+    fn send_vehicle_correction(&mut self, root: i32, world: &dyn BlockWorld) {
+        let Some(entity) = world.context_ref().entities.get(root) else {
+            return;
+        };
+        let packet = plank_protocol::packets::play::entity::MoveVehicle {
+            x: entity.base.pos.x,
+            y: entity.base.pos.y,
+            z: entity.base.pos.z,
+            yaw: entity.base.yaw,
+            pitch: entity.base.pitch,
+        };
+        self.send(&packet);
+    }
+}
+
+/// `absSnapTo` of a vehicle: the position and rotation, and a position sync to its viewers.
+fn snap_vehicle(world: &mut dyn BlockWorld, root: i32, pos: Vec3, yaw: f32, pitch: f32) {
+    let Some(entity) = world.context().entities.get_mut(root) else {
+        return;
+    };
+    entity.base.pos = pos;
+    entity.base.old_pos = pos;
+    entity.base.yaw = yaw;
+    entity.base.pitch = pitch.clamp(-90.0, 90.0);
+    entity.base.old_yaw = entity.base.yaw;
+    entity.base.old_pitch = entity.base.pitch;
+    entity.base.sync_position = true;
+    world.context().entities.moved(root);
 }
 
 /// Whether `state` is powder snow (`isStateClimbable` counts it).

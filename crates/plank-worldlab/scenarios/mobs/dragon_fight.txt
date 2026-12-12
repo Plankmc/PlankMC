@@ -16,7 +16,7 @@
 name     dragon_fight
 runs     10
 seconds  180
-snapshot 5
+snapshot 1
 time     6000
 difficulty normal
 
@@ -54,8 +54,14 @@ at 124 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
 at 136 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
 at 148 damage @e[tag=wl_1_0,limit=1] 60 minecraft:player_attack by Mob1
 
-# The dragon is a boss with 200 health and slow snapshots: generous floors on counts,
-# displacement and travel; the crystal and dragon shares are the interesting ones.
+# The dragon is a boss with 200 health. After the fourth hit it takes off and then circles
+# the 24-node graph far below its target height, in an orbit of about 66 ticks: where the
+# last snapshot catches it is the phase of that orbit, so a coarse snapshot interval aliases
+# (Paper's fixed save cadence put it at the same phase every run, Plank's did not). One-second
+# snapshots sample the orbit finely, and the dragon's displacement and travel are judged by
+# their per-run means only. Generous floors on counts, displacement and travel; the crystal
+# and dragon shares are the interesting ones.
+per_run  dragon.displacement dragon.travel
 count_floor  2
-disp_floor   6
+disp_floor   12
 travel_floor 20

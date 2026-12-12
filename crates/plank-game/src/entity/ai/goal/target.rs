@@ -35,6 +35,10 @@ pub enum EntityClass {
     Turtle,
     /// `Wolf`.
     Wolf,
+    /// `Fox` (M11d GT).
+    Fox,
+    /// `AbstractSkeleton`: the skeleton and its variants (M11d WF).
+    AbstractSkeleton,
     /// `Zombie` and its subclasses (husk, drowned, zombie villager, zombified piglin).
     Zombie,
     /// `Raider`: the types of `#minecraft:raiders` (the illagers, the ravager, the witch).
@@ -47,8 +51,15 @@ pub enum EntityClass {
     Exact(i32),
     /// `Mob` (M11c1 IP, IS): every living entity but players and armor stands.
     Mob,
+    /// `Monster`: the monster species (M11d RB, the rabbit's avoid goal).
+    Monster,
     /// `LivingEntity` (M11c1 IP): every living entity.
     Living,
+    /// `Animal` (M11d FO): the fox prey goal's class. The class filter is only a prefilter
+    /// here: every ageable species, narrowed by the goal's selector.
+    Animal,
+    /// `AbstractFish` (M11d FO): the schooling fish class of the fox's fish target.
+    AbstractFish,
 }
 
 impl EntityClass {
@@ -101,6 +112,17 @@ impl EntityClass {
             Self::IronGolem => type_id == ids.iron_golem,
             Self::Turtle => type_id == ids.turtle,
             Self::Wolf => type_id == ids.wolf,
+            Self::Fox => crate::entity::types::type_name(type_id) == Some("minecraft:fox"),
+            Self::AbstractSkeleton => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:skeleton"
+                        | "minecraft:stray"
+                        | "minecraft:bogged"
+                        | "minecraft:parched"
+                        | "minecraft:wither_skeleton"
+                )
+            ),
             Self::Zombie => ids.zombies.contains(&type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
@@ -113,9 +135,27 @@ impl EntityClass {
                 type_id != ids.player
                     && crate::entity::types::type_name(type_id) != Some("minecraft:armor_stand")
             }
+            Self::Monster => crate::entity::mob::species::Species::for_type(type_id).is_monster(),
             Self::Living => true,
+            Self::Animal => crate::entity::mob::species::Species::for_type(type_id).is_ageable(),
+            Self::AbstractFish => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:cod"
+                        | "minecraft:salmon"
+                        | "minecraft:tropical_fish"
+                        | "minecraft:pufferfish"
+                )
+            ),
         }
     }
+}
+
+/// `target instanceof Enemy`: a living of the Monster class, read from its type's
+/// `Monster` category (the monsters, the hoglin, the slime).
+pub(crate) fn is_enemy(type_id: i32) -> bool {
+    crate::entity::types::info(type_id)
+        .is_some_and(|info| info.category == plank_data::entities::MobCategory::Monster)
 }
 
 /// A target selector of a `NearestAttackableTargetGoal`.
@@ -137,6 +177,21 @@ pub enum TargetSelector {
     Attackable,
     /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
     WithinHeight4,
+    /// `Wolf.PREY_SELECTOR`: a sheep, a rabbit or a fox (M11d WF).
+    WolfPrey,
+    /// M11d FO: the fox's land prey, a chicken or a rabbit.
+    FoxLandPrey,
+    /// M11d FO: the fox's fish prey, a schooling fish.
+    FoxFish,
+    /// M11d LL: `LlamaAttackWolfGoal`'s untamed wolf (the tame test needs the wolf's data and
+    /// is a documented difference; every wolf is a candidate here).
+    WolfNotTame,
+    /// M11d IG: `target instanceof Enemy`, a monster (the snow golem's target; the iron
+    /// golem's creeper exclusion is its `canAttack`).
+    Enemy,
+    /// M11d GT: the polar bear's fox goal, only for an adult (`!this.isBaby()`), tested with
+    /// the mob.
+    MobNotBaby,
     /// WS: `WitherBoss.LIVING_ENTITY_SELECTOR`: not in `#wither_friends` and attackable (not
     /// an armor stand).
     NotWitherFriends,
@@ -145,12 +200,41 @@ pub enum TargetSelector {
 impl TargetSelector {
     fn function(self) -> Option<fn(&LivingFacts) -> bool> {
         match self {
-            Self::None | Self::DrownedOkTarget | Self::AngryAt | Self::WithinHeight4 => None,
+            Self::None
+            | Self::DrownedOkTarget
+            | Self::AngryAt
+            | Self::WithinHeight4
+            | Self::MobNotBaby => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
             }),
+            Self::WolfPrey => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:sheep" | "minecraft:rabbit" | "minecraft:fox")
+                )
+            }),
+            Self::FoxLandPrey => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:chicken" | "minecraft:rabbit")
+                )
+            }),
+            Self::FoxFish => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:cod" | "minecraft:salmon" | "minecraft:tropical_fish")
+                )
+            }),
+            Self::WolfNotTame => Some(|facts: &LivingFacts| {
+                matches!(
+                    crate::entity::types::type_name(facts.type_id),
+                    Some("minecraft:wolf")
+                )
+            }),
+            Self::Enemy => Some(|facts: &LivingFacts| is_enemy(facts.type_id)),
             Self::NotWitherFriends => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
                     && !crate::entity::mob::tick::type_tagged(
@@ -168,10 +252,16 @@ impl TargetSelector {
             Self::DrownedOkTarget => crate::entity::mob::kinds::drowned::ok_target(mob, facts),
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
             Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
+            Self::MobNotBaby => !mob.mob().is_baby(),
             Self::None
             | Self::TurtleBabyOnLand
             | Self::NotBaby
             | Self::Attackable
+            | Self::WolfPrey
+            | Self::FoxLandPrey
+            | Self::FoxFish
+            | Self::WolfNotTame
+            | Self::Enemy
             | Self::NotWitherFriends => true,
         }
     }
@@ -627,20 +717,26 @@ impl NearestAttackableTargetGoal {
     /// `canUse`: `E.nextInt(randomInterval) != 0` fails first, then the search. The spider's
     /// variant fails in the light before the draw.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        self.can_use_with_follow_scale(cx, 1.0)
+    }
+
+    /// [`Self::can_use`] with `getFollowDistance()` scaled: the llama's wolf goal searches at
+    /// a quarter of the follow range (`LlamaAttackWolfGoal`).
+    pub fn can_use_with_follow_scale(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) -> bool {
         if self.dark_only && crate::entity::mob::kinds::spider::light_magic_value(cx.mob) >= 0.5 {
             return false;
         }
         if self.random_interval > 0 && cx.mob.e().next_int(self.random_interval) != 0 {
             return false;
         }
-        self.find_target(cx);
+        self.find_target(cx, scale);
         self.target.is_some()
     }
 
     /// `findTarget`: the nearest player (join order) or entity of the class in the follow
     /// range box (index order), measured from the mob's (x, eye y, z).
-    fn find_target(&mut self, cx: &mut AiCx<'_, '_>) {
-        let follow = cx.mob.attribute(FOLLOW_RANGE);
+    fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
+        let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
         let mut conditions = TargetingConditions::combat().range(follow);
         conditions.selector = self.selector.function();
         let pos = cx.mob.base().pos;

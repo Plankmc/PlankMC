@@ -31,6 +31,7 @@ pub mod deflect;
 pub mod firework;
 pub mod hit;
 pub mod hurting;
+pub mod llama_spit;
 pub mod mob_shot;
 pub mod motion;
 pub mod nbt;
@@ -274,12 +275,14 @@ pub enum ProjectileKind {
     FireworkRocket(FireworkState),
     /// `minecraft:shulker_bullet` (M11c1 SK seam; GS simulates it).
     ShulkerBullet(shulker_bullet::ShulkerBulletState),
+    /// `minecraft:llama_spit` (M11d LL): no fields of its own.
+    LlamaSpit,
     /// `minecraft:wither_skull` (M11c2 WS).
     WitherSkull(wither_skull::WitherSkullState),
 }
 
-/// The `minecraft:entity_type` keys of the 13 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 13] = [
+/// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
+pub const PROJECTILE_TYPES: [&str; 14] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
@@ -293,6 +296,7 @@ pub const PROJECTILE_TYPES: [&str; 13] = [
     "minecraft:fireball",
     "minecraft:wind_charge",
     "minecraft:firework_rocket",
+    "minecraft:llama_spit",
 ];
 
 /// The breeze wind charge's entity type (a wind charge kind of its own, M11c2 BR).
@@ -356,6 +360,7 @@ impl ProjectileKind {
             "minecraft:shulker_bullet" => {
                 Self::ShulkerBullet(shulker_bullet::ShulkerBulletState::default())
             }
+            "minecraft:llama_spit" => Self::LlamaSpit,
             "minecraft:wither_skull" => {
                 Self::WitherSkull(wither_skull::WitherSkullState::default())
             }
@@ -725,6 +730,7 @@ enum Family {
     WindCharge,
     Firework,
     ShulkerBullet,
+    LlamaSpit,
     WitherSkull,
 }
 
@@ -748,6 +754,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::WindCharge(_) => Family::WindCharge,
             ProjectileKind::FireworkRocket(_) => Family::Firework,
             ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
+            ProjectileKind::LlamaSpit => Family::LlamaSpit,
             ProjectileKind::WitherSkull(_) => Family::WitherSkull,
         },
         _ => return,
@@ -762,6 +769,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::WindCharge => wind_charge::tick(world, players, id),
         Family::Firework => firework::tick(world, players, id),
         Family::ShulkerBullet => shulker_bullet::tick(world, players, id),
+        Family::LlamaSpit => llama_spit::tick(world, players, id),
         Family::WitherSkull => wither_skull::tick(world, players, id),
     }
 }
