@@ -420,7 +420,8 @@ fn plank_pasture_dump(seed: i64) -> String {
     world.context().environment.difficulty = 2;
     world.context().environment.day_time = 1000;
     world.context().rules.random_tick_speed = 0;
-    world.seed_lockstep(seed);
+    // Paper's spawning-chunk shuffle drew 2 times per tick in the pasture (3 chunks).
+    world.seed_lockstep(seed, 3);
     let at = |slot: i32| {
         Vec3::new(
             f64::from(PASTURE_X0) + 2.5 + f64::from(2 * (slot % 4)),
