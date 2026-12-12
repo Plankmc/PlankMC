@@ -232,19 +232,15 @@ pub fn check_mob_rule(
     }
 }
 
-/// The constructed mob's collision/obstruction gate.
-pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
-    let aabb = mob.base.bounding_box();
-    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
-    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
-        return !contains_liquid(world, &aabb);
-    }
-    if !no_collision(world, &aabb, &CollisionContext::empty()) {
+/// `LevelReader.isUnobstructed(entity)` for the box `aabb`: nothing collides with it and no
+/// player, mob, falling block or primed TNT stands in it.
+pub(crate) fn is_unobstructed(world: &dyn BlockWorld, aabb: &plank_data::shapes::Aabb) -> bool {
+    if !no_collision(world, aabb, &CollisionContext::empty()) {
         return false;
     }
     let entities = &world.context_ref().entities;
-    if entities
-        .query(&aabb, |_| true)
+    !entities
+        .query(aabb, |_| true)
         .into_iter()
         .any(|entry| match entry {
             IndexEntry::Player(_) => true,
@@ -256,7 +252,24 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
                     )
             }),
         })
-    {
+}
+
+/// The constructed mob's collision/obstruction gate.
+pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let aabb = mob.base.bounding_box();
+    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
+    // M11d/M11e IG: `IronGolem.checkSpawnObstruction` (a standable floor, three empty
+    // blocks, then the unobstructed box) replaces the liquid test.
+    if matches!(
+        &mob.kind,
+        EntityKind::Mob(state) if matches!(state.species, Species::IronGolem(_))
+    ) {
+        return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
+    }
+    if !is_unobstructed(world, &aabb) {
         return false;
     }
     // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep

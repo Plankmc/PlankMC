@@ -289,7 +289,7 @@ pub fn village_bound_random_stroll(
         random_pos::land_pos(cx.mob, &*cx.nav, max_xz, max_y)
     } else {
         let section = body_pos.section();
-        let optimal = section_closest_to_village(cx, section, 2);
+        let optimal = section_closest_to_village(&*cx.mob.world, section, 2);
         if optimal == section {
             random_pos::land_pos(cx.mob, &*cx.nav, max_xz, max_y)
         } else {
@@ -824,7 +824,7 @@ fn is_village(cx: &AiCx<'_, '_>, pos: BlockPos) -> bool {
 }
 
 /// `SectionPos.center()`.
-fn section_center(section: SectionPos) -> BlockPos {
+pub(crate) fn section_center(section: SectionPos) -> BlockPos {
     BlockPos::new(
         (section.x << 4) + 8,
         (section.y << 4) + 8,
@@ -835,14 +835,18 @@ fn section_center(section: SectionPos) -> BlockPos {
 /// `BehaviorUtils.findSectionClosestToVillage(level, center, radius)`: the section of the
 /// cube with the smallest village distance below the center's (the first in cube order on a
 /// tie), or the center itself.
-fn section_closest_to_village(cx: &AiCx<'_, '_>, center: SectionPos, radius: i32) -> SectionPos {
-    let distance = cx.mob.world.poi_sections_to_village(center);
+pub(crate) fn section_closest_to_village(
+    world: &dyn BlockWorld,
+    center: SectionPos,
+    radius: i32,
+) -> SectionPos {
+    let distance = world.poi_sections_to_village(center);
     let mut best: Option<(i32, SectionPos)> = None;
     for z in (center.z - radius)..=(center.z + radius) {
         for y in (center.y - radius)..=(center.y + radius) {
             for x in (center.x - radius)..=(center.x + radius) {
                 let section = SectionPos::new(x, y, z);
-                let found = cx.mob.world.poi_sections_to_village(section);
+                let found = world.poi_sections_to_village(section);
                 if found < distance && best.is_none_or(|(best_distance, _)| found < best_distance) {
                     best = Some((found, section));
                 }

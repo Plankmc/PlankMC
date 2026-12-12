@@ -17,7 +17,6 @@ use plank_types::{BlockPos, Vec3};
 use crate::blocks::families::state;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
-use crate::entity::mob::kinds::blaze;
 use crate::entity::mob::placement;
 use crate::entity::mob::spawn;
 use crate::hooks::SpawnReason;
@@ -129,7 +128,7 @@ pub fn spawn_golem_if_needed(
 }
 
 /// Another villager's `wantsToSpawnGolem`.
-fn other_wants_golem(cx: &mut AiCx<'_, '_>, id: i32) -> bool {
+pub(crate) fn other_wants_golem(cx: &mut AiCx<'_, '_>, id: i32) -> bool {
     let game_time = cx.mob.game_time();
     cx.mob.with_other_ai(id, |ai, _| {
         ai.brain.as_deref().is_some_and(|brain| {
@@ -201,16 +200,24 @@ fn try_spawn_iron_golem(cx: &mut AiCx<'_, '_>) -> Option<i32> {
             f64::from(pos.y),
             f64::from(pos.z) + 0.5,
         );
-        // `entityType.create(...)` first: the constructor's draws stay made even when the
-        // spawn checks below refuse it.
-        let entity = spawn::create(cx.mob.world, type_id, center);
-        if !blaze::mob_spawn_floor(cx.mob.world, SpawnReason::MobSummoned, pos) {
-            continue;
-        }
+        // `entityType.create(...)`: the constructor, then a yaw from the level random (head and
+        // body follow) and `finalizeSpawn`. Their draws stay made even when the checks below
+        // refuse the golem.
+        let mut entity = spawn::create(cx.mob.world, type_id, center);
+        let yaw = cx.mob.world.context().random.next_float() * 360.0;
+        crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
+        spawn::finalize_spawn(
+            cx.mob.world,
+            &mut entity,
+            SpawnReason::MobSummoned,
+            &mut spawn::SpawnGroupData::default(),
+        );
+        // `Mob.checkSpawnRules` is true for the golem; `IronGolem.checkSpawnObstruction`
+        // decides (a standable floor, three empty blocks, an unobstructed box).
         if !placement::check_obstruction(cx.mob.world, &entity) {
             continue;
         }
-        // IG owns the golem's own fields; nothing of the summon is player-created.
+        // Nothing of the summon is player-created (the flag stays false).
         let id = spawn::add_mob(cx.mob.world, entity, SpawnReason::MobSummoned)?;
         spawn::play_ambient_sound(cx.mob.world, id);
         return Some(id);
