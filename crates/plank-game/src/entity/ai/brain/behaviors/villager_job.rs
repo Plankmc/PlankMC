@@ -1211,7 +1211,8 @@ impl WorkAtPoi {
     /// `start`: the work time, the look target, the work sound, the workstation (the
     /// composter is BF's) and the restock.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
-        memories.register(MemoryId::LastWorkedAtPoi);
+        // The memory is registered by no sensor or behaviour condition of the villager's
+        // brain, so `Brain.setMemory` ignores it and it is never kept or saved.
         memories.set(MemoryId::LastWorkedAtPoi, MemoryValue::Long(time));
         if let Some((_, pos)) = global_pos(memories, MemoryId::JobSite) {
             memories.set(

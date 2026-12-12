@@ -616,3 +616,64 @@ fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
         "it leads again"
     );
 }
+
+/// A raid on a village spawns its first wave of live raiders (M11e): the raid's cooldown runs
+/// out, the horn sounds and the raiders stand in the level.
+#[test]
+fn m11e_a_raid_spawns_its_first_wave_of_live_raiders() {
+    use plank_game::village::raid_store::RaidLevel;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let bell = BlockPos::new(0, -60, -2);
+    {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let mut world = state.level_blocks();
+        for x in -30..30 {
+            for z in -30..30 {
+                world.set_block_default(BlockPos::new(x, -61, z), stone, UpdateFlags::CLIENTS);
+            }
+        }
+    }
+    {
+        let state_id = plank_data::blocks::default_state("minecraft:bell").unwrap();
+        let mut world = state.level_blocks();
+        world.set_block_default(bell, state_id, UpdateFlags::CLIENTS);
+    }
+    assert!(state.world.chunks.poi.acquire_meeting(bell, 8, 1).is_some());
+    assert!(state.set_difficulty(plank_types::Difficulty::Hard, true));
+    for i in 0..6 {
+        let at = Vec3::new(f64::from(i) - 2.5, -60.0, 1.5);
+        state.summon_entity("minecraft:villager", at, None).unwrap();
+    }
+    state
+        .with_living(1, |living, ctx| {
+            let instance = plank_game::living::effects::MobEffectInstance::new(
+                plank_game::living::effects::effect_id("minecraft:bad_omen"),
+                1_000_000,
+                0,
+            );
+            plank_game::living::effects::add_effect(living, ctx, instance)
+        })
+        .unwrap();
+    for _ in 0..1500 {
+        state.tick(Instant::now());
+    }
+    let raid = RaidLevel::raids(&state.world.raids)
+        .unwrap()
+        .get(1)
+        .cloned();
+    let raiders = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(
+                plank_game::entity::types::type_name(entity.base.type_id),
+                Some("minecraft:pillager" | "minecraft:vindicator" | "minecraft:witch")
+            )
+        })
+        .count();
+    assert!(raiders > 0, "no raiders; the raid is {raid:?}");
+}
