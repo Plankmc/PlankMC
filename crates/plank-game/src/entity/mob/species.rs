@@ -490,15 +490,19 @@ impl Species {
     }
 
     /// Whether fluids push it (`Entity.isPushedByFluid`): false for the nautilus family
-    /// (M11d NT), true otherwise (the water animals are handled by their own rule).
+    /// (M11d NT) and the turtle (M11d TT), true otherwise (the water animals are handled by
+    /// their own rule).
     pub const fn is_pushed_by_fluid(&self) -> bool {
-        !matches!(self, Self::Nautilus(_) | Self::ZombieNautilus(_))
+        !matches!(
+            self,
+            Self::Nautilus(_) | Self::ZombieNautilus(_) | Self::Turtle(_)
+        )
     }
 
-    /// Whether the species overrides `omnidirectionalAirMover` (the parrot flies: its
-    /// vertical air friction is the 0.91 horizontal one).
+    /// Whether the species overrides `omnidirectionalAirMover` (the parrot and the bee fly:
+    /// their vertical air friction is the 0.91 horizontal one).
     pub const fn is_omnidirectional_air_mover(&self) -> bool {
-        matches!(self, Self::Parrot(_))
+        matches!(self, Self::Parrot(_) | Self::Bee(_))
     }
 
     /// Whether the species is an `AgeableMob` (it has [`super::state::AgeableState`]).

@@ -389,6 +389,64 @@ fn m11d_be_occupant_codec_round_trips() {
     assert!(BeehiveLive::decode(&broken).stored.is_empty());
 }
 
+/// A bee carrying nectar is stored with `HasNectar` kept and the nectar minimum, and the bee
+/// leaves the world.
+#[test]
+fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    let id = world.add_mob("minecraft:bee", Vec3::new(0.5, 64.0, 1.5));
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::Bee(data) = &mut mob.species else {
+        panic!("not a bee");
+    };
+    data.set_has_nectar(true);
+    add_occupant(&mut world, pos, id);
+    let stored_hive = hive(&mut world, pos);
+    assert_eq!(stored_hive.stored.len(), 1);
+    assert!(
+        stored_hive.stored[0].has_nectar(),
+        "the stored data keeps HasNectar"
+    );
+    assert_eq!(
+        stored_hive.stored[0].min_ticks_in_hive,
+        MIN_OCCUPATION_TICKS_NECTAR
+    );
+    assert!(
+        world.context_ref().entities.get(id).is_none(),
+        "the bee is discarded"
+    );
+    // The stay ends after 2401 ticks: it leaves once (never twice) and the honey grows.
+    for _ in 0..2402 {
+        ticker(&mut world, pos);
+    }
+    let bees = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                matches!(mob.species, crate::entity::mob::species::Species::Bee(_))
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(bees, 1, "exactly one bee is released");
+    assert_eq!(
+        crate::blocks::families::state::get_int(world.state(pos), "honey_level"),
+        Some(1),
+        "the release grows the honey"
+    );
+    assert!(hive(&mut world, pos).stored.is_empty());
+}
+
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
 /// H/V/X/R lines must be the committed one.
 #[test]

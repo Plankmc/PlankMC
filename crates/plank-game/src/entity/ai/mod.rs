@@ -250,6 +250,13 @@ pub trait Navigator {
     fn set_malus(&mut self, path_type: PathType, malus: f32) {
         let _ = (path_type, malus);
     }
+    /// `setMaxVisitedNodesMultiplier` (the bee's paths scale the node cap). Does nothing by
+    /// default.
+    fn set_visited_nodes_multiplier(&mut self, multiplier: f32) {
+        let _ = multiplier;
+    }
+    /// `resetMaxVisitedNodesMultiplier`. Does nothing by default.
+    fn reset_visited_nodes_multiplier(&mut self) {}
 }
 
 /// A request a [`RecordingNavigator`] recorded.

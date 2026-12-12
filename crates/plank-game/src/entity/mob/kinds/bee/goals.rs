@@ -11,7 +11,6 @@ use crate::entity::ai::AiCx;
 use crate::entity::ai::goal::combat::MeleeAttackGoal;
 use crate::entity::ai::goal::target::{HurtByTargetGoal, NearestAttackableTargetGoal};
 use crate::entity::ai::goal::{Flags, MOVE, reduced_tick_delay};
-use crate::entity::ai::random_pos;
 use crate::entity::mob::anger;
 use crate::entity::mob::kinds::bee::{
     self, BeeData, COOLDOWN_BEFORE_LOCATING_NEW_FLOWER, COOLDOWN_BEFORE_LOCATING_NEW_HIVE,
@@ -681,6 +680,7 @@ impl GoToHiveGoal {
             data.go_to_hive_ticks_stuck = 0;
         });
         cx.nav.stop();
+        cx.nav.reset_visited_nodes_multiplier();
     }
 
     /// `tick`: travel counting with a 2400-tick cap (the hive dropped and blacklisted), then
@@ -759,14 +759,9 @@ fn has_reached_target(cx: &AiCx<'_, '_>, target: BlockPos) -> bool {
 /// `pathfindRandomlyTowards`: a random air position towards the target, with the visited
 /// nodes of the navigation halved.
 fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
-    let target_vec = Vec3::new(
-        f64::from(target.x),
-        f64::from(target.y),
-        f64::from(target.z),
-    );
-    #[allow(clippy::cast_possible_truncation, reason = "the y difference is small")]
+    let target_vec = crate::entity::ai::navigation::bottom_center(target);
     let y_delta = target.y - cx.mob.base().block_pos().y;
-    let _y_adjust = if y_delta > 2 {
+    let y_adjust = if y_delta > 2 {
         4
     } else if y_delta < -2 {
         -4
@@ -781,27 +776,29 @@ fn pathfind_randomly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) {
     } else {
         (6, 8)
     };
-    if let Some(next) = random_pos::default_pos_towards(
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float constant")]
+    let max_radians = f64::from((std::f64::consts::PI / 10.0) as f32);
+    if let Some(next) = crate::entity::ai::goal::flying::air_pos_towards(
         cx.mob,
         &*cx.nav,
         xz_dist,
         y_dist,
+        y_adjust,
         target_vec,
-        std::f64::consts::FRAC_PI_2 / 8.0,
+        max_radians,
     ) {
+        cx.nav.set_visited_nodes_multiplier(0.5);
         cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.0);
     }
 }
 
 /// `pathfindDirectlyTowards`: a direct path with the visited nodes multiplied by ten.
 fn pathfind_directly_towards(cx: &mut AiCx<'_, '_>, target: BlockPos) -> bool {
-    cx.nav.move_to_pos(
-        cx.mob,
-        f64::from(target.x),
-        f64::from(target.y),
-        f64::from(target.z),
-        1.0,
-    );
+    // `int closeEnough = this.closerThan(targetPos, 3) ? 1 : 2`.
+    let reach = if closer_than(cx, target, 3) { 1 } else { 2 };
+    cx.nav.set_visited_nodes_multiplier(10.0);
+    let path = cx.nav.create_path_to_pos(cx.mob, target, reach);
+    cx.nav.move_to_path(cx.mob, path, 1.0);
     cx.nav.path().is_some_and(|path| path.reached)
 }
 
@@ -852,6 +849,7 @@ impl GoToKnownFlowerGoal {
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         set(cx, |data| data.go_to_flower_travelling_ticks = 0);
         cx.nav.stop();
+        cx.nav.reset_visited_nodes_multiplier();
     }
 
     /// `tick`: travel counting (2400-tick cap drops the flower), then random pathing while
@@ -997,10 +995,11 @@ impl PollinateGoal {
         let Some(flower) = data.flower_pos else {
             return;
         };
+        // `Vec3.atBottomCenterOf(savedFlowerPos).add(0.0, 0.6F, 0.0)`.
         let flower_pos = Vec3::new(
-            f64::from(flower.x),
+            f64::from(flower.x) + 0.5,
             f64::from(flower.y) + HOVER_HEIGHT_WITHIN_FLOWER,
-            f64::from(flower.z),
+            f64::from(flower.z) + 0.5,
         );
         let pollinating_ticks = data.pollinating_ticks + 1;
         set(cx, |data| data.pollinating_ticks = pollinating_ticks);
@@ -1286,23 +1285,22 @@ impl WanderGoal {
             view_vector(cx.mob.base().yaw, cx.mob.base().pitch)
         };
         let towards = normalize(direction);
-        if let Some(found) = random_pos::default_pos_towards(
-            cx.mob,
-            &*cx.nav,
-            8,
-            7,
-            towards,
-            std::f64::consts::FRAC_PI_2,
+        // `HoverRandomPos.getPos(this, 8, 7, dir.x, dir.z, PI/2, 3, 1)`.
+        if let Some(found) = crate::entity::ai::goal::flying::hover_pos(
+            cx.mob, &*cx.nav, 8, 7, towards.x, towards.z, 3, 1,
         ) {
             return Some(found);
         }
-        random_pos::default_pos_towards(
+        // `AirAndWaterRandomPos.getPos(this, 8, 4, -2, dir.x, dir.z, PI/2)`.
+        crate::entity::ai::goal::flying::air_and_water_pos(
             cx.mob,
             &*cx.nav,
             8,
             4,
-            towards,
-            std::f64::consts::FRAC_PI_2,
+            -2,
+            towards.x,
+            towards.z,
+            f64::from(std::f32::consts::FRAC_PI_2),
         )
     }
 }

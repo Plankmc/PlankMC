@@ -684,6 +684,12 @@ pub fn profile(type_id: i32) -> Option<MobPathProfile> {
 fn profile_row(name: &str) -> Option<ProfileRow> {
     Some(match name {
         "minecraft:allay" => (Nav::Fly, EvalKind::Fly, false, true, true, 48.0, &[]),
+        // M11d BE: `Bee.createNavigation` is a `FlyingPathNavigation` (doors closed, no
+        // floating, required path length 48) with the bee's maluses.
+        "minecraft:bee" => (Nav::Fly, EvalKind::Fly, false, true, false, 48.0,
+            &[(PathType::Fire, -1.0), (PathType::Water, -1.0),
+              (PathType::WaterBorder, 16.0), (PathType::Cocoa, -1.0),
+              (PathType::Fence, -1.0)]),
         "minecraft:armadillo" | "minecraft:camel" | "minecraft:camel_husk" | "minecraft:cat"
         | "minecraft:cow" | "minecraft:donkey" | "minecraft:happy_ghast" | "minecraft:horse"
         | "minecraft:mooshroom" | "minecraft:mule" | "minecraft:ocelot" | "minecraft:panda"

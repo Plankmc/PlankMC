@@ -807,6 +807,8 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
         && hoglin::allows_love(mob)
         // M11c1 MR: the camel husk never falls in love.
         && !matches!(mob.species, Species::CamelHusk(_))
+        // M11d TT: a turtle carrying an egg cannot fall in love.
+        && turtle::allows_love(mob)
 }
 
 /// `getMaxHeadYRot`: 75, the armadillo's own.

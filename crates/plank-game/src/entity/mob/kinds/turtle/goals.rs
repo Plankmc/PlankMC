@@ -614,7 +614,7 @@ impl LayEgg {
             if matches!(decision, Decision::Allow) {
                 set(cx.mob, |turtle| turtle.set_laying_egg(true));
             }
-        } else if lay_egg_counter > adjusted_tick_delay(false, 200) {
+        } else if lay_egg_counter > adjusted_tick_delay(true, 200) {
             let egg_pos = BlockPos::new(
                 self.walk.block_pos.x,
                 self.walk.block_pos.y + 1,
@@ -669,9 +669,9 @@ impl LayEgg {
         }
     }
 
-    /// `requiresUpdateEveryTick`.
+    /// `requiresUpdateEveryTick`: the `MoveToBlockGoal`'s true.
     pub fn requires_update_every_tick(&self) -> bool {
-        false
+        true
     }
 }
 
@@ -750,9 +750,9 @@ impl GoToWater {
         self.walk.tick(cx, 160);
     }
 
-    /// `requiresUpdateEveryTick`.
+    /// `requiresUpdateEveryTick`: the `MoveToBlockGoal`'s true.
     pub fn requires_update_every_tick(&self) -> bool {
-        false
+        true
     }
 }
 
@@ -1054,9 +1054,10 @@ pub struct RandomStroll {
 
 impl Default for RandomStroll {
     fn default() -> Self {
-        Self {
-            stroll: RandomStrollGoal::new(1.0),
-        }
+        // `new TurtleRandomStrollGoal(this, 1.0, 100)`: the turtle's interval is 100.
+        let mut stroll = RandomStrollGoal::new(1.0);
+        stroll.interval = 100;
+        Self { stroll }
     }
 }
 

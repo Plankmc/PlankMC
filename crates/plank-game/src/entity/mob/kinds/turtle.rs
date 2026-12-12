@@ -242,6 +242,14 @@ pub fn is_food(item: plank_items::ItemId) -> bool {
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
 
+/// `Turtle.canFallInLove`: not while carrying an egg (true for another mob).
+pub fn allows_love(mob: &Mob) -> bool {
+    match &mob.species {
+        super::super::species::Species::Turtle(data) => !data.has_egg,
+        _ => true,
+    }
+}
+
 /// The mob's sound events: the adult's or the baby's set.
 pub fn sounds(mob: &Mob) -> MobSoundSet {
     let baby = mob.is_baby();

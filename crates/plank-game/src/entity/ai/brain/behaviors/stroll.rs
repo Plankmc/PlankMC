@@ -127,6 +127,7 @@ impl RandomStroll {
                     -2,
                     view.x,
                     view.z,
+                    f64::from(std::f32::consts::FRAC_PI_2),
                 )
             }
         };
