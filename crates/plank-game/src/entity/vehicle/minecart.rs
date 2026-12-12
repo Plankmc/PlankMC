@@ -737,8 +737,13 @@ fn push_motion(world: &mut dyn BlockWorld, id: i32, x: f64, y: f64, z: f64) {
     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
         return;
     }
-    let m = motion(world, id);
-    set_motion(world, id, Vec3::new(m.x + x, m.y + y, m.z + z));
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let m = entity.base.motion;
+        entity.base.motion = Vec3::new(m.x + x, m.y + y, m.z + z);
+        // `Entity.push` marks the motion for the tracker: the viewers get it this tick, not
+        // at the next periodic update.
+        entity.base.needs_sync = true;
+    }
 }
 
 /// `Entity.move(SELF, delta)` of the minecart: the shared move with the cart's facts, then the

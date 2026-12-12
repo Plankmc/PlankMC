@@ -802,3 +802,40 @@ fn loop_trace_matches_the_reference() {
         &problems[..problems.len().min(8)]
     );
 }
+
+/// A cart-cart push marks the new motion for the tracker on both carts (`Entity.push`'s
+/// `needsSync`): the motion packet goes out in the same tick, not at the next periodic
+/// update.
+#[test]
+fn a_cart_push_marks_the_motion_for_the_tracker() {
+    let mut world = MemoryWorld::new();
+    let a = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(0.2, 0.0, 0.0),
+    )
+    .expect("a cart");
+    let b = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(1.5, 64.0, 0.5),
+        Vec3::new(-0.2, 0.0, 0.0),
+    )
+    .expect("a cart");
+    for id in [a, b] {
+        world.context().entities.get_mut(id).unwrap().base.needs_sync = false;
+    }
+    super::push_and_pickup_entities(&mut world, a);
+    let marked = |world: &MemoryWorld, id: i32| {
+        let base = &world.context_ref().entities.get(id).unwrap().base;
+        (base.needs_sync, base.motion)
+    };
+    let (a_sync, a_motion) = marked(&world, a);
+    let (b_sync, b_motion) = marked(&world, b);
+    assert!(a_sync && b_sync, "both carts are marked: {a_sync} {b_sync}");
+    assert!(
+        a_motion.x < 0.2 && b_motion.x > -0.2,
+        "both motions changed: {a_motion:?} {b_motion:?}"
+    );
+}
