@@ -558,6 +558,17 @@ fn push_and_pickup_entities(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// `AbstractMinecart.push(Entity)` of the stored cart `id` pushed by the mob `pushed_by` (a
+/// mob's `pushEntities` calls `other.push(mob)` on every pushable entity it overlaps, carts
+/// included). Returns false when `id` is not a minecart.
+pub(crate) fn pushed_by_mob(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) -> bool {
+    if kind_of(world, id).is_none() {
+        return false;
+    }
+    minecart_push(world, id, pushed_by);
+    true
+}
+
 /// `Entity.isPushable` for a stored entity: alive and of a kind that is pushable (a vehicle
 /// or a mob; items, orbs, projectiles and static entities are not). A spectator player or a
 /// mob on a climbable block is not pushable in vanilla; players are not stored and the

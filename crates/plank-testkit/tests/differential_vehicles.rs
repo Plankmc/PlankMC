@@ -370,19 +370,19 @@ fn cart_loop() {
                 (
                     "ca",
                     "minecart",
-                    [4.5, -60.0, -4.5],
+                    [4.0, -60.0, -5.0],
                     "{Tags:[\"ca\"],PersistenceRequired:1b,Silent:1b,Motion:[0.5d,0.0d,0.0d]}",
                 ),
                 (
                     "cb",
                     "minecart",
-                    [-3.5, -60.0, 5.5],
+                    [-4.0, -60.0, 5.0],
                     "{Tags:[\"cb\"],PersistenceRequired:1b,Silent:1b,Motion:[-0.5d,0.0d,0.0d],Passengers:[{id:\"minecraft:pig\",NoAI:1b,Silent:1b}]}",
                 ),
                 (
                     "ch",
                     "hopper_minecart",
-                    [-7.5, -60.0, -4.5],
+                    [-8.0, -60.0, -5.0],
                     "{Tags:[\"ch\"],PersistenceRequired:1b,Silent:1b,Motion:[0.5d,0.0d,0.0d]}",
                 ),
             ];

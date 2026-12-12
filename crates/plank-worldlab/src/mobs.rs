@@ -1464,6 +1464,15 @@ fn saved_items(entity: &plank_nbt::Compound) -> BTreeMap<String, f64> {
 /// The tagged mobs, the census and the untagged samples of one snapshot.
 type SnapshotParts = (Vec<MobSample>, BTreeMap<String, f64>, Vec<CensusSample>);
 
+/// The game tick of the next snapshot: the first tick of the grid `g0 + k * interval` after the
+/// `previous` snapshot (the first snapshot is taken at `g0`).
+fn next_snapshot_tick(g0: i64, interval: i64, previous: Option<i64>) -> i64 {
+    match previous {
+        None => g0,
+        Some(last) => g0 + ((last - g0) / interval + 1) * interval,
+    }
+}
+
 /// A snapshot from the saved entity chunks.
 fn read_snapshot(
     server: &TickServer,
@@ -1669,9 +1678,22 @@ async fn drive(
     let mut pending: Vec<(u32, &String)> = scenario.timed.iter().map(|(t, c)| (*t, c)).collect();
     pending.sort_by_key(|(t, _)| *t);
     let mut next_timed = 0;
+    let interval = i64::from(scenario.snapshot) * 20;
+    let mut previous: Option<i64> = None;
     loop {
+        // Snapshots sit on a grid of game time: a flush that takes a tick longer on one server
+        // must not give it a longer sampling period, or a fast loop (a minecart lap) is sampled
+        // at different phases on the two servers and its travel and lap times drift apart.
+        let target = next_snapshot_tick(g0, interval, previous);
+        let mut now = game(crew.rcon("time query gametime").await?)?;
+        while now < target {
+            let wait = u64::try_from((target - now) * 50).unwrap_or(0);
+            crew.pump(Duration::from_millis(wait.saturating_sub(30).max(5)))
+                .await?;
+            now = game(crew.rcon("time query gametime").await?)?;
+        }
+        previous = Some(now);
         crew.rcon("save-all flush").await?;
-        let now = game(crew.rcon("time query gametime").await?)?;
         let (mobs, census, census_samples) = read_snapshot(server, &chunks, scenario)?;
         let stands = crew.players().iter().map(LivingPlayer::position).collect();
         let t = (now - g0) as f64 / 20.0;
@@ -1696,8 +1718,6 @@ async fn drive(
             }
             next_timed += 1;
         }
-        crew.pump(Duration::from_secs(u64::from(scenario.snapshot)))
-            .await?;
     }
     for (player, &mark) in crew.players().iter().zip(&marks) {
         let (events, damage) = hurt_stats(player, mark);
@@ -2775,6 +2795,17 @@ pub fn compare_metrics(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapshots_sit_on_a_grid_of_game_time() {
+        // The first at the start, then every interval whatever a flush adds to a tick.
+        assert_eq!(next_snapshot_tick(100, 40, None), 100);
+        assert_eq!(next_snapshot_tick(100, 40, Some(100)), 140);
+        assert_eq!(next_snapshot_tick(100, 40, Some(141)), 180);
+        // A late snapshot does not make the next one earlier than its slot.
+        assert_eq!(next_snapshot_tick(100, 40, Some(179)), 180);
+        assert_eq!(next_snapshot_tick(100, 40, Some(230)), 260);
+    }
+
     use super::*;
 
     const SCENARIO: &str = "\
