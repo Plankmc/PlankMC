@@ -541,6 +541,39 @@ fn m11d_be_spawn_placement_lines_match_the_oracle() {
     );
 }
 
+/// `Bee.getWalkTargetValue`: an air block is worth 10 whatever the light, any other block 0
+/// (it overrides the animal's grass-and-light value).
+#[test]
+fn m11d_be_walk_target_prefers_air() {
+    let mut h = harness();
+    let air = BlockPos::new(1, 64, 1);
+    assert_eq!(h.mob(|cx| walk_target_value(cx, air)), Some(10.0));
+    // A block in the same level (the harness mob's floor is not there, so place one).
+    let solid = BlockPos::new(2, 63, 1);
+    h.world.put(
+        solid,
+        plank_data::blocks::default_state("minecraft:stone").unwrap(),
+    );
+    assert_eq!(h.mob(|cx| walk_target_value(cx, solid)), Some(0.0));
+}
+
+/// `Bee.createNavigation` is a `FlyingPathNavigation` (the fly evaluator), not the ground one.
+#[test]
+fn m11d_be_navigation_is_flying() {
+    let type_id = crate::entity::types::type_id("minecraft:bee").unwrap();
+    let nav = crate::entity::ai::navigation::PathNavigation::for_type(type_id, 16.0);
+    assert_eq!(nav.evaluator_name(), "FlyNodeEvaluator");
+}
+
+/// `Bee.omnidirectionalAirMover` is true (its vertical air friction is the horizontal one);
+/// another animal keeps the default.
+#[test]
+fn m11d_be_is_an_omnidirectional_air_mover() {
+    assert!(Species::Bee(BeeData::default()).is_omnidirectional_air_mover());
+    let cow = crate::entity::types::type_id("minecraft:cow").unwrap();
+    assert!(!Species::for_type(cow).is_omnidirectional_air_mover());
+}
+
 /// The flying move control: a wanted position turns the bee, sets its flying speed and
 /// vertical input, consumes the operation and keeps gravity off; a wait clears the inputs.
 #[test]
@@ -566,6 +599,7 @@ fn m11d_be_flying_move_control() {
     assert!(cx.base().no_gravity, "a moving flying mob has no gravity");
     let body = cx.mob_mut().mob.body;
     assert!(body.speed > 0.0, "the flying speed drives it");
+    assert!(body.zza > 0.0, "Mob.setSpeed also sets the forward impulse");
     assert!(body.yya > 0.0, "the target above pulls it up");
     assert!(cx.base().yaw != 0.0, "it turns toward the target");
     // Waiting: the inputs are cleared, the gravity untouched.

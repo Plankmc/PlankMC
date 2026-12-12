@@ -70,6 +70,10 @@ pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> f32 {
     if let Some(value) = crate::entity::mob::kinds::turtle::walk_target_value(cx, pos) {
         return value;
     }
+    // M11d BE: the bee's (air 10, everything else 0).
+    if let Some(value) = crate::entity::mob::kinds::bee::walk_target_value(cx, pos) {
+        return value;
+    }
     let world = cx.world.as_dyn();
     let species = &cx.mob().species;
     // ES: the enderman's `getWalkTargetValue` is 0; the cubes are no `Animal`.
@@ -598,6 +602,12 @@ mod tests {
             run(&mut world, cow, |cx| walk_target_value(cx, grass)),
             10.0
         );
+        // The bee overrides the animal value: air 10 whatever the light, any block 0.
+        let (bee, _) = add(&mut world, "bee");
+        assert_eq!(run(&mut world, bee, |cx| walk_target_value(cx, p)), 10.0);
+        let solid = BlockPos::new(7, 1, 7);
+        world.put(solid, st("stone"));
+        assert_eq!(run(&mut world, bee, |cx| walk_target_value(cx, solid)), 0.0);
         world.set_sky_light(p, 15);
         assert_eq!(light_magic_value(&world, p), 1.0);
         world.context().environment.dimension = "minecraft:the_nether";

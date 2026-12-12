@@ -304,7 +304,9 @@ pub fn move_control_tick(
     };
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
     let speed = (moves.speed_modifier * attribute) as f32;
+    // `Mob.setSpeed`: the speed and the forward impulse.
     cx.mob_mut().mob.body.speed = speed;
+    cx.mob_mut().mob.body.zza = speed;
     let sd = (xd * xd + zd * zd).sqrt();
     if yd.abs() > 1.0e-5 || sd.abs() > 1.0e-5 {
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
@@ -749,6 +751,19 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
             set_bee_fields(cx, |data| data.hive_pos = None);
         }
     }
+}
+
+/// `Bee.getWalkTargetValue(pos)`: an air block is worth 10, everything else 0 (the bee
+/// overrides the animal's grass-and-light value). `None` for another mob.
+pub fn walk_target_value(cx: &MobCtx<'_>, pos: BlockPos) -> Option<f32> {
+    if !is_bee(&cx.mob().species) {
+        return None;
+    }
+    Some(if plank_data::blocks::is_air(cx.world.state(pos)) {
+        10.0
+    } else {
+        0.0
+    })
 }
 
 /// The squared distance between two positions.

@@ -583,13 +583,30 @@ impl StaticEntity {
         );
         raw.insert("OnGround", Tag::Byte(i8::from(base.on_ground)));
         if let Some(block) = block {
-            if raw.contains_key("TileX") && !raw.contains_key("block_pos") {
-                raw.insert("TileX", Tag::Int(block.x));
-                raw.insert("TileY", Tag::Int(block.y));
-                raw.insert("TileZ", Tag::Int(block.z));
-            } else {
-                raw.insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
-            }
+            self.set_block_pos(block);
+        }
+    }
+
+    /// The stored position becomes `pos` and, for a hanging record with a `block`, the block
+    /// follows it (`BlockAttachedEntity.setPos` recalculates the bounding box): what a summon
+    /// needs after loading at the origin and snapping to the command position.
+    pub fn snap_to(&mut self, pos: Vec3, block: Option<BlockPos>) {
+        self.raw.insert("Pos", doubles(pos));
+        if let Some(block) = block {
+            self.set_block_pos(block);
+        }
+    }
+
+    /// The hanging block, in the form the record stores it (`block_pos`, or the older
+    /// `TileX`/`TileY`/`TileZ`).
+    fn set_block_pos(&mut self, block: BlockPos) {
+        if self.raw.contains_key("TileX") && !self.raw.contains_key("block_pos") {
+            self.raw.insert("TileX", Tag::Int(block.x));
+            self.raw.insert("TileY", Tag::Int(block.y));
+            self.raw.insert("TileZ", Tag::Int(block.z));
+        } else {
+            self.raw
+                .insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
         }
     }
 }

@@ -347,13 +347,23 @@ fn floor(value: f64) -> i32 {
 fn flying_pos(cx: &mut MobCtx<'_>, nav: &dyn Navigator) -> Option<Vec3> {
     let yaw = cx.base().yaw.to_radians();
     let (x_dir, z_dir) = (f64::from(-yaw.sin()), f64::from(yaw.cos()));
-    hover_pos(cx, nav, 8, 7, x_dir, z_dir, 3, 1)
-        .or_else(|| air_and_water_pos(cx, nav, 8, 4, -2, x_dir, z_dir))
+    hover_pos(cx, nav, 8, 7, x_dir, z_dir, 3, 1).or_else(|| {
+        air_and_water_pos(
+            cx,
+            nav,
+            8,
+            4,
+            -2,
+            x_dir,
+            z_dir,
+            f64::from(std::f32::consts::FRAC_PI_2),
+        )
+    })
 }
 
 /// `HoverRandomPos.getPos(mob, 8, 7, xDir, zDir, PI/2, 3, 1)`.
 #[allow(clippy::too_many_arguments, reason = "vanilla's signature")]
-fn hover_pos(
+pub(crate) fn hover_pos(
     cx: &mut MobCtx<'_>,
     nav: &dyn Navigator,
     horizontal: i32,
@@ -395,6 +405,7 @@ pub(crate) fn air_and_water_pos(
     flying_height: i32,
     x_dir: f64,
     z_dir: f64,
+    max_radians: f64,
 ) -> Option<Vec3> {
     let restrict = random_pos::mob_restricted(cx, f64::from(horizontal));
     generate_random_pos(cx, |cx| {
@@ -406,7 +417,7 @@ pub(crate) fn air_and_water_pos(
             flying_height,
             x_dir,
             z_dir,
-            f64::from(std::f32::consts::FRAC_PI_2),
+            max_radians,
         )?;
         let pos = pos_toward_direction(cx, f64::from(horizontal), direction);
         if random_pos::is_outside_limits(cx.world.as_dyn(), pos)
@@ -420,6 +431,33 @@ pub(crate) fn air_and_water_pos(
         });
         (!random_pos::has_malus(cx, nav, pos)).then_some(pos)
     })
+}
+
+/// `AirRandomPos.getPosTowards(mob, h, v, flyingHeight, towardsPos, maxXzRadiansFromDir)`:
+/// the air-and-water search, then a water position refused.
+pub(crate) fn air_pos_towards(
+    cx: &mut MobCtx<'_>,
+    nav: &dyn Navigator,
+    horizontal: i32,
+    vertical: i32,
+    flying_height: i32,
+    towards: Vec3,
+    max_radians: f64,
+) -> Option<Vec3> {
+    let pos = cx.base().pos;
+    let (x_dir, z_dir) = (towards.x - pos.x, towards.z - pos.z);
+    let found = air_and_water_pos(
+        cx,
+        nav,
+        horizontal,
+        vertical,
+        flying_height,
+        x_dir,
+        z_dir,
+        max_radians,
+    )?;
+    let block = BlockPos::new(floor(found.x), floor(found.y), floor(found.z));
+    (!crate::fluids::state::fluid_state(cx.world.state(block)).is_water()).then_some(found)
 }
 
 /// `LandRandomPos.generateRandomPosTowardDirection` without the stability check (the hover

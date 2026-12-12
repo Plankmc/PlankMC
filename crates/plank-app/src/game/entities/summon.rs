@@ -150,7 +150,14 @@ impl ServerState {
         }
         let mut tag = nbt.cloned().unwrap_or_default();
         tag.insert("id", Tag::String(type_name.to_owned()));
-        tag.insert("Pos", doubles(pos));
+        // `SummonCommand.createEntity` creates the entity at the origin and loads its tag,
+        // which carries no `Pos` of the command, before `snapTo` moves it to `pos`. The
+        // decode therefore reads the origin when the NBT has no `Pos` of its own, so a
+        // species whose load falls back to its position (the turtle's home) sees what
+        // vanilla sees; the record's position is set to `pos` after the decode.
+        if !tag.contains_key("Pos") {
+            tag.insert("Pos", doubles(Vec3::ZERO));
+        }
         if info.class == "item.ItemEntity" {
             return self.summon_item(&tag, pos);
         }
@@ -189,6 +196,14 @@ impl ServerState {
         // `snapTo`: the command's position, the rotation kept.
         entity.base.pos = pos;
         entity.base.old_pos = pos;
+        // A hanging static entity derives its block from its position
+        // (`BlockAttachedEntity.setPos` recalculates the bounding box): the decode read the
+        // origin, so the position and the block are written for the command's position.
+        let Entity { base, kind } = &mut entity;
+        if let EntityKind::Static(stored) = kind {
+            let block = stored.block_pos().map(|_| containing(base.pos));
+            stored.snap_to(base.pos, block);
+        }
         if entity.base.uuid != 0 && self.uuid_in_use(entity.base.uuid) {
             return Err(SummonError::DuplicateUuid);
         }

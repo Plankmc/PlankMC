@@ -888,6 +888,13 @@ impl PathNavigation {
     /// `tick`.
     pub fn tick(&mut self, mob: &mut MobCtx<'_>, moves: &mut MoveControl) {
         self.ensure_for(mob);
+        // M11d BE: `Bee.createNavigation`'s anonymous navigation does not tick while the bee
+        // pollinates (the pollinate goal drives the move control then).
+        if let crate::entity::mob::species::Species::Bee(data) = &mob.mob().species
+            && data.pollinating
+        {
+            return;
+        }
         if matches!(self.kind, NavKind::WallClimber { .. }) && Navigator::is_done(self) {
             wall_climber::tick_pending(self, mob, moves);
             return;
