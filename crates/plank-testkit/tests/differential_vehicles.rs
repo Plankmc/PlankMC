@@ -392,7 +392,7 @@ fn cart_loop() {
             let from = lab.s.records().len();
             lab.steps("run", 1800).await?;
             lab.section("carts on the loop", from, Style::FULL, &|l| {
-                l.starts_with("sync ").then(|| l.to_owned())
+                (l.starts_with("sync ") || l.starts_with("motion ")).then(|| l.to_owned())
             });
             Ok(())
         })

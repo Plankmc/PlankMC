@@ -562,7 +562,7 @@ fn push_and_pickup_entities(world: &mut dyn BlockWorld, id: i32) {
 /// or a mob; items, orbs, projectiles and static entities are not). A spectator player or a
 /// mob on a climbable block is not pushable in vanilla; players are not stored and the
 /// climbable check is not modelled.
-fn is_pushable(entity: &crate::entity::Entity) -> bool {
+pub(crate) fn is_pushable(entity: &crate::entity::Entity) -> bool {
     entity.base.is_alive() && matches!(entity.kind, EntityKind::Vehicle(_) | EntityKind::Mob(_))
 }
 
