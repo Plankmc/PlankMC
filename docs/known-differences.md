@@ -377,6 +377,8 @@ differently.
 | Dolphin and mooshroom details | Dolphin ambient sound depends on water; mooshroom effects produce particles | The dolphin sound hook lacks the water fact; mooshroom effect particles and their draws are missing | Later |
 | Animal rotation traces | Rotation uses the reference floating-point calculation | Some fox, frog and llama traces retain a one-ulp rotation difference; the exact traces are parked | Later |
 | Breeding oracle | Separate seeded parent and offspring streams in the fixture | The shared entity random is used; the parent `R` line is not compared | Intentional (random ownership) |
+| Minecart lap times with a mob passenger | In the `rails` world lab the carts lap at Paper's pace; a pig's per-entity random makes Paper's runs vary | Cart physics matches Paper tick for tick in `cart_loop` (1800 ticks from the lab's start positions) and without the pig the lab's travel matches; with the pig riding, Plank's carts stall once around 20 to 25 s and travel about 8 to 10 percent less (lab `rails` DIFFERENT on `carts.travel` and lap times). Not yet proven a Plank bug rather than the passenger's randomness | To be found with the deterministic lockstep differential |
+| Camel mount details | The camel's yaw follows the rider at mounting and its dash-ready sound plays | A 3 to 6 degree yaw difference at mounting; no dash-ready sound | Later |
 
 
 ## Recipes

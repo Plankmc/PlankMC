@@ -795,8 +795,12 @@ persistence rules behind these checks.
 | System fixtures | `crates/plank-game/src/entity/ai/testdata/{boat,minecart,ride,leash,hive,rootvehicle}.digest` | Vehicle movement, ridden input, leash forces, hive occupants and vehicle-stack persistence. The vehicle captures do not alone establish connected-client parity. |
 | Differential | `differential_save::plank_pregenerated_creatures_open_in_paper` | Generated creature identities and interoperability on opening a pregenerated world. |
 
-**TODO (milestone lead):** Add the landing SD differential suites and world-lab farm, pets
-and rails scenarios here, with their actual names and results once integrated.
+The Docker differential suites for these systems are `differential_pets`, `differential_mounts`,
+`differential_vehicles` (with `cart_loop`, a 240-second loop traced per cart against Paper),
+`differential_animals`, `pets_e2e` and `vehicles_e2e`. The world-lab scenarios `farm`, `pets`,
+`herd`, `pasture` and `rails` exercise them over whole areas; at the M11d close `farm`, `pets`,
+`herd` and `pasture` are EQUAL and `rails` differs on lap times with a mob passenger (see the
+known differences).
 
 ## World lab
 
