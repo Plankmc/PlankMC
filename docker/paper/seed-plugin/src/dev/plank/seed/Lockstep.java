@@ -11,7 +11,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.Map;
+import ca.spottedleaf.moonrise.common.util.ThreadUnsafeRandom;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -83,7 +85,8 @@ final class Lockstep implements Listener {
             return true;
         }
         try {
-            begin(Long.parseLong(args[1]), Integer.parseInt(args[2]), args[3], args.length > 4 ? args[4] : "pasture");
+            begin(Long.parseLong(args[1]), Integer.parseInt(args[2]), args[3], args.length > 4 ? args[4] : "pasture",
+                    args.length > 5 && args[5].equals("count"));
             sender.sendMessage("begun " + args[3]);
         } catch (IOException | ReflectiveOperationException | RuntimeException e) {
             plugin.getLogger().warning("lockstep begin failed: " + e);
@@ -142,8 +145,19 @@ final class Lockstep implements Listener {
         }
     }
 
-    private void begin(long seed, int ticks, String runName, String scenario) throws IOException, ReflectiveOperationException {
+    private Recording recording;
+
+    private void begin(long seed, int ticks, String runName, String scenario, boolean count) throws IOException, ReflectiveOperationException {
         world = Bukkit.getWorlds().get(0);
+        recording = null;
+        if (count) {
+            // Replaces the level random (a private final field) by an equivalent source that
+            // records its draws by caller, to find what the reference draws that Plank does not.
+            Object level = ((CraftWorld) world).getHandle();
+            Field f = find(level.getClass(), "random");
+            recording = new Recording(0L);
+            f.set(level, recording);
+        }
         name = runName;
         total = ticks;
         recorded = 0;
@@ -171,8 +185,71 @@ final class Lockstep implements Listener {
         pasture();
         startTime = world.getGameTime();
         lastTime = startTime;
+        if (recording != null) {
+            recording.reset();
+        }
         out.write("# clock offset (loop counter - game time): " + (Bukkit.getCurrentTick() - startTime) + "\n");
         dump();
+        if (recording != null) {
+            recording.on = true;
+        }
+    }
+
+    /** The level random with a draw counter by caller (counting mode only). */
+    static final class Recording extends ThreadUnsafeRandom {
+        volatile boolean on;
+        private final Map<String, Long> byCaller = new TreeMap<>();
+
+        Recording(long seed) {
+            super(seed);
+        }
+
+        synchronized void reset() {
+            byCaller.clear();
+        }
+
+        private synchronized void record() {
+            StringBuilder where = new StringBuilder();
+            int taken = 0;
+            for (StackWalker.StackFrame fr : StackWalker.getInstance().walk(st -> st.toList())) {
+                String cls = fr.getClassName();
+                if (cls.startsWith("java.") || cls.startsWith("jdk.") || cls.startsWith("dev.plank.seed")
+                        || cls.endsWith("ThreadUnsafeRandom") || cls.endsWith("BitRandomSource")
+                        || cls.endsWith("util.RandomSource") || cls.endsWith("Recording")) {
+                    continue;
+                }
+                if (taken++ > 0) {
+                    where.append(" < ");
+                }
+                where.append(cls.substring(cls.lastIndexOf('.') + 1)).append('.').append(fr.getMethodName());
+                if (taken == 4) {
+                    break;
+                }
+            }
+            byCaller.merge(where.toString(), 1L, Long::sum);
+        }
+
+        synchronized String report() {
+            StringBuilder sb = new StringBuilder();
+            byCaller.forEach((k, v) -> sb.append("# L draws ").append(v).append(" x ").append(k).append('\n'));
+            return sb.toString();
+        }
+
+        @Override
+        public int next(int bits) {
+            if (on) {
+                record();
+            }
+            return super.next(bits);
+        }
+
+        @Override
+        public int nextInt() {
+            if (on) {
+                record();
+            }
+            return super.nextInt();
+        }
     }
 
     /** A 9 x 9 pen of oak fence around the point (7, 7); 6 cows, 4 hens, 2 sheep, 2 cows in love. */
@@ -225,6 +302,10 @@ final class Lockstep implements Listener {
         recorded++;
         dump();
         if (recorded >= total) {
+            if (recording != null) {
+                recording.on = false;
+                out.write(recording.report());
+            }
             out.close();
             out = null;
         }

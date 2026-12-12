@@ -100,11 +100,19 @@ enum Pace {
 
 /// One run on a fresh server: the dump text and the server's log.
 fn run(name: &str, seed: i64, pace: Pace, dir: &Path) -> Result<String> {
+    run_with(name, seed, pace, dir, false)
+}
+
+/// [`run`], with the level random's draws counted by caller (`count`).
+fn run_with(name: &str, seed: i64, pace: Pace, dir: &Path, count: bool) -> Result<String> {
     let mut paper = start()?;
     if matches!(pace, Pace::Stepped) {
         paper.freeze()?;
     }
-    let answer = paper.rcon(&format!("lockstep begin {seed} {TICKS} {name}"))?;
+    let answer = paper.rcon(&format!(
+        "lockstep begin {seed} {TICKS} {name} pasture{}",
+        if count { " count" } else { "" }
+    ))?;
     ensure!(answer.contains("begun"), "lockstep begin answered {answer:?}");
     if matches!(pace, Pace::Stepped) {
         println!("tick step: {}", paper.rcon(&format!("tick step {}", TICKS + 5))?.trim());
@@ -507,7 +515,10 @@ fn plank_matches_paper_pasture() {
     let dir = notes_dir("plank_matches_paper_pasture");
     let plank_text = plank_pasture_dump(SEED);
     fs::write(dir.join("plank.txt"), &plank_text).unwrap();
-    let paper_text = run("paper", SEED, Pace::Free, &dir).unwrap();
+    let paper_text = run_with("paper", SEED, Pace::Free, &dir, true).unwrap();
+    for line in paper_text.lines().filter(|l| l.starts_with("# L draws")) {
+        println!("note: paper {line}");
+    }
     let plank = parse(&plank_text);
     let paper = parse(&paper_text);
     println!("note: paper records {}, plank records {}", paper.records.len(), plank.records.len());
