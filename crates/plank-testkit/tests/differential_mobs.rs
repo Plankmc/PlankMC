@@ -647,8 +647,7 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
     for (j, c) in rest.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
-            '}' | ')' if depth > 0 => depth -= 1,
-            ']' if depth > 0 => depth -= 1,
+            '}' | ')' | ']' if depth > 0 => depth -= 1,
             ']' => {
                 end = Some(i + key.len() + j);
                 break;
