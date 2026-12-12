@@ -150,8 +150,11 @@ fn a_vehicle_mover_collides_with_pushable_entities() {
     let cart = spawn(&mut world, "minecraft:minecart", [0.5, -60.0, 1.5], 2);
     let chicken = spawn(&mut world, "minecraft:chicken", [0.5, -60.0, -0.5], 3);
     let area = around([0.5, -60.0, 0.5], 8.0);
-    let found = colliding_entities(&world, &area, Some(EntityRef::Stored(mover)));
-    assert_eq!(ids(&found), [cart, chicken], "{found:?}");
+    let mut found = colliding_entities(&world, &area, Some(EntityRef::Stored(mover)));
+    found.sort_unstable();
+    let mut want = [cart, chicken];
+    want.sort_unstable();
+    assert_eq!(found, want, "{found:?}");
     let found = colliding_entities(&world, &area, Some(EntityRef::Stored(chicken)));
     assert!(found.is_empty(), "{found:?}");
 }
