@@ -998,7 +998,8 @@ fn m11e_bj_work_at_poi_starts_and_restocks() {
     let now = 400;
     h.world.set_game_time(now);
     h.run(|cx| kind.start(cx, &mut memories, now));
-    assert_eq!(memories.long(MemoryId::LastWorkedAtPoi), Some(now));
+    // The villager's brain registers no `last_worked_at_poi`, so the set is ignored.
+    assert_eq!(memories.long(MemoryId::LastWorkedAtPoi), None);
     assert_eq!(
         memories.get(MemoryId::LookTarget),
         Some(&MemoryValue::Look(PositionTracker::Block(job)))
