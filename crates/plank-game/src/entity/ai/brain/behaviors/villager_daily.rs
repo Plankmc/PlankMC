@@ -836,7 +836,7 @@ pub(crate) fn section_center(section: SectionPos) -> BlockPos {
 /// cube with the smallest village distance below the center's (the first in cube order on a
 /// tie), or the center itself.
 pub(crate) fn section_closest_to_village(
-    world: &dyn BlockWorld,
+    world: &dyn crate::world::BlockWorld,
     center: SectionPos,
     radius: i32,
 ) -> SectionPos {

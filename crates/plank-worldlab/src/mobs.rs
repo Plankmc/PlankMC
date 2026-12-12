@@ -4068,6 +4068,7 @@ ks_floor 0.2
             uuid: None,
             strings: BTreeMap::new(),
             nbt,
+            items: BTreeMap::new(),
         }
     }
 

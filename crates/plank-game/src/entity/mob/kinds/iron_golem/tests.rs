@@ -1274,7 +1274,7 @@ fn m11e_ig_offer_flower_picks_the_nearest_gift_candidate() {
     // A mob of another type in range is no candidate.
     h.world
         .add_mob("minecraft:cow", Vec3::new(AT.x, AT.y, AT.z + 1.0));
-    let found = h.run(|cx| nearest_gift_candidate(cx));
+    let found = h.run(nearest_gift_candidate);
     assert_eq!(found, Some(EntityRef::Stored(near)));
 }
 
@@ -1283,7 +1283,7 @@ fn m11e_ig_offer_flower_has_no_candidate_out_of_range() {
     let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
     h.world
         .add_mob("minecraft:villager", Vec3::new(AT.x + 20.0, AT.y, AT.z));
-    assert_eq!(h.run(|cx| nearest_gift_candidate(cx)), None);
+    assert_eq!(h.run(nearest_gift_candidate), None);
 }
 
 #[test]
