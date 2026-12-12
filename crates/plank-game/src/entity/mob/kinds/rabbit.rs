@@ -868,7 +868,7 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 fn face_point(yaw: &mut f32, face_x: f64, face_z: f64, from: Vec3) {
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
     let degrees = (crate::util::mth::atan2(face_z - from.z, face_x - from.x) * 180.0
-        / std::f64::consts::PI) as f32;
+        / f64::from(std::f32::consts::PI)) as f32;
     *yaw = degrees - 90.0;
 }
 

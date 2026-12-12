@@ -124,11 +124,11 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate,
-    ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent, DebugEventValue,
-    EntityDataValue, EntityEvent, EntityPositionSync, Explode, GameEvent, HurtAnimation,
-    InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, OpenScreen,
-    ParticleOptions, PlayerPosition, PositionPath, ProjectilePower, RemoveEntities,
+    AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate, BossEvent,
+    BossEventOperation, ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent,
+    DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync, Explode, GameEvent,
+    HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
+    OpenScreen, ParticleOptions, PlayerPosition, PositionPath, ProjectilePower, RemoveEntities,
     RemoveMobEffect, SectionBlocksUpdate, SetEntityData, SetEntityMotion, SetExperience, SetHealth,
     Sound, SoundEntity, SoundEventRef, TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta,
     debug_subscription, unpack_degrees,
@@ -141,7 +141,7 @@ use crate::blocks_cases::{canon, pos_text, state_name};
 use crate::client::{Captured, JoinTrace, Session, operators_json};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
-    start_plank_launch,
+    start_plank_launch, with_dimensions,
 };
 use crate::interaction::face_centre;
 pub use crate::inventory_cases::Kind;
@@ -223,6 +223,10 @@ pub struct TickSetup {
     /// Extra `server.properties` entries for Paper (for example `pause-when-empty-seconds`,
     /// which a script without a player must switch off). Plank ignores them.
     pub paper_properties: Vec<(String, String)>,
+    /// Keep the nether and the end loaded, with this level type (for example
+    /// `minecraft:flat_all_dimensions`), as `PaperProps::with_dimensions` does for Paper;
+    /// `None` loads the overworld only.
+    pub dimensions: Option<String>,
 }
 
 impl Default for TickSetup {
@@ -239,6 +243,7 @@ impl Default for TickSetup {
             biome: None,
             paper_files: Vec::new(),
             paper_properties: Vec::new(),
+            dimensions: None,
         }
     }
 }
@@ -306,6 +311,14 @@ impl TickSetup {
             format!("minecraft:{name}")
         };
         self.biome = Some(id);
+        self
+    }
+
+    /// The same setup with the nether and the end loaded on both servers, generated with
+    /// `level_type` (for example `minecraft:flat_all_dimensions`).
+    #[must_use]
+    pub fn with_dimensions(mut self, level_type: &str) -> Self {
+        self.dimensions = Some(level_type.to_owned());
         self
     }
 }
@@ -413,6 +426,10 @@ impl TickServer {
                 if let (None, Some(biome)) = (&setup.world, &setup.biome) {
                     props = props.with_env("GENERATOR_SETTINGS", &flat_generator_settings(biome));
                 }
+                if let Some(level_type) = &setup.dimensions {
+                    props = props.with_dimensions();
+                    level_type.clone_into(&mut props.level_type);
+                }
                 props.simulation_distance = setup.simulation_distance;
                 for (key, value) in &setup.paper_properties {
                     props = props.with(key, value);
@@ -450,7 +467,11 @@ impl TickServer {
                 settings.view_distance = setup.view_distance;
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
-                let config = reference_world(world.path());
+                let mut config = reference_world(world.path());
+                if let Some(level_type) = &setup.dimensions {
+                    config = with_dimensions(config);
+                    level_type.clone_into(&mut config.level_type);
+                }
                 let mut plank = PlankConfig::default();
                 if let Some(cap) = setup.max_block_ticks {
                     plank.ticks.max_block_ticks = cap;
@@ -1611,6 +1632,9 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
                 b.b1
             )
         }),
+        cb::BOSS_EVENT => {
+            decoded::<BossEvent>(body).map(|b| format!("boss_event {}", boss_text(&b.operation)))
+        }
         cb::DEBUG_EVENT => decoded::<DebugEvent>(body).map(|e| match e.event {
             DebugEventValue::NeighborUpdate(pos) => format!("neighbor_update {}", pos_text(pos)),
             DebugEventValue::Other {
@@ -1626,6 +1650,38 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
         _ => Ok(packet.name().trim_start_matches("minecraft:").to_owned()),
     };
     result.unwrap_or_else(|e| format!("{} {e}", packet.name()))
+}
+
+/// A boss bar operation as text, without its (random per server) bar UUID.
+fn boss_text(operation: &BossEventOperation) -> String {
+    match operation {
+        BossEventOperation::Add {
+            name,
+            progress,
+            color,
+            overlay,
+            darken_screen,
+            play_boss_music,
+            create_world_fog,
+        } => format!(
+            "add name {name:?} progress {progress} color {color:?} overlay {overlay:?} flags {}",
+            BossEventOperation::flags(*darken_screen, *play_boss_music, *create_world_fog)
+        ),
+        BossEventOperation::Remove => "remove".to_owned(),
+        BossEventOperation::UpdateProgress(progress) => format!("progress {progress}"),
+        BossEventOperation::UpdateName(name) => format!("name {name:?}"),
+        BossEventOperation::UpdateStyle { color, overlay } => {
+            format!("style {color:?} {overlay:?}")
+        }
+        BossEventOperation::UpdateProperties {
+            darken_screen,
+            play_boss_music,
+            create_world_fog,
+        } => format!(
+            "properties flags {}",
+            BossEventOperation::flags(*darken_screen, *play_boss_music, *create_world_fog)
+        ),
+    }
 }
 
 /// The chunk of a `block_update` or `section_blocks_update`.

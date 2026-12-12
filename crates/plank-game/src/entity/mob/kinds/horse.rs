@@ -274,19 +274,15 @@ pub const fn variant_markings(packed: i32) -> i32 {
     (packed & 0xff00) >> 8
 }
 
-/// The horse fields of `mob`.
+/// The horse base fields of `mob`: every horse-family kind (the horse, the chested horses,
+/// the undead horses and the llamas), so one implementation of the abstract horse behaviour
+/// serves them all.
 fn horse_of(mob: &Mob) -> Option<&HorseData> {
-    match &mob.species {
-        Species::Horse(data) => Some(data),
-        _ => None,
-    }
+    abstract_horse::with_horse(mob, |horse| horse)
 }
 
 fn horse_of_mut(mob: &mut Mob) -> Option<&mut HorseData> {
-    match &mut mob.species {
-        Species::Horse(data) => Some(data),
-        _ => None,
-    }
+    abstract_horse::with_horse_mut(mob, |horse| horse)
 }
 
 /// The flags byte of `DATA_ID_FLAGS`.
@@ -902,10 +898,10 @@ pub fn get_breed_offspring(
 }
 
 /// The three mixed attributes, in `setOffspringAttributes`'s order (health, jump, speed).
-type OffspringAttributes = [(&'static str, f64); 3];
+pub(crate) type OffspringAttributes = [(&'static str, f64); 3];
 
 /// `setOffspringAttributes`: the three attributes mixed from both parents' base values.
-fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
+pub(crate) fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttributes {
     let own = cx.mob().living.attributes.clone();
     let theirs = match cx
         .world
@@ -946,7 +942,10 @@ fn offspring_attributes(cx: &mut MobCtx<'_>, partner: i32) -> OffspringAttribute
 }
 
 /// Writes the mixed attributes onto the child.
-fn apply_offspring_attributes(child: &mut crate::entity::Entity, attributes: &OffspringAttributes) {
+pub(crate) fn apply_offspring_attributes(
+    child: &mut crate::entity::Entity,
+    attributes: &OffspringAttributes,
+) {
     let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind else {
         return;
     };
@@ -1008,7 +1007,60 @@ pub fn mount_menu(mob: &Mob, container_id: i32, inventory_columns: usize) -> cra
 /// the menu's external storage and sends the mount screen packet.
 pub fn horse_menu(cx: &MobCtx<'_>, container_id: i32) -> Option<crate::menu::Menu> {
     horse_of(cx.mob())?;
-    Some(mount_menu(cx.mob(), container_id, 0))
+    Some(mount_menu(cx.mob(), container_id, mount_columns(cx.mob())))
+}
+
+/// The mount screen's chest columns (`getInventoryColumns`): a chested donkey's or mule's
+/// five, a llama's strength when it wears a chest, none otherwise.
+pub fn mount_columns(mob: &Mob) -> usize {
+    if let Some(chest) = super::abstract_chested_horse::chest_of(mob) {
+        return chest.columns();
+    }
+    let data = match &mob.species {
+        Species::Llama(data) => Some(data),
+        Species::TraderLlama(data) => Some(&data.llama),
+        _ => None,
+    };
+    data.map_or(0, |data| {
+        usize::try_from(data.inventory_columns().max(0)).unwrap_or(0)
+    })
+}
+
+/// The first chest slot of a mount's inventory: a llama's chest is the whole inventory; the
+/// horse family keeps its saddle and armour in front.
+pub fn chest_start(mob: &Mob) -> usize {
+    match &mob.species {
+        Species::Llama(_) | Species::TraderLlama(_) => 0,
+        _ => super::super::inventory::CHEST_START,
+    }
+}
+
+/// The `columns * 3` chest slots the mount screen shows, read from the mount's inventory.
+pub fn read_chest(mob: &Mob, columns: usize) -> Vec<plank_items::ItemSlot> {
+    let start = chest_start(mob);
+    abstract_horse::with_horse(mob, |horse| {
+        horse
+            .inventory
+            .slots()
+            .iter()
+            .skip(start)
+            .take(columns * 3)
+            .cloned()
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Writes the mount screen's chest slots back into the mount's inventory.
+pub fn write_chest(mob: &mut Mob, columns: usize, slots: &[plank_items::ItemSlot]) {
+    let start = chest_start(mob);
+    let _ = abstract_horse::with_horse_mut(mob, |horse| {
+        for (index, slot) in slots.iter().take(columns * 3).enumerate() {
+            if horse.inventory.get(start + index) != slot {
+                horse.inventory.set(start + index, slot.clone());
+            }
+        }
+    });
 }
 
 /// Whether a player may open `mob`'s mount screen (`HasCustomInventoryScreen`): an adult,
@@ -1019,6 +1071,11 @@ pub fn opens_mount_screen(mob: &Mob) -> bool {
     }
     match &mob.species {
         Species::Camel(_) | Species::CamelHusk(_) => true,
+        // M11d NT: a tame nautilus opens its mount screen (saddle and armour).
+        Species::Nautilus(_) | Species::ZombieNautilus(_) => mob
+            .species
+            .nautilus_base()
+            .is_some_and(super::abstract_nautilus::NautilusBase::is_tame),
         _ => abstract_horse::with_horse(mob, HorseData::is_tamed).unwrap_or(false),
     }
 }

@@ -41,6 +41,7 @@ use crate::loot::random::RandomSource;
 use crate::world::block_events::block_event;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, updater};
 
@@ -378,6 +379,18 @@ fn openers_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut Openers
         .and_then(Live::openers_mut)
 }
 
+/// `level.gameEvent(entity, CONTAINER_OPEN/CLOSE, pos)` of the container at `pos`: the opener
+/// entity is not carried into this layer (the entry points take its range only), so the event
+/// has no source.
+fn container_event(world: &mut dyn BlockWorld, pos: BlockPos, open: bool) {
+    let event = if open {
+        GameEvent::CONTAINER_OPEN
+    } else {
+        GameEvent::CONTAINER_CLOSE
+    };
+    world.post_game_event(event, block_center(pos), &GameEventContext::default());
+}
+
 fn lid_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut ShulkerLid> {
     world
         .context()
@@ -411,6 +424,7 @@ pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
         );
         if change.opened {
             play_sound(world, kind, pos, state, true);
+            container_event(world, pos, true);
         }
         return;
     }
@@ -423,6 +437,7 @@ pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
     let change = counter.increment(range);
     if change.opened {
         on_open_or_close(world, kind, pos, state, true);
+        container_event(world, pos, true);
         let state = world.state(pos);
         schedule_block_tick(world, pos, state, RECHECK_DELAY);
     }
@@ -455,6 +470,7 @@ pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos) {
         );
         if change.closed {
             play_sound(world, kind, pos, state, false);
+            container_event(world, pos, false);
         }
     } else if kind.counts_openers() && world.block_entity(pos).is_some() {
         schedule_block_tick(world, pos, state, CLOSE_DELAY);
@@ -516,6 +532,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let change = counter.recheck(&ranges);
     if change.opened || change.closed {
         on_open_or_close(world, kind, pos, state, change.opened);
+        container_event(world, pos, change.opened);
     }
     opener_count_changed(world, kind, pos, change);
     if change.current > 0 {
@@ -654,6 +671,31 @@ mod tests {
             .iter()
             .map(|t| (t.delay, t.kind))
             .collect()
+    }
+
+    /// GX: the first opener posts `container_open`; a second one posts nothing; the recheck
+    /// that finds none left posts `container_close`.
+    #[test]
+    fn opener_count_posts_container_events() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:chest", &[]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        world.listen(pos, 16);
+        let events = |world: &mut MemoryWorld| -> Vec<GameEvent> {
+            world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect()
+        };
+        start_open(&mut world, pos, 4.5);
+        assert_eq!(events(&mut world), [GameEvent::CONTAINER_OPEN]);
+        start_open(&mut world, pos, 4.5);
+        assert!(events(&mut world).is_empty());
+        run_due(&mut world, pos, 105);
+        assert_eq!(events(&mut world), [GameEvent::CONTAINER_CLOSE]);
     }
 
     #[test]

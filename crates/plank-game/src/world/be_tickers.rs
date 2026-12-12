@@ -110,6 +110,16 @@ pub enum TickingKind {
     Spawner,
     /// `minecraft:trial_spawner`.
     TrialSpawner,
+    /// `minecraft:beehive` (M11d BE).
+    Beehive,
+    /// `minecraft:creaking_heart` (M11c2 CK), only while not uprooted.
+    CreakingHeart,
+    /// `minecraft:sculk_sensor` and `minecraft:calibrated_sculk_sensor` (M11c2 SC).
+    SculkSensor,
+    /// `minecraft:sculk_shrieker` (M11c2 SC).
+    SculkShrieker,
+    /// `minecraft:sculk_catalyst` (M11c2 SC).
+    SculkCatalyst,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -135,6 +145,12 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:bell", T::Bell),
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
+                ("minecraft:beehive", T::Beehive),
+                ("minecraft:creaking_heart", T::CreakingHeart),
+                ("minecraft:sculk_sensor", T::SculkSensor),
+                ("minecraft:calibrated_sculk_sensor", T::SculkSensor),
+                ("minecraft:sculk_shrieker", T::SculkShrieker),
+                ("minecraft:sculk_catalyst", T::SculkCatalyst),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -155,6 +171,10 @@ pub fn ticks(kind: u32, state: u16, environment: &Environment) -> bool {
         Some(TickingKind::DaylightDetector) => crate::redstone::daylight::has_ticker(environment),
         Some(TickingKind::Jukebox) => {
             plank_data::blocks::property_of(state, "has_record") == Some("true")
+        }
+        // A creaking heart ticks only while it is not uprooted (`getTicker`).
+        Some(TickingKind::CreakingHeart) => {
+            plank_data::blocks::property_of(state, "creaking_heart_state") != Some("uprooted")
         }
         Some(_) => true,
     }
@@ -423,6 +443,13 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::Bell) => crate::village::bell::ticker(world, pos),
         Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
         Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
+        Some(TickingKind::Beehive) => crate::block_entity::beehive::ticker(world, pos),
+        Some(TickingKind::CreakingHeart) => {
+            crate::block_entity::creaking_heart::ticker(world, pos);
+        }
+        Some(
+            TickingKind::SculkSensor | TickingKind::SculkShrieker | TickingKind::SculkCatalyst,
+        ) => crate::block_entity::sculk::ticker(world, pos),
         None => {}
     }
 }

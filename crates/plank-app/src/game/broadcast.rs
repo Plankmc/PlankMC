@@ -27,7 +27,7 @@ use plank_protocol::packets::play::particles::particle_randomization;
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, LevelEvent,
     LevelParticles, ParticleOptions, SectionBlockChange, SectionBlocksUpdate, Sound, SoundEventRef,
-    TrailParticle,
+    TrailParticle, VibrationParticle,
 };
 use plank_protocol::types::{Nbt, VarInt};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -204,6 +204,23 @@ fn particle_options(particle: &Particle) -> ParticleOptions {
             },
             color,
             duration: VarInt(duration),
+        }),
+        Particle::Vibration {
+            destination,
+            arrival_ticks,
+        } => ParticleOptions::Vibration(VibrationParticle {
+            destination: match destination {
+                plank_game::world::game_event::PositionSource::Block(pos) => {
+                    plank_protocol::packets::play::particles::PositionSource::Block(pos.pack())
+                }
+                plank_game::world::game_event::PositionSource::Entity { entity, y_offset } => {
+                    plank_protocol::packets::play::particles::PositionSource::Entity {
+                        id: VarInt(entity.id()),
+                        y_offset,
+                    }
+                }
+            },
+            arrival_ticks: VarInt(arrival_ticks),
         }),
         Particle::Simple(id) => ParticleOptions::Simple(i32::try_from(id).unwrap_or(0)),
     }

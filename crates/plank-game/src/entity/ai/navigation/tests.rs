@@ -16,6 +16,20 @@ fn st(name: &str) -> u16 {
     plank_data::blocks::default_state(&format!("minecraft:{name}")).unwrap()
 }
 
+/// The visited-nodes multiplier scales the path search cap and resets to 1 (the bee's
+/// direct and random hive paths).
+#[test]
+fn visited_nodes_multiplier_scales_the_cap_and_resets() {
+    use crate::entity::ai::Navigator as _;
+
+    let mut nav = PathNavigation::for_type(type_id("bee"), 16.0);
+    assert_eq!(nav.max_visited_nodes_multiplier, 1.0);
+    nav.set_visited_nodes_multiplier(10.0);
+    assert_eq!(nav.max_visited_nodes_multiplier, 10.0);
+    nav.reset_visited_nodes_multiplier();
+    assert_eq!(nav.max_visited_nodes_multiplier, 1.0);
+}
+
 fn type_id(name: &str) -> i32 {
     crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap()
 }

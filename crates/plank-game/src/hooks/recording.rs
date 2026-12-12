@@ -18,8 +18,8 @@ use super::{
 };
 use super::{
     BellResonate, BellRing, EndermanAttackPlayer, EndermanEscape, EntityChangeBlock,
-    EntityFertilizeEgg, EntityTeleport, RaidTrigger, SlimePathfind, SlimeSplit, TurtleGoHome,
-    TurtleLayEgg, TurtleStartDigging, VillagerAcquireTrade, VillagerCareerChange,
+    EntityFertilizeEgg, EntityTeleport, RaidTrigger, SkeletonHorseTrap, SlimePathfind, SlimeSplit,
+    TurtleGoHome, TurtleLayEgg, TurtleStartDigging, VillagerAcquireTrade, VillagerCareerChange,
     VillagerReplenishTrade,
 };
 use crate::entity::EntityRef;
@@ -158,6 +158,9 @@ pub enum Call {
     TurtleLayEgg(Scope, TurtleLayEgg),
     /// `entity.fertilize_egg`.
     EntityFertilizeEgg(Scope, EntityFertilizeEgg),
+    // M11d HC.
+    /// `entity.skeleton_horse_trap`.
+    SkeletonHorseTrap(Scope, SkeletonHorseTrap),
 }
 
 impl Call {
@@ -225,6 +228,7 @@ impl Call {
             Self::TurtleStartDigging(..) => HookId::TurtleStartDigging,
             Self::TurtleLayEgg(..) => HookId::TurtleLayEgg,
             Self::EntityFertilizeEgg(..) => HookId::EntityFertilizeEgg,
+            Self::SkeletonHorseTrap(..) => HookId::SkeletonHorseTrap,
         }
     }
 }
@@ -692,6 +696,10 @@ impl GameHooks for RecordingHooks {
 
     fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
         self.record(Call::EntityFertilizeEgg(scope, *event), |_| None)
+    }
+
+    fn skeleton_horse_trap(&self, scope: Scope, event: &SkeletonHorseTrap) -> Decision {
+        self.record(Call::SkeletonHorseTrap(scope, event.clone()), |_| None)
     }
 }
 

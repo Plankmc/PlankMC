@@ -15,12 +15,14 @@ use plank_types::BlockPos;
 
 use super::interact::play_sound;
 use crate::blocks::families::state::{axis, get, get_bool, get_dir, is_horizontal, with_bool};
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hit, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::block_events::block_event;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction};
 
 /// The bell's block event: rung, with the hit direction as its parameter.
@@ -55,30 +57,22 @@ pub fn neighbor_changed(
         return;
     }
     if signal {
-        attempt_to_ring(world, pos, None);
+        attempt_to_ring(world, pos, None, None);
     }
     world.set_block_default(pos, with_bool(state, "powered", signal), UpdateFlags::ALL);
 }
 
-/// `attemptToRing(level, pos, direction)`: with its block entity there, the bell queues its
-/// block event (`direction`, or its `facing` when `None`) and plays its sound. Returns whether
-/// it rang.
+/// `attemptToRing(entity, level, pos, direction)`: with its block entity there, the bell
+/// asks Paper's `BellRingEvent` (`source` is the ringing entity, `None` when none did; a
+/// cancel does not ring), starts its shake (it queues the block event: `direction`, or its
+/// `facing` when `None`), plays its sound and posts `block_change`. Returns whether it rang.
 pub fn attempt_to_ring(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     direction: Option<Direction>,
+    source: Option<EntityRef>,
 ) -> bool {
-    attempt_to_ring_by(world, pos, direction, None)
-}
-
-/// `attemptToRing(entity, level, pos, direction)`: as [`attempt_to_ring`], with the entity
-/// that rang it for Paper's `BellRingEvent` (`entity` is `None` when no entity did).
-pub fn attempt_to_ring_by(
-    world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    direction: Option<Direction>,
-    entity: Option<i32>,
-) -> bool {
+    let entity = source.map(EntityRef::id);
     let state = world.state(pos);
     if !has_bell_entity(world.as_dyn(), state, pos) {
         return false;
@@ -114,6 +108,8 @@ pub fn attempt_to_ring_by(
         1.0,
         None,
     );
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     true
 }
 
@@ -163,7 +159,12 @@ pub fn use_without_item(
     if !is_proper_hit(state, hit.face, click_y) {
         return InteractionResult::Pass;
     }
-    attempt_to_ring_by(world, hit.pos, Some(hit.face), Some(placer.entity_id));
+    attempt_to_ring(
+        world,
+        hit.pos,
+        Some(hit.face),
+        Some(EntityRef::Player(placer.entity_id)),
+    );
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -235,6 +236,7 @@ mod tests {
         let bell = p(0, 0, 0);
         let state = sw("bell", &[("attachment", "floor"), ("facing", "north")]);
         set(&mut world, bell, state);
+        world.listen(bell, 16);
         let click = |face, y: f64| Hit {
             pos: bell,
             face,
@@ -256,6 +258,7 @@ mod tests {
             InteractionResult::Pass
         );
         assert!(world.context_ref().block_events.is_empty());
+        assert!(world.game_events().is_empty());
         assert_eq!(
             use_without_item(&mut world, &who, state, &click(Direction::South, 0.8)),
             InteractionResult::Success(SwingSource::Client)
@@ -264,6 +267,11 @@ mod tests {
             world.context_ref().block_events.records(),
             [ring(bell, Direction::South)]
         );
+        // GX: the ring posts `block_change` with the player.
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
         assert!(is_proper_hit(
             sw(
                 "bell",
@@ -308,13 +316,13 @@ mod tests {
             sw("bell", &[("attachment", "floor"), ("facing", "north")]),
         );
         // With hooks that allow, the bell rings and the call is recorded.
-        assert!(attempt_to_ring(&mut world, bell, Some(Direction::South)));
+        assert!(attempt_to_ring(&mut world, bell, Some(Direction::South), None));
         assert_eq!(hooks.calls_of(HookId::BellRing).len(), 1);
         // A cancelled `BellRingEvent` refuses the ring: no block event and no sound.
         clear_events(&mut world);
         let events_before = world.context_ref().block_events.records().len();
         hooks.answer(HookId::BellRing, Answer::Cancel);
-        assert!(!attempt_to_ring(&mut world, bell, Some(Direction::South)));
+        assert!(!attempt_to_ring(&mut world, bell, Some(Direction::South), None));
         assert_eq!(
             world.context_ref().block_events.records().len(),
             events_before

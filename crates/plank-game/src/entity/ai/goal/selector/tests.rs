@@ -265,6 +265,40 @@ fn remove_where_stops_in_order_remaps_locks_and_readds_last() {
 }
 
 #[test]
+fn a_goal_that_removes_its_mob_stops_the_running_tick() {
+    let mut h = harness();
+    let log = ScriptLog::default();
+    let mut selector = GoalSelector::default();
+    // The first goal removes the mob (a parrot landing on a shoulder); the second one reads
+    // it, which panics if the selector keeps ticking goals of a removed record.
+    selector.add(1, goal(&log, 1, MOVE));
+    selector.add(2, goal(&log, 2, LOOK));
+    scripted(&mut selector, 0).removes_mob = true;
+    scripted(&mut selector, 1).reads_mob = true;
+    h.run(|cx| selector.tick(cx));
+    let calls = take(&log);
+    assert!(calls.contains(&(1, "tick")), "{calls:?}");
+    assert!(!calls.contains(&(2, "tick")), "{calls:?}");
+}
+
+#[test]
+fn a_goal_that_removes_its_mob_on_start_ends_the_selection() {
+    let mut h = harness();
+    let log = ScriptLog::default();
+    let mut selector = GoalSelector::default();
+    // A bee entering its hive removes itself in `start`; the goals after it must not ask
+    // the removed record (`can_use` reads the mob, which panicked).
+    selector.add(1, goal(&log, 1, MOVE));
+    selector.add(2, goal(&log, 2, LOOK));
+    scripted(&mut selector, 0).removes_mob_on_start = true;
+    scripted(&mut selector, 1).reads_mob = true;
+    h.run(|cx| selector.tick(cx));
+    let calls = take(&log);
+    assert!(calls.contains(&(1, "start")), "{calls:?}");
+    assert!(!calls.contains(&(2, "can_use")), "{calls:?}");
+}
+
+#[test]
 fn inactive_tick_is_true_every_third_call() {
     let mut selector = GoalSelector::default();
     let answers: Vec<bool> = (0..7).map(|_| selector.inactive_tick()).collect();

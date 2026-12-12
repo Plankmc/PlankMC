@@ -326,7 +326,7 @@ fn m11e_bl_attempt_to_ring_without_a_bell_entity_does_nothing() {
     let mut world = MemoryWorld::new();
     let pos = p(0, 64, 0);
     world.put(pos, bell_state());
-    assert!(!attempt_to_ring(&mut world, pos, None));
+    assert!(!attempt_to_ring(&mut world, pos, None, None));
     assert!(world.context_ref().block_events.is_empty());
 }
 

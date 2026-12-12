@@ -761,6 +761,42 @@ cargo nextest run -p plank-testkit --test inprocess -E 'test(/^hostiles_e2e::/)'
 cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(hostiles|weather)::/)'
 ```
 
+## Bosses, the warden and sculk (M11c2)
+
+M11c2 ([ADR 0026](adr/0026-bosses-the-warden-and-sculk.md)) keeps the M11a and M11b layers and
+adds these suites.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle digests (no Docker) | `plank-game` `entity::ai::oracle_c2` over `entity/ai/testdata/{mobdata_c2,spawn_c2,trace_c2}.digest` (case script `c2.fx`) and `entity::ai::oracle_or2` over `{vibration,sculk,warden_anger,fight}.digest` (case script `or2.fx`) | The official jar's constructor data, spawn rules and single-mob traces of the five new kinds (a breeze brain, a creaking watched and unwatched, a warden hearing a vibration, a wither charge-up, a dragon holding pattern); then the game event deliveries, the sculk spread after a kill, the warden's anger and target pick, and the respawn ritual with the first and later kill outputs |
+| Unit (no Docker) | `plank-game` `world::game_event`, `entity::{multipart, boss_bar}`, `entity::mob::kinds::*_tests` (breeze, creaking, warden, wither, ender dragon), `blocks::{sculk, creaking_heart}`, `block_entity::{sculk, creaking_heart}`; `plank-app` `game::end::fight` | The dispatcher and the selector, multipart routing, the boss bar operations, each new kind and its brain, the sculk cursors and the spreader, the creaking heart and the fight manager |
+| End to end (no Docker) | `bosses_e2e.rs` (in `tests/inprocess.rs`) | A real bot player: the boss bar packets of a wither it builds, and of the dragon fight it enters, breaks the crystals of and finishes |
+| Differential (Docker) | `differential_bosses.rs`, `differential_sculk.rs` | Below |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` `mobs` (`dragon_fight`, `deep_dark`, `wither_build`) | [Entity scenarios](#entity-scenarios) |
+
+`differential_bosses` runs the structural lab of `differential_mobs` on `wither_build`,
+`breeze_chamber`, `creaking_heart` and `dragon_fight_start`; `differential_sculk` on
+`sensor_vibrations`, `shrieker_warden` and `catalyst_spread`.
+
+```sh
+cargo nextest run -p plank-game -E 'test(/entity::ai::oracle_(c2|or2)|entity::multipart|entity::boss_bar|world::game_event|blocks::sculk|block_entity::(sculk|creaking_heart)|entity::mob::kinds::/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^bosses_e2e::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all     -E 'test(/^differential_(bosses|sculk)::/)'
+```
+
+## Passive mobs, pets, mounts and vehicles (M11d)
+
+[ADR 0027](adr/0027-passive-mobs-pets-mounts-and-vehicles.md) describes the random and
+persistence rules behind these checks.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Oracle fixtures | `crates/plank-game/src/entity/ai/testdata/{mobdata_d,spawn_d,trace_d,breed}.digest` | Species data, spawning, individual traces and breeding. Breeding comparisons exclude the parent-random `R` line when the oracle's separate streams differ from the shared entity random. |
+| System fixtures | `crates/plank-game/src/entity/ai/testdata/{boat,minecart,ride,leash,hive,rootvehicle}.digest` | Vehicle movement, ridden input, leash forces, hive occupants and vehicle-stack persistence. The vehicle captures do not alone establish connected-client parity. |
+| Differential | `differential_save::plank_pregenerated_creatures_open_in_paper` | Generated creature identities and interoperability on opening a pregenerated world. |
+
+**TODO (milestone lead):** Add the landing SD differential suites and world-lab farm, pets
+and rails scenarios here, with their actual names and results once integrated.
 ## Villagers, trades and raids (M11e)
 
 The official-jar `m11e_*` digests cover villager data, spawning, brain schedules, trades,
@@ -822,7 +858,8 @@ compares exactly. In a debug world Paper pregenerates one ring more than the com
 Moonrise pulls light only from neighbours that are already lit, so the fire just outside a
 small square would otherwise never light its edge, while Plank lights the edge with its whole
 neighbourhood. The entity comparison of the end leaves out the ender dragon and end
-crystals (`entities::excluded_entity`), because Paper spawns a dragon and Plank does not yet.
+crystals (`entities::excluded_entity`); the fight's entities are covered by the `bosses_e2e`
+suite and the `dragon_fight` world lab scenario instead.
 
 Reports go to `target/worldlab/<YYYYMMDD-HHMMSS>/` (or `--out` / `--report`): `report.md`,
 `report.json` and `report.html` (with a chunk map per comparison), next to Paper's copied world
@@ -948,7 +985,16 @@ close with the rest of the world lab.
 server of `pasture` (cows and chickens in a fence: heat maps, egg and newborn counts), `siege`
 (zombies, husks and skeletons against a survival player at night: survivors, door breaks, hurt
 counts, burn deaths at sunrise), `maze` (arrival time and stuck rate through a generated maze)
-and `herd` (tick rate, activation range and the armadillo roll-up). Per metric the means must
+and `herd` (tick rate, activation range and the armadillo roll-up); M11c2 adds `dragon_fight` (the dragon over a staged
+end arena: four crystals heal it, destroyed at 90 s, player hits bring it down and its 200-tick
+death animation runs), `deep_dark` (a roofed sculk field: a shrieker summons a warden, four cow
+deaths with player credit feed a catalyst that spreads, a sensor primes TNT) and `wither_build`
+(the wither summoned at its build pattern in a nether stage: skull hurts, block breaking, the
+nether star). M11d adds `farm` (breeding pairs of the passive and tamable animals, turtles,
+bees: births per species, child ages and variants, eggs, honey level), `pets` (tamed wolves,
+cats and a parrot with a moving owner, skeletons, phantoms: owner distance, teleports, sitting)
+and `rails` (a powered loop, a hopper minecart: lap time, position bins, item units,
+collisions). Per metric the means must
 agree within three pooled standard deviations plus a floor, distributions within a
 Kolmogorov-Smirnov limit, heat maps within a total variation limit, and Plank's tick rate may
 not be below Paper's by more than a floor; the thresholds are in each scenario file and in the

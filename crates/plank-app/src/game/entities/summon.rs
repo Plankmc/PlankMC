@@ -150,7 +150,14 @@ impl ServerState {
         }
         let mut tag = nbt.cloned().unwrap_or_default();
         tag.insert("id", Tag::String(type_name.to_owned()));
-        tag.insert("Pos", doubles(pos));
+        // `SummonCommand.createEntity` creates the entity at the origin and loads its tag,
+        // which carries no `Pos` of the command, before `snapTo` moves it to `pos`. The
+        // decode therefore reads the origin when the NBT has no `Pos` of its own, so a
+        // species whose load falls back to its position (the turtle's home) sees what
+        // vanilla sees; the record's position is set to `pos` after the decode.
+        if !tag.contains_key("Pos") {
+            tag.insert("Pos", doubles(Vec3::ZERO));
+        }
         if info.class == "item.ItemEntity" {
             return self.summon_item(&tag, pos);
         }
@@ -189,10 +196,51 @@ impl ServerState {
         // `snapTo`: the command's position, the rotation kept.
         entity.base.pos = pos;
         entity.base.old_pos = pos;
+        // A hanging static entity derives its block from its position
+        // (`BlockAttachedEntity.setPos` recalculates the bounding box): the decode read the
+        // origin, so the position and the block are written for the command's position.
+        let Entity { base, kind } = &mut entity;
+        if let EntityKind::Static(stored) = kind {
+            let block = stored.block_pos().map(|_| containing(base.pos));
+            stored.snap_to(base.pos, block);
+        }
         if entity.base.uuid != 0 && self.uuid_in_use(entity.base.uuid) {
             return Err(SummonError::DuplicateUuid);
         }
-        let id = self.add_store_entity(entity);
+        let mut riders =
+            nbt::take_passenger_records(&mut entity, &mut self.block_changes.context.entity_random);
+        if riders.is_empty() {
+            let id = self.add_store_entity(entity);
+            self.refresh_store_records();
+            return Ok(id);
+        }
+        // `loadEntityRecursive`: the simulated passengers of a stored vehicle (a minecart, a
+        // boat) are made right after it, at the command's position, and ride it from the
+        // start, like the passengers of a mob vehicle ([`Self::summon_mob`]).
+        let id = self.add_store_entity_unpaired(entity);
+        for rider in &mut riders {
+            let rider_id = self.block_changes.context.entity_ids.next();
+            rider.base.id = rider_id;
+            rider.base.pos = pos;
+            rider.base.old_pos = pos;
+            rider.base.vehicle = Some(id);
+            if let Some(vehicle) = self.block_changes.context.entities.get_mut(id) {
+                vehicle.base.passenger_ids.push(rider_id);
+            }
+        }
+        self.pair_store_entity(id);
+        {
+            let mut world = self.level_blocks();
+            for rider in riders {
+                if matches!(rider.kind, EntityKind::Mob(_)) {
+                    mob_spawn::add_mob(&mut world, rider, SpawnReason::Command);
+                } else {
+                    plank_game::entity::add_fresh_entity(&mut world, rider);
+                }
+            }
+        }
+        self.push_chunk_levels();
+        self.drain_entity_events();
         self.refresh_store_records();
         Ok(id)
     }

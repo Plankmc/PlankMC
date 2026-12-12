@@ -37,6 +37,17 @@ pub mod walk;
 // M11d FR: the frog's and tadpole's own behaviors.
 pub mod frog;
 
+// M11d AL: the allay's deposit behaviors.
+pub mod allay;
+// M11d SN: the sniffer's own behaviors.
+pub mod sniffer;
+
+// M11d GT: the goat's own behaviors.
+pub mod goat;
+
+// M11d CG: the copper golem's item transport between containers.
+pub mod copper_golem;
+
 // M11c1 SK: the shared combat behaviors (implemented) and the stubs of HG, PG and MR.
 pub mod anger;
 pub mod avoid;

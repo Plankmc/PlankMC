@@ -31,6 +31,7 @@ pub mod deflect;
 pub mod firework;
 pub mod hit;
 pub mod hurting;
+pub mod llama_spit;
 pub mod mob_shot;
 pub mod motion;
 pub mod nbt;
@@ -41,6 +42,7 @@ pub mod shulker_bullet;
 pub mod throwable;
 pub mod trident;
 pub mod wind_charge;
+pub mod wither_skull;
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -54,6 +56,7 @@ use super::players::PlayerPort;
 use super::{Entity, EntityKind, EntityRef};
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `AbstractArrow.Pickup` (saved as the `pickup` byte).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -215,6 +218,10 @@ pub struct Fireball {
 pub struct HurtingState {
     /// `acceleration_power` (a summoned wind charge 0.1, a thrown one 0; X1 S1).
     pub acceleration_power: f64,
+    /// A breeze wind charge (`minecraft:breeze_wind_charge`, M11c2 BR): its burst is wider
+    /// (radius 3), uses the abstract wind charge calculator and the breeze visuals, and it is
+    /// deflectable from its first tick.
+    pub breeze: bool,
 }
 
 /// The default `acceleration_power` of hurting projectiles.
@@ -268,10 +275,14 @@ pub enum ProjectileKind {
     FireworkRocket(FireworkState),
     /// `minecraft:shulker_bullet` (M11c1 SK seam; GS simulates it).
     ShulkerBullet(shulker_bullet::ShulkerBulletState),
+    /// `minecraft:llama_spit` (M11d LL): no fields of its own.
+    LlamaSpit,
+    /// `minecraft:wither_skull` (M11c2 WS).
+    WitherSkull(wither_skull::WitherSkullState),
 }
 
-/// The `minecraft:entity_type` keys of the 13 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 13] = [
+/// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
+pub const PROJECTILE_TYPES: [&str; 14] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
@@ -285,7 +296,11 @@ pub const PROJECTILE_TYPES: [&str; 13] = [
     "minecraft:fireball",
     "minecraft:wind_charge",
     "minecraft:firework_rocket",
+    "minecraft:llama_spit",
 ];
+
+/// The breeze wind charge's entity type (a wind charge kind of its own, M11c2 BR).
+pub const BREEZE_WIND_CHARGE_TYPE: &str = "minecraft:breeze_wind_charge";
 
 impl ProjectileKind {
     /// A fresh kind for the entity type `name` with vanilla's field defaults (the stack is
@@ -328,6 +343,11 @@ impl ProjectileKind {
             "minecraft:fireball" => Self::LargeFireball(fireball("minecraft:fire_charge")),
             "minecraft:wind_charge" => Self::WindCharge(HurtingState {
                 acceleration_power: DEFAULT_ACCELERATION_POWER,
+                breeze: false,
+            }),
+            "minecraft:breeze_wind_charge" => Self::WindCharge(HurtingState {
+                acceleration_power: 0.0,
+                breeze: true,
             }),
             "minecraft:firework_rocket" => Self::FireworkRocket(FireworkState {
                 life: 0,
@@ -339,6 +359,10 @@ impl ProjectileKind {
             }),
             "minecraft:shulker_bullet" => {
                 Self::ShulkerBullet(shulker_bullet::ShulkerBulletState::default())
+            }
+            "minecraft:llama_spit" => Self::LlamaSpit,
+            "minecraft:wither_skull" => {
+                Self::WitherSkull(wither_skull::WitherSkullState::default())
             }
             _ => return None,
         })
@@ -454,11 +478,14 @@ pub fn entity_box(world: &dyn BlockWorld, entity: EntityRef) -> Option<Aabb> {
             .iter()
             .find(|player| player.entity_id == id)
             .map(|player| player.bounding_box),
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .map(Entity::bounding_box),
+        EntityRef::Stored(id) => {
+            // M11c2 MP: a child hitbox has its own box (it is not a record).
+            let store = &world.context_ref().entities;
+            store
+                .get(id)
+                .map(Entity::bounding_box)
+                .or_else(|| store.part(id).map(|part| part.bounds))
+        }
     }
 }
 
@@ -470,6 +497,10 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
     match entity {
         EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.spectator),
         EntityRef::Stored(id) => {
+            if world.context_ref().entities.is_part(id) {
+                // M11c2 MP: `EnderDragonPart.isPickable` is true (the parent's is not).
+                return true;
+            }
             world
                 .context_ref()
                 .entities
@@ -498,11 +529,14 @@ pub fn can_be_hit_by_projectile(
 ) -> bool {
     let alive = match entity {
         EntityRef::Player(id) => players.living(id).is_some_and(|living| living.alive),
-        EntityRef::Stored(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.base.is_alive()),
+        // M11c2 MP: a child hitbox is alive with its parent.
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            store
+                .resolve(id)
+                .and_then(|record| store.get(record))
+                .is_some_and(|entity| entity.base.is_alive())
+        }
     };
     alive && is_pickable(world, players, entity)
 }
@@ -564,6 +598,19 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
 /// `projectile_shoot` game event is not modelled), then [`check_left_owner`]. The kind's tick
 /// runs the entity base tick after it, then [`end_tick`].
 pub fn begin_tick(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    let first = get(world, id).is_some_and(|projectile| !projectile.common.has_been_shot);
+    if first {
+        let position = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos);
+        let owner = owner(world.as_dyn(), players, id);
+        if let Some(position) = position {
+            let context = owner.map_or_else(GameEventContext::default, GameEventContext::of);
+            world.post_game_event(GameEvent::PROJECTILE_SHOOT, position, &context);
+        }
+    }
     if let Some(projectile) = get_mut(world, id) {
         projectile.common.has_been_shot = true;
     }
@@ -683,6 +730,8 @@ enum Family {
     WindCharge,
     Firework,
     ShulkerBullet,
+    LlamaSpit,
+    WitherSkull,
 }
 
 /// One projectile's tick in the entity phase (B8): dispatches on the kind to
@@ -705,6 +754,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::WindCharge(_) => Family::WindCharge,
             ProjectileKind::FireworkRocket(_) => Family::Firework,
             ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
+            ProjectileKind::LlamaSpit => Family::LlamaSpit,
+            ProjectileKind::WitherSkull(_) => Family::WitherSkull,
         },
         _ => return,
     };
@@ -718,6 +769,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::WindCharge => wind_charge::tick(world, players, id),
         Family::Firework => firework::tick(world, players, id),
         Family::ShulkerBullet => shulker_bullet::tick(world, players, id),
+        Family::LlamaSpit => llama_spit::tick(world, players, id),
+        Family::WitherSkull => wither_skull::tick(world, players, id),
     }
 }
 

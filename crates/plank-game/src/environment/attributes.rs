@@ -48,6 +48,8 @@ pub const WATER_EVAPORATES: &str = "minecraft:gameplay/water_evaporates";
 pub const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
 /// `minecraft:gameplay/piglins_zombify` (boolean, default true; false in the nether).
 pub const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
+/// `minecraft:gameplay/creaking_active` (boolean, default false; true at night, M11c2 CK).
+pub const CREAKING_ACTIVE: &str = "minecraft:gameplay/creaking_active";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,7 +80,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 9] = [
+pub const DEFINITIONS: [Definition; 10] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -123,6 +125,10 @@ pub const DEFINITIONS: [Definition; 9] = [
     Definition {
         id: PIGLINS_ZOMBIFY,
         kind: Kind::Bool { default: true },
+    },
+    Definition {
+        id: CREAKING_ACTIVE,
+        kind: Kind::Bool { default: false },
     },
 ];
 
@@ -614,6 +620,10 @@ pub fn sky_darken(sky_light_level: f32) -> i32 {
 
 /// The level's attribute values the rules read from the per-tick snapshot (D4).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent boolean attributes of vanilla"
+)]
 pub struct LevelAttributes {
     /// `gameplay/sky_light_level`.
     pub sky_light_level: f32,
@@ -632,6 +642,8 @@ pub struct LevelAttributes {
     /// `gameplay/monsters_burn` (M11a design D10: the overworld's day timeline sets it from
     /// tick 23460 to 12542).
     pub monsters_burn: bool,
+    /// `gameplay/creaking_active` (M11c2 CK: the day timeline sets it from 12600 to 23401).
+    pub creaking_active: bool,
 }
 
 /// The level's attribute values in `dimension` (the defaults for an unknown one) with its
@@ -657,6 +669,7 @@ pub fn level_attributes(
         fast_lava: value(FAST_LAVA).as_bool(false),
         water_evaporates: value(WATER_EVAPORATES).as_bool(false),
         monsters_burn: value(MONSTERS_BURN).as_bool(false),
+        creaking_active: value(CREAKING_ACTIVE).as_bool(false),
     }
 }
 

@@ -445,7 +445,8 @@ pub fn move_control_tick(
             speed = approach(speed, 0.2, 0.025);
         }
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`).
+        // The factor is a float constant, as the yaw's (`180.0F / (float) Math.PI`): the
+        // committed oracle trace matches this form, not a double multiply then divide.
         let x_rot_d = (-(crate::util::mth::atan2(-tdy, sd) * f64::from(180.0_f32 / PI_F))) as f32;
         pitch = Some(x_rot_d);
         let move_angle = yaw + 90.0;
@@ -679,6 +680,23 @@ fn select_next(cx: &mut AiCx<'_, '_>, angle: &mut f32, distance: f32, height: f3
     );
 }
 
+/// Paper's `EntitySelector.IS_INSOMNIAC`: the player's time since rest, at least 1, reaches
+/// `player-insomnia-start-ticks`.
+fn is_insomniac(cx: &AiCx<'_, '_>, facts: &LivingFacts) -> bool {
+    let EntityRef::Player(id) = facts.entity else {
+        return false;
+    };
+    cx.mob
+        .world
+        .players()
+        .iter()
+        .find(|player| player.entity_id == id)
+        .is_some_and(|player| {
+            player.time_since_rest.max(1)
+                >= crate::world::paper_defaults::PHANTOM_INSOMNIA_START_TICKS
+        })
+}
+
 impl PhantomGoal {
     /// Every goal of the enum, in declaration order.
     pub const ALL: &'static [Self] = &[
@@ -759,6 +777,11 @@ impl PhantomGoal {
         players.sort_by(|a, b| b.pos.y.total_cmp(&a.pos.y));
         for facts in players {
             if TargetingConditions::combat().test(&mut *cx.mob, Some(&mut *cx.sensing), &facts) {
+                // Paper (`phantoms-only-attack-insomniacs`, on by default): only a player
+                // whose time since rest reaches the insomnia start becomes the target.
+                if !is_insomniac(cx, &facts) {
+                    continue;
+                }
                 cx.mob
                     .set_target(Some(facts.entity), TargetReason::ClosestPlayer);
                 return true;

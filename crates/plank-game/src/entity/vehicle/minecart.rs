@@ -562,7 +562,7 @@ fn push_and_pickup_entities(world: &mut dyn BlockWorld, id: i32) {
 /// or a mob; items, orbs, projectiles and static entities are not). A spectator player or a
 /// mob on a climbable block is not pushable in vanilla; players are not stored and the
 /// climbable check is not modelled.
-fn is_pushable(entity: &crate::entity::Entity) -> bool {
+pub(crate) fn is_pushable(entity: &crate::entity::Entity) -> bool {
     entity.base.is_alive() && matches!(entity.kind, EntityKind::Vehicle(_) | EntityKind::Mob(_))
 }
 
@@ -737,8 +737,13 @@ fn push_motion(world: &mut dyn BlockWorld, id: i32, x: f64, y: f64, z: f64) {
     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
         return;
     }
-    let m = motion(world, id);
-    set_motion(world, id, Vec3::new(m.x + x, m.y + y, m.z + z));
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        let m = entity.base.motion;
+        entity.base.motion = Vec3::new(m.x + x, m.y + y, m.z + z);
+        // `Entity.push` marks the motion for the tracker: the viewers get it this tick, not
+        // at the next periodic update.
+        entity.base.needs_sync = true;
+    }
 }
 
 /// `Entity.move(SELF, delta)` of the minecart: the shared move with the cart's facts, then the

@@ -39,6 +39,8 @@
 //! rules' snapshot of game rules and dimension is refreshed by the block views (D13,
 //! [`super::block_world`]).
 
+use plank_game::world::BlockWorld;
+use plank_game::world::events::{Particle, WorldEvent};
 use plank_game::world::level;
 use plank_types::{BlockPos, ChunkPos};
 
@@ -164,6 +166,7 @@ impl ServerState {
         context.fluid_ticks.unregister_chunk(pos);
         context.block_entities.unload_chunk(pos);
         context.tickers.unload_chunk(pos);
+        context.game_events.unregister_block_entities_in(pos);
         self.world.chunks.ticking.forget(pos);
     }
 
@@ -209,6 +212,31 @@ impl ServerState {
     pub(super) fn tick_block_entities(&mut self) {
         let mut world = self.level_blocks();
         level::block_entities(&mut world);
+        // M11c2 SC: the vibration particles a listener sent become level particle events,
+        // which drain 3 sends to the players around them.
+        let particles: Vec<_> = std::mem::take(&mut world.context().vibration_particles);
+        for particle in particles {
+            world.context().events.push(WorldEvent::Particles {
+                particle: Particle::Vibration {
+                    destination: particle.destination,
+                    arrival_ticks: particle.arrival_ticks,
+                },
+                override_limiter: false,
+                always_show: false,
+                pos: [particle.pos.x, particle.pos.y, particle.pos.z],
+                dist: [0.0; 3],
+                max_speed: [0.0; 3],
+                count: 1,
+            });
+        }
+        // M11c2 SC: the shriekers' warden tracker changes reach their players.
+        let tracker_updates = std::mem::take(&mut world.context().warden_tracker_updates);
+        drop(world);
+        for (id, tracker) in tracker_updates {
+            if let Some(player) = self.players.values_mut().find(|p| p.entity_id() == id) {
+                player.set_warden_tracker(tracker);
+            }
+        }
         #[cfg(test)]
         self.phase_ran(Phase::BlockEntities);
     }

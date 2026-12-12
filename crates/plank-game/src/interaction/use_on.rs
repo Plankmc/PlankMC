@@ -55,9 +55,11 @@ use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lecter
 use crate::blocks::reactor::{GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
+use crate::entity::EntityRef;
 use crate::loot::random::{RandomSequences, RandomSource};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative, remove_block};
 use crate::{fire, redstone};
 
@@ -434,6 +436,18 @@ fn block_use_item_on(
     if let Some(outcome) = m9b_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
     }
+    // M11d BE: a full beehive's shears and bottle harvest.
+    if let Some(outcome) =
+        crate::blocks::beehive::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
+    // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
+    if let Some(outcome) =
+        crate::blocks::golem_statue::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
     match family(state) {
         Family::Lectern => {
             return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));
@@ -733,6 +747,16 @@ fn toggle_open(
             except: Some(placer.entity_id),
         });
     }
+    let event = if open {
+        GameEvent::BLOCK_OPEN
+    } else {
+        GameEvent::BLOCK_CLOSE
+    };
+    world.post_game_event(
+        event,
+        block_center(pos),
+        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+    );
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -1410,6 +1434,37 @@ mod tests {
             InteractionResult::Pass
         );
         assert_eq!(world.state(p(1, 0, 0)), moving_state);
+    }
+
+    /// GX: opening a fence gate by hand posts `block_open` with the player as source, closing
+    /// it `block_close`.
+    #[test]
+    fn gate_use_posts_open_and_close() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        let gate = p(0, 0, 0);
+        world.put(gate, sw("oak_fence_gate", &[("facing", "south")]));
+        world.listen(gate, 16);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        for event in [GameEvent::BLOCK_OPEN, GameEvent::BLOCK_CLOSE] {
+            let mut empty = ItemStack::EMPTY;
+            let outcome = with_context(&who, |context| {
+                use_item_on(
+                    &mut world,
+                    context,
+                    Hand::Main,
+                    &mut empty,
+                    &ItemStack::EMPTY,
+                    top(gate),
+                )
+            });
+            assert!(outcome.result.consumes_action());
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1);
+            assert_eq!(posts[0].event, event);
+            assert_eq!(posts[0].origin, block_center(gate));
+            assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        }
     }
 
     #[test]

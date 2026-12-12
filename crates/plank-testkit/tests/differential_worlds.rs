@@ -91,6 +91,8 @@ const PLAYER_KEYS: &[&str] = &[
     "Health",
     "DeathTime",
     "RootVehicle",
+    // The warden spawn tracker (M11c2 SC): its tick counter advances with the session length.
+    "warden_spawn_tracker",
 ];
 /// Keys every player save writes, as Paper's does: the living keys (M10 D22), the experience
 /// (XP W3) and the food (FO W3). A file without them (the hand-written `DiffAnvil`) gains them;

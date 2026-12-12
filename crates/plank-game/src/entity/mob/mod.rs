@@ -182,6 +182,14 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     if let Some(sitting) = kinds::camel::sitting_dimensions(species, width, height) {
         return sitting;
     }
+    // M11c2 WD: the warden's digging box.
+    if let Some(digging) = kinds::warden::pose_dimensions(species, (width, height, eye)) {
+        return digging;
+    }
+    // M11d SN: a digging sniffer's shorter box (`DIGGING_DIMENSIONS`, scaled by age).
+    if let Species::Sniffer(data) = species {
+        return kinds::sniffer::dimensions(data.state, baby, (width, height, eye));
+    }
 
     if !baby {
         // FI: the salmon's size and the pufferfish's puff scale the type's box.
@@ -197,7 +205,14 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Husk(_) => (0.49, 0.98, 0.825),
         Species::ZombieVillager(_) => (0.49, 0.98, 0.67),
         Species::ZombifiedPiglin(_) | Species::Piglin(_) => (0.49, 0.98, 0.78),
-        Species::Cow(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `MushroomCow.BABY_DIMENSIONS`, the same box as the cow's.
+        Species::Cow(_) | Species::Mooshroom(_) => (0.45, 0.7, 0.69),
+        // M11d DM: `Dolphin.BABY_DIMENSIONS` (the type's box scaled 0.65, eye 0.09375).
+        Species::Dolphin(_) => (
+            width * kinds::dolphin::BABY_SCALE,
+            height * kinds::dolphin::BABY_SCALE,
+            kinds::dolphin::BABY_EYE_HEIGHT,
+        ),
         Species::Chicken(_) => (0.3, 0.4, 0.281_25),
         Species::Armadillo(_) => (width * 0.6, height * 0.6, 0.218_75),
         Species::Squid(_) | Species::GlowSquid(_) => (0.5, 0.5, 0.37),
@@ -222,6 +237,17 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         Species::Rabbit(_) => (0.24, 0.4, 0.39),
         // M11e VC: `Villager.BABY_DIMENSIONS`.
         Species::Villager(_) => (0.49, 0.98, 0.63),
+        // M11d PN: `Panda.BABY_DIMENSIONS` (the type's box scaled 0.5, eye 0.28125).
+        Species::Panda(_) => (width * 0.5, height * 0.5, 0.281_25),
+        // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
+        Species::Goat(_) => (0.45, 0.65, 0.593_75),
+        Species::PolarBear(_) => (0.7, 0.7, 0.343_75),
+        // M11d HG: `HappyGhast.BABY_DIMENSIONS` (the type's box scaled 0.2375, eye 0.46875).
+        Species::HappyGhast(_) => (
+            width * kinds::happy_ghast::BABY_SCALE,
+            height * kinds::happy_ghast::BABY_SCALE,
+            kinds::happy_ghast::BABY_EYE_HEIGHT,
+        ),
         _ => (width * 0.5, height * 0.5, eye * 0.5),
     }
 }
@@ -556,9 +582,22 @@ impl MobCtx<'_> {
     }
 
     /// `getTarget`: the raw target through `asValidTarget` (a creative or spectator player, a
-    /// player in peaceful, an invulnerable, dead or missing entity is no target).
+    /// player in peaceful, an invulnerable, dead or missing entity is no target). The
+    /// warden's target is its brain's attack target (`Warden.getTarget`).
     pub fn target(&self) -> Option<EntityRef> {
-        let target = self.mob().mob.target?;
+        let target = match &self.mob().species {
+            crate::entity::mob::species::Species::Warden(_) => self
+                .mob()
+                .ai
+                .as_deref()
+                .and_then(|ai| ai.brain.as_deref())
+                .and_then(|brain| {
+                    brain
+                        .memories
+                        .entity(crate::entity::ai::brain::memory::MemoryId::AttackTarget)
+                })?,
+            _ => self.mob().mob.target?,
+        };
         self.valid_target(target).then_some(target)
     }
 

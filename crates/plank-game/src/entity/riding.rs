@@ -23,7 +23,7 @@ use super::players::PlayerPort;
 use crate::world::BlockWorld;
 
 /// The movement keys a player holds, as the player-input packet reports them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "vanilla's independent input keys"
@@ -43,6 +43,10 @@ pub struct RideInput {
     pub sneak: bool,
     /// The sprint key.
     pub sprint: bool,
+    /// The rider's look pitch, not part of the packet: [`ridden_drive`] fills it from the
+    /// controlling player's facts before the kind's `ridden_input` reads it (the nautilus
+    /// steers up and down by it).
+    pub rider_pitch: f32,
 }
 
 impl RideInput {
@@ -140,7 +144,8 @@ pub fn ridden_drive(
     id: i32,
 ) -> Option<RiddenDrive> {
     let rider = controlling_player(world, players, id)?;
-    let input = players.ride_input(rider);
+    let mut input = players.ride_input(rider);
+    input.rider_pitch = players.living(rider).map_or(0.0, |living| living.pitch);
     let entity = world.context_ref().entities.get(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;

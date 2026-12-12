@@ -21,6 +21,12 @@ pub const CARAVAN_LIMIT: i32 = 8;
 pub enum LlamaGoal {
     /// `LlamaFollowCaravanGoal`.
     FollowCaravan(LlamaFollowCaravanGoal),
+    /// `LlamaHurtByTargetGoal`.
+    HurtBy(super::goals::LlamaHurtByTargetGoal),
+    /// `LlamaAttackWolfGoal`.
+    AttackWolf(crate::entity::ai::goal::target::NearestAttackableTargetGoal),
+    /// `TraderLlamaDefendWanderingTraderGoal`.
+    DefendTrader(super::goals::TraderDefendGoal),
 }
 
 impl LlamaGoal {
@@ -32,10 +38,37 @@ impl LlamaGoal {
         })
     }
 
+    /// `LlamaHurtByTargetGoal`.
+    pub fn hurt_by() -> Self {
+        Self::HurtBy(super::goals::LlamaHurtByTargetGoal::new())
+    }
+
+    /// `TraderLlamaDefendWanderingTraderGoal`.
+    pub fn defend_trader() -> Self {
+        Self::DefendTrader(super::goals::TraderDefendGoal::new())
+    }
+
+    /// `LlamaAttackWolfGoal`: the nearest untamed wolf, at a quarter of the follow range.
+    pub fn attack_wolf() -> Self {
+        use crate::entity::ai::goal::target::{
+            EntityClass, NearestAttackableTargetGoal, TargetSelector,
+        };
+        Self::AttackWolf(NearestAttackableTargetGoal::new(
+            EntityClass::Wolf,
+            16,
+            false,
+            true,
+            TargetSelector::WolfNotTame,
+        ))
+    }
+
     /// The goal's flags.
     pub fn flags(&self) -> Flags {
         match self {
             Self::FollowCaravan(_) => MOVE,
+            Self::HurtBy(goal) => goal.flags(),
+            Self::AttackWolf(goal) => goal.flags(),
+            Self::DefendTrader(goal) => goal.flags(),
         }
     }
 
@@ -43,6 +76,9 @@ impl LlamaGoal {
     pub fn java_name(&self) -> &'static str {
         match self {
             Self::FollowCaravan(_) => "LlamaFollowCaravanGoal",
+            Self::HurtBy(goal) => goal.java_name(),
+            Self::AttackWolf(_) => "LlamaAttackWolfGoal",
+            Self::DefendTrader(goal) => goal.java_name(),
         }
     }
 
@@ -50,6 +86,12 @@ impl LlamaGoal {
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
             Self::FollowCaravan(goal) => goal.can_use(cx),
+            Self::HurtBy(goal) => goal.can_use(cx),
+            Self::AttackWolf(goal) => {
+                let scale = 0.25;
+                goal.can_use_with_follow_scale(cx, scale)
+            }
+            Self::DefendTrader(goal) => goal.can_use(cx),
         }
     }
 
@@ -57,6 +99,9 @@ impl LlamaGoal {
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
             Self::FollowCaravan(goal) => goal.can_continue(cx),
+            Self::HurtBy(goal) => goal.can_continue(cx),
+            Self::AttackWolf(goal) => goal.can_continue(cx),
+            Self::DefendTrader(goal) => goal.can_continue(cx),
         }
     }
 
@@ -66,12 +111,22 @@ impl LlamaGoal {
     }
 
     /// `start`.
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {}
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        match self {
+            Self::FollowCaravan(_) => {}
+            Self::HurtBy(goal) => goal.start(cx),
+            Self::AttackWolf(goal) => goal.start(cx),
+            Self::DefendTrader(goal) => goal.start(cx),
+        }
+    }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
             Self::FollowCaravan(goal) => goal.stop(cx),
+            Self::HurtBy(goal) => goal.stop(cx),
+            Self::AttackWolf(goal) => goal.stop(cx),
+            Self::DefendTrader(goal) => goal.stop(cx),
         }
     }
 
@@ -79,12 +134,20 @@ impl LlamaGoal {
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
             Self::FollowCaravan(goal) => goal.tick(cx),
+            Self::HurtBy(goal) => goal.tick(cx),
+            Self::AttackWolf(goal) => goal.tick(cx),
+            Self::DefendTrader(goal) => goal.tick(cx),
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        false
+        match self {
+            Self::FollowCaravan(_) => false,
+            Self::HurtBy(goal) => goal.requires_update_every_tick(),
+            Self::AttackWolf(goal) => goal.requires_update_every_tick(),
+            Self::DefendTrader(goal) => goal.requires_update_every_tick(),
+        }
     }
 }
 

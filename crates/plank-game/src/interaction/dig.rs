@@ -35,8 +35,10 @@ use super::rules::{
     within_block_interaction_range, within_world_border,
 };
 use crate::blocks::families::double;
+use crate::entity::EntityRef;
 use crate::loot::drops::{self, Breaker, DropRandom};
 use crate::world::events::WorldEvent;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{self, BlockWorld};
 use crate::{fire, piston};
 
@@ -590,6 +592,12 @@ fn player_will_destroy(
             except: Some(digger.entity_id),
         });
     }
+    // `Block.playerWillDestroy` posts the destroy event last.
+    world.post_game_event(
+        GameEvent::BLOCK_DESTROY,
+        block_center(pos),
+        &GameEventContext::of_entity_and_state(EntityRef::Player(digger.entity_id), state),
+    );
     state
 }
 

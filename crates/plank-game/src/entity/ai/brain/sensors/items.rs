@@ -99,6 +99,8 @@ pub fn wants_to_pick_up(cx: &MobCtx<'_>, memories: &Memories, stack: &ItemStack)
         Species::Villager(_) => {
             crate::entity::ai::brain::behaviors::villager_farm::wants_to_pick_up(cx, stack)
         }
+        // M11d AL: the allay wants items matching its held item while the inventory has room.
+        Species::Allay(_) => crate::entity::mob::kinds::allay::wants_to_pick_up(cx, stack),
         _ => true,
     }
 }

@@ -344,6 +344,7 @@ fn run(
         return;
     }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
+    let game_time = world.game_time();
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
@@ -363,6 +364,8 @@ fn run(
             body.body_yaw = yaw;
         } else if !super::kinds::armadillo::body_rotation_frozen(mob)
             && !super::kinds::shulker::is_shulker(&mob.species)
+            && !super::kinds::creaking::body_rotation_frozen(mob)
+            && !super::kinds::camel::body_rotation_frozen(mob, game_time)
         {
             ai.body.tick(&mut body, yaw, moved, max_head_y_rot);
         }
@@ -527,6 +530,12 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
         || has_effect(&mob.living, "minecraft:water_breathing")
         || has_effect(&mob.living, "minecraft:conduit_power");
     let oxygen_bonus = mob.living.attributes.value("minecraft:oxygen_bonus");
+    // AX: the axolotl's maximum is 6000, not the shared 300.
+    let max_air = if matches!(mob.species, super::species::Species::Axolotl(_)) {
+        super::kinds::axolotl::MAX_AIR
+    } else {
+        MAX_AIR
+    };
     let mut drowned = false;
     if under_water && !breathes {
         let spared = oxygen_bonus > 0.0
@@ -538,8 +547,8 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             air = 0;
             drowned = true;
         }
-    } else if air < MAX_AIR {
-        air = (air + 4).min(MAX_AIR);
+    } else if air < max_air {
+        air = (air + 4).min(max_air);
     }
     if let Some((base, _)) = mob_mut(world, id) {
         base.air = air;
@@ -742,8 +751,10 @@ pub fn server_ai_step(
     );
     if shulker {
         super::kinds::shulker::look_tick(&mut mob_cx, parts.look);
-    } else if !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
+    } else if !super::kinds::happy_ghast::look_tick(&mut mob_cx, parts.look, nav_done)
+        && !super::kinds::phantom::is_phantom(&mob_cx.mob().species)
         && !super::kinds::camel::look_control_frozen(mob_cx.world.as_dyn(), id)
+        && !super::kinds::creaking::look_frozen(mob_cx.mob())
     {
         parts.look.tick(&mut mob_cx, nav_done);
     }
@@ -1005,6 +1016,14 @@ fn travel_mob(
     if matches!(mob.species, super::species::Species::Frog(_)) {
         input.frog_swim = true;
     }
+    // M11d NT: a nautilus's own `travelInWater`.
+    if mob.species.nautilus_base().is_some() {
+        input.nautilus_swim = true;
+    }
+    // M11d DM: a dolphin's own `travelInWater` (it sinks without a target).
+    if matches!(mob.species, super::species::Species::Dolphin(_)) {
+        input.dolphin_swim = Some(mob.mob.target.is_some());
+    }
     // M11c1 NF: `shouldTravelInFluid` is false for a strider that can stand on the lava it is in.
     if super::kinds::strider::stands_on_lava_here(world.as_dyn(), id) {
         input.fluids.in_lava = false;
@@ -1023,7 +1042,11 @@ fn travel_mob(
         outcome.landing
     };
     // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
-    let landing = landing.filter(|_| !super::kinds::strider::voids_landing(world, id));
+    // M11d PR: the parrot's `checkFallDamage` is a no-op.
+    let landing = landing.filter(|_| {
+        !super::kinds::strider::voids_landing(world, id)
+            && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
+    });
     if let Some(landing) = landing {
         fall_damage(world, id, &landing.damage);
         super::kinds::on_fall(

@@ -119,11 +119,10 @@ fn block_of(pos: Vec3) -> BlockPos {
     )
 }
 
-/// `Mth.rotLerp(part, from, to)`.
+/// `Mth.rotLerp(part, from, to)`: `from + part × wrapDegrees(to − from)`, the wrap in
+/// floats (a `rem_euclid` would round differently and keep 180 positive).
 fn rot_lerp(part: f32, from: f32, to: f32) -> f32 {
-    let delta = (to - from).rem_euclid(360.0);
-    let delta = if delta > 180.0 { delta - 360.0 } else { delta };
-    from + part * delta
+    from + part * crate::entity::ai::control::wrap_degrees(to - from)
 }
 
 /// `getLastHurtByMob() != null`.
@@ -321,7 +320,8 @@ impl PounceGoal {
             if len > 1.0e-5 {
                 let acos = (direction / len).clamp(-1.0, 1.0).acos();
                 #[allow(clippy::cast_possible_truncation, reason = "an angle in degrees")]
-                let rotation = ((-biased_y).signum() * acos * 180.0 / std::f64::consts::PI) as f32;
+                let rotation =
+                    ((-biased_y).signum() * acos * 180.0 / f64::from(std::f32::consts::PI)) as f32;
                 pitch = rotation;
             }
         }

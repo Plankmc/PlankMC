@@ -1,0 +1,255 @@
+//! `DragonStrafePlayerPhase` and `DragonChargePlayerPhase`: the two attack flights.
+//!
+//! The strafe circles a player on the node graph and, when it lines up within ten degrees,
+//! shoots a dragon fireball (the fireball entity is not simulated yet: the charge and the
+//! aim are, and the phase returns to the holding pattern as vanilla does after a shot). The
+//! charge flies straight at the target position at speed 3.
+//!
+//! Draws: the strafe draws the node choice (`E.nextInt(8)`) and the target height
+//! (`E.nextFloat`); the charge draws nothing.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla's float math casts explicitly"
+)]
+
+use crate::entity::EntityRef;
+use crate::entity::mob::kinds::ender_dragon::flight::{DragonNode, DragonPath, mth_floor_double};
+use crate::entity::mob::kinds::ender_dragon::movement::normalize;
+use crate::entity::mob::kinds::ender_dragon::phases::{DragonPhase, PhaseCx, PhaseOutcome};
+use crate::interaction::place_context::{mth_cos, mth_sin};
+use plank_types::Vec3;
+
+/// `DragonStrafePlayerPhase.FIREBALL_CHARGE_AMOUNT`.
+const FIREBALL_CHARGE_AMOUNT: i32 = 5;
+/// `DragonChargePlayerPhase.CHARGE_RECOVERY_TIME`.
+const CHARGE_RECOVERY_TIME: i32 = 10;
+
+/// The strafe's fields.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StrafePhase {
+    /// `fireballCharge`.
+    pub fireball_charge: i32,
+    /// `currentPath`.
+    pub path: Option<DragonPath>,
+    /// `targetLocation`.
+    pub target: Option<Vec3>,
+    /// `holdingPatternClockwise`.
+    pub clockwise: bool,
+}
+
+impl StrafePhase {
+    /// `begin`.
+    pub fn begin(&mut self) {
+        self.fireball_charge = 0;
+        self.target = None;
+        self.path = None;
+    }
+
+    /// `doServerTick`.
+    pub fn tick(&mut self, cx: &mut PhaseCx<'_>, attack_target: Option<EntityRef>) -> PhaseOutcome {
+        let Some(attack_target) = attack_target else {
+            return PhaseOutcome::to(DragonPhase::HoldingPattern);
+        };
+        let Some(target_pos) = living_position(cx, attack_target) else {
+            return PhaseOutcome::to(DragonPhase::HoldingPattern);
+        };
+        // `DragonStrafePlayerPhase.setTarget` runs right after the phase switch: the dragon's
+        // path ends on the player's block so the strafe dives at them.
+        if self.path.is_none() && self.target.is_none() {
+            self.set_target(cx, attack_target);
+        }
+        if self.path.as_ref().is_some_and(DragonPath::is_done) {
+            let x_target = target_pos.x;
+            let z_target = target_pos.z;
+            let x_dist = x_target - cx.body.pos.x;
+            let z_dist = z_target - cx.body.pos.z;
+            let dist = (x_dist * x_dist + z_dist * z_dist).sqrt();
+            let height_offset = (0.4 + dist / 80.0 - 1.0).min(10.0);
+            self.target = Some(Vec3::new(x_target, target_pos.y + height_offset, z_target));
+        }
+        let dist_to_target = self
+            .target
+            .map_or(0.0, |target| target.distance_squared(cx.body.pos));
+        if dist_to_target < 100.0 || dist_to_target > 22500.0 {
+            self.find_new_target(cx);
+        }
+        if attack_target_position(cx, attack_target)
+            .is_some_and(|pos| pos.distance_squared(cx.body.pos) < 4096.0)
+        {
+            self.fireball_charge += 1;
+            let aim = normalize(Vec3::new(
+                target_pos.x - cx.body.pos.x,
+                0.0,
+                target_pos.z - cx.body.pos.z,
+            ));
+            let yaw_rad = cx.body.yaw * (std::f32::consts::PI / 180.0);
+            let dir = normalize(Vec3::new(
+                f64::from(mth_sin(f64::from(yaw_rad))),
+                0.0,
+                -f64::from(mth_cos(f64::from(yaw_rad))),
+            ));
+            let dot = (dir.x * aim.x + dir.y * aim.y + dir.z * aim.z) as f32;
+            let angle = (f64::from(dot).acos() * 180.0 / std::f64::consts::PI) as f32 + 0.5;
+            if self.fireball_charge >= FIREBALL_CHARGE_AMOUNT && (0.0..10.0).contains(&angle) {
+                self.fireball_charge = 0;
+                if let Some(path) = &mut self.path {
+                    while !path.is_done() {
+                        path.advance();
+                    }
+                }
+                return PhaseOutcome::to(DragonPhase::HoldingPattern);
+            }
+        } else if self.fireball_charge > 0 {
+            self.fireball_charge -= 1;
+        }
+        PhaseOutcome::NONE
+    }
+
+    /// `setTarget(target)`: the path from the closest node to the player's node, ending on
+    /// the player's block (its height offset above the player's feet).
+    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, target: EntityRef) {
+        let Some(target_pos) = living_position(cx, target) else {
+            return;
+        };
+        let current = cx.find_closest_node();
+        let target_node = cx.find_closest_node_at(target_pos.x, target_pos.y, target_pos.z);
+        let final_x = mth_floor_double(target_pos.x);
+        let final_z = mth_floor_double(target_pos.z);
+        let (body_x, body_z) = (cx.body.pos.x, cx.body.pos.z);
+        let xd = f64::from(final_x) - body_x;
+        let zd = f64::from(final_z) - body_z;
+        let sd = (xd * xd + zd * zd).sqrt();
+        // `Math.min(0.4F + sd / 80.0 - 1.0, 10.0)` in double.
+        let ho = (f64::from(0.4_f32) + sd / 80.0 - 1.0).min(10.0);
+        let final_node = DragonNode::new(final_x, mth_floor_double(target_pos.y + ho), final_z);
+        self.path = cx.find_path(current, target_node, Some(final_node));
+        if let Some(path) = &mut self.path {
+            path.advance();
+            self.navigate(cx);
+        }
+    }
+
+    /// `findNewTarget`.
+    fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) {
+        if self.path.as_ref().is_none_or(DragonPath::is_done) {
+            let current = cx.find_closest_node();
+            let mut target = i32::try_from(current).unwrap_or(12);
+            if cx.random().next_int(8) == 0 {
+                self.clockwise = !self.clockwise;
+                target = target.wrapping_add(6);
+            }
+            if self.clockwise {
+                target = target.wrapping_add(1);
+            } else {
+                target = target.wrapping_sub(1);
+            }
+            if cx.fight.is_some_and(|fight| fight.alive_crystals > 0) {
+                target %= 12;
+                if target < 0 {
+                    target += 12;
+                }
+            } else {
+                target -= 12;
+                target &= 7;
+                target += 12;
+            }
+            let target = usize::try_from(target).unwrap_or(12);
+            self.path = cx.find_path(current, target, None);
+            if let Some(path) = &mut self.path {
+                path.advance();
+            }
+        }
+        self.navigate(cx);
+    }
+
+    /// `navigateToNextPathNode`.
+    fn navigate(&mut self, cx: &mut PhaseCx<'_>) {
+        let Some(path) = &mut self.path else {
+            return;
+        };
+        if path.is_done() {
+            return;
+        }
+        let current = path.next_node_pos();
+        path.advance();
+        #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
+        let base = current.1 as f32;
+        let y = loop {
+            let y = base + cx.random().next_float() * 20.0;
+            if y >= base {
+                break y;
+            }
+        };
+        self.target = Some(Vec3::new(
+            f64::from(current.0),
+            f64::from(y),
+            f64::from(current.2),
+        ));
+    }
+}
+
+/// The charging phase's fields.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChargingPhase {
+    /// `targetLocation`.
+    pub target: Option<Vec3>,
+    /// `timeSinceCharge`.
+    pub time_since_charge: i32,
+}
+
+impl ChargingPhase {
+    /// `begin`.
+    pub fn begin(&mut self) {
+        self.target = None;
+        self.time_since_charge = 0;
+    }
+
+    /// `setTarget`.
+    pub fn set_target(&mut self, target: Vec3) {
+        self.target = Some(target);
+    }
+
+    /// `doServerTick`.
+    pub fn tick(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
+        let Some(target) = self.target else {
+            return PhaseOutcome::to(DragonPhase::HoldingPattern);
+        };
+        // `timeSinceCharge > 0 && timeSinceCharge++ >= 10`: the post-increment happens only
+        // when the first test passes, and the else branch can increment again.
+        let recovering = self.time_since_charge > 0;
+        let old = self.time_since_charge;
+        if recovering {
+            self.time_since_charge += 1;
+        }
+        if recovering && old >= CHARGE_RECOVERY_TIME {
+            return PhaseOutcome::to(DragonPhase::HoldingPattern);
+        }
+        let dist = target.distance_squared(cx.body.pos);
+        if dist < 100.0 || dist > 22500.0 {
+            self.time_since_charge += 1;
+        }
+        PhaseOutcome::NONE
+    }
+}
+
+/// The position of the living entity `target` (a player's feet, a stored mob's feet).
+fn living_position(cx: &PhaseCx<'_>, target: EntityRef) -> Option<Vec3> {
+    match target {
+        EntityRef::Player(id) => cx
+            .world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id && player.alive)
+            .map(|player| player.feet),
+        EntityRef::Stored(id) => {
+            let entity = cx.world.context_ref().entities.get(id)?;
+            matches!(entity.kind, crate::entity::EntityKind::Mob(_)).then(|| entity.base.pos)
+        }
+    }
+}
+
+/// The same position through a mutable context (the aim reads it after the target moved).
+fn attack_target_position(cx: &mut PhaseCx<'_>, target: EntityRef) -> Option<Vec3> {
+    living_position(cx, target)
+}

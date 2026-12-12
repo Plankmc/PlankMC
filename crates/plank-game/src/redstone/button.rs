@@ -21,12 +21,13 @@ use plank_types::BlockPos;
 use super::interact::play_sound;
 use super::lever::{connected_direction, update_attached_neighbours};
 use crate::blocks::families::state::{get_bool, name, with_bool};
-use crate::entity::EntityKind;
+use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::place_context::Placer;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction};
 
@@ -129,31 +130,44 @@ pub fn entity_inside(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// that arrows press); a change writes `powered` (flags 3), runs the two updates and plays the
 /// click sound for everyone; a pressed button checks again after its press duration.
 pub fn check_pressed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let pressed = activated_by_arrows(state) && arrow_inside(world.as_dyn(), state, pos);
+    let arrow = if activated_by_arrows(state) {
+        first_arrow(world.as_dyn(), state, pos)
+    } else {
+        None
+    };
+    let pressed = arrow.is_some();
     if pressed != get_bool(state, "powered") {
         world.set_block_default(pos, with_bool(state, "powered", pressed), UpdateFlags::ALL);
         update_attached_neighbours(world, state, pos);
         play_click(world, state, pos, pressed, None);
+        let event = if pressed {
+            GameEvent::BLOCK_ACTIVATE
+        } else {
+            GameEvent::BLOCK_DEACTIVATE
+        };
+        let context = arrow.map_or_else(GameEventContext::default, |arrow| {
+            GameEventContext::of(EntityRef::Stored(arrow))
+        });
+        world.post_game_event(event, block_center(pos), &context);
     }
     if pressed {
         schedule_block_tick(world, pos, state, ticks_to_stay_pressed(state));
     }
 }
 
-/// Whether an arrow, spectral arrow or trident record intersects the bounds of the outline
-/// shape of `state` at `pos` (`getEntitiesOfClass(AbstractArrow, bounds)`).
-fn arrow_inside(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
-    let Some(bounds) = shape_bounds(state, pos) else {
-        return false;
-    };
-    !world
+/// The first arrow, spectral arrow or trident record intersecting the bounds of the outline
+/// shape of `state` at `pos` (`getEntitiesOfClass(AbstractArrow, bounds).stream().findFirst()`).
+fn first_arrow(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<i32> {
+    let bounds = shape_bounds(state, pos)?;
+    world
         .context_ref()
         .entities
         .entities_in(&bounds, |entity| match &entity.kind {
             EntityKind::Projectile(projectile) => projectile.kind.is_arrow(),
             _ => false,
         })
-        .is_empty()
+        .first()
+        .copied()
 }
 
 /// `getShape(level, pos).bounds().move(pos)`: the bounds of the outline shape of `state`
@@ -234,17 +248,22 @@ pub fn press(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, presser: Opt
     update_attached_neighbours(world, state, pos);
     schedule_block_tick(world, pos, state, ticks_to_stay_pressed(state));
     play_click(world, state, pos, true, presser);
+    let context = presser.map_or_else(GameEventContext::default, |presser| {
+        GameEventContext::of(EntityRef::Player(presser))
+    });
+    world.post_game_event(GameEvent::BLOCK_ACTIVATE, block_center(pos), &context);
 }
 
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::BLOCKS;
+    use plank_types::Vec3;
 
     use super::*;
     use crate::blocks::reactor::{Reactor, reactor};
     use crate::redstone::interact::testing::{p, placer, s, sound_names, sounds, sw};
     use crate::redstone::signal::has_neighbor_signal;
-    use crate::world::memory::MemoryWorld;
+    use crate::world::memory::{GameEventPost, MemoryWorld};
 
     #[test]
     fn button_20_and_30() {
@@ -312,6 +331,42 @@ mod tests {
         );
         let excepts: Vec<Option<i32>> = sounds(&world).iter().map(|h| h.except).collect();
         assert_eq!(excepts, [Some(7), Some(7), None, None]);
+    }
+
+    /// GX: a player's press posts `block_activate` with the player as source; the release
+    /// posts `block_deactivate` with no source.
+    #[test]
+    fn button_posts_activate_and_deactivate() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(pos, sw("oak_button", &[("face", "floor")]));
+        world.listen(pos, 16);
+        let state = world.state(pos);
+        use_without_item(&mut world, &placer(), state, pos);
+        assert_eq!(
+            world.take_game_events(),
+            [GameEventPost {
+                event: GameEvent::BLOCK_ACTIVATE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: GameEventContext::of(EntityRef::Player(7)),
+            }]
+        );
+        world.step(30);
+        assert_eq!(
+            world.take_game_events(),
+            [GameEventPost {
+                event: GameEvent::BLOCK_DEACTIVATE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: GameEventContext::default(),
+            }]
+        );
+        // With no listener, nothing is recorded (the early exit).
+        let mut world = MemoryWorld::new();
+        world.put(pos, sw("oak_button", &[("face", "floor")]));
+        let state = world.state(pos);
+        use_without_item(&mut world, &placer(), state, pos);
+        assert!(world.game_events().is_empty());
     }
 
     #[test]

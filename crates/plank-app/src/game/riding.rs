@@ -27,6 +27,8 @@ pub(crate) fn ride_input(flags: u8) -> RideInput {
         jump: flags & input_flags::JUMP != 0,
         sneak: flags & input_flags::SHIFT != 0,
         sprint: flags & input_flags::SPRINT != 0,
+        // The pitch is a look value the level fills from the rider before steering.
+        rider_pitch: 0.0,
     }
 }
 
@@ -49,6 +51,7 @@ pub(crate) fn on_jump_command(
     };
     let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::riding::on_jump_command(&mut world, &mut players, entity_id, start, power);
+    state.refresh_store_records();
 }
 
 /// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden mount's custom screen (a horse's or a
@@ -85,6 +88,8 @@ pub(crate) fn on_move_vehicle(
         return;
     };
     player.handle_move_vehicle(packet, &mut world);
+    // The vehicle moved: the chunk manager's disk form of the records follows.
+    state.refresh_store_records();
 }
 
 /// `FoodOnAStickItem.use` (M11d RD): when the player rides a mob it controls and `stack` is
@@ -122,6 +127,7 @@ pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
     let id = player.entity_id();
     let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::mount::force_dismount_player(&mut world, &mut players, id);
+    state.refresh_store_records();
 }
 
 /// The int words of a UUID, most significant first (vanilla's `UUIDUtil` NBT form).
@@ -194,6 +200,9 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
             .entities
             .remove(id, RemovalReason::UnloadedWithPlayer);
     }
+    // The stack left the level: its disk form must leave the chunk records too, or a save
+    // would write the vehicle beside `RootVehicle` and a reload would hold a duplicate UUID.
+    state.refresh_store_records();
 }
 
 /// `ServerPlayer.loadAndSpawnParentVehicle` at join (M11d SK-R3): the saved stack is loaded
@@ -270,4 +279,5 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
     };
     let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::mount::mount_player(&mut world, &mut players, player_id, target);
+    state.refresh_store_records();
 }

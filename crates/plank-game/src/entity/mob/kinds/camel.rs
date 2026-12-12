@@ -64,8 +64,6 @@ pub const DASH_COOLDOWN_TICKS: i32 = 55;
 const SITTING_HEIGHT_DIFFERENCE: f32 = 1.43;
 /// `Pose.SITTING`'s id.
 const POSE_SITTING: i32 = 10;
-/// `Pose.STANDING`'s id.
-const POSE_STANDING: i32 = 0;
 /// `AbstractHorse`'s eating flag in `DATA_ID_FLAGS`.
 const FLAG_EATING: u8 = 16;
 /// `AbstractHorse`'s tamed flag in `DATA_ID_FLAGS`.
@@ -249,14 +247,6 @@ fn refresh(cx: &mut MobCtx<'_>) {
     base.width = width;
     base.height = height;
     sync_data(type_id, &camel, &mut base.data);
-    let pose = if camel.sitting() {
-        POSE_SITTING
-    } else {
-        POSE_STANDING
-    };
-    if let Some(slot) = index(type_id, "DATA_POSE") {
-        base.data.set(slot, DataValue::Int(pose));
-    }
 }
 
 /// `resetLastPoseChangeTickToFullStand(time)`: `max(0, time − 53)`.
@@ -781,6 +771,12 @@ pub fn look_control_frozen(world: &dyn BlockWorld, id: i32) -> bool {
 /// `actuallyHurt`: the camel stands up at once.
 pub fn on_hurt(cx: &mut MobCtx<'_>) {
     stand_up_instantly(cx);
+}
+
+/// `CamelBodyRotationControl`: the body does not turn while the camel refuses to move (it
+/// sits or is in a pose transition).
+pub fn body_rotation_frozen(mob: &Mob, game_time: i64) -> bool {
+    state(mob).is_some_and(|camel| camel.refuses_to_move(game_time))
 }
 
 /// `Camel.finalizeSpawn`'s own part: the pose tick of a camel that stood up long ago.

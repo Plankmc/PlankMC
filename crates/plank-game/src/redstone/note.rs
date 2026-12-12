@@ -25,12 +25,14 @@ use plank_types::{BlockPos, Identifier};
 use super::interact::play_sound;
 use crate::blocks::families::state::{get, get_bool, get_int, is_air, with, with_bool, with_int};
 use crate::blocks::shape_update::ShapeUpdate;
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::block_events::block_event;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// The note-block sound's volume.
@@ -135,11 +137,16 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
 }
 
 /// `playNote`: queues the block event `(0, 0)` unless a base instrument is muffled by a block
-/// on top.
-fn play_note(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+/// on top, then posts `note_block_play`.
+fn play_note(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, source: Option<EntityRef>) {
     let instrument = get(state, "instrument").unwrap_or("harp");
     if works_above_note_block(instrument) || is_air(world.state(relative(pos, Direction::Up))) {
         block_event(world, pos, state, 0, 0);
+        let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+        world.post_game_event(GameEvent::NOTE_BLOCK_PLAY, block_center(pos), &context);
+        // `level.gameEvent(source, GameEvent.NOTE_BLOCK_PLAY, pos)`: the allay's vibration
+        // listener is not registered with the GE seam yet, so it is asked directly.
+        crate::entity::mob::kinds::allay::on_note_block_play(world, pos);
     }
 }
 
@@ -158,7 +165,7 @@ pub fn neighbor_changed(
         return;
     }
     if signal {
-        play_note(world, state, pos);
+        play_note(world, state, pos, None);
     }
     world.set_block_default(pos, with_bool(state, "powered", signal), UpdateFlags::ALL);
 }
@@ -225,8 +232,7 @@ fn custom_sound(world: &dyn BlockWorld, pos: BlockPos) -> Option<Identifier> {
 
 /// `attack` (note blocks): a player started digging the block, which plays it.
 pub fn attack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
-    let _ = player;
-    play_note(world, state, pos);
+    play_note(world, state, pos, Some(EntityRef::Player(player)));
 }
 
 /// `useWithoutItem` (note blocks): cycles `note` (flags 3) and plays.
@@ -236,11 +242,10 @@ pub fn use_without_item(
     state: u16,
     pos: BlockPos,
 ) -> InteractionResult {
-    let _ = placer;
     let note = get_int(state, "note").unwrap_or(0);
     let state = with_int(state, "note", if note >= MAX_NOTE { 0 } else { note + 1 });
     world.set_block_default(pos, state, UpdateFlags::ALL);
-    play_note(world, state, pos);
+    play_note(world, state, pos, Some(EntityRef::Player(placer.entity_id)));
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -412,6 +417,29 @@ mod tests {
         let state = world.state(note);
         use_without_item(&mut world, &placer(), state, note);
         assert_eq!(get(world.state(note), "note"), Some("0"));
+    }
+
+    /// GX: using a note block posts `note_block_play` with the player; a muffled note posts
+    /// nothing.
+    #[test]
+    fn note_block_posts_note_block_play() {
+        let mut world = MemoryWorld::new();
+        let note = p(0, 0, 0);
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(note, s("note_block"));
+        world.listen(note, 16);
+        let state = world.state(note);
+        use_without_item(&mut world, &placer(), state, note);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::NOTE_BLOCK_PLAY);
+        assert_eq!(posts[0].origin, Vec3::new(0.5, 0.5, 0.5));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+        // A block on top muffles a base instrument: no event.
+        world.put(p(0, 1, 0), s("stone"));
+        let state = world.state(note);
+        use_without_item(&mut world, &placer(), state, note);
+        assert!(world.game_events().is_empty());
     }
 
     #[test]

@@ -1,35 +1,1064 @@
-//! `minecraft:panda` (M11d SK-M seam, tranche D): the species data and its hook table.
-//! PN implements the kind here (genes, variants, goals) and flips
-//! `Species::has_runtime_codec` when it is done.
-use plank_nbt::Compound;
+//! `minecraft:panda` (M11d PN): the genes, the synched state, the panda goals, eating,
+//! rolling and sneezing, breeding genetics and the bamboo-jungle spawn.
+//!
+//! **Saved keys** ([`PandaData`], [`KEYS`]): `MainGene` and `HiddenGene`, each the gene's enum
+//! name (a missing or unknown name reads as normal). The counters, the flags and the
+//! animation amounts are runtime state, not saved.
+//!
+//! **Synched values** ([`sync_data`]): `UNHAPPY_COUNTER`, `SNEEZE_COUNTER`, `EAT_COUNTER`,
+//! `MAIN_GENE_ID`, `HIDDEN_GENE_ID` and `DATA_ID_FLAGS` (bit 2 sneezing, 4 rolling, 8 sitting,
+//! 16 lying on back); a default stays unset.
+//!
+//! **Spawn** (`Hooks::finalize`): two level-random gene draws, the attribute effects, then
+//! the ageable group (baby chance 0.2) and `Mob`'s part. The spawn rule is the animal one
+//! (the block below in `#minecraft:animals_spawnable_on`, bright enough).
+//!
+//! **Behaviour** (`Hooks::post_tick`, `Hooks::before_hurt`, `Hooks::interact`,
+//! `Hooks::move_control_tick`): the panda's own tick (the worried sit, the counters, the
+//! sneeze and roll, eating and the animation amounts), standing up when hurt, the food and
+//! breeding interaction, and the move control that does nothing while the panda cannot
+//! perform an action.
+//!
+//! Known differences: the cross-goal look-at of the breed goal, the eating particles (their
+//! draws are kept), the passenger attachment of the baby box, the bite flag and the bite
+//! sound (the attack path has no species hook), and the item pickup is the generic one with
+//! the panda's own hand rule.
 
-use crate::entity::data::SynchedData;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
 
-/// `Panda`'s fields. PN adds the main and hidden genes and the counters.
+use super::super::breeding::{self, BreedOffspring};
+use super::super::sounds::MobSoundSet;
+use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
+use super::super::species::Species;
+use super::super::{Mob, MobCtx};
+use crate::attribute::map::AttributeMap;
+use crate::entity::EntityKind;
+use crate::entity::ai::MobAi;
+use crate::entity::ai::goal::GoalKind;
+use crate::entity::ai::goal::animal::{FollowParentGoal, TemptGoal};
+use crate::entity::ai::goal::look::RandomLookAroundGoal;
+use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
+use crate::entity::ai::goal::target::EntityClass;
+use crate::entity::data::{DataValue, SynchedData, index};
+use crate::interaction::place_context::Hand;
+use crate::interaction::use_on::InteractionResult;
+use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
+
+pub mod genes;
+pub mod goals;
+
+pub use genes::Gene;
+use goals::{
+    PandaAttackGoal, PandaAvoidGoal, PandaBreedGoal, PandaGoal, PandaHurtByTargetGoal,
+    PandaLieOnBackGoal, PandaLookAtPlayerGoal, PandaPanicGoal, PandaRollGoal, PandaSitGoal,
+    PandaSneezeGoal,
+};
+
+/// The flags-byte bit of the sneezing flag.
+pub const FLAG_SNEEZE: u8 = 2;
+/// The flags-byte bit of the rolling flag.
+pub const FLAG_ROLL: u8 = 4;
+/// The flags-byte bit of the sitting flag.
+pub const FLAG_SIT: u8 = 8;
+/// The flags-byte bit of the lying-on-back flag.
+pub const FLAG_ON_BACK: u8 = 16;
+
+/// The total roll steps (`Panda.TOTAL_ROLL_STEPS`).
+pub const TOTAL_ROLL_STEPS: i32 = 32;
+/// The unhappy time (`Panda.TOTAL_UNHAPPY_TIME`).
+pub const TOTAL_UNHAPPY_TIME: i32 = 32;
+/// The eat counter's step interval (`Panda.EAT_TICK_INTERVAL`).
+pub const EAT_TICK_INTERVAL: i32 = 5;
+
+/// `Panda`'s fields: the genes and flags (synched), the counters and the runtime animation.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct PandaData {}
+pub struct PandaData {
+    /// `MAIN_GENE_ID`: the main gene.
+    pub main_gene: Gene,
+    /// `HIDDEN_GENE_ID`: the hidden gene.
+    pub hidden_gene: Gene,
+    /// `UNHAPPY_COUNTER`: counts down after a failed breed attempt.
+    pub unhappy_counter: i32,
+    /// `SNEEZE_COUNTER`: counts up while sneezing.
+    pub sneeze_counter: i32,
+    /// `EAT_COUNTER`: above 0 while eating.
+    pub eat_counter: i32,
+    /// `DATA_ID_FLAGS`: the sneeze, roll, sit and on-back bits.
+    pub flags: u8,
+    /// `sitAmount` (client animation, not saved).
+    pub sit_amount: f32,
+    /// `sitAmountO`.
+    pub sit_amount_o: f32,
+    /// `onBackAmount`.
+    pub on_back_amount: f32,
+    /// `onBackAmountO`.
+    pub on_back_amount_o: f32,
+    /// `rollAmount`.
+    pub roll_amount: f32,
+    /// `rollAmountO`.
+    pub roll_amount_o: f32,
+    /// `rollCounter`.
+    pub roll_counter: i32,
+    /// `rollDelta`.
+    pub roll_delta: Vec3,
+    /// `gotBamboo`: a player took food from it while it had a target.
+    pub got_bamboo: bool,
+    /// `didBite`: it bit a target while not aggressive.
+    pub did_bite: bool,
+}
 
 impl PandaData {
-    /// `readAdditionalSaveData`'s species part (none yet).
+    /// `readAdditionalSaveData`'s species part: the two genes (normal when absent).
     pub fn load(&mut self, nbt: &Compound) {
-        let _ = nbt;
+        self.main_gene = nbt
+            .string("MainGene")
+            .and_then(Gene::by_name)
+            .unwrap_or_default();
+        self.hidden_gene = nbt
+            .string("HiddenGene")
+            .and_then(Gene::by_name)
+            .unwrap_or_default();
     }
 
-    /// `addAdditionalSaveData`'s species part (none yet).
+    /// `addAdditionalSaveData`'s species part, in source order.
     pub fn save(&self, out: &mut Compound) {
-        let _ = out;
+        out.insert("MainGene", Tag::String(self.main_gene.name().to_owned()));
+        out.insert(
+            "HiddenGene",
+            Tag::String(self.hidden_gene.name().to_owned()),
+        );
+    }
+
+    /// `getVariant()`: the displayed gene from the two.
+    pub const fn variant(&self) -> Gene {
+        Gene::variant_from(self.main_gene, self.hidden_gene)
+    }
+
+    /// `isLazy()`.
+    pub const fn is_lazy(&self) -> bool {
+        matches!(self.variant(), Gene::Lazy)
+    }
+
+    /// `isWorried()`.
+    pub const fn is_worried(&self) -> bool {
+        matches!(self.variant(), Gene::Worried)
+    }
+
+    /// `isPlayful()`.
+    pub const fn is_playful(&self) -> bool {
+        matches!(self.variant(), Gene::Playful)
+    }
+
+    /// `isBrown()`.
+    pub const fn is_brown(&self) -> bool {
+        matches!(self.variant(), Gene::Brown)
+    }
+
+    /// `isWeak()`.
+    pub const fn is_weak(&self) -> bool {
+        matches!(self.variant(), Gene::Weak)
+    }
+
+    /// `isAggressive()`.
+    pub const fn is_aggressive(&self) -> bool {
+        matches!(self.variant(), Gene::Aggressive)
+    }
+
+    /// `isSneezing()`.
+    pub const fn is_sneezing(&self) -> bool {
+        self.flags & FLAG_SNEEZE != 0
+    }
+
+    /// `isSitting()`.
+    pub const fn is_sitting(&self) -> bool {
+        self.flags & FLAG_SIT != 0
+    }
+
+    /// `isOnBack()`.
+    pub const fn is_on_back(&self) -> bool {
+        self.flags & FLAG_ON_BACK != 0
+    }
+
+    /// `isRolling()`.
+    pub const fn is_rolling(&self) -> bool {
+        self.flags & FLAG_ROLL != 0
+    }
+
+    /// `isEating()`: the eat counter is positive.
+    pub const fn is_eating(&self) -> bool {
+        self.eat_counter > 0
+    }
+
+    /// `setFlag(flag, value)`.
+    pub fn set_flag(&mut self, flag: u8, value: bool) {
+        if value {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+    }
+
+    /// `sit(value)`.
+    pub fn sit(&mut self, value: bool) {
+        self.set_flag(FLAG_SIT, value);
+    }
+
+    /// `setOnBack(value)`.
+    pub fn set_on_back(&mut self, value: bool) {
+        self.set_flag(FLAG_ON_BACK, value);
+    }
+
+    /// `roll(value)`.
+    pub fn roll(&mut self, value: bool) {
+        self.set_flag(FLAG_ROLL, value);
+    }
+
+    /// `sneeze(value)`: clearing the flag also resets the counter.
+    pub fn sneeze(&mut self, value: bool) {
+        self.set_flag(FLAG_SNEEZE, value);
+        if !value {
+            self.sneeze_counter = 0;
+        }
+    }
+
+    /// `eat(value)`: the eat counter to 1 or 0.
+    pub fn eat(&mut self, value: bool) {
+        self.eat_counter = i32::from(value);
+    }
+
+    /// `setAttributes()`: a weak variant's max health and a lazy one's speed. Only ever set:
+    /// an attribute keeps its base after the genes change.
+    pub fn set_attributes(&self, attributes: &mut AttributeMap) {
+        if self.is_weak() {
+            attributes.set_base("minecraft:max_health", 10.0);
+        }
+        if self.is_lazy() {
+            attributes.set_base("minecraft:movement_speed", f64::from(0.07_f32));
+        }
     }
 }
 
-/// `Panda`'s hooks: PN overrides only the hooks it implements.
-pub struct Hooks;
+/// The panda fields of `species`, if it is a panda.
+pub const fn data(species: &Species) -> Option<&PandaData> {
+    match species {
+        Species::Panda(data) => Some(data),
+        _ => None,
+    }
+}
 
-impl super::d1::Hooks for Hooks {}
+/// The panda fields of `species`, mutably.
+pub const fn data_mut(species: &mut Species) -> Option<&mut PandaData> {
+    match species {
+        Species::Panda(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// The panda fields of the mob in `cx`, cloned.
+pub(super) fn panda_data(cx: &MobCtx<'_>) -> Option<PandaData> {
+    data(&cx.mob().species).cloned()
+}
+
+/// Changes the panda fields of the mob in `cx` and writes its synched values.
+pub(super) fn update(cx: &mut MobCtx<'_>, f: impl FnOnce(&mut PandaData)) {
+    let type_id = cx.type_id();
+    let data = match data_mut(&mut cx.mob_mut().species) {
+        Some(data) => {
+            f(data);
+            data.clone()
+        }
+        None => return,
+    };
+    sync_data(type_id, &data, &mut cx.base_mut().data);
+}
+
+/// `isInWater()`: the move state's flag or water at the mob's block.
+pub fn in_water(cx: &MobCtx<'_>) -> bool {
+    cx.base().physics.in_water
+        || crate::fluids::state::fluid_state(cx.world.state(cx.base().block_pos())).is_water()
+}
+
+/// `isScared()`: the worried variant in a thunderstorm.
+pub fn is_scared(cx: &MobCtx<'_>) -> bool {
+    panda_data(cx).is_some_and(|data| data.is_worried()) && cx.environment().thundering
+}
+
+/// `canPerformAction()`: not lying on the back, scared, eating, rolling or sitting.
+pub fn can_perform_action(cx: &MobCtx<'_>) -> bool {
+    let Some(data) = panda_data(cx) else {
+        return false;
+    };
+    !data.is_on_back()
+        && !is_scared(cx)
+        && !data.is_eating()
+        && !data.is_rolling()
+        && !data.is_sitting()
+}
+
+/// [`can_perform_action`] of the stored mob `id`.
+fn stored_can_perform_action(world: &dyn BlockWorld, id: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    let Some(data) = data(&mob.species) else {
+        return false;
+    };
+    !(data.is_on_back()
+        || (data.is_worried() && world.context_ref().environment.thundering)
+        || data.is_eating()
+        || data.is_rolling()
+        || data.is_sitting())
+}
+
+/// Whether `item` is in the item tag `tag`.
+fn item_tagged(item: ItemId, tag: &'static str) -> bool {
+    plank_data::tags::static_tag("minecraft:item", tag)
+        .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
+/// `isFood`: the `minecraft:panda_food` tag.
+pub fn is_food(item: ItemId) -> bool {
+    item_tagged(item, "minecraft:panda_food")
+}
+
+/// `canPickUpAndEat`: the item entity's stack is `#minecraft:panda_eats_from_ground`, it is
+/// alive and has no pickup delay.
+fn can_pick_up_and_eat(entity: &crate::entity::Entity) -> bool {
+    let EntityKind::Item(item) = &entity.kind else {
+        return false;
+    };
+    entity.base.is_alive()
+        && item.pickup_delay == 0
+        && item_tagged(item.stack().item(), "minecraft:panda_eats_from_ground")
+}
+
+/// `Panda.canPickUpAndEat` for an item stack: the main hand is empty and the item is
+/// `#minecraft:panda_eats_from_ground`.
+pub(crate) fn can_pick_up_and_eat_item(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
+    cx.mob()
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand)
+        .is_empty()
+        && item_tagged(stack.item(), "minecraft:panda_eats_from_ground")
+}
+
+/// `Panda.pickUpItem`'s equipment part: the whole stack to the main hand, whose drop is then
+/// guaranteed.
+pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
+    if !can_pick_up_and_eat_item(cx, stack) {
+        return false;
+    }
+    let mob = cx.mob_mut();
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, stack.clone());
+    mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    true
+}
+
+/// The ids of the panda-eatable item entities within `range` of `cx`'s mob's box.
+pub(super) fn nearby_ground_food(cx: &MobCtx<'_>, range: f64) -> Vec<i32> {
+    use crate::entity::index::IndexEntry;
+
+    let area =
+        crate::entity::ai::goal::target::inflate(cx.base().bounding_box(), range, range, range);
+    let entities = &cx.world.context_ref().entities;
+    let mut out = Vec::new();
+    for entry in entities.query(&area, |_| true) {
+        let IndexEntry::Entity(id) = entry else {
+            continue;
+        };
+        if entities.get(id).is_some_and(can_pick_up_and_eat) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// `mobInteract`'s species part. The caller uses up the player's item when the answer
+/// consumes the action (the framework convention).
+pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    use crate::interaction::use_on::SwingSource;
+
+    let Some(item) = super::cow::hand_item(cx, player, hand) else {
+        return InteractionResult::Pass;
+    };
+    if is_scared(cx) {
+        return InteractionResult::Pass;
+    }
+    if panda_data(cx).is_some_and(|data| data.is_on_back()) {
+        update(cx, |data| data.set_on_back(false));
+        return InteractionResult::Success(SwingSource::Client);
+    }
+    if is_food(item) {
+        if cx.mob().mob.target.is_some() {
+            update(cx, |data| data.got_bamboo = true);
+        }
+        if breeding::can_age_up(cx.mob()) {
+            let age = breeding::age(cx.mob());
+            // `(int)(-age / 20 * 0.1F)`: the integer division first.
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                reason = "vanilla's int-to-float-to-int"
+            )]
+            let seconds = ((-age / 20) as f32 * 0.1) as i32;
+            breeding::age_up(cx, seconds, true);
+            return InteractionResult::Success(SwingSource::Client);
+        }
+        if cx.mob().is_baby() {
+            return InteractionResult::Pass;
+        }
+        let age = breeding::age(cx.mob());
+        if age == 0 && breeding::can_fall_in_love(cx.mob()) {
+            breeding::set_in_love(cx, Some(player));
+            return InteractionResult::Success(SwingSource::Server);
+        }
+        if panda_data(cx).is_some_and(|data| data.is_sitting()) || in_water(cx) {
+            return InteractionResult::Pass;
+        }
+        try_to_sit(cx);
+        update(cx, |data| data.eat(true));
+        let current = cx
+            .mob_mut()
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, ItemStack::of(item, 1));
+        let infinite = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative);
+        if !current.is_empty() && !infinite {
+            super::chicken::spawn_at_location(cx, current);
+        }
+        return InteractionResult::Success(SwingSource::Server);
+    }
+    if cx.mob().is_baby() && item.name() == "minecraft:golden_dandelion" {
+        return breeding::interact(cx, player, hand);
+    }
+    InteractionResult::Pass
+}
+
+/// `tryToSit()`: not in water: no forward input, the navigation stops and it sits.
+fn try_to_sit(cx: &mut MobCtx<'_>) {
+    if in_water(cx) {
+        return;
+    }
+    cx.mob_mut().mob.body.zza = 0.0;
+    let id = cx.id;
+    if cx
+        .with_other_ai(id, |ai, _| {
+            crate::entity::ai::Navigator::stop(&mut ai.navigation);
+        })
+        .is_none()
+    {
+        cx.mob_mut()
+            .mob
+            .ai_inbox
+            .push(crate::entity::mob::state::AiNote::StopNavigation);
+    }
+    update(cx, |data| data.sit(true));
+}
+
+/// `getAmbientSound` by variant, then the plain hurt, death and step sounds.
+pub fn sounds(mob: &Mob) -> MobSoundSet {
+    let ambient = match data(&mob.species).map_or(Gene::Normal, PandaData::variant) {
+        Gene::Aggressive => "minecraft:entity.panda.aggressive_ambient",
+        Gene::Worried => "minecraft:entity.panda.worried_ambient",
+        _ => "minecraft:entity.panda.ambient",
+    };
+    MobSoundSet {
+        ambient: super::super::sounds::sound_id(ambient),
+        hurt: super::super::sounds::sound_id("minecraft:entity.panda.hurt"),
+        death: super::super::sounds::sound_id("minecraft:entity.panda.death"),
+        step: super::super::sounds::sound_id("minecraft:entity.panda.step"),
+    }
+}
+
+/// Plays the panda sound `name` at the mob, volume and pitch as given.
+fn play(cx: &mut MobCtx<'_>, name: &str, volume: f32, pitch: f32) {
+    if let Some(sound) = super::super::sounds::sound_id(name) {
+        cx.sound(sound, volume, pitch);
+    }
+}
+
+/// `registerGoals` in insertion order.
+pub fn register_goals(ai: &mut MobAi, type_id: i32) {
+    let _ = type_id;
+    let float = FloatGoal::new(&mut ai.navigation);
+    let goals = &mut ai.goals;
+    goals.add(0, GoalKind::Float(float));
+    goals.add(
+        2,
+        GoalKind::Panda(PandaGoal::Panic(PandaPanicGoal::new(2.0))),
+    );
+    goals.add(
+        2,
+        GoalKind::Panda(PandaGoal::Breed(PandaBreedGoal::new(1.0))),
+    );
+    goals.add(
+        3,
+        GoalKind::Panda(PandaGoal::Attack(PandaAttackGoal::new(1.2, true))),
+    );
+    goals.add(
+        4,
+        GoalKind::Tempt(TemptGoal::for_tag(1.0, "minecraft:panda_food", false)),
+    );
+    for (class, distance) in [(EntityClass::Player, 8.0), (EntityClass::Monster, 4.0)] {
+        goals.add(
+            6,
+            GoalKind::Panda(PandaGoal::Avoid(PandaAvoidGoal::new(
+                class, distance, 2.0, 2.0,
+            ))),
+        );
+    }
+    goals.add(7, GoalKind::Panda(PandaGoal::Sit(PandaSitGoal::default())));
+    goals.add(
+        8,
+        GoalKind::Panda(PandaGoal::LieOnBack(PandaLieOnBackGoal::default())),
+    );
+    goals.add(8, GoalKind::Panda(PandaGoal::Sneeze(PandaSneezeGoal)));
+    goals.add(
+        9,
+        GoalKind::Panda(PandaGoal::LookAtPlayer(PandaLookAtPlayerGoal::new(
+            EntityClass::Player,
+            6.0,
+        ))),
+    );
+    goals.add(
+        10,
+        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
+    );
+    goals.add(12, GoalKind::Panda(PandaGoal::Roll(PandaRollGoal)));
+    goals.add(13, GoalKind::FollowParent(FollowParentGoal::new(1.25)));
+    goals.add(
+        14,
+        GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0)),
+    );
+    ai.targets.add(
+        1,
+        GoalKind::Panda(PandaGoal::HurtByTarget(PandaHurtByTargetGoal::new())),
+    );
+}
+
+/// `finalizeSpawn`: two level draws for the genes, the attribute effects, then the ageable
+/// group (0.2 baby chance) and `Mob`'s part.
+pub(crate) fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
+    let main = Gene::random(fin.l());
+    let hidden = Gene::random(fin.l());
+    if let Species::Panda(data) = &mut fin.mob.species {
+        data.main_gene = main;
+        data.hidden_gene = hidden;
+        data.set_attributes(&mut fin.mob.living.attributes);
+    }
+    group.ageable.get_or_insert(AgeableGroup {
+        baby_chance: 0.2,
+        ..AgeableGroup::default()
+    });
+    fin.ageable(group);
+    fin.mob_part();
+}
+
+/// `Animal.checkAnimalSpawnRules`: the block below in `#minecraft:animals_spawnable_on` and
+/// bright enough (a trial spawner ignores the light).
+pub fn check_spawn_rules(
+    world: &dyn BlockWorld,
+    reason: crate::hooks::SpawnReason,
+    pos: BlockPos,
+) -> bool {
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let spawner = matches!(
+        reason,
+        crate::hooks::SpawnReason::Spawner | crate::hooks::SpawnReason::TrialSpawner
+    );
+    let ground = crate::blocks::families::state::in_tag(
+        world.state(below),
+        "minecraft:animals_spawnable_on",
+    );
+    let light = matches!(reason, crate::hooks::SpawnReason::TrialSpawner)
+        || crate::world::light::raw_brightness(world, pos, 0) > 8;
+    (spawner || ground) && light
+}
+
+/// `PathfinderMob.checkSpawnRules`: the walk target value at the mob's block is at least 0.
+pub fn check_mob_spawn_rules(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    if plank_data::blocks::block_of_state(world.state(below))
+        .is_some_and(|block| block.name == "minecraft:grass_block")
+    {
+        return true;
+    }
+    crate::entity::ai::random_pos::light_cost(world, pos) >= 0.0
+}
+
+/// The panda's `tick()` after the living tick.
+pub fn tick(cx: &mut MobCtx<'_>) {
+    let Some(mut data) = panda_data(cx) else {
+        return;
+    };
+    let thundering = cx.environment().thundering;
+    let water = in_water(cx);
+    if data.is_worried() {
+        if thundering && !water {
+            data.sit(true);
+            data.eat(false);
+        } else if !data.is_eating() {
+            data.sit(false);
+        }
+    }
+    let has_target = cx.mob().mob.target.is_some();
+    if !has_target {
+        data.got_bamboo = false;
+        data.did_bite = false;
+    }
+    if data.unhappy_counter > 0 {
+        if data.unhappy_counter == 29 || data.unhappy_counter == 14 {
+            play(cx, "minecraft:entity.panda.cant_breed", 1.0, 1.0);
+        }
+        data.unhappy_counter -= 1;
+    }
+    if data.is_sneezing() {
+        data.sneeze_counter += 1;
+        if data.sneeze_counter > 20 {
+            data.sneeze(false);
+            after_sneeze(cx);
+        } else if data.sneeze_counter == 1 {
+            play(cx, "minecraft:entity.panda.pre_sneeze", 1.0, 1.0);
+        }
+    }
+    if data.is_rolling() {
+        handle_roll(cx, &mut data);
+    } else {
+        data.roll_counter = 0;
+    }
+    if data.is_sitting() {
+        cx.base_mut().pitch = 0.0;
+    }
+    update_sit_amount(&mut data);
+    handle_eating(cx, &mut data);
+    update_on_back_animation(&mut data);
+    update_roll_amount(&mut data);
+    update(cx, |stored| *stored = data);
+}
+
+/// `updateSitAmount`: ease up 0.15, down 0.19.
+fn update_sit_amount(data: &mut PandaData) {
+    data.sit_amount_o = data.sit_amount;
+    if data.is_sitting() {
+        data.sit_amount = (data.sit_amount + 0.15).min(1.0);
+    } else {
+        data.sit_amount = (data.sit_amount - 0.19).max(0.0);
+    }
+}
+
+/// `updateOnBackAnimation`.
+fn update_on_back_animation(data: &mut PandaData) {
+    data.on_back_amount_o = data.on_back_amount;
+    if data.is_on_back() {
+        data.on_back_amount = (data.on_back_amount + 0.15).min(1.0);
+    } else {
+        data.on_back_amount = (data.on_back_amount - 0.19).max(0.0);
+    }
+}
+
+/// `updateRollAmount`.
+fn update_roll_amount(data: &mut PandaData) {
+    data.roll_amount_o = data.roll_amount;
+    if data.is_rolling() {
+        data.roll_amount = (data.roll_amount + 0.15).min(1.0);
+    } else {
+        data.roll_amount = (data.roll_amount - 0.19).max(0.0);
+    }
+}
+
+/// `handleRoll`: the counter and the roll motion (a 0.27 push at the start and at the
+/// quarter steps).
+fn handle_roll(cx: &mut MobCtx<'_>, data: &mut PandaData) {
+    data.roll_counter += 1;
+    if data.roll_counter > TOTAL_ROLL_STEPS {
+        data.roll(false);
+        return;
+    }
+    let movement = cx.base().motion;
+    if data.roll_counter == 1 {
+        let angle = cx.base().yaw * (std::f32::consts::PI / 180.0);
+        let multiplier = if cx.mob().is_baby() { 0.1_f32 } else { 0.2 };
+        let sin = crate::util::mth::sin(angle);
+        let cos = crate::util::mth::cos(angle);
+        #[allow(clippy::cast_lossless, reason = "the float products widen to double")]
+        let delta = Vec3::new(
+            movement.x + f64::from(-sin * multiplier),
+            0.0,
+            movement.z + f64::from(cos * multiplier),
+        );
+        data.roll_delta = delta;
+        let motion = Vec3::new(delta.x, delta.y + 0.27, delta.z);
+        cx.base_mut().motion = motion;
+    } else if data.roll_counter == 7 || data.roll_counter == 15 || data.roll_counter == 23 {
+        let y = if cx.base().on_ground {
+            0.27
+        } else {
+            movement.y
+        };
+        cx.base_mut().motion = Vec3::new(0.0, y, 0.0);
+    } else {
+        cx.base_mut().motion = Vec3::new(data.roll_delta.x, movement.y, data.roll_delta.z);
+    }
+}
+
+/// `handleEating`: starts eating while sitting with an item, ends it, and clears a
+/// from-ground item past counter 100.
+fn handle_eating(cx: &mut MobCtx<'_>, data: &mut PandaData) {
+    let hand = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
+    let scared = data.is_worried() && cx.environment().thundering;
+    if !data.is_eating()
+        && data.is_sitting()
+        && !scared
+        && !hand.is_empty()
+        && cx.e().next_int(80) == 1
+    {
+        data.eat(true);
+    } else if hand.is_empty() || !data.is_sitting() {
+        data.eat(false);
+    }
+    if !data.is_eating() {
+        return;
+    }
+    add_eating_particles(cx, data);
+    if data.eat_counter > 80 && cx.e().next_int(20) == 1 {
+        if data.eat_counter > 100 && item_tagged(hand.item(), "minecraft:panda_eats_from_ground") {
+            cx.mob_mut()
+                .mob
+                .equipment
+                .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+            data.sit(false);
+        }
+        data.eat(false);
+        return;
+    }
+    data.eat_counter += 1;
+}
+
+/// `addEatingParticles`: the eat sound every fifth counter tick, its draws kept (the six
+/// particle velocities and positions are drawn but have no world effect here).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a draw of 0 or 1 widened to float, as vanilla's int-to-float"
+)]
+fn add_eating_particles(cx: &mut MobCtx<'_>, data: &PandaData) {
+    if data.eat_counter % EAT_TICK_INTERVAL != 0 {
+        return;
+    }
+    let half = 0.5;
+    let volume = half + half * cx.e().next_int(2) as f32;
+    let a = cx.e().next_float();
+    let b = cx.e().next_float();
+    play(
+        cx,
+        "minecraft:entity.panda.eat",
+        volume,
+        (a - b) * 0.2 + 1.0,
+    );
+    if cx
+        .mob()
+        .mob
+        .equipment
+        .get(EquipmentSlot::Mainhand)
+        .is_empty()
+    {
+        return;
+    }
+    for _ in 0..6 {
+        // The velocity's three floats and the position's three floats.
+        for _ in 0..6 {
+            let _ = cx.e().next_float();
+        }
+    }
+}
+
+/// `afterSneeze`: the sneeze sound, nearby adult pandas on the ground jump, and the sneeze
+/// gift table drops.
+pub fn after_sneeze(cx: &mut MobCtx<'_>) {
+    play(cx, "minecraft:entity.panda.sneeze", 1.0, 1.0);
+    let area = crate::entity::ai::goal::target::inflate(cx.base().bounding_box(), 10.0, 10.0, 10.0);
+    let panda_type = cx.type_id();
+    let me = cx.id;
+    let ids: Vec<i32> = cx
+        .living_in(&area, &mut |facts| {
+            !facts.baby
+                && facts.type_id == panda_type
+                && facts.entity != crate::entity::EntityRef::Stored(me)
+        })
+        .into_iter()
+        .filter_map(|facts| match facts.entity {
+            crate::entity::EntityRef::Stored(id) => Some(id),
+            crate::entity::EntityRef::Player(_) => None,
+        })
+        .collect();
+    for id in ids {
+        let can = {
+            let Some(entity) = cx.world.context_ref().entities.get(id) else {
+                continue;
+            };
+            entity.base.on_ground
+                && !entity.base.physics.in_water
+                && stored_can_perform_action(cx.world.as_dyn(), id)
+        };
+        if can
+            && let Some(entity) = cx.world.context().entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.body.jumping = true;
+        }
+    }
+    if cx.rules().mob_drops {
+        super::chicken::drop_gift(cx, "minecraft:gameplay/panda_sneeze", None);
+    }
+}
+
+/// `getBreedOffspring`: the child (its constructor draws from E), then its genes from the
+/// shared random and its attributes.
+pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring {
+    let own = match data(&cx.mob().species) {
+        Some(data) => (data.main_gene, data.hidden_gene),
+        None => return BreedOffspring::Generic,
+    };
+    let theirs = cx
+        .world
+        .context_ref()
+        .entities
+        .get(partner)
+        .map(|entity| &entity.kind)
+        .and_then(|kind| match kind {
+            EntityKind::Mob(mob) => {
+                data(&mob.species).map(|data| (data.main_gene, data.hidden_gene))
+            }
+            _ => None,
+        });
+    let type_id = cx.type_id();
+    let pos = cx.base().pos;
+    let mut child = super::super::spawn::create(cx.world, type_id, pos);
+    let entity_random = cx.e();
+    if let EntityKind::Mob(child_mob) = &mut child.kind {
+        set_gene_from_parents(&mut SharedRandom(entity_random), child_mob, own, theirs);
+        if let Species::Panda(child_data) = &child_mob.species {
+            child_data.set_attributes(&mut child_mob.living.attributes);
+            sync_data(type_id, child_data, &mut child.base.data);
+        }
+    }
+    BreedOffspring::Child(Box::new(child))
+}
+
+/// The random a gene mix draws from, by role: the child's own random and each parent's.
+/// Plank has one shared entity random (design D5), so the game's [`SharedRandom`] answers the
+/// same stream for every role; the oracle's per-entity randoms are only reproducible in a
+/// test with one random per role.
+pub trait GeneRandom {
+    /// The child's random.
+    fn child(&mut self) -> &mut JavaRandom;
+    /// The random of the parent at `index` (0 or 1).
+    fn parent(&mut self, index: usize) -> &mut JavaRandom;
+}
+
+/// The one shared entity random answering every role.
+pub struct SharedRandom<'a>(pub &'a mut JavaRandom);
+
+impl GeneRandom for SharedRandom<'_> {
+    fn child(&mut self) -> &mut JavaRandom {
+        self.0
+    }
+
+    fn parent(&mut self, _index: usize) -> &mut JavaRandom {
+        self.0
+    }
+}
+
+/// `Panda.setGeneFromParents(parent1, parent2)` on the child: one boolean picks which parent
+/// gives the main gene and one which gives the hidden gene, each parent's pick another
+/// boolean (from that parent's random), then the two 1-in-32 mutations of the child's random.
+pub fn set_gene_from_parents(
+    random: &mut dyn GeneRandom,
+    child: &mut Mob,
+    parent1: (Gene, Gene),
+    parent2: Option<(Gene, Gene)>,
+) {
+    fn one_of(random: &mut JavaRandom, genes: (Gene, Gene)) -> Gene {
+        if random.next_boolean() {
+            genes.0
+        } else {
+            genes.1
+        }
+    }
+    let branch = random.child().next_boolean();
+    let (mut main, mut hidden) = match parent2 {
+        None => {
+            if branch {
+                let picked = one_of(random.parent(0), parent1);
+                (picked, Gene::from_draw(random.child().next_int(16)))
+            } else {
+                let fresh = Gene::from_draw(random.child().next_int(16));
+                (fresh, one_of(random.parent(0), parent1))
+            }
+        }
+        Some(parent2) => {
+            if branch {
+                (
+                    one_of(random.parent(0), parent1),
+                    one_of(random.parent(1), parent2),
+                )
+            } else {
+                (
+                    one_of(random.parent(1), parent2),
+                    one_of(random.parent(0), parent1),
+                )
+            }
+        }
+    };
+    if random.child().next_int(32) == 0 {
+        main = Gene::from_draw(random.child().next_int(16));
+    }
+    if random.child().next_int(32) == 0 {
+        hidden = Gene::from_draw(random.child().next_int(16));
+    }
+    if let Species::Panda(data) = &mut child.species {
+        data.main_gene = main;
+        data.hidden_gene = hidden;
+    }
+}
+
+/// `Panda.canBeLeashed`: false (see [`super::super::leash`]).
+pub const CAN_BE_LEASHED: bool = false;
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
-pub const KEYS: &[&str] = &[];
+pub const KEYS: &[&str] = &["MainGene", "HiddenGene"];
 
 /// The synched values the record decides.
 pub fn sync_data(type_id: i32, data: &PandaData, synched: &mut SynchedData) {
-    let _ = (type_id, data, synched);
+    for (name, value) in [
+        ("UNHAPPY_COUNTER", DataValue::Int(data.unhappy_counter)),
+        ("SNEEZE_COUNTER", DataValue::Int(data.sneeze_counter)),
+        ("EAT_COUNTER", DataValue::Int(data.eat_counter)),
+        (
+            "MAIN_GENE_ID",
+            DataValue::Byte(u8::try_from(data.main_gene.id()).unwrap_or(0)),
+        ),
+        (
+            "HIDDEN_GENE_ID",
+            DataValue::Byte(u8::try_from(data.hidden_gene.id()).unwrap_or(0)),
+        ),
+        ("DATA_ID_FLAGS", DataValue::Byte(data.flags)),
+    ] {
+        if let Some(slot) = index(type_id, name) {
+            synched.set_typed(type_id, slot, value);
+        }
+    }
 }
+
+/// `setSitting` in the stored entity `id` (the hurt hook's `sit(false)`).
+fn sit_in_world(world: &mut dyn BlockWorld, id: i32, value: bool) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let type_id = entity.base.type_id;
+    let data = match &mut entity.kind {
+        EntityKind::Mob(mob) => match data_mut(&mut mob.species) {
+            Some(data) => {
+                data.sit(value);
+                data.clone()
+            }
+            None => return,
+        },
+        _ => return,
+    };
+    sync_data(type_id, &data, &mut entity.base.data);
+}
+
+/// The panda's hooks: PN overrides only the hooks it implements.
+pub struct Hooks;
+
+impl super::d1::Hooks for Hooks {
+    fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
+        register_goals(ai, type_id);
+    }
+
+    fn finalize(
+        &self,
+        fin: &mut Finalize<'_, '_>,
+        group: &mut SpawnGroupData,
+        _pos: Vec3,
+        _yaw: f32,
+    ) {
+        finalize(fin, group);
+    }
+
+    fn check_spawn_rules(
+        &self,
+        world: &dyn BlockWorld,
+        _type_id: i32,
+        reason: crate::hooks::SpawnReason,
+        pos: BlockPos,
+        _l: &mut dyn RandomSource,
+    ) -> bool {
+        check_spawn_rules(world, reason, pos)
+    }
+
+    fn post_tick(&self, cx: &mut MobCtx<'_>) {
+        tick(cx);
+    }
+
+    fn before_hurt(
+        &self,
+        world: &mut dyn BlockWorld,
+        id: i32,
+        _source: &crate::living::damage::DamageSource,
+        _amount: f32,
+    ) -> Option<crate::living::damage::HurtOutcome> {
+        sit_in_world(world, id, false);
+        None
+    }
+
+    fn interact(&self, cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+        interact(cx, player, hand)
+    }
+
+    fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
+        sounds(mob)
+    }
+
+    fn is_food(&self, item: ItemId) -> bool {
+        is_food(item)
+    }
+
+    fn experience_reward(&self, cx: &mut MobCtx<'_>) -> i32 {
+        super::super::drops::base_experience_reward(cx)
+    }
+
+    fn get_breed_offspring(&self, cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring {
+        get_breed_offspring(cx, partner)
+    }
+
+    fn move_control_tick(
+        &self,
+        cx: &mut MobCtx<'_>,
+        _moves: &mut crate::entity::ai::control::MoveControl,
+        _jump: &mut crate::entity::ai::control::JumpControl,
+        _nav_done: bool,
+    ) -> bool {
+        // `PandaMoveControl.tick`: only a panda that can perform an action moves.
+        !can_perform_action(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests;

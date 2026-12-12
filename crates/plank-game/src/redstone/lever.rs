@@ -13,11 +13,13 @@ use plank_types::BlockPos;
 
 use super::interact::play_sound;
 use crate::blocks::families::state::{get, get_bool, get_dir, with_bool};
+use crate::entity::EntityRef;
 use crate::interaction::place_context::Placer;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, relative, updater};
 
 /// The lever's click.
@@ -95,14 +97,24 @@ pub fn use_without_item(
     state: u16,
     pos: BlockPos,
 ) -> InteractionResult {
-    let _ = placer;
-    pull(world, state, pos);
+    pull_with_source(world, state, pos, Some(EntityRef::Player(placer.entity_id)));
     InteractionResult::Success(SwingSource::Client)
 }
 
 /// `LeverBlock.pull` without a player: cycle `powered` (flags 3), the two six-neighbour
 /// updates, then the click for everyone.
 pub fn pull(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    pull_with_source(world, state, pos, None);
+}
+
+/// `LeverBlock.pull` with the entity that pulled it (`None` from an explosion): the click,
+/// then `block_activate` when the lever is now on and `block_deactivate` when it is off.
+pub fn pull_with_source(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    source: Option<EntityRef>,
+) {
     let powered = !get_bool(state, "powered");
     let state = with_bool(state, "powered", powered);
     world.set_block_default(pos, state, UpdateFlags::ALL);
@@ -117,16 +129,25 @@ pub fn pull(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         pitch,
         None,
     );
+    let event = if powered {
+        GameEvent::BLOCK_ACTIVATE
+    } else {
+        GameEvent::BLOCK_DEACTIVATE
+    };
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(event, block_center(pos), &context);
 }
 
 #[cfg(test)]
 mod tests {
+    use plank_types::Vec3;
+
     use super::*;
     use crate::redstone::interact::testing::{
         Traced, lever_on_side, p, placer, s, set, six, sounds, stone_floor, sw,
     };
     use crate::redstone::signal::{get_signal, has_neighbor_signal};
-    use crate::world::memory::MemoryWorld;
+    use crate::world::memory::{GameEventPost, MemoryWorld};
 
     #[test]
     fn connected_direction_by_face() {
@@ -145,6 +166,37 @@ mod tests {
         assert_eq!(
             connected_direction(sw("stone_button", &[("face", "floor")])),
             Direction::Up
+        );
+    }
+
+    /// GX: a player's pull posts `block_activate` with the player as source, the next pull
+    /// `block_deactivate`; no listener means no work.
+    #[test]
+    fn lever_posts_activate_and_deactivate() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(pos, sw("lever", &[("face", "floor")]));
+        world.listen(pos, 16);
+        let state = world.state(pos);
+        use_without_item(&mut world, &placer(), state, pos);
+        assert_eq!(
+            world.take_game_events(),
+            [GameEventPost {
+                event: GameEvent::BLOCK_ACTIVATE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: GameEventContext::of(EntityRef::Player(7)),
+            }]
+        );
+        let state = world.state(pos);
+        use_without_item(&mut world, &placer(), state, pos);
+        assert_eq!(
+            world.take_game_events(),
+            [GameEventPost {
+                event: GameEvent::BLOCK_DEACTIVATE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: GameEventContext::of(EntityRef::Player(7)),
+            }]
         );
     }
 

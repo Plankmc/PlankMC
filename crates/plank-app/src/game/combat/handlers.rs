@@ -152,6 +152,8 @@ enum TargetKind {
     Mob,
     /// M11d SK-V: a boat or minecart (attackable: the vehicle damage rules).
     Vehicle,
+    /// M11c2 DF: an end crystal, which explodes when hit.
+    EndCrystal,
     /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
     /// attack deflects it ([`ServerState::redirect_projectile`]).
     Redirectable,
@@ -358,6 +360,15 @@ impl ServerState {
             TargetKind::Inert => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
+            }
+            // M11c2 DF: `EndCrystal.hurtServer`: the crystal explodes; an invulnerable one
+            // refuses and nothing happens.
+            TargetKind::EndCrystal => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                let id = target.entity.id();
+                let player = self.players.get(&connection).map(Player::entity_id);
+                self.hurt_end_crystal(id, player);
             }
             // M10b (B48): AIM_DEFLECT along the attacker's look (SM).
             TargetKind::Redirectable => {
@@ -749,12 +760,17 @@ impl ServerState {
             // fish leaves the level.
             // M11c1 CU: an empty bucket catches a sulfur cube the same way.
             let caught = match before.item().name() {
-                "minecraft:water_bucket" => self
-                    .block_changes
-                    .context
-                    .entities
-                    .get(id)
-                    .and_then(kinds::fish::bucket_stack),
+                "minecraft:water_bucket" => {
+                    self.block_changes
+                        .context
+                        .entities
+                        .get(id)
+                        .and_then(|entity| {
+                            kinds::fish::bucket_stack(entity).or_else(|| {
+                                plank_game::entity::mob::bucket::mob_bucket_stack(entity)
+                            })
+                        })
+                }
                 "minecraft:bucket" => self
                     .block_changes
                     .context
@@ -806,7 +822,9 @@ impl ServerState {
             super::super::village::merchant::open_merchant_screen(self, connection, id);
         }
         if let InteractionResult::Success(SwingSource::Server) = result {
-            self.swing_for_server(connection, hand);
+            // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
+            // to the actor too (vanilla's `sendToSelf`).
+            self.swing_for_server_and_self(connection, hand);
         }
     }
 
@@ -925,7 +943,21 @@ impl ServerState {
     }
 
     /// `swing(hand, true)`: the viewers and the player itself see the hand swing.
+    /// M11d: the successful interaction's swing. Paper's `swing(hand, sendToSelf = false)`
+    /// reaches the other players only: the client already animates its own hand.
     fn swing_for_server(&mut self, connection: ConnectionId, hand: i32) {
+        let hand_id = if hand == 1 {
+            entity_hand::OFF_HAND
+        } else {
+            entity_hand::MAIN_HAND
+        };
+        self.tracking
+            .swing_hand(connection, hand_id, &mut self.players);
+    }
+
+    /// The swing of a server-only interaction (`SUCCESS_SERVER`): the viewers get it and so
+    /// does the actor (vanilla's `sendToSelf = true`, as the client predicted nothing).
+    fn swing_for_server_and_self(&mut self, connection: ConnectionId, hand: i32) {
         let hand_id = if hand == 1 {
             entity_hand::OFF_HAND
         } else {
@@ -1042,6 +1074,12 @@ impl ServerState {
                 TargetKind::ArmorStand {
                     invulnerable: entity.base.invulnerable,
                 }
+            }
+            // M11c2 DF: a crystal is hit and explodes.
+            EntityKind::Static(_)
+                if plank_game::entity::static_entity::end_crystal::is_end_crystal(entity) =>
+            {
+                TargetKind::EndCrystal
             }
             EntityKind::Static(_)
                 if ARROWS.iter().any(|name| is_type(entity.base.type_id, name)) =>

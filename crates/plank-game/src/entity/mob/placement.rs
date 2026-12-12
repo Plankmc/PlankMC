@@ -42,7 +42,13 @@ pub fn placement_for(type_id: i32) -> Placement {
             // M11c1 SK: the new kinds' registered placement types.
             | "minecraft:drowned"
             | "minecraft:guardian"
-            | "minecraft:elder_guardian",
+            | "minecraft:elder_guardian"
+            // M11d AX: the axolotl spawns in water.
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus spawns in water.
+            | "minecraft:nautilus"
+            // M11d DM: the dolphin spawns in water.
+            | "minecraft:dolphin",
         ) => Placement::InWater,
         Some("minecraft:strider") => Placement::InLava,
         Some(
@@ -53,20 +59,42 @@ pub fn placement_for(type_id: i32) -> Placement {
             | "minecraft:vex"
             | "minecraft:vindicator"
             // M11d FR: the oracle's tadpole placement is NO_RESTRICTIONS (not in water).
-            | "minecraft:tadpole",
+            | "minecraft:tadpole"
+            // M11d PN: the panda's placement is NO_RESTRICTIONS.
+            | "minecraft:panda"
+            // M11d BE: the oracle's bee placement is NO_RESTRICTIONS.
+            | "minecraft:bee"
+            // M11c2 WD: NO_RESTRICTIONS.
+            | "minecraft:warden"
+            // M11d AL: the allay has no SpawnPlacements entry.
+            | "minecraft:allay"
+            // M11d SN: the sniffer registers no placement type, so the default is
+            // NO_RESTRICTIONS.
+            | "minecraft:sniffer"
+            // M11d CG: the copper golem's placement is NO_RESTRICTIONS.
+            | "minecraft:copper_golem",
         ) => Placement::NoRestrictions,
         _ => Placement::OnGround,
     }
 }
 
 /// The heightmap a type's natural candidates start from: `OCEAN_FLOOR` for the fish and the
-/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned and the guardians
-/// included, although they spawn in water).
+/// squids, `MOTION_BLOCKING_NO_LEAVES` for every other type (the drowned, the guardians and
+/// the axolotl included, although they spawn in water).
 pub fn heightmap_for(type_id: i32, placement: Placement) -> HeightmapKind {
     match crate::entity::types::type_name(type_id) {
-        Some("minecraft:drowned" | "minecraft:guardian" | "minecraft:elder_guardian") => {
-            HeightmapKind::MotionBlockingNoLeaves
-        }
+        Some(
+            "minecraft:drowned"
+            | "minecraft:guardian"
+            | "minecraft:elder_guardian"
+            | "minecraft:axolotl"
+            // M11d NT: the nautilus registration uses MOTION_BLOCKING_NO_LEAVES.
+            | "minecraft:nautilus"
+            // M11d DM: the dolphin registration uses MOTION_BLOCKING_NO_LEAVES too.
+            | "minecraft:dolphin",
+        ) => HeightmapKind::MotionBlockingNoLeaves,
+        // M11d PR: the parrot's registration uses MOTION_BLOCKING.
+        Some("minecraft:parrot") => HeightmapKind::MotionBlocking,
         _ if placement == Placement::InWater => HeightmapKind::OceanFloor,
         _ => HeightmapKind::MotionBlockingNoLeaves,
     }
@@ -165,15 +193,33 @@ pub fn check_mob_rule(
         | Species::ZombifiedPiglin(_)
         | Species::Vindicator(_)
         | Species::Ravager(_)
-        | Species::Blaze(_) => {
+        | Species::Blaze(_)
+        // M11c2 BR and WS: `Monster.getWalkTargetValue`.
+        | Species::Breeze(_)
+        | Species::Wither(_) => {
             -crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
+        // M11c2 WD: the warden's own `getWalkTargetValue` is always 0 (so the rule holds
+        // whenever the floor does).
+        Species::Warden(_) => true,
         Species::Giant(_) => {
             crate::entity::ai::random_pos::light_cost(world, mob.base.block_pos()) >= 0.0
         }
         // M11d RB: `PathfinderMob.checkSpawnRules`: the rabbit's walk target value.
         Species::Rabbit(_) => {
             super::kinds::rabbit::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PN: `PathfinderMob.checkSpawnRules`: the panda's walk target value.
+        Species::Panda(_) => {
+            super::kinds::panda::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d PR: the parrot's `Animal.getWalkTargetValue`.
+        Species::Parrot(_) => {
+            super::kinds::parrot::check_mob_spawn_rules(world, mob.base.block_pos())
+        }
+        // M11d DM: `MushroomCow.getWalkTargetValue` (mycelium 10, else the light cost).
+        Species::Mooshroom(_) => {
+            super::kinds::mooshroom::check_mob_spawn_rules(world, mob.base.block_pos())
         }
         // M11d/M11e SK: an opaque kind of a reserved family has no goals or codec yet, so a
         // standard spawner must not create it (a custom spawner bypasses this rule in its
@@ -214,11 +260,16 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
         return false;
     }
     // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep
-    // `Mob.checkSpawnObstruction`'s liquid test too.
+    // `Mob.checkSpawnObstruction`'s liquid test too; M11c2 WD: the warden (NO_RESTRICTIONS).
     let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
         || matches!(
             crate::entity::types::type_name(mob.base.type_id),
-            Some("minecraft:shulker" | "minecraft:vindicator" | "minecraft:phantom")
+            Some(
+                "minecraft:shulker"
+                    | "minecraft:vindicator"
+                    | "minecraft:phantom"
+                    | "minecraft:warden"
+            )
         );
     !(liquid_test && contains_liquid(world, &aabb))
 }

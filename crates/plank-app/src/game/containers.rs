@@ -175,13 +175,16 @@ struct DataView {
     awards: Option<FurnaceAwards>,
 }
 
-/// The mount whose screen a player has open (M11d HA): the menu's id and the mount.
+/// The mount whose screen a player has open (M11d HA): the menu's id, the mount and its
+/// chest columns.
 #[derive(Debug, Clone, Copy)]
 struct MountView {
     /// The menu's window id.
     container_id: i32,
     /// The mount's entity id.
     mount: i32,
+    /// The chest columns the menu opened with (`getInventoryColumns`).
+    columns: usize,
 }
 
 /// The containers' viewers between ticks (their state is the domain's, D16).
@@ -411,9 +414,15 @@ fn lend<'a>(
 fn run_lent<R>(
     changes: &mut BlockChanges,
     viewing: Option<Viewing>,
+    mount_chest: Option<&mut Vec<ItemSlot>>,
     ender: &mut EnderItems,
     f: impl FnOnce(Option<&mut dyn Storage>) -> R,
 ) -> (R, Vec<BlockPos>) {
+    // A mount's chest: its slots are lent while the menu works on them.
+    if let Some(chest) = mount_chest {
+        let result = f(Some(chest));
+        return (result, Vec::new());
+    }
     // A vehicle's own container: its slots are lent while the menu works on them.
     if let Some(vehicle) = viewing.and_then(|viewing| viewing.target.entity()) {
         let size = vehicle_container_size(changes, vehicle).unwrap_or(27);
@@ -481,6 +490,40 @@ fn put_vehicle_container(changes: &mut BlockChanges, id: i32, container: Contain
         VehicleData::Boat(data) => data.container = Some(container),
         VehicleData::Minecart(data) => data.container = Some(container),
     }
+}
+
+/// The chest slots of mount `mount` for a menu of `columns` chest columns.
+fn mount_chest(state: &mut ServerState, mount: i32, columns: usize) -> Vec<ItemSlot> {
+    mount_chest_in(&mut state.block_changes, mount, columns)
+}
+
+/// [`mount_chest`] over the entity store.
+fn mount_chest_in(changes: &mut BlockChanges, mount: i32, columns: usize) -> Vec<ItemSlot> {
+    let Some(entity) = changes.context.entities.get(mount) else {
+        return Vec::new();
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return Vec::new();
+    };
+    let mut chest = plank_game::entity::mob::kinds::horse::read_chest(mob, columns);
+    chest.resize(columns * 3, ItemSlot::Empty);
+    chest
+}
+
+/// Writes the menu's chest slots back into mount `mount`.
+fn put_mount_chest(state: &mut ServerState, mount: i32, columns: usize, chest: &[ItemSlot]) {
+    put_mount_chest_in(&mut state.block_changes, mount, columns, chest);
+}
+
+/// [`put_mount_chest`] over the entity store.
+fn put_mount_chest_in(changes: &mut BlockChanges, mount: i32, columns: usize, chest: &[ItemSlot]) {
+    let Some(entity) = changes.context.entities.get_mut(mount) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    plank_game::entity::mob::kinds::horse::write_chest(mob, columns, chest);
 }
 
 /// Commits the live entries at `positions`, in order (write-through, then the comparator
@@ -583,6 +626,12 @@ pub(crate) fn with_menus<R>(
         refresh_crafter(state, connection, &viewing);
         refresh_data(state, connection, &viewing);
     }
+    let mount = state
+        .containers
+        .mounts
+        .get(&connection)
+        .copied()
+        .filter(|mount| open_id == Some(mount.container_id));
     let ServerState {
         players,
         block_changes,
@@ -590,9 +639,19 @@ pub(crate) fn with_menus<R>(
     } = state;
     let player = players.get_mut(&connection)?;
     let inv = player.inventory_mut();
-    let (result, positions) = run_lent(block_changes, viewing, &mut inv.ender, |external| {
-        f(&mut inv.menus, &mut inv.items, external, valid)
+    let mut chest = mount.map_or_else(Vec::new, |mount| {
+        mount_chest_in(block_changes, mount.mount, mount.columns)
     });
+    let (result, positions) = run_lent(
+        block_changes,
+        viewing,
+        mount.map(|_| chest.as_mut()),
+        &mut inv.ender,
+        |external| f(&mut inv.menus, &mut inv.items, external, valid),
+    );
+    if let Some(mount) = mount {
+        put_mount_chest_in(block_changes, mount.mount, mount.columns, &chest);
+    }
     commit(state, &positions);
     // XP (D16): a furnace result taken through the menu pays its RecipesUsed experience.
     if let Some(viewing) = viewing
@@ -1323,14 +1382,18 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
         return;
     };
     let container_id = player.inventory_mut().menus.next_container_id();
-    let menu = {
+    let (menu, columns) = {
         let Some(entity) = state.block_changes.context.entities.get(mount) else {
             return;
         };
         let EntityKind::Mob(mob) = &entity.kind else {
             return;
         };
-        plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, 0)
+        let columns = plank_game::entity::mob::kinds::horse::mount_columns(mob);
+        (
+            plank_game::entity::mob::kinds::horse::mount_menu(mob, container_id, columns),
+            columns,
+        )
     };
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
@@ -1339,20 +1402,33 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
         MountView {
             container_id,
             mount,
+            columns,
         },
     );
+    if !state.players.contains_key(&connection) {
+        return;
+    }
+    // The mount's chest is the menu's external storage while it opens and works.
+    let mut chest = mount_chest(state, mount, columns);
     let Some(player) = state.players.get_mut(&connection) else {
+        put_mount_chest(state, mount, columns, &chest);
         return;
     };
     let menu_state = player_state(player);
     let inv = player.inventory_mut();
-    inv.menus
-        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    inv.menus.set_open(
+        menu,
+        &mut inv.items,
+        Some(&mut chest),
+        &menu_state,
+        &mut out,
+    );
+    put_mount_chest(state, mount, columns, &chest);
     deliver_now(state, connection, out);
     if let Some(player) = state.players.get_mut(&connection) {
         player.send(&MountScreenOpen {
             container_id: VarInt(container_id),
-            inventory_columns: VarInt(0),
+            inventory_columns: VarInt(i32::try_from(columns).unwrap_or(0)),
             entity_id: mount,
         });
     }
@@ -1593,6 +1669,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
             let ((), positions) = run_lent(
                 &mut state.block_changes,
                 Some(viewing),
+                None,
                 &mut inv.ender,
                 |external| {
                     inv.menus

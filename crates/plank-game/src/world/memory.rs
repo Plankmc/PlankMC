@@ -54,6 +54,17 @@ use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerLiving
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState, SourceEntity};
 
+/// One game event a [`MemoryWorld`] received (M11c2 GX tests): what a recording listener saw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameEventPost {
+    /// The event.
+    pub event: super::game_event::GameEvent,
+    /// Where it was posted (the block centre for block emitters).
+    pub origin: Vec3,
+    /// Its context.
+    pub context: super::game_event::GameEventContext,
+}
+
 /// An in-memory world; see the module documentation.
 #[derive(Debug)]
 pub struct MemoryWorld {
@@ -83,6 +94,10 @@ pub struct MemoryWorld {
     raids_taken: bool,
     /// Whether the raids asked to be saved ([`MemoryWorld::raids_dirty`]).
     raids_dirty: bool,
+    /// Game event deliveries routed to this world (M11c2 GE tests).
+    game_event_deliveries: Vec<super::game_event::Delivery>,
+    /// The game events posted to this world, for the emitters' tests (M11c2 GX).
+    game_event_records: Vec<GameEventPost>,
 }
 
 impl Default for MemoryWorld {
@@ -119,6 +134,8 @@ impl MemoryWorld {
             raids: None,
             raids_taken: false,
             raids_dirty: false,
+            game_event_deliveries: Vec::new(),
+            game_event_records: Vec::new(),
         }
     }
 
@@ -173,6 +190,7 @@ impl MemoryWorld {
         context.fluid_ticks.unregister_chunk(pos);
         context.tickers.unload_chunk(pos);
         context.block_entities.unload_chunk(pos);
+        context.game_events.unregister_block_entities_in(pos);
     }
 
     /// Makes a loaded chunk block and entity ticking, or not: scheduled ticks, block events,
@@ -505,6 +523,34 @@ impl MemoryWorld {
         &self.changed
     }
 
+    /// Game event deliveries routed to this world, in order (M11c2 GE tests).
+    pub fn game_event_deliveries(&self) -> &[super::game_event::Delivery] {
+        &self.game_event_deliveries
+    }
+
+    /// Registers a listener at `pos` with `range` blocks, so posted game events are recorded
+    /// in this world (M11c2 GX tests). The dimension is the world's.
+    pub fn listen(&mut self, pos: BlockPos, range: i32) {
+        self.context
+            .game_events
+            .register(super::game_event::ListenerEntry::block_entity(
+                self.context.environment.dimension,
+                pos,
+                range,
+                super::game_event::DeliveryMode::Unspecified,
+            ));
+    }
+
+    /// The game events posted to this world so far (M11c2 GX tests).
+    pub fn game_events(&self) -> &[GameEventPost] {
+        &self.game_event_records
+    }
+
+    /// The game events posted since the last call, cleared (M11c2 GX tests).
+    pub fn take_game_events(&mut self) -> Vec<GameEventPost> {
+        std::mem::take(&mut self.game_event_records)
+    }
+
     /// The chunk at `pos`, if it was created.
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos)
@@ -559,6 +605,8 @@ pub struct MemoryPlayer {
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
     pub shoulders: crate::entity::mob::shoulder::ShoulderData,
+    /// The game time a shoulder entity last landed (M11d PR: the release cooldown).
+    pub shoulder_time: i64,
     /// The bed it sleeps in (M11d CT), `None` when awake.
     pub sleeping: Option<crate::entity::players::SleepInfo>,
     /// The sleep it woke from since the last read (M11d CT: the wake-up notification).
@@ -602,6 +650,7 @@ impl MemoryPlayers {
                 ride_input: crate::entity::riding::RideInput::default(),
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
+                shoulder_time: 0,
                 sleeping: None,
                 woke_up: None,
                 last_hurt_by: None,
@@ -873,6 +922,18 @@ impl PlayerPort for MemoryPlayers {
     ) {
         if let Some(target) = self.players.get_mut(&player) {
             target.shoulders = shoulders;
+        }
+    }
+
+    fn shoulder_time(&self, player: i32) -> i64 {
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.shoulder_time)
+    }
+
+    fn set_shoulder_time(&mut self, player: i32, time: i64) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.shoulder_time = time;
         }
     }
 }
@@ -1195,6 +1256,7 @@ impl BlockWorld for MemoryWorld {
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         self.context.block_entities.invalidate(pos);
+        self.context.game_events.unregister_block_entities_at(pos);
         self.context.tickers.remove(pos);
         self.chunks
             .get_mut(&pos.chunk())?
@@ -1257,6 +1319,23 @@ impl BlockWorld for MemoryWorld {
 
     fn players(&self) -> &[PlayerFacts] {
         &self.players
+    }
+
+    fn handle_game_event(
+        &mut self,
+        delivery: super::game_event::Delivery,
+        event: super::game_event::GameEvent,
+        context: &super::game_event::GameEventContext,
+        origin: Vec3,
+    ) -> bool {
+        self.game_event_deliveries.push(delivery);
+        self.game_event_records.push(GameEventPost {
+            event,
+            origin,
+            context: *context,
+        });
+        // The deliveries are recorded, and real block-entity listeners still run (M11c2 SC).
+        super::game_event::route_delivery(self, delivery, event, context, origin)
     }
 }
 

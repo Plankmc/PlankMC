@@ -318,7 +318,8 @@ fn displays_markers_still_unsent() {
         "minecraft:text_display",
         "minecraft:marker",
         "minecraft:interaction",
-        "minecraft:goat",
+        // An entity type without a species implementation (the sniffer is an M11d kind).
+        "minecraft:wandering_trader",
     ] {
         let compound = stored(name);
         assert!(decode(&compound).is_none(), "{name}");

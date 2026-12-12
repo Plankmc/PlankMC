@@ -183,7 +183,11 @@ fn before(fixture: &Fixture, idx: usize) -> (i64, u32) {
     (ticks, entities)
 }
 
-fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
+#[allow(
+    clippy::too_many_lines,
+    reason = "the oracle case setup and its trace loop"
+)]
+pub(crate) fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> {
     let Some(case) = fixture
         .cases
         .iter()
@@ -208,7 +212,48 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
     world.context().environment.sky_darken = 11;
     let (x, y, z) = fixture::ints(&case[3]);
     let mob = place(&mut world, &case[2], (x, y, z), yaw, &options);
+    // M11c2 WS: `invul` calls the wither's `makeInvulnerable` before the first tick.
+    if options.contains_key("invul") {
+        crate::entity::mob::kinds::wither::make_invulnerable(&mut world, mob.id);
+    }
+    // M11c2 (`player=x,y,z pyaw=D ppitch=D`): a real player in the level's list, never
+    // ticked by the oracle; the memory world's player port holds it with its look.
+    if let Some(at) = options.get("player") {
+        let (px, py, pz) = fixture::ints(at);
+        let feet = Vec3::new(
+            f64::from(ORIGIN.x + px) + 0.5,
+            f64::from(ORIGIN.y + py),
+            f64::from(ORIGIN.z + pz) + 0.5,
+        );
+        // The oracle's ServerPlayer takes an entity id from the counter (it is not added as
+        // an entity, but later cases see the counter moved).
+        let player_id = world.context().entity_ids.next();
+        let facts = crate::world::PlayerFacts::standing(player_id, feet);
+        // The oracle's unconnected player is in the level's player list but not in its
+        // entity list: the nearest-living sensor cannot see it.
+        let mut listed = world.players().to_vec();
+        listed.push(facts);
+        world.set_players(listed);
+        world.memory_players_mut().add(facts);
+        if let Some(player) = world.memory_players_mut().get_mut(player_id) {
+            // The oracle's player is never ticked: `snapTo` sets its yaw but its head yaw
+            // (what `getViewVector` reads for a living entity) stays 0.
+            player.yaw = 0.0;
+            player.pitch = options.get("ppitch").map_or(0.0, |v| v.parse().unwrap());
+        }
+    }
     oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
+    // M11c2 (`phase=<name>`): the ender dragon's phase, set after the mob is placed (its
+    // begin hooks draw nothing).
+    if let Some(phase) = options.get("phase")
+        && let Some(data) =
+            crate::entity::mob::kinds::ender_dragon::record::of_mut(&mut world, mob.id)
+    {
+        data.set_phase(
+            crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::by_name(phase)
+                .unwrap_or_default(),
+        );
+    }
     // M11c1 (`sseed=S`): the oracle redraws the brain's sensor delays from a random seeded
     // with S and reseeds every shuffling list's random with S (Plank's one `G`).
     if let Some(sseed) = options.get("sseed").map(|s| s.parse::<i64>().unwrap()) {
@@ -240,6 +285,25 @@ fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> Vec<String> 
             .map(|e| &mut e.kind)
     {
         record.mob.target = Some(EntityRef::Stored(dummy.id));
+    }
+    // M11c2 WD (`event=<game_event>@x,y,z`): one game event right before the first tick,
+    // sourced by the case's dummy entity (the warden trace's single vibration).
+    if let Some(event) = options.get("event") {
+        let (name, at) = event.split_once('@').expect("event=name@x,y,z");
+        let (x, y, z) = fixture::ints(at);
+        let origin = Vec3::new(
+            f64::from(ORIGIN.x + x) + 0.5,
+            f64::from(ORIGIN.y + y),
+            f64::from(ORIGIN.z + z) + 0.5,
+        );
+        let event = crate::world::game_event::GameEvent::from_name(name).expect("known event");
+        let context = match &dummy {
+            Some(dummy) => {
+                crate::world::game_event::GameEventContext::of(EntityRef::Stored(dummy.id))
+            }
+            None => crate::world::game_event::GameEventContext::default(),
+        };
+        world.post_game_event(event, origin, &context);
     }
     world.context().entity_random.set_seed(seed);
     world.context().random = LegacyRandom::new(lseed);
@@ -306,6 +370,10 @@ fn place(
 /// One line's columns after the tick (`MobTraceGolden.dump`).
 #[allow(clippy::too_many_lines, reason = "one column after the other")]
 fn dump(world: &mut MemoryWorld, id: i32, dummy: Option<i32>) -> String {
+    // A mob removed during the case (the warden digs out) has no record left to print.
+    if world.context_ref().entities.get(id).is_none() {
+        return "removed".to_owned();
+    }
     let target = MobCtx {
         world: &mut *world,
         players: &mut NoPlayers,

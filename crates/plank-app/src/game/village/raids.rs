@@ -122,7 +122,9 @@ impl ServerState {
                     progress,
                     color: BossBarColor::Red,
                     overlay: BossBarOverlay::Notched10,
-                    flags: 0,
+                    darken_screen: false,
+                    play_boss_music: false,
+                    create_world_fog: false,
                 },
             ),
             RaidOutput::BarRemove { player, bar } => {

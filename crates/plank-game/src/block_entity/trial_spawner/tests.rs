@@ -497,14 +497,27 @@ fn m11b_trial_spawner_ominous_block_uses_the_ominous_config() {
 
 #[test]
 fn m11b_trial_spawner_unsupported_type_fails_without_corruption() {
-    let breeze = Compound::new().with(
+    // A kind without a runtime codec yet (its species stays a stored compound). Packages land
+    // one by one, so the first candidate still without one covers the fallback (none left
+    // ends the check).
+    let Some(unsupported_name) = ["minecraft:villager", "minecraft:wandering_trader"]
+        .into_iter()
+        .find(|name| {
+            crate::entity::types::type_id(name).is_some_and(|id| {
+                !crate::entity::mob::species::Species::for_type(id).has_runtime_codec()
+            })
+        })
+    else {
+        return;
+    };
+    let unsupported = Compound::new().with(
         "entity",
-        Compound::new().with("id", "minecraft:breeze").with(
+        Compound::new().with("id", unsupported_name).with(
             "Pos",
             Tag::List(vec![Tag::Double(2.5), Tag::Double(64.0), Tag::Double(0.5)]),
         ),
     );
-    let config = small_config().with("spawn_potentials", potentials(breeze.clone()));
+    let config = small_config().with("spawn_potentials", potentials(unsupported.clone()));
     let mut world = world_with(
         TrialState::Active,
         false,
@@ -516,7 +529,7 @@ fn m11b_trial_spawner_unsupported_type_fails_without_corruption() {
     assert!(mob_ids(&world).is_empty());
     let nbt = &world.block_entity(POS).unwrap().nbt;
     assert_eq!(nbt.compound("normal_config"), Some(&config));
-    assert_eq!(nbt.compound("spawn_data"), Some(&breeze));
+    assert_eq!(nbt.compound("spawn_data"), Some(&unsupported));
     assert_eq!(saved(&world).data.total_mobs_spawned, 0);
 }
 

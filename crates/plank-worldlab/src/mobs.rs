@@ -64,7 +64,36 @@
 //! villager's offers, XP and (once it works again) restocks move as they would for a player.
 //! * `census.<what>`: the final count of every untagged entity group (`census.minecraft:cow`
 //!   are newborn cows, `census.item minecraft:egg` the eggs in units, `census.item
-//!   minecraft:rotten_flesh` the drops); a census key one side lacks counts as 0.
+//!   minecraft:rotten_flesh` the drops), and `census.<what>.max`: its highest count over the
+//!   snapshots (a warden a shrieker summoned that later dug away); a census key one side
+//!   lacks counts as 0.
+//! * with `rate <census key>`: `census.<key>.per_minute`, the census maximum per minute
+//!   (births of a species, eggs on the ground).
+//! * with `census_track <entity> <key> <value>`: `census.<entity>.<key>=<value>.max` and
+//!   `.end`, the most (and the last) untagged entities of a type whose saved key had that
+//!   value (a child's variant); `*` tracks every value seen.
+//! * with `census_age <entity>`: the pooled `census.<entity>.child_age` distribution (the
+//!   remaining growth of children, in seconds), `census.<entity>.children` (the most in a
+//!   snapshot) and `mean_child_age`.
+//! * with `states`: `states.<name>.<state>`, the count of each full block state of a box at
+//!   the end (a bee nest's honey level).
+//! * with `owner <label> <stand>`: the pooled `owner.<label>.dist` of the mob-to-stand
+//!   distance, `mean_dist`, `max_dist`, and `teleports`/`teleports_per_minute` (a snapshot
+//!   jump above the threshold that ends within four blocks of the stand).
+//! * with `lap <label> x z radius`: `laps.<label>.count` of passes of the point, the pooled
+//!   `time` between passes and `mean_lap_time`.
+//! * with `collide <label-a> <label-b> <radius>`: `collisions.<a>_<b>`, the pairs of mobs of
+//!   the groups within the radius summed over the snapshots, and its `.max`.
+//! * with `mob_items <label>`: `items.<label>.<item>.max` and `.end`, the item units a
+//!   tagged group carries (a hopper minecart's load).
+//! * with `bins <label> x z width depth cell`: `bins.<label>.<col>_<row>`, the count of the
+//!   group's mob-snapshots in each cell.
+//! * with a `boss`: `L.alive_time` (game seconds of the last snapshot the group still had a
+//!   survivor: how long a boss lived) and `L.destroyed` (the group's count minus its
+//!   survivors at the end: crystals destroyed, a boss killed).
+//! * `blocks.<name>.count`: with `blocks name prefix x1 y1 z1 x2 y2 z2`, how many blocks of
+//!   the box hold a state whose block id starts with `prefix` at the end (the sculk family
+//!   grown by a catalyst).
 //! * `player.<name>.hurt_events` and `.damage`: the `set_health` packets that lowered the
 //!   player's health, and the points lost; `player.dead`: players dead at the end.
 //! * `watch.<name>.broken` (1 or 0): the block's id differs from the one the builds placed
@@ -123,6 +152,17 @@
 //! | `sounds` | `name...` | see above |
 //! | `raid` | | see above |
 //! | `trade` | `stand label [seconds]` | the stand trades with the group's villagers, see above |
+//! | `boss` | `label` | adds `L.alive_time` and `L.destroyed` |
+//! | `blocks` | `name prefix x1 y1 z1 x2 y2 z2` | counts the block states of a box whose id starts with `prefix` |
+//! | `states` | `name prefix x1 y1 z1 x2 y2 z2` | one scalar per full block state of a box (honey level) |
+//! | `rate` | `census key` (`minecraft:cow`, `item minecraft:egg`) | per-minute census maxima |
+//! | `census_track` | `entity key value\|*` | saved fields of untagged entities |
+//! | `census_age` | `entity` | children's ages |
+//! | `owner` | `label stand [jump]` | distance and teleports to a stand |
+//! | `lap` | `label x z radius` | laps around a point |
+//! | `collide` | `label-a label-b radius` | proximity pairs |
+//! | `mob_items` | `label` | item units carried by a group |
+//! | `bins` | `label x z width depth cell` | per-cell position counts |
 //! | `watch` | `name x y z` | a built block that may be broken |
 //! | `bolts` | `x y z` | the lightning rod block: counts the bolts the first stand sees |
 //! | `per_run` | `label.travel` ... | pooled distributions judged by their per-run mean only |
@@ -131,7 +171,7 @@
 //! | `rule`, `weather`, `time`, `difficulty` | as the entity scenarios | |
 //! | `count_floor`, `disp_floor`, `travel_floor`, `time_floor`, `share_floor`, `ks_floor`, `heat_tv`, `tps_floor`, `damage_floor` | number | tolerances ([`Tolerances`] has the defaults) |
 //!
-//! **Owner: M11a WL.**
+//! **Owner: M11a WL; the M11d scenarios (farm, pets, rails) extend it.**
 
 // Counts of mobs and samples are far below 2^52.
 #![allow(clippy::cast_precision_loss)]
@@ -154,7 +194,9 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::{EncodedItemCost, HashedStack, LpVec3, VarInt};
 use plank_testkit::living_cases::{LivingCrew, LivingPlayer, entry};
 use plank_testkit::stacks::MenuView;
-use plank_testkit::tick_cases::{Kind, TickServer, saved_block_state, saved_entities};
+use plank_testkit::tick_cases::{
+    Kind, TickServer, block_state_histogram, saved_block_state, saved_entities,
+};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use crate::diff::{
@@ -299,6 +341,65 @@ impl Heat {
     }
 }
 
+/// A `census_track` line: a saved scalar key of untagged entities counted by value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CensusTrack {
+    /// The entity type (`minecraft:sheep`).
+    pub entity: String,
+    /// The saved key (`Color`, `variant`).
+    pub key: String,
+    /// The value counted, or `*` for every value seen.
+    pub value: String,
+}
+
+/// An `owner` line: the distance and teleports of a group to a stand.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    /// The group.
+    pub label: String,
+    /// The stand, 1-based (`1` is `Mob1`).
+    pub stand: usize,
+    /// A snapshot-to-snapshot horizontal jump above this may be a teleport.
+    pub jump: f64,
+}
+
+/// A `lap` line: passes of a group around a point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lap {
+    /// The group.
+    pub label: String,
+    /// The point's block x.
+    pub x: i32,
+    /// The point's block z.
+    pub z: i32,
+    /// How close a mob's path must come, in blocks.
+    pub radius: f64,
+}
+
+/// A `collide` line: proximity pairs between two groups.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collide {
+    /// The first group.
+    pub first: String,
+    /// The second group.
+    pub second: String,
+    /// How close two mobs count as colliding, in blocks.
+    pub radius: f64,
+}
+
+/// A `states` line: a block box whose full states are counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateCount {
+    /// Shown in the metric.
+    pub name: String,
+    /// Block id prefix counted (without `minecraft:`).
+    pub prefix: String,
+    /// Least corner.
+    pub min: [i32; 3],
+    /// Greatest corner.
+    pub max: [i32; 3],
+}
+
 /// A `track` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
@@ -328,6 +429,20 @@ pub struct Trade {
     pub label: String,
     /// Seconds between attempts.
     pub interval: u32,
+}
+
+/// A box of blocks counted at the end (`blocks` line): the metric is the number of its
+/// states whose block id starts with the prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockCount {
+    /// Shown in the metric (`blocks.<name>.count`).
+    pub name: String,
+    /// Block id prefix counted (without `minecraft:`): `sculk` counts the whole family.
+    pub prefix: String,
+    /// Least corner.
+    pub min: [i32; 3],
+    /// Greatest corner.
+    pub max: [i32; 3],
 }
 
 /// The tolerances of a scenario (the floors added to three pooled standard deviations).
@@ -406,10 +521,32 @@ pub struct MobScenario {
     pub raid: bool,
     /// The stands that trade and with which groups (`trade`).
     pub traders: Vec<Trade>,
+    /// Groups measured as bosses (`alive_time`, `destroyed`).
+    pub bosses: Vec<String>,
+    /// Block boxes counted at the end.
+    pub blocks: Vec<BlockCount>,
     /// Watched blocks.
     pub watches: Vec<Watch>,
     /// The lightning rod block whose strikes are counted (`bolts`), if any.
     pub bolts: Option<[i32; 3]>,
+    /// Census keys whose per-minute maximum is a metric (`rate`).
+    pub rates: Vec<String>,
+    /// Saved fields of untagged entities counted by value (`census_track`).
+    pub census_tracks: Vec<CensusTrack>,
+    /// Entity types whose children's ages are pooled (`census_age`).
+    pub census_ages: Vec<String>,
+    /// Block boxes whose full states are counted (`states`).
+    pub states: Vec<StateCount>,
+    /// Groups measured against a stand (`owner`).
+    pub owners: Vec<Owner>,
+    /// Groups whose passes of a point are timed (`lap`).
+    pub laps: Vec<Lap>,
+    /// Group pairs whose proximity is counted (`collide`).
+    pub collisions: Vec<Collide>,
+    /// Groups whose carried items are counted (`mob_items`).
+    pub mob_items: Vec<String>,
+    /// Groups whose position bins are counted (`bins`).
+    pub bins: Vec<Heat>,
     /// Pooled distributions judged per run only: their per-run mean is compared, the pooled
     /// samples are not (`per_run`, decision L10).
     pub per_run: Vec<String>,
@@ -512,8 +649,19 @@ impl MobScenario {
             sounds: Vec::new(),
             raid: false,
             traders: Vec::new(),
+            bosses: Vec::new(),
+            blocks: Vec::new(),
             watches: Vec::new(),
             bolts: None,
+            rates: Vec::new(),
+            census_tracks: Vec::new(),
+            census_ages: Vec::new(),
+            states: Vec::new(),
+            owners: Vec::new(),
+            laps: Vec::new(),
+            collisions: Vec::new(),
+            mob_items: Vec::new(),
+            bins: Vec::new(),
             per_run: Vec::new(),
             triggers: Vec::new(),
             timed: Vec::new(),
@@ -707,6 +855,26 @@ impl MobScenario {
                         },
                     });
                 }
+                "boss" => {
+                    ensure!(words.len() == 1, "line {line}: `boss` takes a group label");
+                    scenario.bosses.push(label(words.first(), line)?);
+                }
+                "blocks" => {
+                    ensure!(
+                        words.len() == 8,
+                        "line {line}: `blocks` takes name prefix x1 y1 z1 x2 y2 z2"
+                    );
+                    let name = label(words.first(), line)?;
+                    let prefix = words[1].trim_start_matches("minecraft:");
+                    ensure!(!prefix.is_empty(), "line {line}: empty block prefix");
+                    let v = ints::<6>(&words[2..], key, line)?;
+                    scenario.blocks.push(BlockCount {
+                        name,
+                        prefix: prefix.to_owned(),
+                        min: [v[0].min(v[3]), v[1].min(v[4]), v[2].min(v[5])],
+                        max: [v[0].max(v[3]), v[1].max(v[4]), v[2].max(v[5])],
+                    });
+                }
                 "watch" => {
                     ensure!(words.len() == 4, "line {line}: `watch` takes name x y z");
                     scenario.watches.push(Watch {
@@ -720,6 +888,120 @@ impl MobScenario {
                         "line {line}: `bolts` appears twice"
                     );
                     scenario.bolts = Some(ints::<3>(&words, key, line)?);
+                }
+                "rate" => {
+                    ensure!(!rest.is_empty(), "line {line}: `rate` takes a census key");
+                    scenario.rates.push(rest.to_owned());
+                }
+                "census_track" => {
+                    ensure!(
+                        words.len() == 3,
+                        "line {line}: `census_track` takes entity key value"
+                    );
+                    ensure!(
+                        words[0].starts_with("minecraft:"),
+                        "line {line}: the census entity is `minecraft:<name>`"
+                    );
+                    scenario.census_tracks.push(CensusTrack {
+                        entity: words[0].to_owned(),
+                        key: words[1].to_owned(),
+                        value: words[2].to_owned(),
+                    });
+                }
+                "census_age" => {
+                    ensure!(
+                        words.len() == 1,
+                        "line {line}: `census_age` takes an entity"
+                    );
+                    ensure!(
+                        words[0].starts_with("minecraft:"),
+                        "line {line}: the census entity is `minecraft:<name>`"
+                    );
+                    scenario.census_ages.push(words[0].to_owned());
+                }
+                "states" => {
+                    ensure!(
+                        words.len() == 8,
+                        "line {line}: `states` takes name prefix x1 y1 z1 x2 y2 z2"
+                    );
+                    let name = label(words.first(), line)?;
+                    let prefix = words[1].trim_start_matches("minecraft:");
+                    ensure!(!prefix.is_empty(), "line {line}: empty block prefix");
+                    let v = ints::<6>(&words[2..], key, line)?;
+                    scenario.states.push(StateCount {
+                        name,
+                        prefix: prefix.to_owned(),
+                        min: [v[0].min(v[3]), v[1].min(v[4]), v[2].min(v[5])],
+                        max: [v[0].max(v[3]), v[1].max(v[4]), v[2].max(v[5])],
+                    });
+                }
+                "owner" => {
+                    ensure!(
+                        words.len() == 2 || words.len() == 3,
+                        "line {line}: `owner` takes label stand [jump]"
+                    );
+                    let stand = count(
+                        words[1],
+                        "stand",
+                        line,
+                        1..=u32::try_from(MAX_STANDS).unwrap_or(u32::MAX),
+                    )?;
+                    scenario.owners.push(Owner {
+                        label: label(words.first(), line)?,
+                        stand: usize::try_from(stand).unwrap_or(usize::MAX),
+                        jump: if words.len() == 3 {
+                            non_negative(words[2], key, line)?
+                        } else {
+                            12.0
+                        },
+                    });
+                }
+                "lap" => {
+                    ensure!(
+                        words.len() == 4,
+                        "line {line}: `lap` takes label x z radius"
+                    );
+                    let [x, z] = ints::<2>(&words[1..3], key, line)?;
+                    scenario.laps.push(Lap {
+                        label: label(words.first(), line)?,
+                        x,
+                        z,
+                        radius: non_negative(words[3], key, line)?,
+                    });
+                }
+                "collide" => {
+                    ensure!(
+                        words.len() == 3,
+                        "line {line}: `collide` takes label-a label-b radius"
+                    );
+                    scenario.collisions.push(Collide {
+                        first: label(words.first(), line)?,
+                        second: label(words.get(1), line)?,
+                        radius: non_negative(words[2], key, line)?,
+                    });
+                }
+                "mob_items" => {
+                    ensure!(words.len() == 1, "line {line}: `mob_items` takes a label");
+                    scenario.mob_items.push(label(words.first(), line)?);
+                }
+                "bins" => {
+                    ensure!(
+                        words.len() == 6,
+                        "line {line}: `bins` takes label x z width depth cell"
+                    );
+                    let v = ints::<5>(&words[1..], key, line)?;
+                    ensure!(
+                        v[2] > 0 && v[3] > 0 && v[4] > 0 && v[2] * v[3] / (v[4] * v[4]) <= 4096,
+                        "line {line}: a bins map needs a positive size and at most 4096 cells"
+                    );
+                    scenario.bins.push(Heat {
+                        label: label(words.first(), line)?,
+                        x: v[0],
+                        z: v[1],
+                        width: v[2],
+                        depth: v[3],
+                        cell: v[4],
+                    });
                 }
                 "per_run" => {
                     ensure!(
@@ -825,6 +1107,7 @@ impl MobScenario {
                     .collect::<Vec<_>>(),
             ),
             ("heat", scenario.heats.iter().map(|h| &h.label).collect()),
+            ("bins", scenario.bins.iter().map(|h| &h.label).collect()),
             ("track", scenario.tracks.iter().map(|t| &t.label).collect()),
             (
                 "professions",
@@ -836,6 +1119,18 @@ impl MobScenario {
                 scenario.memories.iter().map(|(l, _)| l).collect(),
             ),
             ("trade", scenario.traders.iter().map(|t| &t.label).collect()),
+            ("boss", scenario.bosses.iter().collect()),
+            ("owner", scenario.owners.iter().map(|o| &o.label).collect()),
+            ("lap", scenario.laps.iter().map(|l| &l.label).collect()),
+            (
+                "collide",
+                scenario
+                    .collisions
+                    .iter()
+                    .flat_map(|c| [&c.first, &c.second])
+                    .collect(),
+            ),
+            ("mob_items", scenario.mob_items.iter().collect()),
         ] {
             for l in labels {
                 ensure!(
@@ -849,6 +1144,14 @@ impl MobScenario {
                 trade.stand < scenario.stands.len(),
                 "`trade` names the stand `Mob{}` but the scenario has {} stands",
                 trade.stand + 1,
+                scenario.stands.len()
+            );
+        }
+        for owner in &scenario.owners {
+            ensure!(
+                owner.stand <= scenario.stands.len(),
+                "`owner` names stand {} but the scenario has {}",
+                owner.stand,
                 scenario.stands.len()
             );
         }
@@ -911,6 +1214,21 @@ impl MobScenario {
         for h in &self.heats {
             points.push((h.x, h.z));
             points.push((h.x + h.width, h.z + h.depth));
+        }
+        for h in &self.bins {
+            points.push((h.x, h.z));
+            points.push((h.x + h.width, h.z + h.depth));
+        }
+        for b in &self.blocks {
+            points.push((b.min[0], b.min[2]));
+            points.push((b.max[0], b.max[2]));
+        }
+        for b in &self.states {
+            points.push((b.min[0], b.min[2]));
+            points.push((b.max[0], b.max[2]));
+        }
+        for lap in &self.laps {
+            points.push((lap.x, lap.z));
         }
         for (x, z) in points {
             ensure!(
@@ -988,6 +1306,19 @@ pub struct MobSample {
     /// The whole saved compound, for the metrics that read nested keys (`VillagerData`,
     /// `Offers`, `Brain`).
     pub nbt: Compound,
+    /// The item units in its saved `Items` (a hopper minecart's load).
+    pub items: BTreeMap<String, f64>,
+}
+
+/// One untagged entity in a snapshot.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CensusSample {
+    /// The entity type.
+    pub id: String,
+    /// Every saved scalar tag as text.
+    pub fields: BTreeMap<String, String>,
+    /// The saved numeric tags.
+    pub nums: BTreeMap<String, f64>,
 }
 
 /// One raid of a level's `minecraft:raids` saved data, the fields the `raid` metrics read.
@@ -1022,6 +1353,10 @@ pub struct Snapshot {
     pub census: BTreeMap<String, f64>,
     /// The level's raids in the saved data, when the scenario reads them (`raid`).
     pub raids: Vec<RaidRecord>,
+    /// The untagged entities with their saved fields.
+    pub census_samples: Vec<CensusSample>,
+    /// Where each stand was (`None` before its first teleport).
+    pub stands: Vec<Option<[f64; 3]>>,
 }
 
 /// What one run on one server gave.
@@ -1033,6 +1368,10 @@ pub struct RunData {
     pub players: Vec<(String, u32, f64, bool)>,
     /// Per `watch`: `(name, broken)`.
     pub watches: Vec<(String, bool)>,
+    /// Per `blocks` line: its name and the final block state histogram of its box.
+    pub blocks: Vec<(String, BTreeMap<String, u32>)>,
+    /// Per `states` line: its name and the final block state histogram of its box.
+    pub states: Vec<(String, BTreeMap<String, u32>)>,
     /// Where the first stand's client saw lightning bolts appear (`bolts`).
     pub bolts: Vec<[f64; 3]>,
     /// Sound events heard by the first stand, by name (`sounds`).
@@ -1153,6 +1492,10 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
         std::fs::write(out.join("metrics.txt"), &raw).context("writing metrics.txt")?;
     }
     if !selection.is_full(runs) {
+        // The shard's log is all a sharded run leaves on the machine: keep its failures there.
+        for error in &report.errors {
+            println!("[mobs] error: {error}");
+        }
         println!(
             "[mobs] partial run: shard files written; combine them with `worldlab mobs merge`"
         );
@@ -1238,15 +1581,69 @@ fn block_id(state: &str) -> &str {
         .trim_start_matches("minecraft:")
 }
 
+/// A scalar tag as text (`1b` is `1`, a string itself), `None` for compounds, lists and
+/// arrays.
+fn scalar_text(tag: &Tag) -> Option<String> {
+    Some(match tag {
+        Tag::Byte(v) => v.to_string(),
+        Tag::Short(v) => v.to_string(),
+        Tag::Int(v) => v.to_string(),
+        Tag::Long(v) => v.to_string(),
+        Tag::Float(v) => v.to_string(),
+        Tag::Double(v) => v.to_string(),
+        Tag::String(s) => s.clone(),
+        _ => return None,
+    })
+}
+
+/// A numeric tag as `f64`, `None` for anything else.
+fn scalar_number(tag: &Tag) -> Option<f64> {
+    Some(match tag {
+        Tag::Byte(v) => f64::from(*v),
+        Tag::Short(v) => f64::from(*v),
+        Tag::Int(v) => f64::from(*v),
+        #[allow(clippy::cast_precision_loss, reason = "counts and ages are small")]
+        Tag::Long(v) => *v as f64,
+        Tag::Float(v) => f64::from(*v),
+        Tag::Double(v) => *v,
+        _ => return None,
+    })
+}
+
+/// The item units of a saved `Items` list, by item id.
+fn saved_items(entity: &plank_nbt::Compound) -> BTreeMap<String, f64> {
+    let mut items: BTreeMap<String, f64> = BTreeMap::new();
+    for stack in entity
+        .list("Items")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Tag::as_compound)
+    {
+        let Some(id) = stack.string("id") else {
+            continue;
+        };
+        let count = stack
+            .int("count")
+            .or_else(|| stack.byte("Count").map(i32::from))
+            .unwrap_or(1);
+        *items.entry(crate::anvil::full_identifier(id)).or_default() += f64::from(count.max(0));
+    }
+    items
+}
+
+/// The tagged mobs, the census and the untagged samples of one snapshot.
+type SnapshotParts = (Vec<MobSample>, BTreeMap<String, f64>, Vec<CensusSample>);
+
 /// A snapshot from the saved entity chunks.
 fn read_snapshot(
     server: &TickServer,
     chunks: &[ChunkPos],
     scenario: &MobScenario,
-) -> Result<(Vec<MobSample>, BTreeMap<String, f64>)> {
+) -> Result<SnapshotParts> {
     let records = server.entity_records(chunks)?;
     let mut mobs = Vec::new();
     let mut census: BTreeMap<String, f64> = BTreeMap::new();
+    let mut samples = Vec::new();
     for record in records.values() {
         for entity in saved_entities(record) {
             let id = entity
@@ -1267,12 +1664,7 @@ fn read_snapshot(
                     .map_or([f64::NAN; 3], |p| [p[0], p[1], p[2]]);
                 let strings = entity
                     .iter()
-                    .filter_map(|(k, v)| match v {
-                        Tag::String(s) => Some((k.to_owned(), s.clone())),
-                        // Flags (a creeper's `powered`) track as `0` and `1`.
-                        Tag::Byte(b) => Some((k.to_owned(), b.to_string())),
-                        _ => None,
-                    })
+                    .filter_map(|(k, v)| Some((k.to_owned(), scalar_text(v)?)))
                     .collect();
                 mobs.push(MobSample {
                     group,
@@ -1281,6 +1673,7 @@ fn read_snapshot(
                     uuid: entity.get("UUID").and_then(saved_uuid),
                     strings,
                     nbt: entity.clone(),
+                    items: saved_items(entity),
                 });
                 continue;
             }
@@ -1294,11 +1687,24 @@ fn read_snapshot(
                     .map_or(1.0, |c| f64::from(c.max(0)));
                 *census.entry(format!("item {name}")).or_default() += units;
             } else {
-                *census.entry(id).or_default() += 1.0;
+                *census.entry(id.clone()).or_default() += 1.0;
             }
+            let mut sample = CensusSample {
+                id,
+                ..CensusSample::default()
+            };
+            for (key, value) in entity.iter() {
+                if let Some(text) = scalar_text(value) {
+                    sample.fields.insert(key.to_owned(), text);
+                }
+                if let Some(number) = scalar_number(value) {
+                    sample.nums.insert(key.to_owned(), number);
+                }
+            }
+            samples.push(sample);
         }
     }
-    Ok((mobs, census))
+    Ok((mobs, census, samples))
 }
 
 /// `wl_<group>_<index>`.
@@ -1750,7 +2156,8 @@ async fn drive(
     loop {
         crew.rcon("save-all flush").await?;
         let now = game(crew.rcon("time query gametime").await?)?;
-        let (mobs, census) = read_snapshot(server, &chunks, scenario)?;
+        let (mobs, census, census_samples) = read_snapshot(server, &chunks, scenario)?;
+        let stands = crew.players().iter().map(LivingPlayer::position).collect();
         let t = (now - g0) as f64 / 20.0;
         let raids = if scenario.raid {
             read_raids(server)?
@@ -1763,6 +2170,8 @@ async fn drive(
             mobs,
             census,
             raids,
+            census_samples,
+            stands,
         });
         if t >= f64::from(seconds) {
             break;
@@ -1858,6 +2267,47 @@ async fn drive(
                 .push((watch.name.clone(), block_id(&state) != built));
         }
     }
+    if !scenario.blocks.is_empty() {
+        // Every chunk of every box, not just the corners' (a box spans several).
+        let mut box_chunks: BTreeSet<ChunkPos> = BTreeSet::new();
+        for b in &scenario.blocks {
+            for cx in (b.min[0] >> 4)..=(b.max[0] >> 4) {
+                for cz in (b.min[2] >> 4)..=(b.max[2] >> 4) {
+                    box_chunks.insert(ChunkPos::new(cx, cz));
+                }
+            }
+        }
+        let box_chunks: Vec<ChunkPos> = box_chunks.into_iter().collect();
+        let records = server.chunk_records(&box_chunks)?;
+        for b in &scenario.blocks {
+            let histogram = block_state_histogram(
+                &records,
+                BlockPos::new(b.min[0], b.min[1], b.min[2]),
+                BlockPos::new(b.max[0], b.max[1], b.max[2]),
+            );
+            data.blocks.push((b.name.clone(), histogram));
+        }
+    }
+    if !scenario.states.is_empty() {
+        let mut box_chunks: BTreeSet<ChunkPos> = BTreeSet::new();
+        for b in &scenario.states {
+            for cx in (b.min[0] >> 4)..=(b.max[0] >> 4) {
+                for cz in (b.min[2] >> 4)..=(b.max[2] >> 4) {
+                    box_chunks.insert(ChunkPos::new(cx, cz));
+                }
+            }
+        }
+        let box_chunks: Vec<ChunkPos> = box_chunks.into_iter().collect();
+        let records = server.chunk_records(&box_chunks)?;
+        for b in &scenario.states {
+            let histogram = block_state_histogram(
+                &records,
+                BlockPos::new(b.min[0], b.min[1], b.min[2]),
+                BlockPos::new(b.max[0], b.max[1], b.max[2]),
+            );
+            data.states.push((b.name.clone(), histogram));
+        }
+    }
     Ok(data)
 }
 
@@ -1897,6 +2347,27 @@ impl RunMetrics {
 
 fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[2] - b[2])
+}
+
+/// The 3D distance.
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    d[0].hypot(d[2]).hypot(d[1])
+}
+
+/// The horizontal distance from `point` to the segment `a`-`b` (a mob's path between two
+/// snapshots).
+fn segment_distance(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (px, pz) = (point[0], point[2]);
+    let (ax, az) = (a[0], a[2]);
+    let (dx, dz) = (b[0] - ax, b[2] - az);
+    let length2 = dx * dx + dz * dz;
+    let t = if length2 > 0.0 {
+        (((px - ax) * dx + (pz - az) * dz) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - (ax + t * dx)).hypot(pz - (az + t * dz))
 }
 
 fn mean(values: &[f64]) -> f64 {
@@ -2185,9 +2656,303 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
                 .unwrap_or(0);
             m.scalars.insert(format!("{l}.xp.end"), f64::from(xp));
         }
+        if scenario.bosses.iter().any(|boss| boss == l) {
+            // The last snapshot with a survivor is how long the boss lived; the group's count
+            // minus its survivors at the end is what was destroyed (crystals, a boss).
+            let alive_time = data
+                .snapshots
+                .iter()
+                .rev()
+                .find(|s| s.mobs.iter().any(|x| x.group == g))
+                .map_or(0.0, |s| s.t);
+            m.scalars.insert(format!("{l}.alive_time"), alive_time);
+            m.scalars.insert(
+                format!("{l}.destroyed"),
+                f64::from(group.count) - alive(last),
+            );
+        }
     }
-    for (key, value) in &last.census {
-        m.scalars.insert(format!("census.{key}"), *value);
+    let census_keys: BTreeSet<&String> = data
+        .snapshots
+        .iter()
+        .flat_map(|s| s.census.keys())
+        .collect();
+    for key in census_keys {
+        let end = last.census.get(key).copied().unwrap_or(0.0);
+        let max = data
+            .snapshots
+            .iter()
+            .map(|s| s.census.get(key).copied().unwrap_or(0.0))
+            .fold(0.0, f64::max);
+        m.scalars.insert(format!("census.{key}"), end);
+        m.scalars.insert(format!("census.{key}.max"), max);
+    }
+    let minutes = (last.t / 60.0).max(1.0 / 60.0);
+    for key in &scenario.rates {
+        let max = data
+            .snapshots
+            .iter()
+            .map(|s| s.census.get(key).copied().unwrap_or(0.0))
+            .fold(0.0, f64::max);
+        m.scalars
+            .insert(format!("census.{key}.per_minute"), max / minutes);
+    }
+    for track in &scenario.census_tracks {
+        let values: BTreeSet<String> = if track.value == "*" {
+            data.snapshots
+                .iter()
+                .flat_map(|s| s.census_samples.iter())
+                .filter(|x| x.id == track.entity)
+                .filter_map(|x| x.fields.get(&track.key).cloned())
+                .collect()
+        } else {
+            BTreeSet::from([track.value.clone()])
+        };
+        for value in values {
+            let count_in = |s: &Snapshot| {
+                s.census_samples
+                    .iter()
+                    .filter(|x| {
+                        x.id == track.entity
+                            && x.fields.get(&track.key).map(String::as_str) == Some(value.as_str())
+                    })
+                    .count() as f64
+            };
+            let name = format!("census.{}.{}={value}", track.entity, track.key);
+            let mut max = 0.0_f64;
+            for s in &data.snapshots {
+                max = max.max(count_in(s));
+            }
+            m.scalars.insert(format!("{name}.max"), max);
+            m.scalars.insert(format!("{name}.end"), count_in(last));
+        }
+    }
+    for entity in &scenario.census_ages {
+        let mut ages = Vec::new();
+        let mut children = 0.0_f64;
+        for s in &data.snapshots {
+            let here: Vec<f64> = s
+                .census_samples
+                .iter()
+                .filter(|x| &x.id == entity)
+                .filter_map(|x| x.nums.get("Age"))
+                .filter(|age| **age < 0.0)
+                .map(|age| -*age / 20.0)
+                .collect();
+            children = children.max(here.len() as f64);
+            ages.extend(here);
+        }
+        m.scalars
+            .insert(format!("census.{entity}.children"), children);
+        if !ages.is_empty() {
+            m.scalars
+                .insert(format!("census.{entity}.mean_child_age"), mean(&ages));
+            m.dists.insert(format!("census.{entity}.child_age"), ages);
+        }
+    }
+    for b in &scenario.states {
+        let Some((_, histogram)) = data.states.iter().find(|(name, _)| *name == b.name) else {
+            continue;
+        };
+        for (state, count) in histogram {
+            if block_id(state).starts_with(b.prefix.as_str()) {
+                m.scalars.insert(
+                    format!(
+                        "states.{}.{}",
+                        b.name,
+                        state.trim_start_matches("minecraft:")
+                    ),
+                    f64::from(*count),
+                );
+            }
+        }
+    }
+    for owner in &scenario.owners {
+        let Some(g) = scenario.mobs.iter().position(|m| m.label == owner.label) else {
+            continue;
+        };
+        let mut distances = Vec::new();
+        let mut teleports = 0.0;
+        let mut previous: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        for s in &data.snapshots {
+            let Some(stand) = s
+                .stands
+                .get(owner.stand.saturating_sub(1))
+                .copied()
+                .flatten()
+            else {
+                continue;
+            };
+            for x in s.mobs.iter().filter(|x| x.group == g) {
+                let d = distance(x.pos, stand);
+                distances.push(d);
+                if let Some(before) = previous.get(&x.index)
+                    && horizontal(*before, x.pos) > owner.jump
+                    && d < 4.0
+                {
+                    teleports += 1.0;
+                }
+                previous.insert(x.index, x.pos);
+            }
+        }
+        let l = &owner.label;
+        if !distances.is_empty() {
+            m.scalars
+                .insert(format!("owner.{l}.mean_dist"), mean(&distances));
+            m.scalars.insert(
+                format!("owner.{l}.max_dist"),
+                distances.iter().copied().fold(0.0, f64::max),
+            );
+        }
+        m.scalars.insert(format!("owner.{l}.teleports"), teleports);
+        m.scalars.insert(
+            format!("owner.{l}.teleports_per_minute"),
+            teleports / minutes,
+        );
+        m.dists.insert(format!("owner.{l}.dist"), distances);
+    }
+    for lap in &scenario.laps {
+        let Some(g) = scenario.mobs.iter().position(|m| m.label == lap.label) else {
+            continue;
+        };
+        let point = [f64::from(lap.x) + 0.5, 0.0, f64::from(lap.z) + 0.5];
+        let mut inside: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut entered: BTreeMap<u32, f64> = BTreeMap::new();
+        let mut previous: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        let mut times = Vec::new();
+        for s in &data.snapshots {
+            for x in s.mobs.iter().filter(|x| x.group == g) {
+                let now_inside = previous.get(&x.index).map_or_else(
+                    || horizontal(x.pos, point) <= lap.radius,
+                    |p| segment_distance(point, *p, x.pos) <= lap.radius,
+                );
+                if now_inside && !inside.get(&x.index).copied().unwrap_or(false) {
+                    if let Some(t0) = entered.get(&x.index) {
+                        times.push(s.t - t0);
+                    }
+                    entered.insert(x.index, s.t);
+                }
+                inside.insert(x.index, now_inside);
+                previous.insert(x.index, x.pos);
+            }
+        }
+        let l = &lap.label;
+        m.scalars
+            .insert(format!("laps.{l}.count"), times.len() as f64);
+        if !times.is_empty() {
+            m.scalars
+                .insert(format!("laps.{l}.mean_lap_time"), mean(&times));
+            m.dists.insert(format!("laps.{l}.time"), times);
+        }
+    }
+    for c in &scenario.collisions {
+        let (Some(a), Some(b)) = (
+            scenario.mobs.iter().position(|m| m.label == c.first),
+            scenario.mobs.iter().position(|m| m.label == c.second),
+        ) else {
+            continue;
+        };
+        let (mut total, mut most) = (0.0_f64, 0.0_f64);
+        for s in &data.snapshots {
+            let first: Vec<[f64; 3]> = s
+                .mobs
+                .iter()
+                .filter(|x| x.group == a)
+                .map(|x| x.pos)
+                .collect();
+            let second: Vec<[f64; 3]> = s
+                .mobs
+                .iter()
+                .filter(|x| x.group == b)
+                .map(|x| x.pos)
+                .collect();
+            let mut pairs = 0.0;
+            if a == b {
+                for i in 0..first.len() {
+                    for j in (i + 1)..first.len() {
+                        if distance(first[i], first[j]) <= c.radius {
+                            pairs += 1.0;
+                        }
+                    }
+                }
+            } else {
+                for x in &first {
+                    for y in &second {
+                        if distance(*x, *y) <= c.radius {
+                            pairs += 1.0;
+                        }
+                    }
+                }
+            }
+            total += pairs;
+            most = most.max(pairs);
+        }
+        m.scalars
+            .insert(format!("collisions.{}_{}", c.first, c.second), total);
+        m.scalars
+            .insert(format!("collisions.{}_{}.max", c.first, c.second), most);
+    }
+    for label in &scenario.mob_items {
+        let Some(g) = scenario.mobs.iter().position(|m| &m.label == label) else {
+            continue;
+        };
+        let keys: BTreeSet<String> = data
+            .snapshots
+            .iter()
+            .flat_map(|s| s.mobs.iter())
+            .filter(|x| x.group == g)
+            .flat_map(|x| x.items.keys().cloned())
+            .collect();
+        for item in keys {
+            let units = |s: &Snapshot| {
+                s.mobs
+                    .iter()
+                    .filter(|x| x.group == g)
+                    .map(|x| x.items.get(&item).copied().unwrap_or(0.0))
+                    .sum::<f64>()
+            };
+            let mut max = 0.0_f64;
+            for s in &data.snapshots {
+                max = max.max(units(s));
+            }
+            m.scalars.insert(format!("items.{label}.{item}.max"), max);
+            m.scalars
+                .insert(format!("items.{label}.{item}.end"), units(last));
+        }
+    }
+    for bins in &scenario.bins {
+        let Some(g) = scenario.mobs.iter().position(|m| m.label == bins.label) else {
+            continue;
+        };
+        let mut cells = vec![0.0; bins.cols() * bins.rows()];
+        for s in &data.snapshots {
+            for x in s.mobs.iter().filter(|x| x.group == g) {
+                if let Some(cell) = bins.cell_of(x.pos[0], x.pos[2]) {
+                    cells[cell] += 1.0;
+                }
+            }
+        }
+        let (cols, rows) = (bins.cols(), bins.rows());
+        for row in 0..rows {
+            for col in 0..cols {
+                m.scalars.insert(
+                    format!("bins.{}.{col}_{row}", bins.label),
+                    cells[row * cols + col],
+                );
+            }
+        }
+    }
+    for b in &scenario.blocks {
+        let Some((_, histogram)) = data.blocks.iter().find(|(name, _)| *name == b.name) else {
+            continue;
+        };
+        let count: u32 = histogram
+            .iter()
+            .filter(|(state, _)| block_id(state).starts_with(b.prefix.as_str()))
+            .map(|(_, n)| *n)
+            .sum();
+        m.scalars
+            .insert(format!("blocks.{}.count", b.name), f64::from(count));
     }
     let mut dead = 0.0;
     for (name, events, damage, is_dead) in &data.players {
@@ -2396,6 +3161,9 @@ fn floor_of(name: &str, t: &Tolerances) -> f64 {
     } else if name.ends_with(".mean_interval")
         || name.ends_with(".first_event")
         || name.ends_with(".mean_time_to_target")
+        || name.ends_with(".mean_lap_time")
+        || name.ends_with(".mean_child_age")
+        || name.ends_with(".alive_time")
     {
         t.time_floor
     } else if name.ends_with(".mean_dist") || name.ends_with(".mean_displacement") {
@@ -2823,7 +3591,18 @@ target zombies 24 -60 24 2
 heat cows 14 14 20 20 4
 mark 30
 track cows InLove x
+boss zombies
+blocks field sculk 14 -61 14 20 -55 20
 watch gate 14 -60 14
+rate item minecraft:egg
+census_track minecraft:cow variant *
+census_age minecraft:cow
+states hive bee_nest 14 -61 14 20 -55 20
+owner cows 1 10
+lap zombies 24 24 2
+collide cows zombies 3
+mob_items zombies
+bins cows 14 14 20 20 4
 at 30 time set 1000
 trigger effect give @a minecraft:speed 100 1
 difficulty hard
@@ -2839,8 +3618,30 @@ ks_floor 0.2
         assert_eq!(s.mobs[0].nbt, "InLove:600");
         assert_eq!(s.heats[0].cols() * s.heats[0].rows(), 25);
         assert_eq!(s.timed, [(30, "time set 1000".to_owned())]);
+        assert_eq!(s.bosses, ["zombies"]);
+        assert_eq!(
+            s.blocks,
+            vec![BlockCount {
+                name: "field".to_owned(),
+                prefix: "sculk".to_owned(),
+                min: [14, -61, 14],
+                max: [20, -55, 20]
+            }]
+        );
         assert!((s.tolerances.ks_floor - 0.2).abs() < 1e-9);
         assert!((s.tolerances.heat_tv - 0.30).abs() < 1e-9);
+        assert_eq!(s.rates, ["item minecraft:egg"]);
+        assert_eq!(s.census_tracks[0].entity, "minecraft:cow");
+        assert_eq!(s.census_tracks[0].value, "*");
+        assert_eq!(s.census_ages, ["minecraft:cow"]);
+        assert_eq!(s.states[0].prefix, "bee_nest");
+        assert_eq!(s.states[0].min, [14, -61, 14]);
+        assert_eq!(s.owners[0].stand, 1);
+        assert!((s.owners[0].jump - 10.0).abs() < 1e-9);
+        assert_eq!(s.laps[0].radius, 2.0);
+        assert_eq!(s.collisions[0].second, "zombies");
+        assert_eq!(s.mob_items, ["zombies"]);
+        assert_eq!(s.bins[0].cols() * s.bins[0].rows(), 25);
         s.check(6).unwrap();
         assert!(s.check(2).is_err());
         assert_eq!(s.built_at([20, -60, 14]), Some("minecraft:oak_fence"));
@@ -2862,6 +3663,20 @@ ks_floor 0.2
                 .contains("builds come first")
         );
         assert!(error(&SCENARIO.replace("{InLove:600}", "InLove:600")).contains("NBT"));
+        assert!(error(&SCENARIO.replace("owner cows 1 10", "owner cows 2 10")).contains("stand 2"));
+        assert!(error(&SCENARIO.replace("lap zombies", "lap ghosts")).contains("unknown group"));
+        assert!(
+            error(&SCENARIO.replace(
+                "states hive bee_nest 14 -61 14 20 -55 20",
+                "states hive bee_nest 14 -61 14"
+            ))
+            .contains("`states` takes")
+        );
+        assert!(
+            error(&SCENARIO.replace("census_track minecraft:cow", "census_track cow"))
+                .contains("census entity")
+        );
+        assert!(error(&format!("{SCENARIO}bins grid 0 0 10 10 0\n")).contains("positive size"));
     }
 
     #[test]
@@ -2896,8 +3711,8 @@ ks_floor 0.2
             }
         }
         assert_eq!(
-            found, 8,
-            "pasture, siege, maze, herd, storm, village_day, trade_hall and raid"
+            found, 14,
+            "pasture, siege, maze, herd, storm, village_day, trade_hall, raid, dragon_fight, deep_dark, wither_build, farm, pets and rails"
         );
     }
 
@@ -2925,10 +3740,13 @@ ks_floor 0.2
                     uuid: None,
                     strings: BTreeMap::new(),
                     nbt: Compound::new(),
+                    items: BTreeMap::new(),
                 })
                 .collect(),
             census: BTreeMap::from([("item minecraft:egg".to_owned(), 2.0)]),
             raids: Vec::new(),
+            census_samples: Vec::new(),
+            stands: vec![Some([24.0, -60.0, 24.0])],
         }
     }
 
@@ -2949,6 +3767,18 @@ ks_floor 0.2
             ],
             players: vec![("Mob1".to_owned(), 2, 4.0, false)],
             watches: vec![("gate".to_owned(), true)],
+            blocks: vec![(
+                "field".to_owned(),
+                BTreeMap::from([
+                    ("minecraft:sculk".to_owned(), 3),
+                    (
+                        "minecraft:sculk_sensor[sculk_sensor_phase=active]".to_owned(),
+                        1,
+                    ),
+                    ("minecraft:stone".to_owned(), 5),
+                ]),
+            )],
+            states: Vec::new(),
             bolts: Vec::new(),
             sounds: BTreeMap::new(),
             extra_metrics: BTreeMap::new(),
@@ -2958,6 +3788,14 @@ ks_floor 0.2
         assert_eq!(m.scalars["cows.survivors"], 1.0);
         assert_eq!(m.scalars["zombies.survivors"], 1.0);
         assert_eq!(m.scalars["zombies.survivors@30"], 2.0);
+        // The boss metrics: two summoned, one left; alive through the last snapshot.
+        assert_eq!(m.scalars["zombies.destroyed"], 1.0);
+        assert_eq!(m.scalars["zombies.alive_time"], 60.0);
+        // The census keeps its end value and gains the maximum over the snapshots.
+        assert_eq!(m.scalars["census.item minecraft:egg"], 2.0);
+        assert_eq!(m.scalars["census.item minecraft:egg.max"], 2.0);
+        // The block box counts every state of the prefix, properties ignored.
+        assert_eq!(m.scalars["blocks.field.count"], 4.0);
         assert!((m.scalars["cows.mean_displacement"] - 4.0_f64.hypot(4.0)).abs() < 1e-9);
         assert!((m.scalars["cows.mean_travel"] - 8.0).abs() < 1e-9);
         assert_eq!(m.scalars["zombies.arrived"], 0.5);
@@ -2969,6 +3807,102 @@ ks_floor 0.2
         let heat = &m.heats["cows"];
         assert_eq!(heat.len(), 25);
         assert!((heat.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        // The position bins are raw counts: one cow-snapshot per visited cell.
+        assert_eq!(m.scalars["bins.cows.0_0"], 1.0);
+        assert_eq!(m.scalars["bins.cows.1_0"], 1.0);
+        assert_eq!(m.scalars["bins.cows.1_1"], 1.0);
+        // The pet distance to the stand at (24, -60, 24).
+        let expected = (9.0_f64.hypot(9.0) + 5.0_f64.hypot(9.0) + 5.0_f64.hypot(5.0)) / 3.0;
+        assert!((m.scalars["owner.cows.mean_dist"] - expected).abs() < 1e-9);
+        assert_eq!(m.scalars["owner.cows.teleports"], 0.0);
+    }
+
+    fn census_sample(id: &str, fields: &[(&str, &str)], age: Option<f64>) -> CensusSample {
+        CensusSample {
+            id: id.to_owned(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            nums: age.map_or_else(BTreeMap::new, |a| BTreeMap::from([("Age".to_owned(), a)])),
+        }
+    }
+
+    #[test]
+    fn derives_the_m11d_metric_families() {
+        let text = format!(
+            "{}lap cows 15 15 2\n",
+            SCENARIO.replace("collide cows zombies 3", "collide cows zombies 10")
+        );
+        let s = MobScenario::parse(&text, "x").unwrap();
+        let mut first = snapshot(0.0, &[(0, 0, 15.0, 15.0), (1, 0, 20.5, 20.5)]);
+        first.stands = vec![Some([15.0, -60.0, 15.0])];
+        first.census_samples = vec![
+            census_sample("minecraft:cow", &[("variant", "temperate")], Some(-2400.0)),
+            census_sample("minecraft:cow", &[("variant", "cold")], Some(-1200.0)),
+        ];
+        first.mobs[1].items = BTreeMap::from([("minecraft:cobblestone".to_owned(), 4.0)]);
+        let mut middle = snapshot(30.0, &[(0, 0, 25.0, 15.0), (1, 0, 24.5, 24.5)]);
+        middle.stands.clone_from(&first.stands);
+        middle.census_samples = vec![census_sample(
+            "minecraft:cow",
+            &[("variant", "temperate")],
+            Some(-1200.0),
+        )];
+        middle.mobs[1].items = BTreeMap::from([("minecraft:cobblestone".to_owned(), 8.0)]);
+        let mut far = snapshot(60.0, &[(0, 0, 25.0, 25.0), (1, 0, 24.5, 24.5)]);
+        far.stands.clone_from(&first.stands);
+        far.census_samples = vec![census_sample(
+            "minecraft:cow",
+            &[("variant", "cold")],
+            Some(-600.0),
+        )];
+        far.mobs[1].items = BTreeMap::from([("minecraft:cobblestone".to_owned(), 12.0)]);
+        let mut last = snapshot(90.0, &[(0, 0, 15.0, 15.0), (1, 0, 24.5, 24.5)]);
+        last.stands.clone_from(&first.stands);
+        last.mobs[1].items = BTreeMap::from([("minecraft:cobblestone".to_owned(), 12.0)]);
+        let data = RunData {
+            snapshots: vec![first, middle, far, last],
+            states: vec![(
+                "hive".to_owned(),
+                BTreeMap::from([
+                    (
+                        "minecraft:bee_nest[facing=north,honey_level=3]".to_owned(),
+                        1,
+                    ),
+                    ("minecraft:oak_fence".to_owned(), 2),
+                ]),
+            )],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        // Births per minute from the census maximum of a 90 s run.
+        assert!((m.scalars["census.item minecraft:egg.per_minute"] - 2.0 / 1.5).abs() < 1e-9);
+        // Child variants and ages (Age in ticks, the metric in seconds).
+        assert_eq!(m.scalars["census.minecraft:cow.variant=temperate.max"], 1.0);
+        assert_eq!(m.scalars["census.minecraft:cow.variant=temperate.end"], 0.0);
+        assert_eq!(m.scalars["census.minecraft:cow.variant=cold.max"], 1.0);
+        assert_eq!(m.scalars["census.minecraft:cow.children"], 2.0);
+        assert!((m.scalars["census.minecraft:cow.mean_child_age"] - 67.5).abs() < 1e-9);
+        // Honey level: only the bee nest state of the prefix.
+        assert_eq!(
+            m.scalars["states.hive.bee_nest[facing=north,honey_level=3]"],
+            1.0
+        );
+        assert!(!m.scalars.contains_key("states.hive.oak_fence"));
+        // Pet distance and teleports (the last jump of 14.1 blocks ends at the stand).
+        let expected = (10.0 + 10.0_f64.hypot(10.0)) / 4.0;
+        assert!((m.scalars["owner.cows.mean_dist"] - expected).abs() < 1e-9);
+        assert_eq!(m.scalars["owner.cows.teleports"], 1.0);
+        // One lap around (15, 15): back inside at 90 s.
+        assert_eq!(m.scalars["laps.cows.count"], 1.0);
+        assert_eq!(m.scalars["laps.cows.mean_lap_time"], 90.0);
+        // Collision pairs: one cow-zombie pair in three snapshots.
+        assert_eq!(m.scalars["collisions.cows_zombies"], 3.0);
+        assert_eq!(m.scalars["collisions.cows_zombies.max"], 1.0);
+        // The hopper cart's item units.
+        assert_eq!(m.scalars["items.zombies.minecraft:cobblestone.max"], 12.0);
+        assert_eq!(m.scalars["items.zombies.minecraft:cobblestone.end"], 12.0);
     }
 
     #[test]
@@ -3033,6 +3967,7 @@ ks_floor 0.2
             uuid: None,
             strings: BTreeMap::new(),
             nbt: Compound::new(),
+            items: BTreeMap::new(),
         };
         sample.strings.insert("powered".to_owned(), "1".to_owned());
         let s = MobScenario::parse(&format!("{SCENARIO}track cows powered 1\n"), "x").unwrap();

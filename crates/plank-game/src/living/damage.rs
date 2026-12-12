@@ -784,6 +784,18 @@ fn actually_hurt(
         record_damage(state, ctx, source, entities, left);
         let health = state.health - left;
         set_health(state, ctx, health);
+        // `this.gameEvent(GameEvent.ENTITY_DAMAGE)`: the hurt entity is the source.
+        let reference = if ctx.is_player() {
+            crate::entity::EntityRef::Player(ctx.entity_id())
+        } else {
+            crate::entity::EntityRef::Stored(ctx.entity_id())
+        };
+        crate::world::game_event::post_entity_game_event(
+            ctx.world(),
+            crate::world::game_event::GameEvent::ENTITY_DAMAGE,
+            reference,
+            crate::world::game_event::GameEventContext::of(reference),
+        );
     }
     (reduced, broke)
 }

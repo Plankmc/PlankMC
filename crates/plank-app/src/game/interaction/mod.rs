@@ -297,14 +297,33 @@ impl ServerState {
             || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")
         {
             caught
+        } else if type_name == "minecraft:axolotl" && name == "minecraft:tropical_fish_bucket" {
+            // AX: `Axolotl.usePlayerItem` gives a water bucket for the tropical fish bucket.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
+        } else if matches!(
+            type_name,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && plank_game::entity::mob::kinds::abstract_nautilus::is_bucket_food(item)
+        {
+            // NT: `AbstractNautilus.usePlayerItem` gives a water bucket for a bucket food.
+            plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
         } else {
             None
         };
-        if matches!(type_name, "minecraft:sheep" | "minecraft:bogged") && name == "minecraft:shears"
+        if matches!(
+            type_name,
+            "minecraft:sheep" | "minecraft:bogged" | "minecraft:snow_golem"
+        ) && name == "minecraft:shears"
         {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:iron_golem"
+            && name == "minecraft:iron_ingot"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11d IG: one ingot repairs the golem.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:sulfur_cube"
             && matches!(name, "minecraft:shears" | "minecraft:flint_and_steel")
         {
@@ -392,6 +411,15 @@ impl ServerState {
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:armadillo" && name == "minecraft:brush" {
             self.damage_hand_item(connection, hand, before, 16);
+        } else if type_name == "minecraft:happy_ghast"
+            && plank_game::entity::mob::kinds::happy_ghast::can_equip_harness(item)
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // M11d HG: the harness went into the body slot.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:happy_ghast" && name == "minecraft:shears" {
+            // M11d HG: the shears took the harness off.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);

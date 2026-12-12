@@ -7,6 +7,7 @@ use super::equipment::{DropChances, Equipment};
 use crate::entity::EntityRef;
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::leash::LeashData;
+use crate::entity::multipart::{MAX_PARTS, PartList};
 
 /// `Mob`'s fields that stay in the record (design §3.1).
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +61,10 @@ pub struct MobState {
     pub last_hurt_by_mob_stamp: i32,
     /// Writes to a detached AI, applied when it is put back (rule 2).
     pub ai_inbox: Vec<AiNote>,
+    /// M11c2 MP: the child hitboxes of a multipart entity (the ender dragon); never saved
+    /// (vanilla's parts are not entities of the level's save). The store files them for
+    /// collisions and damage routing.
+    pub parts: Option<Box<PartList<MAX_PARTS>>>,
 }
 
 impl Default for MobState {
@@ -86,6 +91,7 @@ impl Default for MobState {
             last_hurt_by_player: None,
             last_hurt_by_mob_stamp: 0,
             ai_inbox: Vec::new(),
+            parts: None,
         }
     }
 }

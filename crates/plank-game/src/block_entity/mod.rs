@@ -63,13 +63,16 @@
 //! [`Live::storage`] (menus) or `container::insert` (hoppers, droppers, crafters). Every other
 //! container lends its contents as they are.
 
+pub mod beehive;
 pub mod brewing;
 pub mod campfire;
+pub mod creaking_heart;
 pub mod furnace;
 pub mod gateway;
 pub mod hopper;
 pub mod jukebox;
 pub mod lectern;
+pub mod sculk;
 pub mod shulker;
 pub mod spawner;
 pub mod trial_spawner;
@@ -81,6 +84,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::LocalPos;
 
+use self::beehive::BeehiveLive;
 use self::brewing::BrewingLive;
 use self::campfire::CampfireLive;
 use self::furnace::{FurnaceLive, FurnaceSlots};
@@ -133,6 +137,12 @@ pub enum LiveState {
     Lectern(LecternLive),
     /// A bell (package BL): its shake and resonance.
     Bell(crate::village::bell::BellResonance),
+    /// A beehive or bee nest: its occupants and flower position (M11d BE).
+    Beehive(BeehiveLive),
+    /// A creaking heart (M11c2 CK).
+    CreakingHeart(creaking_heart::CreakingHeartLive),
+    /// A sculk sensor, shrieker or catalyst (M11c2 SC).
+    Sculk(sculk::SculkLive),
 }
 
 /// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
@@ -337,6 +347,18 @@ impl Live {
             }
             // The bell owns no saved keys: its shake and resonance are transient.
             LiveState::Bell(_) | LiveState::EnderChest(_) => Ok(()),
+            LiveState::Beehive(hive) => {
+                hive.encode(nbt);
+                Ok(())
+            }
+            LiveState::CreakingHeart(heart) => {
+                heart.encode(nbt);
+                Ok(())
+            }
+            LiveState::Sculk(sculk) => {
+                sculk.encode(nbt);
+                Ok(())
+            }
         }
     }
 }
@@ -548,12 +570,22 @@ fn layout(kind: u32) -> Option<ContainerLayout> {
     })
 }
 
-/// Decodes a block entity of type `kind`: its live state and the number of locked stacks.
-fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
+/// Decodes a block entity of type `kind` at `pos`: its live state and the number of locked
+/// stacks.
+fn decode(kind: u32, nbt: &Compound, pos: BlockPos) -> Option<(LiveState, usize)> {
     let name = plank_items::registry::entry_of("minecraft:block_entity_type", kind)?;
     match name {
         "minecraft:ender_chest" => {
             return Some((LiveState::EnderChest(OpenersCounter::default()), 0));
+        }
+        "minecraft:sculk_sensor"
+        | "minecraft:calibrated_sculk_sensor"
+        | "minecraft:sculk_shrieker"
+        | "minecraft:sculk_catalyst" => {
+            return Some((
+                LiveState::Sculk(sculk::SculkLive::decode(name, nbt, pos)?),
+                0,
+            ));
         }
         "minecraft:piston" => {
             return MovingPiston::decode(nbt).map(|piston| (LiveState::MovingPiston(piston), 0));
@@ -567,6 +599,13 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         "minecraft:bell" => {
             return Some((
                 LiveState::Bell(crate::village::bell::BellResonance::default()),
+                0,
+            ));
+        }
+        "minecraft:beehive" => return Some((LiveState::Beehive(BeehiveLive::decode(nbt)), 0)),
+        "minecraft:creaking_heart" => {
+            return Some((
+                LiveState::CreakingHeart(creaking_heart::CreakingHeartLive::decode(nbt)),
                 0,
             ));
         }
@@ -608,18 +647,35 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
 /// Decodes the block entity at `pos` into the store unless it is live already, when its type
 /// is the one the block expects. Returns the entry's generation; `None` when nothing at `pos`
 /// has a live form (no block entity, a mismatched one, or a type the store does not keep).
+///
+/// A sculk block entity's game event listener is registered in the level's registry here
+/// (M11c2 SC), so a chunk's listeners are registered the first time their ticker runs.
 pub fn ensure(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u64> {
     let expected = plank_world::expected_block_entity(world.state(pos));
-    if let Some(live) = world.context_ref().block_entities.get(pos) {
-        if Some(live.kind) == expected {
-            return Some(live.generation);
+    let live_facts = world.context_ref().block_entities.get(pos).map(|live| {
+        let listener = match &live.state {
+            LiveState::Sculk(sculk) => Some((sculk.listener_range(), sculk.delivery_mode())),
+            _ => None,
+        };
+        (live.kind, live.generation, listener)
+    });
+    if let Some((kind, generation, listener)) = live_facts {
+        if Some(kind) == expected {
+            if let Some((range, mode)) = listener {
+                register_listener(world, pos, range, mode);
+            }
+            return Some(generation);
         }
         // The block no longer expects this block entity (a raw state write): stale.
         world.context().block_entities.invalidate(pos);
     }
     let expected = expected?;
     let entity = world.block_entity(pos).filter(|e| e.kind == expected)?;
-    let (state, locked) = decode(expected, &entity.nbt)?;
+    let (state, locked) = decode(expected, &entity.nbt, pos)?;
+    let listener = match &state {
+        LiveState::Sculk(sculk) => Some((sculk.listener_range(), sculk.delivery_mode())),
+        _ => None,
+    };
     let store = &mut world.context().block_entities;
     if locked > 0 {
         store
@@ -635,7 +691,33 @@ pub fn ensure(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u64> {
             state,
         },
     );
+    if let Some((range, mode)) = listener {
+        register_listener(world, pos, range, mode);
+    }
     Some(generation)
+}
+
+/// Registers a block entity's listener once (the registry replaces by key).
+fn register_listener(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    range: i32,
+    mode: crate::world::game_event::DeliveryMode,
+) {
+    let dimension = world.context_ref().environment.dimension;
+    let key = crate::world::game_event::ListenerKey::block_entity(dimension, pos);
+    if world.context_ref().game_events.contains(key) {
+        return;
+    }
+    world
+        .context()
+        .game_events
+        .register(crate::world::game_event::ListenerEntry::new(
+            key,
+            crate::world::game_event::block_center(pos),
+            range,
+            mode,
+        ));
 }
 
 /// `BlockEntity.setRemoved` of `entity`, just taken from `pos` by a block change

@@ -319,7 +319,7 @@ impl ServerState {
 
     /// `level_event` to the players within 64 blocks of the block's corner, in connection
     /// order.
-    fn level_event(&mut self, event: i32, pos: BlockPos, data: i32) {
+    pub(in crate::game) fn level_event(&mut self, event: i32, pos: BlockPos, data: i32) {
         let Some(bytes) = encode(&LevelEvent {
             event,
             pos,

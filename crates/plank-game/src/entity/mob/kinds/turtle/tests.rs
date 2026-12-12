@@ -9,7 +9,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::d1::Hooks as _;
-use super::goals::{Breed, GoHome, LayEgg, RandomStroll, Travel, TurtleGoal};
+use super::goals::{Breed, GoHome, GoToWater, LayEgg, RandomStroll, Travel, TurtleGoal};
 use super::*;
 use crate::entity::EntityKind;
 use crate::entity::ai::control::MoveControl;
@@ -270,6 +270,36 @@ fn m11d_tt_random_stroll_is_gated() {
     );
 }
 
+/// `new TurtleRandomStrollGoal(this, 1.0, 100)`: the turtle's stroll interval.
+#[test]
+fn m11d_tt_stroll_interval_is_100() {
+    assert_eq!(RandomStroll::default().stroll.interval, 100);
+}
+
+/// Both turtle `MoveToBlockGoal`s update every tick (`MoveToBlockGoal.requiresUpdateEveryTick`).
+#[test]
+fn m11d_tt_block_goals_update_every_tick() {
+    assert!(LayEgg::new(1.0).requires_update_every_tick());
+    assert!(GoToWater::default().requires_update_every_tick());
+}
+
+/// `Turtle.isPushedByFluid` is false (water never pushes it); other animals keep the default.
+#[test]
+fn m11d_tt_is_not_pushed_by_fluid() {
+    assert!(!Species::Turtle(TurtleData::default()).is_pushed_by_fluid());
+    let cow = crate::entity::types::type_id("minecraft:cow").unwrap();
+    assert!(Species::for_type(cow).is_pushed_by_fluid());
+}
+
+/// `Turtle.canFallInLove` refuses while the turtle carries an egg.
+#[test]
+fn m11d_tt_cannot_fall_in_love_with_an_egg() {
+    let mut h = harness();
+    assert!(h.mob(|cx| allows_love(cx.mob())));
+    h.mob(|cx| set(cx, |turtle| turtle.has_egg = true));
+    assert!(!h.mob(|cx| allows_love(cx.mob())));
+}
+
 #[test]
 fn m11d_tt_breed_goal_requires_no_egg() {
     let mut h = harness();
@@ -380,8 +410,9 @@ fn m11d_tt_hatch_egg_goal_digs_and_lays() {
     h.run(|cx| goal.tick(cx));
     assert_eq!(h.mob(|cx| data(cx).unwrap().lay_egg_counter), 2);
     assert!(h.mob(|cx| data(cx).unwrap().laying_egg));
-    // Past adjustedTickDelay(200) = 100 the egg is placed with its sound.
-    for _ in 0..100 {
+    // Past adjustedTickDelay(200) = 200 (the MoveToBlockGoal updates every tick) the egg is
+    // placed with its sound.
+    for _ in 0..300 {
         if !h.mob(|cx| data(cx).unwrap().has_egg) {
             break;
         }
@@ -517,7 +548,7 @@ fn m11d_tt_paper_events_veto_and_modify() {
 
     // LayEgg: the modified count is what the block gets, and the block change is asked.
     hooks.allow(HookId::TurtleStartDigging);
-    h.mob(|cx| set(cx, |turtle| turtle.lay_egg_counter = 101));
+    h.mob(|cx| set(cx, |turtle| turtle.lay_egg_counter = 201));
     hooks.answer(HookId::TurtleLayEgg, Answer::Int(2));
     h.run(|cx| lay.tick(cx));
     let state = h.world.state(BlockPos::new(8, 64, 8));

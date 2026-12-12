@@ -220,6 +220,11 @@ fn grow_up(cx: &mut MobCtx<'_>) -> bool {
 /// `Tadpole.mobInteract`: frog food on a tadpole that is not age-locked speeds its growth by
 /// a tenth of the remaining seconds. `Pass` hands over to the bucket or the breeding core.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
+    // `Bucketable.bucketMobPickup` first, then the food of a tadpole.
+    let bucket = super::super::bucket::mob_bucket_pickup(cx, player, hand);
+    if bucket != InteractionResult::Pass {
+        return bucket;
+    }
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
