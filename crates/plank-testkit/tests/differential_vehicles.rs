@@ -390,7 +390,7 @@ fn cart_loop() {
                 lab.summon(label, kind, at, nbt).await?;
             }
             let from = lab.s.records().len();
-            lab.steps("run", 1800).await?;
+            lab.steps("run", 4800).await?;
             // The tracker resends each cart's position several times a tick, and a resend near a
             // step boundary lands in either neighbouring record (and the carts reach the
             // packet stream in a different order). That is jitter of the recording, not of the
