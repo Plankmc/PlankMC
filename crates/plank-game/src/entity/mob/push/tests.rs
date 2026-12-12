@@ -154,6 +154,6 @@ fn a_mob_pushes_the_minecart_it_overlaps() {
     push(&mut world, cow);
     let (mc, mk) = (motion(&world, cow), motion(&world, cart));
     assert!(mk.x > 0.0 && mc.x < 0.0, "cart {mk:?} cow {mc:?}");
-    assert_eq!(mk.x, 0.1_f32 as f64 * 0.5);
+    assert_eq!(mk.x, f64::from(0.1_f32) * 0.5);
     assert_eq!(mc.x, -mk.x / 4.0);
 }
