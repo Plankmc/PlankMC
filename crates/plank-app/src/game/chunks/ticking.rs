@@ -345,7 +345,6 @@ impl ChunkManager {
     }
 
     /// Whether the chunk at `pos` is entity ticking (D5).
-    #[cfg(test)]
     pub(in crate::game) fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
         self.ticking.is_entity_ticking(&self.holders, pos)
     }

@@ -540,6 +540,10 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunks.is_block_ticking(pos)
     }
 
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_entity_ticking(pos)
+    }
+
     fn container_viewers(&self) -> &[ContainerViewer] {
         &self.viewers
     }

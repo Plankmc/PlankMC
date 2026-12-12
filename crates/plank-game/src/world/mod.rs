@@ -758,6 +758,12 @@ pub trait BlockWorld {
     /// Whether the chunk at `pos` is block ticking (D5): scheduled ticks, block events and
     /// block entities run there.
     fn is_block_ticking(&self, pos: ChunkPos) -> bool;
+    /// Whether the chunk at `pos` is entity ticking (D5, `isPositionEntityTicking`): the
+    /// smaller area where entities move. A world that does not tell them apart answers like
+    /// [`Self::is_block_ticking`].
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.is_block_ticking(pos)
+    }
     /// The players with a container menu open (D17), as of the world's creation.
     fn container_viewers(&self) -> &[ContainerViewer];
     /// The players in the level (M9b D4), as of the world's creation.

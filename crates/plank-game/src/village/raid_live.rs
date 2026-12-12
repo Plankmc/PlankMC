@@ -211,7 +211,7 @@ impl RaidWorld for LiveView<'_> {
 
     fn is_position_entity_ticking(&self, pos: BlockPos) -> bool {
         self.world
-            .is_block_ticking(ChunkPos::new(pos.x >> 4, pos.z >> 4))
+            .is_entity_ticking(ChunkPos::new(pos.x >> 4, pos.z >> 4))
     }
 
     fn surface_height(&self, x: i32, z: i32) -> i32 {
@@ -646,7 +646,7 @@ pub fn tick_level_raids(world: &mut dyn BlockWorld) -> Vec<RaidOutput> {
         .map(|pos| {
             (
                 pos,
-                world.is_block_ticking(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
+                world.is_entity_ticking(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
             )
         })
         .collect();
