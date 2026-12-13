@@ -219,6 +219,7 @@ fn errors_and_permissions_for_players() {
             "/msg <targets> <message>",
             "/tell -> msg",
             "/w -> msg",
+            "/trigger <objective> [add|set]",
         ]
     );
     // The merged parse error is one red message.

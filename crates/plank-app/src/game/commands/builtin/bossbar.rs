@@ -1,0 +1,502 @@
+//! `/bossbar ...` (level 2; vanilla `BossBarCommand`).
+//!
+//! Custom boss bars are server-wide events keyed by an identifier. The command creates and
+//! removes them, changes their name, color, style, value, maximum, players and visibility,
+//! and queries them. Every change is queued by the game's [`ServerBossEvent`] and sent to the
+//! bar's viewers by the app's [`BossTracker`].
+
+use plank_brigadier::arguments::word;
+use plank_brigadier::{Requirement, argument, literal};
+use plank_game::entity::boss_bar::{
+    BossBarColor, BossBarOverlay, CustomBossBar, custom_boss_bar_id,
+};
+use plank_types::Identifier;
+use plank_types::TextComponent;
+use plank_types::text::TranslationArg;
+
+use super::admin_common::players;
+use crate::game::boss::BossTracker;
+use crate::game::commands::arguments::{
+    ComponentArgument, EntityArgument, IdentifierArgument, ParsedComponent,
+};
+use crate::game::commands::world_impl::StateWorld;
+use crate::game::commands::{
+    BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
+};
+
+/// `Commands.LEVEL_GAMEMASTERS`.
+const LEVEL: u8 = 2;
+
+pub(super) fn register(registry: &mut CommandRegistry) {
+    let add = literal("add").then(
+        argument("id", IdentifierArgument).then(
+            argument("name", ComponentArgument).runs(registry, |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let name = resolve(context, exec, "name")?;
+                add(exec, &id, name)
+            }),
+        ),
+    );
+    let remove = literal("remove").then(
+        argument("id", IdentifierArgument).runs(registry, |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            remove(exec, &id)
+        }),
+    );
+    let list = literal("list").runs(registry, |_, exec| list(exec));
+    let get = literal("get").then(
+        argument("id", IdentifierArgument)
+            .then(argument("setting", word()).runs(registry, |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let setting = context.argument::<String>("setting")?.clone();
+                get(exec, &id, &setting)
+            })),
+    );
+    let set = literal("set").then(
+        argument("id", IdentifierArgument).then(
+            literal("name")
+                .then(
+                    argument("name", ComponentArgument).runs(registry, |context, exec| {
+                        let id = context.argument::<Identifier>("id")?.to_string();
+                        let name = resolve(context, exec, "name")?;
+                        set_name(exec, &id, name)
+                    }),
+                )
+                .then(literal("color").then(argument("color", word()).runs(
+                    registry,
+                    |context, exec| {
+                        let id = context.argument::<Identifier>("id")?.to_string();
+                        let color = context.argument::<String>("color")?.clone();
+                        set_color(exec, &id, &color)
+                    },
+                )))
+                .then(literal("style").then(argument("style", word()).runs(
+                    registry,
+                    |context, exec| {
+                        let id = context.argument::<Identifier>("id")?.to_string();
+                        let style = context.argument::<String>("style")?.clone();
+                        set_style(exec, &id, &style)
+                    },
+                )))
+                .then(literal("value").then(
+                    argument("value", plank_brigadier::arguments::integer()).runs(
+                        registry,
+                        |context, exec| {
+                            let id = context.argument::<Identifier>("id")?.to_string();
+                            let value = *context.argument::<i32>("value")?;
+                            set_value(exec, &id, value)
+                        },
+                    ),
+                ))
+                .then(literal("max").then(
+                    argument("max", plank_brigadier::arguments::integer()).runs(
+                        registry,
+                        |context, exec| {
+                            let id = context.argument::<Identifier>("id")?.to_string();
+                            let max = *context.argument::<i32>("max")?;
+                            set_max(exec, &id, max)
+                        },
+                    ),
+                ))
+                .then(literal("players").then(
+                    argument("players", EntityArgument::players()).runs(
+                        registry,
+                        |context, exec| {
+                            let id = context.argument::<Identifier>("id")?.to_string();
+                            let targets = players(context, exec, "players")?;
+                            set_players(exec, &id, &targets)
+                        },
+                    ),
+                ))
+                .then(literal("visible").then(
+                    argument("visible", plank_brigadier::arguments::bool_arg()).runs(
+                        registry,
+                        |context, exec| {
+                            let id = context.argument::<Identifier>("id")?.to_string();
+                            let visible = *context.argument::<bool>("visible")?;
+                            set_visible(exec, &id, visible)
+                        },
+                    ),
+                )),
+        ),
+    );
+    registry.register(
+        literal("bossbar")
+            .requires(Requirement::Level(LEVEL))
+            .then(add)
+            .then(remove)
+            .then(list)
+            .then(get)
+            .then(set),
+    );
+}
+
+fn resolve(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<TextComponent, plank_brigadier::CommandSyntaxError> {
+    let parsed = context.argument::<ParsedComponent>(name)?.clone();
+    let source = exec.source().clone();
+    parsed.resolve(&source, &StateWorld::new(exec.state()))
+}
+
+fn unknown(id: &str) -> plank_brigadier::CommandSyntaxError {
+    command_error_key_with(
+        "commands.bossbar.unknown",
+        vec![TranslationArg::Component(TextComponent::text(id.to_owned()))],
+    )
+}
+
+fn color(name: &str) -> Option<BossBarColor> {
+    match name {
+        "pink" => Some(BossBarColor::Pink),
+        "blue" => Some(BossBarColor::Blue),
+        "red" => Some(BossBarColor::Red),
+        "green" => Some(BossBarColor::Green),
+        "yellow" => Some(BossBarColor::Yellow),
+        "purple" => Some(BossBarColor::Purple),
+        "white" => Some(BossBarColor::White),
+        _ => None,
+    }
+}
+
+fn style(name: &str) -> Option<BossBarOverlay> {
+    match name {
+        "progress" => Some(BossBarOverlay::Progress),
+        "notched_6" => Some(BossBarOverlay::Notched6),
+        "notched_10" => Some(BossBarOverlay::Notched10),
+        "notched_12" => Some(BossBarOverlay::Notched12),
+        "notched_20" => Some(BossBarOverlay::Notched20),
+        _ => None,
+    }
+}
+
+fn add(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
+    if exec.state().custom_bossbars.contains_key(id) {
+        return Err(command_error_key_with(
+            "commands.bossbar.create.failed",
+            vec![TranslationArg::Component(TextComponent::text(id.to_owned()))],
+        ));
+    }
+    let bar = CustomBossBar::new(
+        custom_boss_bar_id(id),
+        name,
+        BossBarColor::White,
+        BossBarOverlay::Progress,
+    );
+    exec.state().custom_bossbars.insert(id.to_owned(), bar);
+    exec.success(
+        TextComponent::translatable(
+            "commands.bossbar.create.success",
+            vec![TextComponent::text(id.to_owned())],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
+    let Some(mut bar) = exec.state().custom_bossbars.remove(id) else {
+        return Err(unknown(id));
+    };
+    // A remove to every viewer: hide the bar, then send what it queued.
+    bar.event.set_visible(false);
+    let state = exec.state();
+    BossTracker.send(&mut bar.event, &mut state.players);
+    exec.success(
+        TextComponent::translatable(
+            "commands.bossbar.remove.success",
+            vec![TextComponent::text(id.to_owned())],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+fn list(exec: &mut Exec<'_>) -> CommandOutcome {
+    let ids: Vec<String> = exec.state().custom_bossbars.keys().cloned().collect();
+    if ids.is_empty() {
+        exec.success(
+            TextComponent::translatable("commands.bossbar.list.bars.none", Vec::new()),
+            false,
+        );
+        return Ok(0.into());
+    }
+    let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
+    exec.success(
+        TextComponent::translatable_with(
+            "commands.bossbar.list.bars.some",
+            vec![count.into(), TextComponent::text(ids.join(", ")).into()],
+        ),
+        false,
+    );
+    Ok(count.into())
+}
+
+fn get(exec: &mut Exec<'_>, id: &str, setting: &str) -> CommandOutcome {
+    let message = {
+        let Some(bar) = exec.state().custom_bossbars.get(id) else {
+            return Err(unknown(id));
+        };
+        match setting {
+        "max" => TextComponent::translatable_with(
+            "commands.bossbar.get.max",
+            vec![
+                TextComponent::text(id.to_owned()).into(),
+                bar.max.into(),
+            ],
+        ),
+        "value" => TextComponent::translatable_with(
+            "commands.bossbar.get.value",
+            vec![
+                TextComponent::text(id.to_owned()).into(),
+                bar.value.into(),
+            ],
+        ),
+        "visible" => {
+            let key = if bar.event.visible() {
+                "commands.bossbar.get.visible.visible"
+            } else {
+                "commands.bossbar.get.visible.hidden"
+            };
+            TextComponent::translatable(key, vec![TextComponent::text(id.to_owned())])
+        }
+        "players" => {
+            if bar.event.players().is_empty() {
+                TextComponent::translatable(
+                    "commands.bossbar.get.players.none",
+                    vec![TextComponent::text(id.to_owned())],
+                )
+            } else {
+                TextComponent::translatable_with(
+                    "commands.bossbar.get.players.some",
+                    vec![
+                        TextComponent::text(id.to_owned()).into(),
+                        i32::try_from(bar.event.players().len()).unwrap_or(i32::MAX).into(),
+                        TextComponent::text(format!("{:?}", bar.event.players())).into(),
+                    ],
+                )
+            }
+        }
+        _ => TextComponent::text(setting.to_owned()),
+        }
+    };
+    exec.success(message, false);
+    Ok(1.into())
+}
+
+fn set_name(exec: &mut Exec<'_>, id: &str, name: TextComponent) -> CommandOutcome {
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    bar.event.set_name(name);
+    finish(exec, id, bar, TextComponent::translatable(
+        "commands.bossbar.set.name.success",
+        vec![TextComponent::text(id.to_owned())],
+    ))
+}
+
+fn set_color(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
+    let Some(color) = color(name) else {
+        return Err(command_error_key_with(
+            "argument.color.invalid",
+            vec![TranslationArg::Component(TextComponent::text(name.to_owned()))],
+        ));
+    };
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    if bar.event.color() == color {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.color.unchanged",
+            Vec::new(),
+        ));
+    }
+    bar.event.set_color(color);
+    finish(exec, id, bar, TextComponent::translatable(
+        "commands.bossbar.set.color.success",
+        vec![TextComponent::text(id.to_owned())],
+    ))
+}
+
+fn set_style(exec: &mut Exec<'_>, id: &str, name: &str) -> CommandOutcome {
+    let Some(style) = style(name) else {
+        return Err(command_error_key_with(
+            "argument.style.invalid",
+            vec![TranslationArg::Component(TextComponent::text(name.to_owned()))],
+        ));
+    };
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    if bar.event.overlay() == style {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.style.unchanged",
+            Vec::new(),
+        ));
+    }
+    bar.event.set_overlay(style);
+    finish(exec, id, bar, TextComponent::translatable(
+        "commands.bossbar.set.style.success",
+        vec![TextComponent::text(id.to_owned())],
+    ))
+}
+
+fn set_value(exec: &mut Exec<'_>, id: &str, value: i32) -> CommandOutcome {
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    if bar.value == value {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.value.unchanged",
+            Vec::new(),
+        ));
+    }
+    bar.set_value(value);
+    finish(exec, id, bar, TextComponent::translatable_with(
+        "commands.bossbar.set.value.success",
+        vec![
+            TextComponent::text(id.to_owned()).into(),
+            value.into(),
+        ],
+    ))
+}
+
+fn set_max(exec: &mut Exec<'_>, id: &str, max: i32) -> CommandOutcome {
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    if bar.max == max {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.max.unchanged",
+            Vec::new(),
+        ));
+    }
+    bar.set_max(max);
+    finish(exec, id, bar, TextComponent::translatable_with(
+        "commands.bossbar.set.max.success",
+        vec![
+            TextComponent::text(id.to_owned()).into(),
+            max.into(),
+        ],
+    ))
+}
+
+fn set_visible(exec: &mut Exec<'_>, id: &str, visible: bool) -> CommandOutcome {
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    if bar.event.visible() == visible {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        let key = if visible {
+            "commands.bossbar.set.visibility.unchanged.visible"
+        } else {
+            "commands.bossbar.set.visibility.unchanged.hidden"
+        };
+        return Err(command_error_key_with(key, Vec::new()));
+    }
+    bar.event.set_visible(visible);
+    let key = if visible {
+        "commands.bossbar.set.visible.success.visible"
+    } else {
+        "commands.bossbar.set.visible.success.hidden"
+    };
+    finish(exec, id, bar, TextComponent::translatable(
+        key,
+        vec![TextComponent::text(id.to_owned())],
+    ))
+}
+
+fn set_players(
+    exec: &mut Exec<'_>,
+    id: &str,
+    targets: &[crate::game::commands::arguments::world::PlayerView],
+) -> CommandOutcome {
+    let ids: Vec<i32> = targets
+        .iter()
+        .filter_map(|target| {
+            exec.state()
+                .players
+                .get(&target.connection)
+                .map(crate::game::player::Player::entity_id)
+        })
+        .collect();
+    let mut bar = exec
+        .state()
+        .custom_bossbars
+        .remove(id)
+        .ok_or_else(|| unknown(id))?;
+    let before = bar.event.players().to_vec();
+    if before == ids {
+        exec.state().custom_bossbars.insert(id.to_owned(), bar);
+        return Err(command_error_key_with(
+            "commands.bossbar.set.players.unchanged",
+            Vec::new(),
+        ));
+    }
+    for player in before {
+        if !ids.contains(&player) {
+            bar.event.remove_player(player);
+        }
+    }
+    for player in &ids {
+        bar.event.add_player(*player);
+    }
+    let message = if targets.is_empty() {
+        TextComponent::translatable(
+            "commands.bossbar.set.players.success.none",
+            vec![TextComponent::text(id.to_owned())],
+        )
+    } else {
+        TextComponent::translatable_with(
+            "commands.bossbar.set.players.success.some",
+            vec![
+                TextComponent::text(id.to_owned()).into(),
+                i32::try_from(targets.len()).unwrap_or(i32::MAX).into(),
+                TextComponent::text(join_names(targets)).into(),
+            ],
+        )
+    };
+    finish(exec, id, bar, message)
+}
+
+fn join_names(targets: &[crate::game::commands::arguments::world::PlayerView]) -> String {
+    targets
+        .iter()
+        .map(|target| target.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Sends what the bar queued, puts it back and reports `message`.
+fn finish(
+    exec: &mut Exec<'_>,
+    id: &str,
+    mut bar: CustomBossBar,
+    message: TextComponent,
+) -> CommandOutcome {
+    {
+        let state = exec.state();
+        BossTracker.send(&mut bar.event, &mut state.players);
+        state.custom_bossbars.insert(id.to_owned(), bar);
+    }
+    exec.success(message, true);
+    Ok(1.into())
+}
