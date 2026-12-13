@@ -597,6 +597,8 @@ pub enum SpawnReason {
     BuildWither,
     /// `TRIGGERED` (M11c2 WD: a shrieker's warden, which emerges).
     Triggered,
+    /// `STRUCTURE` (a nether portal's zombified piglin).
+    Structure,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.

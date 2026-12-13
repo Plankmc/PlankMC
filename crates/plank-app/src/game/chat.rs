@@ -461,6 +461,7 @@ fn kick_chat_validation(players: &mut FxHashMap<ConnectionId, Player>, connectio
 /// chat flag for this packet.
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "one handler mirrors vanilla's ordered checks; splitting would hide that order"
 )]
 pub(crate) fn handle_chat(
@@ -469,6 +470,7 @@ pub(crate) fn handle_chat(
     packet: &play::Chat,
     now_ms: i64,
     enforce: bool,
+    is_op: bool,
     hooks: &dyn GameHooks,
     scope: Scope,
 ) {
@@ -624,6 +626,15 @@ pub(crate) fn handle_chat(
         player: who,
         message: shown.to_owned(),
     });
+    // Vanilla's `broadcastChatMessage` ends with `detectChatRateSpam`: the counter rises and
+    // a non-operator over the threshold is kicked.
+    let Some(sender) = players.get_mut(&sender) else {
+        return;
+    };
+    let under = sender.chat_spam_mut().increment_and_under_threshold();
+    if !under && !is_op {
+        sender.kick(TextComponent::translatable("disconnect.spam", vec![]));
+    }
 }
 
 /// `chat_ack` applies only the pending offset; failure kicks (`chat_validation_failed`).

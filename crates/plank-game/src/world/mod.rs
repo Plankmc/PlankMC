@@ -574,6 +574,9 @@ pub struct Environment {
     pub piglins_zombify: bool,
     /// `gameplay/creaking_active` (M11c2 CK): creaking hearts are awake (at night).
     pub creaking_active: bool,
+    /// `gameplay/nether_portal_spawns_piglin`: a nether portal's random tick can spawn a
+    /// zombified piglin (true in the nether and the end).
+    pub nether_portal_spawns_piglin: bool,
 }
 
 impl Default for Environment {
@@ -600,6 +603,7 @@ impl Default for Environment {
             monsters_burn: false,
             piglins_zombify: true,
             creaking_active: false,
+            nether_portal_spawns_piglin: false,
         }
     }
 }
