@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use plank_data::providers::{FLOAT_PROVIDERS, INT_PROVIDERS, PREDICATES};
+use plank_data::providers::current_tables;
 use plank_data::tags::registry_tag;
 use plank_items::components::records::{ResolvableFloat, ResolvableInt};
 use plank_items::{ComponentType, ComponentValue, ItemStack};
@@ -134,7 +134,12 @@ pub struct Providers {
 impl Providers {
     /// Decodes the tables of `plank_data::providers`.
     pub fn load() -> Result<Self, DecodeError> {
-        Self::decode(INT_PROVIDERS, FLOAT_PROVIDERS, PREDICATES)
+        let tables = current_tables();
+        Self::decode(
+            tables.int_providers,
+            tables.float_providers,
+            tables.predicates,
+        )
     }
 
     /// Decodes provider entries given as `(id, JSON)`, with the predicates they may name.
@@ -636,8 +641,14 @@ mod tests {
     #[test]
     fn every_provider_evaluates() {
         let providers = Providers::load().unwrap();
-        assert_eq!(providers.int_ids().len(), INT_PROVIDERS.len());
-        assert_eq!(providers.float_ids().len(), FLOAT_PROVIDERS.len());
+        assert_eq!(
+            providers.int_ids().len(),
+            current_tables().int_providers.len()
+        );
+        assert_eq!(
+            providers.float_ids().len(),
+            current_tables().float_providers.len()
+        );
         let mut states: Vec<u16> = (0..=8).map(composter).collect();
         for name in [
             "minecraft:furnace",
@@ -816,7 +827,7 @@ mod tests {
     }
 
     fn decode_ints(entries: &[(&str, &str)]) -> Result<Providers, DecodeError> {
-        Providers::decode(entries, &[], PREDICATES)
+        Providers::decode(entries, &[], current_tables().predicates)
     }
 
     #[test]
@@ -847,7 +858,7 @@ mod tests {
                 ("t:inf", r#"{"type":"minecraft:div","left":1,"right":0}"#),
                 ("t:half", r#"{"type":"minecraft:div","left":1,"right":2}"#),
             ],
-            PREDICATES,
+            current_tables().predicates,
         )
         .unwrap();
         assert!(floats.float("t:inf", 0, &mut random).unwrap().abs() < f32::EPSILON);

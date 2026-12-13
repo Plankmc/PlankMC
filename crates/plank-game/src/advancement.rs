@@ -181,9 +181,18 @@ impl AdvancementManager {
     ///
     /// If the embedded `advancements.json` does not decode (a codegen bug caught by tests).
     pub fn vanilla() -> &'static Self {
-        static MANAGER: OnceLock<AdvancementManager> = OnceLock::new();
-        MANAGER.get_or_init(|| {
-            Self::from_json(crate::embedded::ADVANCEMENTS_JSON)
+        Self::of(plank_data::game_data::current())
+    }
+
+    /// The vanilla advancements of `version`, decoded on first use.
+    pub fn of(version: plank_data::GameVersion) -> &'static Self {
+        static MANAGERS: [OnceLock<AdvancementManager>; 2] = [OnceLock::new(), OnceLock::new()];
+        let slot = match version {
+            plank_data::GameVersion::V26_3 => &MANAGERS[0],
+            plank_data::GameVersion::V26_4 => &MANAGERS[1],
+        };
+        slot.get_or_init(|| {
+            Self::from_json(crate::embedded::advancements_json(version))
                 .unwrap_or_else(|e| panic!("advancements.json: {e}"))
         })
     }

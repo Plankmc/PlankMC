@@ -322,7 +322,7 @@ pub fn is_natural_kind(id: &str) -> bool {
                     }
                 }
             }
-            for (_, source) in plank_data::worldgen::STRUCTURES {
+            for (_, source) in plank_data::worldgen::current_tables().structures {
                 if let Some(overrides) =
                     parse(source).and_then(|j| j.get("spawn_overrides").cloned())
                 {

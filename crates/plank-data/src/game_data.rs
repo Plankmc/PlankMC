@@ -1,0 +1,153 @@
+//! One accessor for the per-version game data (ADR 0030 amendment A1, stage D1).
+//!
+//! Every data set Plank decodes from embedded JSON exists once per supported
+//! [`GameVersion`]: [`GameData::get`] returns one version's set. The engine keeps one
+//! canonical id space (the newest tables), while the data a session reads is selected by its
+//! version, so 26.3 mode runs the 26.3 worldgen data even after the canonical tables flip.
+//!
+//! A server serves one version per process, installed once with [`install`]; [`current`] is
+//! what the free lookup functions across the workspace read. Tests that need another
+//! version's data wrap the call in [`with_version`] (a thread-local override, so parallel
+//! tests do not interfere).
+
+use std::cell::Cell;
+use std::sync::OnceLock;
+
+use crate::game_version::GameVersion;
+use crate::{enchantment_providers, providers, registry, worldgen};
+
+/// Every version-selected data set of one [`GameVersion`].
+#[derive(Debug)]
+pub struct GameData {
+    /// The version this data belongs to.
+    pub version: GameVersion,
+    /// The version's worldgen registries.
+    pub worldgen: &'static worldgen::Tables,
+    /// The version's synchronized registry entries, in network id order.
+    pub registry_data: &'static [(&'static str, &'static [(&'static str, &'static str)])],
+    /// The version's context number providers.
+    pub context_providers: &'static providers::Tables,
+    /// The version's enchantment providers.
+    pub enchantment_providers: &'static [(&'static str, &'static str)],
+}
+
+static DATA_26_3: OnceLock<GameData> = OnceLock::new();
+static DATA_26_4: OnceLock<GameData> = OnceLock::new();
+
+impl GameData {
+    /// The data of `version`, built on first use.
+    pub fn get(version: GameVersion) -> &'static GameData {
+        let slot = match version {
+            GameVersion::V26_3 => &DATA_26_3,
+            GameVersion::V26_4 => &DATA_26_4,
+        };
+        slot.get_or_init(|| GameData {
+            version,
+            worldgen: worldgen::tables(version),
+            registry_data: registry::registry_data_tables(version),
+            context_providers: providers::tables(version),
+            enchantment_providers: enchantment_providers::providers(version),
+        })
+    }
+
+    /// The data of the version this server runs.
+    pub fn current() -> &'static GameData {
+        Self::get(current())
+    }
+}
+
+static SERVER_VERSION: OnceLock<GameVersion> = OnceLock::new();
+
+thread_local! {
+    static THREAD_VERSION: Cell<Option<GameVersion>> = const { Cell::new(None) };
+}
+
+/// Installs the version the process serves. The first call wins; later calls are ignored
+/// because a running server keeps one version.
+pub fn install(version: GameVersion) {
+    let _ = SERVER_VERSION.set(version);
+}
+
+/// The installed server version, if [`install`] ran.
+pub fn installed() -> Option<GameVersion> {
+    SERVER_VERSION.get().copied()
+}
+
+/// The version whose data the current thread reads: its [`with_version`] override, else the
+/// installed server version, else the build's default.
+pub fn current() -> GameVersion {
+    THREAD_VERSION
+        .with(Cell::get)
+        .or_else(installed)
+        .unwrap_or_default()
+}
+
+/// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
+/// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
+/// version because each version has its own cache.
+pub fn with_version<R>(version: GameVersion, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<GameVersion>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            THREAD_VERSION.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = THREAD_VERSION.with(|cell| cell.replace(Some(version)));
+    let _restore = Restore(previous);
+    f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_version_has_its_own_data() {
+        for version in crate::game_version::ALL {
+            let data = GameData::get(version);
+            assert_eq!(data.version, version);
+            assert_eq!(
+                data.worldgen.template_pools.len(),
+                worldgen::tables(version).template_pools.len()
+            );
+            assert_eq!(GameData::get(version) as *const _, data as *const _);
+        }
+    }
+
+    #[test]
+    fn current_defaults_to_the_default_version() {
+        // No install and no override in this test thread.
+        assert_eq!(current(), GameVersion::default());
+        with_version(GameVersion::V26_4, || {
+            assert_eq!(current(), GameVersion::V26_4)
+        });
+        assert_eq!(current(), GameVersion::default());
+    }
+
+    #[test]
+    fn selection_changes_the_worldgen_tables() {
+        let plains = "minecraft:plains";
+        let settings_26_3 = with_version(GameVersion::V26_3, || {
+            worldgen::biome_generation_settings(plains)
+        });
+        let settings_26_4 = with_version(GameVersion::V26_4, || {
+            worldgen::biome_generation_settings(plains)
+        });
+        assert!(settings_26_3.is_some());
+        assert!(settings_26_4.is_some());
+        assert_eq!(
+            settings_26_3,
+            worldgen::find(
+                worldgen::tables(GameVersion::V26_3).biome_generation_settings,
+                plains
+            )
+        );
+        assert_eq!(
+            settings_26_4,
+            worldgen::find(
+                worldgen::tables(GameVersion::V26_4).biome_generation_settings,
+                plains
+            )
+        );
+    }
+}

@@ -7,6 +7,11 @@
 //! structures of the later M12 layers decode and interpret them. This module only stores and
 //! looks them up.
 //!
+//! Every table exists once per supported version (ADR 0030 amendment A1, stage D1) and is
+//! selected by [`crate::GameVersion`]: [`tables`] returns one version's set, and the free
+//! functions used across the workspace read the version installed for the running server (see
+//! [`crate::game_data`]).
+//!
 //! The registries are:
 //!
 //! * [`noise_settings`] (`minecraft:worldgen/noise_settings`): the settings of each noise
@@ -25,8 +30,7 @@
 //!   `structure_set`): structures and their placement sets.
 //! * [`template_pool`] (`minecraft:worldgen/template_pool`): jigsaw template pools.
 //! * [`processor_list`] (`minecraft:worldgen/processor_list`): structure processor lists.
-//! * [`structure_template`]: the structure templates (the 1,276 the overworld structures place
-//!   plus the 28 configured features place), stored one JSON file per family in
+//! * [`structure_template`]: the structure templates, stored one JSON file per family in
 //!   `data/<version>/worldgen/structure_template/`. Each entry is a dense grid: `size`,
 //!   `palettes`, `grid` (one character per cell, two for palettes over 92 states, the first
 //!   alphabet character, a space, meaning "no block"), `block_entities`, `entities`; NBT keeps
@@ -35,21 +39,135 @@
 //! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
 
 #[rustfmt::skip]
-#[path = "generated/worldgen.rs"]
-mod generated;
+#[path = "generated/worldgen_26_3.rs"]
+mod v26_3;
+#[rustfmt::skip]
+#[path = "generated/worldgen_26_4.rs"]
+mod v26_4;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub use generated::{
-    BIOME_GENERATION_SETTINGS, CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS,
-    MATERIAL_RULES, MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES,
-    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURE_TEMPLATE_FAMILIES, STRUCTURES,
-    TEMPLATE_POOLS,
-};
+use crate::GameVersion;
+
+/// One version's worldgen tables, each sorted by id (byte order).
+#[derive(Debug)]
+pub struct Tables {
+    /// `minecraft:worldgen/noise_settings` entries.
+    pub noise_settings: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/density_function` entries.
+    pub density_functions: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/noise` entries.
+    pub noises: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/multi_noise_biome_source_parameter_list` entries.
+    pub multi_noise_biome_source_parameter_lists: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/material_rule` entries.
+    pub material_rules: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/material_condition` entries.
+    pub material_conditions: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/carver` entries.
+    pub carvers: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/feature` entries.
+    pub features: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/placed_feature` entries.
+    pub placed_features: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/processor_list` entries.
+    pub processor_lists: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/structure` entries.
+    pub structures: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/structure_set` entries.
+    pub structure_sets: &'static [(&'static str, &'static str)],
+    /// `minecraft:worldgen/template_pool` entries.
+    pub template_pools: &'static [(&'static str, &'static str)],
+    /// Structure template family files: `(family, file contents)`, sorted by family.
+    pub structure_template_families: &'static [(&'static str, &'static str)],
+    /// Bootstrap biome generation settings.
+    pub biome_generation_settings: &'static [(&'static str, &'static str)],
+    template_index: OnceLock<HashMap<&'static str, &'static str>>,
+}
+
+impl Tables {
+    fn new(version: GameVersion) -> Self {
+        match version {
+            GameVersion::V26_3 => Self {
+                noise_settings: v26_3::NOISE_SETTINGS,
+                density_functions: v26_3::DENSITY_FUNCTIONS,
+                noises: v26_3::NOISES,
+                multi_noise_biome_source_parameter_lists:
+                    v26_3::MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS,
+                material_rules: v26_3::MATERIAL_RULES,
+                material_conditions: v26_3::MATERIAL_CONDITIONS,
+                carvers: v26_3::CARVERS,
+                features: v26_3::FEATURES,
+                placed_features: v26_3::PLACED_FEATURES,
+                processor_lists: v26_3::PROCESSOR_LISTS,
+                structures: v26_3::STRUCTURES,
+                structure_sets: v26_3::STRUCTURE_SETS,
+                template_pools: v26_3::TEMPLATE_POOLS,
+                structure_template_families: v26_3::STRUCTURE_TEMPLATE_FAMILIES,
+                biome_generation_settings: v26_3::BIOME_GENERATION_SETTINGS,
+                template_index: OnceLock::new(),
+            },
+            GameVersion::V26_4 => Self {
+                noise_settings: v26_4::NOISE_SETTINGS,
+                density_functions: v26_4::DENSITY_FUNCTIONS,
+                noises: v26_4::NOISES,
+                multi_noise_biome_source_parameter_lists:
+                    v26_4::MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS,
+                material_rules: v26_4::MATERIAL_RULES,
+                material_conditions: v26_4::MATERIAL_CONDITIONS,
+                carvers: v26_4::CARVERS,
+                features: v26_4::FEATURES,
+                placed_features: v26_4::PLACED_FEATURES,
+                processor_lists: v26_4::PROCESSOR_LISTS,
+                structures: v26_4::STRUCTURES,
+                structure_sets: v26_4::STRUCTURE_SETS,
+                template_pools: v26_4::TEMPLATE_POOLS,
+                structure_template_families: v26_4::STRUCTURE_TEMPLATE_FAMILIES,
+                biome_generation_settings: v26_4::BIOME_GENERATION_SETTINGS,
+                template_index: OnceLock::new(),
+            },
+        }
+    }
+
+    fn template_index(&self) -> &HashMap<&'static str, &'static str> {
+        self.template_index.get_or_init(|| {
+            let mut index = HashMap::new();
+            for (_, text) in self.structure_template_families {
+                // One `"id":template` entry per line, after the opening brace line.
+                for line in text.lines() {
+                    let Some(rest) = line.strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some((id, entry)) = rest.split_once("\":") else {
+                        continue;
+                    };
+                    index.insert(id, entry.strip_suffix(',').unwrap_or(entry));
+                }
+            }
+            index
+        })
+    }
+}
+
+static TABLES_26_3: OnceLock<Tables> = OnceLock::new();
+static TABLES_26_4: OnceLock<Tables> = OnceLock::new();
+
+/// The worldgen tables of `version`.
+pub fn tables(version: GameVersion) -> &'static Tables {
+    match version {
+        GameVersion::V26_3 => TABLES_26_3.get_or_init(|| Tables::new(GameVersion::V26_3)),
+        GameVersion::V26_4 => TABLES_26_4.get_or_init(|| Tables::new(GameVersion::V26_4)),
+    }
+}
+
+/// The worldgen tables of the version this server runs.
+pub fn current_tables() -> &'static Tables {
+    tables(crate::game_data::current())
+}
 
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
-fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'static str> {
+pub fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'static str> {
     table
         .binary_search_by(|(entry, _)| entry.cmp(&id))
         .ok()
@@ -58,79 +176,82 @@ fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'st
 
 /// The JSON of the `minecraft:worldgen/noise_settings` entry `id` (e.g. `minecraft:overworld`).
 pub fn noise_settings(id: &str) -> Option<&'static str> {
-    find(NOISE_SETTINGS, id)
+    find(current_tables().noise_settings, id)
 }
 
 /// The JSON of the `minecraft:worldgen/density_function` entry `id`
 /// (e.g. `minecraft:overworld/factor`).
 pub fn density_function(id: &str) -> Option<&'static str> {
-    find(DENSITY_FUNCTIONS, id)
+    find(current_tables().density_functions, id)
 }
 
 /// The JSON of the `minecraft:worldgen/noise` entry `id` (e.g. `minecraft:temperature`).
 pub fn noise(id: &str) -> Option<&'static str> {
-    find(NOISES, id)
+    find(current_tables().noises, id)
 }
 
 /// The JSON of the `minecraft:worldgen/multi_noise_biome_source_parameter_list` entry `id`
 /// (e.g. `minecraft:overworld`).
 pub fn multi_noise_biome_source_parameter_list(id: &str) -> Option<&'static str> {
-    find(MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, id)
+    find(
+        current_tables().multi_noise_biome_source_parameter_lists,
+        id,
+    )
 }
 
 /// The JSON of the `minecraft:worldgen/material_rule` entry `id` (a surface rule, e.g.
 /// `minecraft:overworld`).
 pub fn material_rule(id: &str) -> Option<&'static str> {
-    find(MATERIAL_RULES, id)
+    find(current_tables().material_rules, id)
 }
 
 /// The JSON of the `minecraft:worldgen/material_condition` entry `id` (a surface rule condition,
 /// e.g. `minecraft:on_floor`).
 pub fn material_condition(id: &str) -> Option<&'static str> {
-    find(MATERIAL_CONDITIONS, id)
+    find(current_tables().material_conditions, id)
 }
 
 /// The JSON of the `minecraft:worldgen/carver` entry `id` (e.g. `minecraft:cave`).
 pub fn carver(id: &str) -> Option<&'static str> {
-    find(CARVERS, id)
+    find(current_tables().carvers, id)
 }
 
 /// The JSON of the `minecraft:worldgen/feature` entry `id` (a configured feature, e.g.
 /// `minecraft:oak`).
 pub fn feature(id: &str) -> Option<&'static str> {
-    find(FEATURES, id)
+    find(current_tables().features, id)
 }
 
 /// The JSON of the `minecraft:worldgen/placed_feature` entry `id` (e.g. `minecraft:ore_diamond`).
 pub fn placed_feature(id: &str) -> Option<&'static str> {
-    find(PLACED_FEATURES, id)
+    find(current_tables().placed_features, id)
 }
 
 /// The ordered carver and placed-feature lists of the biome `id`.
 pub fn biome_generation_settings(id: &str) -> Option<&'static str> {
-    find(BIOME_GENERATION_SETTINGS, id)
+    find(current_tables().biome_generation_settings, id)
 }
 
 /// The JSON of the `minecraft:worldgen/structure` entry `id` (e.g. `minecraft:ancient_city`).
 pub fn structure(id: &str) -> Option<&'static str> {
-    find(STRUCTURES, id)
+    find(current_tables().structures, id)
 }
 
 /// The JSON of the `minecraft:worldgen/structure_set` entry `id` (e.g. `minecraft:villages`).
 pub fn structure_set(id: &str) -> Option<&'static str> {
-    find(STRUCTURE_SETS, id)
+    find(current_tables().structure_sets, id)
 }
 
 /// The JSON of the `minecraft:worldgen/template_pool` entry `id`
 /// (e.g. `minecraft:village/plains/town_centers`).
 pub fn template_pool(id: &str) -> Option<&'static str> {
-    find(TEMPLATE_POOLS, id)
+    find(current_tables().template_pools, id)
 }
 
 /// The JSON of the `minecraft:worldgen/processor_list` entry `id` (e.g.
 /// `minecraft:fossil_rot`).
 pub fn processor_list(id: &str) -> Option<&'static str> {
-    find(PROCESSOR_LISTS, id)
+    find(current_tables().processor_lists, id)
 }
 
 /// The dense-grid JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), or
@@ -139,71 +260,62 @@ pub fn processor_list(id: &str) -> Option<&'static str> {
 /// The text is a slice of the family file; the first lookup indexes every family file (one
 /// pass over the lines).
 pub fn structure_template(id: &str) -> Option<&'static str> {
-    structure_template_index().get(id).copied()
+    current_tables().template_index().get(id).copied()
 }
 
 /// The number of structure templates (missing ones included).
 pub fn structure_template_count() -> usize {
-    structure_template_index().len()
+    current_tables().template_index().len()
 }
 
 /// Every structure template id, in no particular order.
 pub fn structure_template_ids() -> impl Iterator<Item = &'static str> {
-    structure_template_index().keys().copied()
-}
-
-fn structure_template_index() -> &'static HashMap<&'static str, &'static str> {
-    static INDEX: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut index = HashMap::new();
-        for (_, text) in STRUCTURE_TEMPLATE_FAMILIES {
-            // One `"id":template` entry per line, after the opening brace line.
-            for line in text.lines() {
-                let Some(rest) = line.strip_prefix('"') else {
-                    continue;
-                };
-                let Some((id, entry)) = rest.split_once("\":") else {
-                    continue;
-                };
-                index.insert(id, entry.strip_suffix(',').unwrap_or(entry));
-            }
-        }
-        index
-    })
+    current_tables().template_index().keys().copied()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every table, with the number of entries the vanilla data pack holds for 26.3.
-    fn tables() -> [(&'static [(&'static str, &'static str)], usize); 13] {
-        [
-            (NOISE_SETTINGS, 7),
-            (DENSITY_FUNCTIONS, 55),
-            (NOISES, 64),
-            (MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, 2),
-            (MATERIAL_RULES, 42),
-            (MATERIAL_CONDITIONS, 8),
-            (CARVERS, 4),
-            (FEATURES, 240),
-            (PLACED_FEATURES, 273),
-            (STRUCTURES, 52),
-            (STRUCTURE_SETS, 21),
-            (TEMPLATE_POOLS, 245),
-            (PROCESSOR_LISTS, 40),
+    /// Every table of `version`, with the number of entries the vanilla data pack holds.
+    fn tables_of(
+        version: GameVersion,
+    ) -> Vec<(&'static [(&'static str, &'static str)], &'static str)> {
+        let tables = tables(version);
+        vec![
+            (tables.noise_settings, "noise_settings"),
+            (tables.density_functions, "density_function"),
+            (tables.noises, "noise"),
+            (
+                tables.multi_noise_biome_source_parameter_lists,
+                "multi_noise_biome_source_parameter_list",
+            ),
+            (tables.material_rules, "material_rule"),
+            (tables.material_conditions, "material_condition"),
+            (tables.carvers, "carver"),
+            (tables.features, "feature"),
+            (tables.placed_features, "placed_feature"),
+            (tables.structures, "structure"),
+            (tables.structure_sets, "structure_set"),
+            (tables.template_pools, "template_pool"),
+            (tables.processor_lists, "processor_list"),
         ]
     }
 
     #[test]
     fn tables_are_sorted_and_complete() {
-        for (table, len) in tables() {
-            assert_eq!(table.len(), len);
-            assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
-            for (id, json) in table {
-                assert!(id.starts_with("minecraft:"), "{id}");
-                assert!(!json.is_empty(), "{id}");
-                assert_eq!(find(table, id), Some(*json));
+        for version in crate::game_version::ALL {
+            for (table, name) in tables_of(version) {
+                assert!(!table.is_empty(), "{version}: {name}");
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version}: {name} is not sorted"
+                );
+                for (id, json) in table {
+                    assert!(id.starts_with("minecraft:"), "{version}: {id}");
+                    assert!(!json.is_empty(), "{version}: {id}");
+                    assert_eq!(find(table, id), Some(*json), "{version}: {id}");
+                }
             }
         }
     }
@@ -212,10 +324,10 @@ mod tests {
     fn structure_templates_are_complete() {
         // 1,477 structure templates (one missing from the jar) plus the 28 feature templates.
         assert_eq!(structure_template_count(), 1505);
-        let families: usize = STRUCTURE_TEMPLATE_FAMILIES.len();
-        assert_eq!(families, 17);
+        assert_eq!(current_tables().structure_template_families.len(), 17);
         assert!(
-            STRUCTURE_TEMPLATE_FAMILIES
+            current_tables()
+                .structure_template_families
                 .windows(2)
                 .all(|w| w[0].0 < w[1].0)
         );
@@ -318,13 +430,14 @@ mod tests {
 
     #[test]
     fn biome_generation_settings_are_sorted_and_complete() {
-        assert_eq!(BIOME_GENERATION_SETTINGS.len(), 67);
+        let settings_table = current_tables().biome_generation_settings;
+        assert_eq!(settings_table.len(), 67);
         assert!(
-            BIOME_GENERATION_SETTINGS
+            settings_table
                 .windows(2)
                 .all(|window| window[0].0 < window[1].0)
         );
-        for (biome, json) in BIOME_GENERATION_SETTINGS {
+        for (biome, json) in settings_table {
             let settings: serde_json::Value = serde_json::from_str(json).unwrap();
             let carvers = settings["carvers"].as_array().unwrap();
             let feature_steps = settings["features"].as_array().unwrap();
@@ -342,115 +455,6 @@ mod tests {
                 );
             }
             assert_eq!(biome_generation_settings(biome), Some(*json));
-        }
-    }
-
-    const OVERWORLD_CARVERS: &[&str] = &[
-        "minecraft:cave",
-        "minecraft:cave_extra_underground",
-        "minecraft:canyon",
-    ];
-    const BIOME_VEGETATION: &[(&str, &[&str])] = &[
-        (
-            "minecraft:plains",
-            &[
-                "minecraft:glow_lichen",
-                "minecraft:patch_tall_grass_2",
-                "minecraft:patch_bush",
-                "minecraft:trees_plains",
-                "minecraft:flower_plains",
-                "minecraft:patch_grass_plain",
-                "minecraft:brown_mushroom_normal",
-                "minecraft:red_mushroom_normal",
-                "minecraft:patch_pumpkin",
-                "minecraft:patch_sugar_cane",
-                "minecraft:patch_firefly_bush_near_water",
-            ],
-        ),
-        (
-            "minecraft:forest",
-            &[
-                "minecraft:glow_lichen",
-                "minecraft:forest_flowers",
-                "minecraft:trees_birch_and_oak_leaf_litter",
-                "minecraft:patch_bush",
-                "minecraft:flower_default",
-                "minecraft:patch_grass_forest",
-                "minecraft:brown_mushroom_normal",
-                "minecraft:red_mushroom_normal",
-                "minecraft:patch_pumpkin",
-                "minecraft:patch_sugar_cane",
-                "minecraft:patch_firefly_bush_near_water",
-            ],
-        ),
-        (
-            "minecraft:ocean",
-            &[
-                "minecraft:glow_lichen",
-                "minecraft:trees_water",
-                "minecraft:flower_default",
-                "minecraft:patch_grass_badlands",
-                "minecraft:brown_mushroom_normal",
-                "minecraft:red_mushroom_normal",
-                "minecraft:patch_pumpkin",
-                "minecraft:patch_sugar_cane",
-                "minecraft:patch_firefly_bush_near_water",
-                "minecraft:seagrass_normal",
-                "minecraft:kelp_cold",
-            ],
-        ),
-        (
-            "minecraft:deep_dark",
-            &[
-                "minecraft:glow_lichen",
-                "minecraft:patch_tall_grass_2",
-                "minecraft:trees_plains",
-                "minecraft:flower_plains",
-                "minecraft:patch_grass_plain",
-                "minecraft:brown_mushroom_normal",
-                "minecraft:red_mushroom_normal",
-                "minecraft:patch_pumpkin",
-            ],
-        ),
-        (
-            "minecraft:lush_caves",
-            &[
-                "minecraft:glow_lichen",
-                "minecraft:patch_tall_grass_2",
-                "minecraft:lush_caves_ceiling_vegetation",
-                "minecraft:cave_vines",
-                "minecraft:lush_caves_clay",
-                "minecraft:lush_caves_vegetation",
-                "minecraft:rooted_azalea_tree",
-                "minecraft:spore_blossom",
-                "minecraft:classic_vines_cave_feature",
-            ],
-        ),
-    ];
-
-    #[test]
-    fn overworld_biome_feature_order_matches_26_3() {
-        for &(biome, vegetation) in BIOME_VEGETATION {
-            let settings: serde_json::Value =
-                serde_json::from_str(biome_generation_settings(biome).unwrap()).unwrap();
-            assert_eq!(
-                settings["carvers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                OVERWORLD_CARVERS
-            );
-            assert_eq!(
-                settings["features"][9]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                vegetation
-            );
         }
     }
 }

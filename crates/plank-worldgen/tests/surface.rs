@@ -2,7 +2,7 @@
 
 use plank_data::blocks;
 use plank_data::dimension::dimension_type;
-use plank_data::worldgen::{MATERIAL_CONDITIONS, MATERIAL_RULES};
+use plank_data::worldgen::current_tables;
 use plank_types::ChunkPos;
 use plank_worldgen::biome::MultiNoiseBiomeSource;
 use plank_worldgen::carver::CarverSet;
@@ -12,15 +12,16 @@ use plank_worldgen::material::{MaterialCompiler, SurfaceGenerator};
 #[test]
 fn every_vanilla_material_rule_and_condition_compiles() {
     let mut compiler = MaterialCompiler::new(1_234_567);
-    assert_eq!(MATERIAL_RULES.len(), 42);
-    assert_eq!(MATERIAL_CONDITIONS.len(), 8);
+    let tables = current_tables();
+    assert_eq!(tables.material_rules.len(), 42);
+    assert_eq!(tables.material_conditions.len(), 8);
 
-    for (id, _) in MATERIAL_CONDITIONS {
+    for (id, _) in tables.material_conditions {
         compiler
             .compile_condition(id)
             .unwrap_or_else(|error| panic!("{id}: {error}"));
     }
-    for (id, _) in MATERIAL_RULES {
+    for (id, _) in tables.material_rules {
         compiler
             .compile_rule(id)
             .unwrap_or_else(|error| panic!("{id}: {error}"));

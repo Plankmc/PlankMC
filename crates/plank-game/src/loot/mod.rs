@@ -59,8 +59,17 @@ impl BlockTables {
 
 /// Every block table, decoded on first use.
 pub fn block_tables() -> &'static BlockTables {
-    static TABLES: OnceLock<BlockTables> = OnceLock::new();
-    TABLES.get_or_init(|| decode_block_tables(crate::embedded::LOOT_BLOCKS_JSON))
+    block_tables_of(plank_data::game_data::current())
+}
+
+/// Every block table of `version`, decoded on first use.
+pub fn block_tables_of(version: plank_data::GameVersion) -> &'static BlockTables {
+    static TABLES: [OnceLock<BlockTables>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &TABLES[0],
+        plank_data::GameVersion::V26_4 => &TABLES[1],
+    };
+    slot.get_or_init(|| decode_block_tables(crate::embedded::loot_blocks_json(version)))
 }
 
 /// Decodes a `loot_blocks.json` document.

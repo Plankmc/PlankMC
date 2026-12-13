@@ -75,7 +75,8 @@ fn source_pos(exec: &mut Exec<'_>) -> BlockPos {
 fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let id = context.argument::<ResourceRef>("structure")?.id.clone();
     let printable = id.to_string();
-    if !plank_data::worldgen::STRUCTURES
+    if !plank_data::worldgen::current_tables()
+        .structures
         .iter()
         .any(|(known, _)| *known == id.as_str())
     {

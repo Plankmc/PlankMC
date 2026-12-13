@@ -1,5 +1,5 @@
-//! Default components of every item, decoded once from
-//! [`crate::embedded::ITEM_COMPONENTS_JSON`].
+//! Default components of every item, decoded once per version from
+//! [`crate::embedded::item_components_json`].
 //!
 //! The file holds `{"common": {type: value}, "items": {item: {type: value}}}`: an item's
 //! defaults are `common` overlaid with its own entry. Every value is decoded with the
@@ -66,9 +66,9 @@ static EMPTY: ItemDefaults = ItemDefaults {
     components: Vec::new(),
 };
 
-/// The parsed component file.
-fn document() -> Result<Value> {
-    serde_json::from_str(crate::embedded::ITEM_COMPONENTS_JSON)
+/// The parsed component file of `version`.
+fn document(version: plank_data::GameVersion) -> Result<Value> {
+    serde_json::from_str(crate::embedded::item_components_json(version))
         .map_err(|e| Error::invalid(format!("item_components.json: {e}")))
 }
 
@@ -85,8 +85,8 @@ fn decode_map(
         .collect()
 }
 
-fn build() -> Result<Defaults> {
-    let document = document()?;
+fn build(version: plank_data::GameVersion) -> Result<Defaults> {
+    let document = document(version)?;
     let common = document
         .get("common")
         .and_then(Value::as_object)
@@ -117,11 +117,22 @@ fn build() -> Result<Defaults> {
     Ok(Defaults { items: out })
 }
 
-/// The defaults of every item (decoded on first use). An error means the embedded data does
-/// not match the codecs: a build problem the tests catch.
+/// The defaults of every item (decoded on first use) of `version`. An error means the embedded
+/// data does not match the codecs: a build problem the tests catch.
+pub fn load_for(
+    version: plank_data::GameVersion,
+) -> std::result::Result<&'static Defaults, &'static Error> {
+    static DEFAULTS: [OnceLock<Result<Defaults>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &DEFAULTS[0],
+        plank_data::GameVersion::V26_4 => &DEFAULTS[1],
+    };
+    slot.get_or_init(|| build(version)).as_ref()
+}
+
+/// The defaults of every item of the version this server runs (decoded on first use).
 pub fn load() -> std::result::Result<&'static Defaults, &'static Error> {
-    static DEFAULTS: OnceLock<Result<Defaults>> = OnceLock::new();
-    DEFAULTS.get_or_init(build).as_ref()
+    load_for(plank_data::game_data::current())
 }
 
 /// The defaults of `item`; empty if the embedded data failed to decode.
@@ -132,7 +143,7 @@ pub fn of(item: ItemId) -> &'static ItemDefaults {
 /// The raw JSON defaults of every item (common overlaid with the item's own entry), in item
 /// network id order. Used by tests that compare re-encoded values with the file.
 pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
-    let document = document()?;
+    let document = document(plank_data::game_data::current())?;
     let common = document
         .get("common")
         .and_then(Value::as_object)

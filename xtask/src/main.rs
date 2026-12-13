@@ -24,6 +24,11 @@ use clap::{Parser, Subcommand};
 /// The Minecraft version Plank currently targets.
 pub const TARGET_VERSION: &str = "26.3";
 
+/// Every Minecraft version whose data Plank embeds (ADR 0030 amendment A1): the canonical
+/// tables come from [`TARGET_VERSION`], the runtime game data of each version is kept so a
+/// session can select it by `plank_data::GameVersion`.
+pub const SUPPORTED_VERSIONS: &[&str] = &["26.3", "26.4"];
+
 /// Data-driven registries sent to the client during configuration, in vanilla's send order
 /// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
 pub const SYNCED_REGISTRIES: &[&str] = &[

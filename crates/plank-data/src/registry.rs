@@ -81,17 +81,32 @@ mod static_registries;
 mod synced;
 
 #[rustfmt::skip]
-#[path = "generated/registry_data.rs"]
-mod registry_data;
+#[path = "generated/registry_data_26_3.rs"]
+mod registry_data_26_3;
 
-pub use registry_data::REGISTRY_DATA;
+#[rustfmt::skip]
+#[path = "generated/registry_data_26_4.rs"]
+mod registry_data_26_4;
+
 pub use static_registries::STATIC_REGISTRIES;
 pub use synced::SYNCED_REGISTRIES;
 
+/// The version's synchronized registry data: `(registry, [(entry, JSON)])`, entries in
+/// network id order.
+pub fn registry_data_tables(
+    version: crate::GameVersion,
+) -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+    match version {
+        crate::GameVersion::V26_3 => registry_data_26_3::REGISTRY_DATA,
+        crate::GameVersion::V26_4 => registry_data_26_4::REGISTRY_DATA,
+    }
+}
+
 /// The vanilla data (JSON, as written by the data generator) of every entry of a synchronized
-/// registry, in network id order. Sent to clients that do not confirm the core data pack.
+/// registry, in network id order, of the version this server runs. Sent to clients that do not
+/// confirm the core data pack.
 pub fn registry_data(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
-    REGISTRY_DATA
+    registry_data_tables(crate::game_data::current())
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, entries)| *entries)

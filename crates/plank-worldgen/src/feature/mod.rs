@@ -414,8 +414,8 @@ impl FeatureCompiler {
     /// [`decorate::Decorator`] picks the lists of its biome source's possible biomes).
     pub fn builtin() -> Result<FeatureSet, FeatureError> {
         Self::from_tables(
-            plank_data::worldgen::FEATURES,
-            plank_data::worldgen::PLACED_FEATURES,
+            plank_data::worldgen::current_tables().features,
+            plank_data::worldgen::current_tables().placed_features,
         )
     }
 

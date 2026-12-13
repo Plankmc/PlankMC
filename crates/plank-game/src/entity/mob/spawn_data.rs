@@ -218,7 +218,7 @@ fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>;
     static OVERRIDES: OnceLock<HashMap<String, [Option<StructureOverride>; 8]>> = OnceLock::new();
     OVERRIDES.get_or_init(|| {
         let mut result = HashMap::new();
-        for (id, source) in plank_data::worldgen::STRUCTURES {
+        for (id, source) in plank_data::worldgen::current_tables().structures {
             let Some(json) = serde_json::from_str::<Value>(source).ok() else {
                 continue;
             };

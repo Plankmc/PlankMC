@@ -531,6 +531,8 @@ pub fn launch_cancellable(
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
     let config = apply_plank_settings(config);
+    // One version per server process: every versioned data lookup reads this version.
+    plank_data::game_data::install(config.settings.game_version);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",

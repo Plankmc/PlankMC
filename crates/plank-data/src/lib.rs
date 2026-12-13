@@ -26,6 +26,7 @@ pub mod dimension;
 pub mod effects;
 pub mod enchantment_providers;
 pub mod entities;
+pub mod game_data;
 pub mod game_rules;
 pub mod game_version;
 pub mod items;

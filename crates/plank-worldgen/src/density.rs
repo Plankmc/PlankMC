@@ -133,13 +133,13 @@ impl DensityCompiler {
     }
 
     /// Number of extracted density-function definitions.
-    pub const fn density_function_count(&self) -> usize {
-        worldgen::DENSITY_FUNCTIONS.len()
+    pub fn density_function_count(&self) -> usize {
+        worldgen::current_tables().density_functions.len()
     }
 
     /// Number of extracted noise parameter definitions.
-    pub const fn noise_count(&self) -> usize {
-        worldgen::NOISES.len()
+    pub fn noise_count(&self) -> usize {
+        worldgen::current_tables().noises.len()
     }
 
     /// Compiles one named normal-noise stack with the settings' random algorithm.
@@ -165,7 +165,7 @@ impl DensityCompiler {
 
         // Compile every extracted definition once. Besides warming the memo, this makes unknown
         // node forms and broken references fail at startup rather than in a distant chunk.
-        for (name, _) in worldgen::DENSITY_FUNCTIONS {
+        for (name, _) in worldgen::current_tables().density_functions {
             builder.named(name)?;
         }
 

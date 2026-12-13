@@ -92,10 +92,10 @@ fn all_26_3_feature_graphs_compile_and_resolve() {
     let features = FeatureCompiler::overworld().unwrap();
     assert_eq!(features.configured_len(), 240);
     assert_eq!(features.placed_len(), 273);
-    for &(id, _) in plank_data::worldgen::FEATURES {
+    for &(id, _) in plank_data::worldgen::current_tables().features {
         assert!(features.configured(id).is_some(), "{id}");
     }
-    for &(id, _) in plank_data::worldgen::PLACED_FEATURES {
+    for &(id, _) in plank_data::worldgen::current_tables().placed_features {
         assert!(features.placed(id).is_some(), "{id}");
     }
     assert_eq!(

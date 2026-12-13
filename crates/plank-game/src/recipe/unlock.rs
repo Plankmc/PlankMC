@@ -15,7 +15,7 @@ use plank_items::{ItemId, ItemStack};
 use serde_json::Value;
 
 use super::model::RecipeIdx;
-use super::{RecipeManager, manager};
+use super::{RecipeManager, manager_of};
 
 /// The unlock criteria indexed by what triggers them; recipes in registry order.
 #[derive(Debug, Default)]
@@ -32,10 +32,22 @@ pub struct UnlockTable {
 ///
 /// If the embedded `recipe_unlocks.json` does not decode.
 pub fn unlocks() -> &'static UnlockTable {
-    static TABLE: OnceLock<UnlockTable> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        UnlockTable::from_json(manager(), crate::embedded::RECIPE_UNLOCKS_JSON)
-            .unwrap_or_else(|e| panic!("recipe_unlocks.json: {e}"))
+    unlocks_of(plank_data::game_data::current())
+}
+
+/// The vanilla unlock table of `version`, decoded on first use.
+pub fn unlocks_of(version: plank_data::GameVersion) -> &'static UnlockTable {
+    static TABLES: [OnceLock<UnlockTable>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &TABLES[0],
+        plank_data::GameVersion::V26_4 => &TABLES[1],
+    };
+    slot.get_or_init(|| {
+        UnlockTable::from_json(
+            manager_of(version),
+            crate::embedded::recipe_unlocks_json(version),
+        )
+        .unwrap_or_else(|e| panic!("recipe_unlocks.json: {e}"))
     })
 }
 
