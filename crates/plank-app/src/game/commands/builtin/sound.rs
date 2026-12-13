@@ -9,8 +9,8 @@ use plank_brigadier::{Requirement, argument, literal};
 use plank_protocol::packets::play::block::{sound_coord, sound_source};
 use plank_protocol::packets::play::{Sound, SoundEventRef, StopSound};
 use plank_protocol::types::VarInt;
-use plank_types::TextComponent;
 use plank_types::Vec3;
+use plank_types::{Identifier, TextComponent};
 
 use super::admin_common::players;
 use crate::game::commands::arguments::{Coordinates, EntityArgument, Vec3Argument};
@@ -187,12 +187,23 @@ fn stop(context: &Context, exec: &mut Exec<'_>, sound: Option<String>) -> Comman
                 })
         })
         .transpose()?;
+    let sound_id = sound
+        .as_ref()
+        .map(|(name, _)| {
+            Identifier::parse(name).map_err(|_| {
+                command_error_key_with(
+                    "argument.sound.invalid",
+                    vec![TextComponent::text(name.clone()).into()],
+                )
+            })
+        })
+        .transpose()?;
     let targets = players(context, exec, "targets")?;
     for target in &targets {
         if let Some(player) = exec.state().players.get_mut(&target.connection) {
             player.send(&StopSound {
                 source,
-                sound: sound.as_ref().map(|(_, sound)| sound.clone()),
+                sound: sound_id.clone(),
             });
         }
     }

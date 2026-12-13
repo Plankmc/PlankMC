@@ -1086,7 +1086,7 @@ mod tests {
     fn custom_payload_round_trips_both_ways() {
         let packet = CustomPayload {
             channel: Identifier::parse("minecraft:register").unwrap(),
-            data: RawBytes(b"a:b c:d".to_vec()),
+            data: RawBytes(b"a:b\0c:d".to_vec()),
         };
         let bytes = encode_packet(&packet).unwrap();
         // Packet id, then the channel string, then the raw rest.

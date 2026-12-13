@@ -122,7 +122,9 @@ pub enum FilterMask {
     PassThrough,
     /// Type 1: the whole message is filtered.
     FullyFiltered,
-    /// Type 2: the characters whose bits are set are filtered (`BitSet.toLongArray()`).
+    /// Type 2: the characters whose bits are set are filtered, as the longs of the bit set
+    /// (written like `ByteBufCodecs.BIT_SET`: `BitSet.toByteArray()`, little-endian with
+    /// trailing zero bytes trimmed).
     PartiallyFiltered(Vec<i64>),
 }
 
@@ -133,7 +135,15 @@ impl Encode for FilterMask {
             Self::FullyFiltered => VarInt(1).encode(out),
             Self::PartiallyFiltered(mask) => {
                 VarInt(2).encode(out)?;
-                mask.encode(out)
+                // `BitSet.toByteArray()` of the longs: little-endian, trailing zeros trimmed.
+                let mut bytes = Vec::with_capacity(mask.len() * 8);
+                for long in mask {
+                    bytes.extend_from_slice(&long.to_le_bytes());
+                }
+                while bytes.last() == Some(&0) {
+                    bytes.pop();
+                }
+                crate::types::ByteArray(bytes).encode(out)
             }
         }
     }
@@ -144,7 +154,14 @@ impl Decode for FilterMask {
         match VarInt::decode(input)?.0 {
             0 => Ok(Self::PassThrough),
             1 => Ok(Self::FullyFiltered),
-            2 => Ok(Self::PartiallyFiltered(Vec::decode(input)?)),
+            2 => {
+                let bytes = crate::types::ByteArray::decode(input)?.0;
+                let mut mask = vec![0i64; bytes.len().div_ceil(8)];
+                for (index, byte) in bytes.into_iter().enumerate() {
+                    mask[index / 8] |= i64::from(byte) << (8 * (index % 8));
+                }
+                Ok(Self::PartiallyFiltered(mask))
+            }
             other => Err(DecodeError::InvalidValue {
                 what: "filter mask type",
                 value: other.into(),
@@ -398,6 +415,22 @@ mod tests {
     }
 
     #[test]
+    fn filter_mask_partial_is_a_bit_set() {
+        // Type 2, then BitSet.toByteArray(): little-endian, trailing zero bytes trimmed.
+        let mask = FilterMask::PartiallyFiltered(vec![0x0102]);
+        assert_eq!(enc(&mask), [2, 2, 0x02, 0x01]);
+        assert_eq!(
+            decode_exact::<FilterMask>(&[2, 2, 0x02, 0x01]).unwrap(),
+            mask
+        );
+        let mask = FilterMask::PartiallyFiltered(vec![1, 0x100]);
+        let bytes = enc(&mask);
+        assert_eq!(bytes, [2, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(decode_exact::<FilterMask>(&bytes).unwrap(), mask);
+        assert_eq!(enc(&FilterMask::PartiallyFiltered(Vec::new())), [2, 0]);
+    }
+
+    #[test]
     fn chat_rejects_long_messages() {
         let mut bytes = Vec::new();
         crate::types::write_string(&"a".repeat(257), 300, &mut bytes).unwrap();
@@ -605,6 +638,11 @@ mod tests {
             mask in proptest::collection::vec(any::<i64>(), 0..3),
             chat_type in 0..100i32,
         ) {
+            // The wire form trims trailing zero longs, so the decoded value has none.
+            let mut mask = mask;
+            while mask.last() == Some(&0) {
+                mask.pop();
+            }
             let packet = PlayerChat {
                 global_index: VarInt(global_index),
                 sender: Uuid::from_u128(42),
