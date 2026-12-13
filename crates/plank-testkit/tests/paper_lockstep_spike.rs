@@ -417,8 +417,8 @@ fn plank_pasture_dump(seed: i64, trace: Option<(usize, &str)>) -> String {
     // floor changes which positions are accepted and how many strolls start.
     let bedrock = plank_data::blocks::default_state("minecraft:bedrock").unwrap();
     let dirt = plank_data::blocks::default_state("minecraft:dirt").unwrap();
-    for x in -16..16 {
-        for z in -16..16 {
+    for x in -48..48 {
+        for z in -48..48 {
             world.put(BlockPos::new(x, PASTURE_Y - 4, z), bedrock);
             world.put(BlockPos::new(x, PASTURE_Y - 3, z), dirt);
             world.put(BlockPos::new(x, PASTURE_Y - 2, z), dirt);
