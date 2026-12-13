@@ -69,7 +69,7 @@ pub fn dump(version: &str) -> Result<()> {
         families.len(),
         dir.display()
     );
-    if version == plank_data::version::NAME {
+    if version == plank_mojang::current().id {
         ensure!(
             templates.len() == plank_mojang::templates::EXPECTED_TEMPLATES,
             "{} templates, expected {}",
