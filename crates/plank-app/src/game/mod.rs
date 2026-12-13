@@ -409,10 +409,8 @@ pub(crate) struct ServerState {
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
     /// Custom boss bars (`/bossbar`), keyed by identifier.
-    custom_bossbars: std::collections::BTreeMap<
-        String,
-        plank_game::entity::boss_bar::CustomBossBar,
-    >,
+    custom_bossbars:
+        std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
 }
 
 impl ServerState {
@@ -1347,6 +1345,7 @@ impl ServerState {
         // game runs normally (M6 D16).
         self.tick_count += 1;
         self.tick_rate.tick();
+        self.sync_team_rules();
         self.world.ticking = self.tick_rate.view();
         self.tick_world_state();
         let millis =

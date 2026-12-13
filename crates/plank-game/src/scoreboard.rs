@@ -404,8 +404,20 @@ impl Criteria {
     /// writable; the rest are read-only and wait for their reader.
     pub fn vanilla() -> Self {
         let mut criteria = Self::default();
-        criteria.register("dummy", Criterion { read_only: false, reader: None });
-        criteria.register("trigger", Criterion { read_only: false, reader: None });
+        criteria.register(
+            "dummy",
+            Criterion {
+                read_only: false,
+                reader: None,
+            },
+        );
+        criteria.register(
+            "trigger",
+            Criterion {
+                read_only: false,
+                reader: None,
+            },
+        );
         for name in [
             "health",
             "food",
@@ -417,7 +429,13 @@ impl Criteria {
             "playerKillCount",
             "totalKillCount",
         ] {
-            criteria.register(name, Criterion { read_only: true, reader: None });
+            criteria.register(
+                name,
+                Criterion {
+                    read_only: true,
+                    reader: None,
+                },
+            );
         }
         criteria
     }
@@ -430,12 +448,7 @@ impl Criteria {
     /// Registers a stat-based criterion: its name, whether it is read-only, and the reader
     /// that resolves its value from a [`CriterionContext`]. This is the hook the statistics
     /// module uses.
-    pub fn register_reader(
-        &mut self,
-        name: &str,
-        read_only: bool,
-        reader: CriterionReader,
-    ) {
+    pub fn register_reader(&mut self, name: &str, read_only: bool, reader: CriterionReader) {
         self.register(
             name,
             Criterion {
@@ -508,6 +521,110 @@ impl Team {
     }
 }
 
+/// The team rules a running level consults: a snapshot of the scoreboard's teams, by member
+/// name, so the game layer answers the questions combat, targeting and collision ask without
+/// reaching into the application's board.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TeamRules {
+    members: BTreeMap<String, MemberTeam>,
+}
+
+/// One member's team settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MemberTeam {
+    team: String,
+    friendly_fire: bool,
+    see_friendly_invisibles: bool,
+    nametag_visibility: Visibility,
+    death_message_visibility: Visibility,
+    collision_rule: CollisionRule,
+}
+
+impl TeamRules {
+    /// The rules of `board`.
+    pub fn from_scoreboard(board: &Scoreboard) -> Self {
+        let mut members = BTreeMap::new();
+        for team in board.all_teams() {
+            for player in &team.players {
+                members.insert(
+                    player.clone(),
+                    MemberTeam {
+                        team: team.name.clone(),
+                        friendly_fire: team.friendly_fire,
+                        see_friendly_invisibles: team.see_friendly_invisibles,
+                        nametag_visibility: team.nametag_visibility,
+                        death_message_visibility: team.death_message_visibility,
+                        collision_rule: team.collision_rule,
+                    },
+                );
+            }
+        }
+        Self { members }
+    }
+
+    /// The member's team settings.
+    fn of(&self, name: &str) -> Option<&MemberTeam> {
+        self.members.get(name)
+    }
+
+    /// Whether two names are on the same team (`isAlliedTo` for players).
+    pub fn is_allied(&self, first: &str, second: &str) -> bool {
+        match (self.of(first), self.of(second)) {
+            (Some(a), Some(b)) => a.team == b.team,
+            _ => false,
+        }
+    }
+
+    /// Whether `attacker` may hurt `target`: allies only with friendly fire.
+    pub fn can_hurt(&self, attacker: &str, target: &str) -> bool {
+        match (self.of(attacker), self.of(target)) {
+            (Some(a), Some(b)) if a.team == b.team => a.friendly_fire,
+            _ => true,
+        }
+    }
+
+    /// Whether `pusher` may push `pushed` under the pushed one's collision rule.
+    pub fn can_collide(&self, pusher: &str, pushed: &str) -> bool {
+        let rule = self
+            .of(pushed)
+            .map_or(CollisionRule::Always, |m| m.collision_rule);
+        rule.can_collide(
+            self.of(pusher).map(|m| m.team.as_str()),
+            self.of(pushed).map(|m| m.team.as_str()),
+        )
+    }
+
+    /// Whether `viewer` sees `subject`'s name tag.
+    pub fn nametag_visible(&self, viewer: &str, subject: &str) -> bool {
+        let rule = self
+            .of(subject)
+            .map_or(Visibility::Always, |m| m.nametag_visibility);
+        rule.visible(
+            self.of(viewer).map(|m| m.team.as_str()),
+            self.of(subject).map(|m| m.team.as_str()),
+        )
+    }
+
+    /// Whether `viewer` sees `subject`'s death message.
+    pub fn death_message_visible(&self, viewer: &str, subject: &str) -> bool {
+        let rule = self
+            .of(subject)
+            .map_or(Visibility::Always, |m| m.death_message_visibility);
+        rule.visible(
+            self.of(viewer).map(|m| m.team.as_str()),
+            self.of(subject).map(|m| m.team.as_str()),
+        )
+    }
+
+    /// Whether `viewer` sees `subject` even while invisible (allies of a team that can see
+    /// friendly invisibles).
+    pub fn sees_friendly_invisibles(&self, viewer: &str, subject: &str) -> bool {
+        match (self.of(viewer), self.of(subject)) {
+            (Some(a), Some(b)) => a.team == b.team && a.see_friendly_invisibles,
+            _ => false,
+        }
+    }
+}
 /// A scoreboard: objectives, scores, display slots and teams.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Scoreboard {
@@ -664,9 +781,16 @@ impl Scoreboard {
         self.teams.keys().map(String::as_str)
     }
 
+    /// Every team, sorted by name.
+    pub fn all_teams(&self) -> impl Iterator<Item = &Team> {
+        self.teams.values()
+    }
+
     /// The team `player` belongs to (`Scoreboard.getPlayersTeam`).
     pub fn player_team(&self, player: &str) -> Option<&Team> {
-        self.teams.values().find(|team| team.players.contains(player))
+        self.teams
+            .values()
+            .find(|team| team.players.contains(player))
     }
 
     /// Adds `player` to `team` (`Scoreboard.addPlayerToTeam`), removing it from its previous
@@ -791,7 +915,10 @@ mod tests {
         board.add_team(Team::new("red"));
         board.join_team("Alex", "red");
         board.join_team("Steve", "red");
-        assert!(board.can_hurt("Alex", "Steve"), "friendly fire is on by default");
+        assert!(
+            board.can_hurt("Alex", "Steve"),
+            "friendly fire is on by default"
+        );
         board.team_mut("red").unwrap().friendly_fire = false;
         assert!(!board.can_hurt("Alex", "Steve"));
         assert!(board.can_hurt("Alex", "Herobrine"));
@@ -848,5 +975,35 @@ mod tests {
             assert_eq!(TeamColor::from_ordinal(color.ordinal()), Some(color));
         }
         assert_eq!(TeamColor::from_ordinal(16), None);
+    }
+
+    #[test]
+    fn team_rules_snapshot_answers_combat_and_collision() {
+        let mut board = Scoreboard::new();
+        let mut red = Team::new("red");
+        red.friendly_fire = false;
+        red.collision_rule = CollisionRule::PushOtherTeams;
+        red.players.insert("Alex".to_owned());
+        red.players.insert("Steve".to_owned());
+        board.add_team(red);
+        let mut blue = Team::new("blue");
+        blue.players.insert("Herobrine".to_owned());
+        board.add_team(blue);
+
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(rules.is_allied("Alex", "Steve"));
+        assert!(!rules.is_allied("Alex", "Herobrine"));
+        assert!(!rules.is_allied("Alex", "Nobody"));
+        assert!(!rules.can_hurt("Alex", "Steve"), "friendly fire is off");
+        assert!(rules.can_hurt("Alex", "Herobrine"));
+        // The pushed player's rule decides.
+        assert!(!rules.can_collide("Alex", "Steve"));
+        assert!(rules.can_collide("Herobrine", "Alex"));
+        assert!(rules.nametag_visible("Herobrine", "Alex"));
+        assert!(rules.death_message_visible("Herobrine", "Alex"));
+        assert_eq!(
+            TeamRules::default(),
+            TeamRules::from_scoreboard(&Scoreboard::new())
+        );
     }
 }

@@ -223,6 +223,8 @@ impl Player {
 )]
 pub(in crate::game) struct PlayerCtx<'a> {
     world: &'a mut dyn BlockWorld,
+    /// The player's scoreboard name.
+    name: String,
     entity_id: i32,
     equipment: [ItemStack; 8],
     changed: Vec<(EquipmentSlot, ItemStack)>,
@@ -261,6 +263,7 @@ impl<'a> PlayerCtx<'a> {
         let vitals = &player.movement.vitals;
         Self {
             world,
+            name: player.profile.name.clone(),
             entity_id: player.entity_id(),
             equipment: crate::game::inventory::equipment::current_equipment(player),
             changed: Vec::new(),
@@ -346,6 +349,10 @@ pub(in crate::game) fn damage_sources<'p>(
 impl LivingCtx for PlayerCtx<'_> {
     fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    fn scoreboard_name(&self) -> Option<&str> {
+        Some(&self.name)
     }
 
     fn world(&mut self) -> &mut dyn BlockWorld {

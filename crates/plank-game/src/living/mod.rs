@@ -85,6 +85,11 @@ pub trait LivingCtx {
     fn is_player(&self) -> bool {
         true
     }
+    /// The name the scoreboard knows the living entity by (a player's profile name); `None`
+    /// when it has none.
+    fn scoreboard_name(&self) -> Option<&str> {
+        None
+    }
     /// Feet position (the knockback direction).
     fn position(&self) -> Vec3 {
         Vec3::ZERO

@@ -79,7 +79,11 @@ impl ScoreboardState {
     /// Sends the whole board to a joining player, in vanilla's order: objectives, scores,
     /// display slots, then teams.
     pub(crate) fn send_all(&self, player: &mut Player) {
-        for objective in self.board.objective_names().filter_map(|n| self.board.objective(n)) {
+        for objective in self
+            .board
+            .objective_names()
+            .filter_map(|n| self.board.objective(n))
+        {
             player.send(&set_objective_add(objective));
         }
         for objective in self.board.objective_names() {
@@ -147,18 +151,16 @@ pub(crate) fn team_packet(team: &Team, mode: TeamMode) -> SetPlayerTeam {
     SetPlayerTeam {
         team: team.name.clone(),
         mode,
-        parameters: mode
-            .has_parameters()
-            .then(|| TeamParameters {
-                display_name: team.display_name.clone(),
-                friendly_fire: team.friendly_fire,
-                see_friendly_invisibles: team.see_friendly_invisibles,
-                nametag_visibility: team.nametag_visibility.name().to_owned(),
-                collision_rule: team.collision_rule.name().to_owned(),
-                color: VarInt(i32::from(team.color.ordinal())),
-                prefix: team.prefix.clone(),
-                suffix: team.suffix.clone(),
-            }),
+        parameters: mode.has_parameters().then(|| TeamParameters {
+            display_name: team.display_name.clone(),
+            friendly_fire: team.friendly_fire,
+            see_friendly_invisibles: team.see_friendly_invisibles,
+            nametag_visibility: team.nametag_visibility.name().to_owned(),
+            collision_rule: team.collision_rule.name().to_owned(),
+            color: VarInt(i32::from(team.color.ordinal())),
+            prefix: team.prefix.clone(),
+            suffix: team.suffix.clone(),
+        }),
         players: mode
             .has_players()
             .then(|| team.players.iter().cloned().collect()),
@@ -353,10 +355,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                     .with("Score", score.value)
                     .with("Name", holder.to_owned())
                     .with("Objective", objective.to_owned())
-                    .with_optional(
-                        "DisplayName",
-                        score.display_name.as_ref().map(to_nbt),
-                    )
+                    .with_optional("DisplayName", score.display_name.as_ref().map(to_nbt))
                     .with_optional(
                         "NumberFormat",
                         score.number_format.as_ref().map(write_format),
@@ -389,7 +388,10 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                             .with("FriendlyFire", team.friendly_fire)
                             .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
                             .with("NameTagVisibility", team.nametag_visibility.name())
-                            .with("DeathMessageVisibility", team.death_message_visibility.name())
+                            .with(
+                                "DeathMessageVisibility",
+                                team.death_message_visibility.name(),
+                            )
                             .with("CollisionRule", team.collision_rule.name())
                             .with(
                                 "Players",
@@ -423,8 +425,7 @@ fn compounds<'a>(
 
 /// A text component from its NBT form (empty text when absent or invalid).
 fn component(tag: Option<&plank_nbt::Tag>) -> TextComponent {
-    tag.and_then(|tag| from_nbt(tag).ok())
-        .unwrap_or_default()
+    tag.and_then(|tag| from_nbt(tag).ok()).unwrap_or_default()
 }
 
 fn read_format(tag: &plank_nbt::Tag) -> Option<NumberFormat> {
@@ -458,8 +459,19 @@ impl ServerState {
         self.scoreboard.change()
     }
 
+    /// Copies the board's teams into every level's rules, so combat, targeting and collision
+    /// see the current alliances, friendly fire, collision and visibility settings.
+    pub(in crate::game) fn sync_team_rules(&mut self) {
+        let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
+        for changes in self.all_block_changes_mut() {
+            changes.context.teams = rules.clone();
+        }
+    }
+
     /// Sends a scoreboard packet to every player.
-    pub(in crate::game) fn broadcast_scoreboard<P: plank_protocol::Packet + plank_protocol::Encode>(
+    pub(in crate::game) fn broadcast_scoreboard<
+        P: plank_protocol::Packet + plank_protocol::Encode,
+    >(
         &mut self,
         packet: &P,
     ) {
