@@ -65,10 +65,10 @@ mod corpus {
         DisplaySlot, GameEvent, InitializeBorder, KeepAlive, LightUpdate, MapDecoration,
         MapItemData, MapPatch, OpenScreen, PlayerInfoRemove, PostEffects, ResetScore,
         SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
-        SetBorderWarningDistance, SetCarriedItem, SetChunkCacheCenter, SetChunkCacheRadius,
-        SetCursorItem, SetDefaultSpawnPosition, SetDisplayObjective, SetHeldSlot,
-        SetPlayerInventory, SetSimulationDistance, SetTime, SidebarTeam, StatValue, SystemChat,
-        TickingState, TickingStep,
+        SetBorderWarningDistance, SetChunkCacheCenter, SetChunkCacheRadius, SetCursorItem,
+        SetDefaultSpawnPosition, SetDisplayObjective, SetHeldSlot, SetPlayerInventory,
+        SetSimulationDistance, SetTime, SidebarTeam, StatValue, SystemChat, TickingState,
+        TickingStep,
     };
     use plank_protocol::types::{
         BitSet, ByteArray, EncodedStack, EncodedStackTemplate, LpVec3, Nbt, RawBytes, VarInt,
@@ -974,9 +974,6 @@ mod corpus {
         corpus.push(&Disconnect {
             reason: TextComponent::translatable("multiplayer.disconnect.kicked", Vec::new()),
         })?;
-        for slot in [0i16, 8, 44] {
-            corpus.push(&SetCarriedItem { slot })?;
-        }
         corpus.push(&SetCursorItem {
             stack: EncodedStack::bare(1, 1),
         })?;
