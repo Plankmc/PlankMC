@@ -253,6 +253,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
                 levels,
                 saved_effect(&nbt, PRIMARY_EFFECT),
                 saved_effect(&nbt, SECONDARY_EFFECT),
+                nbt.double("Paper.Range").filter(|range| *range >= 0.0),
             );
             play_sound(world, pos, "minecraft:block.beacon.ambient");
         }
@@ -401,18 +402,19 @@ pub fn update_base(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
     levels
 }
 
-/// `BeaconBlockEntity.applyEffects`.
+/// `BeaconBlockEntity.applyEffects`, with Paper's custom range when `range` is set.
 fn apply_effects(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     levels: i32,
     primary: Option<u32>,
     secondary: Option<u32>,
+    range: Option<f64>,
 ) {
     let Some(primary) = primary else {
         return;
     };
-    let range = f64::from(levels) * 10.0 + 10.0;
+    let range = range.unwrap_or_else(|| f64::from(levels) * 10.0 + 10.0);
     let base_amp = i32::from(levels >= 4 && Some(primary) == secondary);
     let duration = (9 + levels * 2) * 20;
     let box_ = beacon_box(world.as_dyn(), pos, range);
@@ -496,17 +498,24 @@ fn construct_beacon(world: &mut dyn BlockWorld, pos: BlockPos, levels: i32) {
     let _ = levels;
 }
 
-/// `BeaconBlockEntity.playSound`: the block sound at the beacon.
+/// `BeaconBlockEntity.playSound`: the block sound at the beacon, queued in the entity outbox
+/// so it keeps its order with the effects the same tick gives.
 pub fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
-    crate::redstone::interact::play_sound(
-        world,
-        pos,
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    world.context().events.entities.push(EntityEvent::Sound {
         sound,
-        crate::world::events::SoundSource::Blocks,
-        1.0,
-        1.0,
-        None,
-    );
+        source: crate::world::events::SoundSource::Blocks,
+        pos: plank_types::Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        volume: 1.0,
+        pitch: 1.0,
+        except: None,
+    });
 }
 
 #[cfg(test)]

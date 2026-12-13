@@ -27,7 +27,7 @@ use crate::living::effects::MobEffectInstance;
 use crate::living::effects::behaviour::effect_id;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
-use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::events::SoundSource;
 
 /// The radius the hunting eye reaches.
 pub const KILL_RANGE: i32 = 8;
@@ -314,25 +314,48 @@ fn target_candidates(world: &dyn BlockWorld, pos: BlockPos) -> Vec<u128> {
     candidates
 }
 
-/// A sound at an arbitrary position (`level.playSound(null, x, y, z, sound, BLOCKS, 1, 1)`).
+/// A sound at an arbitrary position (`level.playSound(null, x, y, z, sound, BLOCKS, 1, 1)`),
+/// queued in the entity outbox.
 fn push_sound(world: &mut dyn BlockWorld, at: Vec3, sound: &str) {
-    if let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
-        .and_then(|registry| registry.id_of(sound))
-    {
-        world.context().events.push(WorldEvent::Sound {
-            sound: id,
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
             source: SoundSource::Blocks,
-            pos: [at.x, at.y, at.z],
+            pos: Vec3::new(at.x, at.y, at.z),
             volume: 1.0,
             pitch: 1.0,
             except: None,
         });
-    }
 }
 
-/// `level.playSound(null, pos, sound, BLOCKS, 1, 1)`.
+/// `level.playSound(null, pos, sound, BLOCKS, 1, 1)`, queued in the entity outbox so it keeps
+/// its order with the effects and the target the same tick handles.
 pub fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
-    crate::redstone::interact::play_sound(world, pos, sound, SoundSource::Blocks, 1.0, 1.0, None);
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source: SoundSource::Blocks,
+            pos: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ),
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
 }
 
 /// A UUID as the four-word int array (`UUIDUtil.CODEC`).

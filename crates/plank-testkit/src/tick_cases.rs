@@ -741,6 +741,10 @@ pub fn render(packets: &[Captured], options: RenderOptions) -> Vec<String> {
 /// player with a menu open receives and the item entities that spawn. Everything is off by
 /// default, so scripts that do not ask render exactly as before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent render switches, like RenderOptions"
+)]
 pub struct RenderExtras {
     /// Menu packets, in arrival order: `open_screen` (`open w1 furnace`),
     /// `container_set_content` (`content w1 s1 [0=2 iron_ore, 1=1 coal] carried -`, non-empty
@@ -754,6 +758,9 @@ pub struct RenderExtras {
     /// With `items`: each spawn's motion too (`motion (vx, vy, vz)`, three decimals). Off where
     /// the motion is drawn from the level random.
     pub item_motion: bool,
+    /// Mob effects: `update_mob_effect` (`effect <entity> <effect> amp <n> dur <n> flags <bits>`)
+    /// and `remove_mob_effect`, in arrival order (V1: a beacon's or a conduit's power).
+    pub effects: bool,
 }
 
 impl RenderExtras {
@@ -762,12 +769,14 @@ impl RenderExtras {
         menus: true,
         items: false,
         item_motion: false,
+        effects: false,
     };
     /// Menu packets and item spawns with their motion.
     pub const ALL: Self = Self {
         menus: true,
         items: true,
         item_motion: true,
+        effects: true,
     };
 }
 
@@ -804,6 +813,7 @@ pub fn is_rendered_full(
         | cb::CONTAINER_SET_DATA
         | cb::CONTAINER_CLOSE => extras.menus,
         cb::ADD_ENTITY => extras.items && item_spawn(packet).is_some(),
+        cb::UPDATE_MOB_EFFECT | cb::REMOVE_MOB_EFFECT => extras.effects,
         _ => false,
     }
 }
@@ -951,6 +961,23 @@ fn extra_line(
             }
             Ok(format!("item_data {label} {}", stacks.join(", ")))
         }
+        cb::UPDATE_MOB_EFFECT if extras.effects => decoded::<UpdateMobEffect>(body).map(|e| {
+            format!(
+                "effect {} {} amp {} dur {} flags {:04b}",
+                e.entity_id.0,
+                entry("minecraft:mob_effect", e.effect.0),
+                e.amplifier.0,
+                e.duration.0,
+                e.flags
+            )
+        }),
+        cb::REMOVE_MOB_EFFECT if extras.effects => decoded::<RemoveMobEffect>(body).map(|e| {
+            format!(
+                "remove_effect {} {}",
+                e.entity_id.0,
+                entry("minecraft:mob_effect", e.effect.0)
+            )
+        }),
         _ => return None,
     };
     Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
