@@ -968,7 +968,7 @@ mod corpus {
             })?;
         }
         corpus.push(&CustomPayload {
-            channel: id("minecraft:brand"),
+            channel: id("brand"),
             data: RawBytes(b"plank".to_vec()),
         })?;
         corpus.push(&Disconnect {
