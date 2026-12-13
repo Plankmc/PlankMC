@@ -1,5 +1,7 @@
 //! Tests of the cartography table menu: slot rules, quick moves and closing.
 
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+
 use super::*;
 use crate::menu::click::ClickInput;
 use crate::menu::workstation::harness::{Harness, stack};
