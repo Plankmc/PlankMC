@@ -297,11 +297,33 @@ public final class PacketOracle {
       byte[] encoded = new byte[out.readableBytes()];
       out.getBytes(out.readerIndex(), encoded);
       if (!Arrays.equals(encoded, frame)) {
-        stat.warning(frame, "re-encode differs: " + HEX.formatHex(encoded));
+        stat.warning(frame, "re-encode differs: " + difference(frame, encoded));
       }
     } catch (Throwable error) {
       stat.warning(frame, "re-encode failed: " + describe(error));
     }
+  }
+
+  /** Where two encodings differ, with a few bytes of context from each. */
+  static String difference(final byte[] plank, final byte[] vanilla) {
+    int at = 0;
+    int shared = Math.min(plank.length, vanilla.length);
+    while (at < shared && plank[at] == vanilla[at]) {
+      at++;
+    }
+    int end = Math.min(at + 8, Math.max(plank.length, vanilla.length));
+    String around = at + " (plank " + hex(plank, at, end) + ", vanilla " + hex(vanilla, at, end) + ")";
+    if (plank.length != vanilla.length) {
+      around += ", lengths " + plank.length + " vs " + vanilla.length;
+    }
+    return around;
+  }
+
+  static String hex(final byte[] bytes, final int from, final int to) {
+    if (from >= bytes.length) {
+      return "";
+    }
+    return HEX.formatHex(Arrays.copyOfRange(bytes, from, Math.min(to, bytes.length)));
   }
 
   static String describe(final Throwable error) {
