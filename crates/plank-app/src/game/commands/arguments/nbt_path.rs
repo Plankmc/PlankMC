@@ -159,17 +159,18 @@ impl Node {
         out: &mut Vec<&'a mut Tag>,
     ) {
         match self {
-            Self::AllElements => match parent {
-                Tag::List(items) => {
+            Self::AllElements => {
+                if let Tag::List(items) = parent {
                     if items.is_empty() {
                         items.push(child());
-                        out.push(items.last_mut().expect("just pushed"));
+                        if let Some(last) = items.last_mut() {
+                            out.push(last);
+                        }
                     } else {
                         out.extend(items.iter_mut());
                     }
                 }
-                _ => {}
-            },
+            }
             Self::CompoundChild(name) => {
                 if let Tag::Compound(compound) = parent {
                     if !compound.contains_key(name) {
@@ -200,7 +201,9 @@ impl Node {
                         .collect();
                     if matched.iter().all(|matched| !matched) {
                         items.push(pattern_tag);
-                        out.push(items.last_mut().expect("just pushed"));
+                        if let Some(last) = items.last_mut() {
+                            out.push(last);
+                        }
                     } else {
                         for (index, item) in items.iter_mut().enumerate() {
                             if matched[index] {
@@ -548,16 +551,15 @@ impl NbtPath {
                 return Err(expected_list(target));
             };
             let mut modified = false;
-            #[allow(clippy::cast_possible_wrap)] // list lengths are far below i32::MAX
-            let size = items.len() as i32;
-            let mut actual = if index < 0 { size + index + 1 } else { index };
-            for source in to_insert {
+            let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
+            let first = if index < 0 { size + index + 1 } else { index };
+            for (step, source) in to_insert.iter().enumerate() {
+                let actual = first.saturating_add(i32::try_from(step).unwrap_or(i32::MAX));
                 let at = usize::try_from(actual).map_err(|_| invalid_index(actual))?;
                 if at > items.len() {
                     return Err(invalid_index(actual));
                 }
                 items.insert(at, source.clone());
-                actual += 1;
                 modified = true;
             }
             modified_count += i32::from(modified);
@@ -868,7 +870,10 @@ mod tests {
         assert_eq!(path("a.b[]").get(&tag).unwrap().len(), 3);
         assert_eq!(path("d[{k:2}]").get(&tag).unwrap(), [compound("{k:2}")]);
         assert_eq!(path("c{x:1b}").get(&tag).unwrap(), [compound("{x:1b}")]);
-        assert_eq!(path("{a:{b:[1]}}").get(&tag).unwrap(), [tag.clone()]);
+        assert_eq!(
+            path("{a:{b:[1]}}").get(&tag).unwrap(),
+            std::slice::from_ref(&tag)
+        );
         assert_eq!(
             path("missing")
                 .get(&tag)

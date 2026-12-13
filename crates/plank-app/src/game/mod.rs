@@ -1682,7 +1682,7 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
-                save.command_storage = command_storage.clone();
+                save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,
                 )));

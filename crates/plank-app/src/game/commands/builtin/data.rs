@@ -41,6 +41,10 @@ const LEVEL: u8 = 2;
 
 /// A target (or source) of `/data`.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one target per command execution"
+)]
 enum Target {
     Block(BlockPos),
     Entity(SelectorTarget),
@@ -78,7 +82,9 @@ fn storage_access(
     name: &str,
 ) -> Result<Target, CommandSyntaxError> {
     let _ = exec;
-    Ok(context.argument::<Identifier>(name)?.clone()).map(Target::Storage)
+    Ok(Target::Storage(
+        context.argument::<Identifier>(name)?.clone(),
+    ))
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
@@ -186,21 +192,21 @@ impl Op {
         self,
         path: &NbtPath,
         target: &mut Compound,
-        source: Vec<Tag>,
+        source: &[Tag],
         index: Option<i32>,
     ) -> Result<i32, CommandSyntaxError> {
         let mut root = Tag::Compound(std::mem::take(target));
         let result = match self {
-            Self::Insert => path.insert(index.unwrap_or(0), &mut root, &source),
-            Self::Prepend => path.insert(0, &mut root, &source),
-            Self::Append => path.insert(-1, &mut root, &source),
+            Self::Insert => path.insert(index.unwrap_or(0), &mut root, source),
+            Self::Prepend => path.insert(0, &mut root, source),
+            Self::Append => path.insert(-1, &mut root, source),
             Self::Set => {
                 let last = source.last().ok_or_else(no_change)?;
                 path.set(&mut root, last)
             }
             Self::Merge => {
                 let mut combined = Compound::new();
-                for tag in &source {
+                for tag in source {
                     if is_too_deep(tag, 0) {
                         return Err(too_deep());
                     }
@@ -361,30 +367,29 @@ fn manipulate(
     access: Access,
 ) -> CommandOutcome {
     let target = access(context, exec, "target")?;
-    let source = match mode {
-        SourceMode::Value => vec![context.argument::<Tag>("value")?.clone()],
-        _ => {
-            let source = access(context, exec, "source")?;
-            let data = source.get_data(exec)?;
-            let path = || context.argument::<NbtPath>("sourcePath");
-            match mode {
-                SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
-                SourceMode::Path | SourceMode::StringPath => path()?.get(&Tag::Compound(data))?,
-                SourceMode::StringStart => {
-                    let start = get_integer(context, "start")?;
-                    stringify(path()?.get(&Tag::Compound(data))?, |text| {
-                        substring(text, start, None)
-                    })?
-                }
-                SourceMode::StringRange => {
-                    let start = get_integer(context, "start")?;
-                    let end = get_integer(context, "end")?;
-                    stringify(path()?.get(&Tag::Compound(data))?, |text| {
-                        substring(text, start, Some(end))
-                    })?
-                }
-                SourceMode::Value => unreachable!("handled above"),
+    let source = if mode == SourceMode::Value {
+        vec![context.argument::<Tag>("value")?.clone()]
+    } else {
+        let source = access(context, exec, "source")?;
+        let data = source.get_data(exec)?;
+        let path = || context.argument::<NbtPath>("sourcePath");
+        match mode {
+            SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
+            SourceMode::Path | SourceMode::StringPath => path()?.get(&Tag::Compound(data))?,
+            SourceMode::StringStart => {
+                let start = get_integer(context, "start")?;
+                stringify(&path()?.get(&Tag::Compound(data))?, |text| {
+                    substring(text, start, None)
+                })?
             }
+            SourceMode::StringRange => {
+                let start = get_integer(context, "start")?;
+                let end = get_integer(context, "end")?;
+                stringify(&path()?.get(&Tag::Compound(data))?, |text| {
+                    substring(text, start, Some(end))
+                })?
+            }
+            SourceMode::Value => unreachable!("handled above"),
         }
     };
     let index = match op {
@@ -393,7 +398,7 @@ fn manipulate(
     };
     let path = context.argument::<NbtPath>("targetPath")?.clone();
     let mut data = target.get_data(exec)?;
-    let changed = op.apply(&path, &mut data, source, index)?;
+    let changed = op.apply(&path, &mut data, &source, index)?;
     if changed == 0 {
         return Err(no_change());
     }
@@ -425,9 +430,8 @@ fn remove_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Comman
     let data = target.get_data(exec)?;
     let mut root = Tag::Compound(data);
     let count = path.remove(&mut root);
-    let data = match root {
-        Tag::Compound(updated) => updated,
-        _ => unreachable!("remove keeps the root a compound"),
+    let Tag::Compound(data) = root else {
+        unreachable!("remove keeps the root a compound");
     };
     if count == 0 {
         return Err(no_change());
@@ -456,7 +460,7 @@ fn get_data(
     if tags.len() > 1 {
         return Err(command_error_key("commands.data.get.multiple", vec![]));
     }
-    let tag = tags.pop().expect("one tag");
+    let tag = tags.remove(0);
     if scale == Some(true) {
         let scale = get_double(context, "scale")?;
         let Some(value) = tag.to_double() else {
@@ -659,8 +663,7 @@ fn player_data(exec: &mut Exec<'_>, connection: plank_ports::ConnectionId) -> Co
     };
     let mut data = player
         .living_save_raw()
-        .map(|raw| std::sync::Arc::unwrap_or_clone(raw))
-        .unwrap_or_default();
+        .map_or_default(std::sync::Arc::unwrap_or_clone);
     data.remove("id");
     let pos = player.pos();
     data.insert(
@@ -757,7 +760,7 @@ fn get_as_text(tag: &Tag) -> Result<String, CommandSyntaxError> {
 
 /// `stringifyTagList`.
 fn stringify(
-    tags: Vec<Tag>,
+    tags: &[Tag],
     process: impl Fn(&str) -> Result<String, CommandSyntaxError>,
 ) -> Result<Vec<Tag>, CommandSyntaxError> {
     tags.iter()
@@ -822,8 +825,9 @@ mod shape {
         let node = &packet.nodes[usize::try_from(id).unwrap()];
         let name = match &node.kind {
             CommandNodeKind::Root => unreachable!(),
-            CommandNodeKind::Literal { name } => name.clone(),
-            CommandNodeKind::Argument { name, .. } => name.clone(),
+            CommandNodeKind::Literal { name } | CommandNodeKind::Argument { name, .. } => {
+                name.clone()
+            }
         };
         let path = if path.is_empty() {
             name
