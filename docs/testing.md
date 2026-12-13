@@ -320,7 +320,8 @@ Never exercised (56 ids, from the same runs): login 1 hello, 3 login_compression
 125 tab_list, 126 tag_query, 129 test_instance_block_status, 132 transfer,
 137 update_tags, 139 custom_report_details, 140 server_links, 142 clear_dialog,
 143 show_dialog. These are either not implemented in Plank yet or not reached by these
-suites; the release checklist requires each to get a case or a documented reason.
+suites; the release checklist requires each to get a case or a documented reason, and the
+per-id reasons are in [research/packet-oracle-never.md](research/packet-oracle-never.md).
 
 ## Ticks, fluids and redstone (M9)
 
