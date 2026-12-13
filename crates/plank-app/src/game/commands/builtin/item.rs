@@ -458,14 +458,13 @@ pub(super) fn slots_of(
     let targets = resolve_targets(context, exec, access, name)?;
     let mut stacks = Vec::new();
     for named in targets {
-        match read_slots(exec.state(), named.target, ids) {
-            Ok(found) => stacks.extend(found.into_iter().map(|(_, stack)| stack)),
-            Err(()) => {
-                let Target::Block(pos) = named.target else {
-                    continue;
-                };
-                return Err(not_a_container(pos, true));
-            }
+        if let Ok(found) = read_slots(exec.state(), named.target, ids) {
+            stacks.extend(found.into_iter().map(|(_, stack)| stack));
+        } else {
+            let Target::Block(pos) = named.target else {
+                continue;
+            };
+            return Err(not_a_container(pos, true));
         }
     }
     Ok(stacks)

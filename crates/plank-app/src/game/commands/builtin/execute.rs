@@ -1130,12 +1130,13 @@ fn predicate_node(
         execute,
         argument("predicate", LootPredicateArgument),
         expected,
-        Arc::new(|context, exec| predicate_condition(context, exec)),
+        Arc::new(predicate_condition),
     ))
 }
 
 /// `if|unless ...`: every condition Plank implements, forking back to `execute` when it
 /// holds (`expected`) or not (`unless`).
+#[allow(clippy::too_many_lines, reason = "one branch per vanilla condition")]
 fn conditionals(
     registry: &mut CommandRegistry,
     execute: NodeId,
