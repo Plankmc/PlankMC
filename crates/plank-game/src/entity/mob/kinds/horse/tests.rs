@@ -1492,3 +1492,122 @@ fn m11d_ha_legacy_equipment_keys_load() {
         item("minecraft:iron_horse_armor")
     );
 }
+
+/// The synched flags byte the tracker would send next for the horse `id`.
+fn sent_flags(world: &mut MemoryWorld, id: i32) -> Option<u8> {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let type_id = entity.base.type_id;
+    let slot = index(type_id, "DATA_ID_FLAGS").unwrap();
+    entity
+        .base
+        .data
+        .pack_dirty_typed(type_id)
+        .into_iter()
+        .find_map(|(i, value)| match value {
+            DataValue::Byte(flags) if i == slot => Some(flags),
+            _ => None,
+        })
+}
+
+/// A rear lasts 20 ticks and the cleared flag is resent (as an explicit zero byte, not left
+/// out of the dirty values).
+#[test]
+fn rearing_clears_and_resends_the_flag() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    stand_if_possible(&mut cx);
+    assert_eq!(sent_flags(&mut world, id), Some(FLAG_STANDING));
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    for _ in 0..19 {
+        post_tick(&mut cx);
+    }
+    assert!(horse_of(cx.world, id).is_standing());
+    post_tick(&mut cx);
+    assert!(!horse_of(cx.world, id).is_standing());
+    assert_eq!(sent_flags(&mut world, id), Some(0));
+}
+
+/// Grazing stops after 51 steps and the cleared eating flag is resent.
+#[test]
+fn grazing_clears_and_resends_the_flag() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |h| h.eating = true);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    for _ in 0..50 {
+        ai_step(&mut cx);
+    }
+    assert!(horse_of(cx.world, id).eating);
+    ai_step(&mut cx);
+    assert!(!horse_of(cx.world, id).eating);
+    assert_eq!(horse_of(cx.world, id).eating_counter, 0);
+    assert_eq!(sent_flags(&mut world, id), Some(0));
+}
+
+/// The open mouth closes on the 30th tick and the clear is resent.
+#[test]
+fn open_mouth_clears_and_resends_the_flag() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    open_mouth(&mut cx);
+    assert_eq!(sent_flags(&mut world, id), Some(FLAG_OPEN_MOUTH));
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    for _ in 0..29 {
+        post_tick(&mut cx);
+    }
+    assert!(horse_of(cx.world, id).open_mouth);
+    post_tick(&mut cx);
+    assert!(!horse_of(cx.world, id).open_mouth);
+    assert_eq!(sent_flags(&mut world, id), Some(0));
+}
+
+/// `makeMad` on a rearing horse does nothing (vanilla's `!isStanding()` guard); rearing also
+/// ends grazing.
+#[test]
+fn make_mad_skips_a_rearing_horse_and_rearing_stops_grazing() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    edit_horse(&mut world, id, |h| {
+        h.stand_counter = 5;
+    });
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    make_mad(&mut cx);
+    assert_eq!(horse_of(cx.world, id).stand_counter, 5);
+    edit_horse(&mut *cx.world, id, |h| {
+        h.stand_counter = 0;
+        h.eating = true;
+    });
+    stand_if_possible(&mut cx);
+    assert!(!horse_of(cx.world, id).eating);
+    assert_eq!(horse_of(cx.world, id).stand_counter, 20);
+}

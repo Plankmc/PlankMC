@@ -90,6 +90,11 @@ which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rco
 and `rcon.password`. A new `server.properties` has `white-list=true`, as in vanilla; add
 yourself with `whitelist add <name>` from the console.
 
+`/plank tps` (also `/plank:plank tps`; operators of level 2, the console and RCON) shows the TPS
+over the last 1, 5 and 15 minutes and the tick times (average, least and greatest, in
+milliseconds) over the last 5 seconds, 10 seconds and 1 minute, colored like Paper's `/tps` and
+`/mspt`. More `/plank` subcommands will go under the same command.
+
 ## Blocks, items and light
 
 Players break and place blocks with Paper's timing and packet order, edit signs, use their
