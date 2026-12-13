@@ -112,6 +112,7 @@ impl Levels {
 }
 
 fn levels() -> Levels {
+    plank_mojang::testing::install_lang().expect("official server jar");
     let mut world = WorldInfo::transient(
         "world",
         5,

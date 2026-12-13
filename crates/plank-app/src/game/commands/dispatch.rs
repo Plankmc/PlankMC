@@ -557,6 +557,7 @@ mod tests {
     }
 
     fn registry() -> CommandRegistry {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let mut registry = CommandRegistry::new();
         registry.register(
             literal("gamemode")

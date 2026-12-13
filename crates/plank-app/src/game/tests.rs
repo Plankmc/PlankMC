@@ -154,6 +154,7 @@ pub(super) fn state_full(
     configure: impl FnOnce(&mut ServerSettings),
     ports: AppPorts,
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    plank_mojang::testing::install_lang().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let mut tuning = StorageTuning {

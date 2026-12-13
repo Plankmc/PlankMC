@@ -453,6 +453,7 @@ fn self_names_uuids_and_random() {
 
 #[test]
 fn single_and_non_empty_lookups() {
+    plank_mojang::testing::install_lang().expect("official server jar");
     let world = world();
     let source = origin_console();
     let error = selector("@a").player(&source, &world).unwrap_err();
