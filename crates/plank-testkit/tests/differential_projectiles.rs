@@ -2716,6 +2716,51 @@ fn projectiles_bottle() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// projectiles_fishing (the fishing rod: cast, hook in water, reel in)
+// ---------------------------------------------------------------------------------------------
+
+/// A survival player casts a fishing rod straight down into a pool, the hook spawns (its
+/// `add_entity` data is its owner's id) and bobs for a few ticks (the first bite waits at least
+/// 100 ticks, so none comes), then reels in: the retrieve sound and the removal. The cast's
+/// motion is random (`triangle` draws), so motions are hidden; the hook's start, its spawn
+/// bundle, the sounds and the removal are compared as event lines. A bite is random (100 to 600
+/// ticks), so the catch itself is covered by Plank's unit tests.
+async fn fishing_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[("Alpha", "survival", "0.5 -60 4.5 180 90")],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    build(
+        &mut s,
+        &[
+            fill(p(-3, -62, -3), p(3, -61, 3), "water"),
+            give("Alpha", "weapon.mainhand", "fishing_rod"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+    use_main(&mut s, "cast", "Alpha", 180.0, 90.0, None).await?;
+    s.steps("hook flight", 6).await?;
+    use_main(&mut s, "reel in", "Alpha", 180.0, 90.0, None).await?;
+    s.steps("after reel in", 2).await?;
+    s.wait(Duration::from_millis(500)).await?;
+    finish(s, &|line: &str| throw_lines(line)).await
+}
+
+fn fishing(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(fishing_script(server))
+}
+
+/// A fishing rod cast into water and reeled in (see [`fishing_script`]).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_fishing() {
+    differential("projectiles_fishing", &TickSetup::default(), fishing);
+}
+
+// ---------------------------------------------------------------------------------------------
 // projectiles_pearl_relog (case 17, the player file)
 // ---------------------------------------------------------------------------------------------
 

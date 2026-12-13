@@ -15,6 +15,8 @@ pub mod components;
 pub mod drops;
 pub mod entity;
 pub mod eval;
+pub mod fishing;
+pub mod item_functions;
 pub mod random;
 pub mod table;
 

@@ -459,6 +459,18 @@ fn apply(
                 ComponentValue::Int(value),
             );
         }
+        FunctionKind::SetDamage { damage, add } => {
+            let mut stack = ItemStack::new(drop.item, drop.count.max(1), drop.patch.clone());
+            super::item_functions::set_damage(&mut stack, *add, || float(damage, random));
+            drop.patch = stack.patch().clone();
+        }
+        FunctionKind::EnchantWithLevels { levels, options } => {
+            let cost = int(levels, random);
+            let mut stack = ItemStack::new(drop.item, drop.count.max(1), drop.patch.clone());
+            super::item_functions::enchant_with_levels(&mut stack, random, cost, options.as_ref());
+            drop.item = stack.item();
+            drop.patch = stack.patch().clone();
+        }
         FunctionKind::CopyState { properties } => {
             let mut current = match drop.get(ComponentType::BLOCK_STATE) {
                 Some(ComponentValue::BlockState(props)) => (*props).clone(),
@@ -639,18 +651,28 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
                 )
             })
         }),
-        Condition::LocationCheck { offset, block } => {
+        Condition::LocationCheck {
+            offset,
+            block,
+            biomes,
+        } => {
             let pos = BlockPos::new(
                 ctx.pos.x + offset[0],
                 ctx.pos.y + offset[1],
                 ctx.pos.z + offset[2],
             );
-            match block {
+            let block_ok = match block {
                 Some(matcher) => {
                     ctx.world.is_loaded(pos) && block_matches(matcher, ctx.world.state(pos))
                 }
                 None => true,
-            }
+            };
+            block_ok
+                && biomes.as_ref().is_none_or(|biomes| {
+                    ctx.world.is_loaded(pos)
+                        && biomes
+                            .contains(&crate::environment::biome_zoom::biome_at(ctx.world, pos))
+                })
         }
     }
 }

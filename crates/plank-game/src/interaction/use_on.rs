@@ -773,6 +773,9 @@ pub struct ItemUse {
     /// What a throw reads about the thrower beyond the placer (M10b B11, B30; filled by the
     /// application for `use_item`).
     pub shooter: super::shoot::ShooterMotion,
+    /// The player's `luck` attribute (`Player.getLuck`; filled by the application for
+    /// `use_item`): a fishing rod's reel-in adds it to the hook's luck.
+    pub luck: f32,
 }
 
 impl ItemUse {
@@ -787,6 +790,7 @@ impl ItemUse {
                 on_ground: false,
                 fall_flying: false,
             },
+            luck: 0.0,
         }
     }
 }

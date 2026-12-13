@@ -185,6 +185,8 @@ pub enum Condition {
         offset: [i32; 3],
         /// The block there.
         block: Option<BlockMatcher>,
+        /// The biomes the position may be in (`biomes`; any when absent).
+        biomes: Option<Vec<u32>>,
     },
     /// `entity_properties` with an empty predicate: true when the entity exists.
     EntityPresent,
@@ -307,6 +309,23 @@ pub enum FunctionKind {
     SetOminousBottleAmplifier {
         /// The amplifier.
         amplifier: IntProvider,
+    },
+    /// `set_damage` (fishing: the junk and treasure tools): the damage as a fraction of the
+    /// durability used, replacing the stack's (or adding to the fraction left with `add`).
+    SetDamage {
+        /// The fraction of the durability that is used up (a float provider).
+        damage: FloatProvider,
+        /// Add to the stack's own fraction instead of replacing it.
+        add: bool,
+    },
+    /// `enchant_with_levels` (fishing: the treasure book, bow and rod): enchants the stack as
+    /// an enchanting table would at `levels`, from the `options` (every enchantment when
+    /// absent).
+    EnchantWithLevels {
+        /// The enchantment cost in levels.
+        levels: IntProvider,
+        /// `options`: the enchantments to choose from.
+        options: Option<crate::village::trade_tables::data::TagSet>,
     },
 }
 
@@ -581,16 +600,24 @@ impl Decoder<'_> {
                     opt_i32(object.get("offsetY"), 0)?,
                     opt_i32(object.get("offsetZ"), 0)?,
                 ];
-                let block = match object.get("predicate") {
+                let (block, biomes) = match object.get("predicate") {
                     Some(predicate) => {
                         let predicate = obj(predicate, "location predicate")?;
-                        check_keys(predicate, &["block"], "location predicate")?;
-                        predicate.get("block").map(block_matcher).transpose()?
+                        check_keys(predicate, &["block", "biomes"], "location predicate")?;
+                        let biomes = predicate.get("biomes").map(biome_list).transpose()?;
+                        (
+                            predicate.get("block").map(block_matcher).transpose()?,
+                            biomes,
+                        )
                     }
-                    None => None,
+                    None => (None, None),
                 };
                 (
-                    Condition::LocationCheck { offset, block },
+                    Condition::LocationCheck {
+                        offset,
+                        block,
+                        biomes,
+                    },
                     &["offsetX", "offsetY", "offsetZ", "predicate"],
                 )
             }
@@ -799,6 +826,34 @@ impl Decoder<'_> {
                 },
                 &["amplifier"],
             ),
+            "minecraft:set_damage" if self.lenient => (
+                FunctionKind::SetDamage {
+                    damage: float_provider(
+                        object.get("damage").ok_or("set_damage without damage")?,
+                    )?,
+                    add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                },
+                &["damage", "add"],
+            ),
+            "minecraft:enchant_with_levels" if self.lenient => (
+                FunctionKind::EnchantWithLevels {
+                    levels: int_provider(
+                        object
+                            .get("levels")
+                            .ok_or("enchant_with_levels without levels")?,
+                    )?,
+                    options: object
+                        .get("options")
+                        .map(|value| {
+                            crate::village::trade_tables::data::TagSet::decode(
+                                value,
+                                crate::village::trade_tables::data::TagRegistry::Enchantment,
+                            )
+                        })
+                        .transpose()?,
+                },
+                &["levels", "options"],
+            ),
             other => return Err(format!("unsupported function {other}")),
         };
         let mut allowed = vec!["type", "condition"];
@@ -938,6 +993,18 @@ fn registry_id(registry: &str, name: &str) -> Result<u32> {
 }
 
 /// A holder set: `#tag`, one id, or a list of ids.
+/// A `biomes` list (a biome id or a list of them) as the biome ids.
+fn biome_list(value: &Value) -> Result<Vec<u32>> {
+    let lookup = |value: &Value| -> Result<u32> {
+        let name = string(Some(value), "biome")?;
+        crate::environment::climate::biome_id(name).ok_or_else(|| format!("no biome {name}"))
+    };
+    match value {
+        Value::Array(list) => list.iter().map(lookup).collect(),
+        other => Ok(vec![lookup(other)?]),
+    }
+}
+
 fn id_set(value: &Value, registry: &str) -> Result<IdSet> {
     let lookup = |name: &str| -> Result<u32> {
         if registry == "minecraft:block" {
@@ -1255,6 +1322,9 @@ pub struct EntityPredicate {
     pub sheep_sheared: Option<bool>,
     /// `minecraft:type_specific/cube_mob`'s `size`: the inclusive `(min, max)` bounds (M11c1 CU).
     pub cube_size: Option<(Option<i32>, Option<i32>)>,
+    /// `minecraft:type_specific/fishing_hook`'s `in_open_water`: the hook's open-water flag
+    /// (a fishing hook only).
+    pub fishing_in_open_water: Option<bool>,
     /// A sub-predicate of a species or component the game does not simulate yet (raider
     /// captain): the predicate never matches.
     pub unsupported: bool,
@@ -1602,6 +1672,17 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                     Some(_) => return Err("sheep predicate: sheared".to_owned()),
                 }
                 if object.keys().any(|key| key != "sheared") {
+                    predicate.unsupported = true;
+                }
+            }
+            "type_specific/fishing_hook" => {
+                let object = obj(part, "fishing hook predicate")?;
+                match object.get("in_open_water") {
+                    None => {}
+                    Some(Value::Bool(open)) => predicate.fishing_in_open_water = Some(*open),
+                    Some(_) => return Err("fishing hook predicate: in_open_water".to_owned()),
+                }
+                if object.keys().any(|key| key != "in_open_water") {
                     predicate.unsupported = true;
                 }
             }

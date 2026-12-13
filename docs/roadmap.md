@@ -110,7 +110,7 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   (with its activation range) and saved with their chunks; item frames, paintings, armor
   stands, minecarts, boats, end crystals and leash knots are shown and saved as stored but never
   move, break or carry riders (M11 or later). Projectiles came with M10b and lightning with M11c1;
-  vehicles and fishing in M11 or later. Since M11a the zombie, husk, skeleton, cow, chicken and armadillo
+  vehicles in M11 or later and fishing since the fishing package. Since M11a the zombie, husk, skeleton, cow, chicken and armadillo
   are simulated, and since M11b so are the creeper, spiders, enderman, slime, witch, pig, sheep,
   squids, fish and bat, since M11c1 the other hostile mobs (zombie family, nether mobs,
   guardians, shulker, phantom, illagers) and since M11c2 the ender dragon, the wither, the
