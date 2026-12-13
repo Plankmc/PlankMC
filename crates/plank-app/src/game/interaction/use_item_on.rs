@@ -663,6 +663,13 @@ impl ServerState {
             self.resync_held_slot(connection, hand == Hand::Off, true);
             return;
         }
+        // `MapItem.useOn`: a filled map on a banner toggles its marker.
+        if let Some(toggled) = self.toggle_map_banner(&before, hit.pos) {
+            if toggled {
+                self.swing(connection, hand, SwingSource::Client);
+            }
+            return;
+        }
         let mut stack = before.clone();
         let (mut outcome, menu) = self.run_use(connection, placer, |world, context| {
             use_on::use_item_on(world, context, hand, &mut stack, &other_hand, hit)

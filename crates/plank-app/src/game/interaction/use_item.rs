@@ -98,6 +98,15 @@ impl ServerState {
         if before.is_empty() {
             return;
         }
+        // `EmptyMapItem.use`: an empty map becomes a filled map of this level.
+        if placer.mode != GameMode::Spectator
+            && before.item().name() == "minecraft:map"
+            && self.use_empty_map(connection, hand)
+        {
+            self.sync_inventory_after_use(connection, &placer, hand, &before);
+            self.swing(connection, hand, SwingSource::Server);
+            return;
+        }
         // ADR 0022: `player.interact` (`RIGHT_CLICK_AIR`). A cancel skips the use and sends
         // the whole inventory, as Paper's `updateInventory`.
         if self.interact_cancelled(connection, InteractAction::RightClickAir, hand, &before) {

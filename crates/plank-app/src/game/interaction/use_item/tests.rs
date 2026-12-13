@@ -149,6 +149,42 @@ fn cooldowns(recorder: &Recorder) -> Vec<(String, i32)> {
         .collect()
 }
 
+/// `EmptyMapItem.use`: an empty map becomes a filled map of the level at the player's
+/// position (scale 0, tracking on, not unlimited), saved under a fresh id.
+#[test]
+fn an_empty_map_becomes_a_filled_map() {
+    use plank_items::{ComponentType, ComponentValue};
+
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:map", 1);
+    use_item(&mut state, 1);
+    let stack = state.players[&1].inventory().items.stack(0).unwrap();
+    assert_eq!(stack.item().name(), "minecraft:filled_map");
+    assert_eq!(stack.count(), 1);
+    let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) else {
+        panic!("no map id");
+    };
+    let entry = state.world.maps.get(*id).unwrap();
+    assert_eq!(entry.data.scale, 0);
+    assert!(entry.data.tracking_position);
+    assert!(!entry.data.unlimited_tracking);
+    assert_eq!(entry.data.dimension.as_str(), "minecraft:overworld");
+    assert_eq!((entry.data.center_x, entry.data.center_z), (0, 0));
+    // The sound and the held slot update reach the user.
+    let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
+    assert!(ids.contains(&ids::SOUND));
+    assert!(ids.contains(&ids::CONTAINER_SET_SLOT));
+}
+
+/// A held map is scanned on the next tick and its data sent (`map_item_data`).
+#[test]
+fn a_held_map_sends_its_data() {
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:map", 1);
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
+    assert!(ids.contains(&ids::MAP_ITEM_DATA), "{ids:?}");
+}
+
 fn hotbar_count(state: &ServerState) -> i32 {
     state.players[&1]
         .inventory()

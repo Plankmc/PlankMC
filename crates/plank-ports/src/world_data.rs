@@ -59,6 +59,11 @@ pub struct WorldInfo {
     /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
     /// A refused or unreadable file reads as `None` and is never written.
     pub scoreboard: Option<plank_nbt::Compound>,
+    /// The overworld's saved maps (`maps/<id>` saved data): the map id and the document's
+    /// `data` compound, in id order.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The last map id handed out (the overworld's `maps/last_id` saved data; -1 when none).
+    pub last_map_id: i32,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -106,6 +111,8 @@ impl WorldInfo {
             portal_tickets: Vec::new(),
             raids: None,
             scoreboard: None,
+            maps: Vec::new(),
+            last_map_id: -1,
         }
     }
 }
@@ -153,6 +160,19 @@ impl WorldInfo {
                 .iter()
                 .find(|data| data.level == level)
                 .map_or(BorderSettings::DEFAULT, |data| data.border)
+        }
+    }
+
+    /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
+    /// overworld, the level's own otherwise.
+    pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
+        if level == LevelId::OVERWORLD {
+            &self.maps
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(&[], |data| &data.maps)
         }
     }
 
@@ -280,6 +300,9 @@ pub struct LevelData {
     pub raids: Option<plank_nbt::Compound>,
     /// The level's world border (its `world_border` saved data).
     pub border: BorderSettings,
+    /// The level's saved maps (`maps/<id>` saved data): the map id and the document's `data`
+    /// compound, in id order.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -576,6 +599,19 @@ pub struct LevelSave {
     pub scoreboard: Option<Box<plank_nbt::Compound>>,
 }
 
+/// Maps to save: the map documents that changed in a level, and (for the overworld) the map
+/// id counter. A level's maps are separate saved-data files (`maps/<id>`), so they are not part
+/// of [`LevelSave`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MapsSave {
+    /// The level whose maps are saved.
+    pub level: LevelId,
+    /// Changed maps: the map id and its saved-data `data` compound.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The last map id, when the overworld's counter changed.
+    pub last_map_id: Option<i32>,
+}
+
 impl LevelSave {
     /// A save of the overworld's game time, the clocks and the default game mode only: every
     /// other value stays as stored.
@@ -698,6 +734,7 @@ mod tests {
                 warning_time: 15,
                 ..BorderSettings::DEFAULT
             },
+            maps: Vec::new(),
         });
         assert_eq!(
             info.generator_of(LevelId::END),

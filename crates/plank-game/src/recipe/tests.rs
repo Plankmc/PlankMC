@@ -56,6 +56,43 @@ fn craft(width: usize, cells: &[&str]) -> Option<(String, ItemStack)> {
     craft_stacks(width, &grid(width, cells))
 }
 
+/// Map extending: a 3x3 of paper around a filled map with saved data, below scale 4; the
+/// result carries `map_post_processing` `scale`.
+#[test]
+fn map_extending_extends_a_map_below_max_scale() {
+    let mut cells = grid(
+        3,
+        &[
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+            "filled_map",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+        ],
+    );
+    cells[4].set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    let mut input = CraftingInput::of_grid(3, 3, &cells);
+    // The map data is unknown, or at the largest scale: no match.
+    input.map_scale = None;
+    assert!(manager().find_crafting(&input, None).is_none());
+    input.map_scale = Some(4);
+    assert!(manager().find_crafting(&input, None).is_none());
+    input.map_scale = Some(0);
+    let found = manager().find_crafting(&input, None).unwrap();
+    let recipe = manager().get(found).unwrap();
+    assert_eq!(recipe.id, "minecraft:map_extending");
+    let out = matching::assemble(recipe, &input);
+    assert_eq!(out.item().name(), "minecraft:filled_map");
+    assert_eq!(
+        out.get(ComponentType::MAP_POST_PROCESSING),
+        Some(&ComponentValue::Enum(1))
+    );
+}
+
 #[test]
 fn registry_order_is_java_identifier_order() {
     let ids: Vec<&str> = manager().recipes().iter().map(|r| r.id.as_str()).collect();

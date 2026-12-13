@@ -30,6 +30,7 @@ pub mod game_rules;
 pub mod items;
 pub mod lang;
 pub mod light;
+pub mod map_color;
 pub mod mob_data;
 pub mod physics;
 pub mod providers;
