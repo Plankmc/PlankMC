@@ -199,6 +199,15 @@ pub struct WorldContext {
     /// gateway without a matching entry derives it from its age
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
+    /// The beacons' transient beam state (V1: `BeaconBlockEntity`'s sections and scan position),
+    /// by position.
+    pub beacon_beams:
+        std::collections::HashMap<BlockPos, crate::block_entity::beacon::BeaconRuntime>,
+    /// The conduits' transient state (V1: tick count, activity, frame blocks, next short
+    /// ambient sound), by position.
+    pub conduits: std::collections::HashMap<BlockPos, crate::block_entity::conduit::ConduitRuntime>,
+    /// The vaults' transient state (V1: the last failed insertion's time), by position.
+    pub vaults: std::collections::HashMap<BlockPos, crate::block_entity::vault::VaultRuntime>,
     /// The plugin hooks (ADR 0022): [`crate::hooks::NoHooks`] until the application installs
     /// the host. Shared by every level.
     pub hooks: std::sync::Arc<dyn crate::hooks::GameHooks>,
@@ -317,6 +326,9 @@ impl WorldContext {
             crossbow_sounds: CrossbowSoundFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
+            beacon_beams: std::collections::HashMap::new(),
+            conduits: std::collections::HashMap::new(),
+            vaults: std::collections::HashMap::new(),
             hooks: std::sync::Arc::new(crate::hooks::NoHooks),
             path_cache: crate::entity::ai::path::cache::PathTypeCache::default(),
             loot_sequences: RandomSequences::new(0),

@@ -17,6 +17,7 @@ pub mod entity;
 pub mod eval;
 pub mod random;
 pub mod table;
+pub mod trial_chamber;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

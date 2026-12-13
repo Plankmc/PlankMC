@@ -63,9 +63,11 @@
 //! [`Live::storage`] (menus) or `container::insert` (hoppers, droppers, crafters). Every other
 //! container lends its contents as they are.
 
+pub mod beacon;
 pub mod beehive;
 pub mod brewing;
 pub mod campfire;
+pub mod conduit;
 pub mod creaking_heart;
 pub mod furnace;
 pub mod gateway;
@@ -76,6 +78,7 @@ pub mod sculk;
 pub mod shulker;
 pub mod spawner;
 pub mod trial_spawner;
+pub mod vault;
 
 use std::collections::HashMap;
 

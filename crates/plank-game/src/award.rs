@@ -78,4 +78,6 @@ pub mod trigger {
     pub const FALL_FROM_HEIGHT: &str = "minecraft:fall_from_height";
     /// `CriteriaTriggers.ITEM_DURABILITY_CHANGED`.
     pub const ITEM_DURABILITY_CHANGED: &str = "minecraft:item_durability_changed";
+    /// `CriteriaTriggers.CONSTRUCT_BEACON`.
+    pub const CONSTRUCT_BEACON: &str = "minecraft:construct_beacon";
 }

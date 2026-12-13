@@ -80,9 +80,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 - Survival gaps a player notices: no sleeping (beds set the spawn only, the night is not
   skipped); anvils, enchanting tables, grindstones, stonecutters, smithing tables, looms,
   cartography tables and beacons do not open; item frames, paintings and armor stands cannot be
-  placed, broken or posed (they are shown and saved as stored); beacons, conduits and vaults
-  do not tick; no maps; fishing and loot-table containers (structure chests) are being added
-  on top of v1.0.
+  placed, broken or posed (they are shown and saved as stored); no maps; fishing and loot-table
+  containers (structure chests) are being added on top of v1.0.
 - Smaller gaps: only players block block placement (not mobs, boats, minecarts or falling
   blocks); a sitting cat does not block a chest; nether portals spawn no zombified piglins;
   potent sulfur places its default state; movement game events (steps, swimming, landing) are
