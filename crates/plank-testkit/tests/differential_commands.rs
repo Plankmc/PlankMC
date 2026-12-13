@@ -1344,6 +1344,9 @@ async fn feedback_script(server: &Server) -> Report {
         "item replace block 5 -60 5 container.99 with minecraft:stone",
         "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
         "place feature minecraft:end_platform 4 -60 4",
+        "place template minecraft:igloo/bottom 5 -60 5",
+        "place structure minecraft:village_plains 5 -60 5",
+        "place jigsaw minecraft:village/plains/town_centers minecraft:bottom 2 5 -60 5",
     ] {
         s.run("Alpha", command).await;
     }
