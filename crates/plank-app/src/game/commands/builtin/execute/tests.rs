@@ -745,14 +745,14 @@ fn if_predicate_evaluates_inline_conditions() {
     let mut levels = levels();
     levels.rcon("setblock 3 64 3 minecraft:stone");
     levels.rcon(
-        "execute positioned 3 64 3 if predicate {condition:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run setblock 14 64 14 minecraft:stone",
+        "execute positioned 3 64 3 if predicate {type:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run setblock 14 64 14 minecraft:stone",
     );
     assert_eq!(
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(14, 64, 14)),
         stone()
     );
     levels.rcon(
-        "execute unless predicate {condition:\"minecraft:random_chance\",chance:0.0} run setblock 15 64 15 minecraft:stone",
+        "execute unless predicate {type:\"minecraft:random_chance\",chance:0.0} run setblock 15 64 15 minecraft:stone",
     );
     assert_eq!(
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(15, 64, 15)),
@@ -760,14 +760,14 @@ fn if_predicate_evaluates_inline_conditions() {
     );
     // THIS_ENTITY is the source's entity.
     levels.rcon(
-        "execute as Alex if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 16 64 16 minecraft:stone",
+        "execute as Alex if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 16 64 16 minecraft:stone",
     );
     assert_eq!(
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(16, 64, 16)),
         stone()
     );
     levels.rcon(
-        "execute if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 17 64 17 minecraft:stone",
+        "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 17 64 17 minecraft:stone",
     );
     assert_ne!(
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(17, 64, 17)),
