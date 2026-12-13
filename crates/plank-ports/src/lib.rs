@@ -371,9 +371,14 @@ pub trait ChunkGenerator: Send + Sync {
     /// the chunk of `pos` and places its pieces into `level`. False when the structure is
     /// unknown or has no generator, or its start is invalid. The default knows no
     /// structures.
-    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
+    fn place_structure(
+        &self,
+        structure: &str,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
         let _ = (structure, pos, level);
-        false
+        PlaceOutcome::Failed
     }
 
     /// `/place jigsaw`: generates a jigsaw structure from `pool` toward `target` with at
@@ -386,9 +391,9 @@ pub trait ChunkGenerator: Send + Sync {
         max_depth: i32,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         let _ = (pool, target, max_depth, pos, level);
-        false
+        PlaceOutcome::Failed
     }
 
     /// `/place template`: places the structure template `template` at `pos`, with
@@ -409,12 +414,23 @@ pub trait ChunkGenerator: Send + Sync {
         seed: i64,
         strict: bool,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         let _ = (
             template, pos, rotation, mirror, integrity, seed, strict, level,
         );
-        false
+        PlaceOutcome::Failed
     }
+}
+
+/// What a `/place` world-generation action did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceOutcome {
+    /// The structure, jigsaw or template was placed.
+    Placed,
+    /// It could not be generated (an invalid start, an unknown id, a missing template).
+    Failed,
+    /// The placement needs chunks that are not loaded (`argument.pos.unloaded`).
+    NotLoaded,
 }
 
 /// A live level as a world-generation action (`/place`) reads and writes it: the server's

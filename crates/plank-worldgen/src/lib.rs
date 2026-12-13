@@ -40,9 +40,12 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
-use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel};
+use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
+
+use crate::feature::FeatureSet;
+use crate::structure::{BaseTerrain, StructureEnv, StructureRegistry};
 
 pub mod biome;
 pub mod carver;
@@ -160,6 +163,8 @@ impl fmt::Display for FlatWarning {
 pub struct FlatGenerator {
     layers: Vec<FlatLayer>,
     biome: u32,
+    /// The world seed (the structure random of `/place` when there is no decoration).
+    seed: i64,
     /// Fill simple light into generated chunks (see the crate documentation).
     simple_light: bool,
     /// The decoration, when the settings enable structures, features or lakes.
@@ -172,6 +177,7 @@ impl PartialEq for FlatGenerator {
     fn eq(&self, other: &Self) -> bool {
         self.layers == other.layers
             && self.biome == other.biome
+            && self.seed == other.seed
             && self.simple_light == other.simple_light
             && self.world.as_ref().map(|world| world.options())
                 == other.world.as_ref().map(|world| world.options())
@@ -187,6 +193,7 @@ impl FlatGenerator {
         Self {
             layers,
             biome,
+            seed: 0,
             simple_light: true,
             world: None,
         }
@@ -240,6 +247,7 @@ impl FlatGenerator {
             plains_biome_id()
         });
         let mut generator = Self::new(layers, biome);
+        generator.seed = seed;
         match Self::decoration(settings, &generator, void, dimension, seed) {
             Ok(world) => generator.world = world.map(Arc::new),
             Err(cause) => warnings.push(FlatWarning::GenerationUnavailable(cause)),
@@ -337,6 +345,62 @@ impl FlatGenerator {
         };
         chunk.with_scheduled_ticks(ticks)
     }
+
+    /// Runs a `/place` action on a flat level without decoration: the built-in structure and
+    /// feature registries, this world's biome and layers, and the flat heights (the same
+    /// environment a decorated flat level has, built on demand).
+    fn with_command_environment(
+        &self,
+        level: &mut dyn PlaceLevel,
+        run: impl FnOnce(&StructureRegistry, StructureEnv<'_>, &mut dyn PlaceLevel) -> PlaceOutcome,
+    ) -> PlaceOutcome {
+        static FEATURES: std::sync::OnceLock<Option<FeatureSet>> = std::sync::OnceLock::new();
+        static STRUCTURES: std::sync::OnceLock<Option<StructureRegistry>> =
+            std::sync::OnceLock::new();
+        let Some(features) = FEATURES
+            .get_or_init(|| crate::feature::FeatureCompiler::builtin().ok())
+            .as_ref()
+        else {
+            return PlaceOutcome::Failed;
+        };
+        let Some(registry) = STRUCTURES
+            .get_or_init(|| StructureRegistry::builtin().ok())
+            .as_ref()
+        else {
+            return PlaceOutcome::Failed;
+        };
+        let biomes = crate::biome::BiomeSource::Fixed(self.biome);
+        let rows: Vec<u16> = self
+            .layers
+            .iter()
+            .flat_map(|layer| {
+                std::iter::repeat_n(layer.state, usize::try_from(layer.height).unwrap_or(0))
+            })
+            .map(|state| {
+                if HeightmapKind::MotionBlocking.matches(state) {
+                    state
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let heights = crate::feature::provider::HeightContext {
+            min_y: 0,
+            height: 384,
+            sea_level: FLAT_SEA_LEVEL,
+        };
+        let env = StructureEnv {
+            seed: self.seed,
+            terrain: BaseTerrain::Flat(&rows),
+            biomes: &biomes,
+            router: None,
+            features,
+            registry,
+            heights,
+            level: heights,
+        };
+        run(registry, env, level)
+    }
 }
 
 impl ChunkGenerator for FlatGenerator {
@@ -429,17 +493,24 @@ impl ChunkGenerator for FlatGenerator {
         }
     }
 
-    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
-        let Some(world) = &self.world else {
-            return false;
-        };
-        crate::pipeline::place_structure_in(
-            world.structure_registry(),
-            world.structure_env(),
-            structure,
-            pos,
-            level,
-        )
+    fn place_structure(
+        &self,
+        structure: &str,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        if let Some(world) = &self.world {
+            return crate::pipeline::place_structure_in(
+                world.structure_registry(),
+                world.structure_env(),
+                structure,
+                pos,
+                level,
+            );
+        }
+        self.with_command_environment(level, |registry, env, level| {
+            crate::pipeline::place_structure_in(registry, env, structure, pos, level)
+        })
     }
 
     fn place_jigsaw(
@@ -449,18 +520,20 @@ impl ChunkGenerator for FlatGenerator {
         max_depth: i32,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
-        let Some(world) = &self.world else {
-            return false;
-        };
-        crate::structure::jigsaw::place_jigsaw(
-            &world.structure_env(),
-            level,
-            pool,
-            target,
-            max_depth,
-            pos,
-        )
+    ) -> PlaceOutcome {
+        if let Some(world) = &self.world {
+            return crate::structure::jigsaw::place_jigsaw(
+                &world.structure_env(),
+                level,
+                pool,
+                target,
+                max_depth,
+                pos,
+            );
+        }
+        self.with_command_environment(level, |_, env, level| {
+            crate::structure::jigsaw::place_jigsaw(&env, level, pool, target, max_depth, pos)
+        })
     }
 
     fn place_template(
@@ -473,7 +546,7 @@ impl ChunkGenerator for FlatGenerator {
         seed: i64,
         strict: bool,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         use crate::structure::types::{Mirror, Rotation};
 
         let rotation = match rotation {
