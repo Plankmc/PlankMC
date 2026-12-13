@@ -249,6 +249,28 @@ Not covered yet: the real server (the replay world is `plank-game`'s `MemoryWorl
 levels, brains, and larger scenarios (phases 2 and 3).  Cost: each iteration is one Paper
 boot plus a build, about 8 to 10 minutes on a cold VM.
 
+## The Plank side as a plugin-shaped extension
+
+The Plank half is `plank_game::lockstep::Lockstep`, a `GameHooks` implementation, not code in the
+tick loop, so it can later be re-exposed as a first-party plugin of Plank's own plugin system
+(M14) with the same shape as the Paper test plugin:
+
+| Paper test plugin (`Lockstep.java`) | Plank extension (`plank-game/src/lockstep.rs`) |
+|---|---|
+| `/lockstep begin <seed> ...` command | `Lockstep::begin(world, seed, spawning_chunks)` (a plugin command would call it) |
+| reseed `E`, `L`, `soundSeedGenerator`, Moonrise randoms by reflection | `MemoryWorld::seed_lockstep`: `entity_random`, `random`, `tick_random` from the seed |
+| every activation range set to 0 | `ActivationState::disable` |
+| `ServerTickEndEvent` listener writing one record per tick | `GameHooks::tick_end(scope, &TickEnd { game_time, world })`, a read-only hook; `Lockstep` appends a record |
+| spawn through the API (`world.spawn`, then `finalizeSpawn(COMMAND)`) | `lockstep::spawn_like_plugin` |
+| dump file `plugins/PlankSeed/<name>.txt` | `Lockstep::text()` (the same format, Java number formatting included) |
+
+`tick_end` is a new hook in the hooks layer (default: ignore); a host that wants it calls it after
+a level's tick (the in-memory replay world does; the application can). It is read-only on
+purpose: a plugin API for observing worlds needs a read view, and the event lends the level for
+the duration of the call. Seeding is the one thing a plugin cannot do through events, so a
+future plugin API would expose it as an explicitly test-only capability of the extension, off in
+normal play.
+
 ## Risks
 
 * **Residual nondeterminism on Paper** that the plugin does not know about (a source not in
