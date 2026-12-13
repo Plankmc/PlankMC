@@ -19,12 +19,12 @@ use plank_data::translation;
 
 use crate::packets::play::{
     AddEntity, AddTransientBlock, BlockEvent, BlockUpdate, EntityDataValue, Explode,
-    LevelParticles, OpenScreen, ParticleOptions, RemoveMobEffect, SectionBlockChange,
-    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound,
-    UpdateMobEffect,
+    LevelChunkWithLight, LevelParticles, OpenScreen, ParticleOptions, RemoveMobEffect,
+    SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef,
+    StopSound, UpdateMobEffect,
 };
 use crate::types::VarInt;
-use crate::{DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
+use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
 
 /// Why a packet could not be translated for a session.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -494,6 +494,117 @@ impl VersionTranslate for Explode {
     }
 }
 
+/// Entries of one block container (`PalettedContainer` of a section).
+const BLOCK_CONTAINER_ENTRIES: usize = 4096;
+/// Entries of one biome container.
+const BIOME_CONTAINER_ENTRIES: usize = 64;
+
+/// Which registry a section's paletted container holds.
+#[derive(Clone, Copy)]
+enum ContainerKind {
+    /// Block states, translated as global block state ids.
+    Blocks,
+    /// Biomes, translated as `minecraft:worldgen/biome` registry ids.
+    Biomes,
+}
+
+impl VersionTranslate for LevelChunkWithLight {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The sections are opaque in the packet type; each is a pair of paletted containers
+        // (blocks then biomes), so the bytes are walked to the end and each container is
+        // rewritten in place. The light arrays hold no registry id and are left untouched.
+        self.chunk.sections.0 = translate_sections(&self.chunk.sections.0, ids)?;
+        Ok(())
+    }
+}
+
+/// Rewrites every id of a serialized section list (`ChunkData::sections`).
+fn translate_sections(bytes: &[u8], ids: &IdTranslator) -> Result<Vec<u8>, TranslateError> {
+    let mut input = bytes;
+    let mut out = Vec::with_capacity(bytes.len());
+    // A section is two i16 counts, then the block and the biome container. There is no count
+    // on the wire, but every container is self-describing, so the list ends when input does.
+    while !input.is_empty() {
+        copy_bytes(&mut input, &mut out, 4)?;
+        translate_container(&mut input, &mut out, ContainerKind::Blocks, ids)?;
+        translate_container(&mut input, &mut out, ContainerKind::Biomes, ids)?;
+    }
+    Ok(out)
+}
+
+/// Copies `count` bytes from `input` to `out`.
+fn copy_bytes(input: &mut &[u8], out: &mut Vec<u8>, count: usize) -> Result<(), TranslateError> {
+    if input.len() < count {
+        return Err(DecodeError::UnexpectedEof.into());
+    }
+    let (head, rest) = input.split_at(count);
+    out.extend_from_slice(head);
+    *input = rest;
+    Ok(())
+}
+
+/// Rewrites one paletted container: the palette entries of a single-value or indirect palette,
+/// or every packed value of a direct (global) palette. The packed words of an indirect palette
+/// index the palette, so they are copied unchanged.
+fn translate_container(
+    input: &mut &[u8],
+    out: &mut Vec<u8>,
+    kind: ContainerKind,
+    ids: &IdTranslator,
+) -> Result<(), TranslateError> {
+    let entries = match kind {
+        ContainerKind::Blocks => BLOCK_CONTAINER_ENTRIES,
+        ContainerKind::Biomes => BIOME_CONTAINER_ENTRIES,
+    };
+    let translate = |id: i32| match kind {
+        ContainerKind::Blocks => ids.block_state(id),
+        ContainerKind::Biomes => ids.registry("minecraft:worldgen/biome", id),
+    };
+
+    let bits = u8::decode(input)?;
+    bits.encode(out)?;
+    if bits == 0 {
+        // Single-value palette: one id, no packed data.
+        let value = VarInt::decode(input)?.0;
+        VarInt(translate(value)?).encode(out)?;
+        return Ok(());
+    }
+
+    let palette_len = VarInt::decode(input)?.0;
+    let palette_len = usize::try_from(palette_len)
+        .map_err(|_| DecodeError::InvalidLength(i64::from(palette_len)))?;
+    VarInt(i32::try_from(palette_len).unwrap_or(i32::MAX)).encode(out)?;
+    for _ in 0..palette_len {
+        let value = VarInt::decode(input)?.0;
+        VarInt(translate(value)?).encode(out)?;
+    }
+
+    let bits = usize::from(bits);
+    let per_long = 64 / bits;
+    let longs = entries.div_ceil(per_long);
+    if palette_len > 0 {
+        // Indirect palette: the words index the translated palette.
+        copy_bytes(input, out, longs * 8)?;
+        return Ok(());
+    }
+    // Direct (global) palette: every packed value is an id of its own.
+    let mask = (1u64 << bits) - 1;
+    for _ in 0..longs {
+        let word = u64::decode(input)?;
+        let mut translated_word = 0u64;
+        for slot in 0..per_long {
+            if slot * bits >= 64 {
+                break;
+            }
+            let value = i32::try_from((word >> (slot * bits)) & mask).unwrap_or(i32::MAX);
+            let translated = u64::try_from(translate(value)?).unwrap_or(0);
+            translated_word |= (translated & mask) << (slot * bits);
+        }
+        translated_word.encode(out)?;
+    }
+    Ok(())
+}
+
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
 fn translate_payload(
@@ -532,6 +643,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
         "play", "clientbound", "minecraft:block_event" => BlockEvent,
         "play", "clientbound", "minecraft:explode" => Explode,
+        "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
     }
 }
 
@@ -835,6 +947,127 @@ mod tests {
             translated.explosion_sound,
             SoundEventRef::Registry(new_sound)
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Chunk palettes
+    // -----------------------------------------------------------------------------------------
+
+    fn varint(value: i32) -> Vec<u8> {
+        let mut out = Vec::new();
+        VarInt(value).encode(&mut out).unwrap();
+        out
+    }
+
+    /// A single-value paletted container.
+    fn single(id: i32) -> Vec<u8> {
+        let mut out = vec![0];
+        out.extend(varint(id));
+        out
+    }
+
+    /// An indirect paletted container with `words` zero packed longs.
+    fn indirect(values: &[i32], bits: u8, words: usize) -> Vec<u8> {
+        let mut out = vec![bits];
+        out.extend(varint(i32::try_from(values.len()).unwrap()));
+        for value in values {
+            out.extend(varint(*value));
+        }
+        out.extend(std::iter::repeat_n(0u8, words * 8));
+        out
+    }
+
+    /// A direct (global) paletted container.
+    fn direct(bits: u8, words: &[u64]) -> Vec<u8> {
+        let mut out = vec![bits];
+        out.extend(varint(0));
+        for word in words {
+            word.encode(&mut out).unwrap();
+        }
+        out
+    }
+
+    /// One section: the two counts, then the block and the biome container.
+    fn section(block: Vec<u8>, biome: Vec<u8>) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 0];
+        out.extend(block);
+        out.extend(biome);
+        out
+    }
+
+    fn chunk_packet(sections: Vec<u8>) -> LevelChunkWithLight {
+        use crate::packets::play::{ChunkData, LightData};
+        use crate::types::{BitSet, ByteArray};
+        LevelChunkWithLight {
+            x: 0,
+            z: 0,
+            chunk: ChunkData {
+                heightmaps: Vec::new(),
+                sections: ByteArray(sections),
+                block_entities: Vec::new(),
+            },
+            light: LightData {
+                sky_mask: BitSet::new(),
+                block_mask: BitSet::new(),
+                empty_sky_mask: BitSet::new(),
+                empty_block_mask: BitSet::new(),
+                sky_light: Vec::new(),
+                block_light: Vec::new(),
+            },
+        }
+    }
+
+    fn translated_chunk(packet: LevelChunkWithLight) -> LevelChunkWithLight {
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+        decode_exact::<LevelChunkWithLight>(body).unwrap()
+    }
+
+    #[test]
+    fn chunk_single_value_palettes_are_translated() {
+        let (old_state, new_state) = first_shifted_state();
+        let (old_biome, new_biome) = first_shifted_registry("minecraft:worldgen/biome");
+        let packet = chunk_packet(section(single(old_state), single(old_biome)));
+        assert_eq!(
+            translated_chunk(packet).chunk.sections.0,
+            section(single(new_state), single(new_biome))
+        );
+    }
+
+    #[test]
+    fn chunk_indirect_palette_is_translated_and_words_are_kept() {
+        let (old_state, new_state) = first_shifted_state();
+        // Bits 4: 16 values per long, 256 longs for 4096 block entries.
+        let packet = chunk_packet(section(indirect(&[0, old_state], 4, 256), single(0)));
+        let translated = translated_chunk(packet);
+        assert_eq!(
+            translated.chunk.sections.0,
+            section(indirect(&[0, new_state], 4, 256), single(0))
+        );
+    }
+
+    #[test]
+    fn chunk_direct_palette_translates_packed_values() {
+        let (old_state, new_state) = first_shifted_state();
+        // Bits 15: 4 values per long, 1024 longs; the first value is the shifted state.
+        let mut words = vec![0u64; 1024];
+        words[0] = u64::try_from(old_state).unwrap();
+        let packet = chunk_packet(section(direct(15, &words), single(0)));
+        let mut expected = vec![0u64; 1024];
+        expected[0] = u64::try_from(new_state).unwrap();
+        assert_eq!(
+            translated_chunk(packet).chunk.sections.0,
+            section(direct(15, &expected), single(0))
+        );
+    }
+
+    #[test]
+    fn chunk_light_is_not_translated() {
+        let (old_state, _) = first_shifted_state();
+        let packet = chunk_packet(section(single(old_state), single(0)));
+        let light = packet.light.clone();
+        assert_eq!(translated_chunk(packet).light, light);
     }
 
     #[test]

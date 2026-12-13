@@ -201,7 +201,7 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 | effects (`update_mob_effect`, `remove_mob_effect`) | done | `mob_effect` ids are identical in both releases today |
 | menus (`open_screen`) | done | |
 | entity data values | partial | block states and particles translated; variant/villager ids, item stacks and the per-entity index mapping are pending |
-| chunk palettes | pending | the section bytes are opaque in `LevelChunkWithLight`; translating a palette needs the dimension's section count, so it belongs where the chunk is serialized |
+| chunk palettes | done | the section list is walked to its end (each container is self-describing, so the dimension's section count is not needed): single-value and indirect palettes are translated entry by entry, a direct palette by unpacking, translating and repacking every packed value; the packed words of an indirect palette and the light arrays are untouched |
 | item stacks and their components | pending | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` are produced by `plank-items`; the item id is a prefix, the component types and values need its codec |
 | recipe displays | pending | `SlotDisplay` carries item stacks |
 | command argument types | pending | the parser id selects the property layout, so both the id and its properties must be re-encoded; `parser_id` is also a hard-coded 26.3 id that stage 3c must replace with a name lookup |
