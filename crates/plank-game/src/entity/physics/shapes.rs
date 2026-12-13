@@ -140,8 +140,28 @@ pub fn collision_shape_for(
         Some("minecraft:lava") if context.stands_on_lava => {
             Cow::Borrowed(lava(world, state, pos, context))
         }
-        _ => Cow::Borrowed(default_collision_shape(state)),
+        _ => offset_collision(state, pos),
     }
+}
+
+/// The collision shape of `state` moved by its random horizontal offset at `pos`
+/// (`shape.move(state.getOffset(pos))` of bamboo stalks and speleothems; the stored shapes are
+/// centred), the stored shape for every other block.
+fn offset_collision(state: u16, pos: BlockPos) -> Cow<'static, [Aabb]> {
+    let shape = default_collision_shape(state);
+    if shape.is_empty() {
+        return Cow::Borrowed(shape);
+    }
+    let (ox, oz) = crate::blocks::dripstone::collision_offset(state, pos);
+    if ox == 0.0 && oz == 0.0 {
+        return Cow::Borrowed(shape);
+    }
+    Cow::Owned(
+        shape
+            .iter()
+            .map(|b| [b[0] + ox, b[1], b[2] + oz, b[3] + ox, b[4], b[5] + oz])
+            .collect(),
+    )
 }
 
 /// The strider's liquid collision shape (`Block.column(16, 0, 8)`).

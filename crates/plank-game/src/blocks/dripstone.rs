@@ -84,7 +84,7 @@ const TIP_MERGE: &str = "tip_merge";
 /// pixels wide, full height).
 const DRIP_COLUMN: [f64; 6] = [0.375, 0.0, 0.375, 0.625, 1.0, 0.625];
 /// The classes whose collision shape moves with their random offset.
-const OFFSET_COLLISION_CLASSES: [&str; 3] = [
+pub(crate) const OFFSET_COLLISION_CLASSES: [&str; 3] = [
     "BambooStalkBlock",
     "PointedDripstoneBlock",
     "SulfurSpikeBlock",
@@ -312,7 +312,7 @@ pub fn can_drip_through(pos: BlockPos, state: u16) -> bool {
 
 /// The horizontal random offset of a collision shape that follows it (bamboo stalks and
 /// speleothems; `BlockState.getOffset` of the XZ kind), zero otherwise.
-fn collision_offset(state: u16, pos: BlockPos) -> (f64, f64) {
+pub(crate) fn collision_offset(state: u16, pos: BlockPos) -> (f64, f64) {
     let Some(block) = physics::block_of_state(state) else {
         return (0.0, 0.0);
     };
@@ -557,6 +557,56 @@ mod tests {
 
     fn s(name: &str) -> u16 {
         default_state(&format!("minecraft:{name}")).unwrap()
+    }
+
+    /// Every block with a random offset and a collision shape moves that shape with the
+    /// offset (an audit of the movement validator's shapes: bamboo stalks and speleothems
+    /// collide where they are drawn, not at the block's centre).
+    #[test]
+    fn offset_blocks_with_collision_are_all_listed() {
+        for block in plank_data::blocks::BLOCKS {
+            let Some(physics) = physics::block_named(block.name) else {
+                continue;
+            };
+            if physics.offset == OffsetType::None {
+                continue;
+            }
+            let solid = (0..block.state_count()).any(|i| {
+                physics::state(block.first_state + u16::try_from(i).unwrap())
+                    .is_some_and(|p| !p.collision_shape().is_empty())
+            });
+            assert_eq!(
+                solid,
+                OFFSET_COLLISION_CLASSES.contains(&physics.class),
+                "{} ({})",
+                block.name,
+                physics.class
+            );
+        }
+    }
+
+    /// A bamboo stalk's collision box follows its position's offset, so a player can pass
+    /// between two stalks where the drawn ones leave room.
+    #[test]
+    fn bamboo_collision_follows_its_offset() {
+        use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
+        let world = MemoryWorld::new();
+        let state = s("bamboo");
+        let mut moved = 0;
+        for x in 0..16 {
+            let pos = BlockPos::new(x, 64, x * 3 + 1);
+            let (ox, oz) = collision_offset(state, pos);
+            let shape = collision_shape_for(&world, state, pos, &CollisionContext::empty());
+            let plain = physics::state(state).unwrap().collision_shape();
+            assert_eq!(shape.len(), plain.len());
+            for (a, b) in shape.iter().zip(plain) {
+                assert!((a[0] - (b[0] + ox)).abs() < 1e-12 && (a[5] - (b[5] + oz)).abs() < 1e-12);
+            }
+            if ox != 0.0 || oz != 0.0 {
+                moved += 1;
+            }
+        }
+        assert!(moved > 8, "offsets are not all zero: {moved}");
     }
 
     const fn p(y: i32) -> BlockPos {

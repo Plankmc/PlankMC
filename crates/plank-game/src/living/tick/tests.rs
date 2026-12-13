@@ -421,6 +421,14 @@ fn no_player_cramming_damage() {
 }
 
 #[test]
+fn fall_damage_epsilon_counts_a_four_block_fall_that_sums_just_short() {
+    // The client predicts damage with `distance + 1e-6 - safe`; so must the server.
+    assert_eq!(fall_damage(&FallDamage::plain(3.999_999_5), 3.0, 1.0), 1);
+    assert_eq!(fall_damage(&FallDamage::plain(3.999_998), 3.0, 1.0), 0);
+    assert_eq!(fall_damage(&FallDamage::plain(3.0), 3.0, 1.0), 0);
+}
+
+#[test]
 fn fall_damage_per_s13() {
     // Onto stone (safe 3, multiplier 1): 3 / 4 / 10 / 23.5 → 0 / 1 / 7 / 20 (floor).
     for (distance, damage) in [(3.0, 0), (4.0, 1), (10.0, 7), (23.5, 20)] {

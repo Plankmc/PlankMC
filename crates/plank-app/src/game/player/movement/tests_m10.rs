@@ -1031,3 +1031,20 @@ fn lily_pad_collision_is_a_thin_plate() {
         ]]
     );
 }
+
+/// `handleOnClimbable`: the server's travel of a player whose feet are in a climbable block
+/// resets the fall distance (a jump onto a vine carries none of the fall into the climb).
+#[test]
+fn travel_in_a_climbable_block_resets_the_fall_distance() {
+    for (block, resets) in [("minecraft:vine", true), ("minecraft:oak_fence", false)] {
+        let mut rig = Rig::new();
+        let at = rig.offset(0.0, 4.0, 0.0);
+        rig.move_to(at, 0);
+        let feet = BlockPos::new(at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
+        rig.set_block(feet, block);
+        rig.player().living.fall_distance = 2.5;
+        rig.state.players_server_travel();
+        let distance = rig.player().living.fall_distance;
+        assert_eq!(distance == 0.0, resets, "{block}: {distance}");
+    }
+}

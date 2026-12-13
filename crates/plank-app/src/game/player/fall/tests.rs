@@ -180,3 +180,20 @@ fn impulse_grace_and_reset() {
     assert_eq!(state.players[&1].living().health, 20.0);
     assert_eq!(state.players[&1].living().impulse.impact, None);
 }
+
+/// `handleMovePlayer`: an upward move resets the fall distance (the climb of a vine): five
+/// blocks of fall, a step up, then six more blocks deal 3, not the 7 of the 11 in all.
+#[test]
+fn an_upward_move_resets_the_fall_distance() {
+    let (mut state, spawn) = joined();
+    for step in 1..=6 {
+        move_to(&mut state, spawn, spawn.y + f64::from(step), false);
+    }
+    // Falls 5 (6 -> 1) in the air, climbs back to 6 and falls 6 onto the floor.
+    move_to(&mut state, spawn, spawn.y + 1.0, false);
+    move_to(&mut state, spawn, spawn.y + 6.0, false);
+    for step in (0..6).rev() {
+        move_to(&mut state, spawn, spawn.y + f64::from(step), step == 0);
+    }
+    assert_eq!(state.players[&1].living().health, 17.0);
+}

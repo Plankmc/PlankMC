@@ -289,8 +289,8 @@ pub trait TravelBody {
         let supporting = support::supporting_block(world, &below_probe(&self.aabb()));
         support::on_pos(world, self.pos(), supporting, offset)
     }
-    /// `handleOnClimbable`'s `resetFallDistance` (nothing by default: a player's travel
-    /// leaves its fall distance to the move handler).
+    /// `handleOnClimbable`'s `resetFallDistance` (nothing by default; a player's travel
+    /// records it for the move handler).
     fn reset_fall_distance(&mut self) {}
     /// The box `jumpOutOfFluid` tests for room: the box after the move shifted by the motion
     /// `motion` and 0.6 up, less the height the move climbed (`isFree(motion.x, motion.y +

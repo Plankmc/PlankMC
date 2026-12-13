@@ -1056,6 +1056,8 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
             "setblock 20 -60 -10 minecraft:honey_block",
             "setblock 24 -60 -10 minecraft:powder_snow",
             "setblock 28 -60 -10 minecraft:pointed_dripstone[vertical_direction=up,thickness=tip]",
+            "setblock 33 -60 -10 minecraft:stone",
+            "fill 32 -60 -10 32 -50 -10 minecraft:vine[east=true]",
         ])
         .await?;
     // Max health 40, so the long falls are not lethal.
@@ -1064,7 +1066,7 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
     l.pump(0.5).await?;
     let a = "Alpha";
     // (case, x, landing height, height)
-    let falls: [(&str, f64, f64, f64); 11] = [
+    let falls: [(&str, f64, f64, f64); 12] = [
         ("stone_3", 0.5, -59.0, 3.0),
         ("stone_4", 0.5, -59.0, 4.0),
         ("stone_10", 0.5, -59.0, 10.0),
@@ -1076,6 +1078,9 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
         ("honey_10", 20.5, -59.0625, 10.0),
         ("powder_snow_10", 24.5, -59.1, 10.0),
         ("dripstone_4", 28.5, -59.3125, 4.0),
+        // A fall through a column of vines: the climbable block resets the fall distance on
+        // every server tick, so the landing hurts little or nothing.
+        ("vine_11", 32.5, -60.0, 11.0),
     ];
     for (case, x, land, height) in falls {
         l.heal(a).await?;
@@ -1095,6 +1100,17 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
     let m = l.marks();
     l.crew.fall(a, 0.5, -9.5, -55.0, -59.0, 1.0, true).await?;
     l.record("stone_4_landing_delta", &m, a, View::only(HURTS))?;
+
+    // Fine steps: the float deltas of 40 moves of 0.1 (and 57 of 0.07) sum to a hair under
+    // 4 blocks; `calculateFallPower`'s 1e-6 still makes it damage (the client predicts it).
+    for (case, step) in [("stone_4_steps_0.1", 0.1), ("stone_4_steps_0.07", 0.07)] {
+        l.heal(a).await?;
+        let m = l.marks();
+        l.crew.fall(a, 0.5, -9.5, -55.0, -59.0, step, false).await?;
+        l.record(case, &m, a, View::only(HURTS))?;
+        // The sounds go to the others only: Bravo hears the fall sound when it hurt.
+        l.record(&format!("{case}_sound"), &m, "Bravo", View::only(&["sound"]))?;
+    }
 
     // Feather Falling IV boots, equipped with a shift click.
     l.rcon("give Alpha minecraft:diamond_boots[minecraft:enchantments={\"minecraft:feather_falling\":4}]")
@@ -1123,6 +1139,41 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
     l.crew.fall(a, 0.5, -9.5, -49.0, -59.0, 1.0, false).await?;
     l.record("stone_10_creative", &m, a, View::only(HURTS))?;
     l.rcon("gamemode survival Alpha").await?;
+    Ok(l.finish())
+}
+
+/// Walking beside a bamboo stalk whose random offset moves it away from the walker (the
+/// stalk's collision box follows the offset): no move is refused.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn walks() {
+    differential("walks", |server| Box::pin(walks_script(server)));
+}
+
+async fn walks_script(server: &TickServer) -> Result<Report> {
+    let mut l = Living::start(server, &["Alpha"]).await?;
+    // The stalk at (40, -10) is drawn 0.25 to the east of its cell's centre, so a walker at
+    // x = 40.2 passes it; at the centre its box would block the walker.
+    l.crew
+        .build(&[
+            "setblock 40 -61 -10 minecraft:dirt",
+            "setblock 40 -60 -10 minecraft:bamboo",
+        ])
+        .await?;
+    l.pump(0.5).await?;
+    let a = "Alpha";
+    l.crew.teleport(a, 40.2, -60.0, -13.5).await?;
+    l.pump(0.5).await?;
+    let m = l.marks();
+    l.crew
+        .walk(a, (40.2, -60.0, -13.5), (40.2, -60.0, -6.5), 0.2)
+        .await?;
+    l.record(
+        "bamboo_walk_past",
+        &m,
+        a,
+        View::only(&["player_position"]),
+    )?;
     Ok(l.finish())
 }
 
