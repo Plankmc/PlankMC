@@ -2252,6 +2252,21 @@ fn boss_events_data() -> Compound {
 }
 
 #[test]
+fn an_empty_boss_event_save_creates_no_file() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    documents.apply_save(
+        &LevelSave {
+            custom_boss_events: Some(Box::new(Compound::new())),
+            ..LevelSave::new(1, Vec::new(), GameMode::Survival)
+        },
+        FLAT_TIME * 1000,
+    );
+    documents.write().unwrap();
+    assert!(!world.root_copy("minecraft:custom_boss_events").exists());
+}
+
+#[test]
 fn custom_boss_events_are_written_as_root_saved_data() {
     let world = World::copy_of("flat");
     // An older world kept them in level.dat: they are read from there...

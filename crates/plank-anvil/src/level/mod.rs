@@ -704,13 +704,22 @@ impl LevelDocuments {
             self.command_storage.apply_save(&self.paths, changes);
         }
         if let Some(events) = save.custom_boss_events.as_deref() {
-            self.custom_boss_events.apply_save(Some(events));
-            // Older worlds kept the boss bars in `level.dat`; vanilla's datafixer moves
-            // them to the saved data file, so the stale copy goes once it is written.
-            let _ = self
+            let legacy = self
                 .level_dat
-                .compound_entry("Data")
-                .remove("CustomBossEvents");
+                .compound("Data")
+                .is_some_and(|data| data.contains_key("CustomBossEvents"));
+            // Vanilla's saved data is created lazily: a world that never had a boss bar must
+            // not get an empty file (and a `data` folder). Once the file exists, an empty save
+            // still clears the last bar.
+            if !events.is_empty() || legacy || self.custom_boss_events.path.exists() {
+                self.custom_boss_events.apply_save(Some(events));
+                // Older worlds kept the bars in `level.dat`; vanilla's datafixer moves them,
+                // so the stale copy goes once the saved data is written.
+                let _ = self
+                    .level_dat
+                    .compound_entry("Data")
+                    .remove("CustomBossEvents");
+            }
         }
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
