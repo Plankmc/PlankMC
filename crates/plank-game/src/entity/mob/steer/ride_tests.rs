@@ -347,6 +347,7 @@ fn replay(case: &Case) -> (Fields, TickLines) {
         plank_items::ItemId::AIR,
     ];
     world.add_player(PlayerFacts {
+        team: None,
         hands,
         ..PlayerFacts::standing(
             PLAYER,

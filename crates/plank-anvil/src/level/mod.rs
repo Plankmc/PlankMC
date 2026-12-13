@@ -519,6 +519,11 @@ impl LevelDocuments {
         self.chunk_tickets.apply_save(save);
         self.raids.apply_save(save);
         self.scoreboard.apply_save(save.scoreboard.as_deref());
+        if let Some(events) = &save.custom_boss_events {
+            self.level_dat
+                .compound_entry("Data")
+                .insert("CustomBossEvents", (**events).clone());
+        }
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
@@ -930,6 +935,7 @@ pub(crate) fn read_level(
         scoreboard: stored_scoreboard,
         maps: stored_maps,
         last_map_id,
+        custom_boss_events: level_data.compound("CustomBossEvents").cloned(),
     };
     let documents = LevelDocuments {
         paths: paths.clone(),

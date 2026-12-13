@@ -68,6 +68,7 @@ fn steering_item(type_name: &str) -> Option<ItemId> {
 /// A player's facts with `hands` in the main and off hands.
 fn rider_facts(id: i32, hands: [ItemId; 2]) -> PlayerFacts {
     PlayerFacts {
+        team: None,
         hands,
         ..PlayerFacts::standing(id, AT)
     }

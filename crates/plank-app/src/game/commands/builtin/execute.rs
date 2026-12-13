@@ -1,8 +1,7 @@
-//! `/execute` (level 2; vanilla `ExecuteCommand`), the part M12 needs to run commands in
-//! other levels: `run`, `as`, `at`, `positioned`, `rotated`, `anchored`, `in` and the
-//! `if`/`unless score` conditions. The other conditionals, `store`, `facing`, `align`,
-//! `summon`, `on` and `positioned over` are not there yet, so they are missing from the tree
-//! too.
+//! `/execute` (level 2; vanilla `ExecuteCommand`): `run`, `as`, `at`, `positioned`,
+//! `rotated`, `anchored`, `align`, `facing`, `in` and the `if`/`unless score` conditions.
+//! `store`, `on`, `summon` and `positioned over` are not there yet, so they are missing from
+//! the tree too.
 //!
 //! Every subcommand is a Brigadier redirect back to the `execute` node, as in vanilla's tree,
 //! and `run` redirects to the root. The redirects that depend on the game (`as`, `at` and the
@@ -36,7 +35,9 @@ use crate::game::commands::arguments::{
     EntitySelector, RotationArgument, Vec3Argument,
 };
 use crate::game::commands::world_impl::StateWorld;
-use crate::game::commands::{Anchor, BuilderExt, CommandRegistry, CommandSource, Context, Exec};
+use crate::game::commands::{
+    Anchor, BuilderExt, CommandRegistry, CommandSource, Context, Exec, command_error_key_with,
+};
 use crate::game::entities::SelectorTarget;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -246,6 +247,39 @@ fn score_condition_node(
     )
 }
 
+/// The source's anchor position (feet, or eyes at 1.62 above for a player).
+fn anchor_position(source: &CommandSource) -> Vec3 {
+    match source.anchor {
+        Anchor::Feet => source.pos,
+        Anchor::Eyes => Vec3::new(source.pos.x, source.pos.y + 1.62, source.pos.z),
+    }
+}
+
+/// The source looking at `target`: vanilla's yaw `atan2(dz, dx) - 90` and pitch
+/// `-atan2(dy, horizontal)` in degrees.
+fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
+    let from = anchor_position(source);
+    let delta = Vec3::new(target.x - from.x, target.y - from.y, target.z - from.z);
+    let horizontal = delta.x.hypot(delta.z);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla stores the rotation as floats"
+    )]
+    let yaw = delta.z.atan2(delta.x).to_degrees() as f32 - 90.0;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla stores the rotation as floats"
+    )]
+    let pitch = -delta.y.atan2(horizontal).to_degrees() as f32;
+    let mut source = source.clone();
+    source.rot = (pitch, yaw);
+    source
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's whole execute tree in one builder"
+)]
 pub(super) fn register(registry: &mut CommandRegistry) {
     // Like vanilla, the bare node first: the redirects point at it and the second
     // registration merges its children into it.
@@ -286,6 +320,82 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             Ok(source)
         }),
     );
+    let facing_pos = argument("pos", Vec3Argument::new(false)).redirect_game(
+        registry,
+        execute,
+        |context, exec| {
+            let coordinates = *context.argument::<Coordinates>("pos")?;
+            let target = coordinates.position(context.source(), &StateWorld::new(exec.state()));
+            Ok(facing(context.source(), target))
+        },
+    );
+    let facing_entity =
+        literal("entity").then(argument("targets", EntityArgument::entities()).then(
+            argument("anchor", EntityAnchorArgument).fork_game(
+                registry,
+                execute,
+                |context, exec| {
+                    let targets = optional_entities(context, exec)?;
+                    let anchor = *context.argument::<Anchor>("anchor")?;
+                    Ok(targets
+                        .iter()
+                        .map(|target| {
+                            let (_, pos, _) = placement(target);
+                            let target = if anchor == Anchor::Eyes {
+                                Vec3::new(pos.x, pos.y + 1.62, pos.z)
+                            } else {
+                                pos
+                            };
+                            facing(context.source(), target)
+                        })
+                        .collect())
+                },
+            ),
+        ));
+    let facing = literal("facing").then(facing_pos).then(facing_entity);
+    let align = literal("align").then(argument("axes", word()).redirect_game(
+        registry,
+        execute,
+        |context, _| {
+            let axes = context.argument::<String>("axes")?.clone();
+            let mut seen = [false; 3];
+            let valid = !axes.is_empty()
+                && axes.chars().all(|c| match c {
+                    'x' => !std::mem::replace(&mut seen[0], true),
+                    'y' => !std::mem::replace(&mut seen[1], true),
+                    'z' => !std::mem::replace(&mut seen[2], true),
+                    _ => false,
+                });
+            if !valid {
+                return Err(command_error_key_with(
+                    "argument.swizzle.invalid",
+                    vec![plank_types::text::TranslationArg::Component(
+                        plank_types::TextComponent::text(axes),
+                    )],
+                ));
+            }
+            let mut source = context.source().clone();
+            let pos = source.pos;
+            source.pos = Vec3::new(
+                if axes.contains('x') {
+                    pos.x.floor()
+                } else {
+                    pos.x
+                },
+                if axes.contains('y') {
+                    pos.y.floor()
+                } else {
+                    pos.y
+                },
+                if axes.contains('z') {
+                    pos.z.floor()
+                } else {
+                    pos.z
+                },
+            );
+            Ok(source)
+        },
+    ));
     let in_ = literal("in").then(argument("dimension", DimensionArgument).redirect_game(
         registry,
         execute,
@@ -313,6 +423,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             .then(positioned)
             .then(rotated)
             .then(anchored)
+            .then(align)
+            .then(facing)
             .then(in_)
             .then(if_)
             .then(unless),

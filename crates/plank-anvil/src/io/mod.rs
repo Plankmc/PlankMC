@@ -466,6 +466,10 @@ pub(crate) enum ChunkJob {
 }
 
 /// A job for the meta worker.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the worker queues whole level saves as the port receives them"
+)]
 pub(crate) enum MetaJob {
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),

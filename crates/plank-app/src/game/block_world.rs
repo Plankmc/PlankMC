@@ -586,7 +586,12 @@ impl ServerState {
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
-        let players = player_snapshot(&self.players, &self.tracking, level);
+        let players = player_snapshot(
+            &self.players,
+            &self.tracking,
+            level,
+            &self.block_changes.context.teams,
+        );
         let mut obstacles: Vec<Aabb> = self
             .players
             .values()
@@ -657,6 +662,7 @@ fn player_snapshot(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
     tracking: &super::tracking::Tracking,
     level: plank_ports::LevelId,
+    teams: &plank_game::scoreboard::TeamRules,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
@@ -677,6 +683,7 @@ fn player_snapshot(
             let game_mode = player.game_mode();
             let equipment = super::inventory::equipment::current_equipment(player);
             PlayerFacts {
+                team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 feet,
                 bounding_box: [

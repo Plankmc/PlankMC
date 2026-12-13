@@ -184,20 +184,19 @@ fn use_places_a_frame_and_consumes_one() {
         )
         .count();
     assert_eq!(found, 1);
-    // A horizontal face only.
+    // A frame hangs on a floor too (Paper places it facing up); a painting needs a wall.
     let up = Hit {
         face: Direction::Up,
         ..hit
     };
-    let out = place::use_on(
-        &mut w,
-        &placer(GameMode::Survival),
-        Hand::Main,
-        &mut stack,
-        up,
-    )
-    .unwrap();
+    let who = placer(GameMode::Survival);
+    let out = place::use_on(&mut w, &who, Hand::Main, &mut stack, up).unwrap();
+    assert!(out.result.consumes_action());
+    assert_eq!(stack.count(), 0);
+    let mut painting = item("minecraft:painting", 1);
+    let out = place::use_on(&mut w, &who, Hand::Main, &mut painting, up).unwrap();
     assert!(!out.result.consumes_action());
+    assert_eq!(painting.count(), 1);
 }
 
 #[test]
