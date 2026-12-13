@@ -798,7 +798,7 @@ async fn play_phase(
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
-    let _leave = LeaveOnDrop {
+    let leave = LeaveOnDrop {
         game: Arc::clone(&shared.ports.game),
         connection: id,
     };
@@ -834,8 +834,9 @@ async fn play_phase(
     .await;
 
     debug!("{name} ({id}) reader finished: {result:?}");
-    // `_leave` tells the game (also when the reader panicked above).
-    // The game drops the sink when it removes the player, which ends the writer.
+    // Tell the game now: it drops the sink when it removes the player, which ends the writer
+    // waited for below. On a panic the guard still runs while unwinding.
+    drop(leave);
     let _ = writer_task.await;
     result
 }
