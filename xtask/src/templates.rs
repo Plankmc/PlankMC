@@ -24,19 +24,15 @@ pub fn dump(version: &str) -> Result<()> {
     let features = read_map(&worldgen.join("feature.json"))?;
     let pools = read_map(&worldgen.join("template_pool.json"))?;
     let structures = read_map(&worldgen.join("structure.json"))?;
-    let refs = |entries: &Vec<(String, String)>| -> Vec<(&str, &str)> {
-        entries
-            .iter()
-            .map(|(id, json)| (id.as_str(), json.as_str()))
-            .collect()
-    };
-    let (features, pools, structures) = (refs(&features), refs(&pools), refs(&structures));
+    let refs = refs(&features);
+    let pool_refs = refs(&pools);
+    let structure_refs = refs(&structures);
 
     let assets = plank_mojang::Assets::ensure(game, &util::cache_dir("mojang")?)?;
     let templates = assets.templates(&plank_mojang::TemplateSelection {
-        features: &features,
-        template_pools: &pools,
-        structures: &structures,
+        features: &refs,
+        template_pools: &pool_refs,
+        structures: &structure_refs,
     })?;
 
     let mut families: BTreeMap<&str, Vec<&(String, String)>> = BTreeMap::new();
@@ -93,4 +89,12 @@ fn read_map(path: &Path) -> Result<Vec<(String, String)>> {
         .collect::<Result<_>>()?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(entries)
+}
+
+/// Borrows `(id, JSON)` pairs as `(&str, &str)` slices for the template selection.
+fn refs(entries: &[(String, String)]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|(id, json)| (id.as_str(), json.as_str()))
+        .collect()
 }
