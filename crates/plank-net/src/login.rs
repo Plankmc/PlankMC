@@ -496,6 +496,7 @@ mod tests {
             prevent_proxy_connections: false,
             accepts_transfers: false,
             login_timeout: timeout,
+            game_version: plank_data::game_version::GameVersion::default(),
         }
     }
 

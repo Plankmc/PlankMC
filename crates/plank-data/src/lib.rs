@@ -27,6 +27,7 @@ pub mod effects;
 pub mod enchantment_providers;
 pub mod entities;
 pub mod game_rules;
+pub mod game_version;
 pub mod items;
 pub mod lang;
 pub mod light;
@@ -45,4 +46,5 @@ pub mod worldgen;
 #[path = "generated/version.rs"]
 pub mod version;
 
+pub use game_version::GameVersion;
 pub use registry::Registry;

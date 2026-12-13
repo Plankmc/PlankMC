@@ -235,6 +235,7 @@ impl LaunchConfig {
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
             max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
+            game_version: plank.world.game_version,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -244,6 +245,7 @@ impl LaunchConfig {
             prevent_proxy_connections: props.prevent_proxy_connections,
             accepts_transfers: props.accepts_transfers,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            game_version: plank.world.game_version,
         };
         // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
         // password is refused when the listener starts.
@@ -449,6 +451,8 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
     config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
     config.world.allow_end &= config.plank.levels.allow_end;
+    config.settings.game_version = config.plank.world.game_version;
+    config.net.game_version = config.plank.world.game_version;
     config
 }
 
@@ -530,7 +534,7 @@ pub fn launch_cancellable(
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
-        plank_data::version::NAME
+        config.settings.game_version.name()
     );
     info!(
         "Default game type: {}",
@@ -1214,6 +1218,7 @@ mod tests {
                 prevent_proxy_connections: false,
                 accepts_transfers: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
+                game_version: plank_data::GameVersion::default(),
             },
             plank,
             world: WorldConfig {

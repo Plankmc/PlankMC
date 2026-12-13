@@ -5,7 +5,6 @@ use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use plank_data::version;
 use plank_ports::{
     ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
     LoginDecision, LoginGate, Outbound, RconGateway, ServerStatus, SpawnGate, SpawnRequest,
@@ -38,7 +37,7 @@ impl Frontend {
     ) -> Self {
         // Every packet in the plan is built from generated data and bounded strings; failure
         // would be a bug in code generation, not a runtime condition.
-        let plan = build_plan(&settings.brand)
+        let plan = build_plan(&settings.brand, settings.game_version)
             .unwrap_or_else(|e| panic!("cannot encode the configuration plan: {e}"));
         Self {
             settings,
@@ -77,8 +76,8 @@ impl StatusProvider for Frontend {
     fn status(&self) -> ServerStatus {
         let players = self.online_players();
         ServerStatus {
-            version_name: version::NAME.to_owned(),
-            protocol: version::PROTOCOL,
+            version_name: self.settings.game_version.name().to_owned(),
+            protocol: self.settings.game_version.protocol(),
             max_players: i32::try_from(self.settings.max_players).unwrap_or(i32::MAX),
             online_players: i32::try_from(players.len()).unwrap_or(i32::MAX),
             // Vanilla samples at most 12 players.

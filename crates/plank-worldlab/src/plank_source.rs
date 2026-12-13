@@ -113,6 +113,7 @@ pub fn plank_server_gen(
             ..plank_app::ServerSettings::default()
         },
         net: plank_net::NetSettings {
+            game_version: plank_data::GameVersion::default(),
             bind: "127.0.0.1:0".parse()?,
             compression_threshold: None,
             prevent_proxy_connections: false,

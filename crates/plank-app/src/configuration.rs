@@ -1,9 +1,9 @@
 //! The configuration phase content: what vanilla's `SynchronizeRegistriesTask` sends.
 
 use bytes::Bytes;
+use plank_data::GameVersion;
 use plank_data::registry::{SYNCED_REGISTRIES, registry_data};
 use plank_data::tags::NETWORK_TAGS;
-use plank_data::version;
 use plank_ports::ConfigurationPlan;
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
@@ -14,11 +14,11 @@ use plank_protocol::{Encode, EncodeError, Packet, encode_packet};
 use plank_types::Identifier;
 
 /// The vanilla core data pack, which every vanilla client of the same version knows.
-pub fn core_pack() -> KnownPack {
+pub fn core_pack(game_version: GameVersion) -> KnownPack {
     KnownPack {
         namespace: "minecraft".into(),
         id: "core".into(),
-        version: version::NAME.into(),
+        version: game_version.name().into(),
     }
 }
 
@@ -33,11 +33,14 @@ fn id(text: &str) -> Identifier {
 }
 
 /// Builds the plan once at startup; every connection shares it.
-pub fn build_plan(brand: &str) -> Result<ConfigurationPlan, EncodeError> {
+pub fn build_plan(
+    brand: &str,
+    game_version: GameVersion,
+) -> Result<ConfigurationPlan, EncodeError> {
     let mut brand_data = Vec::new();
     brand.encode(&mut brand_data)?;
 
-    let known_packs = vec![core_pack()];
+    let known_packs = vec![core_pack(game_version)];
     let initial = vec![
         encode(&CustomPayload {
             channel: id("minecraft:brand"),
@@ -137,7 +140,7 @@ mod tests {
 
     #[test]
     fn plan_sends_every_synced_registry_then_tags() {
-        let plan = build_plan("Plank").unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
         assert_eq!(plan.initial.len(), 3);
         assert_eq!(plan.registries.len(), SYNCED_REGISTRIES.len() + 1);
         let ids: Vec<i32> = plan
@@ -160,7 +163,7 @@ mod tests {
     #[test]
     fn full_registry_data_carries_nbt_for_every_entry() {
         use plank_protocol::decode_exact;
-        let plan = build_plan("Plank").unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
         assert_eq!(plan.registries_with_data.len(), plan.registries.len());
         for packet in &plan.registries_with_data[..SYNCED_REGISTRIES.len()] {
             let (_, body) = split_packet_id(packet).unwrap();
@@ -188,7 +191,7 @@ mod tests {
 
     #[test]
     fn brand_payload_is_a_string() {
-        let plan = build_plan("Plank").unwrap();
+        let plan = build_plan("Plank", GameVersion::V26_3).unwrap();
         let (id, body) = split_packet_id(&plan.initial[0]).unwrap();
         assert_eq!(id, cb::CUSTOM_PAYLOAD);
         // "minecraft:brand" then String "Plank".

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use plank_data::version;
 use plank_ports::{
     AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, JoinRequest, LoginAttempt,
     LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
@@ -217,14 +216,17 @@ pub(crate) async fn handle(
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
-            if intention.protocol_version.0 != version::PROTOCOL {
-                let key = if intention.protocol_version.0 < version::PROTOCOL {
+            let game_version = shared.settings.game_version;
+            if intention.protocol_version.0 != game_version.protocol() {
+                let key = if intention.protocol_version.0 < game_version.protocol() {
                     "multiplayer.disconnect.outdated_client"
                 } else {
                     "multiplayer.disconnect.incompatible"
                 };
-                let reason =
-                    TextComponent::translatable(key, vec![TextComponent::text(version::NAME)]);
+                let reason = TextComponent::translatable(
+                    key,
+                    vec![TextComponent::text(game_version.name())],
+                );
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {

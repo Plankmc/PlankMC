@@ -1,7 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
-//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`, `[ticks]` and
-//! `[levels]`; `world-copy-on-incompatible` is a top-level key.
+//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`, `[ticks]`,
+//! `[levels]` and `[world]`; `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -10,6 +10,9 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+
+use plank_data::game_version::GameVersion;
+use serde::Deserialize;
 
 use crate::{ConfigError, TomlErrorKind};
 
@@ -68,8 +71,48 @@ pub struct PlankConfig {
     pub ticks: TicksConfig,
     /// Which levels are loaded (M12).
     pub levels: LevelsConfig,
+    /// Which Minecraft release the server speaks (M15).
+    pub world: WorldSettings,
     /// What to do when a world needs a copy before it can run (v1.0: data packs).
     pub world_copy_on_incompatible: WorldCopyPolicy,
+}
+
+/// The `[world]` table: `game-version`, the release the server speaks.
+///
+/// Default 26.3. The value is a release name (`26.3` or `26.4`); an unknown name is a startup
+/// error, so a typo never silently selects another version. `--game-version` overrides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorldSettings {
+    /// `game-version`.
+    pub game_version: GameVersion,
+}
+
+/// The raw `[world]` table: the release name is parsed into a [`GameVersion`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+struct WorldSettingsRepr {
+    game_version: Option<String>,
+}
+
+impl Default for WorldSettingsRepr {
+    fn default() -> Self {
+        Self { game_version: None }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for WorldSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let repr = <WorldSettingsRepr as Deserialize>::deserialize(deserializer)?;
+        let game_version = match repr.game_version {
+            Some(text) => GameVersion::parse(&text).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "invalid value: {text:?} is not a supported game version"
+                ))
+            })?,
+            None => GameVersion::default(),
+        };
+        Ok(Self { game_version })
+    }
 }
 
 /// What to do when a world cannot run as it is and a copy would keep the original intact:
@@ -353,6 +396,7 @@ mod tests {
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
             levels: LevelsConfig::default(),
+            world: WorldSettings::default(),
             world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
 
@@ -451,6 +495,40 @@ mod tests {
         ));
         assert!(matches!(
             load_text("[levels]\nallow-nether = false\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
+    }
+
+    /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.
+    #[test]
+    fn world_table_selects_the_game_version() {
+        assert_eq!(
+            PlankConfig::default().world.game_version,
+            GameVersion::V26_3
+        );
+        assert_eq!(
+            load_text("").unwrap().world.game_version,
+            GameVersion::V26_3
+        );
+        assert_eq!(
+            load_text("[world]\ngame-version = \"26.4\"\n")
+                .unwrap()
+                .world
+                .game_version,
+            GameVersion::V26_4
+        );
+        assert!(matches!(
+            load_text("[world]\ngame-version = \"26.5\"\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::InvalidValue,
+                ..
+            })
+        ));
+        assert!(matches!(
+            load_text("[world]\nversion = \"26.4\"\n"),
             Err(ConfigError::Toml {
                 kind: TomlErrorKind::UnknownKey,
                 ..

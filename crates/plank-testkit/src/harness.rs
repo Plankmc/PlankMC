@@ -194,6 +194,7 @@ pub fn launch_config_with(
             prevent_proxy_connections: false,
             accepts_transfers: false,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
+            game_version: plank_data::GameVersion::default(),
         },
         plank,
         world: WorldConfig {

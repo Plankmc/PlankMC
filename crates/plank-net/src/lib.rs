@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use plank_data::game_version::GameVersion;
 use plank_ports::{
     Authenticator, ConfigurationSource, GameGateway, LoginGate, ProxyForwarding, StatusProvider,
 };
@@ -70,6 +71,9 @@ pub struct NetSettings {
     pub accepts_transfers: bool,
     /// The slow-login deadline covering the login exchange.
     pub login_timeout: Duration,
+    /// The Minecraft release this server speaks: its protocol is accepted in the handshake
+    /// and advertised in the status.
+    pub game_version: GameVersion,
 }
 
 /// The application ports the network adapter drives.
