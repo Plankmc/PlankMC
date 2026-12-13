@@ -90,6 +90,7 @@ pub mod disk;
 pub mod dump;
 pub mod edits;
 pub mod entities;
+pub mod footprint;
 pub mod interrupt;
 pub mod known;
 pub mod lockstep;

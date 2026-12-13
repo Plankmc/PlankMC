@@ -954,14 +954,45 @@ pub enum Server {
     Paper,
     /// The release `plank` binary.
     Plank,
+    /// The official vanilla 26.3 server jar in the same container image as Paper (same JVM
+    /// flags and heap), from the folder named by [`VANILLA_JAR_ENV`]. It has no async chunk
+    /// system, no entity activation range and none of Paper's configuration.
+    Vanilla,
+}
+
+/// Environment variable with the path of the official vanilla server jar (downloaded by the
+/// benchmark driver, never kept in the repository). The jar's folder may also hold the
+/// `libraries/` and `versions/` its bundler unpacked, so the start-up does not time that.
+pub const VANILLA_JAR_ENV: &str = "PLANK_VANILLA_JAR";
+
+/// The folder and file name of the vanilla jar named by `path`.
+pub(crate) fn split_jar_path(path: &str) -> Result<(PathBuf, String)> {
+    let path = Path::new(path);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .with_context(|| format!("{VANILLA_JAR_ENV}={} names no file", path.display()))?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    Ok((
+        dir.map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+        name.to_owned(),
+    ))
+}
+
+/// The vanilla runtime folder and jar name from [`VANILLA_JAR_ENV`].
+pub(crate) fn vanilla_runtime() -> Result<(PathBuf, String)> {
+    let value = std::env::var(VANILLA_JAR_ENV)
+        .with_context(|| format!("set {VANILLA_JAR_ENV} to the vanilla server jar"))?;
+    split_jar_path(&value)
 }
 
 impl Server {
-    /// `paper` or `plank`.
+    /// `paper`, `plank` or `vanilla`.
     pub fn label(self) -> &'static str {
         match self {
             Self::Paper => "paper",
             Self::Plank => "plank",
+            Self::Vanilla => "vanilla",
         }
     }
 }
@@ -1043,7 +1074,7 @@ pub struct Sanity {
 pub struct RunResult {
     /// Scenario name.
     pub scenario: String,
-    /// `paper` or `plank`.
+    /// `paper`, `plank` or `vanilla`.
     pub server: Server,
     /// The machine label.
     pub machine: String,
@@ -1164,7 +1195,7 @@ pub(crate) fn docker(args: &[&str]) -> Result<String> {
 }
 
 /// A free loopback port.
-fn free_port() -> Result<u16> {
+pub(crate) fn free_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())
 }
@@ -1181,8 +1212,12 @@ pub(crate) fn start(
     let scenario = &plan.scenario;
     let world = bench.join("world");
     match server {
-        Server::Paper => {
-            let props = paper_props(scenario, scenario.view_distance);
+        Server::Paper | Server::Vanilla => {
+            let mut props = paper_props(scenario, scenario.view_distance);
+            if server == Server::Vanilla {
+                let (dir, jar) = vanilla_runtime()?;
+                props = props.with_vanilla(&dir, &jar);
+            }
             let paper = ThrowawayPaper::start_with(&world, &props, &ThrowawayExtras::default())?;
             let ip = docker(&[
                 "inspect",
@@ -1250,7 +1285,7 @@ pub(crate) fn start(
 }
 
 /// CPU ticks (user + system) and threads of a process.
-fn proc_cpu(pid: u32) -> Result<(u64, u64)> {
+pub(crate) fn proc_cpu(pid: u32) -> Result<(u64, u64)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let rest = stat.rsplit_once(')').context("odd /proc stat")?.1;
     let fields: Vec<&str> = rest.split_whitespace().collect();
@@ -1265,7 +1300,7 @@ fn proc_cpu(pid: u32) -> Result<(u64, u64)> {
 }
 
 /// Resident set of a process, KiB.
-fn proc_rss(pid: u32) -> Result<u64> {
+pub(crate) fn proc_rss(pid: u32) -> Result<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
     status
         .lines()
@@ -1275,7 +1310,7 @@ fn proc_rss(pid: u32) -> Result<u64> {
 }
 
 /// `getconf CLK_TCK` (100 on every Linux the bench runs on).
-const CLOCK_TICKS: f64 = 100.0;
+pub(crate) const CLOCK_TICKS: f64 = 100.0;
 
 /// The number after `label` in `text` (`Average time per tick: 12.3ms`).
 fn number_after(text: &str, label: &str) -> Option<f64> {
@@ -1774,25 +1809,37 @@ pub fn report(paths: &[PathBuf]) -> Result<String> {
             active.0
         );
     }
-    text.push_str("\n| Machine | Plank/Paper mean | p50 | p95 | p99 |\n|---|---|---|---|---|\n");
     let machines: Vec<String> = groups.keys().map(|(m, _)| m.clone()).collect();
-    let mut seen = Vec::new();
-    for machine in machines {
-        if seen.contains(&machine) {
-            continue;
+    for (top, bottom) in [
+        ("plank", "paper"),
+        ("plank", "vanilla"),
+        ("paper", "vanilla"),
+    ] {
+        let mut rows = String::new();
+        let mut seen = Vec::new();
+        for machine in &machines {
+            if seen.contains(machine) {
+                continue;
+            }
+            seen.push(machine.clone());
+            if let (Some(a), Some(b)) = (
+                means.get(&(machine.clone(), top)),
+                means.get(&(machine.clone(), bottom)),
+            ) {
+                let _ = writeln!(
+                    rows,
+                    "| {machine} | {:.2} | {:.2} | {:.2} | {:.2} |",
+                    a[0] / b[0],
+                    a[1] / b[1],
+                    a[2] / b[2],
+                    a[3] / b[3]
+                );
+            }
         }
-        seen.push(machine.clone());
-        if let (Some(plank), Some(paper)) = (
-            means.get(&(machine.clone(), "plank")),
-            means.get(&(machine.clone(), "paper")),
-        ) {
-            let _ = writeln!(
+        if !rows.is_empty() {
+            let _ = write!(
                 text,
-                "| {machine} | {:.2} | {:.2} | {:.2} | {:.2} |",
-                plank[0] / paper[0],
-                plank[1] / paper[1],
-                plank[2] / paper[2],
-                plank[3] / paper[3]
+                "\n| Machine | {top}/{bottom} mean | p50 | p95 | p99 |\n|---|---|---|---|---|\n{rows}"
             );
         }
     }
@@ -1802,6 +1849,18 @@ pub fn report(paths: &[PathBuf]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_jar_path_splits_into_folder_and_name() {
+        let (dir, name) = split_jar_path("/opt/vanilla/server-26.3.jar").unwrap();
+        assert_eq!(dir, PathBuf::from("/opt/vanilla"));
+        assert_eq!(name, "server-26.3.jar");
+        let (dir, name) = split_jar_path("server.jar").unwrap();
+        assert_eq!(dir, PathBuf::from("."));
+        assert_eq!(name, "server.jar");
+        assert!(split_jar_path("/").is_err());
+        assert_eq!(Server::Vanilla.label(), "vanilla");
+    }
 
     #[test]
     fn tick_query_replies_parse() {

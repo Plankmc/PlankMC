@@ -15,7 +15,8 @@
 //! worldlab mobs|spawning ... [--server paper|plank|both] [--run-range A..B] [--emit-shards] [--pace sprint]
 //! worldlab mobs|spawning merge --scenario FILE [--out DIR] DIR...
 //! worldlab bench world --scenario FILE --out DIR
-//! worldlab bench run --bench DIR --server paper|plank --machine LABEL --out DIR [--runs N]
+//! worldlab bench run --bench DIR --server paper|plank|vanilla --machine LABEL --out DIR [--runs N]
+//! worldlab bench footprint --server paper|plank|vanilla --machine LABEL --out DIR [--bots N] [--idle-secs S]
 //! worldlab bench report PATH...
 //! worldlab chunkgen view --rcon ADDR --game ADDR --view-distance R [--spawn x,z] --out FILE ...
 //! worldlab chunkgen chunky --rcon ADDR --radius R --out FILE ...
@@ -58,7 +59,7 @@ use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
 use plank_worldlab::{
-    bench, chunkgen, disk, dump, interrupt, net, paper, plank_source, run, stats,
+    bench, chunkgen, disk, dump, footprint, interrupt, net, paper, plank_source, run, stats,
 };
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
@@ -121,6 +122,37 @@ enum BenchCommand {
     Run(BenchRunArgs),
     /// Aggregate result files per machine and server.
     Report(BenchReportArgs),
+    /// Start-up time, idle memory and CPU, and idle bots of one server (a fresh world, then an
+    /// existing one).
+    Footprint(BenchFootprintArgs),
+}
+
+#[derive(Debug, Args)]
+struct BenchFootprintArgs {
+    /// The server to measure.
+    #[arg(long, value_enum)]
+    server: bench::Server,
+    /// A label for the machine, kept in the results.
+    #[arg(long)]
+    machine: String,
+    /// Where the result file and the work folder go.
+    #[arg(long)]
+    out: PathBuf,
+    /// The `plank` binary (a wrapper that pins it is fine).
+    #[arg(long)]
+    plank_bin: Option<PathBuf>,
+    /// Seconds of an idle window.
+    #[arg(long, default_value_t = 60)]
+    idle_secs: u64,
+    /// Idle bots to join after the two starts.
+    #[arg(long, default_value_t = 0)]
+    bots: u32,
+    /// `view-distance` and `simulation-distance`.
+    #[arg(long, default_value_t = 10)]
+    view_distance: u8,
+    /// The JVM heap of the containers (`MEMORY`).
+    #[arg(long, default_value = "2G")]
+    memory: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1153,6 +1185,18 @@ fn run_bench(command: BenchCommand) -> Result<ExitCode> {
             })?;
         }
         BenchCommand::Report(args) => println!("{}", bench::report(&args.paths)?),
+        BenchCommand::Footprint(args) => {
+            footprint::run(&footprint::FootprintOptions {
+                server: args.server,
+                machine: args.machine,
+                out: args.out,
+                plank_bin: args.plank_bin,
+                idle_secs: args.idle_secs,
+                bots: args.bots,
+                view_distance: args.view_distance,
+                memory: args.memory,
+            })?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

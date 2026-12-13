@@ -178,6 +178,10 @@ pub struct PaperProps {
     /// `allow-end`), so `login.levels` lists all three. Off by default, so the other suites
     /// keep their startup time and a single level (D1).
     pub dimensions: bool,
+    /// Run the vanilla server jar in this folder (and its jar's file name) instead of Paper:
+    /// the benchmarks' third server. Nothing of Paper's (runtime cache, `paper-global.yml`,
+    /// `bukkit.yml`, AOT cache) is used, and the throwaway skips Paper's clean-stop check.
+    pub vanilla: Option<(PathBuf, String)>,
 }
 
 impl PaperProps {
@@ -197,6 +201,7 @@ impl PaperProps {
             velocity: None,
             bungee: None,
             dimensions: false,
+            vanilla: None,
         }
     }
 
@@ -213,6 +218,14 @@ impl PaperProps {
     #[must_use]
     pub fn with_dimensions(mut self) -> Self {
         self.dimensions = true;
+        self
+    }
+
+    /// Runs the vanilla server jar `jar` found in the folder `dir` (the jar and, optionally, the
+    /// `libraries/` and `versions/` its bundler unpacked) instead of Paper.
+    #[must_use]
+    pub fn with_vanilla(mut self, dir: &Path, jar: &str) -> Self {
+        self.vanilla = Some((dir.to_owned(), jar.to_owned()));
         self
     }
 
@@ -332,6 +345,10 @@ impl PaperProps {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
+        if self.vanilla.is_some() {
+            // Paper's `-Dpaper...` property means nothing to the vanilla server.
+            env.retain(|(k, _)| k != "JVM_DD_OPTS");
+        }
         env.push(("CUSTOM_SERVER".to_owned(), format!("/data/{jar}")));
         env.push(("VIEW_DISTANCE".to_owned(), self.view_distance.to_string()));
         env.push((
@@ -484,6 +501,10 @@ const BUKKIT_YML_DIMENSIONS: &str = "settings:\n  allow-end: true\n  connection-
 /// removes its anonymous `/data` volume; before that, `latest.log` and `docker logs` are saved
 /// under `target/plank-paper-logs/<container>/` (CI uploads them when a job fails).
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one container: frozen, running, started before, vanilla"
+)]
 pub struct ThrowawayPaper {
     id: String,
     name: String,
@@ -494,6 +515,10 @@ pub struct ThrowawayPaper {
     running: bool,
     /// The container was started at least once (its log may hold earlier `Done` lines).
     started_before: bool,
+    /// A vanilla server ([`PaperProps::vanilla`]).
+    vanilla: bool,
+    /// How long the last start took, from `docker start` to the `Done` line.
+    last_boot: Duration,
 }
 
 impl ThrowawayPaper {
@@ -512,9 +537,16 @@ impl ThrowawayPaper {
             remove_orphaned_throwaways();
         });
         let started = Instant::now();
-        let cache = RuntimeCache::ensure()?;
+        let cache = match &props.vanilla {
+            Some((dir, jar)) => RuntimeCache::vanilla(dir, jar)?,
+            None => RuntimeCache::ensure()?,
+        };
         let image = image();
-        let aot = aot_cache(&cache, &image);
+        let aot = if props.vanilla.is_some() {
+            None
+        } else {
+            aot_cache(&cache, &image)
+        };
         let prepared = Instant::now();
         let (mut paper, copy) = Self::create(&cache, &image, aot.as_deref(), world, props, extras)?;
         let booting = Instant::now();
@@ -575,11 +607,15 @@ impl ThrowawayPaper {
         }
         // Validate and build everything before the container exists.
         let mut environment = props.environment(&cache.jar)?;
-        let cached_global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
-            .context("reading the cached paper-global.yml")?;
-        let global = props.paper_global(&cached_global)?;
-        let mut plan = provision_plan(cache, world, &global, props.spigot_yml(), extras)?;
-        if props.dimensions {
+        let mut plan = if props.vanilla.is_some() {
+            provision_vanilla_plan(cache, world, extras)?
+        } else {
+            let cached_global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
+                .context("reading the cached paper-global.yml")?;
+            let global = props.paper_global(&cached_global)?;
+            provision_plan(cache, world, &global, props.spigot_yml(), extras)?
+        };
+        if props.dimensions && props.vanilla.is_none() {
             // After the plan's own `bukkit.yml` (a later entry replaces an earlier one), before
             // the extras, which still win.
             plan.add_bytes("bukkit.yml", BUKKIT_YML_DIMENSIONS);
@@ -622,6 +658,8 @@ impl ThrowawayPaper {
             frozen: false,
             running: false,
             started_before: false,
+            vanilla: props.vanilla.is_some(),
+            last_boot: Duration::ZERO,
         };
         // Root-owned files (`TarPlan::new(0, 0)`): the server runs as root (`UID=0`, see
         // `PaperProps::environment`).
@@ -641,10 +679,12 @@ impl ThrowawayPaper {
         } else {
             0
         };
+        let started = Instant::now();
         docker(["start", self.id.as_str()])?;
         self.running = true;
         self.started_before = true;
         self.wait_done(seen)?;
+        self.last_boot = started.elapsed();
         let ports = docker(["port", self.id.as_str()])?;
         self.addr = published_port(&ports, 25565).with_context(|| {
             format!(
@@ -659,6 +699,20 @@ impl ThrowawayPaper {
             )
         })?;
         Ok(())
+    }
+
+    /// How long the last start took, from `docker start` to the `Done` line (the image's own
+    /// start-up included).
+    pub fn last_boot(&self) -> Duration {
+        self.last_boot
+    }
+
+    /// Stops the server (saving the world) and starts it again on the same `/data`; returns
+    /// how long the start took ([`ThrowawayPaper::last_boot`]).
+    pub fn stop_and_boot(&mut self) -> Result<Duration> {
+        self.stop_cleanly()?;
+        self.boot()?;
+        Ok(self.last_boot)
     }
 
     /// The container id.
@@ -830,6 +884,9 @@ impl ThrowawayPaper {
             self.id.as_str(),
         ])?;
         self.running = false;
+        if self.vanilla {
+            return Ok(());
+        }
         let log = self.log()?;
         if !log.contains(CLEAN_STOP_LINE) {
             bail!(
@@ -1084,6 +1141,38 @@ fn provision_plan(
     }
     Ok(plan)
 }
+
+/// [`provision_plan`] for a vanilla server: the unpacked runtime (the jar, `libraries/`,
+/// `versions/`), the world and the extra files, and none of Paper's configuration.
+fn provision_vanilla_plan(
+    cache: &RuntimeCache,
+    world: &Path,
+    extras: &ThrowawayExtras,
+) -> Result<TarPlan> {
+    let mut plan = TarPlan::new(0, 0);
+    plan.add_tree(&cache.dir, "", &|_| true)?;
+    if world.is_dir() && fs::read_dir(world)?.next().is_some() {
+        plan.add_tree(world, "world", &|rel| rel != Path::new("session.lock"))?;
+        // Paper keeps the overworld's `world_gen_settings.dat` only under the dimension's own
+        // folder; vanilla reads it from the world's root `data/minecraft/` and refuses a world
+        // without it ("Overworld settings missing"). Give it the same file there.
+        let own = world.join(VANILLA_SETTINGS_OWN);
+        if own.is_file() && !world.join(VANILLA_SETTINGS_ROOT).exists() {
+            plan.add_file(&format!("world/{VANILLA_SETTINGS_ROOT}"), &own)?;
+        }
+    }
+    for (path, contents) in &extras.files {
+        plan.add_bytes(path.trim_start_matches('/'), contents.clone());
+    }
+    Ok(plan)
+}
+
+/// The overworld's world generation settings inside a Paper 26.3 world folder.
+const VANILLA_SETTINGS_OWN: &str =
+    "dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat";
+
+/// Where vanilla 26.3 reads the world generation settings from.
+const VANILLA_SETTINGS_ROOT: &str = "data/minecraft/world_gen_settings.dat";
 
 /// A tar archive (POSIX ustar, PAX headers for long paths) streamed into a container with one
 /// `docker cp - <container>:<dir>`: one Docker round trip for a whole runtime, world and
@@ -1860,6 +1949,18 @@ impl RuntimeCache {
         Ok(Self { dir, jar })
     }
 
+    /// The runtime of a vanilla server: the folder holding `jar` (and what its bundler
+    /// unpacked next to it).
+    pub fn vanilla(dir: &Path, jar: &str) -> Result<Self> {
+        if !dir.join(jar).is_file() {
+            bail!("no vanilla server jar at {}", dir.join(jar).display());
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            jar: jar.to_owned(),
+        })
+    }
+
     /// The newest complete cache under `root` (temporary copies are ignored).
     fn newest(root: &Path) -> Result<Option<Self>> {
         let mut best: Option<(SystemTime, Self)> = None;
@@ -2095,6 +2196,47 @@ fn tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_plan_copies_the_overworld_settings_to_the_world_root() {
+        let runtime = tempfile::tempdir().unwrap();
+        fs::write(runtime.path().join("vanilla.jar"), b"jar").unwrap();
+        let cache = RuntimeCache::vanilla(runtime.path(), "vanilla.jar").unwrap();
+        let world = tempfile::tempdir().unwrap();
+        let own = world.path().join(VANILLA_SETTINGS_OWN);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, b"settings").unwrap();
+        let plan =
+            provision_vanilla_plan(&cache, world.path(), &ThrowawayExtras::default()).unwrap();
+        let names = plan.names();
+        assert!(
+            names.contains(&format!("world/{VANILLA_SETTINGS_ROOT}").as_str()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"vanilla.jar"), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.contains("paper-global")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn vanilla_props_run_the_given_jar_without_paper_settings() {
+        let props = PaperProps::normal(10).with_vanilla(Path::new("/opt/v"), "vanilla-26.3.jar");
+        let env = props
+            .environment_with("vanilla-26.3.jar", DEFAULT_MEMORY)
+            .unwrap();
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("CUSTOM_SERVER"), Some("/data/vanilla-26.3.jar"));
+        assert_eq!(get("JVM_DD_OPTS"), None);
+        assert_eq!(get("TYPE"), Some("CUSTOM"));
+        // Paper's runtime keeps its property.
+        let paper = PaperProps::normal(10)
+            .environment_with("paper-26.3-259.jar", DEFAULT_MEMORY)
+            .unwrap();
+        assert!(paper.iter().any(|(k, _)| k == "JVM_DD_OPTS"));
+        assert!(RuntimeCache::vanilla(Path::new("/definitely/missing"), "x.jar").is_err());
+    }
 
     #[test]
     fn environment_has_the_specified_settings() {
