@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use plank_game::entity::{Entity, EntityKind};
-use plank_game::loot::random::{LegacyRandom, RandomSource};
+use plank_game::loot::random::RandomSource;
 use plank_game::world::memory::MemoryWorld;
 use plank_game::world::{BlockWorld, PlayerFacts};
 use plank_nbt::{Compound, Tag};
