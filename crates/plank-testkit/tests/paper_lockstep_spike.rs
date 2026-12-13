@@ -352,6 +352,16 @@ fn plank_dump_world(
                 java_float(mob.mob.body.body_yaw),
                 java_float(mob.living.health)
             );
+            let target = mob
+                .ai
+                .as_ref()
+                .and_then(|ai| plank_game::entity::ai::Navigator::target_pos(&ai.navigation));
+            match target {
+                Some(t) => {
+                    let _ = write!(out, " tgt={},{},{}", t.x, t.y, t.z);
+                }
+                None => out.push_str(" tgt=-"),
+            }
             if let Some(ageable) = &mob.mob.ageable {
                 let _ = write!(out, " age={} love={}", ageable.age, ageable.in_love);
             }

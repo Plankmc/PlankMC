@@ -408,6 +408,10 @@ final class Lockstep implements Listener {
                 s.append(" head=").append(living.getYHeadRot()).append(" body=").append(living.yBodyRot)
                         .append(" hp=").append(living.getHealth());
             }
+            if (h instanceof net.minecraft.world.entity.Mob mob) {
+                net.minecraft.core.BlockPos target = mob.getNavigation().getTargetPos();
+                s.append(" tgt=").append(target == null ? "-" : target.getX() + "," + target.getY() + "," + target.getZ());
+            }
             if (b instanceof Ageable a) {
                 s.append(" age=").append(a.getAge());
             }
