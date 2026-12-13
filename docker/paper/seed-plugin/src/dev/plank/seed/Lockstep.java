@@ -405,7 +405,8 @@ final class Lockstep implements Listener {
             s.append(" yaw=").append(h.getYRot()).append(" pitch=").append(h.getXRot());
             s.append(" ground=").append(h.onGround());
             if (h instanceof LivingEntity living) {
-                s.append(" head=").append(living.getYHeadRot()).append(" hp=").append(living.getHealth());
+                s.append(" head=").append(living.getYHeadRot()).append(" body=").append(living.yBodyRot)
+                        .append(" hp=").append(living.getHealth());
             }
             if (b instanceof Ageable a) {
                 s.append(" age=").append(a.getAge());

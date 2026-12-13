@@ -347,8 +347,9 @@ fn plank_dump_world(
         if let EntityKind::Mob(mob) = &entity.kind {
             let _ = write!(
                 out,
-                " head={} hp={}",
+                " head={} body={} hp={}",
                 java_float(mob.mob.body.head_yaw),
+                java_float(mob.mob.body.body_yaw),
                 java_float(mob.living.health)
             );
             if let Some(ageable) = &mob.mob.ageable {
@@ -392,7 +393,7 @@ fn plank_spawn(
 
 /// The pasture on Plank: floor, fence ring, the 12 animals in the plugin's order, then the
 /// dump of the setup and of every tick.
-fn plank_pasture_dump(seed: i64) -> String {
+fn plank_pasture_dump(seed: i64, trace: Option<(usize, &str)>) -> String {
     use plank_game::entity::EntityKind;
     use plank_game::entity::mob::species::Species;
     use plank_game::world::BlockWorld;
@@ -472,8 +473,10 @@ fn plank_pasture_dump(seed: i64) -> String {
     for record in 1..=TICKS {
         world.step(1);
         plank_dump_world(&world, record, &mut labels, &mut out);
-        if (6..=8).contains(&record) {
-            plank_trace_ai(&world, record, &labels);
+        if let Some((at, label)) = trace {
+            if (at.saturating_sub(3)..=at).contains(&record) {
+                plank_trace_ai(&world, record, &labels, label);
+            }
         }
     }
     out
@@ -484,6 +487,7 @@ fn plank_trace_ai(
     world: &plank_game::world::memory::MemoryWorld,
     record: usize,
     labels: &BTreeMap<i32, String>,
+    only: &str,
 ) {
     use plank_game::entity::EntityKind;
     use plank_game::entity::ai::Navigator;
@@ -491,6 +495,9 @@ fn plank_trace_ai(
     for entity in world.context_ref().entities.iter() {
         let EntityKind::Mob(mob) = &entity.kind else { continue };
         let Some(ai) = mob.ai.as_ref() else { continue };
+        if labels.get(&entity.base.id).map(String::as_str) != Some(only) {
+            continue;
+        }
         let goals: Vec<String> = ai
             .goals
             .running()
@@ -501,11 +508,16 @@ fn plank_trace_ai(
             .collect();
         let nav = &ai.navigation;
         println!(
-            "note: plank trace t{record} {} goals={goals:?} nav_done={} end={:?} target={:?}",
+            "note: plank trace t{record} {} goals={goals:?} nav_done={} end={:?} target={:?} look={:?} bodyctl={:?} head={} body={} cooldown={}",
             labels.get(&entity.base.id).map_or("?", String::as_str),
             nav.is_done(),
             nav.path().and_then(|p| p.end_node()).map(|n| (n.x, n.y, n.z)),
-            nav.target_pos()
+            nav.target_pos(),
+            ai.look.wanted,
+            ai.body,
+            mob.mob.body.head_yaw,
+            mob.mob.body.body_yaw,
+            ai.look.look_at_cooldown
         );
     }
 }
@@ -556,7 +568,7 @@ fn divergences(a: &Dump, b: &Dump, limit: usize) -> Vec<String> {
 #[ignore = "lockstep phase 1: Docker, one throwaway Paper server against plank-game's in-memory world"]
 fn plank_matches_paper_pasture() {
     let dir = notes_dir("plank_matches_paper_pasture");
-    let plank_text = plank_pasture_dump(SEED);
+    let plank_text = plank_pasture_dump(SEED, None);
     fs::write(dir.join("plank.txt"), &plank_text).unwrap();
     let paper_text = run_with("paper", SEED, Pace::Free, &dir, true).unwrap();
     for line in paper_text
@@ -577,6 +589,21 @@ fn plank_matches_paper_pasture() {
     println!("note: E draws per record, plank: {:?}", draws_per_record(&plank, 14));
     for line in divergences(&paper, &plank, 14) {
         println!("note: DIVERGENCE {line}");
+    }
+    // The lines of the first divergent entity around it, and Plank's internals there.
+    if let Some(first) = first_divergence(&paper, &plank) {
+        let mut words = first.split(' ');
+        let tick: usize = words.next().and_then(|t| t.strip_prefix('t')).and_then(|t| t.parse().ok()).unwrap_or(0);
+        let label = words.next().unwrap_or("").to_owned();
+        for t in tick.saturating_sub(3)..=tick {
+            for (name, text) in [("paper", &paper_text), ("plank", &plank_text)] {
+                let key = format!("t{t} {label} ");
+                if let Some(line) = text.lines().find(|l| l.starts_with(&key)) {
+                    println!("note: {name} {line}");
+                }
+            }
+        }
+        let _ = plank_pasture_dump(SEED, Some((tick, label.as_str())));
     }
     let first = first_divergence(&paper, &plank);
     println!("note: first divergence: {}", first.as_deref().unwrap_or("NONE: identical"));
