@@ -172,7 +172,14 @@ impl ServerState {
             f64::from(pos.z) + 0.5,
         );
         player.teleport_to(bed, yaw, pitch);
-        self.tracking.sync_sleeping_pos(connection, Some(pos));
+        // Both values change in the same tick in vanilla, so the tracker sends them in one
+        // `set_entity_data` (sorted by index: pose 6, sleeping position 14).
+        self.tracking
+            .sync_sleeping_pos(connection, Some(pos));
+        self.tracking.sync_pose(
+            connection,
+            plank_protocol::packets::play::entity::pose::SLEEPING,
+        );
         // `ServerLevel.canSleepThroughNights`: the night can never be skipped.
         if percentage > 100 {
             self.send_player_message(connection, "sleep.not_possible", true);
@@ -377,38 +384,64 @@ pub(in crate::game) fn wake_up_player(
     player.wake_up();
     player.set_sleep_counter(if forceful { 0 } else { 100 });
     tracking.sync_sleeping_pos(connection, None);
+    tracking.sync_pose(
+        connection,
+        plank_protocol::packets::play::entity::pose::STANDING,
+    );
     if let Some(percentage) = percentage {
         announce_status(players, percentage);
     }
 }
 
-/// `AbstractBedBlock.findStandUpPosition`'s fallback search: the first block beside or above
-/// the bed with room for a standing player, and the yaw looking at the bed from there.
+/// `AbstractBedBlock.findStandUpPosition` for a player: the first of vanilla's offsets
+/// around the bed (the side first, then the rest of the ring, then above it) where a player
+/// fits, and the yaw looking at the bed from there.
 fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (Vec3, f32) {
     use plank_game::blocks::families::state::{clockwise, get_dir, step};
     use plank_game::world::Direction;
     let facing = get_dir(bed_state, "facing").unwrap_or(Direction::North);
     let [fx, _, fz] = step(facing);
     let [sx, _, sz] = step(clockwise(facing));
-    let candidates = [
-        BlockPos::new(bed.x, bed.y + 1, bed.z),
-        BlockPos::new(bed.x - fx, bed.y + 1, bed.z - fz),
-        BlockPos::new(bed.x + sx, bed.y, bed.z + sz),
-        BlockPos::new(bed.x - sx, bed.y, bed.z - sz),
-        BlockPos::new(bed.x + sx, bed.y + 1, bed.z + sz),
-        BlockPos::new(bed.x - sx, bed.y + 1, bed.z - sz),
+    // `bedStandUpOffsets`: `bedSurroundStandUpOffsets` then `bedAboveStandUpOffsets`.
+    let offsets = [
+        (sx, sz),
+        (sx - fx, sz - fz),
+        (sx - 2 * fx, sz - 2 * fz),
+        (-2 * fx, -2 * fz),
+        (-sx - 2 * fx, -sz - 2 * fz),
+        (-sx - fx, -sz - fz),
+        (-sx, -sz),
+        (-sx + fx, -sz + fz),
+        (fx, fz),
+        (sx + fx, sz + fz),
+        (0, 0),
+        (-fx, -fz),
     ];
     let free = |pos: BlockPos| {
         let state = world.state(pos);
         !plank_data::physics::state(state).is_some_and(|physics| physics.suffocating)
+            && !dangerous(state)
     };
-    let chosen = candidates
-        .into_iter()
-        .find(|pos| free(*pos) && free(BlockPos::new(pos.x, pos.y + 1, pos.z)))
-        .unwrap_or(BlockPos::new(bed.x, bed.y + 1, bed.z));
+    let mut chosen = None;
+    for (dx, dz) in offsets {
+        let base = BlockPos::new(bed.x + dx, bed.y, bed.z + dz);
+        // `DismountHelper.findSafeDismountLocation`: the floor of the column, then room for
+        // the standing player above it.
+        for dy in 0..3 {
+            let feet = BlockPos::new(base.x, base.y + dy, base.z);
+            if free(feet) && free(BlockPos::new(feet.x, feet.y + 1, feet.z)) {
+                chosen = Some(feet);
+                break;
+            }
+        }
+        if chosen.is_some() {
+            break;
+        }
+    }
+    let chosen = chosen.unwrap_or(BlockPos::new(bed.x, bed.y + 1, bed.z));
     let pos = Vec3::new(
         f64::from(chosen.x) + 0.5,
-        f64::from(chosen.y) + 0.1,
+        f64::from(chosen.y),
         f64::from(chosen.z) + 0.5,
     );
     let look = Vec3::new(
@@ -422,6 +455,17 @@ fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (
     )]
     let yaw = wrap_degrees((look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
     (pos, yaw)
+}
+
+/// `DismountHelper.isBlockDangerous`: fire, lava, magma and powder snow hurt the player that
+/// stands there.
+fn dangerous(state: u16) -> bool {
+    let name = state::name(state);
+    name == "minecraft:magma_block"
+        || name == "minecraft:powder_snow"
+        || name == "minecraft:fire"
+        || name == "minecraft:soul_fire"
+        || plank_game::fluids::state::fluid_state(state).is_lava()
 }
 
 #[cfg(test)]
