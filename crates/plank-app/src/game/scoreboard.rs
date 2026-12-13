@@ -459,6 +459,15 @@ impl ServerState {
         self.scoreboard.change()
     }
 
+    /// Copies the board's teams into every level's rules, so combat, targeting and collision
+    /// see the current alliances, friendly fire, collision and visibility settings.
+    pub(in crate::game) fn sync_team_rules(&mut self) {
+        let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
+        for changes in self.all_block_changes_mut() {
+            changes.context.teams = rules.clone();
+        }
+    }
+
     /// Sends a scoreboard packet to every player.
     pub(in crate::game) fn broadcast_scoreboard<
         P: plank_protocol::Packet + plank_protocol::Encode,

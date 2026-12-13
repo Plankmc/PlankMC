@@ -556,6 +556,17 @@ fn player_stage(
     if entities.causing.as_ref().is_some_and(|c| c.player) && !ctx.world().context_ref().rules.pvp {
         return None;
     }
+    // A team's friendly-fire rule: allies that may not hurt each other are refused even with
+    // pvp on.
+    if let Some(causing) = entities.causing.as_ref().filter(|c| c.player) {
+        let victim = ctx.scoreboard_name().map(str::to_owned);
+        if let Some(victim) = victim {
+            let attacker = causing.name.to_plain_string();
+            if !ctx.world().context_ref().teams.can_hurt(&attacker, &victim) {
+                return None;
+            }
+        }
+    }
     if ctx.abilities().invulnerable && !source.is_tagged(tags::BYPASSES_INVULNERABILITY) {
         return None;
     }

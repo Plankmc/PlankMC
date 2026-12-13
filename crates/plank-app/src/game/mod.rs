@@ -1350,6 +1350,7 @@ impl ServerState {
         // game runs normally (M6 D16).
         self.tick_count += 1;
         self.tick_rate.tick();
+        self.sync_team_rules();
         self.world.ticking = self.tick_rate.view();
         self.tick_world_state();
         let millis =

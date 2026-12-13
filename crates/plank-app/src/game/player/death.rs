@@ -100,6 +100,7 @@ impl ServerState {
 
     /// `ServerPlayer.die(source)` for `connection`, without the death sound when `silent`
     /// (Paper's `silentDeath`); see the module documentation.
+    #[allow(clippy::too_many_lines, reason = "vanilla's die order in one place")]
     pub(in crate::game) fn player_died_from(
         &mut self,
         connection: ConnectionId,
@@ -159,16 +160,22 @@ impl ServerState {
             return;
         };
         let message = message.filter(|_| show_messages);
+        let victim_name = player.name().to_owned();
         player.send(&PlayerCombatKill {
             player_id: VarInt(player.entity_id()),
             message: message.clone().unwrap_or_else(|| TextComponent::text("")),
         });
         if let Some(message) = message {
-            // M12: to every player of every level, as vanilla's player list does.
-            self.send_to_everyone(&SystemChat {
-                content: message,
-                overlay: false,
-            });
+            // M12: to every player of every level, as vanilla's player list does, minus those
+            // a team's death-message visibility hides it from.
+            let rules = plank_game::scoreboard::TeamRules::from_scoreboard(&self.scoreboard.board);
+            self.send_to_everyone_if(
+                &SystemChat {
+                    content: message,
+                    overlay: false,
+                },
+                |viewer| rules.death_message_visible(viewer.name(), &victim_name),
+            );
         }
         // M11c1 ZF: `tellNeutralMobsThatIDied` with `forgive_dead_players`.
         plank_game::entity::mob::anger::tell_player_died(&mut self.level_blocks(), who.uuid, pos);

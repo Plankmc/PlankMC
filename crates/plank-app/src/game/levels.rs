@@ -297,9 +297,14 @@ impl ServerState {
         self.players.contains_key(&connection) || self.levels.away.contains_key(&connection)
     }
 
-    /// Encodes `packet` once and queues it for every player of every level, parked or not,
-    /// in connection order (server-wide messages such as death messages).
-    pub(crate) fn send_to_everyone<P: Packet + Encode>(&mut self, packet: &P) {
+    /// Queues `packet` for every player of every level, parked or not, in connection order
+    /// (server-wide messages such as death messages), keeping only the players `keep`
+    /// accepts (team visibility).
+    pub(crate) fn send_to_everyone_if<P: Packet + Encode>(
+        &mut self,
+        packet: &P,
+        mut keep: impl FnMut(&Player) -> bool,
+    ) {
         let bytes = match encode_packet(packet) {
             Ok(bytes) => Bytes::from(bytes),
             Err(e) => {
@@ -314,7 +319,9 @@ impl ServerState {
             .collect();
         everyone.sort_unstable_by_key(|player| player.connection_id());
         for player in everyone {
-            player.send_bytes(&bytes);
+            if keep(player) {
+                player.send_bytes(&bytes);
+            }
         }
     }
 }

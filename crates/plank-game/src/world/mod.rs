@@ -168,6 +168,9 @@ pub struct WorldContext {
     pub handling_tick: bool,
     /// The game rules the rules read (D13), refreshed by the application.
     pub rules: Rules,
+    /// The scoreboard team rules (alliances, friendly fire, collision and visibility),
+    /// refreshed by the application.
+    pub teams: crate::scoreboard::TeamRules,
     /// The dimension's attributes and the level's time and weather facts (D13, D22; M9b D4),
     /// refreshed by the application.
     pub environment: Environment,
@@ -324,6 +327,7 @@ impl WorldContext {
             position_lcg: PositionLcg::new(seeder.next_int()),
             handling_tick: false,
             rules: Rules::default(),
+            teams: crate::scoreboard::TeamRules::default(),
             environment: Environment::default(),
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
