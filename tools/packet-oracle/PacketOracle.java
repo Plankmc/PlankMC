@@ -27,6 +27,8 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.PrintWriter;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -55,6 +57,8 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.login.ClientLoginPacketListener;
 import net.minecraft.network.protocol.login.LoginProtocols;
+import net.minecraft.network.syncher.EntityDataSerializer;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
@@ -238,9 +242,8 @@ public final class PacketOracle {
   static void dumpRegistries(final Path report) throws Exception {
     String[] names = {
       "minecraft:particle_type",
-      "minecraft:slot_display_type",
-      "minecraft:recipe_display_type",
-      "minecraft:entity_data_serializer",
+      "minecraft:slot_display",
+      "minecraft:recipe_display",
       "minecraft:command_argument_type",
       "minecraft:debug_subscription",
       "minecraft:number_format_type",
@@ -264,6 +267,22 @@ public final class PacketOracle {
             .append(entry.getKey().identifier())
             .append('\n');
       }
+    }
+    // The synched entity data serializers are not a registry: a plain identity map. Read
+    // every named constant's assigned id.
+    for (Field field : EntityDataSerializers.class.getDeclaredFields()) {
+      if (!Modifier.isStatic(field.getModifiers())
+          || !EntityDataSerializer.class.isAssignableFrom(field.getType())) {
+        continue;
+      }
+      field.setAccessible(true);
+      EntityDataSerializer<?> serializer = (EntityDataSerializer<?>) field.get(null);
+      text.append("minecraft:entity_data_serializer")
+          .append('\t')
+          .append(EntityDataSerializers.getSerializedId(serializer))
+          .append('\t')
+          .append(field.getName())
+          .append('\n');
     }
     Files.writeString(report.resolveSibling("registry_ids.txt"), text, StandardCharsets.UTF_8);
   }

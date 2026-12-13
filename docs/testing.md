@@ -5,6 +5,7 @@
 | Unit | Pure logic: palettes, bit storage, light, chunk tracking, NBT, identifiers | `#[cfg(test)]` in each crate | `cargo nextest run --workspace` |
 | Property | Codec round-trips (VarInt, strings, NBT, positions), "never panics on garbage" | `proptest` in each crate | same |
 | Oracle values | Values computed with real Java (offline UUIDs, `String.hashCode`) and vanilla data (state ids, registry order) | unit tests | same |
+| Vanilla codec oracle | Every recorded clientbound frame decoded (and optionally re-encoded) by the official 26.3 server jar's own protocol codecs; coverage of the clientbound packet ids | `tools/packet-oracle`, `crates/plank-testkit/examples/packet-corpus.rs` | `cargo xtask packet-oracle --reencode` |
 | End-to-end | A headless client joins an in-process Plank: status, login, configuration, play, chunks | `crates/plank-testkit/tests/plank_e2e.rs` | same |
 | Golden | Decoders and encoders against real Paper 26.3 data committed in `tests/fixtures/26.3/` (GP1–GP8 below) | `crates/plank-anvil/tests/*_golden.rs`, `crates/plank-testkit/tests/golden_codec.rs` | `cargo nextest run --workspace` |
 | Storage engine | `AnvilStorage` on temp dirs: coalescing, read-your-writes, refusals, fault injection, dead workers, shutdown | `crates/plank-anvil/tests/{storage_engine,world_open,region}.rs` | same |
@@ -158,6 +159,30 @@ and then the probe in an `eclipse-temurin:25-jdk` container against the cached s
 against the generator data (block order, state ranges, every referenced registry entry, shapes
 on the 1/16 grid) and any failed check fails the extraction. CI does not run the probe:
 `cargo xtask codegen --check` catches committed tables that no longer match `data/<version>/`.
+
+### The packet codec oracle (Docker)
+
+Round-trip tests are symmetric: they encode and decode with the same code, so a field both
+sides get wrong still round-trips. A real client is not so forgiving (the `update_advancements`
+background with a presence byte disconnected every client). The packet oracle closes that gap:
+it bootstraps the official 26.3 server jar's registries, decodes every recorded clientbound
+frame with the game's own clientbound protocol codecs for its state (login, configuration,
+play), and reports decode errors, leftover bytes and (with `--reencode`) bytes that vanilla
+writes differently. It is Plank's own Java program under `tools/packet-oracle/`; only the
+official jar runs, and none of its code is copied into the repository.
+
+Frames come from the opt-in tap in `plank-net` (feature `packet-tap`, directory
+`$PLANK_PACKET_TAP`, default `target/packet-tap`), which records every clientbound packet
+before compression and encryption, and from the generated corpus
+(`crates/plank-testkit/examples/packet-corpus.rs`) that covers variants and optionals the
+suites rarely reach. See [`tools/packet-oracle/README.md`](../tools/packet-oracle/README.md)
+for the report format and its limits.
+
+```sh
+cargo run -p plank-testkit --example packet-corpus --features packet-tap
+cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/packet-tap
+cargo xtask packet-oracle --reencode
+```
 
 ## Ticks, fluids and redstone (M9)
 
