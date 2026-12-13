@@ -40,12 +40,10 @@ use plank_game::menu::furnace as furnace_menu;
 use plank_game::menu::{Menu, MenuOutput};
 use plank_game::recipe::book::{RecipeBook, TypeSettings};
 use plank_game::recipe::place::PostPlace;
-use plank_game::recipe::unlock::unlocks;
 use plank_game::recipe::{
     self, DisplayEntry, Ingredient, RecipeDisplay as GameDisplay, RecipeIdx,
     SlotDisplay as GameSlot, manager,
 };
-use plank_game::world::BlockWorld;
 use plank_items::ItemStack;
 use plank_items::wire::{Wire, Writer};
 use plank_nbt::Compound;
@@ -78,19 +76,13 @@ const BLOCK_INTERACTION_RANGE: f64 = 4.5;
 const CREATIVE_RANGE_BONUS: f64 = 0.5;
 /// `stillValid`'s extra reach.
 const STILL_VALID_BUFFER: f64 = 4.0;
-/// Player half width and height (the box used by `enter_block`).
-const HALF_WIDTH: f64 = 0.3;
-const HEIGHT: f64 = 1.8;
 /// Inventory slots watched by `inventory_changed` (items, armor, off-hand).
-const WATCHED_SLOTS: usize = 41;
-
+pub(crate) const WATCHED_SLOTS: usize = 41;
 /// A player's recipe state.
 #[derive(Debug)]
 pub(crate) struct PlayerRecipes {
     /// The recipe book and `limited_crafting`, shared with the player's crafting grids.
     pub ctx: CraftingContext,
-    /// Whether the first tick ran (the `tick` criterion).
-    ticked: bool,
     /// The inventory as `inventory_changed` last saw it.
     seen: Vec<ItemStack>,
     /// Arrival times of recent `place_recipe` packets (Paper's limiter).
@@ -111,7 +103,6 @@ impl PlayerRecipes {
         }
         Self {
             ctx: CraftingContext::new(book),
-            ticked: false,
             seen: vec![ItemStack::EMPTY; WATCHED_SLOTS],
             place_times: VecDeque::new(),
             spam: 0,
@@ -395,7 +386,18 @@ pub(crate) fn send_initial_book(player: &mut Player) {
 pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
     let m = manager();
     let added = player.recipes().ctx.lock().book.add(m, recipes);
-    send_added(player, &added)
+    let count = send_added(player, &added);
+    for &recipe in &added {
+        if let Some(recipe) = m.get(recipe).map(|r| r.id.clone()) {
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::RecipeUnlocked(recipe),
+            );
+        }
+    }
+    count
 }
 
 fn send_added(player: &mut Player, added: &[RecipeIdx]) -> usize {
@@ -442,61 +444,44 @@ pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
 /// awards its recipe, a furnace result every recipe of `RecipesUsed`, M9b D26).
 pub(crate) fn flush_crafted(player: &mut Player) {
     let pending = player.recipes().ctx.lock().book.take_pending();
+    let crafted = player.recipes().ctx.lock().book.take_pending_results();
     send_added(player, &pending);
+    for stack in crafted {
+        if !stack.is_empty() {
+            player.stats_mut().award(
+                plank_game::stat::StatKey::new(
+                    plank_game::stat::StatKind::Crafted,
+                    stack.item().name(),
+                ),
+                1,
+            );
+        }
+    }
+    let m = manager();
+    for recipe in pending {
+        if let Some(id) = m.get(recipe).map(|r| r.id.clone()) {
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::RecipeUnlocked(id.clone()),
+            );
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::RecipeCrafted {
+                    recipe: id,
+                    ingredients: Vec::new(),
+                },
+            );
+        }
+    }
 }
 
 // =============================================================================================
 // Tick
 // =============================================================================================
-
-fn water_block() -> Option<usize> {
-    static WATER: OnceLock<Option<usize>> = OnceLock::new();
-    *WATER.get_or_init(|| {
-        plank_data::blocks::default_state("minecraft:water")
-            .and_then(plank_data::blocks::block_index)
-    })
-}
-
-/// The blocks inside the player's box (`checkInsideBlocks`).
-fn blocks_inside(pos: plank_types::Vec3) -> impl Iterator<Item = BlockPos> {
-    const EPS: f64 = 1.0e-5;
-    #[allow(clippy::cast_possible_truncation)] // world coordinates fit in i32
-    let floor = |v: f64| v.floor() as i32;
-    let (x0, x1) = (
-        floor(pos.x - HALF_WIDTH + EPS),
-        floor(pos.x + HALF_WIDTH - EPS),
-    );
-    let (y0, y1) = (floor(pos.y + EPS), floor(pos.y + HEIGHT - EPS));
-    let (z0, z1) = (
-        floor(pos.z - HALF_WIDTH + EPS),
-        floor(pos.z + HALF_WIDTH - EPS),
-    );
-    (x0..=x1).flat_map(move |x| {
-        (y0..=y1).flat_map(move |y| (z0..=z1).map(move |z| BlockPos::new(x, y, z)))
-    })
-}
-
-/// Whether an `enter_block` (water) recipe's unlock is still open: only then are the blocks
-/// around the player looked at.
-fn needs_water(player: &Player) -> bool {
-    unlocks().has_enter_block() && {
-        let shared = player.recipes().ctx.lock();
-        unlocks()
-            .on_enter_block("minecraft:water")
-            .iter()
-            .any(|r| !shared.book.unlock_done(*r))
-    }
-}
-
-/// Awards the recipes of `candidates` whose unlock advancement is not done yet (a recipe
-/// taken with `/recipe take` stays done: `RecipeBook::unlock_done`).
-fn award_open(player: &mut Player, candidates: &[RecipeIdx]) {
-    for &recipe in candidates {
-        if !player.recipes().ctx.lock().book.unlock_done(recipe) {
-            award(player, &[recipe]);
-        }
-    }
-}
 
 /// Whether the player is within `stillValid` reach of the block's box.
 fn within_reach(player: &Player, pos: BlockPos) -> bool {
@@ -553,26 +538,17 @@ pub(crate) fn crafting_table_still_valid(state: &ServerState, connection: Connec
 /// recipe-spam throttler decay, the crafting table's validity, then the unlocks.
 pub(crate) fn tick(state: &mut ServerState) {
     let limited = state.world.level_state.rules().get_bool("limited_crafting");
+    let announce = state
+        .world
+        .level_state
+        .rules()
+        .get_bool("show_advancement_messages");
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in connections {
         if !crafting_table_still_valid(state, connection) {
             close_table(state, connection);
         }
-        let water: Vec<bool> = match state.players.get(&connection) {
-            Some(player) if needs_water(player) => {
-                let boxes: Vec<BlockPos> = blocks_inside(player.pos()).collect();
-                let blocks = state.level_blocks();
-                boxes
-                    .into_iter()
-                    .map(|pos| {
-                        blocks.is_loaded(pos)
-                            && plank_data::blocks::block_index(blocks.state(pos)) == water_block()
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
         let Some(player) = state.players.get_mut(&connection) else {
             continue;
         };
@@ -584,21 +560,15 @@ pub(crate) fn tick(state: &mut ServerState) {
             recipes.table = None;
         }
         flush_crafted(player);
-        inventory_changed(player);
-        if water.contains(&true) {
-            award_open(player, &unlocks().on_enter_block("minecraft:water"));
-        }
-        if !player.recipes().ticked {
-            player.recipes_mut().ticked = true;
-            award_open(player, unlocks().on_tick());
-        }
+        inventory_changed(player, announce);
+        super::advancements::trigger(player, None, true, super::advancements::TriggerEvent::Tick);
     }
 }
 
 /// `inventory_changed` for every watched slot that changed since the last call. Vanilla's
 /// listener runs inside the menu broadcast, before the slot's update, so the menu code calls
 /// this before it sends a broadcast's packets (the tick calls it again for what is left).
-pub(crate) fn inventory_changed(player: &mut Player) {
+pub(crate) fn inventory_changed(player: &mut Player, announce: bool) {
     let current: Vec<ItemStack> = (0..WATCHED_SLOTS)
         .map(|i| player.inventory().items.client_view(i))
         .collect();
@@ -608,10 +578,15 @@ pub(crate) fn inventory_changed(player: &mut Player) {
     if changed.is_empty() {
         return;
     }
-    let occupied = current.iter().filter(|s| !s.is_empty()).count();
     for i in changed {
-        let candidates = unlocks().on_inventory_changed(&current[i], occupied);
-        award_open(player, &candidates);
+        super::advancements::trigger(
+            player,
+            None,
+            announce,
+            super::advancements::TriggerEvent::InventoryChanged(
+                (!current[i].is_empty()).then(|| current[i].clone()),
+            ),
+        );
     }
     player.recipes_mut().seen = current;
 }

@@ -32,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod advancement;
 pub mod attribute;
 pub mod award;
 pub mod block_entity;
@@ -57,6 +58,7 @@ pub mod providers;
 pub mod rail;
 pub mod recipe;
 pub mod redstone;
+pub mod stat;
 pub mod util;
 pub mod village;
 pub mod world;

@@ -156,6 +156,7 @@ impl ServerState {
 
     /// `Player.aiStep`'s touch of items for the player on `connection` (step 6b″, D8): see the
     /// module documentation.
+    #[allow(clippy::too_many_lines)] // the hook gate, the pickup, the packets and the stats
     pub(crate) fn touch_items(&mut self, connection: ConnectionId) {
         let crouching = self.tracking.is_crouching(connection);
         let scope = self.hook_scope();
@@ -214,10 +215,29 @@ impl ServerState {
                     continue;
                 }
             }
-            let mut inventory = pickup_target(player);
-            let Some(amount) = try_pickup(record, collector, &mut inventory) else {
+            let picked = match &record.kind {
+                EntityKind::Item(item) => Some(item.stack().clone()),
+                _ => None,
+            };
+            let amount = {
+                let mut inventory = pickup_target(player);
+                try_pickup(record, collector, &mut inventory)
+            };
+            let Some(amount) = amount else {
                 continue;
             };
+            if let Some(mut stack) = picked {
+                stack.set_count(amount);
+                if !stack.is_empty() {
+                    player.stats_mut().award(
+                        plank_game::stat::StatKey::new(
+                            plank_game::stat::StatKind::PickedUp,
+                            stack.item().name(),
+                        ),
+                        amount,
+                    );
+                }
+            }
             if let Some(item) = ready {
                 hooks.tell(scope, || Observed::ItemPickedUp {
                     player: who,
@@ -240,7 +260,8 @@ impl ServerState {
                 self.entities.discarded.push(id);
             }
         }
-        if !takes.is_empty() {
+        let had_takes = !takes.is_empty();
+        if had_takes {
             self.entities.collectors.push(connection);
             // A save before the next entity phase must not write the picked-up items again.
             self.refresh_store_records();
@@ -248,6 +269,10 @@ impl ServerState {
         for (id, packet) in takes {
             self.tracking
                 .send_to_entity_viewers(id, &packet, &mut self.players);
+        }
+        if had_takes && let Some(player) = self.players.get_mut(&connection) {
+            // The inventory listener runs after the take packet, like vanilla.
+            super::super::recipes::inventory_changed(player, true);
         }
     }
 

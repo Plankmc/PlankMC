@@ -58,6 +58,7 @@ use tracing::debug;
 use super::super::ServerState;
 use super::super::tracking::LivingData;
 use super::Player;
+use plank_game::stat::{StatKey, custom};
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
 /// decides them; a save writes them from the living state and the body.
@@ -554,8 +555,26 @@ impl ServerState {
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
-            // M11c1 PH: `ServerPlayer.doTick` awards TIME_SINCE_REST (Plank has no beds yet).
-            player.rest.tick();
+            // `ServerPlayer.doTick`: the time statistics. TIME_SINCE_REST stays the value
+            // the phantom spawner reads (`PlayerRest`), kept in the statistics too.
+            player
+                .stats_mut()
+                .award(StatKey::custom(custom::PLAY_TIME), 1);
+            player
+                .stats_mut()
+                .award(StatKey::custom(custom::TOTAL_WORLD_TIME), 1);
+            if !player.is_dead() {
+                player
+                    .stats_mut()
+                    .award(StatKey::custom(custom::TIME_SINCE_DEATH), 1);
+            }
+            if player.sleeping().is_none() {
+                player.rest.tick();
+                let ticks = player.rest.ticks();
+                player
+                    .stats_mut()
+                    .set(StatKey::custom(custom::TIME_SINCE_REST), ticks);
+            }
         }
     }
 

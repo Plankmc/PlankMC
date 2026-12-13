@@ -154,6 +154,8 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
         equipment: raw.compound(EQUIPMENT).cloned(),
         recipe_book: raw.compound(RECIPE_BOOK).cloned(),
         time_since_rest: None,
+        stats_json: None,
+        advancements_json: None,
     }
 }
 
@@ -287,7 +289,26 @@ pub fn save_player(
             path: target,
             source,
         }
-    })
+    })?;
+    for (path, text) in [
+        (paths.stats_file(&uuid), save.fields.stats_json.as_deref()),
+        (
+            paths.advancements_file(&uuid),
+            save.fields.advancements_json.as_deref(),
+        ),
+    ] {
+        let Some(text) = text else {
+            continue;
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| NbtFileError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        std::fs::write(&path, text).map_err(|source| NbtFileError::Io { path, source })?;
+    }
+    Ok(())
 }
 
 /// A player file that may be read.
@@ -348,8 +369,13 @@ fn with_stats(
 ) -> PlayerLoadResult {
     match result {
         PlayerLoadResult::Loaded(mut data) => {
-            data.stored.time_since_rest =
-                crate::stats::time_since_rest(&paths.stats_file(&request.uuid));
+            let stats = std::fs::read_to_string(paths.stats_file(&request.uuid)).ok();
+            data.stored.time_since_rest = stats
+                .as_deref()
+                .and_then(crate::stats::parse_time_since_rest);
+            data.stored.stats_json = stats;
+            data.stored.advancements_json =
+                std::fs::read_to_string(paths.advancements_file(&request.uuid)).ok();
             PlayerLoadResult::Loaded(data)
         }
         other => other,
@@ -727,6 +753,8 @@ mod tests {
             health_reset: false,
             items: None,
             recipe_book: None,
+            stats_json: None,
+            advancements_json: None,
         }
     }
 

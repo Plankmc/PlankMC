@@ -48,6 +48,13 @@ impl CraftingLogic {
         out: &mut MenuOutput,
     ) {
         self.note_take();
+        // `ResultSlot.onTake` awards the `crafted` statistic for the taken result.
+        if let Some(slot) = core.slots.get(RESULT_SLOT).copied()
+            && let Some(stack) = access.stack(&slot)
+            && !stack.is_empty()
+        {
+            self.ctx.lock().book.note_result(stack);
+        }
         self.award_used_recipe();
         let size = self.kind.size();
         let mut grid = self.grid(access);

@@ -87,7 +87,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   blocks); a sitting cat does not block a chest; nether portals spawn no zombified piglins;
   potent sulfur places its default state; movement game events (steps, swimming, landing) are
   not emitted, so sculk sensors do not hear walking.
-- Server administration: statistics, advancements, scoreboards and teams do not exist; the
+- Server administration: scoreboards and teams do not exist; statistics and advancements have their core (per-player persistence, the packets, recipe unlocks through the hidden recipe advancements, toasts and chat announcements) but several trigger call sites and `/advancement` are still missing; the
   world border and `forceload` are not simulated; `execute` is minimal and `data`, `item`,
   `clone`, `locate`, `worldborder`, `scoreboard`, `bossbar` and others are unknown commands;
   there are no datapacks; signed command arguments are relayed unsigned; the chat spam

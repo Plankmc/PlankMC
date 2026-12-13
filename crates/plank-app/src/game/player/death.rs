@@ -39,6 +39,7 @@ use plank_game::hooks::{self, Observed, PlayerRef};
 use plank_game::living::damage::DamageSource;
 use plank_game::living::death_message::death_message;
 use plank_game::living::effects::{self, Body};
+use plank_game::stat::{StatKey, custom};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{PlayerCombatEnd, PlayerCombatKill, SystemChat};
@@ -100,6 +101,7 @@ impl ServerState {
 
     /// `ServerPlayer.die(source)` for `connection`, without the death sound when `silent`
     /// (Paper's `silentDeath`); see the module documentation.
+    #[allow(clippy::too_many_lines)] // vanilla's death order, one numbered step per block
     pub(in crate::game) fn player_died_from(
         &mut self,
         connection: ConnectionId,
@@ -121,6 +123,13 @@ impl ServerState {
         player.living.dead = true;
         // `ServerPlayer.die` resets TIME_SINCE_REST.
         player.rest.reset();
+        player
+            .stats_mut()
+            .reset(StatKey::custom(custom::TIME_SINCE_REST));
+        player
+            .stats_mut()
+            .reset(StatKey::custom(custom::TIME_SINCE_DEATH));
+        player.stats_mut().award(StatKey::custom(custom::DEATHS), 1);
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
         let victim = crate::game::chat::display_name(player.name(), player.uuid());

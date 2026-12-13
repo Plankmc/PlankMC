@@ -123,6 +123,10 @@ pub(crate) struct PlayerSpawn {
     pub search_spawn: bool,
     /// The ticks since rest the player starts with (M11c1 PH: Paper's statistics file).
     pub time_since_rest: i32,
+    /// The raw statistics file (`players/stats/<uuid>.json`), when it exists.
+    pub stats_json: Option<String>,
+    /// The raw advancements file (`players/advancements/<uuid>.json`), when it exists.
+    pub advancements_json: Option<String>,
 }
 
 /// Places a joining player from the result of loading their data (R61-R63).
@@ -174,6 +178,8 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         items: LoadedItems::default(),
         search_spawn: true,
         time_since_rest: 0,
+        stats_json: None,
+        advancements_json: None,
     }
 }
 
@@ -218,6 +224,8 @@ fn loaded(
         items: load_items(stored, selected_slot, &ctx.name),
         search_spawn: stored.pos.is_none(),
         time_since_rest: stored.time_since_rest.unwrap_or(0),
+        stats_json: stored.stats_json.clone(),
+        advancements_json: stored.advancements_json.clone(),
     };
     (spawn.yaw, spawn.pitch) = sanitize_rotation(stored.rotation, &ctx.spawn);
 

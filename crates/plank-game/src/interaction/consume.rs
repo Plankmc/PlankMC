@@ -217,6 +217,11 @@ pub fn finish_consuming(
         GameEventContext::of(reference),
     );
     let infinite = ctx.abilities().instabuild;
+    // `CriteriaTriggers.CONSUME_ITEM.trigger(player, stack)`.
+    if ctx.is_player() {
+        let player = ctx.entity_id();
+        ctx.world().context().award.consume_item(player, &before);
+    }
     let mut result = stack;
     if !infinite {
         result.shrink(1);

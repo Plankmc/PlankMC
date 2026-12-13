@@ -173,6 +173,12 @@ pub(crate) struct Player {
     /// The warden spawn tracker (M11c2 SC): saved under `warden_spawn_tracker` in the
     /// player's document and ticked every tick, as `ServerPlayer` does.
     warden_tracker: plank_game::blocks::sculk::warden::WardenTracker,
+    /// The statistics (`ServerStatsCounter`).
+    stats: super::stats::PlayerStats,
+    /// The advancement progress (`PlayerAdvancements`).
+    advancements: super::advancements::PlayerAdvancements,
+    /// Advancement chat messages waiting for the game loop to broadcast them.
+    advancement_messages: Vec<plank_types::TextComponent>,
 }
 
 impl Player {
@@ -293,6 +299,16 @@ impl Player {
             pearls: pearls::PlayerPearls::default(),
             rest: rest::PlayerRest::seeded(spawn.time_since_rest),
             warden_tracker,
+            stats: {
+                let mut stats = super::stats::PlayerStats::load(spawn.stats_json.as_deref());
+                // `PlayerList.placeNewPlayer` marks every statistic dirty.
+                stats.mark_all_dirty();
+                stats
+            },
+            advancements: super::advancements::PlayerAdvancements::load(
+                spawn.advancements_json.as_deref(),
+            ),
+            advancement_messages: Vec::new(),
         }
     }
 
@@ -608,6 +624,8 @@ impl Player {
                 health_reset: self.health_reset,
                 items: self.inventory.save(&self.profile.name),
                 recipe_book: Some(self.recipes.save()),
+                stats_json: Some(self.stats.save()),
+                advancements_json: Some(self.advancements.save()),
             },
             name: self.profile.name.clone(),
             world_uuid,
@@ -726,6 +744,44 @@ impl Player {
     /// Recipe book and recipe state, mutably.
     pub fn recipes_mut(&mut self) -> &mut super::recipes::PlayerRecipes {
         &mut self.recipes
+    }
+
+    /// The statistics.
+    pub fn stats(&self) -> &super::stats::PlayerStats {
+        &self.stats
+    }
+
+    /// The statistics, to award or reset them.
+    pub fn stats_mut(&mut self) -> &mut super::stats::PlayerStats {
+        &mut self.stats
+    }
+
+    /// The advancement progress.
+    pub fn advancements(&self) -> &super::advancements::PlayerAdvancements {
+        &self.advancements
+    }
+
+    /// The advancement progress, to grant or revoke criteria.
+    pub fn advancements_mut(&mut self) -> &mut super::advancements::PlayerAdvancements {
+        &mut self.advancements
+    }
+
+    /// Queues an advancement chat message for the game loop.
+    pub fn push_advancement_message(&mut self, message: plank_types::TextComponent) {
+        self.advancement_messages.push(message);
+    }
+
+    /// Takes the queued advancement chat messages.
+    pub fn take_advancement_messages(&mut self) -> Vec<plank_types::TextComponent> {
+        std::mem::take(&mut self.advancement_messages)
+    }
+
+    /// The inventory stacks an advancement predicate sees (the 41 slots of the player
+    /// inventory: hotbar, main inventory, armor and off hand).
+    pub fn advancement_inventory(&self) -> Vec<plank_items::ItemStack> {
+        (0..super::recipes::WATCHED_SLOTS)
+            .map(|slot| self.inventory.items.client_view(slot))
+            .collect()
     }
 
     /// The selected hotbar slot, 0..=8.

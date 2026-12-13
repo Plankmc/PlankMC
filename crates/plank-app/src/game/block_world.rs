@@ -289,6 +289,7 @@ fn rules(rules: &GameRules) -> Rules {
         spawn_wandering_traders: rules.get_bool("spawn_wandering_traders"),
         raids: rules.get_bool("raids"),
         spawn_wardens: rules.get_bool("spawn_wardens"),
+        show_advancement_messages: rules.get_bool("show_advancement_messages"),
     }
 }
 

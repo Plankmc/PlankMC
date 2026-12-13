@@ -37,13 +37,15 @@ const SETTING_KEYS: [(&str, &str); 4] = [
 ];
 
 /// A player's recipe book.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeBook {
     known: Vec<bool>,
     highlight: Vec<bool>,
     settings: [TypeSettings; 4],
     /// Recipes unlocked by crafting whose `recipe_book_add` is not sent yet.
     pending: Vec<RecipeIdx>,
+    /// Results taken by crafting since the last statistics award.
+    pending_results: Vec<plank_items::ItemStack>,
     /// Recipes whose unlock advancement is done (see the module documentation).
     unlock_done: Vec<bool>,
 }
@@ -57,6 +59,7 @@ impl RecipeBook {
             highlight: vec![false; n],
             settings: [TypeSettings::default(); 4],
             pending: Vec::new(),
+            pending_results: Vec::new(),
             unlock_done: vec![false; n],
         }
     }
@@ -232,5 +235,15 @@ impl RecipeBook {
     /// Recipes unlocked by crafting since the last call.
     pub fn take_pending(&mut self) -> Vec<RecipeIdx> {
         std::mem::take(&mut self.pending)
+    }
+
+    /// Remembers a result taken by crafting, for the `crafted` statistic.
+    pub fn note_result(&mut self, stack: plank_items::ItemStack) {
+        self.pending_results.push(stack);
+    }
+
+    /// Results taken by crafting since the last call.
+    pub fn take_pending_results(&mut self) -> Vec<plank_items::ItemStack> {
+        std::mem::take(&mut self.pending_results)
     }
 }

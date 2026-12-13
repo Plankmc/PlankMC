@@ -88,6 +88,9 @@ pub fn run(inputs: &Inputs<'_>) -> Result<()> {
     write_json_minified(&inputs.out.join("loot_blocks.json"), &loot)?;
     let loot = loot_entities(inputs).context("loot_entities.json")?;
     write_json_minified(&inputs.out.join("loot_entities.json"), &loot)?;
+
+    let advancements = advancements(inputs).context("advancements.json")?;
+    write_json_minified(&inputs.out.join("advancements.json"), &advancements)?;
     Ok(())
 }
 
@@ -983,4 +986,74 @@ fn check_loot(inputs: &Inputs<'_>, value: &Value, references: &mut BTreeSet<Stri
             .try_for_each(|v| check_loot(inputs, v, references)),
         _ => Ok(()),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Advancements
+// ---------------------------------------------------------------------------------------------
+
+/// `advancements.json`: every advancement of the vanilla data pack, keyed by id, values
+/// unchanged, sorted by id (the order `serde_json` writes objects in). The game reads the
+/// criteria (trigger and conditions), requirements, rewards, display and parent.
+///
+/// Verified here: every criterion is non-empty, every requirement names a criterion of its
+/// advancement, every parent exists, and a visible root has a background (vanilla's
+/// `Advancement.validate`).
+fn advancements(inputs: &Inputs<'_>) -> Result<Value> {
+    let dir = inputs.pack.join("advancement");
+    let files = registry_files(&dir)?;
+    let ids: BTreeSet<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
+    let mut entries = BTreeMap::new();
+    for (id, file) in &files {
+        let value = read_json(file)?;
+        let object = value
+            .as_object()
+            .with_context(|| format!("advancement {id} is not an object"))?;
+        let criteria = object
+            .get("criteria")
+            .and_then(Value::as_object)
+            .with_context(|| format!("advancement {id} has no criteria"))?;
+        ensure!(!criteria.is_empty(), "advancement {id} has no criteria");
+        let names: BTreeSet<&str> = criteria.keys().map(String::as_str).collect();
+        if let Some(requirements) = object.get("requirements") {
+            let mut referenced = BTreeSet::new();
+            for set in requirements
+                .as_array()
+                .with_context(|| format!("advancement {id} requirements"))?
+            {
+                let set = set
+                    .as_array()
+                    .with_context(|| format!("advancement {id} requirement entry"))?;
+                ensure!(!set.is_empty(), "advancement {id} has an empty requirement");
+                for name in set {
+                    let name = name.as_str().context("requirement name")?;
+                    ensure!(
+                        names.contains(name),
+                        "advancement {id} requires unknown criterion {name}"
+                    );
+                    referenced.insert(name);
+                }
+            }
+            ensure!(
+                referenced == names,
+                "advancement {id}: requirements do not name every criterion"
+            );
+        }
+        if let Some(parent) = object.get("parent") {
+            let parent = parent.as_str().context("parent")?;
+            ensure!(
+                ids.contains(parent),
+                "advancement {id} has unknown parent {parent}"
+            );
+        }
+        if let Some(display) = object.get("display") {
+            ensure!(
+                object.contains_key("parent") || display.get("background").is_some(),
+                "visible root advancement {id} has no background"
+            );
+        }
+        entries.insert(id.clone(), value);
+    }
+    println!("advancements: {} entries", entries.len());
+    Ok(Value::Object(entries.into_iter().collect()))
 }

@@ -517,6 +517,15 @@ pub fn destroy_block(
         world
             .context()
             .observe(|| crate::hooks::Observed::BlockBroken { player, pos, state });
+        // `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
+        if let Some(block) = plank_data::blocks::block_of_state(state) {
+            world.context().award.award(
+                digger.entity_id,
+                crate::stat::StatKind::Mined,
+                block.name,
+                1,
+            );
+        }
     }
     if instabuild(digger.mode) {
         out.broke = changed;

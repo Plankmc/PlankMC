@@ -255,6 +255,15 @@ fn encode<P: plank_protocol::Packet + plank_protocol::Encode>(packet: &P) -> Opt
     }
 }
 
+/// `PlayerList.broadcastSystemMessage(message, false)` for an advancement announcement.
+pub(crate) fn broadcast_advancement(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    message: TextComponent,
+) {
+    let console = message.to_plain_string();
+    broadcast_system(players, message, &console);
+}
+
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends
 /// the message to every player that accepts system messages.
 fn broadcast_system(

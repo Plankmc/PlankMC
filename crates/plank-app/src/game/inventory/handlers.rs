@@ -228,7 +228,12 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
         recipes::flush_crafted(player);
-        recipes::inventory_changed(player);
+        let announce = state
+            .world
+            .level_state
+            .rules()
+            .get_bool("show_advancement_messages");
+        recipes::inventory_changed(player, announce);
     }
     // A mount menu's saddle and armour are its own copies: write them back before the
     // equipment update.

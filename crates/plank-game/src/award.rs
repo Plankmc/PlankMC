@@ -13,10 +13,36 @@ pub trait AwardSink: std::fmt::Debug + Send {
         let _ = (player, stat, amount);
     }
 
+    /// `Player.awardStat(stat, amount)` for a typed statistic (`mined`, `crafted`, ...).
+    fn award(&mut self, player: i32, kind: crate::stat::StatKind, value: &str, amount: i32) {
+        let _ = (player, kind, value, amount);
+    }
+
     /// A criteria trigger (`CriteriaTriggers.<trigger>.trigger(player, ...)`) for the player
     /// with entity id `player`.
     fn trigger(&mut self, player: i32, trigger: &'static str) {
         let _ = (player, trigger);
+    }
+
+    /// `CriteriaTriggers.PLACED_BLOCK.trigger(player, pos, stack)`.
+    fn placed_block(&mut self, player: i32, pos: plank_types::BlockPos, state: u16) {
+        let _ = (player, pos, state);
+    }
+
+    /// `CriteriaTriggers.ITEM_USED_ON_BLOCK.trigger(player, pos, stack)`.
+    fn item_used_on_block(
+        &mut self,
+        player: i32,
+        pos: plank_types::BlockPos,
+        state: u16,
+        item: &plank_items::ItemStack,
+    ) {
+        let _ = (player, pos, state, item);
+    }
+
+    /// `CriteriaTriggers.CONSUME_ITEM.trigger(player, stack)` (the item is already consumed).
+    fn consume_item(&mut self, player: i32, item: &plank_items::ItemStack) {
+        let _ = (player, item);
     }
 }
 

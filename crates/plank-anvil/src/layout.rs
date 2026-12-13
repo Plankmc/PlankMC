@@ -128,6 +128,14 @@ impl WorldPaths {
             .join(format!("{uuid}.json"))
     }
 
+    /// A player's advancements file, `players/advancements/<uuid>.json`.
+    pub fn advancements_file(&self, uuid: &uuid::Uuid) -> PathBuf {
+        self.root
+            .join("players")
+            .join("advancements")
+            .join(format!("{uuid}.json"))
+    }
+
     /// The legacy `uid.dat` of pre-26 Paper worlds (two big-endian longs: the world UUID).
     pub fn uid_dat(&self) -> PathBuf {
         self.root.join("uid.dat")

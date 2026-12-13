@@ -11,6 +11,7 @@
 //! autosave, the level autosave and the shutdown sequence hand their saves to storage, which
 //! keeps them in submission order per player (G2).
 
+mod advancements;
 mod block_world;
 mod boss;
 mod broadcast;
@@ -40,6 +41,7 @@ mod riding;
 mod secure_chat;
 mod spawn_prep;
 mod spawning;
+mod stats;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,
@@ -394,6 +396,8 @@ pub(crate) struct ServerState {
     debug: debug::DebugSubscriptions,
     /// Plugin message channels and the players' registered channels (ADR 0022).
     channels: channels::Channels,
+    /// Statistics and advancement triggers queued by the world rules.
+    awards: advancements::SharedAwards,
 }
 
 impl ServerState {
@@ -443,6 +447,7 @@ impl ServerState {
         // ADR 0022: the plugin host's hooks and channels.
         let hooks = Arc::clone(&ports.hooks);
         let channels = channels::Channels::from_host(ports.plugins.as_ref());
+        let awards = advancements::SharedAwards::default();
         let mut state = Self {
             world,
             levels: levels::Levels::default(),
@@ -478,6 +483,7 @@ impl ServerState {
                     changes.context.features = features;
                 }
                 changes.context.hooks = hooks;
+                changes.context.award = Box::new(awards.clone());
                 changes
             },
             entities: entities::Entities::default(),
@@ -486,6 +492,7 @@ impl ServerState {
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
             channels,
+            awards,
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1490,6 +1497,8 @@ impl ServerState {
         containers::tick(self);
         // M7 W4-N: recipe unlocks, crafts' awards and crafting table validity.
         recipes::tick(self);
+        // Advancement updates and their chat announcements (the first tick sends the tree).
+        self.tick_advancements();
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
 

@@ -326,6 +326,11 @@ pub fn place_block_item(
 
     let mut replies = Vec::new();
     let placed = world.state(pos);
+    // `CriteriaTriggers.PLACED_BLOCK.trigger(player, pos, stack)`.
+    world
+        .context()
+        .award
+        .placed_block(placer.entity_id, pos, placed);
     if sign::is_sign(placed) && !data_applied {
         let front_empty = world
             .block_entity(pos)

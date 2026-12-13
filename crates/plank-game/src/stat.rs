@@ -1,0 +1,184 @@
+//! Statistics: the nine vanilla stat types and the key of one statistic.
+//!
+//! A statistic is a stat type (`minecraft:custom`, `minecraft:mined`, ...) and a value from
+//! that type's registry (a custom stat id, a block, an item or an entity type). The registry
+//! ids of both are what the `award_stats` packet sends; the file stores them by name.
+
+/// A vanilla stat type (`Stats.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StatKind {
+    /// `minecraft:mined` (block).
+    Mined,
+    /// `minecraft:crafted` (item).
+    Crafted,
+    /// `minecraft:used` (item).
+    Used,
+    /// `minecraft:broken` (item).
+    Broken,
+    /// `minecraft:picked_up` (item).
+    PickedUp,
+    /// `minecraft:dropped` (item).
+    Dropped,
+    /// `minecraft:killed` (entity type).
+    Killed,
+    /// `minecraft:killed_by` (entity type).
+    KilledBy,
+    /// `minecraft:custom` (custom stat).
+    Custom,
+}
+
+impl StatKind {
+    /// Every kind, in registry order.
+    pub const ALL: [Self; 9] = [
+        Self::Mined,
+        Self::Crafted,
+        Self::Used,
+        Self::Broken,
+        Self::PickedUp,
+        Self::Dropped,
+        Self::Killed,
+        Self::KilledBy,
+        Self::Custom,
+    ];
+
+    /// The stat type id, e.g. `minecraft:custom`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mined => "minecraft:mined",
+            Self::Crafted => "minecraft:crafted",
+            Self::Used => "minecraft:used",
+            Self::Broken => "minecraft:broken",
+            Self::PickedUp => "minecraft:picked_up",
+            Self::Dropped => "minecraft:dropped",
+            Self::Killed => "minecraft:killed",
+            Self::KilledBy => "minecraft:killed_by",
+            Self::Custom => "minecraft:custom",
+        }
+    }
+
+    /// The registry its values come from.
+    pub const fn value_registry(self) -> &'static str {
+        match self {
+            Self::Mined => "minecraft:block",
+            Self::Crafted | Self::Used | Self::Broken | Self::PickedUp | Self::Dropped => {
+                "minecraft:item"
+            }
+            Self::Killed | Self::KilledBy => "minecraft:entity_type",
+            Self::Custom => "minecraft:custom_stat",
+        }
+    }
+
+    /// The kind with `name`, if it is a vanilla stat type.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// One statistic: a kind and a value id (e.g. `minecraft:stone` for `mined`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StatKey {
+    /// The stat type.
+    pub kind: StatKind,
+    /// The value's full identifier.
+    pub value: String,
+}
+
+impl StatKey {
+    /// A statistic of `kind` for `value`.
+    pub fn new(kind: StatKind, value: impl Into<String>) -> Self {
+        Self {
+            kind,
+            value: value.into(),
+        }
+    }
+
+    /// A custom statistic, e.g. `minecraft:play_time`.
+    pub fn custom(value: impl Into<String>) -> Self {
+        Self::new(StatKind::Custom, value)
+    }
+
+    /// The registry id of the value (`None` for an entry the registry does not know).
+    pub fn value_id(&self) -> Option<u32> {
+        plank_data::registry::static_registry(self.kind.value_registry())
+            .and_then(|registry| registry.id_of(&self.value))
+    }
+
+    /// The stat type's registry id.
+    pub fn kind_id(&self) -> Option<u32> {
+        plank_data::registry::static_registry("minecraft:stat_type")
+            .and_then(|registry| registry.id_of(self.kind.name()))
+    }
+}
+
+/// Custom statistic ids the rules award, as full identifiers.
+pub mod custom {
+    /// `Stats.PLAY_TIME` (ticks).
+    pub const PLAY_TIME: &str = "minecraft:play_time";
+    /// `Stats.TOTAL_WORLD_TIME` (ticks).
+    pub const TOTAL_WORLD_TIME: &str = "minecraft:total_world_time";
+    /// `Stats.TIME_SINCE_DEATH` (ticks, reset on death).
+    pub const TIME_SINCE_DEATH: &str = "minecraft:time_since_death";
+    /// `Stats.TIME_SINCE_REST` (ticks, reset on death and when sleeping).
+    pub const TIME_SINCE_REST: &str = "minecraft:time_since_rest";
+    /// `Stats.LEAVE_GAME`.
+    pub const LEAVE_GAME: &str = "minecraft:leave_game";
+    /// `Stats.DEATHS`.
+    pub const DEATHS: &str = "minecraft:deaths";
+    /// `Stats.MOB_KILLS`.
+    pub const MOB_KILLS: &str = "minecraft:mob_kills";
+    /// `Stats.PLAYER_KILLS`.
+    pub const PLAYER_KILLS: &str = "minecraft:player_kills";
+    /// `Stats.DAMAGE_DEALT` (tenths of a heart).
+    pub const DAMAGE_DEALT: &str = "minecraft:damage_dealt";
+    /// `Stats.DAMAGE_TAKEN`.
+    pub const DAMAGE_TAKEN: &str = "minecraft:damage_taken";
+    /// `Stats.DAMAGE_ABSORBED`.
+    pub const DAMAGE_ABSORBED: &str = "minecraft:damage_absorbed";
+    /// `Stats.DAMAGE_RESISTED`.
+    pub const DAMAGE_RESISTED: &str = "minecraft:damage_resisted";
+    /// `Stats.DAMAGE_BLOCKED_BY_SHIELD`.
+    pub const DAMAGE_BLOCKED_BY_SHIELD: &str = "minecraft:damage_blocked_by_shield";
+    /// `Stats.DAMAGE_DEALT_ABSORBED`.
+    pub const DAMAGE_DEALT_ABSORBED: &str = "minecraft:damage_dealt_absorbed";
+    /// `Stats.DAMAGE_DEALT_RESISTED`.
+    pub const DAMAGE_DEALT_RESISTED: &str = "minecraft:damage_dealt_resisted";
+    /// `Stats.ANIMALS_BRED`.
+    pub const ANIMALS_BRED: &str = "minecraft:animals_bred";
+    /// `Stats.FISH_CAUGHT`.
+    pub const FISH_CAUGHT: &str = "minecraft:fish_caught";
+    /// `Stats.TRADED_WITH_VILLAGER`.
+    pub const TRADED_WITH_VILLAGER: &str = "minecraft:traded_with_villager";
+    /// `Stats.EAT_CAKE_SLICE`.
+    pub const EAT_CAKE_SLICE: &str = "minecraft:eat_cake_slice";
+    /// `Stats.JUMP`.
+    pub const JUMP: &str = "minecraft:jump";
+    /// `Stats.DROP`.
+    pub const DROP: &str = "minecraft:drop";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_name_their_registries() {
+        assert_eq!(
+            StatKind::from_name("minecraft:custom"),
+            Some(StatKind::Custom)
+        );
+        assert_eq!(StatKind::from_name("minecraft:nope"), None);
+        assert_eq!(StatKind::Mined.value_registry(), "minecraft:block");
+        assert_eq!(StatKind::KilledBy.value_registry(), "minecraft:entity_type");
+    }
+
+    #[test]
+    fn known_values_resolve() {
+        let stone = StatKey::new(StatKind::Mined, "minecraft:stone");
+        assert!(stone.value_id().is_some());
+        assert!(stone.kind_id().is_some());
+        let play_time = StatKey::custom(custom::PLAY_TIME);
+        assert!(play_time.value_id().is_some());
+        let unknown = StatKey::new(StatKind::Mined, "minecraft:not_a_block");
+        assert_eq!(unknown.value_id(), None);
+    }
+}

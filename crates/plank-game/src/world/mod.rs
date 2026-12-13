@@ -437,6 +437,8 @@ pub struct Rules {
     pub raids: bool,
     /// `spawn_wardens` (default on; M11c2 WD: the shrieker's warden).
     pub spawn_wardens: bool,
+    /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
+    pub show_advancement_messages: bool,
 }
 
 impl Default for Rules {
@@ -479,6 +481,7 @@ impl Default for Rules {
             spawn_wandering_traders: true,
             raids: true,
             spawn_wardens: true,
+            show_advancement_messages: true,
         }
     }
 }

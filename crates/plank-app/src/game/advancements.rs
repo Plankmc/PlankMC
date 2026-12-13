@@ -1,0 +1,1298 @@
+//! A player's advancement progress (`PlayerAdvancements`): the criteria obtained, the
+//! visibility of the tree, the update packet, the rewards and the chat announcements.
+//!
+//! Vanilla keeps one `PlayerAdvancements` per online player, loaded from
+//! `players/advancements/<uuid>.json` (`{advancement id: {criteria: {name: instant}, done:
+//! bool}, DataVersion}`) and saved with the player. A trigger (an inventory change, a block
+//! placed, a mob killed, ...) is matched against the conditions of every unfinished criterion
+//! listening to it; a granted criterion can complete its advancement, which grants its rewards
+//! (experience and recipes here; vanilla 26.3 has no other reward kinds) and, when its display
+//! asks for it, announces it in chat.
+//!
+//! The update packet is incremental, like vanilla's `flushDirty`: a reset on the first packet,
+//! the advancements that became visible (with their positions), the ones that became hidden,
+//! and the progress of the visible ones that changed.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use plank_game::advancement::{
+    AdvancementIdx, AdvancementManager, BlockSource, DisplayInfo as GameDisplay, Frame,
+    TriggerContext,
+};
+use plank_game::award::AwardSink;
+use plank_game::stat::StatKey;
+use plank_items::ItemStack;
+use plank_items::wire::Wire;
+use plank_ports::ConnectionId;
+use plank_protocol::packets::play::{
+    AdvancementProgress, AdvancementUpdate, CriterionProgress, DisplayInfo, PositionedAdvancement,
+    ProgressEntry, UpdateAdvancements,
+};
+use plank_protocol::types::EncodedStackTemplate;
+use plank_types::text::{NamedColor, TextColor};
+use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
+use serde_json::{Map, Value};
+
+use super::ServerState;
+use super::player::Player;
+use super::stats::DATA_VERSION;
+
+/// A criterion's obtained time, in milliseconds since the epoch (`Instant`).
+type Obtained = Option<i64>;
+
+/// One advancement's progress: one slot per criterion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Progress {
+    criteria: Vec<Obtained>,
+}
+
+impl Progress {
+    fn has_progress(&self) -> bool {
+        self.criteria.iter().any(Option::is_some)
+    }
+}
+
+/// One player's advancement state.
+#[derive(Debug, Clone)]
+pub struct PlayerAdvancements {
+    progress: Vec<Option<Progress>>,
+    visible: BTreeSet<AdvancementIdx>,
+    roots_to_update: BTreeSet<AdvancementIdx>,
+    progress_changed: BTreeSet<AdvancementIdx>,
+    first_packet: bool,
+}
+
+impl Default for PlayerAdvancements {
+    fn default() -> Self {
+        Self::load(None)
+    }
+}
+
+impl PlayerAdvancements {
+    /// Decodes a stored advancements file (unknown advancement ids are dropped, as vanilla logs
+    /// and ignores them).
+    pub fn load(json: Option<&str>) -> Self {
+        let manager = AdvancementManager::vanilla();
+        let mut state = Self {
+            progress: vec![None; manager.len()],
+            visible: BTreeSet::new(),
+            roots_to_update: BTreeSet::new(),
+            progress_changed: BTreeSet::new(),
+            first_packet: true,
+        };
+        let Some(json) = json else {
+            return state;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(json) else {
+            return state;
+        };
+        let Some(entries) = value.as_object() else {
+            return state;
+        };
+        for (id, raw) in entries {
+            if id == "DataVersion" {
+                continue;
+            }
+            let Some(index) = manager.by_id(id) else {
+                continue;
+            };
+            let Some(advancement) = manager.get(index) else {
+                continue;
+            };
+            let mut progress = Progress {
+                criteria: vec![None; advancement.criteria.len()],
+            };
+            if let Some(criteria) = raw.get("criteria").and_then(Value::as_object) {
+                for (name, obtained) in criteria {
+                    let Some(slot) = advancement.criterion(name) else {
+                        continue;
+                    };
+                    progress.criteria[slot] = parse_obtained(obtained);
+                }
+            }
+            state.progress[index] = Some(progress);
+            state.progress_changed.insert(index);
+            state.mark_for_visibility(index);
+        }
+        state
+    }
+
+    /// The file contents: every advancement with progress, its obtained criteria, whether it is
+    /// done, and the data version.
+    pub fn save(&self) -> String {
+        let manager = AdvancementManager::vanilla();
+        let mut root = Map::new();
+        for (index, progress) in self.progress.iter().enumerate() {
+            let (Some(progress), Some(advancement)) = (progress, manager.get(index)) else {
+                continue;
+            };
+            if !progress.has_progress() {
+                continue;
+            }
+            let mut criteria = Map::new();
+            for (slot, obtained) in progress.criteria.iter().enumerate() {
+                if let Some(obtained) = obtained {
+                    criteria.insert(
+                        advancement.criteria[slot].name.clone(),
+                        Value::String(format_obtained(*obtained)),
+                    );
+                }
+            }
+            let mut entry = Map::new();
+            entry.insert("criteria".to_owned(), Value::Object(criteria));
+            entry.insert(
+                "done".to_owned(),
+                Value::Bool(advancement.is_done(&done_flags(progress))),
+            );
+            root.insert(advancement.id.clone(), Value::Object(entry));
+        }
+        root.insert("DataVersion".to_owned(), Value::from(DATA_VERSION));
+        let mut text =
+            serde_json::to_string(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned());
+        text.push('\n');
+        text
+    }
+
+    /// Whether criterion `c` of `a` is obtained.
+    pub fn criterion_done(&self, a: AdvancementIdx, c: usize) -> bool {
+        self.progress
+            .get(a)
+            .and_then(Option::as_ref)
+            .and_then(|p| p.criteria.get(c))
+            .is_some_and(Option::is_some)
+    }
+
+    /// Whether advancement `a` is done.
+    pub fn is_done(&self, a: AdvancementIdx) -> bool {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return false;
+        };
+        let flags = self
+            .progress
+            .get(a)
+            .and_then(Option::as_ref)
+            .map_or_else(Vec::new, done_flags);
+        advancement.is_done(&flags)
+    }
+
+    /// Grants criterion `c` of `a`, returning whether it changed and whether the advancement
+    /// became done.
+    fn grant(&mut self, a: AdvancementIdx, c: usize, now_ms: i64) -> (bool, bool) {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return (false, false);
+        };
+        let was_done = self.is_done(a);
+        let progress = self.progress[a].get_or_insert_with(|| Progress {
+            criteria: vec![None; advancement.criteria.len()],
+        });
+        let Some(slot) = progress.criteria.get_mut(c) else {
+            return (false, false);
+        };
+        if slot.is_some() {
+            return (false, false);
+        }
+        *slot = Some(now_ms);
+        self.progress_changed.insert(a);
+        let now_done = self.is_done(a);
+        if now_done && !was_done {
+            self.mark_for_visibility(a);
+        }
+        (true, now_done && !was_done)
+    }
+
+    /// Revokes criterion `c` of `a`, returning whether it changed.
+    fn revoke(&mut self, a: AdvancementIdx, c: usize) -> bool {
+        let was_done = self.is_done(a);
+        let Some(progress) = self.progress.get_mut(a).and_then(Option::as_mut) else {
+            return false;
+        };
+        let Some(slot) = progress.criteria.get_mut(c) else {
+            return false;
+        };
+        if slot.take().is_none() {
+            return false;
+        }
+        self.progress_changed.insert(a);
+        if was_done && !self.is_done(a) {
+            self.mark_for_visibility(a);
+        }
+        true
+    }
+
+    fn mark_for_visibility(&mut self, a: AdvancementIdx) {
+        if let Some(advancement) = AdvancementManager::vanilla().get(a) {
+            self.roots_to_update.insert(advancement.root);
+        }
+    }
+
+    /// The update packet of the pending changes, if any (`PlayerAdvancements.flushDirty`).
+    pub fn flush(&mut self, show_advancements: bool) -> Option<UpdateAdvancements> {
+        if !(self.first_packet
+            || !self.roots_to_update.is_empty()
+            || !self.progress_changed.is_empty())
+        {
+            return None;
+        }
+        let manager = AdvancementManager::vanilla();
+        let mut added = BTreeSet::new();
+        let mut removed = BTreeSet::new();
+        for root in std::mem::take(&mut self.roots_to_update) {
+            update_tree_visibility(manager, self, root, &mut added, &mut removed);
+        }
+        let mut progress = Vec::new();
+        for a in std::mem::take(&mut self.progress_changed) {
+            if !self.visible.contains(&a) {
+                continue;
+            }
+            let Some(advancement) = manager.get(a) else {
+                continue;
+            };
+            let Some(state) = self.progress.get(a).and_then(Option::as_ref) else {
+                continue;
+            };
+            let criteria = advancement
+                .criteria
+                .iter()
+                .enumerate()
+                .map(
+                    |(slot, criterion)| plank_protocol::packets::play::CriterionEntry {
+                        name: criterion.name.clone(),
+                        progress: CriterionProgress(state.criteria.get(slot).copied().flatten()),
+                    },
+                )
+                .collect();
+            progress.push(ProgressEntry {
+                id: identifier(&advancement.id),
+                progress: AdvancementProgress { criteria },
+            });
+        }
+        let reset = self.first_packet;
+        self.first_packet = false;
+        if progress.is_empty() && added.is_empty() && removed.is_empty() {
+            return None;
+        }
+        Some(UpdateAdvancements {
+            reset,
+            added: added
+                .into_iter()
+                .filter_map(|a| positioned(manager, a))
+                .collect(),
+            removed: removed
+                .into_iter()
+                .filter_map(|a| manager.get(a))
+                .map(|a| identifier(&a.id))
+                .collect(),
+            progress,
+            show_advancements,
+        })
+    }
+}
+
+fn done_flags(progress: &Progress) -> Vec<bool> {
+    progress.criteria.iter().map(Option::is_some).collect()
+}
+
+/// Vanilla's visibility evaluation of one root, updating the visible set.
+fn update_tree_visibility(
+    manager: &AdvancementManager,
+    state: &mut PlayerAdvancements,
+    root: AdvancementIdx,
+    added: &mut BTreeSet<AdvancementIdx>,
+    removed: &mut BTreeSet<AdvancementIdx>,
+) {
+    // The stack starts with three NO_CHANGE rules (vanilla pushes 0..=2).
+    let mut stack = vec![Rule::NoChange; 3];
+    evaluate(manager, state, root, &mut stack, added, removed);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Show,
+    Hide,
+    NoChange,
+}
+
+fn visibility_rule(advancement: &plank_game::advancement::Advancement, done: bool) -> Rule {
+    match &advancement.display {
+        None => Rule::Hide,
+        Some(display) if done => Rule::Show,
+        Some(display) => {
+            if display.hidden {
+                Rule::Hide
+            } else {
+                Rule::NoChange
+            }
+        }
+    }
+}
+
+fn evaluate(
+    manager: &AdvancementManager,
+    state: &mut PlayerAdvancements,
+    node: AdvancementIdx,
+    stack: &mut Vec<Rule>,
+    added: &mut BTreeSet<AdvancementIdx>,
+    removed: &mut BTreeSet<AdvancementIdx>,
+) -> bool {
+    let Some(advancement) = manager.get(node) else {
+        return false;
+    };
+    let self_done = state.is_done(node);
+    let rule = visibility_rule(advancement, self_done);
+    let mut self_or_descendant_done = self_done;
+    stack.push(rule);
+    for child in advancement.children.clone() {
+        self_or_descendant_done |= evaluate(manager, state, child, stack, added, removed);
+    }
+    let visibility = self_or_descendant_done || evaluate_for_unfinished(stack);
+    stack.pop();
+    if visibility {
+        if state.visible.insert(node) {
+            added.insert(node);
+            if state.progress.get(node).is_some_and(Option::is_some) {
+                state.progress_changed.insert(node);
+            }
+        }
+    } else if state.visible.remove(&node) {
+        removed.insert(node);
+    }
+    self_or_descendant_done
+}
+
+fn evaluate_for_unfinished(stack: &[Rule]) -> bool {
+    for rule in stack.iter().rev().take(3) {
+        match rule {
+            Rule::Show => return true,
+            Rule::Hide => return false,
+            Rule::NoChange => {}
+        }
+    }
+    false
+}
+
+fn positioned(manager: &AdvancementManager, a: AdvancementIdx) -> Option<PositionedAdvancement> {
+    let advancement = manager.get(a)?;
+    Some(PositionedAdvancement {
+        id: identifier(&advancement.id),
+        advancement: AdvancementUpdate {
+            parent: advancement
+                .parent
+                .and_then(|p| manager.get(p))
+                .map(|p| identifier(&p.id)),
+            display: advancement.display.as_ref().map(display_info),
+            requirements: advancement
+                .requirements
+                .iter()
+                .map(|set| {
+                    set.iter()
+                        .filter_map(|&c| advancement.criteria.get(c).map(|c| c.name.clone()))
+                        .collect()
+                })
+                .collect(),
+            sends_telemetry_event: advancement.sends_telemetry_event,
+        },
+        x: advancement.x,
+        y: advancement.y,
+    })
+}
+
+fn display_info(display: &GameDisplay) -> DisplayInfo {
+    let mut flags = 0;
+    if display.background.is_some() {
+        flags |= 1;
+    }
+    if display.show_toast {
+        flags |= 2;
+    }
+    if display.hidden {
+        flags |= 4;
+    }
+    DisplayInfo {
+        title: display.title.clone(),
+        description: display.description.clone(),
+        icon: template(&display.icon),
+        frame: plank_protocol::types::VarInt(display.frame.id()),
+        flags,
+        background: display.background.as_deref().map(identifier),
+    }
+}
+
+fn template(template: &plank_items::ItemStackTemplate) -> EncodedStackTemplate {
+    use plank_items::wire::Writer;
+    let mut out = Vec::new();
+    match template.write(&mut Writer::new(&mut out)) {
+        Ok(()) => EncodedStackTemplate::from_wire(out),
+        Err(_) => EncodedStackTemplate::bare(i32::from(template.item.raw()), template.count),
+    }
+}
+
+fn identifier(id: &str) -> Identifier {
+    Identifier::parse(id).unwrap_or_else(|_| {
+        Identifier::minecraft("unknown").unwrap_or_else(|_| unreachable!("static identifier"))
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The award queue of the world rules
+// ---------------------------------------------------------------------------------------------
+
+/// What a world rule awarded: an app-side record drained after the level phases.
+#[derive(Debug, Clone, PartialEq)]
+enum AwardRecord {
+    Stat {
+        player: i32,
+        key: StatKey,
+        amount: i32,
+    },
+    Trigger {
+        player: i32,
+        trigger: &'static str,
+    },
+    PlacedBlock {
+        player: i32,
+        pos: BlockPos,
+        state: u16,
+    },
+    ItemUsedOnBlock {
+        player: i32,
+        pos: BlockPos,
+        state: u16,
+        item: ItemStack,
+    },
+    ConsumeItem {
+        player: i32,
+        item: ItemStack,
+    },
+}
+
+/// The [`AwardSink`] installed in the world: rules push records, the game loop drains them.
+#[derive(Debug, Clone, Default)]
+pub struct SharedAwards {
+    records: Arc<Mutex<Vec<AwardRecord>>>,
+}
+
+impl SharedAwards {
+    fn take(&self) -> Vec<AwardRecord> {
+        let mut records = self
+            .records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *records)
+    }
+}
+
+impl AwardSink for SharedAwards {
+    fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
+        self.award(player, plank_game::stat::StatKind::Custom, stat, amount);
+    }
+
+    fn award(&mut self, player: i32, kind: plank_game::stat::StatKind, value: &str, amount: i32) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::Stat {
+                player,
+                key: StatKey::new(kind, value),
+                amount,
+            });
+        }
+    }
+
+    fn trigger(&mut self, player: i32, trigger: &'static str) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::Trigger { player, trigger });
+        }
+    }
+
+    fn placed_block(&mut self, player: i32, pos: BlockPos, state: u16) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::PlacedBlock { player, pos, state });
+        }
+    }
+
+    fn item_used_on_block(&mut self, player: i32, pos: BlockPos, state: u16, item: &ItemStack) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::ItemUsedOnBlock {
+                player,
+                pos,
+                state,
+                item: item.clone(),
+            });
+        }
+    }
+
+    fn consume_item(&mut self, player: i32, item: &ItemStack) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::Stat {
+                player,
+                key: StatKey::new(plank_game::stat::StatKind::Used, item.item().name()),
+                amount: 1,
+            });
+            records.push(AwardRecord::ConsumeItem {
+                player,
+                item: item.clone(),
+            });
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Server tick
+// ---------------------------------------------------------------------------------------------
+
+impl ServerState {
+    /// Applies what the world rules awarded this tick, then sends the advancement updates and
+    /// their announcements.
+    #[allow(clippy::too_many_lines)] // one block per vanilla per-tick trigger, then the flush
+    pub(in crate::game) fn tick_advancements(&mut self) {
+        // `ServerPlayer.onInsideBlock` (every tick) and the `location` trigger (every 20).
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        let location = self.tick_count.is_multiple_of(20);
+        for connection in connections {
+            let Some(pos) = self.players.get(&connection).map(Player::pos) else {
+                continue;
+            };
+            let block = BlockPos::new(
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.x.floor() as i32
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.y.floor() as i32
+                },
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    pos.z.floor() as i32
+                },
+            );
+            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
+                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
+                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
+                chunk.block(x, block.y, z)
+            });
+            self.trigger(connection, TriggerEvent::EnterBlock(state));
+            if location {
+                self.trigger(connection, TriggerEvent::Location);
+            }
+        }
+        for record in self.awards.take() {
+            match record {
+                AwardRecord::Stat {
+                    player,
+                    key,
+                    amount,
+                } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                        && let Some(p) = self.players.get_mut(&connection)
+                    {
+                        p.stats_mut().award(key, amount);
+                    }
+                }
+                AwardRecord::Trigger { player, trigger } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::Simple(trigger));
+                    }
+                }
+                AwardRecord::PlacedBlock { player, pos, state } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::PlacedBlock { pos, state });
+                    }
+                }
+                AwardRecord::ItemUsedOnBlock {
+                    player,
+                    pos,
+                    state,
+                    item,
+                } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(
+                            connection,
+                            TriggerEvent::ItemUsedOnBlock { pos, state, item },
+                        );
+                    }
+                }
+                AwardRecord::ConsumeItem { player, item } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::ConsumeItem(item));
+                    }
+                }
+            }
+        }
+        let mut messages = Vec::new();
+        for player in self.players.values_mut() {
+            if let Some(packet) = player.advancements_mut().flush(true) {
+                player.send(&packet);
+            }
+            for message in player.take_advancement_messages() {
+                messages.push(message);
+            }
+        }
+        for message in messages {
+            super::chat::broadcast_advancement(&mut self.players, message);
+        }
+    }
+
+    /// Runs `event` for one player with the current world facts and the `announceAdvancements`
+    /// game rule.
+    pub(in crate::game) fn trigger(&mut self, connection: ConnectionId, event: TriggerEvent) {
+        let announce = self.game_rules().get_bool("show_advancement_messages");
+        let world = TriggerWorld {
+            chunks: &self.world.chunks,
+        };
+        if let Some(player) = self.players.get_mut(&connection) {
+            trigger(player, Some(&world), announce, event);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Trigger events
+// ---------------------------------------------------------------------------------------------
+
+/// What happened, for the advancement triggers. Each variant names the trigger ids it fires.
+#[allow(
+    dead_code,
+    reason = "the variants are fired by rules as they are ported; the engine evaluates them all"
+)]
+#[derive(Debug, Clone)]
+pub enum TriggerEvent {
+    /// A player inventory slot changed (the changed stack).
+    InventoryChanged(Option<ItemStack>),
+    /// A player ticked (the `tick` trigger).
+    Tick,
+    /// A player stands in a block.
+    EnterBlock(u16),
+    /// A recipe became known.
+    RecipeUnlocked(String),
+    /// A recipe was crafted, with its ingredients when known.
+    RecipeCrafted {
+        /// The recipe id.
+        recipe: String,
+        /// The consumed ingredients.
+        ingredients: Vec<ItemStack>,
+    },
+    /// An item was consumed (eaten, drunk, ...).
+    ConsumeItem(ItemStack),
+    /// An item was used.
+    UsedItem(ItemStack),
+    /// A bucket was filled.
+    FilledBucket(ItemStack),
+    /// An item's durability changed.
+    ItemDurabilityChanged {
+        /// The item after the change.
+        item: ItemStack,
+        /// The remaining durability.
+        durability: i32,
+    },
+    /// A player killed an entity.
+    KilledEntity {
+        /// The victim's entity type.
+        entity_type: String,
+        /// The killing blow's damage type.
+        killing_blow: Option<String>,
+        /// The weapon.
+        weapon: Option<ItemStack>,
+    },
+    /// A player was killed by an entity.
+    KilledByEntity(String),
+    /// A player hurt an entity.
+    HurtEntity(Option<String>),
+    /// A player was hurt by an entity.
+    HurtByEntity(Option<String>),
+    /// Two animals bred.
+    BredAnimals {
+        /// The child's entity type.
+        child: Option<String>,
+        /// The parent's entity type.
+        parent: String,
+        /// The partner's entity type.
+        partner: String,
+    },
+    /// An animal was tamed.
+    TameAnimal(String),
+    /// A villager traded.
+    VillagerTrade,
+    /// A block was placed.
+    PlacedBlock {
+        /// Where.
+        pos: BlockPos,
+        /// The placed state.
+        state: u16,
+    },
+    /// An item was used on a block.
+    ItemUsedOnBlock {
+        /// Where.
+        pos: BlockPos,
+        /// The block's state.
+        state: u16,
+        /// The item used.
+        item: ItemStack,
+    },
+    /// The player moved (the `location` trigger).
+    Location,
+    /// The player changed dimension.
+    ChangedDimension {
+        /// The dimension left.
+        from: String,
+        /// The dimension entered.
+        to: String,
+    },
+    /// The player slept in a bed.
+    SleptInBed,
+    /// An entity was summoned.
+    SummonedEntity(String),
+    /// Container loot was generated for the player.
+    LootGenerated(String),
+    /// A beacon was constructed at a level.
+    BeaconLevel(i32),
+    /// A target block was hit with a signal strength.
+    TargetHit(i32),
+    /// A distance-based trigger (`levitation`, `nether_travel`, ...).
+    Distance {
+        /// The trigger id.
+        trigger: &'static str,
+        /// The distance.
+        distance: f64,
+    },
+    /// A count-based trigger (`spear_mobs`).
+    Count {
+        /// The trigger id.
+        trigger: &'static str,
+        /// The count.
+        count: i32,
+    },
+    /// Another trigger with no conditions of its own (`hero_of_the_village`, ...).
+    Simple(&'static str),
+}
+
+/// The world facts the block predicates read.
+pub struct TriggerWorld<'a> {
+    /// The level's chunks.
+    pub chunks: &'a super::chunks::ChunkManager,
+}
+
+impl TriggerWorld<'_> {
+    fn block_at(&self, pos: BlockPos) -> Option<u16> {
+        let chunk = self.chunks.get(pos.chunk())?;
+        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
+        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
+        Some(chunk.block(x, pos.y, z))
+    }
+
+    fn biome_at(&self, pos: BlockPos) -> Option<u32> {
+        let chunk = self.chunks.get(pos.chunk())?;
+        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
+        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
+        let relative = pos.y.checked_sub(chunk.min_y())?;
+        let section = usize::try_from(relative.div_euclid(16)).ok()?;
+        let local_y = usize::try_from(relative.rem_euclid(16) >> 2).ok()?;
+        let section = chunk.sections().get(section)?;
+        let index = plank_world::ContainerKind::Biomes.index(x, local_y, z);
+        Some(section.biomes().get(index))
+    }
+}
+
+impl BlockSource for TriggerWorld<'_> {
+    fn block_at(&self, pos: BlockPos) -> Option<u16> {
+        Self::block_at(self, pos)
+    }
+
+    fn biome_at(&self, pos: BlockPos) -> Option<u32> {
+        Self::biome_at(self, pos)
+    }
+}
+
+/// The trigger ids one event fires.
+#[allow(clippy::match_same_arms)] // one arm per event, named like the trigger it fires
+fn trigger_ids(event: &TriggerEvent) -> Vec<&'static str> {
+    match event {
+        TriggerEvent::InventoryChanged(_) => vec!["minecraft:inventory_changed"],
+        TriggerEvent::Tick => vec!["minecraft:tick"],
+        TriggerEvent::EnterBlock(_) => vec!["minecraft:enter_block"],
+        TriggerEvent::RecipeUnlocked(_) => vec!["minecraft:recipe_unlocked"],
+        TriggerEvent::RecipeCrafted { .. } => vec!["minecraft:recipe_crafted"],
+        TriggerEvent::ConsumeItem(_) => vec!["minecraft:consume_item"],
+        TriggerEvent::UsedItem(_) => vec!["minecraft:using_item"],
+        TriggerEvent::FilledBucket(_) => vec!["minecraft:filled_bucket"],
+        TriggerEvent::ItemDurabilityChanged { .. } => vec!["minecraft:item_durability_changed"],
+        TriggerEvent::KilledEntity { .. } => vec!["minecraft:player_killed_entity"],
+        TriggerEvent::KilledByEntity(_) => vec!["minecraft:entity_killed_player"],
+        TriggerEvent::HurtEntity(_) => vec!["minecraft:player_hurt_entity"],
+        TriggerEvent::HurtByEntity(_) => vec!["minecraft:entity_hurt_player"],
+        TriggerEvent::BredAnimals { .. } => vec!["minecraft:bred_animals"],
+        TriggerEvent::TameAnimal(_) => vec!["minecraft:tame_animal"],
+        TriggerEvent::VillagerTrade => vec!["minecraft:villager_trade"],
+        TriggerEvent::PlacedBlock { .. } => vec!["minecraft:placed_block"],
+        TriggerEvent::ItemUsedOnBlock { .. } => vec!["minecraft:item_used_on_block"],
+        TriggerEvent::Location => vec!["minecraft:location"],
+        TriggerEvent::ChangedDimension { .. } => vec!["minecraft:changed_dimension"],
+        TriggerEvent::SleptInBed => vec!["minecraft:slept_in_bed"],
+        TriggerEvent::SummonedEntity(_) => vec!["minecraft:summoned_entity"],
+        TriggerEvent::LootGenerated(_) => vec!["minecraft:player_generates_container_loot"],
+        TriggerEvent::BeaconLevel(_) => vec!["minecraft:construct_beacon"],
+        TriggerEvent::TargetHit(_) => vec!["minecraft:target_hit"],
+        TriggerEvent::Distance { trigger, .. }
+        | TriggerEvent::Count { trigger, .. }
+        | TriggerEvent::Simple(trigger) => vec![trigger],
+    }
+}
+
+/// Runs `event` for `player`: matches its criteria, grants them, applies the rewards and
+/// queues the announcements. `world` supplies block and biome reads when the predicate needs
+/// them; `announce` is the `announceAdvancements` game rule.
+pub(crate) fn trigger(
+    player: &mut Player,
+    world: Option<&TriggerWorld<'_>>,
+    announce: bool,
+    event: TriggerEvent,
+) {
+    let mut queue = VecDeque::from([event]);
+    while let Some(event) = queue.pop_front() {
+        let now = now_ms();
+        let manager = AdvancementManager::vanilla();
+        let mut candidates: Vec<(AdvancementIdx, usize)> = Vec::new();
+        let ids = trigger_ids(&event);
+        for id in &ids {
+            if *id == "minecraft:inventory_changed" {
+                let item = match &event {
+                    TriggerEvent::InventoryChanged(stack) => stack.as_ref().map(ItemStack::item),
+                    _ => None,
+                };
+                candidates.extend(manager.inventory_candidates(item));
+            } else if *id == "minecraft:recipe_unlocked" || *id == "minecraft:recipe_crafted" {
+                if let TriggerEvent::RecipeUnlocked(recipe)
+                | TriggerEvent::RecipeCrafted { recipe, .. } = &event
+                {
+                    candidates.extend(
+                        manager
+                            .recipe_criteria(recipe)
+                            .iter()
+                            .filter(|(a, c)| {
+                                manager
+                                    .criterion(*a, *c)
+                                    .is_some_and(|criterion| criterion.trigger == *id)
+                            })
+                            .copied(),
+                    );
+                }
+            } else {
+                candidates.extend(manager.trigger_criteria(id).iter().copied());
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        let mut completed = Vec::new();
+        let inventory = player.advancement_inventory();
+        let dimension = player.level().name().unwrap_or("minecraft:overworld");
+        let position = player.pos();
+        let game_mode = player.game_mode();
+        for (a, c) in candidates {
+            if player.advancements().criterion_done(a, c) {
+                continue;
+            }
+            let Some(criterion) = manager.criterion(a, c) else {
+                continue;
+            };
+            let context = context_for(&inventory, dimension, position, game_mode, world, &event);
+            if !criterion.matches(&context) {
+                continue;
+            }
+            let (changed, became_done) = player.advancements_mut().grant(a, c, now);
+            if changed && became_done {
+                completed.push(a);
+            }
+        }
+        for a in completed {
+            apply_rewards(player, announce, a);
+        }
+    }
+}
+
+fn context_for<'a>(
+    inventory: &'a [ItemStack],
+    dimension: &'a str,
+    position: Vec3,
+    game_mode: plank_types::GameMode,
+    world: Option<&'a TriggerWorld<'a>>,
+    event: &'a TriggerEvent,
+) -> TriggerContext<'a> {
+    let mut context = TriggerContext::new(dimension);
+    context.inventory = inventory;
+    context.slots_occupied =
+        i32::try_from(inventory.iter().filter(|s| !s.is_empty()).count()).unwrap_or(i32::MAX);
+    context.slots_empty =
+        i32::try_from(inventory.iter().filter(|s| s.is_empty()).count()).unwrap_or(i32::MAX);
+    context.slots_full = i32::try_from(
+        inventory
+            .iter()
+            .filter(|s| !s.is_empty() && s.count() >= s.max_stack_size())
+            .count(),
+    )
+    .unwrap_or(i32::MAX);
+    context.position = position;
+    context.game_mode = Some(game_mode);
+    if let Some(world) = world {
+        context.blocks = Some(world);
+    }
+    match event {
+        TriggerEvent::InventoryChanged(stack) => context.changed_item = stack.as_ref(),
+        TriggerEvent::EnterBlock(state) => context.block_state = Some(*state),
+        TriggerEvent::RecipeUnlocked(recipe) => context.recipe = Some(recipe),
+        TriggerEvent::RecipeCrafted {
+            recipe,
+            ingredients,
+        } => {
+            context.recipe = Some(recipe);
+            context.ingredients = ingredients;
+        }
+        TriggerEvent::ConsumeItem(stack)
+        | TriggerEvent::UsedItem(stack)
+        | TriggerEvent::FilledBucket(stack) => context.item = Some(stack),
+        TriggerEvent::ItemDurabilityChanged { item, durability } => {
+            context.item = Some(item);
+            context.durability = Some(*durability);
+        }
+        TriggerEvent::KilledEntity {
+            entity_type,
+            killing_blow,
+            weapon,
+        } => {
+            context.entity_type = Some(entity_type);
+            context.damage_type = killing_blow.as_deref();
+            context.tool = weapon.as_ref();
+        }
+        TriggerEvent::KilledByEntity(entity_type) => context.entity_type = Some(entity_type),
+        TriggerEvent::HurtEntity(damage_type) | TriggerEvent::HurtByEntity(damage_type) => {
+            context.damage_type = damage_type.as_deref();
+        }
+        TriggerEvent::BredAnimals {
+            child,
+            parent,
+            partner,
+        } => {
+            context.child_type = child.as_deref();
+            context.parent_type = Some(parent);
+            context.partner_type = Some(partner);
+        }
+        TriggerEvent::TameAnimal(entity_type) | TriggerEvent::SummonedEntity(entity_type) => {
+            context.entity_type = Some(entity_type);
+        }
+        TriggerEvent::PlacedBlock { pos, state } => {
+            context.position = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+            context.block_state = Some(*state);
+        }
+        TriggerEvent::ItemUsedOnBlock { pos, state, item } => {
+            context.position = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+            context.block_state = Some(*state);
+            context.item = Some(item);
+            context.tool = Some(item);
+        }
+        TriggerEvent::ChangedDimension { from, to } => {
+            context.from_dimension = Some(from);
+            context.to_dimension = Some(to);
+        }
+        TriggerEvent::LootGenerated(table) => context.loot_table = Some(table),
+        TriggerEvent::BeaconLevel(level) => context.level = Some(*level),
+        TriggerEvent::TargetHit(signal) => context.signal_strength = Some(*signal),
+        TriggerEvent::Distance { distance, .. } => context.distance = Some(*distance),
+        TriggerEvent::Count { count, .. } => context.count = Some(*count),
+        TriggerEvent::Tick
+        | TriggerEvent::VillagerTrade
+        | TriggerEvent::Location
+        | TriggerEvent::SleptInBed
+        | TriggerEvent::Simple(_) => {}
+    }
+    context
+}
+
+/// Grants an advancement's rewards and announces it (`AdvancementRewards.grant` and the
+/// display's chat message).
+fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
+    let manager = AdvancementManager::vanilla();
+    let Some(advancement) = manager.get(a) else {
+        return;
+    };
+    if advancement.rewards.experience != 0 {
+        player
+            .living_mut()
+            .experience
+            .give_points(advancement.rewards.experience);
+    }
+    for recipe in &advancement.rewards.recipes {
+        if let Some(recipe) = plank_game::recipe::manager().by_id(recipe) {
+            // `ServerPlayer.awardRecipesByKey` adds the recipe to the book and fires the
+            // `recipe_unlocked` trigger of every listener.
+            super::recipes::award(player, &[recipe]);
+        }
+    }
+    if let Some(display) = &advancement.display
+        && display.announce_to_chat
+        && announce
+    {
+        player.push_advancement_message(TextComponent::translatable(
+            format!("chat.type.advancement.{}", display.frame.name()),
+            vec![
+                TextComponent::text(player.name().to_owned()),
+                advancement_name(advancement),
+            ],
+        ));
+    }
+}
+
+/// The advancement's decorated name (`Advancement.name`): its title in brackets, colored by
+/// frame, or the id.
+fn advancement_name(advancement: &plank_game::advancement::Advancement) -> TextComponent {
+    let Some(display) = &advancement.display else {
+        return TextComponent::text(advancement.id.clone());
+    };
+    let color = match display.frame {
+        Frame::Task | Frame::Goal => NamedColor::Green,
+        Frame::Challenge => NamedColor::DarkPurple,
+    };
+    TextComponent::text("[")
+        .append(display.title.clone().color(TextColor::Named(color)))
+        .append(TextComponent::text("]"))
+}
+
+/// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
+/// Returns how many criteria changed.
+#[allow(dead_code, reason = "the /advancement command is not ported yet")]
+pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
+    let manager = AdvancementManager::vanilla();
+    let Some(advancement) = manager.get(a) else {
+        return 0;
+    };
+    let count = advancement.criteria.len();
+    let mut changed = 0;
+    if grant {
+        for c in 0..count {
+            let (did, became_done) = player.advancements_mut().grant(a, c, now_ms());
+            if did {
+                changed += 1;
+                if became_done {
+                    apply_rewards(player, true, a);
+                }
+            }
+        }
+    } else {
+        for c in 0..count {
+            if player.advancements_mut().revoke(a, c) {
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON values
+// ---------------------------------------------------------------------------------------------
+
+/// Milliseconds since the epoch.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Parses a stored criterion time: our own `yyyy-MM-dd HH:mm:ss +0000` form or a millisecond
+/// number.
+fn parse_obtained(value: &Value) -> Obtained {
+    if let Some(number) = value.as_i64() {
+        return Some(number);
+    }
+    let text = value.as_str()?;
+    parse_instant(text)
+}
+
+fn parse_instant(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 19 {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let year = number(0..4)?;
+    let month = number(5..7)?;
+    let day = number(8..10)?;
+    let hour = number(11..13)?;
+    let minute = number(14..16)?;
+    let second = number(17..19)?;
+    let days = days_from_civil(year, month, day);
+    let offset = text
+        .get(20..)
+        .and_then(|rest| {
+            let rest = rest.trim();
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let digits: String = rest[1..].chars().filter(char::is_ascii_digit).collect();
+            if digits.len() < 4 {
+                return None;
+            }
+            let hours = digits[0..2].parse::<i64>().ok()?;
+            let minutes = digits[2..4].parse::<i64>().ok()?;
+            Some(sign * (hours * 3600 + minutes * 60))
+        })
+        .unwrap_or(0);
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
+    Some(seconds * 1000)
+}
+
+fn format_obtained(millis: i64) -> String {
+    let seconds = millis.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let (hour, minute, second) = (rest / 3600, (rest % 3600) / 60, rest % 60);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} +0000")
+}
+
+/// Days since the epoch to a civil date (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// A civil date to days since the epoch.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instants_round_trip() {
+        for millis in [0, 1_000, 1_763_155_301_000, 1_800_000_000_000] {
+            let text = format_obtained(millis);
+            assert_eq!(parse_instant(&text), Some(millis), "{text}");
+        }
+        // Paper's file form.
+        assert_eq!(
+            parse_instant("2026-11-14 20:21:41 +0000"),
+            Some(1_794_687_701_000)
+        );
+        assert_eq!(parse_instant("nope"), None);
+    }
+
+    #[test]
+    fn progress_loads_and_saves() {
+        let json = r#"{"minecraft:story/root":{"criteria":{"crafting_table":"2026-11-14 20:21:41 +0000"},"done":true},"DataVersion":5023}"#;
+        let state = PlayerAdvancements::load(Some(json));
+        let root = AdvancementManager::vanilla()
+            .by_id("minecraft:story/root")
+            .unwrap();
+        assert!(state.is_done(root));
+        let saved = state.save();
+        assert!(saved.contains("minecraft:story/root"));
+        assert!(saved.contains("\"DataVersion\":5023"));
+        let reloaded = PlayerAdvancements::load(Some(&saved));
+        assert!(reloaded.is_done(root));
+    }
+
+    #[test]
+    fn unknown_advancements_are_dropped() {
+        let json = r#"{"minecraft:not/an_advancement":{"criteria":{}}}"#;
+        let state = PlayerAdvancements::load(Some(json));
+        assert!(state.progress.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_first_flush_of_a_fresh_player_sends_nothing() {
+        let mut state = PlayerAdvancements::load(None);
+        assert_eq!(state.flush(true), None);
+        // The first packet is consumed even when nothing was sent.
+        assert_eq!(state.flush(true), None);
+    }
+
+    #[test]
+    fn completing_the_root_makes_it_visible_and_sends_progress() {
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let advancement = manager.get(root).unwrap();
+        let criterion = advancement.criterion("crafting_table").unwrap();
+        let mut state = PlayerAdvancements::load(None);
+        let (changed, done) = state.grant(root, criterion, 0);
+        assert!(changed && done);
+        let packet = state.flush(true).unwrap();
+        assert!(packet.reset);
+        assert!(
+            packet
+                .added
+                .iter()
+                .any(|a| a.id.as_str() == "minecraft:story/root")
+        );
+        assert!(
+            packet
+                .progress
+                .iter()
+                .any(|p| p.id.as_str() == "minecraft:story/root")
+        );
+        // Children within the visibility depth follow the root.
+        assert!(packet.added.len() > 1);
+        // A hidden recipe advancement never reaches the client.
+        let recipe = manager
+            .by_id("minecraft:recipes/decorations/crafting_table")
+            .unwrap();
+        let recipe_criterion = manager
+            .get(recipe)
+            .unwrap()
+            .criterion("unlock_right_away")
+            .unwrap();
+        // A hidden recipe advancement is still sent once done (no display), like vanilla.
+        state.grant(recipe, recipe_criterion, 0);
+        let packet = state.flush(true).unwrap();
+        assert!(
+            packet
+                .progress
+                .iter()
+                .any(|p| p.id.as_str() == "minecraft:recipes/decorations/crafting_table")
+        );
+        assert!(packet.added.iter().any(|a| a.id.as_str()
+            == "minecraft:recipes/decorations/crafting_table"
+            && a.advancement.display.is_none()));
+    }
+}

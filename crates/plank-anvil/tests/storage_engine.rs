@@ -1005,6 +1005,8 @@ fn a_player_save_is_seen_by_the_next_load() {
         health_reset: false,
         items: None,
         recipe_book: None,
+        stats_json: None,
+        advancements_json: None,
     };
     engine.storage.save_player(
         uuid,
@@ -1046,6 +1048,8 @@ fn a_failed_player_save_is_served_and_retried() {
         health_reset: false,
         items: None,
         recipe_book: None,
+        stats_json: None,
+        advancements_json: None,
     };
     engine.storage.save_player(
         uuid,
