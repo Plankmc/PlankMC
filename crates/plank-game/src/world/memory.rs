@@ -529,6 +529,16 @@ impl MemoryWorld {
                 Some(mut dispatch) => be_tickers::run_with(self, &mut dispatch),
                 None => level::block_entities(self),
             }
+            // `ServerTickEndEvent`: the hooks may read the finished tick.
+            let hooks = self.context.hooks.clone();
+            let scope = self.context.hook_scope();
+            hooks.tick_end(
+                scope,
+                &crate::hooks::TickEnd {
+                    game_time: self.game_time,
+                    world: &*self,
+                },
+            );
         }
     }
 
