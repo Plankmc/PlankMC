@@ -150,7 +150,11 @@ mod tests {
     use super::*;
 
     fn install() {
-        plank_mojang::testing::install_lang().expect("official server jar");
+        // In plank-data's own unit tests the crate is built twice (the test harness and the
+        // copy plank-mojang depends on), so install into this copy from the shared cache
+        // instead of calling plank_mojang::testing::install_lang.
+        let assets = plank_mojang::testing::assets().expect("official server jar");
+        super::install(assets.lang_subset().expect("translations"));
     }
 
     #[test]

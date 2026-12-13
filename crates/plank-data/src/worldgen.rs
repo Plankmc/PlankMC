@@ -207,7 +207,17 @@ mod tests {
 
     #[test]
     fn structure_templates_are_complete() {
-        plank_mojang::testing::install_templates().expect("official server jar");
+        // See `lang::tests::install`: this copy of the crate is not the one plank-mojang
+        // depends on, so install locally.
+        let assets = plank_mojang::testing::assets().expect("official server jar");
+        let templates = assets
+            .templates(&plank_mojang::TemplateSelection {
+                features: FEATURES,
+                template_pools: TEMPLATE_POOLS,
+                structures: STRUCTURES,
+            })
+            .expect("structure templates");
+        install_structure_templates(templates);
         // 1,477 structure templates (one missing from the jar) plus the 28 feature templates.
         assert_eq!(structure_template_count(), 1505);
         let missing = structure_template_ids()
