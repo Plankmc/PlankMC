@@ -26,6 +26,7 @@ pub mod frame;
 pub mod packets;
 pub mod text;
 pub mod types;
+pub mod version_ids;
 
 /// Packet ids per connection state and direction, generated from `data/<version>/packets.json`.
 #[rustfmt::skip]

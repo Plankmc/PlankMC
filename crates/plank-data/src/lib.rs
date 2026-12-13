@@ -39,6 +39,7 @@ pub mod registry;
 pub mod shapes;
 pub mod sound;
 pub mod tags;
+pub mod translation;
 pub mod worldgen;
 
 /// Version constants of the targeted Minecraft release.

@@ -21,6 +21,7 @@
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
 //! keeps compile times low. With `--check`, nothing is written and any drift is an error.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,6 +129,13 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
     ] {
         files.push((out.join(name), minified(&read(data, name)?)?));
     }
+    // Version translation (ADR 0030 amendment A1) always reads both data trees, whichever
+    // version the canonical tables come from.
+    files.push((data_out.join("translations.rs"), gen_translations(&root)?));
+    files.push((
+        protocol_out.join("packet_ids_versions.rs"),
+        gen_packet_id_versions(&root)?,
+    ));
     Ok(files)
 }
 
@@ -681,6 +689,259 @@ fn gen_packet_ids(packets: &Value) -> Result<String> {
         out.push_str("}\n\n");
     }
     Ok(out.trim_end().to_owned() + "\n")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Multi-version translation (ADR 0030 amendment A1)
+// ---------------------------------------------------------------------------------------------
+
+/// Registry entries by registry name, in network id order, for one data version: every static
+/// registry plus every data-driven registry.
+fn registry_entries(data: &Path) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let static_registries = read(data, "registries.json")?;
+    for (name, registry) in static_registries
+        .as_object()
+        .context("registries.json root")?
+    {
+        let entries = entries_of(&registry["entries"])?;
+        out.insert(
+            name.clone(),
+            entries.into_iter().map(str::to_owned).collect(),
+        );
+    }
+    let dynamic_registries = read(data, "dynamic_registries.json")?;
+    for (name, entries) in dynamic_registries
+        .as_object()
+        .context("dynamic_registries.json root")?
+    {
+        let entries = entries_of(entries)?;
+        out.entry(name.clone())
+            .or_insert_with(|| entries.into_iter().map(str::to_owned).collect());
+    }
+    Ok(out)
+}
+
+/// Every block state of one data version as `(block name, property values sorted by name,
+/// state id)`, with states enumerated like the engine does: properties in data order, the last
+/// varying fastest.
+fn block_state_entries(blocks: &Value) -> Result<Vec<(String, Vec<(String, String)>, u32)>> {
+    let mut out = Vec::new();
+    for block in blocks.as_array().context("blocks.json must be an array")? {
+        let name = block["name"].as_str().context("block name")?;
+        let first = u32::try_from(block["first"].as_u64().context("first")?).context("first")?;
+        let mut properties: Vec<(&str, Vec<&str>)> = Vec::new();
+        for property in block["properties"].as_array().context("properties")? {
+            properties.push((
+                property[0].as_str().context("property name")?,
+                entries_of(&property[1])?,
+            ));
+        }
+        let count: usize = properties.iter().map(|(_, values)| values.len()).product();
+        for offset in 0..count {
+            let mut rest = offset;
+            let mut indices = vec![0usize; properties.len()];
+            for (slot, (_, values)) in indices.iter_mut().zip(&properties).rev() {
+                *slot = rest % values.len();
+                rest /= values.len();
+            }
+            let mut pairs: Vec<(String, String)> = properties
+                .iter()
+                .zip(&indices)
+                .map(|((name, values), index)| ((*name).to_owned(), values[*index].to_owned()))
+                .collect();
+            pairs.sort();
+            out.push((
+                name.to_owned(),
+                pairs,
+                first + u32::try_from(offset).context("state id")?,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// An `Option<u32>` slice literal, wrapped for the generated file.
+fn option_table(values: &[Option<u32>]) -> String {
+    let mut out = String::from("&[\n        ");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            if index % 16 == 0 {
+                out.push_str("\n        ");
+            } else {
+                out.push(' ');
+            }
+        }
+        match value {
+            Some(id) => {
+                let _ = write!(out, "Some({id}),");
+            }
+            None => out.push_str("None,"),
+        }
+    }
+    out.push_str("\n    ]");
+    out
+}
+
+/// A `&[&str]` literal on one line (generated files are not rustfmt'd).
+fn names_array(names: &[&str]) -> String {
+    let items: Vec<String> = names.iter().map(|name| lit(name)).collect();
+    format!("&[{}]", items.join(", "))
+}
+
+/// Name-keyed id translation between the 26.4 (canonical) and 26.3 id spaces: every registry,
+/// and the block state space matched by block name and property values.
+fn gen_translations(root: &Path) -> Result<String> {
+    let newer = registry_entries(&root.join("data/26.4"))?;
+    let older = registry_entries(&root.join("data/26.3"))?;
+
+    let mut out = String::from(
+        "// @generated by `cargo xtask codegen` from data/26.3 and data/26.4. Do not edit by hand.\n\n\
+         use crate::translation::{RegistryTranslation, StateTranslation};\n\n\
+         /// Registries translated between the 26.4 (canonical) and 26.3 id spaces, by name.\n\
+         pub static REGISTRIES: &[RegistryTranslation] = &[\n",
+    );
+    let mut names: Vec<&String> = newer.keys().chain(older.keys()).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        let newer_entries = newer.get(name).map(Vec::as_slice).unwrap_or_default();
+        let older_entries = older.get(name).map(Vec::as_slice).unwrap_or_default();
+        let newer_pos: HashMap<&str, u32> = newer_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(id, entry)| Some((entry.as_str(), u32::try_from(id).ok()?)))
+            .collect();
+        let older_pos: HashMap<&str, u32> = older_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(id, entry)| Some((entry.as_str(), u32::try_from(id).ok()?)))
+            .collect();
+        let to_26_3: Vec<Option<u32>> = newer_entries
+            .iter()
+            .map(|entry| older_pos.get(entry.as_str()).copied())
+            .collect();
+        let from_26_3: Vec<Option<u32>> = older_entries
+            .iter()
+            .map(|entry| newer_pos.get(entry.as_str()).copied())
+            .collect();
+        let only_26_4: Vec<&str> = newer_entries
+            .iter()
+            .filter(|entry| !older_pos.contains_key(entry.as_str()))
+            .map(String::as_str)
+            .collect();
+        let only_26_3: Vec<&str> = older_entries
+            .iter()
+            .filter(|entry| !newer_pos.contains_key(entry.as_str()))
+            .map(String::as_str)
+            .collect();
+        let _ = writeln!(
+            out,
+            "    RegistryTranslation {{\n        registry: {},\n        to_26_3: {},\n        \
+             from_26_3: {},\n        only_26_4: {},\n        only_26_3: {},\n    }},",
+            lit(name),
+            option_table(&to_26_3),
+            option_table(&from_26_3),
+            names_array(&only_26_4),
+            names_array(&only_26_3),
+        );
+    }
+    out.push_str("];\n\n");
+
+    let newer_states = block_state_entries(&read(&root.join("data/26.4"), "blocks.json")?)?;
+    let older_states = block_state_entries(&read(&root.join("data/26.3"), "blocks.json")?)?;
+    let index = |states: &[(String, Vec<(String, String)>, u32)]| {
+        states
+            .iter()
+            .map(|(name, properties, id)| ((name.clone(), properties.clone()), *id))
+            .collect::<HashMap<_, _>>()
+    };
+    let newer_index = index(&newer_states);
+    let older_index = index(&older_states);
+    let newer_count = newer_states
+        .iter()
+        .map(|(_, _, id)| id + 1)
+        .max()
+        .unwrap_or(0);
+    let older_count = older_states
+        .iter()
+        .map(|(_, _, id)| id + 1)
+        .max()
+        .unwrap_or(0);
+    let mut to_26_3 = vec![None; usize::try_from(newer_count)?];
+    for (name, properties, id) in &newer_states {
+        to_26_3[usize::try_from(*id)?] = older_index
+            .get(&(name.clone(), properties.clone()))
+            .copied();
+    }
+    let mut from_26_3 = vec![None; usize::try_from(older_count)?];
+    for (name, properties, id) in &older_states {
+        from_26_3[usize::try_from(*id)?] = newer_index
+            .get(&(name.clone(), properties.clone()))
+            .copied();
+    }
+    out.push_str(
+        "/// Block states translated between 26.4 and 26.3, matched by block name and property\n\
+         /// values (a state 26.3 does not have is `None`).\n\
+         pub static BLOCK_STATES: StateTranslation = StateTranslation {\n    to_26_3: ",
+    );
+    out.push_str(&option_table(&to_26_3));
+    out.push_str(",\n    from_26_3: ");
+    out.push_str(&option_table(&from_26_3));
+    out.push_str(",\n};\n");
+    Ok(out)
+}
+
+/// The packet id table of each supported version, per state and direction, by packet name.
+fn gen_packet_id_versions(root: &Path) -> Result<String> {
+    const STATES: &[&str] = &["handshake", "status", "login", "configuration", "play"];
+    const DIRECTIONS: &[&str] = &["clientbound", "serverbound"];
+    let mut out = String::from(
+        "// @generated by `cargo xtask codegen` from data/26.3 and data/26.4. Do not edit by hand.\n\n\
+         use crate::version_ids::PacketIds;\n",
+    );
+    for (constant, version) in [("PACKET_IDS_26_3", "26.3"), ("PACKET_IDS_26_4", "26.4")] {
+        let packets = read(&root.join("data").join(version), "packets.json")?;
+        let _ = writeln!(out, "\n/// `{version}` packet ids.");
+        let _ = writeln!(out, "pub static {constant}: &[PacketIds] = &[");
+        for state in STATES {
+            for direction in DIRECTIONS {
+                // A state may have only one direction (handshake is serverbound only).
+                let Some(directions) = packets.get(*state) else {
+                    continue;
+                };
+                let Some(list) = directions.get(*direction) else {
+                    continue;
+                };
+                let list = list
+                    .as_object()
+                    .with_context(|| format!("{version} {state}/{direction}"))?;
+                let mut by_id: Vec<(i64, &str)> = list
+                    .iter()
+                    .map(|(name, info)| {
+                        Ok((
+                            info["protocol_id"].as_i64().context("protocol_id")?,
+                            name.as_str(),
+                        ))
+                    })
+                    .collect::<Result<_>>()?;
+                by_id.sort_unstable();
+                let items: Vec<String> = by_id
+                    .iter()
+                    .map(|(id, name)| format!("({}, {id})", lit(name)))
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "    PacketIds {{ state: {:?}, direction: {:?}, packets: &[{}] }},",
+                    state,
+                    direction,
+                    items.join(", ")
+                );
+            }
+        }
+        out.push_str("];\n");
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
