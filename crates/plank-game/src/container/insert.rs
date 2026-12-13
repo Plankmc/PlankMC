@@ -216,9 +216,10 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
             block_entity::ensure(world, first).is_some()
                 && block_entity::ensure(world, second).is_some()
         }
-        // The cart has its container decoded from the record (a pending loot table still is a
-        // container; it is unpacked when opened).
+        // The cart has its container decoded from the record (a pending loot table is unpacked
+        // first, with no player).
         Receiver::Entity { id } => {
+            crate::loot::container::unpack_vehicle(world, id, None);
             crate::entity::vehicle::minecart_container::container_size(world.as_dyn(), id).is_some()
         }
     };

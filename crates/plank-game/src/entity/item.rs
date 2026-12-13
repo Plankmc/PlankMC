@@ -142,7 +142,10 @@ pub const RANDOM_MOTION: [f64; 3] = [f64::NAN; 3];
 /// centre (lowered by half the item's height; the three draws come from the level random
 /// `random`), with the constructor's random motion ([`RANDOM_MOTION`]) and the default pickup
 /// delay.
-pub fn pop_resource(pos: BlockPos, random: &mut dyn crate::loot::random::RandomSource) -> SpawnSpec {
+pub fn pop_resource(
+    pos: BlockPos,
+    random: &mut dyn crate::loot::random::RandomSource,
+) -> SpawnSpec {
     let half_height = SIZE / 2.0;
     let x = f64::from(pos.x) + 0.5 + random.next_double_between(-0.25, 0.25);
     let y = f64::from(pos.y) + 0.5 + random.next_double_between(-0.25, 0.25) - half_height;

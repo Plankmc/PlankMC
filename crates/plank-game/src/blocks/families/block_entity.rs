@@ -125,6 +125,8 @@ pub fn default_fields(kind: u32) -> Compound {
         }
         "minecraft:beacon" => {
             c.insert("Levels", Tag::Int(0));
+            // Paper's custom beacon range, saved always (`-1` for the vanilla range).
+            c.insert("Paper.Range", Tag::Double(-1.0));
         }
         "minecraft:crafter" => {
             c = crate::redstone::crafter::fresh_fields(false);

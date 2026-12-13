@@ -321,9 +321,8 @@ const DEG_TO_RAD: f32 = (std::f64::consts::PI / 180.0) as f32;
 pub fn random_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64) -> bool {
     use crate::blocks::families::state;
 
-    let limit = f64::from(crate::world::WORLD_BORDER_LIMIT);
-    let x = x.clamp(-limit, limit - f64::from(1.0e-5_f32));
-    let z = z.clamp(-limit, limit - f64::from(1.0e-5_f32));
+    let clamped = cx.world.world_border().clamp_vec3_to_bound(x, y, z);
+    let (x, z) = (clamped.x, clamped.z);
     let mut y = y;
     let mut pos = crate::entity::ai::goal::target::block_of(plank_types::Vec3::new(x, y, z));
     if !cx.world.is_loaded(pos) {

@@ -124,6 +124,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         (&game_out, "loot_blocks.json"),
         (&game_out, "loot_entities.json"),
         (&game_out, "advancements.json"),
+        (&game_out, "loot_chests.json"),
     ] {
         files.push((out.join(name), minified(&read(data, name)?)?));
     }
@@ -826,7 +827,37 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
             out.join("sound_types.rs"),
             gen_sound_types(&sounds, &sound_ids)?,
         ),
+        (
+            out.join("map_colors.rs"),
+            gen_map_colors(&read(data, crate::probe::MAP_COLORS_FILE)?, state_count)?,
+        ),
     ])
+}
+
+/// The per-state map colours (`MapColor` ids), from the map colour probe.
+fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
+    let colors = colors.as_array().context("map_colors.json")?;
+    if colors.len() as u64 != state_count {
+        bail!(
+            "map_colors.json lists {} colours, block_physics.json has {state_count} states",
+            colors.len()
+        );
+    }
+    let values = colors
+        .iter()
+        .map(|c| c.as_u64().context("map colour"))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(bad) = values.iter().find(|c| **c > 63) {
+        bail!("map colour {bad} is not a MapColor id");
+    }
+    let mut out = header(crate::probe::MAP_COLORS_FILE);
+    out.push_str(
+        "/// The map colour of every block state, in state id order (`MapColor` ids).\n\
+         pub static MAP_COLORS: &[u8] = ",
+    );
+    out.push_str(&number_table(values));
+    out.push_str(";\n");
+    Ok(out)
 }
 
 #[allow(

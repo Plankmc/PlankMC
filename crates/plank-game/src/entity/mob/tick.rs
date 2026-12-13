@@ -624,14 +624,20 @@ fn ai_step(
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
     };
+    // `isImmobile`: dead or dying, or (M11c1 IP) a ravager attacking, stunned or roaring, or a
+    // horse-family mob eating (grazing) or rearing.
+    let dying = mob.living.is_dead_or_dying()
+        || super::kinds::ravager::is_immobile(&mob.species)
+        || super::kinds::abstract_horse::with_horse(mob, |horse| {
+            horse.eating || horse.is_standing()
+        })
+        .unwrap_or(false);
     let body = &mut mob.mob.body;
     if body.no_jump_delay > 0 {
         body.no_jump_delay -= 1;
     }
     base.motion = travel::zero_small_motion(base.motion);
     travel::apply_input_decay(body);
-    // `isImmobile`: dead or dying, or (M11c1 IP) a ravager attacking, stunned or roaring.
-    let dying = mob.living.is_dead_or_dying() || super::kinds::ravager::is_immobile(&mob.species);
     let no_ai = mob.mob.no_ai;
     if dying {
         body.jumping = false;

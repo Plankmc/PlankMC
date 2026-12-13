@@ -43,6 +43,7 @@ use clap::{Args, Parser, Subcommand};
 use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::entities::{self, EntitiesOptions, EntityScenario};
 use plank_worldlab::known::KnownDifferences;
+use plank_worldlab::lockstep;
 use plank_worldlab::mobs::{self, MobScenario, MobsOptions};
 use plank_worldlab::model::ChunkCoord;
 use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
@@ -655,6 +656,24 @@ struct MobsArgs {
     out: Option<PathBuf>,
     #[command(flatten)]
     select: SelectArgs,
+    /// The deterministic per-tick differential (ADR 0029, `lockstep.rs`) instead of the
+    /// statistical run: the scenario's setup, no clients, `--ticks` stepped ticks, the dumps
+    /// diffed record by record. `--server` runs one side only.
+    #[arg(long)]
+    lockstep: bool,
+    /// Lockstep: the seed of the randoms.
+    #[arg(long, default_value_t = lockstep::DEFAULT_SEED, requires = "lockstep")]
+    seed: i64,
+    /// Lockstep: ticks recorded after the setup.
+    #[arg(long, default_value_t = lockstep::DEFAULT_TICKS, requires = "lockstep",
+        value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
+    ticks: u32,
+    /// Lockstep: only compare `lockstep/paper.txt` and `lockstep/plank.txt` already in `--out`.
+    #[arg(long, requires = "lockstep")]
+    compare_only: bool,
+    /// Lockstep, debugging: print the reference's draws of the level and entity randoms by caller.
+    #[arg(long, requires = "lockstep")]
+    count_draws: bool,
     #[command(subcommand)]
     sub: Option<MergeCommand>,
 }
@@ -1022,6 +1041,22 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
     }
     let scenario = MobScenario::load(args.scenario.as_deref().context("--scenario is required")?)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
+    if args.lockstep {
+        let identical = lockstep::run(&lockstep::LockstepOptions {
+            scenario,
+            seed: args.seed,
+            ticks: args.ticks,
+            out,
+            servers: args.select.server,
+            compare_only: args.compare_only,
+            count_draws: args.count_draws,
+        })?;
+        return Ok(if identical {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        });
+    }
     let options = MobsOptions {
         scenario,
         view_distance: args.view_distance,

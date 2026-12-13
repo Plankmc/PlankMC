@@ -178,3 +178,42 @@ fn archer(cx: &MobCtx<'_>) -> Archer {
         mob: true,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    /// The pillager's aiming pose follows the aggressive flag of `DATA_MOB_FLAGS_ID` and the
+    /// crossbow-charging flag: clearing either is resent to the clients, so the pose ends.
+    #[test]
+    fn pillager_aiming_flags_are_resent_when_cleared() {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:pillager", Vec3::new(8.5, 64.0, 8.5));
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let type_id = cx.type_id();
+        let mob_flags = index(type_id, "DATA_MOB_FLAGS_ID").unwrap();
+        let charging = charging_slot(type_id).unwrap();
+        crate::entity::ai::goal::combat::set_aggressive(&mut cx, true);
+        set_charging(&mut cx, true);
+        let sent = cx.base_mut().data.pack_dirty_typed(type_id);
+        let aggressive = |sent: &[(u8, DataValue)]| {
+            sent.iter().find_map(|(i, v)| match v {
+                DataValue::Byte(b) if *i == mob_flags => Some(b & 4 != 0),
+                _ => None,
+            })
+        };
+        assert_eq!(aggressive(&sent), Some(true));
+        assert!(sent.contains(&(charging, DataValue::Boolean(true))));
+        crate::entity::ai::goal::combat::set_aggressive(&mut cx, false);
+        set_charging(&mut cx, false);
+        let sent = cx.base_mut().data.pack_dirty_typed(type_id);
+        assert_eq!(aggressive(&sent), Some(false), "{sent:?}");
+        assert!(sent.contains(&(charging, DataValue::Boolean(false))));
+    }
+}

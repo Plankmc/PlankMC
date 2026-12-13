@@ -77,7 +77,24 @@ pub fn matches(special: &Special, input: &CraftingInput) -> bool {
             }
             has_source && has_material
         }
-        Special::MapExtending => false,
+        Special::MapExtending { map, material, .. } => {
+            if input.width != 3 || input.height != 3 || input.ingredient_count != 9 {
+                return false;
+            }
+            let mut found = false;
+            for stack in input.stacks() {
+                if map.test(stack.item()) {
+                    if found || !stack.has(ComponentType::MAP_ID) {
+                        return false;
+                    }
+                    found = true;
+                } else if !material.test(stack.item()) {
+                    return false;
+                }
+            }
+            // The level's map data must exist and be below the largest scale.
+            found && input.map_scale.is_some_and(|scale| scale < 4)
+        }
         Special::FireworkRocket {
             shell, fuel, star, ..
         } => {
@@ -345,7 +362,26 @@ pub fn assemble(special: &Special, input: &CraftingInput) -> ItemStack {
             );
             out
         }
-        Special::MapExtending => ItemStack::EMPTY,
+        Special::MapExtending { map, result, .. } => {
+            let Some(source) = input
+                .stacks()
+                .find(|s| map.test(s.item()) && s.has(ComponentType::MAP_ID))
+            else {
+                return ItemStack::EMPTY;
+            };
+            let mut out = create_with_original_components(
+                &result.resolve(source.item(), result.count),
+                source,
+                0,
+            );
+            out.set(
+                ComponentType::MAP_POST_PROCESSING,
+                ComponentValue::Enum(
+                    plank_items::components::scalar::MapPostProcessing::Scale as u8,
+                ),
+            );
+            out
+        }
         Special::FireworkRocket {
             fuel, star, result, ..
         } => {

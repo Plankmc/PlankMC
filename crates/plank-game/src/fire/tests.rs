@@ -116,6 +116,7 @@ fn within_5_sigma(count: u32, n: u32, p: f64) -> bool {
 
 fn player(entity_id: i32, feet: [f64; 3], spectator: bool) -> PlayerFacts {
     PlayerFacts {
+        team: None,
         spectator,
         ..PlayerFacts::standing(entity_id, Vec3::new(feet[0], feet[1], feet[2]))
     }
@@ -1293,5 +1294,71 @@ trait Near: Sized {
 impl Near for BlockPos {
     fn offset(self, dx: i32, dy: i32, dz: i32) -> Self {
         p(self.x + dx, self.y + dy, self.z + dz)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The portal's random tick (zombified piglins)
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn portal_random_tick_spawns_zombified_piglin() {
+    use crate::world::random::SimpleRandom;
+
+    let seed = (0..10_000)
+        .find(|&seed| SimpleRandom::new(seed).next_int_bounded(2000) < 3)
+        .unwrap();
+    let pos = p(4, 65, 4);
+    let floor = p(4, 63, 4);
+    let setup = || {
+        let mut world = MemoryWorld::new();
+        world.put(pos, portal_default());
+        world.put(p(4, 64, 4), portal_default());
+        world.put(floor, s("stone"));
+        world.context().environment.difficulty = 3;
+        world.context().environment.nether_portal_spawns_piglin = true;
+        world.set_players(vec![player(1, [4.5, 64.0, 4.5], false)]);
+        world
+    };
+    let piglins = |world: &MemoryWorld| {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| {
+                crate::entity::types::type_name(entity.base.type_id)
+                    == Some("minecraft:zombified_piglin")
+            })
+            .count()
+    };
+    let mut world = setup();
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglins(&world), 1);
+    // It spawned above the floor (inside the portal) with a mob's portal cooldown.
+    let piglin = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            crate::entity::types::type_name(entity.base.type_id)
+                == Some("minecraft:zombified_piglin")
+        })
+        .unwrap();
+    assert_eq!(piglin.base.block_pos(), p(4, 64, 4));
+    assert_eq!(piglin.base.portal_cooldown, 300);
+
+    // Peaceful, monsters off, the attribute off or no player: no spawn.
+    for change in 0..4 {
+        let mut world = setup();
+        match change {
+            0 => world.context().environment.difficulty = 0,
+            1 => world.context().rules.spawn_monsters = false,
+            2 => world.context().environment.nether_portal_spawns_piglin = false,
+            _ => world.set_players(Vec::new()),
+        }
+        let mut random = SimpleRandom::new(seed);
+        portal::random_tick(&mut world, portal_default(), pos, &mut random);
+        assert_eq!(piglins(&world), 0, "case {change}");
     }
 }

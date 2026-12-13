@@ -320,9 +320,7 @@ impl AdvancementManager {
 
     /// The criteria listening to `trigger`.
     pub fn trigger_criteria(&self, trigger: &str) -> &[(AdvancementIdx, usize)] {
-        self.by_trigger
-            .get(trigger)
-            .map_or_default(Vec::as_slice)
+        self.by_trigger.get(trigger).map_or_default(Vec::as_slice)
     }
 
     /// The `inventory_changed` criteria one of whose item predicates may accept `item`, plus
@@ -343,9 +341,7 @@ impl AdvancementManager {
     /// The criteria of the `recipe_unlocked` and `recipe_crafted` triggers listening to
     /// `recipe`.
     pub fn recipe_criteria(&self, recipe: &str) -> &[(AdvancementIdx, usize)] {
-        self.by_recipe
-            .get(recipe)
-            .map_or_default(Vec::as_slice)
+        self.by_recipe.get(recipe).map_or_default(Vec::as_slice)
     }
 
     /// The criterion at `(advancement, criterion)`.
@@ -947,9 +943,7 @@ impl Criterion {
             }
             "minecraft:entity_killed_player"
             | "minecraft:tame_animal"
-            | "minecraft:summoned_entity" => {
-                match_entity(self.conditions.get("entity"), context)
-            }
+            | "minecraft:summoned_entity" => match_entity(self.conditions.get("entity"), context),
             "minecraft:bred_animals" => {
                 match_entity_of(self.conditions.get("child"), context, context.child_type)
                     && match_entity_of(self.conditions.get("parent"), context, context.parent_type)
@@ -1028,11 +1022,16 @@ impl Criterion {
             | "minecraft:started_riding" => {
                 // Conditions that need state Plank does not pass (potion contents, entity
                 // predicates of a rider) are not evaluated: an empty condition always holds.
-                self.conditions.as_object().is_some_and(serde_json::Map::is_empty)
+                self.conditions
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty)
             }
             "minecraft:tick" => true,
             "minecraft:impossible" => false,
-            _ => self.conditions.as_object().is_some_and(serde_json::Map::is_empty),
+            _ => self
+                .conditions
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty),
         }
     }
 }
@@ -1109,13 +1108,12 @@ fn holder_set_items(value: &Value) -> Vec<ItemId> {
     match value {
         Value::String(id) => {
             if let Some(tag) = id.strip_prefix('#') {
-                plank_data::tags::registry_tag("minecraft:item", tag)
-                    .map_or_default(|tag| {
-                        tag.ids
-                            .iter()
-                            .filter_map(|&id| ItemId::from_raw(id))
-                            .collect()
-                    })
+                plank_data::tags::registry_tag("minecraft:item", tag).map_or_default(|tag| {
+                    tag.ids
+                        .iter()
+                        .filter_map(|&id| ItemId::from_raw(id))
+                        .collect()
+                })
             } else {
                 ItemId::from_name(id).into_iter().collect()
             }

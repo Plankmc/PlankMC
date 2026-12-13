@@ -1,6 +1,6 @@
 //! `cargo xtask extract-data`, game data step: the generator output the domain crates decode.
 //!
-//! Writes five minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
+//! Writes six minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
 //! that decode them by `cargo xtask codegen`):
 //!
 //! * `item_components.json`: the default components of every item, from
@@ -24,6 +24,11 @@
 //! * `loot_entities.json`: the same shape for `loot_table/entities/` (ids
 //!   `minecraft:entities/<mob>` and `minecraft:entities/<mob>/<variant>`), whose tables have type
 //!   `minecraft:entity`.
+//!
+//! * `loot_chests.json`: the same shape for the container tables `loot_table/chests/`,
+//!   `barrels/`, `dispensers/` and `pots/` (ids `minecraft:chests/...`), whose tables have type
+//!   `minecraft:chest`: the tables a `LootTable` of a container block entity or container entity
+//!   names.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -91,6 +96,8 @@ pub fn run(inputs: &Inputs<'_>) -> Result<()> {
 
     let advancements = advancements(inputs).context("advancements.json")?;
     write_json_minified(&inputs.out.join("advancements.json"), &advancements)?;
+    let loot = loot_chests(inputs).context("loot_chests.json")?;
+    write_json_minified(&inputs.out.join("loot_chests.json"), &loot)?;
     Ok(())
 }
 
@@ -907,6 +914,39 @@ fn loot_entities(inputs: &Inputs<'_>) -> Result<Value> {
     let predicates = loot_predicates(inputs, references)?;
     println!(
         "loot_entities: {} tables, {} referenced predicates",
+        tables.len(),
+        predicates.len()
+    );
+    Ok(json!({ "predicates": predicates, "tables": tables }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Container loot tables
+// ---------------------------------------------------------------------------------------------
+
+/// The directories of `loot_table/` whose tables fill containers (`RandomizableContainer`).
+const CONTAINER_LOOT_DIRS: [&str; 4] = ["chests", "barrels", "dispensers", "pots"];
+
+fn loot_chests(inputs: &Inputs<'_>) -> Result<Value> {
+    let mut tables = Map::new();
+    let mut references = BTreeSet::new();
+    for dir in CONTAINER_LOOT_DIRS {
+        let files = registry_files(&inputs.pack.join("loot_table").join(dir))?;
+        for (path_id, path) in &files {
+            let name = &path_id["minecraft:".len()..];
+            let id = format!("minecraft:{dir}/{name}");
+            let table = read_json(path)?;
+            ensure!(
+                table["type"] == "minecraft:chest",
+                "{id}: not a chest table"
+            );
+            check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
+            tables.insert(id, table);
+        }
+    }
+    let predicates = loot_predicates(inputs, references)?;
+    println!(
+        "loot_chests: {} tables, {} referenced predicates",
         tables.len(),
         predicates.len()
     );

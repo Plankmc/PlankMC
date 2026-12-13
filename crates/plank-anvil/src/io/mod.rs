@@ -31,9 +31,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, IoCompletion,
-    IoCompletionSink, LevelId, LevelSave, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    PoiInvalidation, PoiLoadResult, PoiSave, ShutdownReport, StorageBacklog, StorageError,
-    StorageErrorKind, WorldStorage,
+    IoCompletionSink, LevelId, LevelSave, MapsSave, PlayerLoadRequest, PlayerLoadResult,
+    PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, ShutdownReport, StorageBacklog,
+    StorageError, StorageErrorKind, WorldStorage,
 };
 use tracing::{error, info};
 use uuid::Uuid;
@@ -340,12 +340,25 @@ impl WorldStorage for AnvilStorage {
         if !self.send_write(
             self.meta_index(),
             &self.meta_sender,
-            MetaJob::SaveLevel(save),
+            MetaJob::SaveLevel(Box::new(save)),
         ) {
             self.sink.complete(IoCompletion::LevelSaveFailed {
                 error: stopped_error(),
             });
         }
+    }
+
+    fn save_maps(&self, save: MapsSave) {
+        if self.is_shut_down() {
+            return;
+        }
+        // A map write that cannot be queued is lost like a level save: the next autosave
+        // sends the still-dirty maps again.
+        self.send_write(
+            self.meta_index(),
+            &self.meta_sender,
+            MetaJob::SaveMaps(Box::new(save)),
+        );
     }
 
     fn flush(&self, token: u64) {
@@ -453,10 +466,15 @@ pub(crate) enum ChunkJob {
 }
 
 /// A job for the meta worker.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the worker queues whole level saves as the port receives them"
+)]
 pub(crate) enum MetaJob {
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
-    SaveLevel(LevelSave),
+    SaveLevel(Box<LevelSave>),
+    SaveMaps(Box<MapsSave>),
     Flush(Arc<FlushBarrier>),
     Shutdown,
     /// Stop as if crashed (tests only).

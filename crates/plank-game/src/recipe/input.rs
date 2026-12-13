@@ -18,6 +18,9 @@ pub struct CraftingInput {
     pub left: usize,
     /// Row of the box in the grid.
     pub top: usize,
+    /// The scale of the filled map in the grid, when the caller knows it (map extending
+    /// reads the map data of the level). `None` means the map data is unknown.
+    pub map_scale: Option<i8>,
 }
 
 impl CraftingInput {
@@ -56,6 +59,7 @@ impl CraftingInput {
             ingredient_count,
             left,
             top,
+            map_scale: None,
         }
     }
 

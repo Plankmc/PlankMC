@@ -30,7 +30,7 @@ use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
-use crate::world::{BlockWorld, PlayerFacts, WORLD_BORDER_LIMIT};
+use crate::world::{BlockWorld, PlayerFacts};
 
 /// `WanderingTraderData.TYPE`: the saved data's id (also its file name).
 pub const TYPE: &str = "minecraft:wandering_trader";
@@ -332,9 +332,10 @@ fn find_spawn_position_near(
 /// heightmap (a freshly primed one while the stored ones are stale); the minimum Y when the
 /// chunk is not loaded; sea level + 1 outside the horizontal world limit.
 fn height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
-    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&x)
-        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&z);
-    if !inside {
+    if !world
+        .world_border()
+        .is_within_bounds(f64::from(x), f64::from(z))
+    {
         return world.context_ref().environment.sea_level + 1;
     }
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {

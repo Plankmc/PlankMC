@@ -131,11 +131,13 @@ fn levels() -> Levels {
             .push((level, StoredGenerator::Flat(FlatSettings::classic())));
         world.levels.push(LevelData {
             portal_tickets: Vec::new(),
+            forced_chunks: Vec::new(),
             raids: None,
             level,
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
+            maps: Vec::new(),
         });
     }
     let inbox = GameInbox::new();
@@ -222,7 +224,19 @@ fn the_tree_has_vanilla_s_redirects() {
         |index: i32| -> Vec<String> { node(index).children.iter().map(|&c| name(c)).collect() };
     assert_eq!(
         children(execute),
-        ["run", "as", "at", "positioned", "rotated", "in"]
+        [
+            "run",
+            "as",
+            "at",
+            "positioned",
+            "rotated",
+            "anchored",
+            "align",
+            "facing",
+            "in",
+            "if",
+            "unless"
+        ]
     );
     let child = |parent: i32, wanted: &str| -> i32 {
         *node(parent)

@@ -264,7 +264,11 @@ impl LevelState {
     pub fn save_request(&self, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
+            forced_chunks: None,
+            border: None,
             raids: None,
+            scoreboard: None,
+            custom_boss_events: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
             level: LevelId::OVERWORLD,
@@ -289,7 +293,11 @@ impl LevelState {
     pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
+            forced_chunks: None,
+            border: None,
             raids: None,
+            scoreboard: None,
+            custom_boss_events: None,
             level,
             game_time: self.game_time,
             clocks: Vec::new(),

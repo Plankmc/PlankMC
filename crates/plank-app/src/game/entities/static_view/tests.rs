@@ -407,7 +407,9 @@ fn world_static_entities_visible_and_saved() {
         .with("UUID", uuid(2))
         .with("attributes", Tag::List(Vec::new()))
         .with("id", "minecraft:armor_stand")
-        .with("Small", true);
+        .with("Small", true)
+        // A stand falls since v1.0 (this world has no ground): it stays where it is.
+        .with("NoGravity", true);
     // Since M11d BT boats are live vehicles. This test world is empty (no ground for the
     // boat to rest on), so NoGravity keeps it in place: with it its Motion stays zero and
     // its fall distance stays 0, which the save omits, so the bytes stay the input bytes.

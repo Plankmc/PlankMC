@@ -14,7 +14,7 @@
 
 pub mod data;
 mod enchant;
-mod functions;
+pub(crate) mod functions;
 mod generate;
 mod int_provider;
 #[cfg(test)]

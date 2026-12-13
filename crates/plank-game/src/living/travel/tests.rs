@@ -6,6 +6,7 @@ use plank_types::{BlockPos, Vec3};
 use super::*;
 use crate::entity::physics::fluid::FluidHeights;
 use crate::world::BlockWorld;
+use crate::world::game_event::{DeliveryMode, GameEvent, ListenerEntry};
 use crate::world::memory::MemoryWorld;
 
 fn zombie_type() -> i32 {
@@ -36,6 +37,31 @@ fn tick(world: &mut MemoryWorld, id: i32) -> MobTravel {
     entity.base.motion = zero_small_motion(entity.base.motion);
     let input = TravelInput::for_mob(entity, FluidHeights::default(), Drive::default());
     travel_stored(world, id, &input).unwrap()
+}
+
+#[test]
+fn mob_travel_posts_step_game_events() {
+    let (mut world, id) = zombie_on_floor();
+    world.context().game_events.register(ListenerEntry::entity(
+        "minecraft:overworld",
+        crate::entity::EntityRef::Stored(999),
+        Vec3::new(67.5, 64.5, 67.5),
+        64,
+        DeliveryMode::Unspecified,
+    ));
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::new(2.0, -0.1, 0.0);
+    let _ = tick(&mut world, id);
+    let events: Vec<GameEvent> = world.game_events().iter().map(|post| post.event).collect();
+    assert!(events.contains(&GameEvent::STEP), "{events:?}");
+    let step = world
+        .game_events()
+        .iter()
+        .find(|post| post.event == GameEvent::STEP)
+        .unwrap();
+    assert_eq!(
+        step.context.source,
+        Some(crate::entity::EntityRef::Stored(id))
+    );
 }
 
 #[test]

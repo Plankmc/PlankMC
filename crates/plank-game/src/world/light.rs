@@ -20,7 +20,7 @@ use plank_types::BlockPos;
 use plank_world::LightNibble;
 pub use plank_world::light::LightKind;
 
-use super::{BlockWorld, WORLD_BORDER_LIMIT};
+use super::BlockWorld;
 
 /// The brightest light level.
 pub const MAX_LIGHT: i32 = 15;
@@ -136,9 +136,7 @@ pub fn raw_brightness(world: &dyn BlockWorld, pos: BlockPos, darken: i32) -> i32
 /// `LevelReader.getMaxLocalRawBrightness(pos)`: [`raw_brightness`] with the level's sky
 /// darkening ([`super::Environment::sky_darken`]); 15 outside the horizontal world limit.
 pub fn max_local_raw_brightness(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
-    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.x)
-        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.z);
-    if !inside {
+    if !world.world_border().is_within_bounds_block(pos) {
         return MAX_LIGHT;
     }
     raw_brightness(world, pos, world.context_ref().environment.sky_darken)
@@ -187,8 +185,9 @@ mod tests {
         assert_eq!(raw_brightness(&world, pos, 4), 11);
         assert_eq!(max_local_raw_brightness(&world, pos), 11);
         assert_eq!(effective_sky_brightness(&world, pos), 11);
-        // The horizontal limit: -30 000 000 is inside, 30 000 000 is not.
-        assert_eq!(max_local_raw_brightness(&world, p(-30_000_000, 64, 0)), 11);
+        // The world border: inside it the sky darkening applies, outside it is full light.
+        assert_eq!(max_local_raw_brightness(&world, p(-29_999_000, 64, 0)), 11);
+        assert_eq!(max_local_raw_brightness(&world, p(-30_000_000, 64, 0)), 15);
         assert_eq!(max_local_raw_brightness(&world, p(30_000_000, 64, 0)), 15);
         assert_eq!(max_local_raw_brightness(&world, p(0, 64, 30_000_000)), 15);
         // A chunk that is not loaded.

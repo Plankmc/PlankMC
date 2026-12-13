@@ -29,7 +29,8 @@
 //! share the queue and the leaving step ([`ServerState::leave_level`]).
 
 use plank_game::environment::attributes;
-use plank_ports::{BorderSettings, ConnectionId, LevelId};
+use plank_game::world::WorldBorder;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::LevelEvent;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
@@ -398,25 +399,19 @@ impl ServerState {
     }
 }
 
-/// `ClientboundInitializeBorderPacket` for a level's stored border: its centre and warnings,
-/// and the server's absolute maximum size (`getAbsoluteMaxWorldSize`, 29,999,984). A moving
-/// border is sent as stored (from its size towards its target over its remaining time);
-/// Plank does not move borders yet.
-pub(in crate::game) fn border_packet(border: &BorderSettings) -> InitializeBorder {
-    let moving = border.lerp_time > 0;
+/// `ClientboundInitializeBorderPacket` for a level's border: its centre, current size,
+/// target and remaining lerp time, the server's absolute maximum size
+/// (`getAbsoluteMaxWorldSize`, 29,999,984) and the warnings.
+pub(in crate::game) fn border_packet(border: &WorldBorder) -> InitializeBorder {
     InitializeBorder {
-        center_x: border.center_x,
-        center_z: border.center_z,
-        old_size: border.size,
-        new_size: if moving {
-            border.lerp_target
-        } else {
-            border.size
-        },
-        lerp_time: VarLong(if moving { border.lerp_time } else { 0 }),
-        absolute_max_size: VarInt(29_999_984),
-        warning_blocks: VarInt(border.warning_blocks),
-        warning_time: VarInt(border.warning_time),
+        center_x: border.center_x(),
+        center_z: border.center_z(),
+        old_size: border.size(),
+        new_size: border.lerp_target(),
+        lerp_time: VarLong(border.lerp_time()),
+        absolute_max_size: VarInt(border.absolute_max_size()),
+        warning_blocks: VarInt(border.warning_blocks()),
+        warning_time: VarInt(border.warning_time()),
     }
 }
 
@@ -443,7 +438,7 @@ impl Player {
     /// with both levels 0), the chunk load start and the ticking state.
     pub(super) fn send_level_info(&mut self, settings: &ServerSettings, world: &World) {
         let level = &world.level_state;
-        self.send(&border_packet(&world.border));
+        self.send(&border_packet(&world.border()));
         self.send(&level.set_time_packet());
         self.send(&level.spawn_packet());
         self.send(&SetChunkCacheRadius {

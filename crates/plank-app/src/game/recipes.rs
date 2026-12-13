@@ -27,7 +27,7 @@
 //!   furnace, smoker or blast furnace, whose slots are lent with the menu's `stillValid`
 //!   (`containers::with_menus`).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -543,6 +543,13 @@ pub(crate) fn tick(state: &mut ServerState) {
         .level_state
         .rules()
         .get_bool("show_advancement_messages");
+    // Map extending needs the scale of the level's maps (the map data is not in the domain).
+    let map_scales: HashMap<i32, i8> = state
+        .world
+        .maps
+        .ids()
+        .filter_map(|id| state.world.maps.get(id).map(|entry| (id, entry.data.scale)))
+        .collect();
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in connections {
@@ -556,6 +563,7 @@ pub(crate) fn tick(state: &mut ServerState) {
         let recipes = player.recipes_mut();
         recipes.spam = (recipes.spam - 1).max(0);
         recipes.ctx.lock().limited_crafting = limited;
+        recipes.ctx.lock().map_scales.clone_from(&map_scales);
         if !table_open {
             recipes.table = None;
         }

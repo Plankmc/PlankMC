@@ -20,7 +20,9 @@
 //! below, by a block that is not a portal block, removes it unless the shape along its axis is
 //! still complete (valid and full of portal blocks). Removing one frame block therefore
 //! removes the whole portal in the same action, block by block through the shape updates. Its
-//! random tick (piglins, M11) does nothing.
+//! random tick spawns zombified piglins when monsters may spawn, the difficulty is not
+//! peaceful, `gameplay/nether_portal_spawns_piglin` holds, `nextInt(2000)` is under the
+//! difficulty id and a non-spectator player is within 128 blocks of the chunk ([`random_tick`]).
 //!
 //! **Travel** (M12, package Q2): [`process`] times an entity's stay in a portal, [`forcer`]
 //! finds or builds the nether portal at the other end, [`end`] builds the end's arrival
@@ -30,12 +32,13 @@ pub mod end;
 pub mod forcer;
 pub mod process;
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::{in_fire_tag, is_portal, is_portal_frame, portal_default};
 use crate::blocks::ShapeUpdate;
 use crate::blocks::families::state::{self, Axis, axis, get, is_horizontal, with};
 use crate::interaction::place_context::PlaceContext;
+use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
 use crate::world::{BlockWorld, Direction, relative};
@@ -286,12 +289,84 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     }
 }
 
-/// The random tick of the portal block (piglins, M11): nothing.
+/// The random tick of the portal block: vanilla's zombified piglin spawn.
+///
+/// `level.isSpawningMonsters() && difficulty != PEACEFUL &&
+/// gameplay/nether_portal_spawns_piglin && random.nextInt(2000) < difficulty id &&
+/// anyPlayerCloseEnoughForSpawning(pos)`: walk down through the portal, and when the block it
+/// stands on is a valid spawn floor, spawn a zombified piglin above it (`STRUCTURE`) and set
+/// its portal cooldown. The player check is a non-spectator player within 128 blocks of the
+/// chunk's centre (horizontal only).
 pub fn random_tick(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
-    let _ = (world, state, pos, random);
+    let _ = state;
+    let difficulty = world.context_ref().environment.difficulty;
+    let rules = world.context_ref().rules;
+    if !(rules.spawn_mobs && rules.spawn_monsters)
+        || difficulty <= 0
+        || !world.context_ref().environment.nether_portal_spawns_piglin
+    {
+        return;
+    }
+    if random.next_int_bounded(2000) >= difficulty {
+        return;
+    }
+    if !any_player_close_enough_for_spawning(world, pos) {
+        return;
+    }
+    let mut floor = pos;
+    while is_portal(world.state(floor)) {
+        floor = relative(floor, Direction::Down);
+    }
+    if !crate::entity::mob::kinds::zombie::valid_spawn_floor(world.state(floor)) {
+        return;
+    }
+    let Some(type_id) = crate::entity::types::type_id("minecraft:zombified_piglin") else {
+        return;
+    };
+    let at = relative(floor, Direction::Up);
+    let spawn_pos = Vec3::new(
+        f64::from(at.x) + 0.5,
+        f64::from(at.y),
+        f64::from(at.z) + 0.5,
+    );
+    let mut entity = crate::entity::mob::spawn::create(world, type_id, spawn_pos);
+    // `snapTo`: the level random's yaw, already wrapped, for the entity and its body.
+    let yaw = crate::entity::ai::control::wrap_degrees(world.context().random.next_float() * 360.0);
+    entity.base.yaw = yaw;
+    entity.base.old_yaw = yaw;
+    entity.base.pitch = 0.0;
+    if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+        mob.mob.body.head_yaw = yaw;
+        mob.mob.body.body_yaw = yaw;
+    }
+    let mut group = crate::entity::mob::spawn::SpawnGroupData::default();
+    crate::entity::mob::spawn::finalize_spawn(
+        world,
+        &mut entity,
+        crate::hooks::SpawnReason::Structure,
+        &mut group,
+    );
+    // `entity.setPortalCooldown()`: a mob's dimension changing delay.
+    entity.base.portal_cooldown = process::dimension_changing_delay(false);
+    crate::entity::mob::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Structure);
+}
+
+/// `ServerLevel.anyPlayerCloseEnoughForSpawning(pos)`: a non-spectator player whose horizontal
+/// distance to the chunk centre (block `x * 16 + 8`) is under 128 blocks.
+fn any_player_close_enough_for_spawning(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let centre_x = f64::from(pos.x.div_euclid(16) * 16 + 8);
+    let centre_z = f64::from(pos.z.div_euclid(16) * 16 + 8);
+    world.players().iter().any(|player| {
+        if player.spectator {
+            return false;
+        }
+        let dx = centre_x - player.feet.x;
+        let dz = centre_z - player.feet.z;
+        dx * dx + dz * dz < 16384.0
+    })
 }

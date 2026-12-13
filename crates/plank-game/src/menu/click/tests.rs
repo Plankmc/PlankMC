@@ -1120,3 +1120,93 @@ fn container_counter_cycles_1_to_100() {
     assert_eq!(ids[99], 100);
     assert_eq!(ids[100], 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Bundles
+// ---------------------------------------------------------------------------------------------
+
+/// A bundle holding `items` (as stacks).
+fn bundle_with(items: &[ItemStack]) -> ItemStack {
+    use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
+    let templates: Vec<ItemStackTemplate> = items
+        .iter()
+        .filter_map(ItemStackTemplate::from_stack)
+        .collect();
+    let mut bundle = item("bundle", 1);
+    bundle.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(std::sync::Arc::new(templates)),
+    );
+    bundle
+}
+
+/// The stacks inside a bundle, in order.
+fn bundle_items(stack: &ItemStack) -> Vec<ItemStack> {
+    use plank_items::{ComponentType, ComponentValue};
+    match stack.get(ComponentType::BUNDLE_CONTENTS) {
+        Some(ComponentValue::BundleContents(items)) => items
+            .iter()
+            .map(plank_items::ItemStackTemplate::create)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The hotbar 0 slot of a chest menu.
+const HOTBAR_0: i32 = 54;
+
+#[test]
+fn carried_bundle_takes_from_the_clicked_slot() {
+    let mut h = Harness::new().with(0, bundle_with(&[]));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(item("stone", 64));
+    // Pick the bundle up, then click the stone with it.
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    assert!(bundle_items(h.carried()).is_empty());
+    h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(h.chest[0], ItemSlot::Empty);
+    assert_eq!(bundle_items(h.carried()), [item("stone", 64)]);
+}
+
+#[test]
+fn bundle_in_a_slot_gives_a_stack() {
+    let mut h = Harness::new();
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("dirt", 10)]));
+    // Secondary with an empty cursor removes the first stack.
+    h.blind(0, 1, ClickInput::Pickup);
+    assert_eq!(*h.carried(), item("dirt", 10));
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert!(bundle_items(contents).is_empty());
+}
+
+#[test]
+fn bundle_in_a_slot_takes_a_carried_stack() {
+    let mut h = Harness::new().with(0, item("stone", 32));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    h.blind(0, 0, ClickInput::Pickup);
+    assert!(h.carried().is_empty());
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_items(contents), [item("stone", 32)]);
+}
+
+#[test]
+fn bundle_weight_limits_what_goes_in() {
+    // A bundle half full of stone (32 � 1/64) takes only 32 more.
+    let mut h = Harness::new().with(0, item("stone", 64));
+    h.open_chest();
+    h.chest[0] = ItemSlot::from_stack(bundle_with(&[item("stone", 32)]));
+    h.blind(HOTBAR_0, 0, ClickInput::Pickup);
+    h.blind(0, 0, ClickInput::Pickup);
+    assert_eq!(*h.carried(), item("stone", 32));
+    let ItemSlot::Stack(contents) = &h.chest[0] else {
+        panic!("the bundle stays");
+    };
+    assert_eq!(bundle_items(contents), [item("stone", 64)]);
+}

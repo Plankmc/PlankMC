@@ -33,15 +33,20 @@ mod level;
 mod level_tick;
 mod levels;
 pub mod light;
+mod lockstep;
+mod map;
+mod packet_limiter;
 mod player;
 mod player_data;
 mod portal;
 mod recipes;
 mod riding;
+mod scoreboard;
 mod secure_chat;
 mod spawn_prep;
 mod spawning;
 mod stats;
+mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,
@@ -61,12 +66,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
-    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, Outbound,
+    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
+use plank_types::text::{NamedColor, TextColor};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -202,6 +208,7 @@ impl GameLoop {
         let mut next_tick = Instant::now() + self.state.tick_rate.period();
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
+        let mut last_start: Option<Instant> = None;
         loop {
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
@@ -249,6 +256,11 @@ impl GameLoop {
             self.state.tick(start);
             let elapsed = start.elapsed();
             self.state.tick_times.record(elapsed);
+            if let Some(previous) = last_start.replace(start) {
+                self.state
+                    .tick_history
+                    .record(start.saturating_duration_since(previous), elapsed);
+            }
             self.state
                 .tick_samples
                 .record(self.state.tick_count, elapsed);
@@ -382,6 +394,8 @@ pub(crate) struct ServerState {
     tick_rate: TickRateManager,
     /// The last 100 tick durations for `/tick query`.
     tick_samples: TickSamples,
+    /// The tick history for `/plank tps`.
+    tick_history: tick_history::TickHistory,
     /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
     block_changes: block_world::BlockChanges,
     /// Item entity state outside the chunks: the drop limits (M7 D26).
@@ -398,6 +412,15 @@ pub(crate) struct ServerState {
     channels: channels::Channels,
     /// Statistics and advancement triggers queued by the world rules.
     awards: advancements::SharedAwards,
+    /// Objectives, scores, display slots and teams (v1 scoreboard).
+    scoreboard: scoreboard::ScoreboardState,
+    /// Custom boss bars (`/bossbar`), keyed by identifier.
+    custom_bossbars:
+        std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
+    /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
+    lockstep: Option<lockstep::Mode>,
+    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    map_index: plank_game::map::MapIndex,
 }
 
 impl ServerState {
@@ -432,7 +455,12 @@ impl ServerState {
             features,
         } = setup;
         let tuning = settings.storage;
+        let lockstep = settings.lockstep.clone().map(lockstep::Mode::new);
         let world_seed = info.seed;
+        // The root `scoreboard.dat` is global, not per level: read it before the world moves
+        // the info.
+        let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
@@ -469,12 +497,13 @@ impl ServerState {
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
-            commands: Arc::new(commands::CommandRegistry::vanilla()),
+            commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
             command_players: FxHashMap::default(),
             pending_commands: commands::dispatch::PendingCommands::default(),
             admin,
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
+            tick_history: tick_history::TickHistory::default(),
             // Vanilla seeds the level's randoms from the clock (M9 D12).
             block_changes: {
                 let mut changes =
@@ -493,6 +522,10 @@ impl ServerState {
             debug: debug::DebugSubscriptions::default(),
             channels,
             awards,
+            scoreboard,
+            custom_bossbars,
+            lockstep,
+            map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -614,16 +647,34 @@ impl ServerState {
         {
             return;
         }
+        // Paper's default packet limiter: 500 packets per 7 s, then a kick.
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let over = self
+            .players
+            .get_mut(&connection)
+            .is_some_and(|player| !player.packet_limiter_mut().allow(now));
+        if over {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(
+                    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
+                        .color(TextColor::Named(NamedColor::Red)),
+                );
+            }
+            return;
+        }
         match packet {
             S::Chat(chat) => {
                 let enforce = self.enforces_secure_chat();
                 let scope = self.hook_scope();
+                let uuid = self.players.get(&connection).map(Player::uuid);
+                let is_op = uuid.is_some_and(|uuid| self.is_op(uuid));
                 chat::handle_chat(
                     &mut self.players,
                     connection,
                     &chat,
                     now_ms(),
                     enforce,
+                    is_op,
                     self.ports.hooks.as_ref(),
                     scope,
                 );
@@ -712,6 +763,12 @@ impl ServerState {
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // Leaving a bed: the client's "Leave Bed" button.
+            S::PlayerCommand(command)
+                if command.action.0 == play::player_command_action::STOP_SLEEPING =>
+            {
+                self.wake_player(connection, false, true);
+            }
             // M11d SK-R: the jump bar's start and stop commands.
             S::PlayerCommand(command)
                 if matches!(
@@ -1152,8 +1209,12 @@ impl ServerState {
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.add_player(&mut player, &self.players);
+        // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
+        self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // Custom boss bars the player's name belongs to show up (and send what they queued).
+        self.show_custom_bossbars(connection);
         // M10 D27, D33: the saved effects reach the player.
         self.resend_player_effects(connection);
         // M10b (B22): the player's saved pearls come back.
@@ -1232,10 +1293,15 @@ impl ServerState {
 
     /// The quit path of a placed player, once the game works on the player's level.
     fn remove_placed(&mut self, connection: ConnectionId, reason: &str) {
+        // `ServerPlayer.disconnect`: a sleeping player leaves its bed first.
+        self.wake_player(connection, true, false);
         // M10b (B22): the player's pearls are taken for the save, then leave the level
         // (their `remove_entities` before the player's).
         self.save_pearls(connection);
         self.remove_pearls(connection);
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.hide_custom_bossbars(entity_id);
+        }
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
@@ -1301,8 +1367,16 @@ impl ServerState {
         // game runs normally (M6 D16).
         self.tick_count += 1;
         self.tick_rate.tick();
+        self.sync_team_rules();
         self.world.ticking = self.tick_rate.view();
         self.tick_world_state();
+        // Every level's world border advances, a moving one towards its target
+        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
+        for level in self.level_ids() {
+            if let Some(world) = self.level_world_mut(level) {
+                world.chunks.world_border.tick();
+            }
+        }
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
@@ -1390,6 +1464,9 @@ impl ServerState {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
         self.refresh_environment();
+        // The level's sleep check (vanilla at the top of `ServerLevel.tick`): enough players
+        // sleeping and deeply asleep skip the night.
+        self.tick_level_sleep();
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
@@ -1404,6 +1481,7 @@ impl ServerState {
                 game_time: self.game_time(),
                 moon_brightness: environment.moon_brightness,
             });
+        self.lockstep_tick_start();
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
@@ -1493,6 +1571,9 @@ impl ServerState {
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
+        // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
+        self.tick_maps();
         // Container validity, opener rechecks and lids (M7 D22).
         containers::tick(self);
         // M7 W4-N: recipe unlocks, crafts' awards and crafting table validity.
@@ -1523,6 +1604,7 @@ impl ServerState {
         // next tick's broadcast.
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
+        self.lockstep_tick_end(runs);
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
@@ -1561,7 +1643,29 @@ impl ServerState {
     ///
     /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
     /// level data, each other level with what Paper keeps per level (`level_overrides`).
-    fn save_level(&self) {
+    fn save_level(&mut self) {
+        // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
+        // by the overworld's save only.
+        let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
+        // Maps are their own saved-data files, per level; the id counter is the overworld's.
+        let last_map_id = self.map_index.last();
+        for level in self.level_ids() {
+            let maps = self
+                .level_world_mut(level)
+                .map_or_else(Vec::new, |world| world.maps.take_dirty());
+            let overworld = level == LevelId::OVERWORLD;
+            if maps.is_empty() && !overworld {
+                continue;
+            }
+            self.storage.save_maps(MapsSave {
+                level,
+                maps: maps
+                    .into_iter()
+                    .map(|(id, data)| (id, data.to_nbt()))
+                    .collect(),
+                last_map_id: overworld.then_some(last_map_id),
+            });
+        }
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {
@@ -1578,10 +1682,24 @@ impl ServerState {
                 .level_world(level)
                 .and_then(|world| world.raids.take_changes())
                 .map(Box::new);
+            // The root `scoreboard.dat` is global: only the overworld's save carries it.
+            if level == LevelId::OVERWORLD {
+                save.scoreboard = scoreboard.take();
+                save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
+                    &self.custom_bossbars,
+                )));
+            }
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
                 .level_world(level)
                 .map(|world| world.chunks.stored_portal_tickets());
+            // The `/forceload` tickets and the level's world border.
+            save.forced_chunks = self
+                .level_world(level)
+                .map(|world| world.chunks.stored_forced_chunks());
+            save.border = self
+                .level_world(level)
+                .map(|world| crate::game::world::border_settings(&world.border()));
             self.storage.save_level(save);
         }
     }

@@ -1274,6 +1274,20 @@ async fn feedback_script(server: &Server) -> Report {
         "setworldspawn 1 64 2",
         "defaultgamemode adventure",
         "defaultgamemode survival",
+        "worldborder get",
+        "worldborder set 100",
+        "worldborder center 10 -5",
+        "worldborder add 20 100",
+        "worldborder warning distance 12",
+        "worldborder warning time 200",
+        "worldborder damage amount 0.5",
+        "worldborder damage buffer 2",
+        "forceload add 0 0",
+        "forceload query 0 0",
+        "forceload add 0 0",
+        "forceload query",
+        "forceload remove 0 0",
+        "forceload query 0 0",
     ] {
         s.run("Alpha", command).await;
     }

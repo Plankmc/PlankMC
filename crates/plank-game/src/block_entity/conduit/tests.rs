@@ -1,0 +1,170 @@
+//! Conduits over an in-memory world: the frame, the powers and the eye.
+
+use super::*;
+use crate::world::memory::MemoryWorld;
+
+#[test]
+fn uuid_round_trip() {
+    let uuid = 0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF;
+    let tag = uuid_tag(uuid);
+    let plank_nbt::Tag::IntArray(words) = tag else {
+        panic!("not an int array");
+    };
+    assert_eq!(uuid_of(&words), Some(uuid));
+    assert_eq!(uuid_of(&[1, 2, 3]), None);
+}
+
+#[test]
+fn frame_needs_water_and_prismarine() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    world.put(pos, state::default_of("minecraft:conduit").unwrap());
+    let mut effect_blocks = Vec::new();
+    // Dry: no frame.
+    assert!(!update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert!(effect_blocks.is_empty());
+    // Fill the 3×3×3 with water.
+    let water = state::default_of("minecraft:water").unwrap();
+    for x in pos.x - 1..=pos.x + 1 {
+        for y in pos.y - 1..=pos.y + 1 {
+            for z in pos.z - 1..=pos.z + 1 {
+                if BlockPos::new(x, y, z) != pos {
+                    world.put(BlockPos::new(x, y, z), water);
+                }
+            }
+        }
+    }
+    // Water alone: no prismarine.
+    assert!(!update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert!(effect_blocks.is_empty());
+    // The 24 ring blocks complete it.
+    let prismarine = state::default_of("minecraft:prismarine").unwrap();
+    let mut ring = Vec::new();
+    for x in -2_i32..=2 {
+        for y in -2_i32..=2 {
+            for z in -2_i32..=2 {
+                let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+                if (ax > 1 || ay > 1 || az > 1)
+                    && (x == 0 && (ay == 2 || az == 2)
+                        || y == 0 && (ax == 2 || az == 2)
+                        || z == 0 && (ax == 2 || ay == 2))
+                {
+                    ring.push(BlockPos::new(pos.x + x, pos.y + y, pos.z + z));
+                }
+            }
+        }
+    }
+    assert_eq!(ring.len(), 42);
+    for &at in &ring {
+        world.put(at, prismarine);
+    }
+    assert!(update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert_eq!(effect_blocks.len(), 42);
+    // One missing block still leaves 41, enough to stay active (and hunting needs 42).
+    world.put(ring[0], water);
+    assert!(update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert_eq!(effect_blocks.len(), 41);
+}
+
+#[test]
+fn hunting_conduit_targets_and_hurts_a_wet_monster() {
+    use plank_types::Vec3;
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    let conduit = state::with(
+        state::default_of("minecraft:conduit").unwrap(),
+        "waterlogged",
+        "true",
+    );
+    world.set_block_default(pos, conduit, crate::world::flags::UpdateFlags::ALL);
+    let water = state::default_of("minecraft:water").unwrap();
+    for x in pos.x - 1..=pos.x + 1 {
+        for y in pos.y - 1..=pos.y + 1 {
+            for z in pos.z - 1..=pos.z + 1 {
+                if BlockPos::new(x, y, z) != pos {
+                    world.put(BlockPos::new(x, y, z), water);
+                }
+            }
+        }
+    }
+    let prismarine = state::default_of("minecraft:prismarine").unwrap();
+    for x in -2_i32..=2 {
+        for y in -2_i32..=2 {
+            for z in -2_i32..=2 {
+                let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+                if (ax > 1 || ay > 1 || az > 1)
+                    && (x == 0 && (ay == 2 || az == 2)
+                        || y == 0 && (ax == 2 || az == 2)
+                        || z == 0 && (ax == 2 || ay == 2))
+                {
+                    world.put(BlockPos::new(pos.x + x, pos.y + y, pos.z + z), prismarine);
+                }
+            }
+        }
+    }
+    let drowned = world.add_mob("minecraft:drowned", Vec3::new(8.5, 64.0, 10.5));
+    world
+        .context()
+        .entities
+        .get_mut(drowned)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    world.set_game_time(0);
+    ticker(&mut world, pos);
+    let nbt = world.block_entity(pos).unwrap().nbt.clone();
+    let target = nbt.int_array("Target").and_then(uuid_of);
+    assert!(target.is_some());
+    let sounds: Vec<u32> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, .. } => Some(*sound),
+            _ => None,
+        })
+        .collect();
+    let attack = plank_data::registry::static_registry("minecraft:sound_event")
+        .unwrap()
+        .id_of("minecraft:block.conduit.attack.target")
+        .unwrap();
+    assert!(sounds.contains(&attack));
+}
+
+#[test]
+fn effects_reach_wet_players_in_range() {
+    use plank_types::Vec3;
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    world.put(pos, state::default_of("minecraft:conduit").unwrap());
+    let water = state::default_of("minecraft:water").unwrap();
+    world.put(BlockPos::new(8, 64, 9), water);
+    world.add_player(crate::world::PlayerFacts::standing(
+        1,
+        Vec3::new(8.5, 64.0, 9.5),
+    ));
+    world.add_player(crate::world::PlayerFacts::standing(
+        2,
+        Vec3::new(8.5, 64.0, 40.5),
+    ));
+    // A frame of 24 blocks gives range 48 (24 / 7 × 16).
+    let frame: Vec<BlockPos> = (0..24).map(|i| BlockPos::new(i, 64, 8)).collect();
+    apply_effects(&mut world, pos, &frame);
+    let events = world.context_ref().events.entities.events();
+    let targets: Vec<i32> = events
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::PlayerEffect { target, effect } => {
+                assert_eq!(effect.duration, EFFECT_DURATION);
+                assert_eq!(effect.amplifier, 0);
+                assert!(effect.ambient && effect.visible);
+                Some(*target)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [1]);
+}

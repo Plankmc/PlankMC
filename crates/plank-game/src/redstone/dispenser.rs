@@ -469,6 +469,11 @@ enum Behaviour {
     Saddle,
     /// A harness (M11d HG): equips a happy ghast in front, else drops.
     Harness,
+    /// An armor stand item: the stand spawns in front (v1.0).
+    ArmorStand,
+    /// A dispensable equippable item and an armor stand in front with its slot free: the
+    /// stand wears it (v1.0).
+    EquipStand,
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
@@ -488,14 +493,9 @@ const PROJECTILE_ITEMS: [&str; 13] = [
     "wind_charge",
 ];
 
-/// Items whose behaviour spawns an entity Plank does not simulate (armour stands, the mob
+/// Items whose behaviour spawns an entity Plank does not simulate (the mob
 /// buckets of unsimulated mobs; fish buckets pour since M11b FI).
-const INERT_ITEMS: [&str; 4] = [
-    "armor_stand",
-    "axolotl_bucket",
-    "sulfur_cube_bucket",
-    "tadpole_bucket",
-];
+const INERT_ITEMS: [&str; 3] = ["axolotl_bucket", "sulfur_cube_bucket", "tadpole_bucket"];
 
 /// The behaviour of `stack` in the dispenser `source` (`getDispenseMethod`, with the M9
 /// resolutions of the module documentation).
@@ -528,6 +528,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
         // M11d RD: the saddle row.
         "saddle" => Behaviour::Saddle,
+        "armor_stand" => Behaviour::ArmorStand,
         // M11d HG: the harness row (a body-slot equippable allowed by the harness tag).
         _ if crate::entity::mob::kinds::happy_ghast::can_equip_harness(stack.item()) => {
             Behaviour::Harness
@@ -539,7 +540,16 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         _ if name.ends_with("_spawn_egg") && stack.has(ComponentType::ENTITY_DATA) => {
             Behaviour::SpawnEgg
         }
-        // Equippable items and sulfur-cube food find no entity: dropped.
+        _ if crate::entity::static_entity::armor_stand::dispenser_target(
+            world,
+            source.target(),
+            stack,
+        )
+        .is_some() =>
+        {
+            Behaviour::EquipStand
+        }
+        // Other equippable items and sulfur-cube food find no entity: dropped.
         _ => Behaviour::Default,
     }
 }
@@ -699,6 +709,32 @@ fn execute(
                 stack.shrink(1);
             }
             (stack, true)
+        }
+        Behaviour::ArmorStand => {
+            let direction = source.facing as i32;
+            if crate::entity::static_entity::armor_stand::dispense_stand(
+                world,
+                source.target(),
+                direction,
+                &stack,
+            ) {
+                stack.shrink(1);
+            }
+            (stack, true)
+        }
+        Behaviour::EquipStand => {
+            if let Some((id, slot)) = crate::entity::static_entity::armor_stand::dispenser_target(
+                world,
+                source.target(),
+                &stack,
+            ) {
+                crate::entity::static_entity::armor_stand::dispenser_equip(
+                    world, id, slot, &mut stack,
+                );
+                (stack, true)
+            } else {
+                (default_execute(world, source, stack), true)
+            }
         }
         Behaviour::Fail => (stack, false),
         Behaviour::FilledBucket => {
@@ -1396,7 +1432,8 @@ mod tests {
     fn entity_items_inert() {
         // The projectile items shoot since M10b (`dispense_projectile`).
         let mut world = MemoryWorld::new();
-        for name in ["armor_stand", "axolotl_bucket"] {
+        #[allow(clippy::single_element_loop, reason = "a list to extend")]
+        for name in ["axolotl_bucket"] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
             clear_events(&mut world);

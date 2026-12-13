@@ -491,6 +491,16 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
+        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage. The
+        // level's sleeping status is announced by the next level tick.
+        super::super::player::wake_up_player(
+            self.players,
+            self.tracking,
+            world,
+            connection,
+            true,
+            None,
+        );
         let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
         })?;
@@ -958,6 +968,13 @@ impl GamePlayers<'_> {
                     tick::ignite_for_ticks(p.living_mut(), ticks);
                 }
             }
+            EntityEvent::PlayerEffect { target, effect } => {
+                if let Some(connection) = self.connection_of(target) {
+                    self.run_living(world, connection, Knockback::Default, |state, ctx| {
+                        plank_game::living::effects::add_effect(state, ctx, effect);
+                    });
+                }
+            }
             // M11d LD: the leash link to the viewers of the leashed entity.
             EntityEvent::LeashLink { id, holder } => {
                 if let Some(packet) = encode(&SetEntityLink {
@@ -1014,6 +1031,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerHurt { .. }
         | EntityEvent::PlayerPush { .. }
         | EntityEvent::PlayerIgnite { .. }
+        | EntityEvent::PlayerEffect { .. }
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)

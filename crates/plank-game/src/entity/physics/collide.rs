@@ -20,8 +20,8 @@
 //! * the step-up candidates are the Y bounds of the step colliders within the step height above
 //!   the box bottom, ascending, the first one that gains lateral distance wins.
 //!
-//! The world border is the default one (59 999 968 blocks wide); it collides only with a box
-//! close to it.
+//! The world border is the level's own ([`BlockWorld::world_border`]); it collides only with a
+//! box close to it.
 
 #![allow(
     clippy::float_cmp,
@@ -33,8 +33,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::shapes::{CollisionContext, FULL_BLOCK};
-use crate::interaction::rules::WORLD_BORDER_RADIUS;
-use crate::world::BlockWorld;
+use crate::world::{BlockWorld, WorldBorder};
 
 /// Moonrise's `COLLISION_EPSILON`.
 pub const EPSILON: f64 = 1.0e-7;
@@ -84,10 +83,10 @@ impl Voxels {
         }
     }
 
-    /// The default world border's collision shape: everything outside the border column.
-    fn world_border() -> Self {
-        let (min, max) = border_bounds();
-        let lateral = vec![f64::NEG_INFINITY, min, max, f64::INFINITY];
+    /// A world border's collision shape: everything outside the border column.
+    fn world_border(border: &WorldBorder) -> Self {
+        let inside = border.collision_box();
+        let lateral = vec![f64::NEG_INFINITY, inside[0], inside[3], f64::INFINITY];
         let mut filled = vec![true; 9];
         // The column inside the border (x cell 1, z cell 1) is free.
         filled[4] = false;
@@ -393,10 +392,11 @@ pub fn collect_colliders(
     position: Option<Vec3>,
 ) -> Colliders {
     let mut colliders = Colliders::default();
+    let border = world.world_border();
     if let Some(position) = position
-        && border_collides(area, position)
+        && border_collides(&border, area, position)
     {
-        colliders.voxels.push(Voxels::world_border());
+        colliders.voxels.push(Voxels::world_border(&border));
     }
     for_each_block_shape(world, context, area, |pos, _, shape| {
         let offset = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
@@ -571,7 +571,10 @@ fn step_heights(aabb: &Aabb, colliders: &Colliders, step_height: f32, skip: f32)
 /// `Level.noCollision(entity, box)`: whether `aabb` intersects no block collision shape (and
 /// not the world border).
 pub fn no_collision(world: &dyn BlockWorld, aabb: &Aabb, context: &CollisionContext) -> bool {
-    if border_collides(aabb, bottom_centre(aabb)) && Voxels::world_border().intersects(aabb) {
+    let border = world.world_border();
+    if border_collides(&border, aabb, bottom_centre(aabb))
+        && Voxels::world_border(&border).intersects(aabb)
+    {
         return false;
     }
     let mut free = true;
@@ -611,9 +614,11 @@ pub fn find_free_position(
     let half = size.map(|s| s * 0.5);
     let volume = inflate(allowed, half);
     let colliders = collect_colliders(world, context, &volume, Some(bottom_centre(&volume)));
-    let (border_min, border_max) = border_bounds();
+    let border = world.world_border();
+    let (border_min_x, border_max_x) = (border.get_min_x(), border.get_max_x());
+    let (border_min_z, border_max_z) = (border.get_min_z(), border.get_max_z());
     let within_border = |b: &Aabb| {
-        b[0] >= border_min && b[3] <= border_max && b[2] >= border_min && b[5] <= border_max
+        b[0] >= border_min_x && b[3] <= border_max_x && b[2] >= border_min_z && b[5] <= border_max_z
     };
     let mut blocked: Vec<Aabb> = colliders
         .boxes
@@ -665,20 +670,15 @@ pub fn find_free_position(
     best.map(|(_, p)| Vec3::new(p[0], p[1], p[2]))
 }
 
-/// The default world border's floored and ceiled bounds (both axes).
-fn border_bounds() -> (f64, f64) {
-    let radius = f64::from(WORLD_BORDER_RADIUS);
-    ((-radius).floor(), radius.ceil())
-}
-
 /// Moonrise's border test: `area` reaches past the border (by more than 1e-7) and the entity
 /// at `position` is inside and close to it (`WorldBorder.isInsideCloseToBorder`).
-fn border_collides(area: &Aabb, position: Vec3) -> bool {
-    let (min, max) = border_bounds();
-    let reaches = (min - area[0]) > EPSILON
-        || (max - area[3]) < -EPSILON
-        || (min - area[2]) > EPSILON
-        || (max - area[5]) < -EPSILON;
+fn border_collides(border: &WorldBorder, area: &Aabb, position: Vec3) -> bool {
+    let (min_x, max_x) = (border.get_min_x(), border.get_max_x());
+    let (min_z, max_z) = (border.get_min_z(), border.get_max_z());
+    let reaches = (min_x - area[0]) > EPSILON
+        || (max_x - area[3]) < -EPSILON
+        || (min_z - area[2]) > EPSILON
+        || (max_z - area[5]) < -EPSILON;
     if !reaches {
         return false;
     }
@@ -686,15 +686,15 @@ fn border_collides(area: &Aabb, position: Vec3) -> bool {
         .abs()
         .max((area[5] - area[2]).abs())
         .max(1.0);
-    let distance = (position.x - min)
-        .min(max - position.x)
-        .min(position.z - min)
-        .min(max - position.z);
+    let distance = (position.x - min_x)
+        .min(max_x - position.x)
+        .min(position.z - min_z)
+        .min(max_z - position.z);
     distance < size * 2.0
-        && position.x >= min - size
-        && position.x < max + size
-        && position.z >= min - size
-        && position.z < max + size
+        && position.x >= min_x - size
+        && position.x < max_x + size
+        && position.z >= min_z - size
+        && position.z < max_z + size
 }
 
 /// Moonrise's `voxelShapeIntersect`: the boxes overlap by more than 1e-7 on every axis.

@@ -152,6 +152,11 @@ pub fn fluid_empty(state: u16) -> bool {
     physics::state(state).is_none_or(|p| p.fluid.is_empty())
 }
 
+/// The fluid at a state is a source (`FluidState.isSource`).
+pub fn fluid_source(state: u16) -> bool {
+    physics::state(state).is_some_and(|p| p.fluid_source)
+}
+
 /// `isFaceSturdy(face)` with the full support type (the default).
 pub fn sturdy(state: u16, face: Face) -> bool {
     physics::state(state).is_some_and(|p| p.is_face_sturdy(face, SupportType::Full))

@@ -82,6 +82,7 @@ impl ServerState {
             {
                 player.riptide_lift(&self.world.chunks);
             }
+            self.flush_player_game_events(connection);
             // A released bow, trident or Riptide spawned its projectile and sounds in the
             // entity outbox: they go out now, as vanilla sends them from the release packet.
             self.drain_entity_events();

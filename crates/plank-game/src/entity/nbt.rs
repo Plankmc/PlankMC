@@ -150,7 +150,8 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
         }
         _ => {
             let entity = static_entity::decode(stored)?;
-            let base = decode_base(stored, type_id, &[])?;
+            let mut base = decode_base(stored, type_id, &[])?;
+            static_entity::armor_stand::apply_dimensions(&mut base, &entity);
             return Some(Box::new(Entity {
                 base,
                 kind: EntityKind::Static(entity),

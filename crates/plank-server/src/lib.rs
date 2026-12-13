@@ -841,9 +841,15 @@ fn open_and_pregenerate(
         });
     }
 
-    // Vanilla then loads the chunks of persistent tickets (forced chunks); Plank keeps none,
-    // so nothing is loaded before `Done` and chunks are generated on demand.
-    info!("Loading 0 persistent chunks...");
+    // Vanilla then loads the chunks of persistent tickets (forced chunks): the game state
+    // restores them when it opens each level, so they load and tick before `Done`.
+    let persistent_chunks = info.forced_chunks.len()
+        + info
+            .levels
+            .iter()
+            .map(|level| level.forced_chunks.len())
+            .sum::<usize>();
+    info!("Loading {persistent_chunks} persistent chunks...");
     // R80: only a world created by this start, with a generator whose chunks may be saved,
     // and only when `plank-pregen-radius` asks for it.
     if info.created && world.pregen_radius > 0 && generator.persistent() {

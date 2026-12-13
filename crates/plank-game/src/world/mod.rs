@@ -52,6 +52,7 @@
 
 pub mod be_tickers;
 pub mod block_events;
+pub mod border;
 pub mod difficulty;
 pub mod end_spikes;
 pub mod events;
@@ -77,6 +78,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
 
+pub use border::WorldBorder;
 pub use plank_data::shapes::Face as Direction;
 
 use crate::award::{AwardSink, NoAwards};
@@ -114,9 +116,6 @@ pub const UPDATE_SHAPE_ORDER: [Direction; 6] = [
     Direction::Down,
     Direction::Up,
 ];
-
-/// Horizontal world limit: blocks at `|x|` or `|z|` of 30 000 000 or more are out of bounds.
-pub const WORLD_BORDER_LIMIT: i32 = 30_000_000;
 
 /// The block next to `pos` in `direction`.
 pub const fn relative(pos: BlockPos, direction: Direction) -> BlockPos {
@@ -168,6 +167,9 @@ pub struct WorldContext {
     pub handling_tick: bool,
     /// The game rules the rules read (D13), refreshed by the application.
     pub rules: Rules,
+    /// The scoreboard team rules (alliances, friendly fire, collision and visibility),
+    /// refreshed by the application.
+    pub teams: crate::scoreboard::TeamRules,
     /// The dimension's attributes and the level's time and weather facts (D13, D22; M9b D4),
     /// refreshed by the application.
     pub environment: Environment,
@@ -199,6 +201,15 @@ pub struct WorldContext {
     /// gateway without a matching entry derives it from its age
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
+    /// The beacons' transient beam state (V1: `BeaconBlockEntity`'s sections and scan position),
+    /// by position.
+    pub beacon_beams:
+        std::collections::HashMap<BlockPos, crate::block_entity::beacon::BeaconRuntime>,
+    /// The conduits' transient state (V1: tick count, activity, frame blocks, next short
+    /// ambient sound), by position.
+    pub conduits: std::collections::HashMap<BlockPos, crate::block_entity::conduit::ConduitRuntime>,
+    /// The vaults' transient state (V1: the last failed insertion's time), by position.
+    pub vaults: std::collections::HashMap<BlockPos, crate::block_entity::vault::VaultRuntime>,
     /// The plugin hooks (ADR 0022): [`crate::hooks::NoHooks`] until the application installs
     /// the host. Shared by every level.
     pub hooks: std::sync::Arc<dyn crate::hooks::GameHooks>,
@@ -287,6 +298,16 @@ impl Default for WorldContext {
 }
 
 impl WorldContext {
+    /// Lockstep test mode (ADR 0029): the entity random, the level random and the random-tick
+    /// random restart from `seed`, and every entity ticks (no activation range), as on the
+    /// reference server with its ranges at 0.
+    pub fn seed_lockstep(&mut self, seed: i64) {
+        self.entity_random = JavaRandom::new(seed).with_float_double();
+        self.random = LegacyRandom::new(seed).with_float_double();
+        self.tick_random = random::SimpleRandom::new(seed);
+        self.entities.activation.disable();
+    }
+
     /// A context whose updater caps runs at `max_chained_neighbor_updates`, with its randoms
     /// seeded from `seed` (the application seeds it from the clock, like vanilla).
     pub fn new(max_chained_neighbor_updates: i32, seed: i64) -> Self {
@@ -305,6 +326,7 @@ impl WorldContext {
             position_lcg: PositionLcg::new(seeder.next_int()),
             handling_tick: false,
             rules: Rules::default(),
+            teams: crate::scoreboard::TeamRules::default(),
             environment: Environment::default(),
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
@@ -317,6 +339,9 @@ impl WorldContext {
             crossbow_sounds: CrossbowSoundFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
+            beacon_beams: std::collections::HashMap::new(),
+            conduits: std::collections::HashMap::new(),
+            vaults: std::collections::HashMap::new(),
             hooks: std::sync::Arc::new(crate::hooks::NoHooks),
             path_cache: crate::entity::ai::path::cache::PathTypeCache::default(),
             loot_sequences: RandomSequences::new(0),
@@ -577,6 +602,9 @@ pub struct Environment {
     pub piglins_zombify: bool,
     /// `gameplay/creaking_active` (M11c2 CK): creaking hearts are awake (at night).
     pub creaking_active: bool,
+    /// `gameplay/nether_portal_spawns_piglin`: a nether portal's random tick can spawn a
+    /// zombified piglin (true in the nether and the end).
+    pub nether_portal_spawns_piglin: bool,
 }
 
 impl Default for Environment {
@@ -603,6 +631,7 @@ impl Default for Environment {
             monsters_burn: false,
             piglins_zombify: true,
             creaking_active: false,
+            nether_portal_spawns_piglin: false,
         }
     }
 }
@@ -618,6 +647,9 @@ impl Default for Environment {
 pub struct PlayerFacts {
     /// The player's entity id.
     pub entity_id: i32,
+    /// The id of the player's scoreboard team (`crate::scoreboard::TeamRules`), `None` when
+    /// teamless.
+    pub team: Option<u16>,
     /// The player's feet position (`Entity.position`).
     pub feet: Vec3,
     /// The player's box (standing or crouching).
@@ -661,6 +693,7 @@ impl PlayerFacts {
     pub fn standing(entity_id: i32, feet: Vec3) -> Self {
         Self {
             entity_id,
+            team: None,
             feet,
             bounding_box: [
                 feet.x - 0.3,
@@ -750,6 +783,11 @@ pub trait BlockWorld {
     fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut ScheduledTicks>;
     /// The level's game time.
     fn game_time(&self) -> i64;
+    /// The level's world border (vanilla `Level.getWorldBorder`). A world that has none
+    /// answers with vanilla's default border.
+    fn world_border(&self) -> WorldBorder {
+        WorldBorder::new()
+    }
     /// The rules' long-lived state ([`WorldContext`]).
     fn context(&mut self) -> &mut WorldContext;
     /// The rules' long-lived state, read-only.
@@ -961,8 +999,7 @@ pub trait BlockWorld {
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());
         (0..i64::from(self.height())).contains(&y)
-            && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.x)
-            && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.z)
+            && self.world_border().is_within_bounds_block(pos)
     }
 }
 

@@ -14,7 +14,8 @@
 //!   and extra knockbacks (each with the attacker's slowdown; the victim gets its motion
 //!   directly only when the hurt marked it, else its trackers see it at the next pass: a
 //!   blocked jab, X2 S12), `animate` 2, the post-attack effects, durability, indicators and
-//!   exhaustion; a redirectable projectile is deflected instead, primed TNT pushed.
+//!   exhaustion (a mob is a victim like a player); a redirectable projectile is deflected
+//!   instead, primed TNT pushed.
 //! * [`ServerState::redirect_projectile`] (`attack` on a large fireball or wind charge, B48):
 //!   `AIM_DEFLECT` along the attacker's look with the attacker as the new owner, then
 //!   `attack.nodamage` to the others (Paper's `makeSound`); a refused deflection (a wind
@@ -227,6 +228,9 @@ impl ServerState {
     /// `stabAttack` on a record: a redirectable projectile is deflected by a knocking stab;
     /// primed TNT takes no hurt and is pushed (`push(−sin × k, 0.1, cos × k)` per knockback).
     fn stab_record(&mut self, connection: ConnectionId, id: i32, hit: &StabHit) -> bool {
+        if self.mob_health(id).is_some() {
+            return self.stab_mob(connection, id, hit);
+        }
         let redirectable = self.block_changes.context.entities.get(id).is_some_and(
             |e| matches!(&e.kind, EntityKind::Projectile(p) if p.kind.is_redirectable()),
         );
@@ -255,6 +259,44 @@ impl ServerState {
         if hit.magic {
             self.animate(connection, hit.target, 2);
         }
+        self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
+        true
+    }
+
+    /// `stabAttack` on the mob `id`: the hurt, the 0.4 and extra knockbacks (each with the
+    /// attacker's slowdown), `animate` 2, the post-attack effects, durability, indicators and
+    /// exhaustion, as on a player.
+    fn stab_mob(&mut self, connection: ConnectionId, id: i32, hit: &StabHit) -> bool {
+        let Some(health_before) = self.mob_health(id) else {
+            return false;
+        };
+        let hurt = hit
+            .damage
+            .is_some_and(|amount| self.hurt_mob(id, &hit.source, amount).hurt);
+        let knocked = hit.knockback.is_some();
+        if let Some(extra) = hit.knockback {
+            let (x, z) = hit.direction;
+            for strength in [f64::from(STAB_KNOCKBACK), extra] {
+                if strength > 0.0 {
+                    self.knock_back(hit.target, strength, x, z);
+                    self.slow_attacker(connection);
+                }
+            }
+        }
+        if !hurt && !knocked {
+            return false;
+        }
+        if hit.magic {
+            self.animate(connection, hit.target, 2);
+        }
+        if hurt {
+            self.post_attack(connection, hit.target, &hit.source);
+        }
+        if let Some(amount) = hit.weapon_damage {
+            self.damage_equipment(connection, hit.slot, amount);
+        }
+        let health = self.mob_health(id).unwrap_or(0.0);
+        self.indicators_for(health_before - health, mid_height(&hit.target_box));
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
         true
     }

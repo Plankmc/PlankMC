@@ -1185,7 +1185,8 @@ fn defended_village(
         .world
         .add_mob("minecraft:villager", Vec3::new(AT.x + 2.0, AT.y, AT.z));
     if value != 0
-        && let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(villager).unwrap().kind
+        && let EntityKind::Mob(mob) =
+            &mut h.world.context().entities.get_mut(villager).unwrap().kind
     {
         crate::entity::mob::kinds::villager::state_mut(mob)
             .unwrap()
@@ -1300,7 +1301,10 @@ fn m11e_ig_offer_flower_gives_a_copper_golem_its_poppy_when_it_stays() {
     };
     h.run(|cx| goal.stop(cx));
     let mob = mob_of(&h.world, copper);
-    assert_eq!(mob.mob.equipment.get(ANTENNA_SLOT).item(), item("minecraft:poppy"));
+    assert_eq!(
+        mob.mob.equipment.get(ANTENNA_SLOT).item(),
+        item("minecraft:poppy")
+    );
     assert_eq!(mob.mob.drop_chances.get(ANTENNA_SLOT), 2.0);
     assert_eq!(goal.entity, None);
 }
@@ -1318,7 +1322,13 @@ fn m11e_ig_offer_flower_gives_nothing_when_the_offer_was_cut_short() {
         entity: Some(EntityRef::Stored(copper)),
     };
     h.run(|cx| goal.stop(cx));
-    assert!(mob_of(&h.world, copper).mob.equipment.get(ANTENNA_SLOT).is_empty());
+    assert!(
+        mob_of(&h.world, copper)
+            .mob
+            .equipment
+            .get(ANTENNA_SLOT)
+            .is_empty()
+    );
     // A villager takes no gift either.
     let villager = h
         .world
@@ -1328,7 +1338,13 @@ fn m11e_ig_offer_flower_gives_nothing_when_the_offer_was_cut_short() {
         entity: Some(EntityRef::Stored(villager)),
     };
     h.run(|cx| goal.stop(cx));
-    assert!(mob_of(&h.world, villager).mob.equipment.get(ANTENNA_SLOT).is_empty());
+    assert!(
+        mob_of(&h.world, villager)
+            .mob
+            .equipment
+            .get(ANTENNA_SLOT)
+            .is_empty()
+    );
 }
 
 #[test]

@@ -40,7 +40,7 @@ pub(super) const WEATHER: &str = "minecraft:weather";
 pub(super) const SCHEDULED_EVENTS: &str = "minecraft:scheduled_events";
 /// The wandering trader's spawn timer (preserved, only copied by the import).
 pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
-/// A level's world border (read only: Plank never changes a border, so it never writes one).
+/// A level's world border.
 pub(super) const WORLD_BORDER: &str = "minecraft:world_border";
 /// The end's dragon fight (the end only).
 pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
@@ -48,6 +48,10 @@ pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
 pub(super) const CHUNK_TICKETS: &str = "minecraft:chunk_tickets";
 /// A level's raids (M11e).
 pub(super) const RAIDS: &str = "minecraft:raids";
+/// The server-wide scoreboard (`data/scoreboard.dat` at the world root).
+pub(super) const SCOREBOARD: &str = "minecraft:scoreboard";
+/// The map id counter (`MapIndex`): `maps/last_id`.
+pub(super) const MAPS_INDEX: &str = "minecraft:maps/last_id";
 /// Paper's world UUID.
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.
@@ -171,6 +175,8 @@ pub(super) fn wrap(data: Compound) -> Compound {
 
 /// The ticket level of a `portal` ticket (`addTicketWithRadius(PORTAL, _, 3)`: 33 − 3).
 const PORTAL_TICKET_LEVEL: i32 = 30;
+/// The ticket level of a `forced` ticket (`ChunkMap.FORCED_TICKET_LEVEL`: entity ticking).
+const FORCED_TICKET_LEVEL: i32 = 31;
 
 /// Whether a `tickets` entry is a `portal` ticket Plank holds (type `minecraft:portal`, ticket
 /// level 30).
@@ -229,6 +235,61 @@ pub(super) fn write_portal_tickets(data: &mut Compound, tickets: &[StoredPortalT
             entry.insert("ticks_left", ticket.ticks_left);
         }
         entries.push(Tag::Compound(entry));
+    }
+    if entries.is_empty() {
+        data.remove("tickets");
+    } else {
+        data.insert("tickets", Tag::List(entries));
+    }
+}
+
+/// Whether a `tickets` entry is a `forced` ticket Plank holds (type `minecraft:forced`, ticket
+/// level 31).
+fn is_forced_ticket(entry: &Compound) -> bool {
+    let forced = entry
+        .string("type")
+        .and_then(|name| Identifier::parse(name).ok())
+        .is_some_and(|id| id.namespace() == "minecraft" && id.path() == "forced");
+    forced && entry.int("level") == Some(FORCED_TICKET_LEVEL)
+}
+
+/// Reads the `forced` chunk tickets of a `chunk_tickets` document's `data`: the chunk of each
+/// entry of the `tickets` list Plank's forced type owns.
+pub(super) fn read_forced_chunks(data: &Compound) -> Vec<ChunkPos> {
+    data.list("tickets")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| match tag {
+            Tag::Compound(entry) if is_forced_ticket(entry) => Some(entry),
+            _ => None,
+        })
+        .filter_map(|entry| {
+            let pos = entry.get("chunk_pos").and_then(int_stream)?;
+            let [x, z] = pos[..] else {
+                return None;
+            };
+            Some(ChunkPos::new(x, z))
+        })
+        .collect()
+}
+
+/// Replaces the `forced` tickets of a `chunk_tickets` document's `data` with `chunks`, after
+/// the other tickets it holds (the codec leaves out an empty list).
+pub(super) fn write_forced_chunks(data: &mut Compound, chunks: &[ChunkPos]) {
+    let mut entries: Vec<Tag> = data
+        .list("tickets")
+        .unwrap_or_default()
+        .iter()
+        .filter(|tag| !matches!(tag, Tag::Compound(entry) if is_forced_ticket(entry)))
+        .cloned()
+        .collect();
+    for chunk in chunks {
+        entries.push(Tag::Compound(
+            Compound::new()
+                .with("chunk_pos", Tag::IntArray(vec![chunk.x, chunk.z]))
+                .with("type", "minecraft:forced")
+                .with("level", FORCED_TICKET_LEVEL),
+        ));
     }
     if entries.is_empty() {
         data.remove("tickets");
@@ -579,6 +640,20 @@ pub(super) fn read_border(data: Option<&Compound>) -> BorderSettings {
     .unwrap_or_default()
 }
 
+/// Writes a world border into a `world_border` `data` compound (vanilla `WorldBorder.Settings`
+/// codec, every field), keeping unknown keys.
+pub(super) fn write_border(data: &mut Compound, border: &BorderSettings) {
+    data.insert("center_x", border.center_x);
+    data.insert("center_z", border.center_z);
+    data.insert("damage_per_block", border.damage_per_block);
+    data.insert("safe_zone", border.safe_zone);
+    data.insert("warning_blocks", border.warning_blocks);
+    data.insert("warning_time", border.warning_time);
+    data.insert("size", border.size);
+    data.insert("lerp_time", border.lerp_time);
+    data.insert("lerp_target", border.lerp_target);
+}
+
 /// The world UUID of a `paper:metadata` `data` compound (`uuid` as four ints, vanilla
 /// `UUIDUtil.CODEC`).
 pub(super) fn metadata_uuid(metadata: &Compound) -> Option<Uuid> {
@@ -767,6 +842,57 @@ mod tests {
         assert_eq!(data.list("tickets").unwrap().len(), 1);
     }
 
+    /// The `forced` tickets of `/forceload` round-trip beside the `portal` ones.
+    #[test]
+    fn forced_chunks_round_trip_and_keep_the_portals() {
+        let mut data = Compound::new();
+        write_portal_tickets(
+            &mut data,
+            &[StoredPortalTicket {
+                chunk: ChunkPos::new(9, 9),
+                ticks_left: 5,
+            }],
+        );
+        let forced = [ChunkPos::new(1, 2), ChunkPos::new(-3, 4)];
+        write_forced_chunks(&mut data, &forced);
+        assert_eq!(read_forced_chunks(&data), forced);
+        assert_eq!(read_portal_tickets(&data).len(), 1);
+        // A ticket of another level (entity ticking is 31) is left alone.
+        let list = data.list("tickets").unwrap();
+        assert_eq!(list.len(), 3);
+        let Tag::Compound(entry) = &list[1] else {
+            panic!("a compound");
+        };
+        assert_eq!(entry.string("type"), Some("minecraft:forced"));
+        assert_eq!(entry.int("level"), Some(FORCED_TICKET_LEVEL));
+        write_forced_chunks(&mut data, &[]);
+        assert!(read_forced_chunks(&data).is_empty());
+        assert_eq!(read_portal_tickets(&data).len(), 1);
+    }
+
+    /// The border writes every setting the vanilla codec stores and reads back.
+    #[test]
+    fn border_round_trips_through_its_document() {
+        let border = BorderSettings {
+            center_x: 12.5,
+            center_z: -7.25,
+            damage_per_block: 0.35,
+            safe_zone: 2.5,
+            warning_blocks: 9,
+            warning_time: 42,
+            size: 1234.5,
+            lerp_time: 60,
+            lerp_target: 500.0,
+        };
+        let mut data = Compound::new().with("kept", 1i32);
+        write_border(&mut data, &border);
+        assert_eq!(read_border(Some(&data)), border);
+        assert_eq!(data.int("kept"), Some(1), "unknown keys survive");
+        // A missing or incomplete document is vanilla's default.
+        assert_eq!(read_border(None), BorderSettings::DEFAULT);
+        assert_eq!(read_border(Some(&Compound::new())), BorderSettings::DEFAULT);
+    }
+
     #[test]
     fn every_id_has_a_path_in_both_layouts() {
         let paths = WorldPaths::new("w");
@@ -780,6 +906,7 @@ mod tests {
             METADATA,
             LEVEL_OVERRIDES,
             CHUNK_TICKETS,
+            WORLD_BORDER,
         ] {
             assert!(overworld_file(&paths, id).is_ok(), "{id}");
             assert!(root_file(&paths, id).is_ok(), "{id}");

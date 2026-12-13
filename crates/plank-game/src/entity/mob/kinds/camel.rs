@@ -1425,4 +1425,176 @@ mod tests {
             2
         );
     }
+
+    // M11d RD: the rider seats, the pose animation and the dash.
+
+    /// A camel at `pos` in a world whose game time is 1000, with no player.
+    fn camel_world(pos: plank_types::Vec3) -> (crate::world::memory::MemoryWorld, i32) {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        let camel = world.add_mob("minecraft:camel", pos);
+        (world, camel)
+    }
+
+    /// The passenger attachment point of the camel `camel` (before the yaw rotation).
+    fn seat(
+        world: &crate::world::memory::MemoryWorld,
+        camel: i32,
+        index: usize,
+        count: usize,
+        animal: bool,
+    ) -> plank_types::Vec3 {
+        let entity = world.context_ref().entities.get(camel).unwrap();
+        passenger_attachment(entity, index, count, animal, world.game_time()).unwrap()
+    }
+
+    #[test]
+    fn m11d_rd_camel_seats_by_pose_and_index() {
+        let (mut world, camel) = camel_world(plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let mut players = world.memory_players().clone();
+        // Standing: the body anchor is the box height minus the adult sit offset, both seats.
+        assert_eq!(
+            seat(&world, camel, 0, 2, false),
+            plank_types::Vec3::new(0.0, 2.0, 0.5)
+        );
+        // An animal driver is 0.2 forward too (vanilla adds it to every passenger).
+        assert_eq!(
+            seat(&world, camel, 0, 2, true),
+            plank_types::Vec3::new(0.0, 2.0, f64::from(0.7_f32))
+        );
+        assert_eq!(
+            seat(&world, camel, 1, 2, false),
+            plank_types::Vec3::new(0.0, 2.0, f64::from(-0.7_f32))
+        );
+        // An animal behind sits 0.2 forward of another mob.
+        assert_eq!(
+            seat(&world, camel, 1, 2, true),
+            plank_types::Vec3::new(0.0, 2.0, f64::from(-0.5_f32))
+        );
+        // Alone, the driver takes the front seat.
+        assert_eq!(
+            seat(&world, camel, 0, 1, false),
+            plank_types::Vec3::new(0.0, 2.0, 0.5)
+        );
+        // Sitting: the box is 1.43 shorter and the bottom point lifts the anchor.
+        {
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: camel,
+            };
+            sit_down(&mut cx);
+        }
+        // Past the sit-down animation (40 ticks), the anchor rests at its sitting point.
+        world.set_game_time(1040);
+        let expected = f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(1.43_f32 - (1.43_f32 - 0.2));
+        for index in 0..2 {
+            assert!(
+                (seat(&world, camel, index, 2, false).y - expected).abs() < 1.0e-6,
+                "seat {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn m11d_rd_camel_seat_animation_is_continuous() {
+        let standing_height = 2.375_f32;
+        let sitting_height = standing_height - 1.43;
+        let sitting_final = body_anchor_y(
+            &CamelState {
+                last_pose_tick: -10,
+                ..CamelState::default()
+            },
+            true,
+            sitting_height,
+            10_000,
+        );
+        assert!((sitting_final - 0.77).abs() < 1.0e-6, "{sitting_final}");
+        // Standing up starts where sitting ended and finishes at the standing anchor.
+        let standing_up = CamelState {
+            last_pose_tick: 10_000,
+            ..CamelState::default()
+        };
+        assert!(
+            (body_anchor_y(&standing_up, true, standing_height, 10_000) - sitting_final).abs()
+                < 1.0e-6
+        );
+        assert!((body_anchor_y(&standing_up, true, standing_height, 10_052) - 2.0).abs() < 1.0e-6);
+        // Sitting down starts at the standing anchor and finishes where sitting sits.
+        let sitting_down = CamelState {
+            last_pose_tick: -10_000,
+            ..CamelState::default()
+        };
+        assert!((body_anchor_y(&sitting_down, true, sitting_height, 10_000) - 2.0).abs() < 1.0e-6);
+        assert!(
+            (body_anchor_y(&sitting_down, true, sitting_height, 10_040) - sitting_final).abs()
+                < 1.0e-6
+        );
+    }
+
+    /// A sit then stand sends the standing pose and the new pose tick to the client: the tracker
+    /// packs reset slots with their defaults (`pack_dirty_typed`).
+    #[test]
+    fn m11d_rd_stand_up_resends_pose_and_pose_tick() {
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: camel,
+        };
+        let type_id = cx.type_id();
+        let pose = index(type_id, "DATA_POSE").unwrap();
+        let tick = index(type_id, "LAST_POSE_CHANGE_TICK").unwrap();
+        sit_down(&mut cx);
+        // The sit's own update goes out first, so the stand's is alone in the next pack.
+        let _ = cx.base_mut().data.pack_dirty_typed(type_id);
+        stand_up(&mut cx);
+        let packed = cx.base_mut().data.pack_dirty_typed(type_id);
+        assert!(
+            packed.contains(&(pose, DataValue::Int(0))),
+            "the standing pose is resent: {packed:?}"
+        );
+        assert_eq!(
+            packed.iter().find(|(i, _)| *i == tick).map(|(_, v)| v),
+            Some(&DataValue::Encoded(varlong(1000))),
+            "the pose tick is resent: {packed:?}"
+        );
+    }
+
+    #[test]
+    fn m11d_rd_camel_dash_ready_sound() {
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        {
+            let mob = m11d_mob_mut(&mut world, camel);
+            let camel_state = state_mut(mob).unwrap();
+            camel_state.dash_cooldown = 1;
+            camel_state.dashing = true;
+        }
+        let sound = crate::entity::mob::sounds::sound_id(dash_ready_sound(m11d_mob(&world, camel)));
+        assert!(sound.is_some(), "the dash-ready sound is known");
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: camel,
+        };
+        post_tick(&mut cx);
+        let heard = cx
+            .world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter(|e| {
+                matches!(e, crate::entity::events::EntityEvent::Sound { sound: played, volume, pitch, .. }
+                    if Some(*played) == sound
+                        && volume.to_bits() == 1.0_f32.to_bits()
+                        && pitch.to_bits() == 1.0_f32.to_bits())
+            })
+            .count();
+        assert_eq!(heard, 1, "the dash-ready sound plays once");
+        assert_eq!(state(cx.mob()).unwrap().dash_cooldown, 0);
+    }
 }

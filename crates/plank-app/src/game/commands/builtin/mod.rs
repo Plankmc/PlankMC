@@ -9,6 +9,7 @@ mod attribute;
 mod ban;
 mod ban_ip;
 mod banlist;
+mod bossbar;
 mod clear;
 mod damage;
 mod defaultgamemode;
@@ -18,6 +19,7 @@ pub(crate) mod effect;
 mod execute;
 mod experience;
 mod fill;
+mod forceload;
 mod gamemode;
 mod gamerule;
 pub(crate) mod give;
@@ -25,31 +27,38 @@ mod help;
 mod kick;
 mod kill;
 mod list;
+pub(super) mod lockstep;
 mod me;
 mod msg;
 mod op;
 mod pardon;
 mod pardon_ip;
+mod plank;
 mod recipe;
 mod save_all;
 mod save_off;
 mod save_on;
 mod say;
+mod scoreboard;
 mod seed;
 mod setblock;
 mod setworldspawn;
+mod sound;
 mod spawnpoint;
 mod stop;
 mod summon;
+mod team;
 mod teleport;
 mod tellraw;
 mod tick;
 mod time;
 mod title;
 mod transfer;
+mod trigger;
 mod version;
 mod weather;
 mod whitelist;
+mod worldborder;
 
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
@@ -66,6 +75,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     me::register(registry);
     experience::register(registry);
     fill::register(registry);
+    forceload::register(registry);
     gamemode::register(registry);
     gamerule::register(registry);
     give::register(registry);
@@ -81,6 +91,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     setblock::register(registry);
     spawnpoint::register(registry);
     setworldspawn::register(registry);
+    sound::register(registry);
     summon::register(registry);
     teleport::register(registry);
     tellraw::register(registry);
@@ -88,6 +99,11 @@ pub fn register_all(registry: &mut CommandRegistry) {
     time::register(registry);
     title::register(registry);
     weather::register(registry);
+    bossbar::register(registry);
+    scoreboard::register(registry);
+    team::register(registry);
+    trigger::register(registry);
+    worldborder::register(registry);
     // Dedicated server only (`commandSelection.includeDedicated`).
     ban_ip::register(registry);
     banlist::register(registry);
@@ -101,5 +117,6 @@ pub fn register_all(registry: &mut CommandRegistry) {
     save_on::register(registry);
     stop::register(registry);
     transfer::register(registry);
+    plank::register(registry);
     whitelist::register(registry);
 }

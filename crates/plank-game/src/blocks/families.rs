@@ -65,6 +65,7 @@ pub mod dripstone;
 pub mod facing;
 pub mod growth_plants;
 pub mod plants;
+pub mod potent_sulfur;
 pub mod stairs;
 pub mod state;
 pub mod ticked;
@@ -151,6 +152,9 @@ pub enum Family {
     Plain,
     /// Not implemented yet: the default state ([`DEFERRED`] says when).
     Deferred,
+    /// Potent sulfur: its state follows the water above and the geyser below
+    /// ([`potent_sulfur`]).
+    PotentSulfur,
     /// The default state, waterlogged in a water source (copper grates, barriers, ...).
     Waterlogged,
     /// `axis` from the clicked face (logs, pillars, chains).
@@ -295,7 +299,7 @@ pub enum Family {
 
 /// Probe classes that are not implemented yet, with the milestone that implements them
 /// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
-pub const DEFERRED: &[(&str, &str)] = &[("PotentSulfurBlock", "M11")];
+pub const DEFERRED: &[(&str, &str)] = &[];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
 #[allow(clippy::too_many_lines)]
@@ -541,6 +545,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "DaylightDetectorBlock" => F::DaylightDetector,
         "ShelfBlock" => F::Shelf,
         "BigDripleafBlock" | "BigDripleafStemBlock" => F::BigDripleaf,
+        "PotentSulfurBlock" => F::PotentSulfur,
         _ => return None,
     })
 }
@@ -617,6 +622,7 @@ pub fn state_for_placement(
         | F::PistonHead
         | F::MovingPiston => Some(default),
         F::Waterlogged => Some(fresh),
+        F::PotentSulfur => Some(potent_sulfur::valid_block_state(world, default, pos)),
         F::Axis
         | F::Facing(_)
         | F::Anvil
@@ -833,6 +839,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::Crafter
         | F::DaylightDetector
         | F::Shelf => state,
+        F::PotentSulfur => potent_sulfur::valid_block_state(world, state, update.pos),
         F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
             facing::update_shape(world, update)

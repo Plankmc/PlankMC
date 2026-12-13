@@ -517,6 +517,37 @@ fn m11e_bj_validate_nearby_poi_releases_occupied_bed() {
     assert_eq!(h.world.poi().unwrap().free_tickets(bed), Some(1));
 }
 
+#[test]
+fn validate_nearby_poi_keeps_the_ticket_of_a_bed_slept_in_by_a_villager() {
+    let mut h = harness();
+    let bed = pos(0, 64, 2);
+    h.world.put(bed, bed_state(true));
+    h.world.poi_mut().add(bed, PoiKind::Home);
+    assert!(
+        h.world
+            .poi_mut()
+            .take(|kind| kind == PoiKind::Home, |_, _| true, bed, 1, 1)
+            .is_some()
+    );
+    // Another villager lies in the bed: it owns the claim.
+    let sleeper = other_villager(&mut h, Vec3::new(0.5, 64.6875, 2.5));
+    let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(sleeper).unwrap().kind
+    else {
+        panic!("not a mob");
+    };
+    mob.mob.sleeping_pos = Some(bed);
+    let mut memories = new_memories(&[MemoryId::Home]);
+    set_global(&mut memories, MemoryId::Home, bed);
+    let mut kind = VillagerBehavior::ValidateNearbyPoi(MemoryId::Home);
+    assert!(h.run(|cx| kind.trigger(cx, &mut memories, 0)));
+    assert!(!memories.has(MemoryId::Home), "the memory is dropped");
+    assert_eq!(
+        h.world.poi().unwrap().free_tickets(bed),
+        Some(0),
+        "the sleeper keeps the ticket, nobody else can claim the bed"
+    );
+}
+
 // =============================================================================================
 // PoiCompetitorScan
 // =============================================================================================
