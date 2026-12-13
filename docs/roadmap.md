@@ -84,11 +84,12 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); predicates that need NBT, structures, light or
   player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; `execute` lacks `store`, `on`, `summon`
-  and `positioned over/as`; `data`, `clone`, `locate`, `item` and `/place feature` exist
-  (`/place jigsaw`, `/place structure` and `/place template` and item modifier registry ids
-  do not); data packs are not loaded (a world that uses them is refused with a
-  numbered-copy offer); signed command arguments are relayed unsigned.
+  in combat, the collision rule and the boss bar save; `execute` lacks `store`, `on`, `summon`,
+  `positioned over` and the non-score conditions; `data`, `clone`, `locate`, `item` and
+  `/place feature` exist (`/place jigsaw`, `/place structure` and `/place template`, `/data
+  compute` and item modifier registry ids do not); data packs are not loaded (a world that
+  uses them is refused with a numbered-copy offer); signed command arguments are relayed
+  unsigned.
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
   untouched.
