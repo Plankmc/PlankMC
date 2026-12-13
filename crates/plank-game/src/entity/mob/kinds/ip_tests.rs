@@ -842,7 +842,7 @@ fn m11c1_ip_patrol_spawner_matches_the_custom_spawner_oracle() {
             let pos = entity.base.pos;
             let nbt = crate::entity::mob::tests::vanilla_save(entity);
             lines.push(
-                paper_amounts(&nbt, seed)
+                [&nbt]
                     .iter()
                     .map(|nbt| {
                         format!(
@@ -879,75 +879,6 @@ fn m11c1_ip_patrol_spawner_matches_the_custom_spawner_oracle() {
         failures.len(),
         failures.join("\n")
     );
-}
-
-/// Known difference (as ZF's `paper_precision`): Paper's level random computes `nextDouble` in
-/// float precision (`(float) bits × 1.110223E-16F`), Plank's `L` (as the official jar's) in
-/// double precision, so the follow range's `random_spawn_bonus` (`L.triangle`) differs in its
-/// last bits (about 1E-7 relative). Plank's amount is located in the level random's stream of
-/// `seed` (the two draws whose double triangle it is) and recomputed in float precision; the
-/// candidates are `nbt` and `nbt` with that amount. Every other key is compared exactly.
-fn paper_amounts(nbt: &Compound, seed: i64) -> Vec<Compound> {
-    const SPREAD: f64 = 0.114_850_000_000_000_01;
-    let amount = |nbt: &Compound| -> Option<f64> {
-        let Some(Tag::List(attributes)) = nbt.get("attributes") else {
-            return None;
-        };
-        attributes.iter().find_map(|tag| match tag {
-            Tag::Compound(attribute) => match attribute.get("modifiers") {
-                Some(Tag::List(modifiers)) => modifiers.iter().find_map(|m| match m {
-                    Tag::Compound(m) => match m.get("amount") {
-                        Some(Tag::Double(v)) => Some(*v),
-                        _ => None,
-                    },
-                    _ => None,
-                }),
-                _ => None,
-            },
-            _ => None,
-        })
-    };
-    let with = |value: f64| -> Compound {
-        let mut out = nbt.clone();
-        if let Some(Tag::List(attributes)) = out.get_mut("attributes") {
-            for tag in attributes {
-                if let Tag::Compound(attribute) = tag
-                    && let Some(Tag::List(modifiers)) = attribute.get_mut("modifiers")
-                {
-                    for m in modifiers {
-                        if let Tag::Compound(m) = m
-                            && let Some(Tag::Double(v)) = m.get_mut("amount")
-                        {
-                            *v = value;
-                        }
-                    }
-                }
-            }
-        }
-        out
-    };
-    let Some(ours) = amount(nbt) else {
-        return vec![nbt.clone()];
-    };
-    let unit = 1.110_223e-16_f32;
-    let draw = |r: &mut LegacyRandom| (i64::from(r.next(26)) << 27) + i64::from(r.next(27));
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "Java's long to double and float"
-    )]
-    for skip in 0..2000 {
-        let mut r = LegacyRandom::new(seed);
-        for _ in 0..skip {
-            r.next(1);
-        }
-        let (a, b) = (draw(&mut r), draw(&mut r));
-        let double = SPREAD * (a as f64 * f64::from(unit) - b as f64 * f64::from(unit));
-        if double.to_bits() == ours.to_bits() {
-            let paper = SPREAD * (f64::from(a as f32 * unit) - f64::from(b as f32 * unit));
-            return vec![nbt.clone(), with(paper)];
-        }
-    }
-    vec![nbt.clone()]
 }
 
 /// The first tick of a trace case whose line differs from the oracle's (`None`: all match).

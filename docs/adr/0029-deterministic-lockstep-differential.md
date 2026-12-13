@@ -140,16 +140,16 @@ Each item is either a parity bug or a known structural difference
    `SHARED_RANDOM` is global. Single-level scenarios are unaffected; nether and end scenarios
    desynchronise at the first draw in a second level. Fix: one shared source behind the levels,
    or a test mode that interleaves per level in Paper's order.
-2. **`nextDouble` precision.** Paper's entity and level randoms compute `nextDouble` as
+2. **`nextDouble` precision (fixed).** Paper's entity and level randoms compute `nextDouble` as
    `(long) * 1.110223E-16F`: a float multiplication, so the value has float precision
-   (vanilla's `BitRandomSource` default is the same). Plank's `JavaRandom` and `LegacyRandom`
-   multiply by the exact `2^-53` (known differences: "Shared entity random precision",
-   "Phantom spawn bonus precision"). The streams stay aligned (the same two `next` calls) but
-   every double drawn differs in its low bits. Phase 1 added an opt-in `float_double` mode to
-   both (`with_float_double`), switched on by `MemoryWorld::seed_lockstep`; the global default
-   is unchanged because oracle fixtures (the `mobdata` oracle, conversion and spawner tests)
-   round to the exact form. Making it the default is a decision for the lead, not part of
-   this ADR.
+   (vanilla's `BitRandomSource` default is the same). Plank's randoms multiplied by the exact
+   `2^-53`. `JavaRandom` and `LegacyRandom` have a `float_double` mode (`with_float_double`), and
+   since the user's decision the level's `random` and `entity_random` (`WorldContext`) always use
+   it. World generation is untouched: `plank-worldgen` keeps its own `LegacyRandom` instances
+   with the exact form, so no worldgen output or fixture changes. The known-differences rows
+   "Shared entity random precision" and "Phantom spawn bonus precision" are removed, and the
+   oracle tests' rounding workarounds (mobdata zombie conversion, phantom and pillager spawn
+   bonus) are gone because Plank now produces Paper's doubles directly.
 3. **Brain shuffles.** Paper has one source per `ShufflingList`; Plank draws every shuffle from
    `shuffle_random`, one per level ("Piglin idle trace", "Brain internals"). Brain mobs
    (villagers, piglins, axolotls, armadillos, ...) cannot be lockstepped until each list has its

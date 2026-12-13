@@ -187,51 +187,6 @@ fn level(case: &Case, dark: i32, moon: f32) -> (MemoryWorld, Vec<PlayerFacts>) {
     (world, players)
 }
 
-/// Known difference (the lead's FW1 note, for the level random this time): Paper's level random
-/// returns `nextDouble` at float precision (`(float) combined × 1.110223E-16F`), Plank's `L`
-/// multiplies in double as the official jar's does. The follow range's spawn bonus (the
-/// triangle of two such doubles) is recomputed Paper's way: the pair of draws that makes
-/// Plank's amount is found in the case's stream and its two doubles are rounded to floats.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "Java's long to double and float conversions"
-)]
-fn paper_precision(nbt: &str, seed: i64) -> String {
-    use plank_items::ops::java_double_string;
-    const KEY: &str = "{amount:";
-    let unit = f64::from(1.110_223e-16_f32);
-    let plank_double =
-        |upper: i32, lower: i32| (((i64::from(upper) << 27) + i64::from(lower)) as f64) * unit;
-    let paper_double = |upper: i32, lower: i32| {
-        f64::from((((i64::from(upper) << 27) + i64::from(lower)) as f32) * 1.110_223e-16_f32)
-    };
-    let mut out = nbt.to_owned();
-    let mut from = 0;
-    while let Some(at) = out[from..].find(KEY) {
-        let start = from + at + KEY.len();
-        let end = start + out[start..].find('d').unwrap();
-        let amount: f64 = out[start..end].parse().unwrap();
-        let mut stream = LegacyRandom::new(seed);
-        let mut text = out[start..end].to_owned();
-        for _ in 0..2000 {
-            let mut a = stream.clone();
-            let (u1, l1, u2, l2) = (a.next(26), a.next(27), a.next(26), a.next(27));
-            let candidate =
-                0.0 + 0.114_850_000_000_000_01 * (plank_double(u1, l1) - plank_double(u2, l2));
-            if candidate.to_bits() == amount.to_bits() {
-                let paper =
-                    0.0 + 0.114_850_000_000_000_01 * (paper_double(u1, l1) - paper_double(u2, l2));
-                text = java_double_string(paper);
-                break;
-            }
-            stream.next(1);
-        }
-        out.replace_range(start..end, &text);
-        from = start + text.len();
-    }
-    out
-}
-
 fn hx(value: f64) -> String {
     format!("{:x}", value.to_bits())
 }
@@ -280,7 +235,7 @@ fn lines(case: &Case, dark: i32, moon: f32) -> (String, Vec<String>) {
             hx(mob.base.pos.x - f64::from(ORIGIN)),
             hx(mob.base.pos.y - f64::from(ORIGIN)),
             hx(mob.base.pos.z - f64::from(ORIGIN)),
-            paper_precision(&canon_compound(&nbt), case.seed)
+            canon_compound(&nbt)
         ));
     }
     (k, ms)

@@ -275,37 +275,6 @@ fn spawn_c1_placement_lines_match_the_oracle() {
     );
 }
 
-/// Known difference: Paper's shared entity random returns `nextDouble` at float precision
-/// (`BitRandomSource`'s `long × float`), Plank's `E` the exact double (as the official jar's own
-/// mob random in `mobdata`). The converted drowned's two `handleAttributes` doubles are
-/// rounded as Paper's would be: `(float) d × 0.1F` and `(float) d × 0.05F`.
-fn paper_precision(nbt: &str) -> String {
-    let f32_of = |x: f64| -> f64 {
-        #[allow(clippy::cast_possible_truncation, reason = "Java's float conversion")]
-        let f = x as f32;
-        f64::from(f)
-    };
-    let mut out = nbt.to_owned();
-    for (prefix, scale) in [("{base:", 0.1_f32), ("{amount:", 0.05_f32)] {
-        let mut from = 0;
-        while let Some(at) = out[from..].find(prefix) {
-            let start = from + at + prefix.len();
-            let end = start + out[start..].find('d').unwrap();
-            let value: f64 = out[start..end].parse().unwrap();
-            let scale = f64::from(scale);
-            let rounded = f32_of(value / scale) * scale;
-            let text = if matches!(&out[start..end], "0.0" | "35.0") {
-                out[start..end].to_owned()
-            } else {
-                format!("{rounded:?}")
-            };
-            out.replace_range(start..end, &text);
-            from = start + text.len();
-        }
-    }
-    out
-}
-
 /// The oracle's `zombie_drowned` conversions (Paper, shared entity random): a zombie created at
 /// the cell centre with yaw 0 and added, then its drowning tracker's conversion.
 #[test]
@@ -338,7 +307,6 @@ fn zombie_to_drowned_matches_the_convert_oracle() {
         let nbt = crate::entity::mob::tests::canon_compound(
             &crate::entity::mob::tests::vanilla_save(entity),
         );
-        let nbt = paper_precision(&nbt);
         let line = format!(
             "V c1c_flat 0 zombie_drowned {seed} result=drowned lr={lr:x} er={er:x} nbt={nbt}"
         );

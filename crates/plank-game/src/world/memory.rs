@@ -306,8 +306,9 @@ impl MemoryWorld {
     /// Seeds the level's three randoms (M11a design D5): the entity random `E`, the level
     /// random `L` and the brains' shuffle random `G`.
     pub fn seed_randoms(&mut self, entity: i64, level: i64, shuffle: i64) {
-        self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
-        self.context.random = crate::loot::random::LegacyRandom::new(level);
+        self.context.entity_random =
+            crate::util::java_random::JavaRandom::new(entity).with_float_double();
+        self.context.random = crate::loot::random::LegacyRandom::new(level).with_float_double();
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
     }
 
