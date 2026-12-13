@@ -21,8 +21,7 @@ use crate::world::BlockWorld;
 /// The state property.
 const PROPERTY: &str = "potent_sulfur_state";
 /// `minecraft:causes_continuous_geyser_eruptions`.
-pub const CAUSES_CONTINUOUS_GEYSER_ERUPTIONS: &str =
-    "minecraft:causes_continuous_geyser_eruptions";
+pub const CAUSES_CONTINUOUS_GEYSER_ERUPTIONS: &str = "minecraft:causes_continuous_geyser_eruptions";
 /// `minecraft:causes_periodic_geyser_eruptions`.
 pub const CAUSES_PERIODIC_GEYSER_ERUPTIONS: &str = "minecraft:causes_periodic_geyser_eruptions";
 
