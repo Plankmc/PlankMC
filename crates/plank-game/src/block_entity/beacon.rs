@@ -30,7 +30,6 @@
 
 use plank_types::BlockPos;
 
-use crate::award::trigger;
 use crate::blocks::families::state;
 use crate::entity::events::EntityEvent;
 use crate::living::effects::MobEffectInstance;
@@ -490,12 +489,8 @@ fn construct_beacon(world: &mut dyn BlockWorld, pos: BlockPos, levels: i32) {
         .map(|player| player.entity_id)
         .collect();
     for player in players {
-        world
-            .context()
-            .award
-            .trigger(player, trigger::CONSTRUCT_BEACON);
+        world.context().award.trigger_beacon(player, levels);
     }
-    let _ = levels;
 }
 
 /// `BeaconBlockEntity.playSound`: the block sound at the beacon, queued in the entity outbox

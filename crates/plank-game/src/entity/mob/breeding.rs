@@ -445,6 +445,7 @@ pub fn spawn_child(cx: &mut MobCtx<'_>, partner: i32) -> Option<i32> {
 
 /// [`spawn_child`] with the offspring source given: the kind hook in the game, a test's
 /// own `BreedOffspring` in the breeding tests.
+#[allow(clippy::too_many_lines)] // the child, the event, the rewards and the stats
 pub fn spawn_child_with(
     cx: &mut MobCtx<'_>,
     partner: i32,
@@ -541,6 +542,32 @@ pub fn spawn_child_with(
         child: id,
         breeder,
     });
+    if let Some(EntityRef::Player(breeder)) = breeder {
+        let type_of = |world: &dyn crate::world::BlockWorld, id: i32| {
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .map(|entity| entity.base.type_id)
+                .and_then(crate::entity::types::type_name)
+                .unwrap_or("minecraft:unknown")
+                .to_owned()
+        };
+        let child_type = type_of(cx.world.as_dyn(), id);
+        let partner_type = type_of(cx.world.as_dyn(), partner);
+        let parent_type = crate::entity::types::type_name(type_id)
+            .unwrap_or("minecraft:unknown")
+            .to_owned();
+        let world = &mut *cx.world;
+        world
+            .context()
+            .award
+            .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
+        world
+            .context()
+            .award
+            .bred_animals(breeder, &child_type, &parent_type, &partner_type);
+    }
     super::kinds::on_bred(cx, partner, Some(id));
     Some(id)
 }

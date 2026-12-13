@@ -263,6 +263,15 @@ impl ServerState {
         self.in_level(transition.level, true, |state| {
             state.arrive_in_level(connection, &transition);
         });
+        if let (Some(from), Some(to)) = (old_level.name(), transition.level.name()) {
+            self.trigger(
+                connection,
+                crate::game::advancements::TriggerEvent::ChangedDimension {
+                    from: from.to_owned(),
+                    to: to.to_owned(),
+                },
+            );
+        }
         LevelChange::Moved
     }
 

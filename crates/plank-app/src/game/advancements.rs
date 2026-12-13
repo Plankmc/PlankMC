@@ -464,6 +464,24 @@ enum AwardRecord {
         player: i32,
         item: ItemStack,
     },
+    TriggerItem {
+        player: i32,
+        trigger: &'static str,
+        item: ItemStack,
+    },
+    TriggerEntity {
+        player: i32,
+        trigger: &'static str,
+        entity_type: String,
+    },
+    TriggerLoot {
+        player: i32,
+        loot_table: String,
+    },
+    TriggerBeacon {
+        player: i32,
+        level: i32,
+    },
 }
 
 /// The [`AwardSink`] installed in the world: rules push records, the game loop drains them.
@@ -533,6 +551,41 @@ impl AwardSink for SharedAwards {
             });
         }
     }
+
+    fn trigger_item(&mut self, player: i32, trigger: &'static str, item: &ItemStack) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TriggerItem {
+                player,
+                trigger,
+                item: item.clone(),
+            });
+        }
+    }
+
+    fn trigger_entity(&mut self, player: i32, trigger: &'static str, entity_type: &str) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TriggerEntity {
+                player,
+                trigger,
+                entity_type: entity_type.to_owned(),
+            });
+        }
+    }
+
+    fn trigger_loot(&mut self, player: i32, loot_table: &str) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TriggerLoot {
+                player,
+                loot_table: loot_table.to_owned(),
+            });
+        }
+    }
+
+    fn trigger_beacon(&mut self, player: i32, level: i32) {
+        if let Ok(mut records) = self.records.lock() {
+            records.push(AwardRecord::TriggerBeacon { player, level });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -540,6 +593,24 @@ impl AwardSink for SharedAwards {
 // ---------------------------------------------------------------------------------------------
 
 impl ServerState {
+    /// The `minecraft:entity_type` id of an entity reference (players are `minecraft:player`).
+    pub(in crate::game) fn entity_type_name(
+        &self,
+        entity: plank_game::entity::EntityRef,
+    ) -> String {
+        if entity.is_player() {
+            return "minecraft:player".to_owned();
+        }
+        self.block_changes
+            .context
+            .entities
+            .get(entity.id())
+            .map(|entity| entity.base.type_id)
+            .and_then(plank_game::entity::types::type_name)
+            .unwrap_or("minecraft:unknown")
+            .to_owned()
+    }
+
     /// Applies what the world rules awarded this tick, then sends the advancement updates and
     /// their announcements.
     #[allow(clippy::too_many_lines)] // one block per vanilla per-tick trigger, then the flush
@@ -639,6 +710,60 @@ impl ServerState {
                         .map(|(c, _)| *c)
                     {
                         self.trigger(connection, TriggerEvent::ConsumeItem(item));
+                    }
+                }
+                AwardRecord::TriggerItem {
+                    player,
+                    trigger,
+                    item,
+                } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::Item { trigger, item });
+                    }
+                }
+                AwardRecord::TriggerEntity {
+                    player,
+                    trigger,
+                    entity_type,
+                } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(
+                            connection,
+                            TriggerEvent::Entity {
+                                trigger,
+                                entity_type,
+                            },
+                        );
+                    }
+                }
+                AwardRecord::TriggerLoot { player, loot_table } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::LootGenerated(loot_table));
+                    }
+                }
+                AwardRecord::TriggerBeacon { player, level } => {
+                    if let Some(connection) = self
+                        .players
+                        .iter()
+                        .find(|(_, p)| p.entity_id() == player)
+                        .map(|(c, _)| *c)
+                    {
+                        self.trigger(connection, TriggerEvent::BeaconLevel(level));
                     }
                 }
             }
@@ -786,6 +911,21 @@ pub enum TriggerEvent {
         /// The count.
         count: i32,
     },
+    /// A trigger whose condition reads the item involved (`fishing_rod_hooked`'s catch).
+    Item {
+        /// The trigger id.
+        trigger: &'static str,
+        /// The item.
+        item: ItemStack,
+    },
+    /// A trigger whose condition reads the entity type involved (`fishing_rod_hooked`'s
+    /// hooked entity).
+    Entity {
+        /// The trigger id.
+        trigger: &'static str,
+        /// The entity type.
+        entity_type: String,
+    },
     /// Another trigger with no conditions of its own (`hero_of_the_village`, ...).
     Simple(&'static str),
 }
@@ -858,6 +998,8 @@ fn trigger_ids(event: &TriggerEvent) -> Vec<&'static str> {
         TriggerEvent::TargetHit(_) => vec!["minecraft:target_hit"],
         TriggerEvent::Distance { trigger, .. }
         | TriggerEvent::Count { trigger, .. }
+        | TriggerEvent::Item { trigger, .. }
+        | TriggerEvent::Entity { trigger, .. }
         | TriggerEvent::Simple(trigger) => vec![trigger],
     }
 }
@@ -987,7 +1129,10 @@ fn context_for<'a>(
             context.damage_type = killing_blow.as_deref();
             context.tool = weapon.as_ref();
         }
-        TriggerEvent::KilledByEntity(entity_type) => context.entity_type = Some(entity_type),
+        TriggerEvent::KilledByEntity(entity_type)
+        | TriggerEvent::TameAnimal(entity_type)
+        | TriggerEvent::Entity { entity_type, .. }
+        | TriggerEvent::SummonedEntity(entity_type) => context.entity_type = Some(entity_type),
         TriggerEvent::HurtEntity(damage_type) | TriggerEvent::HurtByEntity(damage_type) => {
             context.damage_type = damage_type.as_deref();
         }
@@ -999,9 +1144,6 @@ fn context_for<'a>(
             context.child_type = child.as_deref();
             context.parent_type = Some(parent);
             context.partner_type = Some(partner);
-        }
-        TriggerEvent::TameAnimal(entity_type) | TriggerEvent::SummonedEntity(entity_type) => {
-            context.entity_type = Some(entity_type);
         }
         TriggerEvent::PlacedBlock { pos, state } => {
             context.position = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
@@ -1022,6 +1164,7 @@ fn context_for<'a>(
         TriggerEvent::TargetHit(signal) => context.signal_strength = Some(*signal),
         TriggerEvent::Distance { distance, .. } => context.distance = Some(*distance),
         TriggerEvent::Count { count, .. } => context.count = Some(*count),
+        TriggerEvent::Item { item, .. } => context.item = Some(item),
         TriggerEvent::Tick
         | TriggerEvent::VillagerTrade
         | TriggerEvent::Location
@@ -1067,7 +1210,9 @@ fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
 
 /// The advancement's decorated name (`Advancement.name`): its title in brackets, colored by
 /// frame, or the id.
-fn advancement_name(advancement: &plank_game::advancement::Advancement) -> TextComponent {
+pub(crate) fn advancement_name(
+    advancement: &plank_game::advancement::Advancement,
+) -> TextComponent {
     let Some(display) = &advancement.display else {
         return TextComponent::text(advancement.id.clone());
     };
@@ -1078,6 +1223,61 @@ fn advancement_name(advancement: &plank_game::advancement::Advancement) -> TextC
     TextComponent::text("[")
         .append(display.title.clone().color(TextColor::Named(color)))
         .append(TextComponent::text("]"))
+}
+
+/// The advancements a mode selects around `a`: `a` itself, its ancestors when `parents`, and
+/// its descendants when `children` (vanilla's order: ancestors nearest first, then `a`, then
+/// the children depth first).
+pub(crate) fn select(a: AdvancementIdx, children: bool, parents: bool) -> Vec<AdvancementIdx> {
+    let manager = AdvancementManager::vanilla();
+    let mut out = Vec::new();
+    if parents {
+        let mut node = manager.get(a).and_then(|advancement| advancement.parent);
+        while let Some(parent) = node {
+            out.push(parent);
+            node = manager
+                .get(parent)
+                .and_then(|advancement| advancement.parent);
+        }
+    }
+    out.push(a);
+    if children {
+        fn add(manager: &AdvancementManager, a: AdvancementIdx, out: &mut Vec<AdvancementIdx>) {
+            if let Some(advancement) = manager.get(a) {
+                for &child in &advancement.children {
+                    out.push(child);
+                    add(manager, child, out);
+                }
+            }
+        }
+        add(manager, a, &mut out);
+    }
+    out
+}
+
+/// Grants or revokes one criterion by name (the `/advancement ... <criterion>` command).
+/// Returns whether it changed.
+pub(crate) fn set_criterion(
+    player: &mut Player,
+    a: AdvancementIdx,
+    name: &str,
+    grant: bool,
+) -> bool {
+    let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+        return false;
+    };
+    let Some(c) = advancement.criterion(name) else {
+        return false;
+    };
+    if grant {
+        let (changed, became_done) = player.advancements_mut().grant(a, c, now_ms());
+        if became_done {
+            apply_rewards(player, true, a);
+        }
+        changed
+    } else {
+        player.advancements_mut().revoke(a, c)
+    }
 }
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
@@ -1238,6 +1438,23 @@ mod tests {
         let json = r#"{"minecraft:not/an_advancement":{"criteria":{}}}"#;
         let state = PlayerAdvancements::load(Some(json));
         assert!(state.progress.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn modes_select_around_the_advancement() {
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let child = manager.get(root).unwrap().children[0];
+        let only = select(child, false, false);
+        assert_eq!(only, [child]);
+        let from = select(root, true, false);
+        assert!(from.contains(&root));
+        assert!(from.len() > 1);
+        let until = select(child, false, true);
+        assert_eq!(until, [root, child]);
+        let through = select(child, true, true);
+        assert!(through.starts_with(&[root, child]));
+        assert!(through.len() > 2);
     }
 
     #[test]

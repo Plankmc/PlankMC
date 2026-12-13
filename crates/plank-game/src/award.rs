@@ -44,6 +44,43 @@ pub trait AwardSink: std::fmt::Debug + Send {
     fn consume_item(&mut self, player: i32, item: &plank_items::ItemStack) {
         let _ = (player, item);
     }
+
+    /// A trigger whose condition reads the item involved (`fishing_rod_hooked`'s catch,
+    /// `used_totem`, ...).
+    fn trigger_item(&mut self, player: i32, trigger: &'static str, item: &plank_items::ItemStack) {
+        let _ = (player, trigger, item);
+    }
+
+    /// A trigger whose condition reads the entity type involved (`fishing_rod_hooked`'s
+    /// hooked entity, `summoned_entity`, ...).
+    fn trigger_entity(&mut self, player: i32, trigger: &'static str, entity_type: &str) {
+        let _ = (player, trigger, entity_type);
+    }
+
+    /// `CriteriaTriggers.GENERATE_LOOT.trigger(player, lootTable)`.
+    fn trigger_loot(&mut self, player: i32, loot_table: &str) {
+        let _ = (player, loot_table);
+    }
+
+    /// `CriteriaTriggers.CONSTRUCT_BEACON.trigger(player, beacon)`: the beacon's level.
+    fn trigger_beacon(&mut self, player: i32, level: i32) {
+        let _ = (player, level);
+    }
+
+    /// `CriteriaTriggers.BRED_ANIMALS.trigger(player, parent, partner, child)`.
+    fn bred_animals(&mut self, player: i32, child: &str, parent: &str, partner: &str) {
+        let _ = (player, child, parent, partner);
+    }
+
+    /// `CriteriaTriggers.TAME_ANIMAL.trigger(player, animal)`.
+    fn tamed_animal(&mut self, player: i32, entity_type: &str) {
+        let _ = (player, entity_type);
+    }
+
+    /// `CriteriaTriggers.VILLAGER_TRADE.trigger(player, villager, stack)`.
+    fn villager_trade(&mut self, player: i32) {
+        let _ = player;
+    }
 }
 
 /// The sink of M10: every award is dropped.
