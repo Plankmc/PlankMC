@@ -605,11 +605,23 @@ fn plank_matches_paper_pasture() {
         let mut words = first.split(' ');
         let tick: usize = words.next().and_then(|t| t.strip_prefix('t')).and_then(|t| t.parse().ok()).unwrap_or(0);
         let label = words.next().unwrap_or("").to_owned();
-        for t in tick.saturating_sub(3)..=tick {
-            for (name, text) in [("paper", &paper_text), ("plank", &plank_text)] {
-                let key = format!("t{t} {label} ");
-                if let Some(line) = text.lines().find(|l| l.starts_with(&key)) {
-                    println!("note: {name} {line}");
+        let mut labels = vec![label.clone(), "#streams".to_owned()];
+        for line in divergences(&paper, &plank, 400) {
+            let mut w = line.split(' ');
+            if w.next() == Some(format!("t{tick}").as_str()) {
+                let l = w.next().unwrap_or("").to_owned();
+                if !labels.contains(&l) {
+                    labels.push(l);
+                }
+            }
+        }
+        for label in &labels {
+            for t in tick.saturating_sub(2)..=tick + 1 {
+                for (name, text) in [("paper", &paper_text), ("plank", &plank_text)] {
+                    let key = format!("t{t} {label} ");
+                    if let Some(line) = text.lines().find(|l| l.starts_with(&key)) {
+                        println!("note: {name} {line}");
+                    }
                 }
             }
         }
