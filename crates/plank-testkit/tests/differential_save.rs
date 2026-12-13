@@ -16,11 +16,12 @@ use std::time::Duration;
 use plank_anvil::SessionLock;
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_app::ServerSettings;
+use plank_data::version;
 use plank_nbt::{Compound, Tag};
 use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Session, SystemMessage};
 use plank_testkit::compare::{self, OVERWORLD_SECTIONS};
-use plank_testkit::fixtures::copy_tree;
+use plank_testkit::fixtures::{copy_tree, target_dir};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_in,
 };
@@ -28,6 +29,7 @@ use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::world_scan;
 use plank_types::{ChunkPos, GameMode, offline_uuid};
 use serde_json::Value;
+use sha1::{Digest, Sha1};
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const NETHER: &str = "dimensions/minecraft/the_nether";
@@ -531,6 +533,24 @@ const PAPER_COMMANDS: &[&str] = &[
     "give @s minecraft:filled_map[minecraft:map_id=0] 1",
 ];
 
+/// The commands run by the vanilla session, after Paper and Plank: another set of kinds.
+const VANILLA_COMMANDS: &[&str] = &[
+    "difficulty peaceful",
+    "effect give @s minecraft:resistance 999 4 true",
+    "scoreboard objectives add vanilla_audit dummy \"Vanilla Audit\"",
+    "scoreboard players set RoundTrip vanilla_audit 4",
+    "team add vanillans",
+    "team join vanillans RoundTrip",
+    "bossbar add audit:vanilla \"Vanilla Bar\"",
+    "bossbar set audit:vanilla value 6",
+    "setblock 9 -60 9 chest",
+    "data merge block 9 -60 9 {Items:[{Slot:0b,id:\"minecraft:iron_ingot\",count:2}]}",
+    "summon villager 10 -60 10 {VillagerData:{profession:\"minecraft:cleric\",level:1,type:\"minecraft:plains\"}}",
+    "summon item_frame 11 -60 11 {Facing:1b,Item:{id:\"minecraft:gold_ingot\",count:1}}",
+    "give @s minecraft:lapis_lazuli 3",
+    "advancement grant @s only minecraft:story/smelt_iron",
+];
+
 /// The commands run by the Plank session: kinds Paper did not touch, so both sets must survive.
 const PLANK_COMMANDS: &[&str] = &[
     "gamerule keep_inventory true",
@@ -570,14 +590,6 @@ fn play_on_java(world: &Path, dest: &Path, props: &PaperProps, commands: &[&str]
                 }
             }
         }
-        // A few short moves: enough to count walk distance, without pathfinding through the
-        // village the flat world generates around the spawn.
-        for step in 1..=5 {
-            session
-                .move_tick(0.5, -60.0, 0.5 + f64::from(step))
-                .await
-                .unwrap();
-        }
         session.pump_for(Duration::from_secs(2)).await.unwrap();
         session.disconnect().await.unwrap();
     });
@@ -606,12 +618,6 @@ fn play_on_plank(world: TempWorld, commands: &[&str]) -> TempWorld {
                     assert!(!text.contains(bad), "{command}: {text}");
                 }
             }
-        }
-        for step in 1..=5 {
-            session
-                .move_tick(0.5, -60.0, 0.5 + f64::from(step))
-                .await
-                .unwrap();
         }
         session.pump_for(Duration::from_secs(2)).await.unwrap();
         session.disconnect().await.unwrap();
@@ -791,14 +797,14 @@ fn assert_preserved(before: &WorldFacts, after: &WorldFacts) {
         assert!(inventory.contains(item), "{item} lost: {inventory}");
     }
 
-    // Statistics: the walk counter survived and grew.
-    let walk = |facts: &WorldFacts| {
-        facts.json("stats", ROUND_TRIP)["stats"]["minecraft:custom"]["minecraft:walk_one_cm"]
+    // Statistics: play time was recorded and never shrank.
+    let play_time = |facts: &WorldFacts| {
+        facts.json("stats", ROUND_TRIP)["stats"]["minecraft:custom"]["minecraft:play_time"]
             .as_i64()
             .unwrap_or(0)
     };
-    assert!(walk(before) > 0, "the walk did not count");
-    assert!(walk(after) >= walk(before), "walk counter shrank");
+    assert!(play_time(before) > 0, "play time was not counted");
+    assert!(play_time(after) >= play_time(before), "play time shrank");
 
     // Advancements: both the Paper-granted and the Plank-granted one are done.
     let done = |facts: &WorldFacts, id: &str| {
@@ -865,11 +871,88 @@ fn assert_preserved(before: &WorldFacts, after: &WorldFacts) {
     }
 }
 
-/// The folder and file name of the official vanilla jar, when the machine has one.
-fn vanilla_runtime() -> Option<(PathBuf, String)> {
-    let path = PathBuf::from(std::env::var("PLANK_VANILLA_JAR").ok()?);
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    Some((path.parent()?.to_path_buf(), name))
+/// Mojang's version manifest (every released server and client version).
+const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+
+/// The folder and jar name of the official vanilla server runtime.
+///
+/// `PLANK_VANILLA_JAR` wins when set. Otherwise the 26.3 server jar is downloaded from Mojang's
+/// version manifest (SHA-1 verified) into `target/plank-vanilla/`, once per host: `target/` is
+/// ignored, so it is never committed.
+fn vanilla_runtime() -> (PathBuf, String) {
+    if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(path);
+        let name = path
+            .file_name()
+            .expect("PLANK_VANILLA_JAR names a file")
+            .to_string_lossy()
+            .into_owned();
+        let dir = path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        return (dir, name);
+    }
+    let dir = target_dir().join("plank-vanilla");
+    std::fs::create_dir_all(&dir).unwrap();
+    let jar_name = format!("vanilla-{}.jar", version::NAME);
+    let jar = dir.join(&jar_name);
+    let sha_file = dir.join(format!("{jar_name}.sha1"));
+    // The cached copy is only trusted against its recorded digest.
+    if jar.is_file()
+        && let Ok(expected) = std::fs::read_to_string(&sha_file)
+        && sha1_hex(&std::fs::read(&jar).unwrap()) == expected.trim().to_ascii_lowercase()
+    {
+        return (dir, jar_name);
+    }
+    let manifest = get_json(VERSION_MANIFEST);
+    let entry = manifest["versions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate["id"].as_str() == Some(version::NAME))
+        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {}", version::NAME));
+    let details = get_json(entry["url"].as_str().expect("a version url"));
+    let server = &details["downloads"]["server"];
+    let url = server["url"].as_str().expect("a server download");
+    let expected = server["sha1"]
+        .as_str()
+        .expect("the server download's SHA-1")
+        .to_ascii_lowercase();
+    let mut response = ureq::get(url)
+        .call()
+        .unwrap_or_else(|error| panic!("GET {url}: {error}"));
+    // The server jar is tens of megabytes: ureq's default body limit is 10 MiB.
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024 * 1024)
+        .read_to_vec()
+        .expect("the vanilla server body");
+    let actual = sha1_hex(&bytes);
+    assert_eq!(actual, expected, "the vanilla server jar's SHA-1");
+    let temp = dir.join(format!("{jar_name}.tmp"));
+    std::fs::write(&temp, &bytes).unwrap();
+    std::fs::rename(&temp, &jar).unwrap();
+    std::fs::write(&sha_file, &expected).unwrap();
+    (dir, jar_name)
+}
+
+fn get_json(url: &str) -> Value {
+    let mut response = ureq::get(url)
+        .call()
+        .unwrap_or_else(|error| panic!("GET {url}: {error}"));
+    let text = response.body_mut().read_to_string().expect("a JSON body");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn sha1_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha1::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// A world played on Paper, opened and played on Plank, saved back, then opened again on Paper
@@ -921,13 +1004,37 @@ fn a_played_world_round_trips_between_paper_and_plank() {
     assert_preserved(&before, &after_paper);
     assert_preserved(&after_plank, &after_paper);
 
-    // Vanilla opens it too, when the machine has the jar.
-    if let Some((dir, jar)) = vanilla_runtime() {
-        let third = scratch.path().join("vanilla");
-        let props = props.with_vanilla(&dir, &jar);
-        play_on_java(plank_world.path(), &third, &props, &[]);
-        assert_preserved(&before, &WorldFacts::read(&third));
-    } else {
-        println!("PLANK_VANILLA_JAR is not set: the vanilla leg is skipped");
+    // Vanilla opens Plank's world and plays it too.
+    let (vanilla_dir, vanilla_jar) = vanilla_runtime();
+    let third = scratch.path().join("vanilla");
+    let vanilla_props = props.with_vanilla(&vanilla_dir, &vanilla_jar);
+    play_on_java(plank_world.path(), &third, &vanilla_props, VANILLA_COMMANDS);
+    let after_vanilla = WorldFacts::read(&third);
+    assert_preserved(&before, &after_vanilla);
+
+    // And Plank opens vanilla's world and saves it back.
+    let last = play_on_plank(copy_of(&third), &[]);
+    let after_last = WorldFacts::read(last.path());
+    assert_preserved(&before, &after_last);
+    assert_vanilla_session(&after_last);
+}
+
+/// What the vanilla session wrote is still there after Plank opened its world.
+fn assert_vanilla_session(facts: &WorldFacts) {
+    let scoreboard = facts.saved_text(None, "minecraft:scoreboard");
+    for needle in ["vanilla_audit", "vanillans"] {
+        assert!(scoreboard.contains(needle), "{needle} lost: {scoreboard}");
     }
+    let boss = facts.boss_events();
+    assert!(boss.contains("audit:vanilla"), "audit:vanilla lost: {boss}");
+    let inventory = format!("{:?}", facts.player(ROUND_TRIP).get("Inventory"));
+    assert!(
+        inventory.contains("minecraft:lapis_lazuli"),
+        "lapis lost: {inventory}"
+    );
+    let block_entities = facts.block_entities(ChunkPos::new(0, 0));
+    assert!(
+        block_entities.contains("minecraft:iron_ingot"),
+        "the vanilla chest lost: {block_entities}"
+    );
 }

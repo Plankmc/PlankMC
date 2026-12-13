@@ -59,6 +59,10 @@ plank-ports.workspace = true
 plank-worldgen.workspace = true
 
 [dev-dependencies]
+# The vanilla leg of `tests/differential_save.rs` downloads the official server jar from
+# Mojang's version manifest (SHA-1 verified, cached under target/).
+sha1.workspace = true
+ureq.workspace = true
 # The seeded lockstep of `tests/differential_mobs.rs` replays a mob in plank-game's in-memory world.
 plank-game.workspace = true
 # Packet-level GP1/GP6 in `tests/golden_codec.rs` (M3 W1).
