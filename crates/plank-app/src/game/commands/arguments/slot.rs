@@ -380,7 +380,7 @@ mod tests {
     fn loot_predicates_decode_inline_conditions() {
         let parsed = value::<LootPredicateValue, _>(
             &LootPredicateArgument,
-            r#"{condition:"minecraft:random_chance",chance:0.5}"#,
+            r#"{type:"minecraft:random_chance",chance:0.5}"#,
         );
         assert_eq!(
             parsed.condition,
@@ -388,10 +388,9 @@ mod tests {
                 plank_game::loot::table::FloatProvider::Constant(0.5)
             )
         );
-        // Nested conditions use the same `condition` type field.
         let nested = value::<LootPredicateValue, _>(
             &LootPredicateArgument,
-            r#"{type:"minecraft:inverted",term:{condition:"minecraft:survives_explosion"}}"#,
+            r#"{type:"minecraft:inverted",term:{type:"minecraft:survives_explosion"}}"#,
         );
         assert!(matches!(
             nested.condition,
@@ -400,7 +399,7 @@ mod tests {
         let (key, args, _) = failure(&LootPredicateArgument, "minecraft:nope");
         assert_eq!(key, "argument.resource_or_id.no_such_element");
         assert_eq!(args, ["minecraft:nope", "minecraft:predicate"]);
-        let (key, _, _) = failure(&LootPredicateArgument, r#"{condition:"minecraft:nope"}"#);
+        let (key, _, _) = failure(&LootPredicateArgument, r#"{type:"minecraft:nope"}"#);
         assert_eq!(key, "argument.resource_or_id.failed_to_parse");
     }
 }

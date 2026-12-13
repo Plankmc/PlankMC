@@ -2027,13 +2027,13 @@ async fn execute_script(server: &Server) -> Report {
         "execute if items block 0 -60 0 container.0 minecraft:apple run say block-items-yes",
         "execute if items block 0 -60 0 container.0 minecraft:apple",
         "execute if items block 0 -59 0 container.0 minecraft:apple run say not-a-container",
-        "execute if predicate {condition:\"minecraft:random_chance\",chance:1.0} run say predicate-yes",
-        "execute if predicate {condition:\"minecraft:random_chance\",chance:0.0} run say predicate-no",
-        "execute unless predicate {condition:\"minecraft:random_chance\",chance:0.0} run say predicate-unless",
-        "execute positioned 1 -60 1 if predicate {condition:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run say predicate-location",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:1.0} run say predicate-yes",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-no",
+        "execute unless predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-unless",
+        "execute positioned 1 -60 1 if predicate {type:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run say predicate-location",
         "execute if predicate minecraft:nope run say predicate-id",
-        "execute as Alpha if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
-        "execute if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
+        "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
+        "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
     ] {
         s.rcon(command).await;
     }

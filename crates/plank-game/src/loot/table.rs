@@ -604,15 +604,7 @@ impl Decoder<'_> {
                 .map(|t| self.condition(t))
                 .collect()
         };
-        // Vanilla's condition codec names the type field `condition`; Plank's data uses
-        // `type`. Either is accepted, but not both.
-        let type_key = if object.contains_key("type") {
-            "type"
-        } else {
-            "condition"
-        };
-        let condition_type = string(object.get(type_key), type_key)?;
-        let (condition, keys): (Condition, &[&str]) = match condition_type {
+        let (condition, keys): (Condition, &[&str]) = match type_of(object)? {
             "minecraft:survives_explosion" => (Condition::SurvivesExplosion, &[]),
             "minecraft:block_state_property" | "minecraft:match_block" => {
                 let blocks = object.get("block").or_else(|| object.get("blocks"));
@@ -742,7 +734,7 @@ impl Decoder<'_> {
             ),
             other => return Err(format!("unsupported condition {other}")),
         };
-        let mut allowed = vec![type_key];
+        let mut allowed = vec!["type"];
         allowed.extend_from_slice(keys);
         check_keys(object, &allowed, "condition")?;
         Ok(condition)
