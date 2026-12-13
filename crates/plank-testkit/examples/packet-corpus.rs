@@ -56,7 +56,7 @@ mod corpus {
         LevelParticles, ParticleOptions, PositionSource, TrailParticle, VibrationParticle,
     };
     use plank_protocol::packets::play::recipe::{
-        PlaceGhostRecipe, RecipeBookRemove, RecipeDisplay, SlotDisplay,
+        PlaceGhostRecipe, RecipeBookRemove, RecipeDisplay, SlotDisplay, TrimPattern, TrimPatternRef,
     };
     use plank_protocol::packets::play::scoreboard::{
         NumberFormat, ObjectiveMode, RenderType, SetObjective, SetPlayerTeam, SetScore, TeamMode,
@@ -78,7 +78,7 @@ mod corpus {
     };
     use plank_protocol::types::{
         BitSet, BoundedRawBytes, BoundedString, ByteArray, EncodedItemCost, EncodedStack,
-        EncodedStackTemplate, LpVec3, Nbt, RawBytes, VarInt, VarLong,
+        EncodedStackTemplate, HolderSet, LpVec3, Nbt, RawBytes, VarInt, VarLong,
     };
     use plank_protocol::{Encode, Packet, State, encode_packet};
     use plank_types::{BlockPos, SectionPos, TextComponent, Vec3};
@@ -133,6 +133,7 @@ mod corpus {
         living(&mut corpus)?;
         titles(&mut corpus)?;
         reachable(&mut corpus)?;
+        displays(&mut corpus)?;
         misc(&mut corpus)?;
         eprintln!(
             "packet corpus: {} packets in {}",
@@ -242,6 +243,87 @@ mod corpus {
             host: "localhost".to_owned(),
             port: VarInt(25565),
         })?;
+        Ok(())
+    }
+
+    /// Every recipe and slot display variant, with nested displays and both trim pattern holders.
+    fn displays(corpus: &mut Corpus) -> Result<()> {
+        let slots = [
+            SlotDisplay::Empty,
+            SlotDisplay::AnyFuel,
+            SlotDisplay::WithAnyPotion(Box::new(SlotDisplay::Item(1))),
+            SlotDisplay::OnlyWithComponent {
+                source: Box::new(SlotDisplay::Item(2)),
+                component: 3,
+            },
+            SlotDisplay::Item(4),
+            SlotDisplay::ItemStack(EncodedStackTemplate::bare(5, 2)),
+            SlotDisplay::Tag(HolderSet::Direct(vec![6, 7])),
+            SlotDisplay::Tag(HolderSet::Named(id("planks"))),
+            SlotDisplay::Dyed {
+                dye: Box::new(SlotDisplay::Item(8)),
+                target: Box::new(SlotDisplay::Item(9)),
+            },
+            SlotDisplay::SmithingTrim {
+                base: Box::new(SlotDisplay::Item(10)),
+                material: Box::new(SlotDisplay::Item(11)),
+                pattern: TrimPatternRef::Registry(1),
+            },
+            SlotDisplay::SmithingTrim {
+                base: Box::new(SlotDisplay::Item(10)),
+                material: Box::new(SlotDisplay::Item(11)),
+                pattern: TrimPatternRef::Direct(Box::new(TrimPattern {
+                    asset_id: id("wild"),
+                    description: TextComponent::text("Wild"),
+                    decal: false,
+                })),
+            },
+            SlotDisplay::WithRemainder {
+                input: Box::new(SlotDisplay::Item(12)),
+                remainder: Box::new(SlotDisplay::Item(13)),
+            },
+            SlotDisplay::Composite(vec![SlotDisplay::Item(14), SlotDisplay::Empty]),
+        ];
+        let displays = [
+            RecipeDisplay::CraftingShapeless {
+                ingredients: vec![slots[0].clone(), slots[4].clone()],
+                result: slots[5].clone(),
+                station: slots[1].clone(),
+            },
+            RecipeDisplay::CraftingShaped {
+                width: 2,
+                height: 2,
+                ingredients: slots[..4].to_vec(),
+                result: slots[6].clone(),
+                station: slots[1].clone(),
+            },
+            RecipeDisplay::Furnace {
+                ingredient: slots[4].clone(),
+                fuel: slots[1].clone(),
+                result: slots[7].clone(),
+                station: slots[1].clone(),
+                duration: 200,
+                experience: 0.5,
+            },
+            RecipeDisplay::Stonecutter {
+                input: slots[8].clone(),
+                result: slots[9].clone(),
+                station: slots[1].clone(),
+            },
+            RecipeDisplay::Smithing {
+                template: slots[10].clone(),
+                base: slots[11].clone(),
+                addition: slots[12].clone(),
+                result: slots[3].clone(),
+                station: slots[1].clone(),
+            },
+        ];
+        for display in displays {
+            corpus.push(&PlaceGhostRecipe {
+                container_id: VarInt(1),
+                display,
+            })?;
+        }
         Ok(())
     }
 
