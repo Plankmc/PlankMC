@@ -819,6 +819,37 @@ impl LivingCrew {
         self.pump(LANDING_WATCH).await
     }
 
+    /// A scripted walk of `name`: a teleport to `from`, then one move per client tick in
+    /// strides of at most `stride` blocks to `to` (on the ground, one height), with a rest
+    /// of [`LANDING_WATCH`] after the last. The player's position corrections (a refused move)
+    /// are what a case then records.
+    pub async fn walk(
+        &mut self,
+        name: &str,
+        from: (f64, f64, f64),
+        to: (f64, f64, f64),
+        stride: f64,
+    ) -> Result<()> {
+        self.teleport(name, from.0, from.1, from.2).await?;
+        self.pump(LANDING_WATCH).await?;
+        let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+        let length = (dx * dx + dy * dy + dz * dz).sqrt();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a small positive step count"
+        )]
+        let steps = (length / stride).ceil().max(1.0) as u32;
+        for step in 1..=steps {
+            let t = f64::from(step) / f64::from(steps);
+            self.player(name)?
+                .move_to(from.0 + dx * t, from.1 + dy * t, from.2 + dz * t, true)
+                .await?;
+            self.pump(CLIENT_TICK).await?;
+        }
+        self.pump(LANDING_WATCH).await
+    }
+
     /// The position of `name` in [`LivingCrew::players`] (for [`LivingCrew::pump_until`]).
     pub fn index(&self, name: &str) -> Result<usize> {
         self.players
