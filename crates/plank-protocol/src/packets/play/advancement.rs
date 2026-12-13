@@ -33,7 +33,10 @@ pub struct AwardStats {
 }
 
 /// An advancement's display (`DisplayInfo.STREAM_CODEC`).
-#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+///
+/// The background is not an optional field: it follows the flags, with no presence byte, only
+/// when bit 1 is set, so the codec is written by hand and derives that bit from `background`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DisplayInfo {
     /// The title.
     pub title: TextComponent,
@@ -43,10 +46,53 @@ pub struct DisplayInfo {
     pub icon: EncodedStackTemplate,
     /// `AdvancementType` id: 0 task, 1 challenge, 2 goal.
     pub frame: VarInt,
-    /// Bit 1: a background is present; bit 2: show a toast; bit 4: hidden.
+    /// Bit 1: a background is present (set on encode from `background`); bit 2: show a
+    /// toast; bit 4: hidden.
     pub flags: i32,
     /// The background texture of a root tab, when `flags & 1 != 0`.
     pub background: Option<Identifier>,
+}
+
+impl Encode for DisplayInfo {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crate::EncodeError> {
+        self.title.encode(out)?;
+        self.description.encode(out)?;
+        self.icon.encode(out)?;
+        self.frame.encode(out)?;
+        let flags = if self.background.is_some() {
+            self.flags | 1
+        } else {
+            self.flags & !1
+        };
+        flags.encode(out)?;
+        if let Some(background) = &self.background {
+            background.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for DisplayInfo {
+    fn decode(input: &mut &[u8]) -> Result<Self, crate::DecodeError> {
+        let title = TextComponent::decode(input)?;
+        let description = TextComponent::decode(input)?;
+        let icon = EncodedStackTemplate::decode(input)?;
+        let frame = VarInt::decode(input)?;
+        let flags = i32::decode(input)?;
+        let background = if flags & 1 != 0 {
+            Some(Identifier::decode(input)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            title,
+            description,
+            icon,
+            frame,
+            flags,
+            background,
+        })
+    }
 }
 
 /// An advancement as the update packet carries it (`Advancement.STREAM_CODEC`): everything the
@@ -179,6 +225,36 @@ mod tests {
             ..display
         };
         round_trip(&without);
+    }
+
+    #[test]
+    fn display_background_follows_the_flags_without_a_presence_byte() {
+        let with = DisplayInfo {
+            title: TextComponent::text("t"),
+            description: TextComponent::text("d"),
+            icon: EncodedStackTemplate::bare(7, 1),
+            frame: VarInt(0),
+            flags: 2,
+            background: Some(id("gui/advancements/backgrounds/husbandry")),
+        };
+        let without = DisplayInfo {
+            background: None,
+            ..with.clone()
+        };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        with.encode(&mut a).unwrap();
+        without.encode(&mut b).unwrap();
+        let mut name = Vec::new();
+        id("gui/advancements/backgrounds/husbandry")
+            .encode(&mut name)
+            .unwrap();
+        // The same bytes up to the flags, then only the identifier: no presence byte.
+        assert_eq!(a.len(), b.len() + name.len());
+        assert!(a.ends_with(&name));
+        let flags_at = b.len() - 4;
+        assert_eq!(&b[flags_at..], &2_i32.to_be_bytes());
+        assert_eq!(&a[flags_at..flags_at + 4], &3_i32.to_be_bytes());
+        assert_eq!(decode_exact::<DisplayInfo>(&a).unwrap().flags, 3);
     }
 
     #[test]
