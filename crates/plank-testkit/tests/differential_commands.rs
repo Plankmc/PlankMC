@@ -1301,6 +1301,53 @@ async fn feedback_script(server: &Server) -> Report {
         s.run_masked("Alpha", command, true).await;
     }
 
+    // `/item`: player slots, a container block and inline item modifiers.
+    for command in [
+        "item replace entity @s weapon.mainhand with minecraft:diamond",
+        "item replace entity @s weapon.mainhand with minecraft:diamond 5",
+        "item replace entity @s hotbar.0 with minecraft:stick 3",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:set_count\",count:7}",
+        "item replace entity @s hotbar.1 from entity @s hotbar.0",
+        "setblock 5 -60 5 chest",
+        "item replace block 5 -60 5 container.0 with minecraft:stone 7",
+        "item modify block 5 -60 5 container.0 {type:\"minecraft:set_count\",count:2}",
+        "data get block 5 -60 5",
+        "item replace entity @s container.99 with minecraft:stone",
+        "item replace block 5 -60 5 container.99 with minecraft:stone",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/place feature`: the end platform writes a fixed set of blocks, so the block updates
+    // of both servers compare.
+    s.run("Alpha", "place feature minecraft:end_platform 0 -60 0")
+        .await;
+
+    // `/data`, `/clone`, `/item` and `/place feature`: the feedback, the inventory packets and
+    // the placed blocks (the end platform is deterministic).
+    for command in [
+        "setblock 6 -60 6 stone",
+        "setblock 7 -60 6 stone",
+        "clone 6 -60 6 7 -60 6 6 -59 6",
+        "data get entity @s Pos",
+        "item replace entity @s weapon.mainhand with minecraft:diamond",
+        "item replace entity @s weapon.mainhand with minecraft:diamond 5",
+        "item replace entity @s hotbar.0 with minecraft:stick 3",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:set_count\",count:7}",
+        "item replace entity @s hotbar.1 from entity @s hotbar.0",
+        "setblock 5 -60 5 chest",
+        "item replace block 5 -60 5 container.0 with minecraft:stone 7",
+        "item modify block 5 -60 5 container.0 {type:\"minecraft:set_count\",count:2}",
+        "data get block 5 -60 5",
+        "item replace entity @s container.99 with minecraft:stone",
+        "item replace block 5 -60 5 container.99 with minecraft:stone",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
+        "place feature minecraft:end_platform 4 -60 4",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
     // Players and chat.
     for command in [
         "say hello @a",
